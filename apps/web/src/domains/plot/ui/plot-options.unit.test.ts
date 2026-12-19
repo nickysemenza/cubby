@@ -570,19 +570,111 @@ describe("plot-options safeguards", () => {
   });
 });
 
-it("renders an isolated observation even with line symbols disabled", () => {
+it("renders an isolated observation at full opacity with card halo even when rolling softens the raw line", () => {
   const weight = makeSeries({
     id: "isolated",
     metric: "coaching.scale_weight",
     unit: "pounds",
+    missingPolicy: "gap",
     additive: false,
     aggregation: "avg",
     breakdownKey: null,
-    values: [null, 155, null],
+    values: [170, 172, null, null, 174.3, null, 186, 184],
   });
-  const option = buildMain({ plotted: [weight] });
-  expect(option.series?.find((s) => s.id === weight.id)).toMatchObject({
+  const option = buildMain({
+    plotted: [weight],
+    primaryUnit: "pounds",
+    trendline: "rolling",
+  });
+  const rawSeries = option.series?.find((s) => s.id === weight.id);
+  expect(rawSeries).toMatchObject({
     showSymbol: false,
-    markPoint: { data: [{ coord: [1, 155], symbol: "circle" }] },
+    markPoint: {
+      z: 10,
+      data: [
+        {
+          coord: [4, 174.3],
+          symbol: "circle",
+          symbolSize: 7,
+          itemStyle: {
+            opacity: 1,
+            borderColor: TEST_CHART_TOKENS.card,
+            borderWidth: 2,
+          },
+        },
+      ],
+    },
   });
+  // Continuous series bridge both raw and rolling trend across gaps by default.
+  expect(option.series?.some((s) => s.id === "isolated__gap_bridge")).toBe(
+    true,
+  );
+  expect(
+    option.series?.some((s) => s.id === "isolated__trend_gap_bridge"),
+  ).toBe(true);
+
+  // Explicit open gapMode suppresses both raw and trend bridges.
+  const openOpt = buildMain({
+    plotted: [weight],
+    primaryUnit: "pounds",
+    trendline: "rolling",
+    gapMode: "open",
+  });
+  expect(openOpt.series?.some((s) => s.id === "isolated__gap_bridge")).toBe(
+    false,
+  );
+  expect(
+    openOpt.series?.some((s) => s.id === "isolated__trend_gap_bridge"),
+  ).toBe(false);
+});
+
+it("drops area fill on scaled non-zero lanes and splits partial rolling trend tails", () => {
+  const weight = makeSeries({
+    id: "w",
+    requestId: "rw",
+    metric: "coaching.scale_weight",
+    unit: "pounds",
+    missingPolicy: "gap",
+    additive: false,
+    aggregation: "avg",
+    breakdownKey: null,
+    values: [170, 172, 174],
+  });
+  const delivery = makeSeries({
+    id: "del",
+    requestId: "rdel",
+    metric: "shipment.order_to_delivery_p50_days",
+    unit: "days",
+    missingPolicy: "gap",
+    additive: false,
+    aggregation: "p50",
+    breakdownKey: null,
+    values: [3.1, 3.3, 3.5],
+  });
+  const baseData = makePlotData([weight, delivery]);
+  const plotData: PlotQueryOutput = {
+    ...baseData,
+    buckets: baseData.buckets.map((b, i) => ({
+      ...b,
+      isPartial: i === 2,
+    })),
+  };
+  const laneOpts = buildPlotLaneOptions({
+    data: plotData,
+    plotted: [weight, delivery],
+    tokens: TEST_CHART_TOKENS,
+    styles: resolveSeriesStyles([weight, delivery], TEST_CHART_TOKENS),
+    trendline: "rolling",
+  }) as Array<{ series?: Array<Record<string, unknown>> }>;
+
+  // Scaled weight lane drops areaStyle; zero-based delivery line lane keeps it.
+  const weightRaw = laneOpts[0]?.series?.find((s) => s.id === "w");
+  const deliveryRaw = laneOpts[1]?.series?.find((s) => s.id === "del");
+  expect(weightRaw?.areaStyle).toBeUndefined();
+  expect(deliveryRaw?.areaStyle).toBeDefined();
+
+  // Rolling trend splits partial tail into :partial series.
+  expect(laneOpts[0]?.series?.some((s) => s.id === "w__trend:partial")).toBe(
+    true,
+  );
 });

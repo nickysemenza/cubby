@@ -43,7 +43,10 @@ import {
 } from "./plot-layout";
 import { readSeriesBucketMeta } from "./plot-readout";
 import {
+  DEFAULT_PLOT_GAP_MODE,
+  findInternalGaps,
   findSingleInternalGaps,
+  findTrendGapBridges,
   isGapBridgeEligible,
   isolatedReadingMarks,
   isModeledTrendMetric,
@@ -200,14 +203,21 @@ function allValues(series: readonly PlotSeriesOut[]): Array<number | null> {
 function buildGapBridgeSeries(opts: {
   series: PlotSeriesOut;
   color: string;
+  gapMode: Exclude<PlotGapMode, "open">;
   yAxisIndex?: number;
   dimmed: boolean;
+  softened: boolean;
 }): Record<string, unknown> | null {
-  const gaps = findSingleInternalGaps(opts.series.values);
+  const gaps =
+    opts.gapMode === "bridge_single"
+      ? findSingleInternalGaps(opts.series.values)
+      : findInternalGaps(opts.series.values);
   if (gaps.length === 0) return null;
+  const baseOpacity = opts.dimmed ? 0.1 : opts.softened ? 0.28 : 0.48;
+  const width = opts.softened ? 1.25 : 1.5;
   return {
     id: `${opts.series.id}__gap_bridge`,
-    name: `${opts.series.label} (single-bucket gap bridge)`,
+    name: `${opts.series.label} (gap approx)`,
     type: "line",
     data: [],
     silent: true,
@@ -219,16 +229,62 @@ function buildGapBridgeSeries(opts: {
       silent: true,
       symbol: ["none", "none"],
       animation: false,
-      lineStyle: {
-        color: opts.color,
-        width: 1.5,
-        type: [3, 3],
-        opacity: opts.dimmed ? 0.12 : 0.65,
-      },
       label: { show: false },
       data: gaps.map((gap) => [
-        { coord: [gap.prevIndex, gap.prevValue] },
+        {
+          coord: [gap.prevIndex, gap.prevValue],
+          lineStyle: {
+            color: opts.color,
+            width,
+            type: gap.span === 1 ? [3, 3] : [2, 4],
+            opacity: gap.span === 1 ? baseOpacity : baseOpacity * 0.85,
+          },
+        },
         { coord: [gap.nextIndex, gap.nextValue] },
+      ]),
+    },
+  };
+}
+
+function buildTrendGapBridgeSeries(opts: {
+  series: PlotSeriesOut;
+  trendValues: readonly (number | null)[];
+  color: string;
+  gapMode: Exclude<PlotGapMode, "open">;
+  yAxisIndex?: number;
+  dimmed: boolean;
+}): Record<string, unknown> | null {
+  const bridges = findTrendGapBridges(
+    opts.series.values,
+    opts.trendValues,
+    opts.gapMode,
+  );
+  if (bridges.length === 0) return null;
+  return {
+    id: `${opts.series.id}__trend_gap_bridge`,
+    name: `${opts.series.label} (trend gap approx)`,
+    type: "line",
+    data: [],
+    silent: true,
+    showSymbol: false,
+    tooltip: { show: false },
+    emphasis: { disabled: true },
+    z: 7,
+    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
+    markLine: {
+      silent: true,
+      symbol: ["none", "none"],
+      animation: false,
+      lineStyle: {
+        color: opts.color,
+        width: 1.75,
+        type: [4, 4],
+        opacity: opts.dimmed ? 0.12 : 0.55,
+      },
+      label: { show: false },
+      data: bridges.map((bridge) => [
+        { coord: [bridge.prevIndex, bridge.prevValue] },
+        { coord: [bridge.nextIndex, bridge.nextValue] },
       ]),
     },
   };
@@ -239,13 +295,15 @@ function buildTrendSeriesOption(opts: {
   name: string;
   yAxisIndex?: number;
   color: string;
+  tokens: ChartTokens;
   mode: Exclude<PlotTrendlineMode, "none">;
   values: Array<number | null>;
+  partial: number | null;
   endLabel?: Record<string, unknown>;
   dimmed?: boolean;
-}): Record<string, unknown> {
+}): Array<Record<string, unknown>> {
   const opacity = opts.dimmed ? 0.15 : 1;
-  return {
+  const base = {
     id: `${opts.id}__trend`,
     name: opts.name,
     type: "line",
@@ -253,6 +311,8 @@ function buildTrendSeriesOption(opts: {
     ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
     smooth: opts.mode === "rolling" ? 0.2 : 0,
     showSymbol: false,
+    symbol: "circle",
+    symbolSize: 7,
     connectNulls: false,
     z: 8,
     lineStyle: {
@@ -261,10 +321,31 @@ function buildTrendSeriesOption(opts: {
       type: opts.mode === "linear" ? [6, 4] : "solid",
       opacity,
     },
-    itemStyle: { color: opts.color, opacity },
+    itemStyle: {
+      color: opts.color,
+      borderColor: opts.tokens.card,
+      borderWidth: 2,
+      opacity,
+    },
     ...(opts.endLabel && !opts.dimmed ? { endLabel: opts.endLabel } : {}),
-    data: opts.values,
   };
+  if (opts.mode === "linear") {
+    return [{ ...base, data: opts.values }];
+  }
+  return splitPartialLineSeries(opts.values, opts.partial, base).map(
+    (segment, segIdx) => ({
+      ...segment,
+      markPoint:
+        segIdx === 0
+          ? isolatedReadingMarks(opts.values, opts.color, {
+              opacity,
+              haloColor: opts.tokens.card,
+              symbolSize: 6,
+              z: 9,
+            })
+          : undefined,
+    }),
+  );
 }
 
 function buildCompareLine(
@@ -448,18 +529,25 @@ function buildSeriesEntries(
         smooth: 0,
         // Keep markers for lone points and active hover points only.
         showSymbol: false,
-        symbolSize: 5,
+        symbol: "circle",
+        symbolSize: 7,
         connectNulls: false,
         lineStyle: {
           color,
           width: softened ? 1.25 : 2,
           opacity: lineOpacity,
         },
-        itemStyle: { color, opacity: dimmed ? 0.18 : softened ? 0.45 : 1 },
+        itemStyle: {
+          color,
+          borderColor: tokens.card,
+          borderWidth: 2,
+          opacity: dimmed ? 0.18 : softened ? 0.6 : 1,
+        },
         emphasis: {
           focus: "self",
           scale: true,
           lineStyle: { width: softened ? 2 : 3 },
+          itemStyle: { opacity: dimmed ? 0.25 : 1 },
         },
         blur: {
           lineStyle: { opacity: 0.22 },
@@ -477,29 +565,55 @@ function buildSeriesEntries(
         ...segment,
         markPoint:
           segIdx === 0
-            ? isolatedReadingMarks(s.values, color, lineOpacity, focusMarkPoint)
+            ? isolatedReadingMarks(s.values, color, {
+                opacity: dimmed ? 0.22 : 1,
+                haloColor: tokens.card,
+                symbolSize: 7,
+                z: 10,
+                extremes: focusMarkPoint,
+              })
             : undefined,
       }));
 
-  if (opts.gapMode === "bridge_single" && isGapBridgeEligible(s, useBar)) {
+  const activeGapMode =
+    opts.gapMode && opts.gapMode !== "open" && isGapBridgeEligible(s, useBar)
+      ? opts.gapMode
+      : null;
+
+  if (activeGapMode) {
     const bridge = buildGapBridgeSeries({
       series: s,
       color,
+      gapMode: activeGapMode,
       yAxisIndex,
       dimmed,
+      softened,
     });
     if (bridge) out.push(bridge);
   }
 
   if (trend && effectiveTrendMode !== "none") {
+    if (activeGapMode && effectiveTrendMode === "rolling") {
+      const trendBridge = buildTrendGapBridgeSeries({
+        series: s,
+        trendValues: trend.values,
+        color,
+        gapMode: activeGapMode,
+        yAxisIndex,
+        dimmed,
+      });
+      if (trendBridge) out.push(trendBridge);
+    }
     out.push(
-      buildTrendSeriesOption({
+      ...buildTrendSeriesOption({
         id: s.id,
         name: `${s.label} (${trend.label})`,
         yAxisIndex,
         color,
+        tokens,
         mode: effectiveTrendMode,
         values: trend.values,
+        partial,
         dimmed,
         endLabel:
           opts.endLabel && effectiveTrendMode === "rolling"
@@ -908,10 +1022,16 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
       type: "line",
       smooth: 0,
       showSymbol: false,
-      symbolSize: 5,
+      symbol: "circle",
+      symbolSize: 7,
       connectNulls: false,
       lineStyle: { color, width: 2, opacity: dimmed ? 0.16 : 1 },
-      itemStyle: { color, opacity: dimmed ? 0.18 : 1 },
+      itemStyle: {
+        color,
+        borderColor: tokens.card,
+        borderWidth: 2,
+        opacity: dimmed ? 0.18 : 1,
+      },
       emphasis: {
         focus: "self",
         scale: true,
@@ -930,11 +1050,12 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
         ...segment,
         markPoint:
           index === 0
-            ? isolatedReadingMarks(
-                series.data,
-                series.itemStyle.color,
-                series.itemStyle.opacity,
-              )
+            ? isolatedReadingMarks(series.data, series.itemStyle.color, {
+                opacity: series.itemStyle.opacity,
+                haloColor: tokens.card,
+                symbolSize: 7,
+                z: 10,
+              })
             : undefined,
       }),
     ),
@@ -1034,13 +1155,15 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         name: s.label,
         type: "line",
         smooth: 0,
-        markPoint: isolatedReadingMarks(
-          s.values,
-          style.color,
-          dimmed ? 0.18 : 1,
-        ),
+        markPoint: isolatedReadingMarks(s.values, style.color, {
+          opacity: dimmed ? 0.18 : 1,
+          haloColor: tokens.card,
+          symbolSize: 7,
+          z: 10,
+        }),
         showSymbol: false,
-        symbolSize: 5,
+        symbol: "circle",
+        symbolSize: 7,
         connectNulls: false,
         lineStyle: {
           color: style.color,
@@ -1048,7 +1171,12 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
           type: style.pattern ? "dashed" : "solid",
           opacity: dimmed ? 0.16 : 1,
         },
-        itemStyle: { color: style.color, opacity: dimmed ? 0.18 : 1 },
+        itemStyle: {
+          color: style.color,
+          borderColor: tokens.card,
+          borderWidth: 2,
+          opacity: dimmed ? 0.18 : 1,
+        },
         emphasis: {
           focus: "self",
           scale: true,
@@ -1342,7 +1470,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
       display: input.seriesDisplay,
       panel: {
         trendline: input.trendline,
-        gapMode: input.gapMode ?? "open",
+        gapMode: input.gapMode ?? DEFAULT_PLOT_GAP_MODE,
         scaleMode: input.scaleMode ?? "auto",
         compareMode: data.compare,
       },
@@ -1452,7 +1580,7 @@ export function buildPlotLaneOptions(input: {
       display: input.seriesDisplay,
       panel: {
         trendline,
-        gapMode: input.gapMode ?? "open",
+        gapMode: input.gapMode ?? DEFAULT_PLOT_GAP_MODE,
         scaleMode: input.scaleMode ?? "auto",
         compareMode: data.compare,
       },
@@ -1477,7 +1605,7 @@ export function buildPlotLaneOptions(input: {
         left: 56,
         right: 20,
         top: resolvedScale.focusInfo ? 22 : 10,
-        bottom: isLast ? 24 : resolvedScale.focusInfo ? 18 : 8,
+        bottom: isLast ? 28 : resolvedScale.focusInfo ? 22 : 18,
       }),
       tooltip: buildAxisTooltipOption({
         data,
@@ -1521,7 +1649,7 @@ export function buildPlotLaneOptions(input: {
           useBar,
           barMaxWidth: 28,
           showSymbols: false,
-          areaFill: true,
+          areaFill: !resolvedScale.scale,
           focusInfo: resolvedScale.focusInfo,
         }),
         ...chartMarks({

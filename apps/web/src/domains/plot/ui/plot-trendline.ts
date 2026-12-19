@@ -234,11 +234,16 @@ export function buildTrendlineSeries(
     };
   }
   const cfg = rollingWindowForGranularity(granularity, values.length);
+  // Coarse buckets (month/week) break the rolling lookback at any empty bucket
+  // so a fresh run never dips toward a stale reading across an empty month.
+  // Daily windows tolerate brief skipped days up to half the rolling window.
+  const maxGapRun =
+    granularity === "day" ? Math.max(2, Math.floor(cfg.window / 2)) : 1;
   const rolled = computeRollingAverageDetailed(
     values,
     cfg.window,
     cfg.minSamples,
-    { requireCurrent: true },
+    { requireCurrent: true, maxGapRun },
   );
   if (!rolled.values.some((v) => v !== null)) return null;
   return {

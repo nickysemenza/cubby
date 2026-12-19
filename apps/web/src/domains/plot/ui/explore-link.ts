@@ -563,7 +563,7 @@ function normalizeScaleMode(
 function normalizeGapMode(
   mode: PlotGapMode | undefined,
 ): PlotGapMode | undefined {
-  return mode && mode !== "open" ? mode : undefined;
+  return mode && mode !== "bridge_all" ? mode : undefined;
 }
 
 /** Compact JSON schema for serialized panel entries in `?panels=`. */
