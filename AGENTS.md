@@ -4,8 +4,7 @@
 - Group dry runs for approval before bulk/historical corrections, new authority/policy, Cloudflare/Neon changes or untested undo. Hold conflicts. Reuse scoped approvals across retries.
 - Evidence: Cubby → official export/API → Capture or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere. Bookkeeping blockers are bugs.
 - Quiet hours (23:00–07:00 PT) cover unattended crons only.
-- Read [Ethos](README.md#ethos). Trace clients. Justify machinery by failures or deduplication.
-- Designing or auditing UI, charts, tables, copy, Apple views, schemas or modules: follow [Gold standards](docs/guide/gold-standards.md) alongside [Web](apps/web/DESIGN.md) and [Apple](apps/apple/DESIGN.md) design guides.
+- Read [Ethos](README.md#ethos) and [Gold standards](docs/guide/gold-standards.md). Trace clients. Justify machinery by failures or deduplication.
 - Pi changes require [measurements or proof gaps](docs/guide/pi-acceptance.md).
 - Developers share member setup, recovery and permissions. Never log out, clear sessions or revoke access.
 - Apple: one builder per checkout. Test targets. Report gaps.
@@ -15,7 +14,7 @@
 - Public content/commits: synthetic only. No household amounts, counts, merchants, names, accounts or shortcodes.
 - Use bounded `rg`/reads, absolute paths, `git -C`, `pnpm --dir`; never `cd`.
 - Writers report via `<entity>.operator` in `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
-- Schema/contract changes require `pnpm generate`, `pnpm check`, targeted `pnpm --dir apps/web exec vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple).
-- CI notifications only. Verify deployments for requests, failures, risks or runbooks.
-- Run `.github/workflows/apple-testflight.yaml` on `main` only after user-facing Apple merges. Verify Apple Developer bundle IDs/provisioning before iOS extensions; use `simslim` and `device_close` before CI/deploy waits (`.agents/skills/verify-cubby/SKILL.md`).
-- Render shortcodes as `<EntityRefLink />` pills (`cubby/no-raw-entity-shortcode`, `tools/oxlint/cubby/rules/generic-paths.ts`).
+- Schema/contract changes require `pnpm generate`, `pnpm check`, targeted `vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple).
+- CI notifications only. Verify deploys for requests, failures, risks or runbooks.
+- Run `apple-testflight.yaml` on `main` only after user-facing Apple merges. Verify Apple bundle IDs/provisioning before iOS extensions; use `simslim` and `device_close` before CI/deploy waits (`.agents/skills/verify-cubby/SKILL.md`).
+- Render shortcodes as `<EntityRefLink />` pills (`cubby/no-raw-entity-shortcode`).
