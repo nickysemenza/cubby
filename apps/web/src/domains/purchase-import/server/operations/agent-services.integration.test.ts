@@ -1255,10 +1255,24 @@ describe("non-agent host service authority", () => {
         action: "browser_page",
         input: { runId: owned.shortcode, pageRef },
       });
+    using info = vi.spyOn(console, "info");
     const claimAt = new Date();
     const { command } = await claimNextBrowserCommand(ctx.db, one, claimAt);
     if (!command) throw Error("Expected browser claim");
     expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
+    const claims = info.mock.calls.filter(
+      ([entry]) => entry.scope === "capture-command",
+    );
+    expect(claims).toEqual([
+      [
+        expect.objectContaining({
+          commandId: command.id,
+          pickupMs: expect.any(Number),
+          claimMs: expect.any(Number),
+        }),
+      ],
+    ]);
+    expect(JSON.stringify(claims)).not.toContain(command.claimToken);
     expect((await page()).structuredContent).toMatchObject({
       deviceLabel: one.deviceLabel,
       observation: null,

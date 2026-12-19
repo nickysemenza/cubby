@@ -23,19 +23,36 @@ export const getCaptureCommandPort = (userId: string) =>
     locationHint: "wnam",
   });
 
-export async function notifyCaptureCommands(userId: string) {
+export async function notifyCaptureCommands(
+  userId: string,
+  commandId: string,
+  queuedAt: number,
+) {
   try {
     const port = getCaptureCommandPort(userId);
-    if (port)
-      await afterResponse(() =>
-        boundedRpc(async () => {
-          await port.notifyCaptureCommands();
-        }).catch((error: unknown) =>
-          log.warn("Capture notification failed", { error }),
-        ),
-      );
+    if (!port) return;
+    await afterResponse(async () => {
+      const start = Date.now();
+      const fields = { commandId, dispatchMs: start - queuedAt };
+      try {
+        const socketsSent = await boundedRpc(() =>
+          port.notifyCaptureCommands(),
+        );
+        log.info("Capture notification sent", {
+          ...fields,
+          notificationMs: Date.now() - start,
+          socketsSent,
+        });
+      } catch (error) {
+        log.warn("Capture notification failed", {
+          ...fields,
+          notificationMs: Date.now() - start,
+          error,
+        });
+      }
+    });
   } catch (error) {
-    log.warn("Capture notification unavailable", { error });
+    log.warn("Capture notification unavailable", { commandId, error });
   }
 }
 

@@ -300,7 +300,7 @@ export class DatabaseFreshnessDurableObject
   async notifyCaptureCommands() {
     const revision = crypto.randomUUID();
     this.ctx.storage.kv.put(LAST_CHANGE, { revision });
-    ringDoorbell(this.ctx, {
+    return ringDoorbell(this.ctx, {
       type: "ring",
       topic: "capture.commands",
       revision,

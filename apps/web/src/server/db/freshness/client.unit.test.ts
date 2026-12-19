@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setCfEnv } from "~/server/cf-env";
 
-import { notifyDatabaseChanges } from "./client";
+import { notifyCaptureCommands, notifyDatabaseChanges } from "./client";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   setCfEnv(undefined);
 });
@@ -40,5 +41,66 @@ describe("change notification failure policy", () => {
     const pending = notifyDatabaseChanges({ task: null });
     await vi.advanceTimersByTimeAsync(5000);
     await expect(pending).resolves.toBeUndefined();
+  });
+});
+
+describe("Capture command pickup", () => {
+  it("separates queue-to-dispatch time from notification time without logging the member", async () => {
+    vi.useFakeTimers();
+    const sink = vi.spyOn(console, "info").mockImplementation(() => {});
+    const commandId = crypto.randomUUID();
+    setCfEnv(
+      fromPartial<Env>({
+        DB_FRESHNESS: {
+          getByName: () => ({
+            notifyCaptureCommands: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 27));
+              return 0;
+            },
+          }),
+        },
+      }),
+    );
+    const pending = notifyCaptureCommands(
+      "private-member",
+      commandId,
+      Date.now() - 13,
+    );
+    await vi.advanceTimersByTimeAsync(27);
+    await pending;
+    expect(sink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandId,
+        dispatchMs: 13,
+        notificationMs: 27,
+        socketsSent: 0,
+      }),
+    );
+    expect(JSON.stringify(sink.mock.calls)).not.toContain("private-member");
+  });
+
+  it("keeps a committed command available after notification timeout", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setCfEnv(
+      fromPartial<Env>({
+        DB_FRESHNESS: {
+          getByName: () => ({
+            notifyCaptureCommands: () => new Promise<number>(() => {}),
+          }),
+        },
+      }),
+    );
+    const commandId = crypto.randomUUID();
+    const pending = notifyCaptureCommands(
+      "private-member",
+      commandId,
+      Date.now(),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(pending).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ commandId, notificationMs: 5000 }),
+    );
   });
 });
