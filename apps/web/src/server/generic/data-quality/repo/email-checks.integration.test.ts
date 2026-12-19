@@ -1,12 +1,21 @@
 import { type QualityTerm, qualityStatusOf } from "@cubby/schemas/data-quality";
-import { sql } from "drizzle-orm";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
-import { orderMail, run as runTable } from "~/server/db/schema";
+import {
+  email,
+  emailPurchaseLink,
+  shipmentSourceCapture,
+  shipmentSourcePackage,
+  shipmentObservation,
+  orderMail,
+  run as runTable,
+} from "~/server/db/schema";
 
 import { emailChecks } from "./checks/email";
 import { qualityStateCode, statusFromStates } from "./sql";
@@ -32,6 +41,120 @@ describe("Email data quality", () => {
       cause: { code: "23514", constraint: "Run_import_party_check" },
     });
   });
+
+  it.each([
+    "current",
+    "other owner",
+    "stale checksum",
+    "detached",
+    "heuristic",
+    "waiting",
+    "changed",
+  ] as const)(
+    "checks the shipment behind a completed email (%s)",
+    async (scenario) => {
+      const q = getDb(ctx.db);
+      const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic buyer",
+        kind: "member",
+      });
+      const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic observer",
+        kind: "member",
+      });
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic store",
+      });
+      const target = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        purchaserOverrideId: scenario === "other owner" ? other.id : owner.id,
+      });
+      const checksum = "a".repeat(64);
+      const holder = await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: owner.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "parcel",
+        checksum: scenario === "stale checksum" ? "b".repeat(64) : checksum,
+        classification: "related",
+        status: "completed",
+      });
+      await q
+        .update(email)
+        .set({
+          latestOutcome: scenario === "waiting" ? "waiting" : "linked",
+        })
+        .where(eq(email.id, holder.id));
+      await q.insert(emailPurchaseLink).values({
+        emailId: holder.id,
+        purchaseId: target.id,
+        kind: "linked",
+        source: scenario === "heuristic" ? "heuristic" : "import",
+        changed: scenario === "changed",
+        ownerEligible: true,
+      });
+      const check = async () =>
+        (await emailChecks.evaluate(ctx.db, [holder.id]))[0]?.checks
+          .email_not_imported;
+      expect(await check()).toBe("gap");
+      const orderNumber = "SYN-TRACK-423";
+      const matched = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic parcel",
+        purpose: "incoming",
+        purchaseId: scenario === "detached" ? null : target.id,
+      });
+      const sourceKey = `email:${holder.id}`;
+      const [capture] = await q
+        .insert(shipmentSourceCapture)
+        .values({
+          sourceKey,
+          checksum,
+          emailId: holder.id,
+          actorUserId: ctx.actor.userId,
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", holder.shortcode),
+            checksum,
+          },
+        })
+        .returning();
+      const [pkg] = await q
+        .insert(shipmentSourcePackage)
+        .values({
+          sourceKey,
+          packageKey: "pkg-1",
+          shipmentId: matched.id,
+        })
+        .returning();
+      await q.insert(shipmentObservation).values({
+        shipmentId: matched.id,
+        sourceCaptureId: capture!.id,
+        sourceKey,
+        sourcePackageId: pkg!.id,
+        occurrenceKey: "occ-1",
+        fingerprint: "fp-syn-parcel-1",
+        event: {
+          sourceEventKey: null,
+          kind: "in_transit",
+          time: { kind: "date", value: "2026-06-10" },
+          timeBasis: "stated_event",
+          rawStatus: "In transit",
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: orderNumber,
+        },
+        firstSeenAt: new Date("2026-06-10T10:00:00Z"),
+        lastSeenAt: new Date("2026-06-10T10:00:00Z"),
+      });
+
+      expect(await check()).toBe(scenario === "current" ? "pass" : "gap");
+      if (scenario !== "current") return;
+      for (const status of ["pending", "excluded", "unsettled"] as const) {
+        await q.update(email).set({ status }).where(eq(email.id, holder.id));
+        expect(await check()).toBe("gap");
+      }
+    },
+  );
 
   // The historical JSON containment contract includes explicit JSON null,
   // ignores missing keys/scalars, and fences by live completed Run ownership.
