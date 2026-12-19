@@ -176,9 +176,9 @@ export type PageBundle = {
   headings?: string[];
   links: BundleLink[];
   candidateImageUrls: string[];
-  /** Top ranked candidate image metadata for the popup's debug inspector. */
-  candidateImageDebug?: {
-    url: string;
+  /** Same order as candidateImageUrls. Join before stripping variant queries. */
+  candidateImageMetadata?: {
+    alt?: string;
     width: number;
     height: number;
     source: string;
@@ -1424,22 +1424,21 @@ export function compactPageBundle(limits: {
     return out;
   };
 
-  const readImages = (): {
-    urls: string[];
-    debug: { url: string; width: number; height: number; source: string }[];
-  } => {
-    const images: string[] = [];
-    const debug: {
-      url: string;
-      width: number;
-      height: number;
-      source: string;
-    }[] = [];
+  const readImages = () => {
+    const images = new Map<
+      string,
+      NonNullable<PageBundle["candidateImageMetadata"]>[number]
+    >();
     const addImage = (
       raw: unknown,
-      meta: { width?: number; height?: number; source?: string } = {},
+      meta: {
+        width?: number;
+        height?: number;
+        source?: string;
+        alt?: string;
+      } = {},
     ) => {
-      if (typeof raw !== "string" || images.length >= 8) return;
+      if (typeof raw !== "string") return;
       const url = safeUrl(raw, true);
       if (!url) return;
       try {
@@ -1447,20 +1446,17 @@ export function compactPageBundle(limits: {
       } catch {
         return;
       }
-      if (!images.includes(url)) {
-        images.push(url);
-        if (debug.length < 6) {
-          const sanitized = safeUrl(raw, false);
-          if (sanitized) {
-            debug.push({
-              url: sanitized,
-              width: meta.width ?? 0,
-              height: meta.height ?? 0,
-              source: meta.source ?? "meta",
-            });
-          }
-        }
-      }
+      const prior = images.get(url);
+      if (!prior && images.size >= 8) return;
+      // A metadata candidate can also appear in the rendered gallery.
+      // Keep the original rank and enrich only an exact URL match.
+      if (prior && (!meta.width || prior.width)) return;
+      images.set(url, {
+        width: meta.width ?? 0,
+        height: meta.height ?? 0,
+        source: prior?.source ?? meta.source ?? "meta",
+        ...(meta.alt ? { alt: sliceSafe(clean(meta.alt), 300) } : {}),
+      });
     };
     addImage(openGraphImages[0], { source: "og" });
     const ldImages = (node: unknown, depth = 0) => {
@@ -1617,9 +1613,10 @@ export function compactPageBundle(limits: {
       addImage(image.currentSrc || image.src, {
         width: image.naturalWidth,
         height: image.naturalHeight,
+        alt: image.alt,
         source: "dom",
       });
-    return { urls: images, debug };
+    return { urls: [...images.keys()], metadata: [...images.values()] };
   };
 
   const escapeHtml = (value: string) =>
@@ -3571,7 +3568,8 @@ export function compactPageBundle(limits: {
       ? readEvidenceDocument(orderCandidates)
       : null;
 
-  const imageResult = mode === "probe" ? { urls: [], debug: [] } : readImages();
+  const imageResult =
+    mode === "probe" ? { urls: [], metadata: [] } : readImages();
   const headings = readHeadings();
   const lines = ordersPossible ? readLines() : [];
   const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
@@ -3898,7 +3896,7 @@ export function compactPageBundle(limits: {
     links,
     ...(counts && { navigationDiagnostics: counts }),
     candidateImageUrls: imageResult.urls,
-    candidateImageDebug: imageResult.debug,
+    candidateImageMetadata: imageResult.metadata,
     identifiers,
     ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),
     ...(offer.currency ? { pageCurrency: offer.currency } : {}),
