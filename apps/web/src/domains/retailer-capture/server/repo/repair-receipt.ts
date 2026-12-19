@@ -123,7 +123,14 @@ export async function observedReceiptSources(
  AND m."contentObjectKey" IS NOT NULL AND m."hasRetainedText" AND (m."vendorId" IS NULL OR m."vendorId"=${target.vendorId})
  AND NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
  AND NOT EXISTS (${emailPurchaseAssociationsSql(true, "ignore")})
- AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."vendorId"=${target.vendorId} AND ${notDeleted("p")} AND ${matchingOrderIdSql(sql`p."orderId"`, sql`k.key`)} AND p."vendorAccountId" IS DISTINCT FROM ${target.vendorAccountId})
+ AND NOT EXISTS (
+   SELECT 1 FROM ${purchase}
+   WHERE ${purchase.vendorId}=${target.vendorId} AND ${notDeleted("Purchase")}
+   AND ${matchingOrderIdSql(purchase.orderId, sql`k.key`)}
+   AND (${purchase.vendorAccountId}=${target.vendorAccountId}
+     AND ${memberOwnsPurchase(member)}
+     AND ${purchaseWindow(target.reconciliation) ?? sql`true`}) IS NOT TRUE
+ )
  ORDER BY k.key, "Email".shortcode`);
   const matches = [];
   for (const row of rows.rows) {

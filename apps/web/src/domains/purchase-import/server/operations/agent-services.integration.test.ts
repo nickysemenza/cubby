@@ -4606,6 +4606,27 @@ describe("non-agent host service authority", () => {
     expect((await read()).isError).toBe(true);
     await replaceScope(target);
     expect((await read()).structuredContent).toMatchObject(pair);
+    const foreign = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other party",
+    });
+    const setPurchase = (
+      date: string,
+      purchaserOverrideId: LedgerPartyId | null,
+    ) =>
+      db
+        .update(purchase)
+        .set({ orderId: "70003", date, purchaserOverrideId })
+        .where(eq(purchase.id, order.id));
+    await setPurchase("2026-09-30", null);
+    expect((await read()).isError).toBe(true);
+    expect((await context()).structuredContent).not.toHaveProperty(
+      "vendorAccount.unlinkedReceipts",
+    );
+    await setPurchase("2026-10-05", foreign.id);
+    expect((await read()).isError).toBe(true);
+    await setPurchase("2026-10-05", null);
+    expect((await read()).structuredContent).toMatchObject(pair);
     expect((await read({ orderId: "700030" })).isError).toBe(true);
     expect((await read({ emailShortcode: other.shortcode })).isError).toBe(
       true,
