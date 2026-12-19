@@ -95,8 +95,8 @@ export function buildIngredientNetworkView(
   };
 
   const summary = capped
-    ? `Showing top ${canvasEdges.length} of ${sortedEdges.length} strongest co-occurrence connections across ${canvasNodes.length} ingredients (all pairs listed below). Node size shows recipe count; line thickness shows shared recipes.`
-    : `${canvasNodes.length} ingredients, ${canvasEdges.length} co-occurrence connections. Node size shows recipe count; line thickness shows shared recipes.`;
+    ? `Showing the ${canvasEdges.length} strongest connections across ${canvasNodes.length} ingredients. All ${sortedEdges.length} pairs are listed below. Node size shows recipe count. Thicker lines mean more shared recipes.`
+    : `${canvasNodes.length} ingredients, ${canvasEdges.length} co-occurrence connections. Node size shows recipe count. Thicker lines mean more shared recipes.`;
 
   return { data, summary, sortedEdges, nodeNameById, capped };
 }
@@ -119,44 +119,64 @@ function NetworkGraph({
         summary="Ingredients and shared recipes"
         className="border-t border-border p-2"
       >
-        <nav
-          aria-label="Connected ingredients"
-          className="flex flex-wrap gap-2 py-2 text-xs"
-        >
-          {nodes.map((node) => (
-            <EntityRefLink
-              key={node.id}
-              entity="ingredient"
-              id={node.id}
-              name={node.name}
-              qualifier={`(${node.recipeCount})`}
-            />
-          ))}
-        </nav>
-        <ul className="max-h-64 space-y-2 overflow-auto">
-          {sortedEdges.map((edge) => (
-            <li key={`${edge.source}-${edge.target}`}>
-              <span className="font-medium">
-                {nodeNameById.get(edge.source)} +{" "}
-                {nodeNameById.get(edge.target)}
-              </span>
-              {": "}
-              {countLabel(edge.weight, "recipe")}
-              <ul className="pl-3">
-                {edge.recipes.map((recipe) => (
-                  <li key={recipe.id}>
-                    <EntityRefLink
-                      entity="recipe"
-                      id={recipe.id}
-                      name={recipe.name}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </li>
-          ))}
-        </ul>
+        <IngredientPairs
+          nodes={nodes}
+          sortedEdges={sortedEdges}
+          nodeNameById={nodeNameById}
+        />
       </Disclosure>
     </div>
+  );
+}
+
+// Defer creating recipe links for the full network until the disclosure opens.
+function IngredientPairs({
+  nodes,
+  sortedEdges,
+  nodeNameById,
+}: {
+  nodes: readonly IngredientNode[];
+  sortedEdges: readonly IngredientEdge[];
+  nodeNameById: ReadonlyMap<IngredientNode["id"], string>;
+}) {
+  return (
+    <>
+      <nav
+        aria-label="Connected ingredients"
+        className="flex flex-wrap gap-2 py-2 text-xs"
+      >
+        {nodes.map((node) => (
+          <EntityRefLink
+            key={node.id}
+            entity="ingredient"
+            id={node.id}
+            name={node.name}
+            qualifier={`(${node.recipeCount})`}
+          />
+        ))}
+      </nav>
+      <ul className="max-h-64 space-y-2 overflow-auto">
+        {sortedEdges.map((edge) => (
+          <li key={`${edge.source}-${edge.target}`}>
+            <span className="font-medium">
+              {nodeNameById.get(edge.source)} + {nodeNameById.get(edge.target)}
+            </span>
+            {": "}
+            {countLabel(edge.weight, "recipe")}
+            <ul className="pl-3">
+              {edge.recipes.map((recipe) => (
+                <li key={recipe.id}>
+                  <EntityRefLink
+                    entity="recipe"
+                    id={recipe.id}
+                    name={recipe.name}
+                  />
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

@@ -81,6 +81,7 @@ describe("buildIngredientNetworkView", () => {
     // n0 only participates in the weight-2 edge so it is excluded from the capped canvas.
     expect(view.data.nodes.map((node) => node.id)).not.toContain(n0.id);
     expect(view.sortedEdges).toHaveLength(4);
-    expect(view.summary).toContain("Showing top 2 of 4 strongest");
+    expect(view.summary).toContain("All 4 pairs");
+    expect(view.summary).toContain("Showing the 2 strongest connections");
   });
 });

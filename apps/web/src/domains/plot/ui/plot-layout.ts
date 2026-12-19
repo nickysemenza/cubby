@@ -125,7 +125,7 @@ export function shareLayoutUnavailableReason(
   if (!drawn.every((s) => s.additive))
     return "These values do not add up to a whole (averages or percentiles)";
   if (hasSignedValues(drawn, negativeKeys))
-    return "Shares require nonnegative values (credits or negative amounts present)";
+    return "Shares require nonnegative values. Some values are plotted below zero.";
   return "Shares are unavailable for these series";
 }
 
