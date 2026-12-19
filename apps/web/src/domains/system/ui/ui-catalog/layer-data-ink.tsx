@@ -56,6 +56,16 @@ import {
   SpendTrend,
 } from "~/ui/data-ink/kit";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
+import { HierarchicalSheet } from "~/ui/data-ink/matrix/hierarchical-sheet";
+import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
+import {
+  flattenMatrixTree,
+  type MatrixTreeNode,
+} from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  RelationalMatrix,
+  type RelationalMatrixSelection,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { NetworkChart } from "~/ui/data-ink/network-chart";
@@ -1615,6 +1625,187 @@ function DateRangeShortcutsSpecimen() {
   );
 }
 
+const MATRIX_SAMPLE_NODES: MatrixTreeNode<{
+  name: string;
+  count: number;
+  net: number;
+  mappedCol: string;
+  splits: Record<string, number>;
+}>[] = [
+  {
+    id: "food",
+    parentId: null,
+    data: {
+      name: "Food",
+      count: 142,
+      net: 2420,
+      mappedCol: "groceries",
+      splits: { groceries: 2180, coffee: 240 },
+    },
+  },
+  {
+    id: "produce",
+    parentId: "food",
+    data: {
+      name: "Produce",
+      count: 68,
+      net: 1140,
+      mappedCol: "groceries",
+      splits: { groceries: 1140 },
+    },
+  },
+  {
+    id: "beans",
+    parentId: "food",
+    data: {
+      name: "Coffee beans",
+      count: 14,
+      net: 240,
+      mappedCol: "coffee",
+      splits: { coffee: 210, groceries: 30 },
+    },
+  },
+  {
+    id: "household",
+    parentId: null,
+    data: {
+      name: "Household",
+      count: 46,
+      net: 680,
+      mappedCol: "supplies",
+      splits: { supplies: 560, groceries: 120 },
+    },
+  },
+];
+
+function HierarchicalSheetSpecimen() {
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(["food"]),
+  );
+  const [detailRowId, setDetailRowId] = useState<string | null>("beans");
+  const rows = useMemo(
+    () => flattenMatrixTree(MATRIX_SAMPLE_NODES, { expandedIds: expanded }),
+    [expanded],
+  );
+  return (
+    <HierarchicalSheet
+      ariaLabel="Sample category sheet"
+      rows={rows}
+      treeColumnHeader="Hierarchy"
+      renderTreeCell={(row) => row.data.name}
+      onToggleExpand={(id) =>
+        setExpanded((current) => {
+          const next = new Set(current);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        })
+      }
+      selectedRowId={detailRowId}
+      expandedDetailRowId={detailRowId}
+      onRowClick={(row) =>
+        setDetailRowId((current) => (current === row.id ? null : row.id))
+      }
+      columns={[
+        {
+          id: "count",
+          header: "Items",
+          align: "right",
+          cell: (row) => row.data.count,
+        },
+        {
+          id: "net",
+          header: "Net",
+          align: "right",
+          cell: (row) => formatCurrency(row.data.net, 2, { fixedCents: true }),
+        },
+      ]}
+      renderRowDetail={(row) => (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span>
+            Inline detail drawer for <strong>{row.data.name}</strong>
+          </span>
+          <span className="font-mono text-muted-foreground tabular-nums">
+            {formatCurrency(row.data.net, 2, { fixedCents: true })}
+          </span>
+        </div>
+      )}
+      footer={
+        <>
+          <span>Total: {formatCurrency(3100, 2, { fixedCents: true })}</span>
+          <span>Click any row to toggle its inline drawer</span>
+        </>
+      }
+    />
+  );
+}
+
+function RelationalMatrixSpecimen() {
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(["food"]),
+  );
+  const [selection, setSelection] = useState<RelationalMatrixSelection>({
+    rowId: "household",
+    columnKey: "groceries",
+  });
+  const rows = useMemo(
+    () => flattenMatrixTree(MATRIX_SAMPLE_NODES, { expandedIds: expanded }),
+    [expanded],
+  );
+  const columns: { key: string; data: { label: string } }[] = [
+    { key: "groceries", data: { label: "Groceries" } },
+    { key: "coffee", data: { label: "Coffee" } },
+    { key: "supplies", data: { label: "Supplies" } },
+  ];
+
+  return (
+    <div className="space-y-3">
+      <RelationalMatrix
+        cornerLabel="Item category"
+        rows={rows}
+        columns={columns}
+        leadingColumns={[
+          {
+            key: "items",
+            header: "Items",
+            align: "right",
+            cell: (row) => row.data.count,
+          },
+        ]}
+        renderRowHeader={(row) => row.data.name}
+        onToggleRowExpand={(id) =>
+          setExpanded((current) => {
+            const next = new Set(current);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          })
+        }
+        renderColumnHeader={(col) => col.data.label}
+        getCell={(row, col) => {
+          const amount = row.data.splits[col.key];
+          if (!amount) return null;
+          return {
+            content: formatCurrency(amount, 0),
+            tone: row.data.mappedCol === col.key ? "positive" : "warning",
+          };
+        }}
+        selection={selection}
+        onSelect={setSelection}
+      />
+      <MatrixSlicePanel
+        title={`Slice: ${selection.rowId ?? "All rows"} × ${selection.columnKey ?? "All columns"}`}
+        onClose={() => setSelection({ rowId: null, columnKey: null })}
+      >
+        <p className="text-xs text-muted-foreground">
+          Green cells match the configured mapping; amber cells highlight actual
+          spend landing in another bucket.
+        </p>
+      </MatrixSlicePanel>
+    </div>
+  );
+}
+
 export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "entity-table": EntityTableSpecimen,
   "data-table-pagination": DataTablePaginationSpecimen,
@@ -1642,6 +1833,8 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "meter-bar": MeterBarSpecimen,
   "nutrition-bars": NutritionBarsSpecimen,
   "cross-tab-table": CrossTabTableSpecimen,
+  "hierarchical-sheet": HierarchicalSheetSpecimen,
+  "relational-matrix": RelationalMatrixSpecimen,
   "dependency-graph": DependencyGraphSpecimen,
   "network-chart": NetworkChartSpecimen,
   "tree-outline": TreeOutlineSpecimen,

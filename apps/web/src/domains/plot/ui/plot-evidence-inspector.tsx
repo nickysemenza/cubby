@@ -49,6 +49,7 @@ import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -428,6 +429,148 @@ function PlotEvidencePanel({
         </SidePanelSection>
       )}
     </SidePanel>
+  );
+}
+
+/**
+ * Inline bottom-docked variant of `PlotEvidenceInspector` built on the shared
+ * `MatrixSlicePanel` primitive — pairs with any 2D matrix so clicking a cell
+ * shows its underlying records directly below the grid.
+ */
+export function PlotEvidenceSlice({
+  selection,
+  onClose,
+  actions,
+  requests,
+  scopeLabel,
+  className,
+}: {
+  selection: PlotEvidenceSelection;
+  onClose: () => void;
+  actions?: ReactNode;
+  requests?: readonly PlotSeriesRequest[];
+  scopeLabel?: string;
+  className?: string;
+}) {
+  const tokens = useChartTokens();
+  const { series, bucket, value, range } = selection;
+  const style = resolvePlotSeriesStyle(series, tokens);
+
+  const resolvedRequestFilters = useMemo(
+    () =>
+      selection.requestFilters ??
+      findRequestFiltersForSeries(requests, series.requestId),
+    [requests, selection.requestFilters, series.requestId],
+  );
+
+  const plan = useMemo(
+    () =>
+      resolvePlotEvidencePlan({
+        series,
+        bucket,
+        range,
+        windowRange: selection.windowRange,
+        granularity: selection.granularity,
+        siblingSeries: selection.siblingSeries,
+        requestFilters: resolvedRequestFilters,
+      }),
+    [
+      bucket,
+      range,
+      resolvedRequestFilters,
+      selection.granularity,
+      selection.siblingSeries,
+      selection.windowRange,
+      series,
+    ],
+  );
+
+  const scopeChips = useMemo(
+    () => describeActiveScopeChips(series, plan),
+    [plan, series],
+  );
+
+  const periodText =
+    plan.kind === "expense_rows" && plan.isCumulative && plan.cumulativeThrough
+      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (through ${formatCalendarDay(plan.cumulativeThrough, "dateShort")})`
+      : bucket
+        ? `${bucket.label}${bucket.isPartial ? " (so far)" : ""}`
+        : formatHumanDateRange(range.start, range.end);
+
+  return (
+    <MatrixSlicePanel
+      className={className}
+      title={
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <ChartSwatch
+            color={style.color}
+            pattern={style.pattern ?? undefined}
+          />
+          <span className="truncate">{seriesDisplayLabel(series)}</span>
+        </span>
+      }
+      badges={
+        <>
+          <Badge
+            variant="secondary"
+            size="sm"
+            className="font-mono tabular-nums"
+          >
+            {formatPlotValue(value, series.unit)}
+          </Badge>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {periodText}
+          </span>
+          <PlotSeriesRoleBadge series={series} />
+        </>
+      }
+      onClose={onClose}
+    >
+      <div className="-mx-4 -mb-4">
+        {plan.kind === "expense_rows" ? (
+          <ExpenseRowsEvidence
+            plan={plan}
+            scopeChips={scopeChips}
+            scopeLabel={scopeLabel}
+            actions={actions}
+          />
+        ) : plan.kind === "shipment_rows" ? (
+          <ShipmentRowsEvidence
+            plan={plan}
+            scopeChips={scopeChips}
+            scopeLabel={scopeLabel}
+            actions={actions}
+          />
+        ) : plan.kind === "health_readings" ? (
+          <HealthReadingsEvidence
+            plan={plan}
+            series={series}
+            scopeChips={scopeChips}
+            scopeLabel={scopeLabel}
+            actions={actions}
+          />
+        ) : plan.kind === "coaching_days" ? (
+          <CoachingDaysEvidence
+            plan={plan}
+            series={series}
+            scopeChips={scopeChips}
+            scopeLabel={scopeLabel}
+            actions={actions}
+          />
+        ) : plan.kind === "entity_drill" ? (
+          <PlotDrillEvidence
+            drill={plan.drill}
+            range={plan.effectiveRange}
+            countNoun={series.countNoun}
+            actions={actions}
+          />
+        ) : (
+          <p className="px-4 pb-4 text-xs text-muted-foreground">
+            {plan.reason}
+          </p>
+        )}
+      </div>
+    </MatrixSlicePanel>
   );
 }
 

@@ -360,6 +360,25 @@ const SPECIMEN_SPECS = {
     "nutrition-bars",
     "cross-tab-table",
     [
+      "hierarchical-sheet",
+      "Hierarchical sheet",
+      {
+        files: ["ui/data-ink/matrix/hierarchical-sheet.tsx"],
+        note: "Expandable tree-spreadsheet with inline detail drawers.",
+      },
+    ],
+    [
+      "relational-matrix",
+      "Relational matrix & slice panel",
+      {
+        files: [
+          "ui/data-ink/matrix/relational-matrix.tsx",
+          "ui/data-ink/matrix/matrix-slice-panel.tsx",
+        ],
+        note: "Collapsible tree rows against grouped or flat columns with semantic cell tones and docked slice inspection.",
+      },
+    ],
+    [
       "dependency-graph",
       "Dependency graph",
       {
