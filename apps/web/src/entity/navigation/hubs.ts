@@ -165,6 +165,13 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       entityList("project", "/projects"),
       {
+        to: "/projects/matrix",
+        label: "Matrix",
+        name: "Project matrix",
+        icon: GridIcon,
+        aliases: ["Projects by trade", "Projects by vendor", "Project pivot"],
+      },
+      {
         to: "/projects/graph",
         label: "Graph",
         name: "Projects & tasks graph",

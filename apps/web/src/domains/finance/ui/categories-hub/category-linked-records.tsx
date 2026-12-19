@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
   ProductCategoryShortcode,
   SpendingCategoryShortcode,
@@ -7,7 +8,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
-import { ProductCategoryClassification } from "~/domains/finance/ui/spending-classification-review";
+import {
+  ExpenseItemDetailReview,
+  ProductCategoryClassification,
+} from "~/domains/finance/ui/spending-classification-review";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityDetailFor } from "~/entity/entity-detail";
@@ -18,6 +22,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
@@ -67,20 +72,34 @@ function QuerySliceState<T>({
   );
 }
 
+interface SuggestedSpendingCategory {
+  id: SpendingCategoryShortcode;
+  name?: string | null;
+  emoji?: string | null;
+}
+
 function ExpensesSliceTab({
   items,
+  totalCount,
   isPending,
   isError,
   error,
   onRetry,
   workspace,
+  reclassifyOpen,
+  onReclassifyOpenChange,
+  suggestedExpenseCategory,
 }: {
   items: readonly ListRowOf<"expense">[] | undefined;
+  totalCount: number | undefined;
   isPending: boolean;
   isError: boolean;
   error: unknown;
   onRetry: () => void;
   workspace: CategoryWorkspaceData;
+  reclassifyOpen: boolean;
+  onReclassifyOpenChange: (open: boolean) => void;
+  suggestedExpenseCategory?: SuggestedSpendingCategory | null;
 }) {
   return (
     <QuerySliceState
@@ -91,56 +110,86 @@ function ExpensesSliceTab({
       loadingLabel="Loading linked expenses…"
       items={items}
       render={(rows) => (
-        <StaticTable
-          rows={rows}
-          rowKey={(row) => row.id}
-          emptyMessage="No expenses match this category slice."
-          columns={[
-            {
-              id: "date",
-              header: "Date",
-              cell: (row) =>
-                row.date ? <DateDisplay start={row.date} /> : "—",
-            },
-            {
-              id: "expense",
-              header: "Expense",
-              cell: (row) => (
-                <EntityRefLink entity="expense" id={row.id} name={row.name} />
-              ),
-            },
-            {
-              id: "spendingCategory",
-              header: "Spending category",
-              cell: (row) => {
-                const spcId = fieldValueOf(row.fields.spendingCategoryId);
-                if (!spcId) {
-                  return (
-                    <Badge variant="destructive" size="xs">
-                      Unclassified
-                    </Badge>
-                  );
-                }
-                const spc = workspace.spendingById.get(spcId);
-                return (
-                  <EntityRefLink
-                    entity="spendingCategory"
-                    id={spcId}
-                    name={spc?.name}
-                  />
-                );
+        <Stack gap="sm">
+          {rows.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Description className="text-xs">
+                {totalCount != null && totalCount > rows.length
+                  ? `Showing the latest ${rows.length} of ${totalCount} matching expenses. Open Ledger to review all ${totalCount}.`
+                  : `${rows.length} matching ${rows.length === 1 ? "expense" : "expenses"}`}
+              </Description>
+              <Button
+                type="button"
+                size="xs"
+                variant={reclassifyOpen ? "secondary" : "outline"}
+                onClick={() => onReclassifyOpenChange(!reclassifyOpen)}
+              >
+                {reclassifyOpen
+                  ? "Hide reclassify"
+                  : `Reclassify ${rows.length} shown`}
+              </Button>
+            </div>
+          )}
+          {reclassifyOpen && rows.length > 0 && (
+            <div className="rounded-md border border-border bg-muted/20 p-3">
+              <ExpenseItemDetailReview
+                canReset
+                expenseIds={rows.map((row) => row.id)}
+                suggestedCategory={suggestedExpenseCategory}
+              />
+            </div>
+          )}
+          <StaticTable
+            rows={rows}
+            rowKey={(row) => row.id}
+            emptyMessage="No expenses match this category slice."
+            columns={[
+              {
+                id: "date",
+                header: "Date",
+                cell: (row) =>
+                  row.date ? <DateDisplay start={row.date} /> : "—",
               },
-            },
-            {
-              id: "cost",
-              header: "Amount",
-              headClassName: "text-right",
-              cellClassName: "text-right font-mono tabular-nums",
-              cell: (row) =>
-                row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
-            },
-          ]}
-        />
+              {
+                id: "expense",
+                header: "Expense",
+                cell: (row) => (
+                  <EntityRefLink entity="expense" id={row.id} name={row.name} />
+                ),
+              },
+              {
+                id: "spendingCategory",
+                header: "Spending category",
+                cell: (row) => {
+                  const spcId = fieldValueOf(row.fields.spendingCategoryId);
+                  if (!spcId) {
+                    return (
+                      <Badge variant="destructive" size="xs">
+                        Unclassified
+                      </Badge>
+                    );
+                  }
+                  const spc = workspace.spendingById.get(spcId);
+                  return (
+                    <EntityRefLink
+                      entity="spendingCategory"
+                      id={spcId}
+                      name={spc?.name}
+                    />
+                  );
+                },
+              },
+              {
+                id: "cost",
+                header: "Amount",
+                headClassName: "text-right",
+                cellClassName: "text-right font-mono tabular-nums",
+                cell: (row) =>
+                  row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
+              },
+            ]}
+          />
+        </Stack>
       )}
     />
   );
@@ -412,9 +461,11 @@ function VendorsSliceTab({
 function CategoryEditSliceTab({
   productCategoryId,
   spendingCategoryId,
+  suggestedMappingCategory,
 }: {
   productCategoryId?: ProductCategoryShortcode | null;
   spendingCategoryId?: SpendingCategoryShortcode | null;
+  suggestedMappingCategory?: SuggestedSpendingCategory | null;
 }) {
   const productDetailQuery = useQuery({
     ...entityDetailFor("productCategory").queryOptions(
@@ -443,7 +494,10 @@ function CategoryEditSliceTab({
           />
         )}
         {productDetailQuery.data && (
-          <ProductCategoryClassification record={productDetailQuery.data} />
+          <ProductCategoryClassification
+            record={productDetailQuery.data}
+            suggestedCategory={suggestedMappingCategory}
+          />
         )}
       </Stack>
     );
@@ -485,12 +539,36 @@ export function CategoryLinkedRecords({
   target,
   workspace,
   initialTab = "expenses",
+  activeTab,
+  onTabChange,
+  reclassifyOpen: controlledReclassifyOpen,
+  onReclassifyOpenChange,
+  suggestedMappingCategory,
+  suggestedExpenseCategory,
 }: {
   target: CategorySliceTarget;
   workspace: CategoryWorkspaceData;
   initialTab?: LinkedRecordsTab;
+  activeTab?: LinkedRecordsTab;
+  onTabChange?: (tab: LinkedRecordsTab) => void;
+  reclassifyOpen?: boolean;
+  onReclassifyOpenChange?: (open: boolean) => void;
+  suggestedMappingCategory?: SuggestedSpendingCategory | null;
+  suggestedExpenseCategory?: SuggestedSpendingCategory | null;
 }) {
-  const [tab, setTab] = useState<LinkedRecordsTab>(initialTab);
+  const [uncontrolledTab, setUncontrolledTab] =
+    useState<LinkedRecordsTab>(initialTab);
+  const [uncontrolledReclassify, setUncontrolledReclassify] = useState(false);
+  const tab = activeTab ?? uncontrolledTab;
+  const setTab = (next: LinkedRecordsTab) => {
+    setUncontrolledTab(next);
+    onTabChange?.(next);
+  };
+  const reclassifyOpen = controlledReclassifyOpen ?? uncontrolledReclassify;
+  const setReclassifyOpen = (next: boolean) => {
+    setUncontrolledReclassify(next);
+    onReclassifyOpenChange?.(next);
+  };
   const { productCategoryId, spendingCategoryId, uncategorizedSpending } =
     target;
   const hasSpendingScope = Boolean(spendingCategoryId || uncategorizedSpending);
@@ -667,7 +745,9 @@ export function CategoryLinkedRecords({
                     spendingCategory: spendingCategoryId,
                     includeSubSpendingCategories: "true",
                   }
-                : {}),
+                : uncategorizedSpending
+                  ? { spendingCategory: FILTER_NONE }
+                  : {}),
               view: "table",
             }}
             className="inline-flex items-center gap-1 text-link hover:underline"
@@ -681,11 +761,15 @@ export function CategoryLinkedRecords({
       <TabsContent value="expenses" className="mt-2">
         <ExpensesSliceTab
           items={expensesQuery.data?.items}
+          totalCount={expensesQuery.data?.meta.totalCount}
           isPending={expensesQuery.isPending}
           isError={expensesQuery.isError}
           error={expensesQuery.error}
           onRetry={() => void expensesQuery.refetch()}
           workspace={workspace}
+          reclassifyOpen={reclassifyOpen}
+          onReclassifyOpenChange={setReclassifyOpen}
+          suggestedExpenseCategory={suggestedExpenseCategory}
         />
       </TabsContent>
 
@@ -742,6 +826,7 @@ export function CategoryLinkedRecords({
           <CategoryEditSliceTab
             productCategoryId={productCategoryId}
             spendingCategoryId={spendingCategoryId}
+            suggestedMappingCategory={suggestedMappingCategory}
           />
         </TabsContent>
       )}

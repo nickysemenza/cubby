@@ -93,7 +93,7 @@ const noValue = sqlEnumConstant(
 const ROW_LIMIT = 200;
 const MONTH_COLUMN_LIMIT = 24;
 const CELL_LIMIT = 1_000;
-const CATEGORY_MATRIX_CELL_LIMIT = 5_000;
+const PIVOT_MATRIX_CELL_LIMIT = 5_000;
 
 type Dimension = ExpenseAnalyzeRowDimension | ExpenseAnalyzeColumnDimension;
 type AggregateRow = {
@@ -164,7 +164,6 @@ const dimensionSpecs = {
   }
 >;
 
-type DirectDimension = Exclude<Dimension, "project" | "vendor">;
 type Rollup = ExpenseAnalyzeSpendingCategoryRollup;
 
 const rollsUp = (dimension: Dimension | null | undefined, rollup: Rollup) =>
@@ -290,9 +289,6 @@ const bucketFilter = (
   }
   return filter;
 };
-
-const dimensionColumns = (dimension: DirectDimension, rollup: Rollup) =>
-  dimensionSpecFor(dimension, rollup);
 
 const isAllocatedDimension = (dimension: Dimension) =>
   dimension === "project" ||
@@ -465,7 +461,7 @@ function groupedCellsQuery(
   rollup: Rollup = "none",
 ) {
   const row = dimensionSpecFor(rowDimension, rollup);
-  const column = dimensionColumns(columnDimension, rollup);
+  const column = dimensionSpecFor(columnDimension, rollup);
   if (
     isAllocatedDimension(rowDimension) ||
     isAllocatedDimension(columnDimension)
@@ -513,7 +509,13 @@ function groupedCellsQuery(
       and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
     )
     .leftJoin(vendor, and(eq(charge.vendorId, vendor.id), notDeleted(vendor)))
-    .where(row.relation === "expense" ? where : and(where, isNotNull(row.key)))
+    .where(
+      and(
+        where,
+        row.relation !== "expense" ? isNotNull(row.key) : undefined,
+        column.relation !== "expense" ? isNotNull(column.key) : undefined,
+      ),
+    )
     .groupBy(row.key, column.key)
     .orderBy(row.key, column.key);
 }
@@ -937,11 +939,12 @@ const analysisLimitResult = (
       observedAtLeast: columnCount,
     };
   }
-  const isCategoryMatrix =
-    rowDimension === "productCategory" &&
-    columnDimension === "spendingCategory";
-  const effectiveCellLimit = isCategoryMatrix
-    ? CATEGORY_MATRIX_CELL_LIMIT
+  const isPivotMatrix =
+    (rowDimension === "productCategory" &&
+      columnDimension === "spendingCategory") ||
+    (rowDimension === "project" && columnDimension != null);
+  const effectiveCellLimit = isPivotMatrix
+    ? PIVOT_MATRIX_CELL_LIMIT
     : CELL_LIMIT;
   if (
     cellCount > effectiveCellLimit &&

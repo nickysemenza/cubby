@@ -25,9 +25,14 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { CategoryLinkedRecords } from "./category-linked-records";
 import {
+  CategoryLinkedRecords,
+  type LinkedRecordsTab,
+} from "./category-linked-records";
+import {
+  type CategoryWorkspaceData,
   type ProductCategoryRow,
+  type SpendingCategoryRow,
   UNCATEGORIZED_SPENDING_KEY,
   useCategoryWorkspaceData,
 } from "./use-category-workspace-data";
@@ -46,6 +51,162 @@ const GRANULARITY_OPTIONS = [
   { value: "roots", label: "Root groups" },
   { value: "all", label: "All spending" },
 ] as const;
+
+function CategoryMatrixSlice({
+  selectedCat,
+  selectedSpc,
+  isUncategorizedSelection,
+  isDivergedSelection,
+  workspace,
+  onClose,
+}: {
+  selectedCat: ProductCategoryRow | null;
+  selectedSpc: SpendingCategoryRow | null;
+  isUncategorizedSelection: boolean;
+  isDivergedSelection: boolean;
+  workspace: CategoryWorkspaceData;
+  onClose: () => void;
+}) {
+  const [sliceTab, setSliceTab] = useState<LinkedRecordsTab>("expenses");
+  const [reclassifyOpen, setReclassifyOpen] = useState(false);
+  const [proposeColumnMap, setProposeColumnMap] = useState(false);
+
+  const mappedTarget =
+    isDivergedSelection && selectedCat?.spendingCategoryMapping?.category
+      ? selectedCat.spendingCategoryMapping.category
+      : null;
+  const mappedSpcRow = mappedTarget
+    ? workspace.spendingById.get(mappedTarget.id)
+    : undefined;
+  const suggestedExpenseCategory = mappedTarget
+    ? {
+        id: mappedTarget.id,
+        name: mappedTarget.name,
+        emoji: mappedSpcRow
+          ? (fieldValueOf(mappedSpcRow.fields.emoji) ?? null)
+          : null,
+      }
+    : null;
+
+  const canRemapItemCategory = Boolean(
+    selectedCat &&
+    (isDivergedSelection ||
+      isUncategorizedSelection ||
+      workspace.hasProductGap(selectedCat)),
+  );
+
+  return (
+    <MatrixSlicePanel
+      title={
+        <span className="flex flex-wrap items-center gap-1.5">
+          {selectedCat ? (
+            <EntityRefLink
+              entity="productCategory"
+              id={selectedCat.id}
+              name={selectedCat.name}
+            />
+          ) : (
+            <Badge variant="secondary" size="sm">
+              All item categories
+            </Badge>
+          )}
+          <span aria-hidden="true" className="text-muted-foreground">
+            ×
+          </span>
+          {selectedSpc ? (
+            <EntityRefLink
+              entity="spendingCategory"
+              id={selectedSpc.id}
+              name={selectedSpc.name}
+            />
+          ) : isUncategorizedSelection ? (
+            <Badge variant="destructive" size="sm">
+              Unclassified
+            </Badge>
+          ) : (
+            <Badge variant="secondary" size="sm">
+              All spending categories
+            </Badge>
+          )}
+        </span>
+      }
+      badges={
+        <>
+          {mappedTarget && (
+            <Badge variant="warning" size="sm">
+              Configured map → {mappedTarget.name}
+            </Badge>
+          )}
+          {selectedCat && workspace.hasProductGap(selectedCat) && (
+            <Badge variant="warning" size="sm">
+              Unmapped item category
+            </Badge>
+          )}
+        </>
+      }
+      actions={
+        <>
+          {canRemapItemCategory && (
+            <Button
+              type="button"
+              size="xs"
+              variant={sliceTab === "edit" ? "secondary" : "outline"}
+              onClick={() => {
+                setReclassifyOpen(false);
+                setProposeColumnMap(Boolean(selectedSpc));
+                setSliceTab("edit");
+              }}
+            >
+              {selectedSpc ? `Map → ${selectedSpc.name}` : "Map item category"}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant={
+              sliceTab === "expenses" && reclassifyOpen
+                ? "secondary"
+                : "outline"
+            }
+            onClick={() => {
+              setSliceTab("expenses");
+              setReclassifyOpen((current) => !current);
+            }}
+          >
+            Reclassify expenses
+          </Button>
+        </>
+      }
+      onClose={onClose}
+    >
+      <CategoryLinkedRecords
+        target={{
+          productCategoryId: selectedCat?.id ?? null,
+          spendingCategoryId: selectedSpc?.id ?? null,
+          uncategorizedSpending: isUncategorizedSelection,
+        }}
+        workspace={workspace}
+        activeTab={sliceTab}
+        onTabChange={(next) => {
+          setSliceTab(next);
+          if (next !== "edit") setProposeColumnMap(false);
+        }}
+        reclassifyOpen={reclassifyOpen}
+        onReclassifyOpenChange={setReclassifyOpen}
+        suggestedMappingCategory={
+          proposeColumnMap && selectedSpc
+            ? {
+                id: selectedSpc.id,
+                name: selectedSpc.name,
+                emoji: fieldValueOf(selectedSpc.fields.emoji) ?? null,
+              }
+            : null
+        }
+        suggestedExpenseCategory={suggestedExpenseCategory}
+      />
+    </MatrixSlicePanel>
+  );
+}
 
 function CategoryMatrixWorkspace() {
   const workspace = useCategoryWorkspaceData();
@@ -436,62 +597,15 @@ function CategoryMatrixWorkspace() {
       )}
 
       {selection && (selection.rowId || selection.columnKey) && (
-        <MatrixSlicePanel
-          title={
-            <span className="flex flex-wrap items-center gap-1.5">
-              {selectedCat ? (
-                <EntityRefLink
-                  entity="productCategory"
-                  id={selectedCat.id}
-                  name={selectedCat.name}
-                />
-              ) : (
-                <Badge variant="secondary" size="sm">
-                  All item categories
-                </Badge>
-              )}
-              <span aria-hidden="true" className="text-muted-foreground">
-                ×
-              </span>
-              {selectedSpc ? (
-                <EntityRefLink
-                  entity="spendingCategory"
-                  id={selectedSpc.id}
-                  name={selectedSpc.name}
-                />
-              ) : isUncategorizedSelection ? (
-                <Badge variant="destructive" size="sm">
-                  Unclassified
-                </Badge>
-              ) : (
-                <Badge variant="secondary" size="sm">
-                  All spending categories
-                </Badge>
-              )}
-            </span>
-          }
-          badges={
-            isDivergedSelection &&
-            selectedCat?.spendingCategoryMapping?.category ? (
-              <Badge variant="warning" size="sm">
-                Configured map →{" "}
-                {selectedCat.spendingCategoryMapping.category.name}
-              </Badge>
-            ) : undefined
-          }
+        <CategoryMatrixSlice
+          key={`${selection.rowId ?? "*"}:${selection.columnKey ?? "*"}`}
+          selectedCat={selectedCat}
+          selectedSpc={selectedSpc}
+          isUncategorizedSelection={isUncategorizedSelection}
+          isDivergedSelection={isDivergedSelection}
+          workspace={workspace}
           onClose={() => setSelection(null)}
-        >
-          <CategoryLinkedRecords
-            key={`${selection.rowId ?? "*"}:${selection.columnKey ?? "*"}`}
-            target={{
-              productCategoryId: selectedCat?.id ?? null,
-              spendingCategoryId: selectedSpc?.id ?? null,
-              uncategorizedSpending: isUncategorizedSelection,
-            }}
-            workspace={workspace}
-            initialTab="expenses"
-          />
-        </MatrixSlicePanel>
+        />
       )}
     </Stack>
   );

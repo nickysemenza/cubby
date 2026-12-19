@@ -2,16 +2,19 @@ import type { WebSocket as WorkerSocket } from "@cloudflare/workers-types";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 
-import { setCfEnv } from "~/server/cf-env";
-
 import { PINNED_CHROME_EXTENSION_ORIGIN as origin } from "./capture-origin";
 import { sessionTokenHash } from "./doorbell-session-cache";
 
 it("exchanges a cached session for a single Capture upgrade and delivers the owner's ring", async () => {
+  // This pool is unreachable. A cached subscription needs no database.
+  vi.stubEnv("DATABASE_URL", "postgres://unused@127.0.0.1:1/unused");
+  // Earlier workers tests (e.g. agent-host alarm) may have cached a rejected
+  // `~/server/db` module evaluation without `DATABASE_URL`; reset first so
+  // `setCfEnv` and `handleDoorbellUpgrade` share one fresh module graph.
+  vi.resetModules();
+  const { setCfEnv } = await import("~/server/cf-env");
   setCfEnv(env);
   try {
-    // This pool is unreachable. A cached subscription needs no database.
-    vi.stubEnv("DATABASE_URL", "postgres://unused@127.0.0.1:1/unused");
     const { handleDoorbellUpgrade } = await import("./doorbell");
     const userId = crypto.randomUUID();
     const token = crypto.randomUUID();
