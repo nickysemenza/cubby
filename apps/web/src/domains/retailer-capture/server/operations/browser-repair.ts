@@ -198,6 +198,10 @@ import {
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
+import {
+  titleEvidenceTokenSet,
+  tokenSetCorroboratesTitle,
+} from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { reviewedProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
@@ -2315,22 +2319,6 @@ function isAsciiAlnum(code: number): boolean {
   return isAsciiDigit(code) || isAsciiLetter(code);
 }
 
-function extractAlnumTokens(text: string): string[] {
-  const lower = text.toLowerCase();
-  const out: string[] = [];
-  let start = -1;
-  for (let i = 0; i <= lower.length; i++) {
-    const alnum = i < lower.length && isAsciiAlnum(lower.charCodeAt(i));
-    if (alnum && start === -1) {
-      start = i;
-    } else if (!alnum && start !== -1) {
-      out.push(lower.slice(start, i));
-      start = -1;
-    }
-  }
-  return out;
-}
-
 function digitsOnlyFromText(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
@@ -2463,7 +2451,7 @@ async function collectRunObservedEvidence(
           productUrls.add(parsedLink);
           productLinks.push({
             url: parsedLink,
-            textTokens: new Set(extractAlnumTokens(link.label ?? "")),
+            textTokens: titleEvidenceTokenSet(link.label ?? ""),
           });
         }
       }
@@ -2490,7 +2478,7 @@ async function collectRunObservedEvidence(
       .slice(0, 600)
       .map((lower) => ({
         lower,
-        tokens: new Set(extractAlnumTokens(lower)),
+        tokens: titleEvidenceTokenSet(lower),
         gtinSpans: extractDigitGroupSpans(lower),
       }));
     const corpusParts: string[] = [
@@ -2511,7 +2499,7 @@ async function collectRunObservedEvidence(
       productUrls,
       productLinks,
       corpusLower,
-      corpusTokens: new Set(extractAlnumTokens(corpusLower)),
+      corpusTokens: titleEvidenceTokenSet(corpusLower),
       gtinSpans: extractDigitGroupSpans(corpusLower),
       rawIdentifierValues,
       gtinIdentifierValues,
@@ -2717,115 +2705,6 @@ type LineProductEvidence = {
   sku?: string;
   productUrl?: string;
 };
-
-const EXPENSE_TITLE_STOP_WORDS = new Set([
-  "a",
-  "an",
-  "as",
-  "at",
-  "by",
-  "of",
-  "on",
-  "or",
-  "to",
-  "the",
-  "and",
-  "for",
-  "with",
-  "from",
-  "pack",
-  "item",
-  "order",
-  "purchase",
-  "qty",
-]);
-
-const EXPENSE_TITLE_UNIT_TOKENS = new Set([
-  "oz",
-  "fl",
-  "ml",
-  "lb",
-  "lbs",
-  "kg",
-  "mg",
-  "qt",
-  "pt",
-  "ct",
-  "pk",
-  "pc",
-  "pcs",
-  "ea",
-  "in",
-  "ft",
-  "cm",
-  "mm",
-  "gb",
-  "tb",
-  "mb",
-  "count",
-  "size",
-]);
-
-function hasAsciiDigit(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    if (isAsciiDigit(text.charCodeAt(i))) return true;
-  }
-  return false;
-}
-
-function tokenSetCorroboratesTitle(
-  tokenSet: ReadonlySet<string>,
-  title: string,
-): boolean {
-  const uniqueTokens = [...new Set(extractAlnumTokens(title))];
-  const numericTokens: string[] = [];
-  const variantTokens: string[] = [];
-  const wordTokens: string[] = [];
-  for (const tok of uniqueTokens) {
-    if (hasAsciiDigit(tok)) {
-      numericTokens.push(tok);
-      continue;
-    }
-    if (EXPENSE_TITLE_UNIT_TOKENS.has(tok)) {
-      variantTokens.push(tok);
-      continue;
-    }
-    if (EXPENSE_TITLE_STOP_WORDS.has(tok)) continue;
-    if (tok.length === 1) {
-      variantTokens.push(tok);
-      continue;
-    }
-    if (tok.length >= 2) {
-      wordTokens.push(tok);
-    }
-  }
-  if (numericTokens.length === 0 && wordTokens.length === 0) {
-    return false;
-  }
-  // Require every quantity/model number, unit, and single-letter size/variant
-  // token independently of word overlap (blocks "12 oz" vs "16 oz", "5 lb" vs
-  // "5 kg", and "Size M" vs "Size L" without inflating the word denominator).
-  for (const numTok of numericTokens) {
-    if (!tokenSet.has(numTok)) return false;
-  }
-  for (const varTok of variantTokens) {
-    if (!tokenSet.has(varTok)) return false;
-  }
-  if (wordTokens.length === 0) return true;
-  // Evaluate distinguishing word tokens independently of shared quantities/units/sizes.
-  let hits = 0;
-  for (const tok of wordTokens) {
-    if (tokenSet.has(tok)) hits++;
-  }
-  const required =
-    wordTokens.length <= 2
-      ? wordTokens.length
-      : Math.min(
-          wordTokens.length,
-          Math.max(2, Math.ceil(wordTokens.length * 0.75)),
-        );
-  return hits >= required;
-}
 
 function pageCorroboratesExpenseTitle(
   page: RunObservedPageEvidence,

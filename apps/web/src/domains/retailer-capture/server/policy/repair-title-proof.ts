@@ -1,0 +1,100 @@
+const TITLE_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "as",
+  "at",
+  "by",
+  "of",
+  "on",
+  "or",
+  "to",
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "pack",
+  "item",
+  "order",
+  "purchase",
+  "qty",
+]);
+
+const TITLE_UNIT_TOKENS = new Set([
+  "oz",
+  "fl",
+  "ml",
+  "lb",
+  "lbs",
+  "kg",
+  "mg",
+  "qt",
+  "pt",
+  "ct",
+  "pk",
+  "pc",
+  "pcs",
+  "ea",
+  "in",
+  "ft",
+  "cm",
+  "mm",
+  "gb",
+  "tb",
+  "mb",
+  "count",
+  "size",
+  "xxs",
+  "xs",
+  "xl",
+  "xxl",
+  "xxxl",
+]);
+
+// Fold internal apostrophes between letters ("Men's" -> "mens") so possessives
+// tolerate benign apostrophe punctuation without leaking a standalone "s" token
+// that could match size "S".
+const INTERNAL_APOSTROPHE_RE = /(?<=[\p{L}\p{M}])['\u2019](?=\p{L})/gu;
+
+// Keep a separator between digits inside the token, including in a model
+// number. A leading decimal separator must start at a word boundary.
+// Preserve the spelling: guessing whether a comma means thousands or a
+// decimal could conflate distinct measurements.
+const TITLE_TOKEN_RE =
+  /(?:[\p{L}\p{N}]|(?<![\p{L}\p{M}\p{N}.,])[.,](?=\p{Nd}))(?:[\p{L}\p{M}\p{N}]|(?<=\p{Nd})[.,](?=\p{Nd}))*/gu;
+
+export function extractTitleEvidenceTokens(text: string): string[] {
+  const normalized = text
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(INTERNAL_APOSTROPHE_RE, "");
+  return normalized.match(TITLE_TOKEN_RE) ?? [];
+}
+
+export function titleEvidenceTokenSet(text: string): Set<string> {
+  return new Set(extractTitleEvidenceTokens(text));
+}
+
+/**
+ * Automatic Product evidence requires every substantive title token (words,
+ * colors, sizes, numbers, decimals, and units) to be corroborated by the
+ * observed token set, while allowing benign punctuation/case and stop words
+ * and rejecting generic-only or unit/size-only titles.
+ */
+export function tokenSetCorroboratesTitle(
+  tokenSet: ReadonlySet<string>,
+  title: string,
+): boolean {
+  let hasAnchor = false;
+  for (const token of extractTitleEvidenceTokens(title)) {
+    if (TITLE_STOP_WORDS.has(token)) continue;
+    if (!tokenSet.has(token)) return false;
+    if (
+      !TITLE_UNIT_TOKENS.has(token) &&
+      (/\p{N}/u.test(token) || /\p{L}.*\p{L}/u.test(token))
+    ) {
+      hasAnchor = true;
+    }
+  }
+  return hasAnchor;
+}
