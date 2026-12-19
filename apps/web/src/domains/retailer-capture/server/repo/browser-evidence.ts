@@ -6,6 +6,7 @@ import {
   singleParcelExcerpt,
   browserReceiptCharges,
   browserEvidenceDestination,
+  browserHistoryProfile,
   browserCarrierOrigins,
   browserEvidenceOrderRetailer,
   previousProfileSites,
@@ -25,7 +26,10 @@ import {
   type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
+import {
+  browserHostMatchesDomain,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+} from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -90,13 +94,30 @@ function legacyAccount(
   return accounts.length === 1 ? accounts[0] : undefined;
 }
 
-function accountCoversHistory(account: AccountRow, historyUrl: string) {
-  const page = new URL(historyUrl);
-  return (
+async function accountCoversHistory(
+  account: AccountRow,
+  history: HistoryBinding,
+) {
+  const page = new URL(history.origin);
+  const covered =
     URL.parse(account.website ?? "")?.origin === page.origin ||
     account.browserDomains.some(
       (domain) => page.hostname === domain || page.hostname === "www." + domain,
-    )
+    );
+  if (!covered) return false;
+  const host = page.hostname.replace(/^www\./u, "");
+  if (!SHARED_COMMERCE_PLATFORM_DOMAINS.some((domain) => domain === host))
+    return true;
+
+  // One origin may serve unrelated stores. The Vendor bookmark can narrow
+  // an existing grant, never add a host. Compare locally to Chrome's digest.
+  const index = browserHistoryProfile.shape.historyUrl.safeParse(
+    account.historyBookmark,
+  );
+  return (
+    index.success &&
+    new URL(index.data).origin === page.origin &&
+    (await sha256Hex(index.data)) === history.key
   );
 }
 
@@ -135,7 +156,7 @@ async function resolveTarget(
     ? null
     : browserEvidenceOrderRetailer(approval.orderNumber);
   if (approval.history) {
-    if (!automatic || !accountCoversHistory(account, approval.history.origin))
+    if (!automatic || !(await accountCoversHistory(account, approval.history)))
       return null;
   } else {
     // Both callers validate the resolved page with browserEvidenceDestination.
@@ -884,7 +905,7 @@ async function orderDiscoveries(
     if (
       !account ||
       seen.has(vendorAccount) ||
-      !accountCoversHistory(account, history.origin)
+      !(await accountCoversHistory(account, history))
     )
       continue;
     seen.add(vendorAccount);

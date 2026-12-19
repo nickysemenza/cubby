@@ -2,6 +2,7 @@ import {
   connect,
   fireAlarm,
   launch,
+  openOptions,
   quiet,
   visit,
   type Harness,
@@ -9,6 +10,7 @@ import {
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
+import type { DebugSnapshot } from "../src/messages.ts";
 
 test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
   page,
@@ -1499,6 +1501,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
   const paired = url + "/" + key("1234");
   const regional = url + "/" + key("1240");
   const numeric = url + "/5000000000004";
+  const plain = url + "/5000000000005";
   const otherTenant =
     "https://" + host + "/654321/account/orders/" + key("1235");
   const unscopedDetail = "https://" + host + "/orders/" + key("1236");
@@ -1517,6 +1520,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
    <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
    <tr><td><h2 id="order">Order #65004</h2><a href="${numeric}?region_country=US" aria-labelledby="order"></a></td><td>Delivered $10.00</td></tr>
+   <tr><td><a href="${plain}">Order #65005</a></td><td>Paid Fulfilled $11.00</td></tr>
    <tr><td><a href="/654321/account/orders/5000000000002">#SYN-1241</a></td><td>Paid Fulfilled $15.00</td></tr>
    <tr><td><a href="/654321/account/orders/5000000000003">View order details</a></td><td>Paid Fulfilled $17.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
@@ -1551,11 +1555,13 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       paired,
       regional,
       numeric,
+      plain,
     ]);
     expect(result.observation.visibleOrders).toEqual([
       { orderId: "SYN-1234", linkRef: "l1" },
       { orderId: "SYN-1240", linkRef: "l2" },
       { orderId: "65004", linkRef: "l3" },
+      { orderId: "65005", linkRef: "l4" },
     ]);
     const unscopedResult = mock.results[1];
     if (unscopedResult?.outcome !== "completed")
@@ -1594,9 +1600,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     await visit(harness, tagged);
     await attach(url, tagged);
     const attached = mock.investigations[2]?.initialObservation;
-    expect(attached?.links.some((link) => link.href.includes("/654321/"))).toBe(
-      false,
-    );
+    expect(attached?.links.map((link) => link.href)).toEqual([plain]);
   } finally {
     await harness.cleanup();
   }
@@ -1712,19 +1716,33 @@ test("shared storefront navigation keeps scoped pagination and trailing slashes"
     <a rel="next" href="${history}/page/2">Next</a></main>`,
     }),
   );
-  for (const url of [history, history + "/page/2"]) {
-    await page.goto(url);
-    const bundle = await page.evaluate(compactPageBundle, {
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
       mode: "evidence" as const,
       text: 4000,
       recipeHtml: 0,
-      sharedHistory: url,
+      sharedHistory,
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
+  for (const [url, requested] of [
+    [history, history],
+    [history + "/page/2", history + "/page/2"],
+    [history + "/page/1", history],
+    [history, history + "/page/1"],
+  ] as const) {
+    await page.goto(url);
+    const bundle = await read(requested);
     expect(bundle.links?.map((l) => l.href).sort()).toEqual([
       history + "/5000000000001/",
-      ...(url === history ? [history + "/page/2"] : []),
+      ...(url !== history + "/page/2" ? [history + "/page/2"] : []),
     ]);
+  }
+  await page.goto(history + "/page/1");
+  for (const requested of [
+    history + "/page/2",
+    history.replace("store-a", "store-b"),
+  ]) {
+    expect((await read(requested)).links).toEqual([]);
   }
 });
 
@@ -1737,6 +1755,7 @@ test("paired detail survives full navigation with tracking parameters", async ({
       body: `<h1>Order history</h1>
   ${Array.from({ length: 10 }, (_, i) => `<a href="/orders?page=${i + 1}">Page ${i + 1}</a>`).join("")}
   ${Array.from({ length: 55 }, (_, i) => `<a href="/products/item-${i}">Item ${i}</a>`).join("")}
+  <article>Order #SYN-1009 <a href="/order-details?id=SYN-1009&amp;ref_=history">View order details</a></article>
   <article>Order #SYN-1007 <a href="/orders/SYN-1007?ref_=history">View order details</a></article>
   <article>Order #SYN-1008 <a href="/orders/SYN-1008#details">View order details</a></article>
   <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a></article>`,
@@ -1751,6 +1770,7 @@ test("paired detail survives full navigation with tracking parameters", async ({
   });
   expect(bundle.links.map((l) => l.href)).toEqual(
     expect.arrayContaining([
+      "https://store.example/order-details?id=SYN-1009",
       "https://store.example/orders/SYN-1007",
       "https://store.example/orders/SYN-1008",
       "https://store.example/order-details?orderId=SYN-1006",
@@ -1814,11 +1834,136 @@ test("shared account entry and numeric pagination survive crowded histories", as
   expect.soft((await read(history)).links[0]?.href).toBe(history + "/page/2");
   const index = "https://platform.example/123456/account/orders";
   const detail = index + "/" + "a".repeat(32) + "/";
-  for (const url of [index + "/page/2", index + "?page=2"]) {
+  for (const [url, requested] of [
+    [index + "/page/2", index + "/page/2"],
+    [index + "?page=2", index + "?page=2"],
+    [index, index + "/page/1"],
+    [index + "/page/1", index],
+  ] as const) {
     await page.goto(url);
     await page.setContent(
       `<main><h1>Order history</h1><article><a href="${detail}?region_country=CA">Order #65001</a></article></main>`,
     );
-    expect.soft((await read(url)).links.map((l) => l.href)).toEqual([detail]);
+    expect
+      .soft((await read(requested)).links.map((l) => l.href))
+      .toEqual([detail]);
+    await page.setContent(
+      `<main><h1>Order history</h1><article><a href="${index}/987654321">View order</a></article></main>`,
+    );
+    expect.soft((await read(requested)).orderRows).toEqual([]);
+  }
+  expect((await read(index + "?page=2")).links).toEqual([]);
+  await page.goto(index + "?page=2");
+  await page.setContent(
+    `<main><a href="${index}/987654321">View order</a></main>`,
+  );
+  for (const otherPage of [index, index + "/page/1", index + "?page=3"]) {
+    expect((await read(otherPage)).links).toEqual([]);
+  }
+});
+
+test("local diagnostics match the shared history boundary without hiding challenges or detail pages", async () => {
+  const harness = await launch("consented");
+  const accountNav =
+    '<nav data-account-id="customer-42" aria-label="My account"><a rel="me" href="/members/customer-42">My profile</a></nav>';
+  const listPage = (prefix: string, extra = "") =>
+    `<title>Orders</title>${accountNav}${extra}<main><h1>Order History</h1>
+    <article>Order #SYN-1001 <a href="${prefix}/SYN-1001">View order details</a></article>
+    <article>Order #SYN-1002 <a href="${prefix}/SYN-1002">View order details</a></article></main>`;
+  try {
+    const options = await openOptions(harness);
+    const inspect = async (url: string, body: string) => {
+      await harness.serve(url, body);
+      const tab = await visit(harness, url);
+      try {
+        return await options.evaluate(async (targetUrl) => {
+          const match = (await chrome.tabs.query({})).find(
+            (item) => item.url === targetUrl,
+          );
+          if (!match?.id) throw new Error("Missing tab for " + targetUrl);
+          return (await chrome.runtime.sendMessage({
+            type: "inspect-debug",
+            tabId: match.id,
+          })) as DebugSnapshot | null;
+        }, url);
+      } finally {
+        await tab.close();
+      }
+    };
+
+    const unscoped = await inspect(
+      "https://shopify.com/account/orders",
+      listPage("/account/orders"),
+    );
+    expect(unscoped).toMatchObject({
+      kind: "order_list",
+      reviewKind: "order_list",
+      orderAccount: "unavailable",
+    });
+    expect(unscoped?.accountProof).toBeUndefined();
+    expect(unscoped?.evidenceAccess).toBeUndefined();
+
+    const conflicting = await inspect(
+      "https://shopify.com/orders",
+      `<title>Orders</title>${accountNav}<main><h1>Order History</h1>
+      <p>Order #SYN-1001 · Total $12.00</p>
+      <p>Order #SYN-1002 · Total $15.00</p></main>`,
+    );
+    expect(conflicting).toMatchObject({
+      kind: "order",
+      reviewKind: "order_list",
+      orderAccount: "unavailable",
+    });
+    expect(conflicting?.accountProof).toBeUndefined();
+
+    const challenged = await inspect(
+      "https://shop.app/account/orders",
+      listPage(
+        "/account/orders",
+        '<form action="/checkpoint/verify"><button type="submit">Continue</button></form>',
+      ),
+    );
+    expect(challenged).toMatchObject({
+      kind: "order_list",
+      reviewKind: "order_list",
+      orderAccount: "challenge",
+      evidenceAccess: "Account checkpoint",
+    });
+    expect(challenged?.accountProof).toBeUndefined();
+
+    const scoped = await inspect(
+      "https://shopify.com/123456/account/orders",
+      listPage("/123456/account/orders"),
+    );
+    expect(scoped).toMatchObject({
+      kind: "order_list",
+      reviewKind: "order_list",
+      orderAccount: "recognized",
+      accountProof: "origin",
+    });
+
+    const detail = await inspect(
+      "https://shopify.com/123456/account/orders/SYN-1001",
+      `<title>Order #SYN-1001</title>${accountNav}<main><h1>Order #SYN-1001</h1><p>Confirmed January 15, 2026</p><p>Total $40.10 USD</p></main>`,
+    );
+    expect(detail).toMatchObject({
+      kind: "order",
+      reviewKind: "order",
+      orderAccount: "recognized",
+      accountProof: "origin",
+    });
+
+    const firstParty = await inspect(
+      "https://studio.example/account/orders",
+      listPage("/account/orders"),
+    );
+    expect(firstParty).toMatchObject({
+      kind: "order_list",
+      reviewKind: "order_list",
+      orderAccount: "recognized",
+      accountProof: "origin",
+    });
+  } finally {
+    await harness.cleanup();
   }
 });

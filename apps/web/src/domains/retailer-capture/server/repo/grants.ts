@@ -66,6 +66,7 @@ export type AccountRow = {
   website: string | null;
   browserDomains: string[];
   orderUrlTemplate: string | null;
+  historyBookmark: string | null;
   memberName: string;
 };
 
@@ -79,6 +80,7 @@ const accountColumns = {
   website: vendor.website,
   browserDomains: vendor.browserDomains,
   orderUrlTemplate: vendor.orderUrlTemplate,
+  historyBookmark: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
   memberName: ledgerParty.name,
 };
 

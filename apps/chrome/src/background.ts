@@ -899,10 +899,11 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   ).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
+  const pageReviewKind = reviewKind(inspection);
   const evidenceAccess = await inspectEvidenceAccess(
     tabId,
     tab.url,
-    inspection.kind === "order_list" || inspection.kind === "order",
+    pageReviewKind,
   );
   const { links: navigation, visibleOrders } = observationNavigation(
     bundle,
@@ -963,7 +964,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     compactTextChars: bundle.compactText.length,
     evidenceBlockCount: blocks.length,
     evidenceLinkCount: links.length,
-    reviewKind: reviewKind(inspection),
+    reviewKind: pageReviewKind,
     navigationLinkCount: navigation.length,
     navigationDiagnostics: bundle.navigationDiagnostics,
     anchoredLinkCount: navigation.filter(

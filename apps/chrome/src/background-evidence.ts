@@ -5,6 +5,7 @@ import type {
 } from "@cubby/schemas/browser-repair";
 import type { DebugSnapshot } from "./messages.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
+import { isSharedCommercePage } from "./deny-list.ts";
 
 // Claims and reports require a Chrome extension Origin. Safari's native
 // bridge has no browser Origin and can still poll for regular Pi commands.
@@ -114,11 +115,12 @@ export async function readEvidenceDocument(
     const current = expected.pathname
       .replace(/\/$/u, "")
       .replace(/\/page\/[1-9]\d*$/u, "");
-    return (
-      index.origin === expected.origin &&
-      current === path &&
-      /^\/[\w-]+\/account\/orders$/u.test(path)
-    );
+    if (index.origin !== expected.origin || current !== path) return false;
+    // A language or region prefix alone can still be a platform-wide list.
+    const store = /^\/([\w-]+)\/account\/orders$/u.exec(path)?.[1];
+    const locale =
+      /^[a-z]{2}(?:[-_][a-z]{4})?(?:[-_](?:[a-z]{2}|[0-9]{3}))?$/iu;
+    return !!store && !locale.test(store);
   }
   function refusal(): DomRead | undefined {
     const issue = accessIssue();
@@ -890,9 +892,14 @@ export async function readEvidenceDocument(
       if (heading === null) return;
       // A path key needs independent, visible confirmation. A bare detail
       // label counts only within the same uniquely labelled order card.
+      // inHistory checked the storefront, so drop its prefix before matching.
+      const detailPath =
+        sharedHistory && !url.search
+          ? url.pathname.slice(url.pathname.indexOf("/", 1))
+          : url.pathname;
       const pathKey =
         /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
-          url.pathname,
+          detailPath,
         );
       if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
         if (url.search || url.origin !== expected.origin || visible !== label)
@@ -1529,16 +1536,25 @@ export async function readEvidenceDocument(
 export async function inspectEvidenceAccess(
   tabId: number,
   url: string,
-  store: boolean,
+  mode: DebugSnapshot["reviewKind"],
 ) {
+  const store = mode === "order" || mode === "order_list";
+  const sharedHistory =
+    mode === "order_list" && isSharedCommercePage(url) ? url : null;
+  const args: Parameters<typeof readEvidenceDocument> = [
+    url,
+    store ? { kind: "inspect_order" } : { kind: "inspect_access" },
+    false,
+    false,
+    "",
+    false,
+    sharedHistory,
+  ];
   const [read] = await chrome.scripting
     .executeScript({
       target: { tabId },
       func: readEvidenceDocument,
-      args: [
-        url,
-        store ? { kind: "inspect_order" } : { kind: "inspect_access" },
-      ],
+      args,
     })
     .catch(() => []);
   const result = read?.result;

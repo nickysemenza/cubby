@@ -944,9 +944,22 @@ export function compactPageBundle(limits: {
     const requestedPath = requested?.pathname.replace(/\/$/u, "") ?? "";
     const indexPath = (path: string) => path.replace(/\/page\/[1-9]\d*$/u, "");
     const index = indexPath(historyPath);
+    // Some stores redirect the index to page one or back. A different
+    // numbered page must still match the requested path exactly.
+    const firstPage = (path: string) => path.replace(/\/page\/1$/u, "");
+    const redirectedFirstPage =
+      requestedPath !== historyPath &&
+      requested !== null &&
+      requested.href === location.origin + requested.pathname &&
+      location.href === location.origin + location.pathname &&
+      firstPage(requestedPath) === firstPage(historyPath);
+    const samePage =
+      (requestedPath === historyPath &&
+        requested?.search === location.search) ||
+      redirectedFirstPage;
     const scopedHistory =
       historyIndex.test(index) &&
-      limits.sharedHistory === location.href &&
+      (limits.sharedHistory === location.href || redirectedFirstPage) &&
       location.href === location.origin + location.pathname + location.search &&
       (!location.search ||
         (historyPath === index && /^\?page=[1-9]\d*$/u.test(location.search)));
@@ -976,7 +989,7 @@ export function compactPageBundle(limits: {
       if (!isIndex(historyPath) && !isIndex(requestedPath)) return false;
       return (
         requested.origin !== location.origin ||
-        requestedPath !== historyPath ||
+        !samePage ||
         url.origin !== location.origin ||
         (!directChild(url) &&
           indexPath(url.pathname.replace(/\/$/u, "")) !== index)
