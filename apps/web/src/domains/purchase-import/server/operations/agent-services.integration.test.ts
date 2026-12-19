@@ -1854,6 +1854,58 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it.each([false, true])(
+    "rechecks the dispatch after a proposal checkout timeout (superseded=%s)",
+    async (superseded) => {
+      const { owned, db, generation } = await parcelFixture(
+        "https://store.example/orders/TEST-495",
+      );
+      const env = fromPartial<Env>({
+        HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+      });
+      let checks = 0;
+      const host = runServicesFor(env, testExecutionCtx, owned.id, {
+        fence: async (connection) => {
+          if (++checks === 1) {
+            if (superseded)
+              await db
+                .update(run)
+                .set({ dispatchEventId: crypto.randomUUID() })
+                .where(eq(run.id, owned.id));
+            throw new Error("timeout exceeded when trying to connect");
+          }
+          await fenceDispatchOnDb(connection, owned.id, generation, generation);
+        },
+      });
+      const proposalId = crypto.randomUUID();
+      const proposal = { summary: "Order reviewed", findings: [], actions: [] };
+      const { ClaimLapsedError } = await import("./agent-services");
+      const save = host.saveBrowserRepairProposal({
+        generation,
+        proposalId,
+        piTaskId: "checkout",
+        proposal,
+      });
+      const [result] = await Promise.allSettled([save]);
+      const lapsed = expect.any(ClaimLapsedError);
+      expect(result).toMatchObject(
+        superseded
+          ? { status: "rejected", reason: lapsed }
+          : { status: "fulfilled", value: { proposalId } },
+      );
+      expect(checks).toBe(2);
+      expect(
+        await db
+          .select({
+            id: browserRepairProposal.id,
+            proposal: browserRepairProposal.proposal,
+          })
+          .from(browserRepairProposal)
+          .where(eq(browserRepairProposal.runId, owned.id)),
+      ).toEqual(superseded ? [] : [{ id: proposalId, proposal }]);
+    },
+  );
+
   it("holds package conflicts for review without blocking independent metadata", async () => {
     const { owned, db, blue, green, generation } = await parcelFixture(
       "https://store.example/orders/TEST-495",
