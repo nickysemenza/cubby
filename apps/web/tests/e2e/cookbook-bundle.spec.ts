@@ -14,14 +14,17 @@ test("imports an incomplete cookbook bundle, retries its staged photo, and prese
     mimeType: "application/octet-stream",
     buffer: fixture.bytes,
   };
-  let failPhoto = true;
+  // Browser mutations automatically retry once on an uncertain network drop
+  // with the same Idempotency-Key; fail both the initial send and that bounded
+  // automatic retry so the card surfaces the manual "Retry photo" button.
+  let remainingPhotoFailures = 2;
   await page.route(`**${BROWSER_OPERATION_PATH}/*`, async (route) => {
     if (await unbatchFor(route, ["recipe.attachCookbookRecipePhoto"])) return;
     if (
-      failPhoto &&
+      remainingPhotoFailures > 0 &&
       dispatchesOperation(route.request(), "recipe.attachCookbookRecipePhoto")
     ) {
-      failPhoto = false;
+      remainingPhotoFailures -= 1;
       await route.abort("failed");
     } else await route.continue();
   });

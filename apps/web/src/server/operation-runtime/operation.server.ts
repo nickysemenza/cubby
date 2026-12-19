@@ -710,6 +710,67 @@ function runnerDefinition(
   return { id: operation.id, kind: operation.kind, registered: undefined };
 }
 
+function hasNonEmptyArray(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * Operations that verify or copy R2/external media outside any database
+ * transaction (`assertImageIoOutsideTransaction`) before opening their own
+ * write transaction must run `recordSessionOperation` with `external: true` so
+ * the receipt wrapper does not hold a PostgreSQL transaction open across I/O.
+ */
+export function operationStagesExternalMedia(
+  operation: string,
+  input: unknown,
+): boolean {
+  if (
+    operation === "recipe.upsertCookbook" ||
+    operation === "recipe.attachCookbookRecipePhoto"
+  ) {
+    return true;
+  }
+  if (!input || typeof input !== "object") return false;
+  const record = input as Record<string, unknown>;
+  if (operation === "recipe.saveAsVariant") {
+    return hasNonEmptyArray(record.pendingImageIds);
+  }
+  if (operation === "product.createWithInventory") {
+    const product = record.product;
+    return (
+      Boolean(product && typeof product === "object") &&
+      hasNonEmptyArray((product as Record<string, unknown>).pendingImageIds)
+    );
+  }
+  if (
+    operation === "entity.mutate" ||
+    operation === "entity.create" ||
+    operation === "entity.update"
+  ) {
+    const data = record.data;
+    if (
+      data &&
+      typeof data === "object" &&
+      hasNonEmptyArray((data as Record<string, unknown>).pendingImageIds)
+    ) {
+      return true;
+    }
+    if (Array.isArray(record.commands)) {
+      return record.commands.some((command) => {
+        if (!command || typeof command !== "object") return false;
+        const commandData = (command as Record<string, unknown>).data;
+        return (
+          Boolean(commandData && typeof commandData === "object") &&
+          hasNonEmptyArray(
+            (commandData as Record<string, unknown>).pendingImageIds,
+          )
+        );
+      });
+    }
+  }
+  return false;
+}
+
 export function createOperationExecutor(runtime: OperationExecutorRuntime) {
   const recordWrite = runtime.recordDatabaseWrite ?? recordDatabaseWrite;
   return async function executeOperation<
@@ -906,7 +967,8 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                     (!!options.external ||
                       /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
                         definition.id,
-                      )),
+                      ) ||
+                      operationStagesExternalMedia(definition.id, input)),
                 },
                 async (database, receiptRunId) => {
                   const output = await run({
