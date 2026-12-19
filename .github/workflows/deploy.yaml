@@ -12,6 +12,8 @@ permissions:
 jobs:
   deploy-web:
     name: Build and deploy web
+    outputs:
+      deployed: ${{ steps.deploy.outcome == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -78,6 +80,7 @@ jobs:
           [[ "$current" == "$GITHUB_SHA" ]] || echo "::notice::Skipping stale deployment for $GITHUB_SHA; main is $current"
 
       - name: Deploy @cubby/web
+        id: deploy
         if: steps.deploy_current.outputs.current == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -177,8 +180,13 @@ jobs:
 
   deploy-chrome:
     name: Publish Chrome extension release
-    needs: [deploy-chrome-updater]
-    if: always() && (needs.deploy-chrome-updater.result == 'success' || needs.deploy-chrome-updater.result == 'skipped')
+    # Capture can subscribe as soon as it reloads. An older Worker can refuse
+    # that first subscription until the next config refresh.
+    needs: [deploy-web, deploy-chrome-updater]
+    if: >-
+      !cancelled() && needs.deploy-web.result == 'success' &&
+      needs.deploy-web.outputs.deployed == 'true' &&
+      (needs.deploy-chrome-updater.result == 'success' || needs.deploy-chrome-updater.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
