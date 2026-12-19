@@ -7,6 +7,7 @@ import {
   STANDARD_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import type { AssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   AssistantEntry,
@@ -264,14 +265,23 @@ export async function investigateFixture(
   checkReplayScope(scope);
   const replay = credit ? undefined : await startSubscriptionReplay(scope);
   const gatewayTurns: { status: number; funding: string }[] = [];
-  const nativeSelections: string[][] = [];
-  const nativeUsage: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  }[] = [];
-  const selections = () => replay?.selections() ?? nativeSelections;
+  // Measure the tool calls Pi receives after provider policy, never raw payloads.
+  async function measure(stream: AssistantMessageEventStream) {
+    const result = await stream.result();
+    const { input, output, cacheRead, cacheWrite } = result.usage;
+    return {
+      stopReason: result.stopReason,
+      usage: { input, output, cacheRead, cacheWrite },
+      tools: result.content.flatMap((part) =>
+        part.type === "toolCall" ? [part.name] : [],
+      ),
+    };
+  }
+  const pending: ReturnType<typeof measure>[] = [];
+  function track(stream: AssistantMessageEventStream) {
+    pending.push(measure(stream));
+    return stream;
+  }
   try {
     const models = createModels();
     const requests: string[] = [];
@@ -316,25 +326,8 @@ export async function investigateFixture(
           ? provider
           : {
               ...provider,
-              streamSimple(model, context, options) {
-                const stream = provider.streamSimple(model, context, options);
-                void stream.result().then(
-                  (result) => {
-                    const { input, output, cacheRead, cacheWrite } =
-                      result.usage;
-                    nativeUsage.push({ input, output, cacheRead, cacheWrite });
-                    nativeSelections.push(
-                      result.content.flatMap((part) =>
-                        part.type === "toolCall" ? [part.name] : [],
-                      ),
-                    );
-                  },
-                  () => {
-                    /* Pi reports stream failures in the settled result. */
-                  },
-                );
-                return stream;
-              },
+              stream: (...args) => track(provider.stream(...args)),
+              streamSimple: (...args) => track(provider.streamSimple(...args)),
             },
       );
     const registry = createRegistry();
@@ -436,10 +429,9 @@ export async function investigateFixture(
       ...browser,
       tools: browser.tools?.filter(
         (t) =>
-          (Boolean(archive) &&
+          ((!privateReplay || Boolean(archive)) &&
             ["browser_follow", "browser_read"].includes(t.name)) ||
-          (!privateReplay &&
-            ["inspect_target_purchase", "browser_read"].includes(t.name)) ||
+          (!privateReplay && t.name === "inspect_target_purchase") ||
           Boolean(repair && t.name === "propose_purchase_repair"),
       ),
     });
@@ -476,6 +468,9 @@ export async function investigateFixture(
         context,
       );
       const settled = await submission.wait(context);
+      const piTurns = await Promise.all(pending);
+      const selections =
+        replay?.selections() ?? piTurns.map((turn) => turn.tools);
       console.log(
         JSON.stringify({
           kind: "browser-investigation",
@@ -492,8 +487,8 @@ export async function investigateFixture(
                 refusals: replay.refusals(),
                 subscriptionTurns: replay.measurements,
               }
-            : { gatewayTurns, nativeUsage }),
-          selections: selections(),
+            : { gatewayTurns, piTurns }),
+          selections,
           requestedPages: requests.length,
           commands,
           uniquePages: new Set(requests).size,
@@ -512,7 +507,7 @@ export async function investigateFixture(
           body: "",
           requests,
           commands,
-          selections: selections().flat(),
+          selections: selections.flat(),
         };
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
@@ -528,7 +523,7 @@ export async function investigateFixture(
         body,
         requests,
         commands,
-        selections: selections().flat(),
+        selections: selections.flat(),
       };
     } finally {
       await pi.close(context);

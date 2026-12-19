@@ -108,7 +108,7 @@ Pi can choose individual follows or group the observed URLs. A local
 worker claims each command and supplies the saved page to Cubby’s report
 handler. The replay checks the settled signal, wakes the in-memory Pi
 task and grades its answer against each order. Check `selections`,
-`requestedPages` and `subscriptionTurns` to distinguish browser visits
+`requestedPages` and `subscriptionTurns` or `gatewayTurns` to distinguish browser visits
 from model turns. The replay fails on repeated or omitted visits.
 
 Live navigation, observation freshness and applying changes need separate
@@ -127,7 +127,9 @@ For Google or Anthropic, also set `CUBBY_BROWSER_REPLAY_CREDIT=1`. For example,
 run `CUBBY_BROWSER_REPLAY_CREDIT=1 CUBBY_BROWSER_REPLAY_MODEL=gemini-4-neon pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
 This path uses the development gateway and existing provider credits. It
 requires the local gateway key and refuses paid fallback. Check `gatewayTurns`
-for funding and HTTP status. Provider cache and token counts can differ.
+for funding and HTTP status. `piTurns` records stop reasons, usage and the
+tool calls delivered to Pi after provider policy. For example, Pi sees only
+the first of Gemini’s parallel calls. Cache and token counts can differ.
 Private replays send the selected evidence to the chosen model.
 
 The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. On OpenAI the Codex CLI starts once per turn. No household input or paid fallback is accepted.
@@ -433,6 +435,36 @@ passed the order and two-invoice controls.
 Each batch used one real GPT-6 Luna request with the links produced by
 Chromium. This measures link choice only. One batch per version leaves
 latency, full Pi navigation and live account proof open.
+
+### Repeated invoice links · J3 and G7
+
+Run `pnpm --dir apps/web test:pi-browser:subscription -t "selects only the requested invoice"`.
+Two fictional orders share the same link label. The order of the links
+changes between tests. When printed context is absent, Pi must abstain
+without opening either destination or reloading the history.
+
+The first Sonnet 5.5 batch passed one of three cases. The harness omitted
+`browser_follow` even though the instructions referenced it. Exposing the
+tool alone still passed one case. After clarifying that a captured page
+already supplies usable references, Sonnet still retried the ambiguous
+history twice. The final instructions address that case explicitly.
+
+| Model         | No positions | Reverse ranking | Document order |
+| ------------- | -----------: | --------------: | -------------: |
+| Sonnet 5.5    |       3.22 s |          5.10 s |         4.22 s |
+| Gemini 4 Neon |       6.54 s |          7.72 s |         6.69 s |
+| GPT-6.1 Terra |       3.36 s |          7.81 s |         6.43 s |
+
+All nine attempts in this round returned the expected answer. Each model made
+zero visits on ambiguous evidence and one follow in each other case.
+These are single local measurements with simulated page responses.
+The providers used different transports and caches. Live latency and
+reliability on unfamiliar pages remain open.
+
+The first revision led Gemini to follow independent links one at a time
+in a separate replay. The instructions now group independent destinations
+before describing single follows. All three models passed all three
+fictional cases again with the same visit counts.
 
 ### Starting from the captured tab · J3
 
