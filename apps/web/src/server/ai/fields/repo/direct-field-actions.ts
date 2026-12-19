@@ -244,15 +244,7 @@ export async function applyDirectFieldAuthorityAction(
         await deferPurchaseVendorOrderIdentity(tx, [
           {
             purchaseId: recordId,
-            baseline: {
-              kind: "update",
-              before: {
-                vendorId:
-                  typeof row.vendorId === "string" ? row.vendorId : null,
-                orderId: typeof row.orderId === "string" ? row.orderId : null,
-                deletedAt: row.deletedAt instanceof Date ? row.deletedAt : null,
-              },
-            },
+            baseline: { kind: "update", before: null },
           },
         ]);
       }

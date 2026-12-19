@@ -138,32 +138,15 @@ export async function patchEntityRows<T extends PatchTable>(
         purchasePatchTouchesOrderIdentity,
       } = await loadPurchaseOrderIdentityGuard();
       if (purchasePatchTouchesOrderIdentity(values)) {
-        const beforeById = new Map(
-          before.map((row) => [row.id, row as Record<string, unknown>]),
-        );
+        // `before` in `patchEntityRows` was read before `acquireMoneyLock`
+        // without a row lock; omit `before` so validation is never skipped on a
+        // potentially stale snapshot.
         await deferPurchaseVendorOrderIdentity(
           tx,
-          rows.map((row) => {
-            const prev = beforeById.get(row.id);
-            return {
-              purchaseId: row.id,
-              baseline: {
-                kind: "update",
-                before: prev
-                  ? {
-                      vendorId:
-                        typeof prev.vendorId === "string"
-                          ? prev.vendorId
-                          : null,
-                      orderId:
-                        typeof prev.orderId === "string" ? prev.orderId : null,
-                      deletedAt:
-                        prev.deletedAt instanceof Date ? prev.deletedAt : null,
-                    }
-                  : null,
-              },
-            };
-          }),
+          rows.map((row) => ({
+            purchaseId: row.id,
+            baseline: { kind: "update", before: null },
+          })),
         );
       }
     }

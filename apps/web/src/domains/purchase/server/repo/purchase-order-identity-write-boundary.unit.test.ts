@@ -48,6 +48,7 @@ type AuditedGenericCallSite = {
   excerptIncludes: string;
   maxCount: number;
   requiresOrderIdentityGuard?: boolean;
+  requiresPurchaseBranchGuard?: "patch_helper" | "throw_or_return";
 };
 
 const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
@@ -64,6 +65,7 @@ const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
     kind: "table_helper_mutation",
     excerptIncludes: "moneyPatchSql(table, group)",
     maxCount: 1,
+    requiresPurchaseBranchGuard: "patch_helper",
   },
   {
     file: "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts",
@@ -79,6 +81,7 @@ const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
     kind: "drizzle_mutation",
     excerptIncludes: ".update(table)",
     maxCount: 1,
+    requiresPurchaseBranchGuard: "throw_or_return",
   },
   {
     file: "src/server/generic/shortcode/repo/shortcode-utils.ts",
@@ -215,6 +218,7 @@ type BoundaryViolation = {
   kind: "drizzle_mutation" | "table_helper_mutation" | "raw_sql_mutation";
   enclosingFunction: string;
   callsOrderIdentityGuard: boolean;
+  purchaseBranchGuard: "patch_helper" | "throw_or_return" | null;
   excerpt: string;
 };
 
@@ -686,6 +690,320 @@ function markMutatedBindings(
   }
 }
 
+const ORDER_IDENTITY_GUARD_EXPORTS = new Set([
+  "deferPurchaseVendorOrderIdentity",
+  "assertPurchaseVendorOrderIdentity",
+]);
+
+const PATCH_GUARD_HELPER_EXPORTS = new Set([
+  "patchPurchaseRowsWithOrderIdentity",
+]);
+
+type VerifiedGuardBindings = {
+  orderIdentityGuardNames: Set<string>;
+  guardObjectNames: Set<string>;
+  patchHelperNames: Set<string>;
+};
+
+function isOrderIdentityModuleSource(importSource: string): boolean {
+  return /(?:^|\/)purchase-order-identity(?:\.ts)?$/u.test(importSource);
+}
+
+function isEntityKernelPluginsSource(importSource: string): boolean {
+  return /(?:^|\/)entity-kernel\/plugins(?:\.ts)?$/u.test(importSource);
+}
+
+function importedSpecifierName(spec: AstNode): string | null {
+  if (!isAstNode(spec.imported)) return null;
+  if (typeof spec.imported.name === "string") return spec.imported.name;
+  if (typeof spec.imported.value === "string") return spec.imported.value;
+  return null;
+}
+
+function isGuardLoaderCall(
+  raw: unknown,
+  loaderNames: ReadonlySet<string>,
+): boolean {
+  let expr = unwrapExpression(raw);
+  if (expr?.type === "AwaitExpression") {
+    expr = unwrapExpression(expr.argument);
+  }
+  if (expr?.type !== "CallExpression") return false;
+  const callee = unwrapExpression(expr.callee);
+  return Boolean(
+    callee?.type === "Identifier" &&
+    typeof callee.name === "string" &&
+    loaderNames.has(callee.name),
+  );
+}
+
+/**
+ * Collect local identifier names genuinely bound to the order-identity guard
+ * (`deferPurchaseVendorOrderIdentity` / `assertPurchaseVendorOrderIdentity` /
+ * `patchPurchaseRowsWithOrderIdentity`) via verified imports from
+ * `purchase-order-identity` or `loadPurchaseOrderIdentityGuard()` from
+ * `entity-kernel/plugins`. Fake local stubs or comments are never included.
+ */
+function collectVerifiedGuardBindings(
+  nodes: readonly AstNode[],
+): VerifiedGuardBindings {
+  const orderIdentityGuardNames = new Set<string>();
+  const guardObjectNames = new Set<string>();
+  const patchHelperNames = new Set<string>();
+  const guardLoaderNames = new Set<string>();
+
+  for (const node of nodes) {
+    if (node.type !== "ImportDeclaration") continue;
+    const importSource =
+      isAstNode(node.source) && typeof node.source.value === "string"
+        ? node.source.value
+        : "";
+    const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
+    for (const spec of specifiers) {
+      if (!isAstNode(spec) || spec.type !== "ImportSpecifier") continue;
+      const local =
+        isAstNode(spec.local) && typeof spec.local.name === "string"
+          ? spec.local.name
+          : null;
+      const imported = importedSpecifierName(spec);
+      if (!local || !imported) continue;
+      if (isOrderIdentityModuleSource(importSource)) {
+        if (ORDER_IDENTITY_GUARD_EXPORTS.has(imported)) {
+          orderIdentityGuardNames.add(local);
+        }
+        if (PATCH_GUARD_HELPER_EXPORTS.has(imported)) {
+          patchHelperNames.add(local);
+        }
+      } else if (
+        isEntityKernelPluginsSource(importSource) &&
+        imported === "loadPurchaseOrderIdentityGuard"
+      ) {
+        guardLoaderNames.add(local);
+      }
+    }
+  }
+
+  for (const node of nodes) {
+    if (node.type !== "VariableDeclarator" || !node.init) continue;
+    if (!isGuardLoaderCall(node.init, guardLoaderNames)) continue;
+    const id = isAstNode(node.id) ? node.id : null;
+    if (!id) continue;
+    if (id.type === "Identifier" && typeof id.name === "string") {
+      guardObjectNames.add(id.name);
+    } else if (id.type === "ObjectPattern" && Array.isArray(id.properties)) {
+      for (const prop of id.properties) {
+        if (!isAstNode(prop) || prop.type !== "Property") continue;
+        const keyNode = unwrapExpression(prop.key);
+        const keyName =
+          !prop.computed &&
+          keyNode?.type === "Identifier" &&
+          typeof keyNode.name === "string"
+            ? keyNode.name
+            : keyNode?.type === "Literal" && typeof keyNode.value === "string"
+              ? keyNode.value
+              : null;
+        const valNode = isAstNode(prop.value) ? prop.value : null;
+        const localName =
+          valNode?.type === "Identifier" && typeof valNode.name === "string"
+            ? valNode.name
+            : null;
+        if (keyName && localName && ORDER_IDENTITY_GUARD_EXPORTS.has(keyName)) {
+          orderIdentityGuardNames.add(localName);
+        }
+      }
+    }
+  }
+
+  return { orderIdentityGuardNames, guardObjectNames, patchHelperNames };
+}
+
+function walkAstSubtree(
+  root: unknown,
+  predicate: (node: AstNode) => boolean,
+): boolean {
+  if (!root || typeof root !== "object") return false;
+  if (Array.isArray(root)) {
+    return root.some((item) => walkAstSubtree(item, predicate));
+  }
+  if (!isAstNode(root)) return false;
+  if (predicate(root)) return true;
+  for (const key of Object.keys(root)) {
+    if (key === "type" || key === "start" || key === "end") continue;
+    if (walkAstSubtree(root[key], predicate)) return true;
+  }
+  return false;
+}
+
+function astSubtreeCallsVerifiedGuard(
+  root: AstNode | null,
+  directNames: ReadonlySet<string>,
+  objectNames: ReadonlySet<string>,
+  memberNames: ReadonlySet<string>,
+): boolean {
+  if (!root) return false;
+  if (directNames.size === 0 && objectNames.size === 0) return false;
+  return walkAstSubtree(root, (node) => {
+    if (node.type !== "CallExpression") return false;
+    const callee = unwrapExpression(node.callee);
+    if (!callee) return false;
+    if (
+      callee.type === "Identifier" &&
+      typeof callee.name === "string" &&
+      directNames.has(callee.name)
+    ) {
+      return true;
+    }
+    if (callee.type === "MemberExpression" && !callee.computed) {
+      const obj = unwrapExpression(callee.object);
+      const prop = unwrapExpression(callee.property);
+      if (
+        obj?.type === "Identifier" &&
+        typeof obj.name === "string" &&
+        objectNames.has(obj.name) &&
+        prop?.type === "Identifier" &&
+        typeof prop.name === "string" &&
+        memberNames.has(prop.name)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+function isEntityEqualsPurchaseTest(raw: unknown): boolean {
+  const expr = unwrapExpression(raw);
+  if (
+    expr?.type !== "BinaryExpression" ||
+    (expr.operator !== "===" && expr.operator !== "==")
+  ) {
+    return false;
+  }
+  const left = unwrapExpression(expr.left);
+  const right = unwrapExpression(expr.right);
+  const isPurchaseLiteral = (node: AstNode | null) =>
+    node?.type === "Literal" && node.value === "purchase";
+  const isIdent = (node: AstNode | null) =>
+    node?.type === "Identifier" && typeof node.name === "string";
+  return (
+    (isIdent(left) && isPurchaseLiteral(right)) ||
+    (isIdent(right) && isPurchaseLiteral(left))
+  );
+}
+
+function purchaseBranchGuardForNode(
+  node: AstNode,
+  parentMap: WeakMap<AstNode, AstNode | null>,
+  patchHelperNames: ReadonlySet<string>,
+): "patch_helper" | "throw_or_return" | null {
+  let child: AstNode = node;
+  let parent = parentMap.get(child) ?? null;
+  while (parent) {
+    if (
+      parent.type === "IfStatement" &&
+      parent.alternate === child &&
+      isEntityEqualsPurchaseTest(parent.test)
+    ) {
+      const consequent = isAstNode(parent.consequent)
+        ? parent.consequent
+        : null;
+      if (
+        astSubtreeCallsVerifiedGuard(
+          consequent,
+          patchHelperNames,
+          new Set(),
+          PATCH_GUARD_HELPER_EXPORTS,
+        )
+      ) {
+        return "patch_helper";
+      }
+      if (
+        walkAstSubtree(
+          consequent,
+          (sub) =>
+            sub.type === "ThrowStatement" || sub.type === "ReturnStatement",
+        )
+      ) {
+        return "throw_or_return";
+      }
+    }
+    child = parent;
+    parent = parentMap.get(child) ?? null;
+  }
+  return null;
+}
+
+function fileHasVerifiedOrderIdentityGuardCall(
+  relPath: string,
+  source: string,
+): boolean {
+  const { program } = parseSync(relPath, source);
+  const { nodes } = buildScopeTree(program);
+  const bindings = collectVerifiedGuardBindings(nodes);
+  return astSubtreeCallsVerifiedGuard(
+    program as unknown as AstNode,
+    bindings.orderIdentityGuardNames,
+    bindings.guardObjectNames,
+    ORDER_IDENTITY_GUARD_EXPORTS,
+  );
+}
+
+function auditPurchaseOrderIdentityFile(
+  relPath: string,
+  source: string,
+): BoundaryViolation[] {
+  if (relPath === OWNING_PURCHASE_ORDER_IDENTITY_WRITER) return [];
+  const found = findDirectPurchaseIdentityMutationViolations(relPath, source);
+  const pinnedSites = AUDITED_GENERIC_CALL_SITES.filter(
+    (site) => site.file === relPath,
+  );
+  if (pinnedSites.length === 0) return found;
+
+  const violations: BoundaryViolation[] = [];
+  const matched = new Set<BoundaryViolation>();
+  for (const site of pinnedSites) {
+    const hits = found.filter(
+      (v) =>
+        v.enclosingFunction === site.enclosingFunction &&
+        v.kind === site.kind &&
+        v.excerpt.includes(site.excerptIncludes),
+    );
+    if (hits.length > site.maxCount) {
+      violations.push({
+        file: relPath,
+        line: hits[0]?.line ?? 1,
+        kind: site.kind,
+        enclosingFunction: site.enclosingFunction,
+        callsOrderIdentityGuard: false,
+        purchaseBranchGuard: null,
+        excerpt: `expected at most ${site.maxCount} pinned call(s) in ${site.enclosingFunction}, found ${hits.length}`,
+      });
+    }
+    for (const hit of hits) {
+      if (site.requiresOrderIdentityGuard && !hit.callsOrderIdentityGuard) {
+        violations.push({
+          ...hit,
+          excerpt: `missing verified AST deferPurchaseVendorOrderIdentity() call in ${site.enclosingFunction}: ${hit.excerpt}`,
+        });
+      }
+      if (
+        site.requiresPurchaseBranchGuard &&
+        hit.purchaseBranchGuard !== site.requiresPurchaseBranchGuard
+      ) {
+        violations.push({
+          ...hit,
+          excerpt: `missing entity === "purchase" ${site.requiresPurchaseBranchGuard} guard branch in ${site.enclosingFunction}: ${hit.excerpt}`,
+        });
+      }
+      matched.add(hit);
+    }
+  }
+  for (const v of found) {
+    if (!matched.has(v)) violations.push(v);
+  }
+  return violations;
+}
+
 function findDirectPurchaseIdentityMutationViolations(
   relPath: string,
   source: string,
@@ -701,6 +1019,7 @@ function findDirectPurchaseIdentityMutationViolations(
   const { program } = parseSync(relPath, source);
   const { nodes, parentMap, nodeScope } = buildScopeTree(program);
   markMutatedBindings(nodes, nodeScope);
+  const guardBindings = collectVerifiedGuardBindings(nodes);
 
   const staticStringValue = (raw: unknown): string | null => {
     const expr = unwrapExpression(raw);
@@ -1509,12 +1828,11 @@ function findDirectPurchaseIdentityMutationViolations(
       if (!outer) break;
       target = outer;
     }
-    if (typeof target.start !== "number" || typeof target.end !== "number") {
-      return false;
-    }
-    const fnText = source.slice(target.start, target.end);
-    return /\b(?:deferPurchaseVendorOrderIdentity|assertPurchaseVendorOrderIdentity)\s*\(/u.test(
-      fnText,
+    return astSubtreeCallsVerifiedGuard(
+      target,
+      guardBindings.orderIdentityGuardNames,
+      guardBindings.guardObjectNames,
+      ORDER_IDENTITY_GUARD_EXPORTS,
     );
   };
 
@@ -1530,6 +1848,11 @@ function findDirectPurchaseIdentityMutationViolations(
       kind,
       enclosingFunction: enclosingFunctionNameOf(fnNode),
       callsOrderIdentityGuard: functionCallsOrderIdentityGuard(fnNode),
+      purchaseBranchGuard: purchaseBranchGuardForNode(
+        node,
+        parentMap,
+        guardBindings.patchHelperNames,
+      ),
       excerpt,
     });
   };
@@ -1671,62 +1994,25 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       expect(files).toContain(site.file);
     }
 
-    // Verify delegated generic write helpers enforce deferred order-identity validation.
+    // Verify delegated generic write helpers contain verified AST calls to
+    // `deferPurchaseVendorOrderIdentity` (not comments or fake local stubs).
     for (const delegatedGuardFile of [
       "src/server/generic/merge/repo/core.ts",
       "src/server/entity-kernel/repo/entity-patch.ts",
     ]) {
       expect(
-        readFileSync(join(WEB_ROOT, delegatedGuardFile), "utf8"),
-      ).toContain("deferPurchaseVendorOrderIdentity");
+        fileHasVerifiedOrderIdentityGuardCall(
+          delegatedGuardFile,
+          readFileSync(join(WEB_ROOT, delegatedGuardFile), "utf8"),
+        ),
+        `Expected verified AST deferPurchaseVendorOrderIdentity() call in ${delegatedGuardFile}`,
+      ).toBe(true);
     }
 
     const violations: BoundaryViolation[] = [];
     for (const relPath of files) {
-      if (relPath === OWNING_PURCHASE_ORDER_IDENTITY_WRITER) continue;
       const source = readFileSync(join(WEB_ROOT, relPath), "utf8");
-      const found = findDirectPurchaseIdentityMutationViolations(
-        relPath,
-        source,
-      );
-      const pinnedSites = AUDITED_GENERIC_CALL_SITES.filter(
-        (site) => site.file === relPath,
-      );
-      if (pinnedSites.length === 0) {
-        violations.push(...found);
-        continue;
-      }
-      const matched = new Set<BoundaryViolation>();
-      for (const site of pinnedSites) {
-        const hits = found.filter(
-          (v) =>
-            v.enclosingFunction === site.enclosingFunction &&
-            v.kind === site.kind &&
-            v.excerpt.includes(site.excerptIncludes),
-        );
-        if (hits.length > site.maxCount) {
-          violations.push({
-            file: relPath,
-            line: hits[0]?.line ?? 1,
-            kind: site.kind,
-            enclosingFunction: site.enclosingFunction,
-            callsOrderIdentityGuard: false,
-            excerpt: `expected at most ${site.maxCount} pinned call(s) in ${site.enclosingFunction}, found ${hits.length}`,
-          });
-        }
-        for (const hit of hits) {
-          if (site.requiresOrderIdentityGuard && !hit.callsOrderIdentityGuard) {
-            violations.push({
-              ...hit,
-              excerpt: `missing deferPurchaseVendorOrderIdentity guard in ${site.enclosingFunction}: ${hit.excerpt}`,
-            });
-          }
-          matched.add(hit);
-        }
-      }
-      for (const v of found) {
-        if (!matched.has(v)) violations.push(v);
-      }
+      violations.push(...auditPurchaseOrderIdentityFile(relPath, source));
     }
 
     expect(
@@ -1735,6 +2021,169 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
           `${v.file}:${v.line} (${v.enclosingFunction}) [${v.kind}] ${v.excerpt}`,
       ),
     ).toEqual([]);
+  });
+
+  it("rejects commented-out or removed guards at pinned generic call sites", () => {
+    const shortcodeFile =
+      "src/server/generic/shortcode/repo/shortcode-utils.ts";
+    const guardedShortcodeSource = `
+      import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+      import { insertPayloadsWithIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
+      import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+      export async function insertManyWithShortcode(db, entity, rows) {
+        const table = SHORTCODE_TABLE[entity];
+        return repositorySavepoint(db, async (tx) => {
+          const inserted = await insertPayloadsWithIdentities(tx, table, entity, rows);
+          if (entity === "purchase" && inserted.length > 0) {
+            const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
+            await deferPurchaseVendorOrderIdentity(tx, inserted.map((r) => r.id));
+          }
+          return inserted;
+        });
+      }
+    `;
+    expect(
+      auditPurchaseOrderIdentityFile(shortcodeFile, guardedShortcodeSource),
+    ).toEqual([]);
+
+    // Mutation 2a: commenting out deferPurchaseVendorOrderIdentity(...) must FAIL.
+    const commentedGuardShortcode = guardedShortcodeSource.replace(
+      "await deferPurchaseVendorOrderIdentity(tx, inserted.map((r) => r.id));",
+      "// await deferPurchaseVendorOrderIdentity(tx, inserted.map((r) => r.id));",
+    );
+    expect(
+      auditPurchaseOrderIdentityFile(shortcodeFile, commentedGuardShortcode),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: shortcodeFile,
+          enclosingFunction: "insertManyWithShortcode",
+          excerpt: expect.stringContaining(
+            "missing verified AST deferPurchaseVendorOrderIdentity() call",
+          ),
+        }),
+      ]),
+    );
+
+    // Mutation 2a (unverified local stub): calling a local non-imported function
+    // named deferPurchaseVendorOrderIdentity must also FAIL.
+    const fakeLocalGuardShortcode = `
+      import { insertPayloadsWithIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
+      import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+      const deferPurchaseVendorOrderIdentity = async () => {};
+      export async function insertManyWithShortcode(db, entity, rows) {
+        const table = SHORTCODE_TABLE[entity];
+        const inserted = await insertPayloadsWithIdentities(db, table, entity, rows);
+        await deferPurchaseVendorOrderIdentity(db, inserted);
+        return inserted;
+      }
+    `;
+    expect(
+      auditPurchaseOrderIdentityFile(shortcodeFile, fakeLocalGuardShortcode),
+    ).toHaveLength(1);
+
+    // Mutation 2a (delegated helper): commenting out deferPurchaseVendorOrderIdentity in
+    // merge/repo/core.ts or entity-patch.ts fails the AST guard check.
+    expect(
+      fileHasVerifiedOrderIdentityGuardCall(
+        "src/server/generic/merge/repo/core.ts",
+        `import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+         export async function repointEdge() {
+           // const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
+           // await deferPurchaseVendorOrderIdentity(tx, ids);
+         }`,
+      ),
+    ).toBe(false);
+
+    // Mutation 2b: removing or gutting the `entity === "purchase"` branch before
+    // `moneyPatchSql(table, group)` in purchase-event-mutations.ts must FAIL.
+    const mutationsFile =
+      "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts";
+    const guardedMutationsSource = `
+      import { patchPurchaseRowsWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
+      import { moneyPatchSql } from "~/domains/financial-transaction/server/repo/money-patches";
+      import { purchaseEventTables } from "~/domains/financial-transaction/server/repo/purchase-event-records";
+      export async function updatePurchaseEventRecordsReturning(tx, entity, group) {
+        const { table } = purchaseEventTables[entity];
+        if (group.length === 1) {
+          return;
+        } else if (entity === "purchase") {
+          await patchPurchaseRowsWithOrderIdentity(tx, group);
+        } else {
+          await tx.execute(moneyPatchSql(table, group));
+        }
+      }
+    `;
+    expect(
+      auditPurchaseOrderIdentityFile(mutationsFile, guardedMutationsSource),
+    ).toEqual([]);
+
+    const missingPurchaseBranch = `
+      import { patchPurchaseRowsWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
+      import { moneyPatchSql } from "~/domains/financial-transaction/server/repo/money-patches";
+      import { purchaseEventTables } from "~/domains/financial-transaction/server/repo/purchase-event-records";
+      export async function updatePurchaseEventRecordsReturning(tx, entity, group) {
+        const { table } = purchaseEventTables[entity];
+        if (group.length === 1) {
+          return;
+        } else {
+          await tx.execute(moneyPatchSql(table, group));
+        }
+      }
+    `;
+    expect(
+      auditPurchaseOrderIdentityFile(mutationsFile, missingPurchaseBranch),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: mutationsFile,
+          enclosingFunction: "updatePurchaseEventRecordsReturning",
+          excerpt: expect.stringContaining(
+            'missing entity === "purchase" patch_helper guard branch',
+          ),
+        }),
+      ]),
+    );
+
+    const commentedPatchHelper = guardedMutationsSource.replace(
+      "await patchPurchaseRowsWithOrderIdentity(tx, group);",
+      "// await patchPurchaseRowsWithOrderIdentity(tx, group);",
+    );
+    expect(
+      auditPurchaseOrderIdentityFile(mutationsFile, commentedPatchHelper),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: mutationsFile,
+          enclosingFunction: "updatePurchaseEventRecordsReturning",
+          excerpt: expect.stringContaining(
+            'missing entity === "purchase" patch_helper guard branch',
+          ),
+        }),
+      ]),
+    );
+
+    // Also verify removing the `entity === "purchase"` throw guard in rejectPurchaseEventWhere fails.
+    const unguardedReject = `
+      import { purchaseEventTables } from "~/domains/financial-transaction/server/repo/purchase-event-records";
+      export async function rejectPurchaseEventWhere(tx, entity) {
+        const { table } = purchaseEventTables[entity];
+        await tx.update(table).set({ deletedAt: new Date() });
+      }
+    `;
+    expect(
+      auditPurchaseOrderIdentityFile(mutationsFile, unguardedReject),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: mutationsFile,
+          enclosingFunction: "rejectPurchaseEventWhere",
+          excerpt: expect.stringContaining(
+            'missing entity === "purchase" throw_or_return guard branch',
+          ),
+        }),
+      ]),
+    );
   });
 
   it("catches direct, aliased, cross-scope, mutated-patch, computed-schema, concatenated-SQL, quoted-alias, and comment-obfuscated bypasses", () => {

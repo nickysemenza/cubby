@@ -411,51 +411,101 @@ export async function insertPurchaseWithIdentity(
   });
 }
 
-/** Update a single `"Purchase"` row and schedule order-identity validation when identity columns are touched. */
+/**
+ * Update a single `"Purchase"` row and schedule order-identity validation when
+ * identity columns are touched. Captures the authoritative row-locked `OLD`
+ * `(vendorId, orderId, deletedAt)` inside the transaction right before the
+ * `UPDATE` (`FOR NO KEY UPDATE`) so an unlocked or stale caller snapshot can
+ * never suppress conflict validation.
+ */
 export async function updatePurchaseRowWithOrderIdentity(
   db: RepositoryQueryInput,
   id: string,
   values: Partial<typeof purchase.$inferInsert>,
-  before: PurchaseOrderIdentitySnapshot | null,
 ): Promise<typeof purchase.$inferSelect | undefined> {
   return inPurchaseWriteTransaction(db, async (tx) => {
+    const purchaseId = parseEntityId("purchase", id);
+    const touchesIdentity = purchasePatchTouchesOrderIdentity(values);
+    const [lockedBefore] = touchesIdentity
+      ? await tx
+          .select({
+            vendorId: purchase.vendorId,
+            orderId: purchase.orderId,
+            deletedAt: purchase.deletedAt,
+          })
+          .from(purchase)
+          .where(eq(purchase.id, purchaseId))
+          .for("no key update")
+      : [];
     const [row] = await tx
       .update(purchase)
       .set(values)
-      .where(eq(purchase.id, parseEntityId("purchase", id)))
+      .where(eq(purchase.id, purchaseId))
       .returning();
-    if (row && purchasePatchTouchesOrderIdentity(values)) {
+    if (row && touchesIdentity) {
       await deferPurchaseVendorOrderIdentity(tx, [
-        { purchaseId: id, baseline: { kind: "update", before } },
+        {
+          purchaseId: id,
+          baseline: { kind: "update", before: lockedBefore ?? null },
+        },
       ]);
     }
     return row;
   });
 }
 
-/** Batch-patch `"Purchase"` rows via `moneyPatchSql` and schedule order-identity validation for identity-touching patches. */
+/**
+ * Batch-patch `"Purchase"` rows via `moneyPatchSql` and schedule order-identity
+ * validation for identity-touching patches. Captures authoritative row-locked
+ * `OLD` snapshots (`ORDER BY id FOR NO KEY UPDATE`) inside the transaction right
+ * before the `UPDATE` so stale caller snapshots can never skip validation.
+ */
 export async function patchPurchaseRowsWithOrderIdentity(
   db: RepositoryQueryInput,
   patches: MoneyPatch[],
-  beforeById: ReadonlyMap<string, PurchaseOrderIdentitySnapshot>,
 ): Promise<void> {
   if (patches.length === 0) return;
   return inPurchaseWriteTransaction(db, async (tx) => {
-    await tx.execute(moneyPatchSql(purchase, patches));
-    const entries: PurchaseOrderIdentityValidationEntry[] = [];
-    for (const patch of patches) {
-      if (purchasePatchTouchesOrderIdentity(patch.values)) {
-        entries.push({
-          purchaseId: patch.id,
-          baseline: {
-            kind: "update",
-            before: beforeById.get(patch.id) ?? null,
-          },
+    const identityIds = [
+      ...new Set(
+        patches
+          .filter((patch) => purchasePatchTouchesOrderIdentity(patch.values))
+          .map((patch) => parseEntityId("purchase", patch.id)),
+      ),
+    ].sort();
+    const lockedBeforeById = new Map<string, PurchaseOrderIdentitySnapshot>();
+    if (identityIds.length > 0) {
+      const lockedRows = await tx
+        .select({
+          id: purchase.id,
+          vendorId: purchase.vendorId,
+          orderId: purchase.orderId,
+          deletedAt: purchase.deletedAt,
+        })
+        .from(purchase)
+        .where(inArray(purchase.id, identityIds))
+        .orderBy(purchase.id)
+        .for("no key update");
+      for (const row of lockedRows) {
+        lockedBeforeById.set(row.id, {
+          vendorId: row.vendorId,
+          orderId: row.orderId,
+          deletedAt: row.deletedAt,
         });
       }
     }
-    if (entries.length > 0) {
-      await deferPurchaseVendorOrderIdentity(tx, entries);
+    await tx.execute(moneyPatchSql(purchase, patches));
+    if (identityIds.length > 0) {
+      await deferPurchaseVendorOrderIdentity(
+        tx,
+        identityIds.map((purchaseId) => ({
+          purchaseId,
+          baseline: {
+            kind: "update",
+            before: lockedBeforeById.get(purchaseId) ?? null,
+          },
+        })),
+      );
     }
   });
 }

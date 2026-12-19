@@ -907,12 +907,9 @@ describe.each([
       await withTransaction(
         ctx.db,
         async (tx) => {
-          await updatePurchaseRowWithOrderIdentity(
-            tx,
-            row.id,
-            { orderId: "  order no: abc " },
-            { vendorId: vendor.id, orderId: "Order #abc", deletedAt: null },
-          );
+          await updatePurchaseRowWithOrderIdentity(tx, row.id, {
+            orderId: "  order no: abc ",
+          });
         },
         { isolationLevel: "repeatable read" },
       );
@@ -1191,12 +1188,9 @@ describe.each([
       // rejects and rolls back the UPDATE with zero leaked write.
       let pooledUpdateErr: unknown;
       try {
-        await updatePurchaseRowWithOrderIdentity(
-          ctx.db,
-          other.id,
-          { orderId: "Order #pooled-1" },
-          { vendorId: vendor.id, orderId: "POOLED-2", deletedAt: null },
-        );
+        await updatePurchaseRowWithOrderIdentity(ctx.db, other.id, {
+          orderId: "Order #pooled-1",
+        });
       } catch (error) {
         pooledUpdateErr = error;
       }
@@ -1239,6 +1233,99 @@ describe.each([
         .from(purchase)
         .where(eq(purchase.id, first.id));
       expect(firstAfter?.deletedAt).not.toBeNull();
+    });
+
+    it("captures authoritative locked OLD rows inside the write tx so concurrent moves cannot suppress conflict validation", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Stale Snapshot Merchant");
+
+      const purchaseA = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "ABC" },
+        ctx.actor,
+      );
+      const purchaseB = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "OTHER-B" },
+        ctx.actor,
+      );
+
+      // 1. Stale read before a concurrent transaction moves A -> XYZ and B -> ABC.
+      const [staleReadA] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, purchaseA.id));
+      expect(staleReadA?.orderId).toBe("ABC");
+
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await updatePurchaseEventRecords(
+          txDb,
+          "purchase",
+          [
+            { id: purchaseA.id, values: { orderId: "XYZ" } },
+            { id: purchaseB.id, values: { orderId: "ABC" } },
+          ],
+          ctx.actor,
+        );
+      });
+
+      // Updating A to "Order #abc" must compare against locked OLD ("XYZ"), NOT
+      // the stale read ("ABC"), so it detects the collision with B and rolls back.
+      let pooledStaleErr: unknown;
+      try {
+        await updatePurchaseRowWithOrderIdentity(ctx.db, purchaseA.id, {
+          orderId: "Order #abc",
+        });
+      } catch (error) {
+        pooledStaleErr = error;
+      }
+      expectOrderIdentityViolation(pooledStaleErr);
+      const [aAfterPooled] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, purchaseA.id));
+      expect(aAfterPooled?.orderId).toBe("XYZ");
+
+      // 2. Same race inside an open READ COMMITTED transaction that read A
+      // unlocked before another connection committed A -> XYZ2 and B -> XYZ:
+      // FOR NO KEY UPDATE re-fetches committed OLD ("XYZ2") and rejects.
+      let inTxStaleErr: unknown;
+      try {
+        await withTransaction(ctx.db, async (tx) => {
+          const [unlockedRead] = await tx
+            .select({ orderId: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, purchaseA.id));
+          expect(unlockedRead?.orderId).toBe("XYZ");
+
+          // Another connection commits while our READ COMMITTED tx is open.
+          await withTransactionDatabase(ctx.db, async (otherTxDb) => {
+            await updatePurchaseEventRecords(
+              otherTxDb,
+              "purchase",
+              [
+                { id: purchaseA.id, values: { orderId: "XYZ2" } },
+                { id: purchaseB.id, values: { orderId: "XYZ" } },
+              ],
+              ctx.actor,
+            );
+          });
+
+          await updatePurchaseRowWithOrderIdentity(tx, purchaseA.id, {
+            orderId: "Order #xyz",
+          });
+        });
+      } catch (error) {
+        inTxStaleErr = error;
+      }
+      expectOrderIdentityViolation(inTxStaleErr);
+      const [aAfterInTx] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, purchaseA.id));
+      expect(aAfterInTx?.orderId).toBe("XYZ2");
     });
   },
 );

@@ -373,15 +373,9 @@ async function updateSinglePurchaseEventRow<K extends PurchaseEventTable>(
   entity: K,
   id: string,
   values: Record<string, unknown>,
-  purchaseBefore?: PurchaseOrderIdentitySnapshot | null,
 ): Promise<InferSelectModel<Table<K>> | undefined> {
   if (entity === "purchase") {
-    const row = await updatePurchaseRowWithOrderIdentity(
-      tx,
-      id,
-      values,
-      purchaseBefore ?? null,
-    );
+    const row = await updatePurchaseRowWithOrderIdentity(tx, id, values);
     // SAFETY: `entity === "purchase"` narrows the returned row to `InferSelectModel<Table<K>>`.
     return row as InferSelectModel<Table<K>> | undefined;
   }
@@ -534,10 +528,6 @@ export async function updatePurchaseEventRecordsReturning<
       const assignments: (typeof decision.$inferInsert)[] = [];
       const patches: MoneyPatch[] = [];
       const audits: AuditEntryInput[] = [];
-      const runPurchaseBeforeById = new Map<
-        string,
-        PurchaseOrderIdentitySnapshot
-      >();
 
       for (const change of run) {
         const beforeRow = rowById.get(change.id)!;
@@ -577,15 +567,6 @@ export async function updatePurchaseEventRecordsReturning<
         const values = Object.fromEntries(definedEntries);
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
-        if (entity === "purchase") {
-          // SAFETY: narrowed by `entity === "purchase"`.
-          const beforePurchase = beforeRow as typeof purchase.$inferSelect;
-          runPurchaseBeforeById.set(change.id, {
-            vendorId: beforePurchase.vendorId,
-            orderId: beforePurchase.orderId,
-            deletedAt: beforePurchase.deletedAt,
-          });
-        }
         patches.push({ id: change.id, values });
         if (entity === "purchase" || entity === "expense") {
           audits.push({
@@ -624,17 +605,10 @@ export async function updatePurchaseEventRecordsReturning<
             entity,
             single.id,
             single.values,
-            entity === "purchase"
-              ? (runPurchaseBeforeById.get(single.id) ?? null)
-              : undefined,
           );
           if (updated) rowById.set(single.id, updated);
         } else if (entity === "purchase") {
-          await patchPurchaseRowsWithOrderIdentity(
-            tx,
-            group,
-            runPurchaseBeforeById,
-          );
+          await patchPurchaseRowsWithOrderIdentity(tx, group);
         } else {
           await q.execute(moneyPatchSql(table, group));
         }
@@ -729,30 +703,6 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       entity === "purchase" &&
       authored.length > 0 &&
       purchasePatchTouchesOrderIdentity(Object.fromEntries(authored));
-    const purchaseBeforeAuthored = authoredTouchesPurchaseIdentity
-      ? new Map<string, PurchaseOrderIdentitySnapshot>(
-          (
-            await repositoryQueries(tx)
-              .select({
-                id: purchase.id,
-                vendorId: purchase.vendorId,
-                orderId: purchase.orderId,
-                deletedAt: purchase.deletedAt,
-              })
-              .from(purchase)
-              .where(
-                sql`${purchase.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
-              )
-          ).map((row) => [
-            row.id,
-            {
-              vendorId: row.vendorId,
-              orderId: row.orderId,
-              deletedAt: row.deletedAt,
-            },
-          ]),
-        )
-      : undefined;
 
     await updatePurchaseEventRecords(
       tx,
@@ -769,6 +719,32 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
     );
 
     if (authored.length) {
+      const purchaseBeforeAuthored = authoredTouchesPurchaseIdentity
+        ? new Map<string, PurchaseOrderIdentitySnapshot>(
+            (
+              await repositoryQueries(tx)
+                .select({
+                  id: purchase.id,
+                  vendorId: purchase.vendorId,
+                  orderId: purchase.orderId,
+                  deletedAt: purchase.deletedAt,
+                })
+                .from(purchase)
+                .where(
+                  sql`${purchase.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
+                )
+                .orderBy(purchase.id)
+                .for("no key update")
+            ).map((row) => [
+              row.id,
+              {
+                vendorId: row.vendorId,
+                orderId: row.orderId,
+                deletedAt: row.deletedAt,
+              },
+            ]),
+          )
+        : undefined;
       await unwrapDb(tx).execute(
         sql`UPDATE ${table} SET ${sql.join(
           authored.map(

@@ -7822,12 +7822,10 @@ async function applyPurchaseEnrichment(
     ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
   };
   if (!Object.keys(values).length) return false;
-  await updatePurchaseRowWithOrderIdentity(
-    tx,
-    existing.id,
-    { ...values, updatedAt: new Date() },
-    existing,
-  );
+  await updatePurchaseRowWithOrderIdentity(tx, existing.id, {
+    ...values,
+    updatedAt: new Date(),
+  });
   const changes = purchaseEventAuditDiff(existing, Object.entries(values));
   if (changes) {
     const runAudit = () =>
@@ -12671,45 +12669,38 @@ export async function undoOrderSettlementSetFold(
       await softDeleteEntityRows(tx, "purchase", [survivorPurchaseId], now);
     } else if (receipt.survivorBefore) {
       const b = receipt.survivorBefore;
-      await updatePurchaseRowWithOrderIdentity(
-        tx,
-        survivorPurchaseId,
-        {
-          orderId: b.orderId,
-          statedTotal: b.statedTotal !== null ? BigInt(b.statedTotal) : null,
-          vendorAccountId: b.vendorAccountId
-            ? parseEntityId("vendorAccount", b.vendorAccountId)
+      await updatePurchaseRowWithOrderIdentity(tx, survivorPurchaseId, {
+        orderId: b.orderId,
+        statedTotal: b.statedTotal !== null ? BigInt(b.statedTotal) : null,
+        vendorAccountId: b.vendorAccountId
+          ? parseEntityId("vendorAccount", b.vendorAccountId)
+          : null,
+        date: b.date,
+        purchaserOverrideId: b.purchaserOverrideId
+          ? parseEntityId("ledgerParty", b.purchaserOverrideId)
+          : null,
+        sourceCurrency: b.sourceCurrency,
+        sourceStatedTotalMinor:
+          b.sourceStatedTotalMinor !== null
+            ? Number(b.sourceStatedTotalMinor)
             : null,
-          date: b.date,
-          purchaserOverrideId: b.purchaserOverrideId
-            ? parseEntityId("ledgerParty", b.purchaserOverrideId)
-            : null,
-          sourceCurrency: b.sourceCurrency,
-          sourceStatedTotalMinor:
-            b.sourceStatedTotalMinor !== null
-              ? Number(b.sourceStatedTotalMinor)
-              : null,
-          ...(includeFx && b.fxStatus !== undefined
-            ? { fxStatus: b.fxStatus }
-            : {}),
-          ...(includeFx && b.fxRate !== undefined ? { fxRate: b.fxRate } : {}),
-          ...(includeFx && b.fxRateDate !== undefined
-            ? { fxRateDate: b.fxRateDate }
-            : {}),
-          notes: b.notes,
-          defaultTrade: b.defaultTrade
-            ? tradeSchema.parse(b.defaultTrade)
-            : null,
-          defaultProjectId: b.defaultProjectId
-            ? parseEntityId("project", b.defaultProjectId)
-            : null,
-          spendingCategoryId: b.spendingCategoryId
-            ? parseEntityId("spendingCategory", b.spendingCategoryId)
-            : null,
-          updatedAt: now,
-        },
-        null,
-      );
+        ...(includeFx && b.fxStatus !== undefined
+          ? { fxStatus: b.fxStatus }
+          : {}),
+        ...(includeFx && b.fxRate !== undefined ? { fxRate: b.fxRate } : {}),
+        ...(includeFx && b.fxRateDate !== undefined
+          ? { fxRateDate: b.fxRateDate }
+          : {}),
+        notes: b.notes,
+        defaultTrade: b.defaultTrade ? tradeSchema.parse(b.defaultTrade) : null,
+        defaultProjectId: b.defaultProjectId
+          ? parseEntityId("project", b.defaultProjectId)
+          : null,
+        spendingCategoryId: b.spendingCategoryId
+          ? parseEntityId("spendingCategory", b.spendingCategoryId)
+          : null,
+        updatedAt: now,
+      });
       if (includeFx && receipt.survivorExpensesBefore?.length) {
         await restorePreFoldSurvivorExpenses(
           tx,
@@ -15865,17 +15856,12 @@ async function convergeSiblingOrderVendor(
     existingParty !== null
       ? existingParty
       : null);
-  await updatePurchaseRowWithOrderIdentity(
-    tx,
-    existingRow.id,
-    {
-      vendorId: incomingVendor.id,
-      vendorAccountId,
-      purchaserOverrideId,
-      updatedAt: new Date(),
-    },
-    existingRow,
-  );
+  await updatePurchaseRowWithOrderIdentity(tx, existingRow.id, {
+    vendorId: incomingVendor.id,
+    vendorAccountId,
+    purchaserOverrideId,
+    updatedAt: new Date(),
+  });
   const changes = computeChanges(
     {
       vendorId: existingRow.vendorId,
