@@ -9,7 +9,7 @@ import { z } from "zod";
  */
 
 /** The vendor a usage row is billed to (`AiUsage.provider`). */
-export const aiProviderSchema = z.enum([
+const aiProviderSchema = z.enum([
   "anthropic",
   "openai",
   "typesafe",
@@ -37,6 +37,7 @@ export type GatewayProvider = z.infer<typeof gatewayProviderSchema>;
 const chatGatewayProviderSchema = gatewayProviderSchema.extract([
   "openai",
   "anthropic",
+  "google-ai-studio",
 ]);
 export type ChatGatewayProvider = z.infer<typeof chatGatewayProviderSchema>;
 
@@ -181,6 +182,27 @@ export const AI_MODELS = {
     maxInputTokens: 512,
     neuronsPerMillionInputTokens: 283,
   },
+  "gemini-4-hydrogen": {
+    role: "chat",
+    unifiedModelId: "google-ai-studio/gemini-4-hydrogen",
+    provider: "google-ai-studio",
+    catalogProvider: "google",
+    gatewayProvider: "google-ai-studio",
+  },
+  "gemini-4-neon": {
+    role: "chat",
+    unifiedModelId: "google-ai-studio/gemini-4-neon",
+    provider: "google-ai-studio",
+    catalogProvider: "google",
+    gatewayProvider: "google-ai-studio",
+  },
+  "gemini-4-carbon": {
+    role: "chat",
+    unifiedModelId: "google-ai-studio/gemini-4-carbon",
+    provider: "google-ai-studio",
+    catalogProvider: "google",
+    gatewayProvider: "google-ai-studio",
+  },
   "text-embedding-3-small": {
     role: "retired",
     provider: "openai",
@@ -319,6 +341,12 @@ export const anthropicChatModelSchema = z.enum(
 );
 type AnthropicChatModel = z.infer<typeof anthropicChatModelSchema>;
 
+/** Chat models reached over the Gemini Generate Content API. */
+export const geminiChatModelSchema = z.enum(
+  idsWhere({ role: "chat", gatewayProvider: "google-ai-studio" }),
+);
+type GeminiChatModel = z.infer<typeof geminiChatModelSchema>;
+
 /** Every model a feature record can name. */
 export type AiModel = SupportedChatModel | SupportedDecisionModel;
 
@@ -337,12 +365,28 @@ export type ChatTier = z.infer<typeof chatTierSchema>;
  * serves both upper tiers on Claude credit.
  */
 export const CHAT_TIER_MODELS = {
-  fast: { openai: "gpt-6-luna", anthropic: "claude-haiku-5-5" },
-  standard: { openai: "gpt-6.1-terra", anthropic: "claude-sonnet-5-5" },
-  quality: { openai: "gpt-6.1-sol", anthropic: "claude-sonnet-5-5" },
+  fast: {
+    openai: "gpt-6-luna",
+    anthropic: "claude-haiku-5-5",
+    "google-ai-studio": "gemini-4-hydrogen",
+  },
+  standard: {
+    openai: "gpt-6.1-terra",
+    anthropic: "claude-sonnet-5-5",
+    "google-ai-studio": "gemini-4-neon",
+  },
+  quality: {
+    openai: "gpt-6.1-sol",
+    anthropic: "claude-sonnet-5-5",
+    "google-ai-studio": "gemini-4-carbon",
+  },
 } as const satisfies Record<
   ChatTier,
-  { openai: OpenAiChatModel; anthropic: AnthropicChatModel }
+  {
+    openai: OpenAiChatModel;
+    anthropic: AnthropicChatModel;
+    "google-ai-studio": GeminiChatModel;
+  }
 >;
 
 /**

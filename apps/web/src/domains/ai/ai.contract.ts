@@ -33,6 +33,10 @@ import {
   aiFundingStatus,
   fundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
+import {
+  AI_FUNDING_SOURCES,
+  FUNDING_SOURCE_IDS,
+} from "@cubby/schemas/values/ai/funding";
 import { z as zod } from "zod";
 
 import {
@@ -208,8 +212,7 @@ export const aiFundingContract = defineContract(
   "aiFunding",
   {
     status: query({
-      description:
-        "Frontier AI funding for the current six-hour window, per source in ladder order: openaiCredit (OpenAI API credit) and credit (Claude subscriber credit), each spent at standard API cost with state available or refused (a recorded provider refusal such as a spent balance, skipped until `until` with one probe per window, and its raw `reason`); plan (ChatGPT plan standard-cost spend, available, paused until a quota reset, disconnected or needing reauthorization, with the raw reason); and paid (charged cost, refused when the AI Gateway reported an empty balance, until the window ends, with its raw reason). No source has a spend limit; spentUsd is reported for visibility. Each source's `availability` is the server's verdict: usable, or a blocker (provider_refused, plan_limit, disconnected, needs_reauthorization, gateway_balance_empty) with `until` when it recovers by itself. Frontier calls use OpenAI credit, Claude credit, the plan, then paid, advancing only on a refusal; work waits only while every source refuses. Clear a refusal with ai_funding.reset_funding_refusal.",
+      description: `Frontier AI funding in order: ${FUNDING_SOURCE_IDS.map((id) => `${id} (${AI_FUNDING_SOURCES[id].label})`).join(", ")}. Each source reports spend and availability for the current six-hour window. Included sources report standard API cost and paid reports charged cost. A refusal includes the raw reason and next retry, when known. Cubby advances only on a refusal. Use ai_funding.reset_funding_refusal to clear a recorded refusal.`,
       input: zod.strictObject({}),
       output: aiFundingStatus,
       // Spend and refusals move with model calls; Run writes refresh it.
@@ -224,7 +227,7 @@ export const aiFundingContract = defineContract(
     }),
     resetFundingRefusal: mutation({
       description:
-        "Clear a recorded funding refusal so the next frontier call tries that source again, e.g. after adding Claude or OpenAI credit or AI Gateway balance: source credit, openaiCredit or paid, or every source when omitted. Work paused for funding retries now; a still-refusing provider records the refusal again on that call. Returns ai_funding_read.status.",
+        "Clear a recorded funding refusal so Cubby tries that source on its next eligible call. Omit source to clear all recorded refusals. Funding-paused work retries now. A provider that still refuses records a new refusal. Returns ai_funding_read.status.",
       input: zod.strictObject({ source: fundingRefusalSource.optional() }),
       output: aiFundingStatus,
       invalidates: ["runOnly"],

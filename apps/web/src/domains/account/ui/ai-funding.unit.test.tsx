@@ -24,6 +24,7 @@ const budget = (overrides: Partial<AiFundingStatus> = {}): AiFundingStatus => ({
   waiting: { resumeAt: null, runs: 0, work: 0 },
   credit: { spentUsd: 2.5, ...AVAILABLE },
   openaiCredit: { spentUsd: 0.25, ...AVAILABLE },
+  googleCredit: { spentUsd: 0, ...AVAILABLE },
   paid: { spentUsd: 0.4, ...AVAILABLE },
   plan: { spentUsd: 0.75, ...AVAILABLE },
   ...overrides,

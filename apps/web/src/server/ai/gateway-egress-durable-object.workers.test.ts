@@ -141,17 +141,25 @@ describe("Claude credit refusal", () => {
     });
   });
 
-  it.each(["anthropic", "openai"])(
-    "holds a %s refusal independently until the window ends",
-    async (provider) => {
+  it.each([
+    { provider: "anthropic", status: 400, body: LOW_BALANCE },
+    {
+      provider: "openai",
+      status: 429,
+      body: '{"error":{"code":"credit_balance_exhausted"}}',
+    },
+    {
+      provider: "google-ai-studio",
+      status: 402,
+      body: '{"error":{"code":402,"message":"Your prepayment credits are depleted."}}',
+    },
+  ])(
+    "holds a $provider refusal independently until the window ends",
+    async ({ provider, status, body }) => {
       const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
       const now = Date.parse("2099-10-01T02:00:00Z");
-      const body =
-        provider === "openai"
-          ? JSON.stringify({ error: { code: "credit_balance_exhausted" } })
-          : LOW_BALANCE;
       const bucket = `subscriber-credit:${provider}`;
-      await stub.noteCreditResponse(400, body, now, undefined, provider);
+      await stub.noteCreditResponse(status, body, now, undefined, provider);
       expect(
         await stub.creditRefusal(
           now,

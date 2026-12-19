@@ -65,7 +65,11 @@ import {
   paidFundingRefusal,
 } from "~/server/ai/funding-refusal";
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
-import { exhaustedFunding, piTokenUsage } from "~/server/ai/pi-providers";
+import {
+  exhaustedFunding,
+  piTokenUsage,
+  type FundedStreamOptions,
+} from "~/server/ai/pi-providers";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -1343,7 +1347,8 @@ export class PurchaseImportRunAgent
     this.writeState(
       STATE_KEYS.fundingUnavailable,
       message.stopReason === "error" &&
-        (paidFundingRefusal(errorText) !== null ||
+        (exhaustedFunding(message) ||
+          paidFundingRefusal(errorText) !== null ||
           (message.provider !== "anthropic" &&
             classifyFundingRefusal({
               text: errorText,
@@ -1610,6 +1615,11 @@ export class PurchaseImportRunAgent
     this.requestStartedAt = Date.now();
     this.requestTransport = "unknown";
     this.requestGateway = undefined;
+    const searchOptions = {
+      reasoning: "low",
+      requiresHostedSearch: true,
+      onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
+    } satisfies FundedStreamOptions & { reasoning: "low" };
     const message = await this.piModels!.completeSimple(
       resolved,
       {
@@ -1622,10 +1632,7 @@ export class PurchaseImportRunAgent
           },
         ],
       },
-      {
-        reasoning: "low",
-        onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
-      },
+      searchOptions,
     );
     await this.recorder.settled();
     this.recorder.take(CONTEXT_SCOPE);

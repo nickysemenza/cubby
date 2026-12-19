@@ -18,11 +18,11 @@ usage rows.
 
 A chat call names a **tier** — what it needs from a model, not which model:
 
-| Tier       | Meaning                                   | OpenAI routes   | Claude credit       |
-| ---------- | ----------------------------------------- | --------------- | ------------------- |
-| `fast`     | Interactive and bulk calls                | `gpt-6-luna`    | `claude-haiku-5-5`  |
-| `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-5` |
-| `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.1-sol`   | `claude-sonnet-5-5` |
+| Tier       | Meaning                                   | OpenAI routes   | Claude credit       | Gemini credit       |
+| ---------- | ----------------------------------------- | --------------- | ------------------- | ------------------- |
+| `fast`     | Interactive and bulk calls                | `gpt-6-luna`    | `claude-haiku-5-5`  | `gemini-4-hydrogen` |
+| `standard` | Evidence that writes money                | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-neon`     |
+| `quality`  | Calls whose accuracy outweighs their cost | `gpt-6.1-sol`   | `claude-sonnet-5-5` | `gemini-4-carbon`   |
 
 `CHAT_TIER_MODELS` in `packages/schemas/src/values/ai/models.ts` is the only table.
 Callers keep naming a tier by its OpenAI model (feature records, agent manifests,
@@ -35,15 +35,22 @@ The **funding ladder** is source-first, model-second (`fundedChatAttempts`):
 1. OpenAI API credits, with the tier's OpenAI model.
 2. Claude subscriber credit, with the tier's Anthropic model.
 3. The ChatGPT plan, with the tier's OpenAI model.
-4. Paid Unified Billing, with the tier's OpenAI model, where the caller allows it.
+4. Gemini API credits through Google AI Studio, with the tier's Gemini model.
+5. Paid Unified Billing, with the tier's OpenAI model, where the caller allows it.
+
+Gemini uses the provider-native streaming endpoint with the Google AI Studio
+`subscriber-credit` key and Cloudflare Unified Billing disabled for the request.
+Google consumes promotional credits first and can draw from prepaid credit
+after that. The funding screen reports Gemini's standard API cost. Google
+controls the balance. Hosted web search stays on its supported OpenAI and
+Anthropic routes.
 
 Retained bank history classification uses the fast tier and admits only the
 ChatGPT plan and paid rungs.
 
 A step advances only on a funding refusal. A paid fallback therefore buys the
 tier's model — Terra or Luna where that is the tier — never Sol by default.
-Both provider credits are free and renew monthly, so the order between them
-decides which work each credit buys. OpenAI answers first: its tier models list
+The provider credits renew monthly, so their order decides which work each credit buys. OpenAI answers first: its tier models list
 at or below Claude's, they tokenize the coordinator's tools into fewer than
 half Haiku's tokens, and its credit serves the half-price flex tier for feature calls. Measured
 on Haiku, the Mail coordinator averaged about $0.006 standard cost per Email. When no source

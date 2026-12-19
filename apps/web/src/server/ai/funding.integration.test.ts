@@ -87,6 +87,7 @@ describe("AI window spend", () => {
     expect(await readAiBudget(ctx.db, now)).toMatchObject({
       credit: { spentUsd: 0 },
       openaiCredit: { spentUsd: 0.25 },
+      googleCredit: { spentUsd: 0 },
       plan: { spentUsd: 0.5 },
       paid: { spentUsd: 0.6 },
     });
@@ -151,7 +152,6 @@ describe("AI funding availability", () => {
       });
       const unavailable = await fundingSources.readAiFundingSources({
         creditRefusal: refuse,
-        openaiCreditRefusal: refuse,
         paidRefusal: refuse,
         planAvailability: async () => null,
       });
@@ -260,7 +260,6 @@ describe("AI funding availability", () => {
       });
       const paidOnly = await fundingSources.readAiFundingSources({
         creditRefusal: refuse,
-        openaiCreditRefusal: refuse,
         paidRefusal: async () => null,
         planAvailability: async () => null,
       });
@@ -286,8 +285,8 @@ describe("AI funding availability", () => {
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 2, work: 0 });
 
       const includedAvailable = await fundingSources.readAiFundingSources({
-        creditRefusal: async () => null,
-        openaiCreditRefusal: refuse,
+        creditRefusal: (id) =>
+          id === "googleCredit" ? Promise.resolve(null) : refuse(),
         paidRefusal: refuse,
         planAvailability: async () => null,
       });

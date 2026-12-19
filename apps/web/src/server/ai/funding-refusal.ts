@@ -1,3 +1,10 @@
+import {
+  AI_FUNDING_SOURCES,
+  CREDIT_SOURCE_IDS,
+  isCreditFunding,
+} from "@cubby/schemas/values/ai/funding";
+import { z } from "zod";
+
 import type { InferenceFunding } from "./gateway-request";
 
 /**
@@ -44,7 +51,8 @@ const OPENAI_CREDIT_CODE =
 const OPENAI_CREDIT_PREFIX_CODE =
   /^(?:unknown:\s*)?(?:Error Code )?(?:credit_balance_exhausted|insufficient_quota):/u;
 const OPENAI_CREDIT_SENTENCE = /^You have no credits remaining\b/u;
-const OPENAI_RECORDED_CREDIT = /^OpenAI credit refused\b/u;
+const GOOGLE_BILLING_REFUSAL =
+  /prepayment credits are depleted|billing account has exceeded its monthly spending cap|project has exceeded its spending cap/iu;
 const CLAUDE_CREDIT =
   /credit balance is too low|reached your specified[^\n]*API usage limits|enforced_spend_limit_reached/iu;
 const CLAUDE_CREDIT_TERMINAL =
@@ -112,9 +120,7 @@ function isOpenAiCredit(text: string): boolean {
   const field = providerErrorMessage(unwrapped);
   if (field === undefined && unwrapped.startsWith("{")) return false;
   const message = field ?? unwrapped;
-  return (
-    OPENAI_CREDIT_SENTENCE.test(message) || OPENAI_RECORDED_CREDIT.test(message)
-  );
+  return OPENAI_CREDIT_SENTENCE.test(message);
 }
 
 /** A refusal wrapped after a prefix (settlement, run errors) carries its body. */
@@ -173,13 +179,37 @@ function kindOf({
       ? "credit_exhausted"
       : null;
   }
-  // A recorded OpenAI refusal shares `cubby_credit_refused`; it is never Claude's.
-  if (OPENAI_RECORDED_CREDIT.test(providerErrorMessage(text) ?? ""))
-    return null;
-  if (/cubby_credit_refused/u.test(text)) return "credit_exhausted";
+  if (funding === "google_credit") {
+    const message =
+      providerErrorMessage(text) ??
+      providerErrorMessage(embeddedJson(text) ?? "") ??
+      text;
+    return GOOGLE_BILLING_REFUSAL.test(message) ? "credit_exhausted" : null;
+  }
   return (http ? CLAUDE_CREDIT : CLAUDE_CREDIT_TERMINAL).test(text)
     ? "credit_exhausted"
     : null;
+}
+
+const localCreditError = z.object({
+  error: z.object({
+    type: z.literal("cubby_credit_refused"),
+    funding: z
+      .enum(CREDIT_SOURCE_IDS.map((id) => AI_FUNDING_SOURCES[id].funding))
+      .optional(),
+  }),
+});
+
+function localCreditRefusal(text: string) {
+  const json = text.trim().startsWith("{")
+    ? text
+    : (embeddedJson(text) ?? text);
+  try {
+    return localCreditError.safeParse(JSON.parse(json)).data?.error;
+  } catch {
+    // SILENT: SDK terminal errors may contain plain text.
+    return undefined;
+  }
 }
 
 /** The one classifier for funding refusals; null for every other failure. */
@@ -187,6 +217,21 @@ export function classifyFundingRefusal(
   failure: FundingFailure,
   now = Date.now(),
 ): FundingRefusal | null {
+  if (
+    isCreditFunding(failure.funding) &&
+    failure.text.includes("cubby_credit_refused")
+  ) {
+    const refused = localCreditRefusal(failure.text);
+    if (refused)
+      return !refused.funding || refused.funding === failure.funding
+        ? {
+            funding: failure.funding,
+            kind: "credit_exhausted",
+            local: true,
+            until: null,
+          }
+        : null;
+  }
   const kind = kindOf(failure);
   if (!kind) return null;
   return {

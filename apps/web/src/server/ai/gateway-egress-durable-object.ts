@@ -1,6 +1,11 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
+import {
+  CREDIT_SOURCE_IDS,
+  creditProvider,
+} from "@cubby/schemas/values/ai/funding";
+import { mapRecord } from "@cubby/schemas/values/record";
 import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
@@ -49,17 +54,16 @@ const {
 } = GATEWAY_EGRESS_LIMITS;
 
 const TYPESAFE_BUCKET = "byok:typesafe";
-const CREDIT_BUCKET = "subscriber-credit:anthropic";
-const OPENAI_CREDIT_BUCKET = "subscriber-credit:openai";
+const creditBucket = (provider: string) => `subscriber-credit:${provider}`;
+const CREDIT_BUCKET = creditBucket("anthropic");
 /** Paid Unified Billing's refusal: the gateway account has no balance. */
 const PAID_BUCKET = "paid:gateway";
-const REFUSAL_BUCKETS = {
-  credit: CREDIT_BUCKET,
-  openaiCredit: OPENAI_CREDIT_BUCKET,
-  paid: PAID_BUCKET,
-} satisfies Record<FundingRefusalSource, string>;
+const CREDIT_BUCKETS = mapRecord(CREDIT_SOURCE_IDS, (id) =>
+  creditBucket(creditProvider(id)),
+);
+const REFUSAL_BUCKETS = { ...CREDIT_BUCKETS, paid: PAID_BUCKET };
 const isCreditBucket = (bucket: string) =>
-  bucket === CREDIT_BUCKET || bucket === OPENAI_CREDIT_BUCKET;
+  Object.values(CREDIT_BUCKETS).includes(bucket);
 // Paid gateway refusals arrive as small JSON errors on these statuses.
 const PAID_REFUSAL_STATUSES = [400, 402, 403];
 // Enough of a stream's end to hold its terminal error frame.
@@ -104,19 +108,28 @@ function terminalStreamError(tail: string): string | null | undefined {
       continue;
     }
     let type: unknown;
+    let hasError: boolean;
     try {
       const parsed: unknown = JSON.parse(data);
       type =
         parsed && typeof parsed === "object" && "type" in parsed
           ? parsed.type
           : undefined;
+      hasError =
+        !!parsed &&
+        typeof parsed === "object" &&
+        "error" in parsed &&
+        parsed.error != null;
     } catch {
       // SILENT: unreadable; a later frame still decides.
       last = undefined;
       continue;
     }
     last =
-      event === "error" || type === "error" || type === "response.failed"
+      event === "error" ||
+      type === "error" ||
+      type === "response.failed" ||
+      hasError
         ? data
         : null;
   }
@@ -168,7 +181,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
 
   /** The selected provider credit refusal, if any. */
   async creditRefusal(now = Date.now(), provider = "anthropic") {
-    const row = this.activeCreditRefusal(now, `subscriber-credit:${provider}`);
+    const row = this.activeCreditRefusal(now, creditBucket(provider));
     return row ? { until: row.untilMs, reason: row.reason } : null;
   }
 
@@ -275,7 +288,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     provider: string,
   ) {
     this.noteFundingResponse(
-      `subscriber-credit:${provider}`,
+      creditBucket(provider),
       status,
       body,
       now,
@@ -526,14 +539,10 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       byokJev
         ? TYPESAFE_BUCKET
         : credit
-          ? `subscriber-credit:${input.provider}`
+          ? creditBucket(input.provider)
           : "unified",
       Date.now(),
-      credit
-        ? `subscriber-credit:${input.provider}`
-        : paid
-          ? PAID_BUCKET
-          : undefined,
+      credit ? creditBucket(input.provider) : paid ? PAID_BUCKET : undefined,
     );
     if (admitted.kind === "refused")
       return credit

@@ -232,6 +232,35 @@ describe("inference funding", () => {
     ).toBe(true);
   });
 
+  it("identifies a recorded refusal by its funding enum and ignores a transient Google limit", async () => {
+    const held = await creditRefusedResponse(
+      {
+        until: Date.parse("2099-01-01T00:00:00Z"),
+        reason: "Synthetic billing limit",
+      },
+      "google-ai-studio",
+    ).json();
+    expect(held).toMatchObject({
+      error: { type: "cubby_credit_refused", funding: "google_credit" },
+    });
+    const text = JSON.stringify(held);
+    expect(
+      classifyFundingRefusal({ status: 400, text, funding: "google_credit" }),
+    ).toMatchObject({
+      kind: "credit_exhausted",
+      local: true,
+    });
+    expect(fundingRefused(400, text, "subscriber_credit")).toBe(false);
+    expect(fundingRefused(400, text, "openai_credit")).toBe(false);
+    expect(
+      fundingRefused(
+        429,
+        '{"error":{"status":"RESOURCE_EXHAUSTED","message":"Requests per minute quota exceeded"}}',
+        "google_credit",
+      ),
+    ).toBe(false);
+  });
+
   it("leaves subscription quota refusal to the model owner without internal paid fallback", async () => {
     const calls: string[] = [];
     const send = gatewayFetchThrough({

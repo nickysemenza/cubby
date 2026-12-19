@@ -4,6 +4,13 @@ import type {
   FundingAvailability,
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
+import {
+  AI_FUNDING_SOURCES,
+  CREDIT_SOURCE_IDS,
+  FUNDING_SOURCE_IDS,
+  type FundingSourceId,
+} from "@cubby/schemas/values/ai/funding";
+import { mapRecord } from "@cubby/schemas/values/record";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
@@ -44,19 +51,13 @@ const waitingText = ({ runs, work }: AiFundingStatus["waiting"]) =>
     .join(" and ") + " waiting for funding";
 const when = (iso: string) => formatInstant(iso, "monthDayTime");
 
-type SourceId = "credit" | "openaiCredit" | "plan" | "paid";
+type SourceId = FundingSourceId;
 type Blocker = NonNullable<FundingAvailability["blocker"]>;
 
-const SOURCES = [
-  { id: "credit", source: "Claude credit", provider: "Anthropic" },
-  { id: "openaiCredit", source: "OpenAI credit", provider: "OpenAI" },
-  { id: "plan", source: "ChatGPT plan", provider: "ChatGPT" },
-  { id: "paid", source: "Paid", provider: "AI Gateway" },
-] as const satisfies readonly {
-  id: SourceId;
-  source: string;
-  provider: string;
-}[];
+const SOURCES = FUNDING_SOURCE_IDS.map((id) => ({
+  id,
+  source: AI_FUNDING_SOURCES[id].label,
+}));
 
 /** Who recovers it: amber resets by itself, red waits for a member. */
 const TONE = {
@@ -100,8 +101,7 @@ function detailSentence(budget: AiFundingStatus, id: SourceId) {
   if (id === "paid")
     return `The AI Gateway account has no balance, so paid models stop until ${at}, trying one call each six-hour window. Add balance in Cloudflare, then retry.`;
   if (id === "plan") return null;
-  const provider = id === "credit" ? "Anthropic" : "OpenAI";
-  return `${provider} refused this credit. Cubby skips it until ${at}, trying one call each six-hour window.`;
+  return `${AI_FUNDING_SOURCES[id].label} was refused. Cubby skips it until ${at}, trying one call each six-hour window.`;
 }
 
 function FundingStatus({ verdict }: { verdict: Verdict }) {
@@ -154,10 +154,8 @@ export function AiFundingSettings() {
   return (
     <div className="space-y-3">
       <Description size="xs">
-        Every feature’s frontier AI calls use OpenAI credit first, then Claude
-        credit, then the ChatGPT plan, then paid models. Cubby moves to the next
-        source only when one refuses, and work waits only while every source
-        refuses.
+        Cubby tries these funding sources in order. It moves to the next source
+        after a refusal.
       </Description>
       <QuerySection title="AI funding" fallback={<FundingPlaceholder />}>
         <FundingSources />
@@ -229,12 +227,11 @@ function FundingSources() {
     </Button>
   );
   const actions = (data: AiFundingStatus) => ({
-    ...(data.credit.state === "refused" && {
-      credit: retryButton("credit", "Retry Claude credit now"),
-    }),
-    ...(data.openaiCredit.state === "refused" && {
-      openaiCredit: retryButton("openaiCredit", "Retry OpenAI credit now"),
-    }),
+    ...mapRecord(CREDIT_SOURCE_IDS, (id) =>
+      data[id].state === "refused"
+        ? retryButton(id, `Retry ${AI_FUNDING_SOURCES[id].label} now`)
+        : null,
+    ),
     ...(data.paid.state === "refused" && {
       paid: retryButton("paid", "Retry paid now"),
     }),
@@ -386,7 +383,7 @@ function FundingTable({
             ) : null}
             <CodeBlock>
               <CodeBlockHeader
-                label={`${row.provider} response`}
+                label={`${row.source} response`}
                 value={row.reason}
               />
               <CodeBlockContent>{row.reason}</CodeBlockContent>
