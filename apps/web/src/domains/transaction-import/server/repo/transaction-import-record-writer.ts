@@ -36,7 +36,7 @@ export type TransactionImportRecordUpsertRow = {
   statementRowId: EntityId<"sourceTransactionRecord">;
   rowPosition?: number | null;
   requestFingerprint?: string | null;
-  createdAt?: Date;
+  createdAt?: Date | string;
 };
 
 export type UpsertedTransactionImportRecordRef = {
@@ -68,7 +68,10 @@ export async function upsertTransactionImportRecords(
     statementRowId: row.statementRowId,
     rowPosition: row.rowPosition ?? null,
     requestFingerprint: row.requestFingerprint ?? null,
-    createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+    createdAt:
+      row.createdAt instanceof Date
+        ? row.createdAt.toISOString()
+        : (row.createdAt ?? null),
   }));
 
   const res = await client.execute<UpsertedTransactionImportRecordRef>(sql`
@@ -189,6 +192,104 @@ export async function upsertTransactionImportRecords(
         "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")
     )
     SELECT "statementRowId", "importId" FROM upserted
+  `);
+  return res.rows;
+}
+
+export type DeletedTransactionImportRecordRow = {
+  importId: EntityId<"transactionImport">;
+  statementRowId: EntityId<"sourceTransactionRecord">;
+  rowPosition: number | null;
+  requestFingerprint: string | null;
+  createdAt: Date | string;
+};
+
+/**
+ * Owning delete helper for `"TransactionImportRecord"` memberships. Deletes
+ * matching rows and records coalesced `"DerivedDirtyTarget"` rows (with the E1
+ * shared source-table commit fence) in a single atomic CTE matching retired
+ * `derived_membership_delete()` semantics.
+ */
+export async function deleteTransactionImportRecords(
+  tx: TransactionImportRecordWriteClient,
+  filter:
+    | { statementRowId: EntityId<"sourceTransactionRecord">; importId?: never }
+    | { importId: EntityId<"transactionImport">; statementRowId?: never },
+): Promise<DeletedTransactionImportRecordRow[]> {
+  const client = "execute" in tx ? tx : repositoryQueries(tx);
+  const predicate =
+    "statementRowId" in filter && filter.statementRowId !== undefined
+      ? sql`"statementRowId" = ${filter.statementRowId}::uuid`
+      : sql`"importId" = ${filter.importId}::uuid`;
+
+  const res = await client.execute<DeletedTransactionImportRecordRow>(sql`
+    WITH capture_state AS (
+      SELECT coalesce(current_setting(${DERIVED_CAPTURE_SETTING}, true), '') <> ${DERIVED_CAPTURE_OFF} AS enabled
+    ),
+    deleted AS (
+      DELETE FROM "TransactionImportRecord"
+      WHERE ${predicate}
+      RETURNING "importId", "statementRowId", "rowPosition", "requestFingerprint", "createdAt"
+    ),
+    affected AS MATERIALIZED (
+      SELECT DISTINCT d."statementRowId", d."importId"
+      FROM deleted d
+      CROSS JOIN capture_state cs
+      WHERE cs.enabled
+    ),
+    fence AS MATERIALIZED (
+      SELECT pg_advisory_xact_lock_shared(
+        hashtext(${TRANSACTION_IMPORT_RECORD_LOCK_KEY})
+      ) AS locked
+      FROM (SELECT 1 FROM affected LIMIT 1) _has_rows
+    ),
+    bounds AS MATERIALIZED (
+      SELECT count(*) <= ${DERIVED_CAPTURE_MAX_IDS} AS narrow
+      FROM affected
+    ),
+    coalesced_targets AS (
+      SELECT
+        a."statementRowId" AS entity_id,
+        jsonb_build_object('importId', jsonb_agg(DISTINCT a."importId")) AS previous
+      FROM affected a
+      CROSS JOIN bounds b
+      WHERE b.narrow
+      GROUP BY a."statementRowId"
+      UNION ALL
+      SELECT
+        ${DERIVED_BROAD_ENTITY_ID}::uuid AS entity_id,
+        NULL::jsonb AS previous
+      FROM bounds b
+      WHERE NOT b.narrow
+    ),
+    dirty AS (
+      INSERT INTO "DerivedDirtyTarget" (
+        compute,
+        "entityId",
+        op,
+        columns,
+        previous,
+        "dirtyAt"
+      )
+      SELECT
+        ${TRANSACTION_IMPORT_RECORD_COMPUTE}::text,
+        c.entity_id,
+        ${INSERT_OP},
+        NULL::text[],
+        c.previous,
+        clock_timestamp()
+      FROM coalesced_targets c
+      CROSS JOIN fence
+      ORDER BY 2
+      ON CONFLICT (compute, "entityId") DO UPDATE SET
+        op = ${INSERT_OP},
+        columns = NULL,
+        version = DEFAULT,
+        previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
+        "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")
+    )
+    SELECT "importId", "statementRowId", "rowPosition", "requestFingerprint", "createdAt"
+    FROM deleted
   `);
   return res.rows;
 }

@@ -35,6 +35,7 @@ import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
 import {
+  deleteTransactionImportRecords,
   type TransactionImportRecordUpsertRow,
   upsertTransactionImportRecords,
 } from "./transaction-import-record-writer";
@@ -122,48 +123,6 @@ async function clearMembershipDirtyTargets(db: Database): Promise<void> {
   await getDb(db).execute(
     sql`DELETE FROM "DerivedDirtyTarget" WHERE compute = ${COMPUTE}`,
   );
-}
-
-async function rawTriggerOnlyUpsert(
-  db: Database,
-  memberships: readonly TransactionImportRecordUpsertRow[],
-): Promise<{ statementRowId: string; importId: string }[]> {
-  if (memberships.length === 0) return [];
-  const payload = memberships.map((row) => ({
-    importId: row.importId,
-    statementRowId: row.statementRowId,
-    rowPosition: row.rowPosition ?? null,
-    requestFingerprint: row.requestFingerprint ?? null,
-  }));
-  const res = await getDb(db).execute<{
-    statementRowId: string;
-    importId: string;
-  }>(sql`
-    INSERT INTO "TransactionImportRecord" (
-      "importId",
-      "statementRowId",
-      "rowPosition",
-      "requestFingerprint"
-    )
-    SELECT
-      v."importId",
-      v."statementRowId",
-      v."rowPosition",
-      v."requestFingerprint"
-    FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)
-      AS v(
-        "importId" uuid,
-        "statementRowId" uuid,
-        "rowPosition" integer,
-        "requestFingerprint" text
-      )
-    ON CONFLICT ("importId", "statementRowId") DO UPDATE SET
-      "rowPosition" = COALESCE("TransactionImportRecord"."rowPosition", EXCLUDED."rowPosition")
-    WHERE "TransactionImportRecord"."rowPosition" IS NULL
-      AND EXCLUDED."rowPosition" IS NOT NULL
-    RETURNING "statementRowId", "importId"
-  `);
-  return res.rows;
 }
 
 async function runThresholdCounterexamples(
@@ -325,21 +284,6 @@ async function listMembershipTriggersAndFunctions(db: Database) {
   };
 }
 
-async function dropTransactionImportMembershipTriggers(
-  db: Database,
-): Promise<void> {
-  await getDb(db).execute(
-    sql.raw(`
-      DROP TRIGGER IF EXISTS "TransactionImportRecord_derived_capture_insert" ON "TransactionImportRecord";
-      DROP TRIGGER IF EXISTS "TransactionImportRecord_derived_capture_update" ON "TransactionImportRecord";
-      DROP TRIGGER IF EXISTS "TransactionImportRecord_derived_capture_delete" ON "TransactionImportRecord";
-      DROP FUNCTION IF EXISTS derived_membership_insert();
-      DROP FUNCTION IF EXISTS derived_membership_update();
-      DROP FUNCTION IF EXISTS derived_membership_delete();
-    `),
-  );
-}
-
 async function seedImportsAndObservations(
   db: Database,
   actor: Parameters<typeof recordSourceTransactionRecords>[2],
@@ -449,21 +393,23 @@ async function seedImportsAndObservations(
   };
 }
 
-describe("TransactionImportRecord writer — C2f-1 online handoff (triggers still active)", () => {
+describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & functions retired)", () => {
   const ctx = withTestDb();
+  let queue: ReturnType<typeof captureBackgroundQueue>;
 
-  it("maintains exact idempotent DerivedDirtyTarget parity alongside active SQL triggers", async () => {
+  beforeEach(async () => {
+    queue = captureBackgroundQueue();
+    const remaining = await listMembershipTriggersAndFunctions(ctx.db);
+    if (remaining.triggers.length > 0 || remaining.functions.length > 0) {
+      throw new Error(
+        `Expected membership triggers/functions to be retired: ${JSON.stringify(remaining)}`,
+      );
+    }
+  });
+
+  it("retires all three membership triggers and functions in the migrated catalog and captures deletes atomically", async () => {
     const catalog = await listMembershipTriggersAndFunctions(ctx.db);
-    expect(catalog.triggers).toEqual([
-      "TransactionImportRecord_derived_capture_delete",
-      "TransactionImportRecord_derived_capture_insert",
-      "TransactionImportRecord_derived_capture_update",
-    ]);
-    expect(catalog.functions).toEqual([
-      "derived_membership_delete",
-      "derived_membership_insert",
-      "derived_membership_update",
-    ]);
+    expect(catalog).toEqual({ triggers: [], functions: [] });
 
     const { importIds, observationIds } = await seedImportsAndObservations(
       ctx.db,
@@ -479,150 +425,66 @@ describe("TransactionImportRecord writer — C2f-1 online handoff (triggers stil
       EntityId<"sourceTransactionRecord">,
     ];
 
-    // 1. Insert fires BOTH app CTE and AFTER INSERT trigger; PK coalescing
-    //    must yield a single row per statementRowId with deduplicated importId.
-    const inserted = await upsertTransactionImportRecords(ctx.db, [
-      {
-        importId: import1,
-        statementRowId: obs1,
-        rowPosition: null,
-        requestFingerprint: "fp-c2f1-a",
-      },
-      {
-        importId: import1,
-        statementRowId: obs2,
-        rowPosition: 2,
-        requestFingerprint: "fp-c2f1-a",
-      },
-    ]);
-    expect(inserted).toHaveLength(2);
-
-    const afterInsert = await readMembershipDirtyTargets(ctx.db);
-    expect(afterInsert).toHaveLength(2);
-    const obs1Row = afterInsert.find((r) => r.entityId === obs1);
-    const obs2Row = afterInsert.find((r) => r.entityId === obs2);
-    expect(obs1Row).toMatchObject({
-      entityId: obs1,
-      op: "insert",
-      columns: null,
-      previous: { importId: [import1] },
-    });
-    expect(obs2Row).toMatchObject({
-      entityId: obs2,
-      op: "insert",
-      columns: null,
-      previous: { importId: [import1] },
-    });
-
-    // Backdate dirtyAt to verify LEAST("dirtyAt") preserves the earliest timestamp
-    // across subsequent app CTE + trigger double-writes.
-    await getDb(ctx.db).execute(sql`
-      UPDATE "DerivedDirtyTarget"
-      SET "dirtyAt" = "dirtyAt" - interval '15 seconds'
-      WHERE compute = ${COMPUTE} AND "entityId" = ${obs1}::uuid
-    `);
-    const [backdatedObs1] = (await readMembershipDirtyTargets(ctx.db)).filter(
-      (r) => r.entityId === obs1,
-    );
-    if (!backdatedObs1) throw new Error("Expected backdated dirty target");
-
-    // 2. Fill-in rowPosition (NULL -> 1) fires BOTH app CTE and AFTER UPDATE trigger.
-    const updated = await upsertTransactionImportRecords(ctx.db, [
-      {
-        importId: import1,
-        statementRowId: obs1,
-        rowPosition: 1,
-        requestFingerprint: "fp-c2f1-b",
-      },
-    ]);
-    expect(updated).toEqual([{ statementRowId: obs1, importId: import1 }]);
-
-    const afterUpdate = await readMembershipDirtyTargets(ctx.db);
-    expect(afterUpdate).toHaveLength(2);
-    const obs1AfterUpdate = afterUpdate.find((r) => r.entityId === obs1);
-    expect(obs1AfterUpdate).toMatchObject({
-      entityId: obs1,
-      op: "insert",
-      columns: null,
-      previous: { importId: [import1] },
-      dirtyAt: backdatedObs1.dirtyAt,
-    });
-    expect(obs1AfterUpdate!.version).toBeGreaterThan(backdatedObs1.version);
-
-    // 3. True conflict no-op (rowPosition already non-null) must NOT dirty or advance version.
-    const noop = await upsertTransactionImportRecords(ctx.db, [
-      {
-        importId: import1,
-        statementRowId: obs1,
-        rowPosition: 99,
-        requestFingerprint: "fp-c2f1-c",
-      },
-    ]);
-    expect(noop).toEqual([]);
-    const obs1AfterNoop = (await readMembershipDirtyTargets(ctx.db)).find(
-      (r) => r.entityId === obs1,
-    );
-    expect(obs1AfterNoop?.version).toBe(obs1AfterUpdate!.version);
-
-    // 4. Adding a second import for obs1 merges previous.importId without duplicates
-    //    and preserves the earliest dirtyAt.
+    const exactCreatedAt = "2026-05-01 12:34:56.123456";
     await upsertTransactionImportRecords(ctx.db, [
       {
-        importId: import2,
+        importId: import1,
         statementRowId: obs1,
         rowPosition: 1,
-        requestFingerprint: "fp-c2f1-d",
+        createdAt: exactCreatedAt,
       },
+      { importId: import2, statementRowId: obs1, rowPosition: 2 },
+      { importId: import1, statementRowId: obs2, rowPosition: 3 },
     ]);
-    const obs1AfterSecondImport = (
-      await readMembershipDirtyTargets(ctx.db)
-    ).find((r) => r.entityId === obs1);
-    expect(obs1AfterSecondImport?.previous?.importId?.toSorted()).toEqual(
-      [import1, import2].toSorted(),
+    await clearMembershipDirtyTargets(ctx.db);
+
+    const deleted = await deleteTransactionImportRecords(ctx.db, {
+      importId: import1,
+    });
+    expect(deleted).toHaveLength(2);
+    const deletedObs1 = deleted.find((r) => r.statementRowId === obs1);
+    expect(deletedObs1?.createdAt).toBe(exactCreatedAt);
+    const afterDelete = await readMembershipDirtyTargets(ctx.db);
+    expect(afterDelete).toHaveLength(2);
+    expect(afterDelete.map((r) => r.entityId)).toEqual([obs1, obs2].toSorted());
+    expect(
+      afterDelete.every(
+        (r) =>
+          r.op === "insert" &&
+          r.columns === null &&
+          r.previous?.importId?.length === 1 &&
+          r.previous.importId[0] === import1,
+      ),
+    ).toBe(true);
+
+    // Restoring deleted rows preserves the exact UTC timestamp wall time and microseconds.
+    await upsertTransactionImportRecords(ctx.db, deleted);
+    const restoredTimestamp = await getDb(ctx.db).execute<{
+      createdAt: string;
+    }>(sql`
+      SELECT "createdAt"::text AS "createdAt"
+      FROM "TransactionImportRecord"
+      WHERE "importId" = ${import1}::uuid AND "statementRowId" = ${obs1}::uuid
+    `);
+    expect(restoredTimestamp.rows[0]?.createdAt).toBe(exactCreatedAt);
+    await deleteTransactionImportRecords(ctx.db, { importId: import1 });
+
+    // Deleting a non-matching filter is a no-op with zero dirty writes.
+    await clearMembershipDirtyTargets(ctx.db);
+    const noopDelete = await deleteTransactionImportRecords(ctx.db, {
+      importId: import1,
+    });
+    expect(noopDelete).toEqual([]);
+    expect(await readMembershipDirtyTargets(ctx.db)).toEqual([]);
+
+    // Capture suppression via withoutDerivedCapture skips dirty writes on delete.
+    const suppressedDelete = await withTransaction(ctx.db, (tx) =>
+      withoutDerivedCapture(tx, () =>
+        deleteTransactionImportRecords(tx, { statementRowId: obs1 }),
+      ),
     );
-    expect(obs1AfterSecondImport?.dirtyAt).toEqual(backdatedObs1.dirtyAt);
-  });
-
-  it("matches broad threshold counterexamples identically in triggers-only and both-active rollout states", async () => {
-    const { importIds, observationIds } = await seedImportsAndObservations(
-      ctx.db,
-      ctx.actor,
-      { imports: 2, observations: 1001 },
-    );
-
-    // State 1: triggers only (legacy direct SQL upsert with active SQL triggers)
-    const triggersOnly = await runThresholdCounterexamples(
-      ctx.db,
-      (rows) => rawTriggerOnlyUpsert(ctx.db, rows),
-      importIds,
-      observationIds,
-    );
-
-    // State 2: both active (C2f-1 online handoff: app-owned CTE + active SQL triggers)
-    const bothActive = await runThresholdCounterexamples(
-      ctx.db,
-      (rows) => upsertTransactionImportRecords(ctx.db, rows),
-      importIds,
-      observationIds,
-    );
-
-    expect(bothActive).toEqual(triggersOnly);
-  });
-});
-
-describe("TransactionImportRecord writer — C2f-2 simulation (triggers & functions dropped)", () => {
-  const ctx = withTestDb();
-  let queue: ReturnType<typeof captureBackgroundQueue>;
-
-  beforeEach(async () => {
-    queue = captureBackgroundQueue();
-    await dropTransactionImportMembershipTriggers(ctx.db);
-    const remaining = await listMembershipTriggersAndFunctions(ctx.db);
-    if (remaining.triggers.length > 0 || remaining.functions.length > 0) {
-      throw new Error(
-        `Expected membership triggers/functions to be dropped: ${JSON.stringify(remaining)}`,
-      );
-    }
+    expect(suppressedDelete).toHaveLength(1);
+    expect(await readMembershipDirtyTargets(ctx.db)).toEqual([]);
   });
 
   afterEach(() => {

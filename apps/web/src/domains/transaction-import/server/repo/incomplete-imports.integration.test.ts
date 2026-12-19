@@ -18,7 +18,6 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   transactionImport,
   sourceTransactionRecord,
-  transactionImportRecord,
   qualitySnapshot,
   financialEvidenceAlias,
 } from "~/server/db/schema";
@@ -32,6 +31,10 @@ import {
   updateSourceTransactionRecords,
 } from "./source-transaction-record";
 import { listSourceTransactionRecords } from "./source-transaction-record.fixtures";
+import {
+  deleteTransactionImportRecords,
+  upsertTransactionImportRecords,
+} from "./transaction-import-record-writer";
 
 const row = (
   id: string,
@@ -333,9 +336,9 @@ describe("incomplete transaction imports", () => {
       source_record_event: "pass",
       source_record_import: "pass",
     });
-    await db
-      .delete(transactionImportRecord)
-      .where(eq(transactionImportRecord.statementRowId, original.id));
+    await deleteTransactionImportRecords(ctx.db, {
+      statementRowId: original.id,
+    });
     await drainFixtureDerivedWrites(ctx.db);
     expect(await published(original.id)).toMatchObject({
       source_record_event: "pass",
@@ -421,10 +424,9 @@ describe("incomplete transaction imports", () => {
       .from(transactionImport)
       .where(eq(transactionImport.fingerprint, "may-retry"));
     if (!retry) throw new Error("Expected retry");
-    const removed = await db
-      .delete(transactionImportRecord)
-      .where(eq(transactionImportRecord.importId, retry.id))
-      .returning();
+    const removed = await deleteTransactionImportRecords(ctx.db, {
+      importId: retry.id,
+    });
     await drainFixtureDerivedWrites(ctx.db);
     expect(await reported()).toContain("may-attempt");
     expect(await evaluatePrior()).toMatchObject([
@@ -433,7 +435,7 @@ describe("incomplete transaction imports", () => {
     expect(await published(prior.id)).toMatchObject({
       transaction_import_coverage: "gap",
     });
-    await db.insert(transactionImportRecord).values(removed);
+    await upsertTransactionImportRecords(ctx.db, removed);
     await drainFixtureDerivedWrites(ctx.db);
     expect(await published(prior.id)).toMatchObject({
       transaction_import_coverage: "pass",
