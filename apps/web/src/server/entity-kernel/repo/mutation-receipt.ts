@@ -39,6 +39,47 @@ type ReceiptOptions = {
   saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
 };
 
+const DIRECT_CARRIABLE_COLUMN_TYPES = new Set([
+  "PgText",
+  "PgVarchar",
+  "PgEnumColumn",
+  "PgInteger",
+  "PgBoolean",
+]);
+
+/**
+ * True when every receipt-readable key in `requested` is a direct scalar column
+ * that can be carried from pre/post row columns without issuing SQL.
+ */
+export function canCarryReceiptFields(
+  entity: ShortcodeEntity,
+  requested: Iterable<string>,
+): boolean {
+  const table = SHORTCODE_TABLE[entity];
+  const columns: Readonly<Record<string, AnyColumn | undefined>> =
+    getTableColumns(table);
+  const model: EntityFieldModel = entityFieldModels[entity];
+  const emojiField = entityKernelFacts[entity].recordEmojiField;
+  for (const key of new Set(requested)) {
+    if (key === "id") continue;
+    const field = model.fields.find((candidate) => candidate.key === key);
+    if (!field || field.collection) continue;
+    const stored = model.storage.find((column) => column.key === key);
+    const column = columns[key];
+    if (
+      key === emojiField ||
+      !stored ||
+      stored.specialized ||
+      field.reference ||
+      !column ||
+      !DIRECT_CARRIABLE_COLUMN_TYPES.has(column.columnType)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The SQL each requested key reads, and the RETURNING values a write may
  * carry instead of reading them again.
@@ -72,13 +113,7 @@ function receiptSelection(
       !stored.specialized &&
       !field.reference &&
       column &&
-      [
-        "PgText",
-        "PgVarchar",
-        "PgEnumColumn",
-        "PgInteger",
-        "PgBoolean",
-      ].includes(column.columnType) &&
+      DIRECT_CARRIABLE_COLUMN_TYPES.has(column.columnType) &&
       (saved === null ||
         typeof saved === "string" ||
         typeof saved === "number" ||

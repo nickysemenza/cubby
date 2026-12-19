@@ -185,6 +185,10 @@ const insideMoneyLockBoundary = (db: Database): boolean => {
   return false;
 };
 
+/** True when `db` is already inside a {@link withMoneyLock} or {@link withMoneyScope} boundary. */
+export const hasActiveMoneyLockBoundary = (db: Database): boolean =>
+  insideMoneyLockBoundary(db);
+
 type MoneyLockRequest =
   | { mode: "exclusive" }
   | { mode: "shared"; keys: readonly string[] };

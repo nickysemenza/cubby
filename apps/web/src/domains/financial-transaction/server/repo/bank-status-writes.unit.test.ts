@@ -106,13 +106,43 @@ function fakeDatabase(
   const fxPurchaseIds: unknown[] = [];
   const tx = fromPartial<DatabaseClient & { rollback: () => void }>({
     rollback: () => undefined,
-    execute: async () => ({ rows: [] }),
+    execute: async (query: SQL, mode?: string) => {
+      const rendered = new PgDialect().sqlToQuery(query);
+      if (
+        allocation &&
+        rendered.sql.includes('"FinancialTransactionAllocation"') &&
+        rendered.sql.includes('"transactionId"')
+      ) {
+        allocation = { ...allocation, transactionId: current.id };
+      }
+      return mode === "objects" ? [] : { rows: [] };
+    },
     select: (columns?: unknown) => ({
       from: (table: unknown) => ({
+        innerJoin: () => ({
+          where: () =>
+            Promise.resolve(
+              allocation
+                ? [
+                    {
+                      id: allocation.id,
+                      transactionId: allocation.transactionId,
+                      purchaseId: allocation.purchaseId,
+                      purchaseShortcode: "PUR-SYNA2",
+                      amountMinor: allocation.amountMinor,
+                      confirmsMerchant: allocation.confirmsMerchant ?? false,
+                    },
+                  ]
+                : [],
+            ),
+        }),
         where: (condition: SQL) => {
           if (table === financialTransaction) {
             const rows = options.loser ? [current, options.loser] : [current];
             return Object.assign(Promise.resolve(rows), {
+              orderBy: () => ({
+                for: async () => rows,
+              }),
               limit: async () => {
                 if (options.loser && !columns)
                   settlementReads.push(current.status);
@@ -127,14 +157,22 @@ function fakeDatabase(
           if (table === decision) return { orderBy: async () => [] };
           if (table === expense) return Promise.resolve([]);
           if (table === purchase) {
-            if (columns) {
-              fxPurchaseIds.push(
-                ...new PgDialect().sqlToQuery(condition).params,
-              );
-            }
-            return Object.assign(Promise.resolve([]), {
-              limit: async () => [],
-            });
+            const params = new PgDialect().sqlToQuery(condition).params;
+            const liveRows = allocation
+              ? [{ id: allocation.purchaseId, vendorId: null }]
+              : [];
+            return Object.assign(
+              Promise.resolve().then(() => {
+                if (columns) fxPurchaseIds.push(...params);
+                return [];
+              }),
+              {
+                orderBy: () => ({
+                  for: async () => liveRows,
+                }),
+                limit: async () => [],
+              },
+            );
           }
           throw new Error("Unexpected SELECT");
         },
@@ -144,10 +182,16 @@ function fakeDatabase(
       from: () => ({ where: async () => [{ source: "issuer-synthetic" }] }),
     }),
     insert: (table: unknown) => ({
-      values: (row: typeof auditLog.$inferInsert) => {
-        if (table !== auditLog) throw new Error("Unexpected INSERT");
-        audits.push(row);
-        return { returning: async () => [] };
+      values: (
+        row: typeof auditLog.$inferInsert | (typeof auditLog.$inferInsert)[],
+      ) => {
+        if (table === auditLog) {
+          if (Array.isArray(row)) audits.push(...row);
+          else audits.push(row);
+          return { returning: async () => [] };
+        }
+        if (table === decision) return { returning: async () => [] };
+        throw new Error("Unexpected INSERT");
       },
     }),
     update: (table: unknown) => ({

@@ -6,6 +6,7 @@ import {
   type FxSnapInput,
   type FxSnapPurchase,
   isWithinSanityBand,
+  partitionExpensesBySide,
   planForeignPurchaseFxSnap,
 } from "./fx-snap-policy";
 
@@ -709,6 +710,54 @@ describe("planForeignPurchaseFxSnap", () => {
         allocations: [charge(65518n)],
       }),
     ).toBeNull();
+  });
+
+  it("partitions other_adjustment lines booked to a refund transaction onto the refund side", () => {
+    const item = foreignLine("item", 10_000, "EUR");
+    const refundAdj = foreignLine("refund-adj", -2_000, "EUR", {
+      lineKind: "other_adjustment",
+      bookingTransactionKind: "refund",
+    });
+    const split = partitionExpensesBySide(
+      purchase({ date: "2026-01-15", sourceStatedTotalMinor: 10_000 }),
+      "EUR",
+      [item, refundAdj],
+      [
+        charge(11_000n, "posted", "purchase"),
+        charge(-2_200n, "posted", "refund"),
+      ],
+    );
+    expect(split).toEqual({ charge: [item], refund: [refundAdj] });
+  });
+
+  it("partitions an exact refund-paired negative adjustment onto the refund side when bookingTransactionCode and allocation transactionCode match", () => {
+    const item = foreignLine("item", 10_000, "EUR", { costMinor: 11_000n });
+    const pairedAdj = foreignLine("paired-adj", -2_000, "EUR", {
+      costMinor: -2_200n,
+      lineKind: "other_adjustment",
+      bookingTransactionCode: "FTX-ADJ",
+      bookingTransactionKind: "adjustment",
+    });
+    const split = partitionExpensesBySide(
+      purchase({ date: "2026-01-15", sourceStatedTotalMinor: 10_000 }),
+      "EUR",
+      [item, pairedAdj],
+      [
+        {
+          transactionCode: "FTX-CHG",
+          amountMinor: 11_000n,
+          transactionStatus: "posted",
+          transactionKind: "purchase",
+        },
+        {
+          transactionCode: "FTX-ADJ",
+          amountMinor: -2_200n,
+          transactionStatus: "posted",
+          transactionKind: "adjustment",
+        },
+      ],
+    );
+    expect(split).toEqual({ charge: [item], refund: [pairedAdj] });
   });
 });
 

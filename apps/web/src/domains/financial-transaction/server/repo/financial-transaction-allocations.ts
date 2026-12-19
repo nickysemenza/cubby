@@ -351,6 +351,72 @@ async function lockLivePurchasesForShare(
   return new Map(live.map((row) => [row.id, { vendorId: row.vendorId }]));
 }
 
+/** Run an allocation owner operation inside exclusive `cubby:money` lock. */
+async function withExclusiveMoneyTx<T>(
+  dbOrTx: Database | DrizzleTransaction,
+  fn: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> {
+  const source = isTransaction(dbOrTx)
+    ? databaseForTransaction(dbOrTx)
+    : dbOrTx;
+  return withMoneyLock(source, async (lockedDb) => {
+    const tx = boundTransaction(lockedDb);
+    if (!tx) {
+      throw new Error("Expected an open transaction inside withMoneyLock");
+    }
+    return fn(tx);
+  });
+}
+
+type LockedFinancialTransaction = {
+  id: FinancialTransactionId;
+  shortcode: string;
+  amount: bigint;
+  kind: string;
+  accountId: FinancialAccountId;
+  transactionDate: string | null;
+  postedDate: string | null;
+  merchant: string | null;
+  rawDescription: string | null;
+};
+
+/** Lock live FinancialTransactions in deterministic ID order under FOR UPDATE. */
+async function lockLiveTransactionsForUpdate(
+  tx: DrizzleTransaction,
+  transactionIds: readonly FinancialTransactionId[],
+): Promise<Map<FinancialTransactionId, LockedFinancialTransaction>> {
+  const uniqueIds = uniq([...transactionIds]);
+  if (uniqueIds.length === 0) return new Map();
+  const lockedTransactions = await tx
+    .select({
+      id: financialTransaction.id,
+      shortcode: financialTransaction.shortcode,
+      amount: financialTransaction.amount,
+      kind: financialTransaction.kind,
+      accountId: financialTransaction.accountId,
+      transactionDate: financialTransaction.transactionDate,
+      postedDate: financialTransaction.postedDate,
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+    })
+    .from(financialTransaction)
+    .where(
+      and(
+        inArray(financialTransaction.id, uniqueIds),
+        notDeleted(financialTransaction),
+      ),
+    )
+    .orderBy(financialTransaction.id)
+    .for("update");
+  if (lockedTransactions.length !== uniqueIds.length) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The financial transaction is no longer live.",
+    );
+  }
+  return new Map(lockedTransactions.map((row) => [row.id, row]));
+}
+
 /**
  * Assert every Purchase in a proposed set is still live, under FOR SHARE.
  *
@@ -611,34 +677,7 @@ export async function commitSettlementAllocations(
       }
     }
 
-    const lockedTransactions = await tx
-      .select({
-        id: financialTransaction.id,
-        shortcode: financialTransaction.shortcode,
-        amount: financialTransaction.amount,
-        kind: financialTransaction.kind,
-        accountId: financialTransaction.accountId,
-        transactionDate: financialTransaction.transactionDate,
-        postedDate: financialTransaction.postedDate,
-        merchant: financialTransaction.merchant,
-        rawDescription: financialTransaction.rawDescription,
-      })
-      .from(financialTransaction)
-      .where(
-        and(
-          inArray(financialTransaction.id, txIds),
-          notDeleted(financialTransaction),
-        ),
-      )
-      .orderBy(financialTransaction.id)
-      .for("update");
-    if (lockedTransactions.length !== txIds.length) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The financial transaction is no longer live.",
-      );
-    }
-    const ftById = new Map(lockedTransactions.map((row) => [row.id, row]));
+    const ftById = await lockLiveTransactionsForUpdate(tx, txIds);
 
     // Reload allocations after acquiring transaction row locks so pre-write
     // guards, conflict diffs, and audit snapshots reflect exact live state.
@@ -751,15 +790,543 @@ export async function commitSettlementAllocations(
   // Acquire or join exclusive `cubby:money` BEFORE taking Purchase/transaction
   // row locks so standalone callers cannot invert lock order with nested
   // `purchase-event-mutations` money-locked writes.
-  const source = isTransaction(dbOrTx)
-    ? databaseForTransaction(dbOrTx)
-    : dbOrTx;
-  return withMoneyLock(source, async (lockedDb) => {
-    const tx = boundTransaction(lockedDb);
-    if (!tx) {
-      throw new Error("Expected an open transaction inside withMoneyLock");
+  return withExclusiveMoneyTx(dbOrTx, run);
+}
+
+export type FoldPurchaseSettlementAllocationsResult = {
+  changedTransactionIds: FinancialTransactionId[];
+  affectedPurchaseIds: PurchaseId[];
+};
+
+/**
+ * Move all live settlement allocations from `fromPurchaseId` onto `toPurchaseId`
+ * (e.g. during a Purchase merge/fold), preserving allocation `id`s when
+ * repointing and preserving survivor `id`s when summing colliding slices.
+ * Offsetting slices that sum to zero (e.g. net income payouts) retire together.
+ */
+export async function foldPurchaseSettlementAllocations(
+  dbOrTx: Database | DrizzleTransaction,
+  input: {
+    fromPurchaseId: PurchaseId;
+    toPurchaseId: PurchaseId;
+  },
+  actor: ActorContext,
+): Promise<FoldPurchaseSettlementAllocationsResult> {
+  const { fromPurchaseId, toPurchaseId } = input;
+  if (fromPurchaseId === toPurchaseId) {
+    return { changedTransactionIds: [], affectedPurchaseIds: [] };
+  }
+
+  return withExclusiveMoneyTx(dbOrTx, async (tx) => {
+    const initialTxIds = await transactionIdsAllocatedTo(tx, [fromPurchaseId]);
+    if (initialTxIds.length === 0) {
+      return { changedTransactionIds: [], affectedPurchaseIds: [] };
     }
-    return run(tx);
+
+    const initialBefore = await readAllocations(tx, initialTxIds);
+    const allPurchaseIds = uniq([
+      fromPurchaseId,
+      toPurchaseId,
+      ...[...initialBefore.values()].flat().map((row) => row.purchaseId),
+    ]);
+
+    // LOCK ORDER: Purchase rows first (FOR SHARE), THEN FinancialTransaction rows (FOR UPDATE).
+    const livePurchases = await lockLivePurchasesForShare(tx, allPurchaseIds);
+    if (!livePurchases.has(toPurchaseId)) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        "One or more Purchases in this allocation set no longer exist.",
+      );
+    }
+    const ftById = await lockLiveTransactionsForUpdate(tx, initialTxIds);
+
+    const before = await readAllocations(tx, initialTxIds);
+    const retireIds: string[] = [];
+    const updates: {
+      id: string;
+      values: Partial<typeof financialTransactionAllocation.$inferInsert>;
+    }[] = [];
+    const now = new Date();
+
+    for (const txId of initialTxIds) {
+      const liveRows = before.get(txId) ?? [];
+      const moving = liveRows.find((row) => row.purchaseId === fromPurchaseId);
+      if (!moving) continue;
+
+      const collision = liveRows.find((row) => row.purchaseId === toPurchaseId);
+      const nextSlices: AllocationMinorInput[] = liveRows
+        .filter(
+          (row) =>
+            row.purchaseId !== fromPurchaseId &&
+            row.purchaseId !== toPurchaseId,
+        )
+        .map((row) => ({
+          purchaseId: row.purchaseId,
+          amountMinor: row.amountMinor,
+          confirmsMerchant: row.confirmsMerchant,
+        }));
+
+      if (collision) {
+        const summedMinor = collision.amountMinor + moving.amountMinor;
+        // A net income payout can have two slices that cancel when folded.
+        if (summedMinor === 0n) {
+          retireIds.push(moving.id, collision.id);
+        } else {
+          const confirmsMerchant =
+            collision.confirmsMerchant || moving.confirmsMerchant;
+          retireIds.push(moving.id);
+          updates.push({
+            id: collision.id,
+            values: {
+              amountMinor: summedMinor,
+              confirmsMerchant,
+              updatedAt: now,
+            },
+          });
+          nextSlices.push({
+            purchaseId: toPurchaseId,
+            amountMinor: summedMinor,
+            confirmsMerchant,
+          });
+        }
+      } else {
+        updates.push({
+          id: moving.id,
+          values: { purchaseId: toPurchaseId, updatedAt: now },
+        });
+        nextSlices.push({
+          purchaseId: toPurchaseId,
+          amountMinor: moving.amountMinor,
+          confirmsMerchant: moving.confirmsMerchant,
+        });
+      }
+
+      const ftRow = ftById.get(txId)!;
+      assertAllocationSetValid({
+        transactionAmountMinor: ftRow.amount,
+        kind: financialTransactionKind.parse(ftRow.kind),
+        next: nextSlices,
+      });
+    }
+
+    if (retireIds.length > 0) {
+      await rejectPurchaseEventWhere(
+        tx,
+        "FinancialTransactionAllocation",
+        and(
+          sql`${financialTransactionAllocation.id} = ANY(${uuidArrayParam(retireIds)})`,
+          notDeleted(financialTransactionAllocation),
+        ),
+        actor,
+      );
+    }
+    if (updates.length > 0) {
+      await updatePurchaseEventRecords(
+        databaseForTransaction(tx),
+        "FinancialTransactionAllocation",
+        updates,
+        actor,
+        { skipConservationCheck: true },
+      );
+    }
+
+    const { changedTransactionIds, affectedPurchaseIds } =
+      await applyAllocationChanges(tx, {
+        transactionIds: initialTxIds,
+        before,
+        actor,
+      });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
+    return { changedTransactionIds, affectedPurchaseIds };
+  });
+}
+
+export type ClearTransactionSettlementAllocationsResult = {
+  clearedAllocationIds: string[];
+  changedTransactionIds: FinancialTransactionId[];
+  affectedPurchaseIds: PurchaseId[];
+};
+
+/**
+ * Soft-delete all live settlement allocations across `transactionIds`, leaving
+ * each transaction unallocated (empty set, valid under `assertAllocationSetValid`).
+ * Used when removing a Purchase so split transactions drop their whole set
+ * atomically with symmetric audit logs, `Purchase.updatedAt`, and FX snap.
+ */
+export async function clearTransactionSettlementAllocations(
+  dbOrTx: Database | DrizzleTransaction,
+  transactionIds: readonly FinancialTransactionId[],
+  actor: ActorContext,
+): Promise<ClearTransactionSettlementAllocationsResult> {
+  const uniqueTxIds = uniq([...transactionIds]);
+  if (uniqueTxIds.length === 0) {
+    return {
+      clearedAllocationIds: [],
+      changedTransactionIds: [],
+      affectedPurchaseIds: [],
+    };
+  }
+
+  return withExclusiveMoneyTx(dbOrTx, async (tx) => {
+    const initialBefore = await readAllocations(tx, uniqueTxIds);
+    const allPurchaseIds = uniq(
+      [...initialBefore.values()].flat().map((row) => row.purchaseId),
+    );
+
+    // LOCK ORDER: Purchase rows first (FOR SHARE), THEN FinancialTransaction rows (FOR UPDATE).
+    await lockLivePurchasesForShare(tx, allPurchaseIds);
+    const lockedTxs = await tx
+      .select({
+        id: financialTransaction.id,
+        amount: financialTransaction.amount,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, uniqueTxIds))
+      .orderBy(financialTransaction.id)
+      .for("update");
+
+    const before = await readAllocations(tx, uniqueTxIds);
+    const clearedAllocationIds = [...before.values()]
+      .flat()
+      .map((row) => row.id);
+    if (clearedAllocationIds.length === 0) {
+      return {
+        clearedAllocationIds: [],
+        changedTransactionIds: [],
+        affectedPurchaseIds: [],
+      };
+    }
+
+    for (const ftRow of lockedTxs) {
+      assertAllocationSetValid({
+        transactionAmountMinor: ftRow.amount,
+        kind: financialTransactionKind.parse(ftRow.kind),
+        next: [],
+      });
+    }
+
+    const now = new Date();
+    await tx
+      .update(financialTransactionAllocation)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(
+        and(
+          sql`${financialTransactionAllocation.id} = ANY(${uuidArrayParam(clearedAllocationIds)})`,
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+
+    const { changedTransactionIds, affectedPurchaseIds } =
+      await applyAllocationChanges(tx, {
+        transactionIds: uniqueTxIds,
+        before,
+        actor,
+      });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
+    return {
+      clearedAllocationIds,
+      changedTransactionIds,
+      affectedPurchaseIds,
+    };
+  });
+}
+
+export type RepointTransactionAllocationsResult = {
+  movedAllocationIds: string[];
+  changedTransactionIds: FinancialTransactionId[];
+  affectedPurchaseIds: PurchaseId[];
+};
+
+/**
+ * Repoint all live settlement allocations from `fromTransactionId` onto
+ * `toTransactionId` in place (preserving allocation `id`s), e.g. when merging
+ * twin FinancialTransactions.
+ */
+export async function repointTransactionAllocations(
+  dbOrTx: Database | DrizzleTransaction,
+  input: {
+    fromTransactionId: FinancialTransactionId;
+    toTransactionId: FinancialTransactionId;
+  },
+  actor: ActorContext,
+): Promise<RepointTransactionAllocationsResult> {
+  const { fromTransactionId, toTransactionId } = input;
+  if (fromTransactionId === toTransactionId) {
+    return {
+      movedAllocationIds: [],
+      changedTransactionIds: [],
+      affectedPurchaseIds: [],
+    };
+  }
+
+  return withExclusiveMoneyTx(dbOrTx, async (tx) => {
+    const txIds = [fromTransactionId, toTransactionId];
+    const initialBefore = await readAllocations(tx, txIds);
+    const fromPurchaseIds = uniq(
+      (initialBefore.get(fromTransactionId) ?? []).map((row) => row.purchaseId),
+    );
+    const allPurchaseIds = uniq(
+      [...initialBefore.values()].flat().map((row) => row.purchaseId),
+    );
+
+    // LOCK ORDER: Purchase rows first (FOR SHARE), THEN FinancialTransaction rows (FOR UPDATE).
+    const livePurchases = await lockLivePurchasesForShare(tx, allPurchaseIds);
+    for (const purchaseId of fromPurchaseIds) {
+      if (!livePurchases.has(purchaseId)) {
+        throw createAppError(
+          "PURCHASE_NOT_FOUND",
+          "One or more Purchases in this allocation set no longer exist.",
+        );
+      }
+    }
+    const ftById = await lockLiveTransactionsForUpdate(tx, txIds);
+
+    const before = await readAllocations(tx, txIds);
+    const fromRows = before.get(fromTransactionId) ?? [];
+    const toRows = before.get(toTransactionId) ?? [];
+    if (fromRows.length === 0) {
+      return {
+        movedAllocationIds: [],
+        changedTransactionIds: [],
+        affectedPurchaseIds: [],
+      };
+    }
+
+    const toPurchaseIds = new Set(toRows.map((row) => row.purchaseId));
+    if (fromRows.some((row) => toPurchaseIds.has(row.purchaseId))) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Cannot repoint allocations onto a transaction already allocated to the same Purchase.",
+      );
+    }
+
+    const fromTx = ftById.get(fromTransactionId)!;
+    const toTx = ftById.get(toTransactionId)!;
+    assertAllocationSetValid({
+      transactionAmountMinor: fromTx.amount,
+      kind: financialTransactionKind.parse(fromTx.kind),
+      next: [],
+    });
+    assertAllocationSetValid({
+      transactionAmountMinor: toTx.amount,
+      kind: financialTransactionKind.parse(toTx.kind),
+      next: [...toRows, ...fromRows].map((row) => ({
+        purchaseId: row.purchaseId,
+        amountMinor: row.amountMinor,
+        confirmsMerchant: row.confirmsMerchant,
+      })),
+    });
+
+    const now = new Date();
+    await updatePurchaseEventRecords(
+      databaseForTransaction(tx),
+      "FinancialTransactionAllocation",
+      fromRows.map((row) => ({
+        id: row.id,
+        values: { transactionId: toTransactionId, updatedAt: now },
+      })),
+      actor,
+      { skipConservationCheck: true },
+    );
+
+    const { changedTransactionIds, affectedPurchaseIds } =
+      await applyAllocationChanges(tx, {
+        transactionIds: txIds,
+        before,
+        actor,
+      });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
+    return {
+      movedAllocationIds: fromRows.map((row) => row.id),
+      changedTransactionIds,
+      affectedPurchaseIds,
+    };
+  });
+}
+
+type RestoreSettlementAllocationUpdate = {
+  allocationId: string;
+  purchaseId?: PurchaseId;
+  confirmsMerchant?: boolean;
+};
+
+type RestoreSettlementAllocationsInput = {
+  updates?: readonly RestoreSettlementAllocationUpdate[];
+  /**
+   * Hard-delete allocation IDs minted during a fold that is being undone, so
+   * no `deletedAt` tombstone falsely marks them as member-removed settlements.
+   */
+  removeAllocationIds?: readonly string[];
+};
+
+export type RestoreSettlementAllocationsResult = {
+  changedTransactionIds: FinancialTransactionId[];
+  affectedPurchaseIds: PurchaseId[];
+};
+
+/**
+ * Identity-preserving owner mutation for updating existing allocations by ID
+ * (`purchaseId` and/or `confirmsMerchant`) and/or removing fold-created
+ * allocations during undo.
+ *
+ * Acquires exclusive `withMoneyLock`, locks touched Purchases (`FOR SHARE`)
+ * before touched FinancialTransactions (`FOR UPDATE`), validates exact `bigint`
+ * minor-unit conservation on every touched transaction, preserves allocation
+ * `id`s, emits symmetric `AuditLog` + `Purchase.updatedAt` touches, and
+ * schedules post-commit foreign FX snaps.
+ */
+export async function restoreSettlementAllocations(
+  dbOrTx: Database | DrizzleTransaction,
+  input: RestoreSettlementAllocationsInput,
+  actor: ActorContext,
+): Promise<RestoreSettlementAllocationsResult> {
+  const updates = input.updates ?? [];
+  const removeAllocationIds = uniq([...(input.removeAllocationIds ?? [])]);
+  if (updates.length === 0 && removeAllocationIds.length === 0) {
+    return { changedTransactionIds: [], affectedPurchaseIds: [] };
+  }
+
+  const updateIds = updates.map((u) => u.allocationId);
+  if (new Set(updateIds).size !== updateIds.length) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Each allocation may appear at most once in a restore batch.",
+    );
+  }
+  const removeSet = new Set(removeAllocationIds);
+  if (updateIds.some((id) => removeSet.has(id))) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "An allocation cannot be both updated and removed in the same restore batch.",
+    );
+  }
+
+  return withExclusiveMoneyTx(dbOrTx, async (tx) => {
+    const allAllocIds = uniq([...updateIds, ...removeAllocationIds]);
+    const referencedRows = await tx
+      .select({
+        id: financialTransactionAllocation.id,
+        transactionId: financialTransactionAllocation.transactionId,
+        purchaseId: financialTransactionAllocation.purchaseId,
+        deletedAt: financialTransactionAllocation.deletedAt,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        sql`${financialTransactionAllocation.id} = ANY(${uuidArrayParam(allAllocIds)})`,
+      );
+    const refById = new Map(referencedRows.map((row) => [row.id, row]));
+    for (const update of updates) {
+      const row = refById.get(update.allocationId);
+      if (!row || row.deletedAt !== null) {
+        throw createAppError(
+          "REFERENCED_RECORD_MISSING",
+          "The FinancialTransactionAllocation is no longer live.",
+        );
+      }
+    }
+
+    const touchedTxIds = uniq(referencedRows.map((row) => row.transactionId));
+    if (touchedTxIds.length === 0) {
+      return { changedTransactionIds: [], affectedPurchaseIds: [] };
+    }
+
+    const initialBefore = await readAllocations(tx, touchedTxIds);
+    const targetPurchaseIds = uniq(
+      updates.flatMap((u) => (u.purchaseId ? [u.purchaseId] : [])),
+    );
+    const allPurchaseIds = uniq([
+      ...[...initialBefore.values()].flat().map((row) => row.purchaseId),
+      ...targetPurchaseIds,
+    ]);
+
+    // LOCK ORDER: Purchase rows first (FOR SHARE), THEN FinancialTransaction rows (FOR UPDATE).
+    const livePurchases = await lockLivePurchasesForShare(tx, allPurchaseIds);
+    for (const purchaseId of targetPurchaseIds) {
+      if (!livePurchases.has(purchaseId)) {
+        throw createAppError(
+          "PURCHASE_NOT_FOUND",
+          "One or more Purchases in this allocation set no longer exist.",
+        );
+      }
+    }
+    const ftById = await lockLiveTransactionsForUpdate(tx, touchedTxIds);
+
+    const before = await readAllocations(tx, touchedTxIds);
+    const updateById = new Map(updates.map((u) => [u.allocationId, u]));
+    const now = new Date();
+    const patchChanges: {
+      id: string;
+      values: Partial<typeof financialTransactionAllocation.$inferInsert>;
+    }[] = [];
+
+    for (const txId of touchedTxIds) {
+      const liveRows = before.get(txId) ?? [];
+      const nextSlices: AllocationMinorInput[] = [];
+      for (const row of liveRows) {
+        if (removeSet.has(row.id)) continue;
+        const upd = updateById.get(row.id);
+        const nextPurchaseId = upd?.purchaseId ?? row.purchaseId;
+        const nextConfirmsMerchant =
+          upd?.confirmsMerchant ?? row.confirmsMerchant;
+        nextSlices.push({
+          purchaseId: nextPurchaseId,
+          amountMinor: row.amountMinor,
+          confirmsMerchant: nextConfirmsMerchant,
+        });
+        if (
+          upd &&
+          (nextPurchaseId !== row.purchaseId ||
+            nextConfirmsMerchant !== row.confirmsMerchant)
+        ) {
+          patchChanges.push({
+            id: row.id,
+            values: {
+              ...(upd.purchaseId !== undefined
+                ? { purchaseId: upd.purchaseId }
+                : {}),
+              ...(upd.confirmsMerchant !== undefined
+                ? { confirmsMerchant: upd.confirmsMerchant }
+                : {}),
+              updatedAt: now,
+            },
+          });
+        }
+      }
+
+      const ftRow = ftById.get(txId)!;
+      assertAllocationSetValid({
+        transactionAmountMinor: ftRow.amount,
+        kind: financialTransactionKind.parse(ftRow.kind),
+        next: nextSlices,
+      });
+    }
+
+    if (removeAllocationIds.length > 0) {
+      await tx
+        .delete(financialTransactionAllocation)
+        .where(
+          sql`${financialTransactionAllocation.id} = ANY(${uuidArrayParam(removeAllocationIds)})`,
+        );
+    }
+    if (patchChanges.length > 0) {
+      await updatePurchaseEventRecords(
+        databaseForTransaction(tx),
+        "FinancialTransactionAllocation",
+        patchChanges,
+        actor,
+        { skipConservationCheck: true },
+      );
+    }
+
+    const { changedTransactionIds, affectedPurchaseIds } =
+      await applyAllocationChanges(tx, {
+        transactionIds: touchedTxIds,
+        before,
+        actor,
+      });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
+    return { changedTransactionIds, affectedPurchaseIds };
   });
 }
 

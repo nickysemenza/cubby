@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { getDb } from "~/server/db/helpers/core";
-import { financialTransactionAllocation } from "~/server/db/schema";
+import { expense, financialTransactionAllocation } from "~/server/db/schema";
 import {
   insertManyWithShortcode,
   insertWithShortcode as insert,
@@ -157,4 +157,769 @@ describe("finance credit convergence", () => {
       ).toEqual([{ transactionId: valid.id, amountMinor: -500n }]);
     },
   );
+
+  it.each([
+    {
+      label: "single $100 charge on one account",
+      legs: [{ account: "cardA" as const, amountMinor: 10_000n }],
+      refundAccount: "cardA" as const,
+    },
+    {
+      label: "two $50 charges on the same account",
+      legs: [
+        { account: "cardA" as const, amountMinor: 5_000n },
+        { account: "cardA" as const, amountMinor: 5_000n },
+      ],
+      refundAccount: "cardA" as const,
+    },
+    {
+      label: "two $50 charges across two accounts with cross-account refund",
+      legs: [
+        { account: "cardA" as const, amountMinor: 5_000n },
+        { account: "cardB" as const, amountMinor: 5_000n },
+      ],
+      refundAccount: "cardC" as const,
+    },
+  ])(
+    "matches a 60-dollar refund identically across Purchase-level capacity ($label)",
+    async ({ legs, refundAccount }) => {
+      const merchant = "Synthetic Harbor Goods";
+      const cardA = await createRepoIdentity(ctx, "financialAccount", {
+        name: "Synthetic Card A",
+        identity: { kind: "credit_card", network: "visa" },
+      });
+      const cardB = await createRepoIdentity(ctx, "financialAccount", {
+        name: "Synthetic Card B",
+        identity: { kind: "stored_value" },
+      });
+      const cardC = await createRepoIdentity(ctx, "financialAccount", {
+        name: "Synthetic Card C",
+        identity: { kind: "credit_card", network: "mastercard" },
+      });
+      const accounts = {
+        cardA: cardA.entityId,
+        cardB: cardB.entityId,
+        cardC: cardC.entityId,
+      };
+      const vendor = await insert(ctx.db, "vendor", { name: merchant });
+      const order = await insert(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date: "2026-03-01",
+        statedTotal: 10_000n,
+      });
+      await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        date: "2026-03-01",
+        name: "Synthetic parka",
+        cost: 10_000n,
+        costType: "materials",
+        lineKind: "principal",
+        economicRole: "vendor",
+        lineBasis: "item_line",
+        trade: "other",
+      });
+
+      for (const leg of legs) {
+        const charge = await insert(ctx.db, "financialTransaction", {
+          accountId: accounts[leg.account],
+          amount: leg.amountMinor,
+          kind: "purchase",
+          status: "posted",
+          postedDate: "2026-03-01",
+          merchant,
+        });
+        await insertPurchaseEventRows(
+          ctx.db,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: charge.id,
+            purchaseId: order.id,
+            amountMinor: leg.amountMinor,
+          },
+        );
+      }
+
+      const refund = await insert(ctx.db, "financialTransaction", {
+        accountId: accounts[refundAccount],
+        amount: -6_000n,
+        kind: "refund",
+        status: "posted",
+        postedDate: "2026-03-10",
+        merchant,
+      });
+
+      const result = await convergeRefundsPage(ctx.db);
+      expect(result).toEqual({
+        booked: 1,
+        skipped: 0,
+        remaining: 0,
+        next: null,
+      });
+
+      const refundAllocations = await getDb(ctx.db)
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, refund.id),
+            isNull(financialTransactionAllocation.deletedAt),
+          ),
+        );
+      expect(refundAllocations).toEqual([
+        {
+          transactionId: refund.id,
+          purchaseId: order.id,
+          amountMinor: -6_000n,
+        },
+      ]);
+    },
+  );
+
+  it("excludes void, unposted, and transfer charge legs from capacity and restores capacity when a refund is voided", async () => {
+    const merchant = "Synthetic Ridge Outfitters";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Ridge Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-04-01",
+      statedTotal: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-04-01",
+      name: "Synthetic jacket",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+
+    // Only $50 is a live posted non-transfer charge; $50 pending, $50 void, and
+    // $50 transfer-linked charges must NOT add refundable capacity.
+    const postedCharge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 5_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-04-01",
+      merchant,
+    });
+    const pendingCharge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 5_000n,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-04-01",
+      merchant,
+    });
+    const voidCharge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 5_000n,
+      kind: "purchase",
+      status: "void",
+      postedDate: "2026-04-01",
+      merchant,
+    });
+    const memberA = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Member A",
+      kind: "member",
+    });
+    const memberB = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Member B",
+      kind: "member",
+    });
+    const transfer = await insert(ctx.db, "ledgerTransfer", {
+      fromPartyId: memberA.id,
+      toPartyId: memberB.id,
+      amount: 5_000n,
+      date: "2026-04-01",
+    });
+    const transferCharge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 5_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-04-01",
+      merchant,
+      ledgerTransferId: transfer.id,
+    });
+    for (const tx of [
+      postedCharge,
+      pendingCharge,
+      voidCharge,
+      transferCharge,
+    ]) {
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: tx.id,
+        purchaseId: order.id,
+        amountMinor: 5_000n,
+      });
+    }
+
+    // A $60 refund exceeds the $50 posted non-transfer capacity, so it stays unallocated.
+    const overCapacityRefund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-04-08",
+      merchant,
+    });
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 0,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    // Now add a second $50 posted charge (bringing capacity to $100) AND a
+    // voided -$60 refund allocation (which must NOT reduce capacity).
+    const secondPostedCharge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 5_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-04-02",
+      merchant,
+    });
+    const voidedRefund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "void",
+      postedDate: "2026-04-05",
+      merchant,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: secondPostedCharge.id,
+      purchaseId: order.id,
+      amountMinor: 5_000n,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: voidedRefund.id,
+      purchaseId: order.id,
+      amountMinor: -6_000n,
+    });
+
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 1,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    const bookedAllocations = await getDb(ctx.db)
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        purchaseId: financialTransactionAllocation.purchaseId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.transactionId,
+            overCapacityRefund.id,
+          ),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(bookedAllocations).toEqual([
+      {
+        transactionId: overCapacityRefund.id,
+        purchaseId: order.id,
+        amountMinor: -6_000n,
+      },
+    ]);
+  });
+
+  it("holds ambiguous refunds when a $60 order and $80 order at the same merchant compete for a $60 refund (locked policy)", async () => {
+    const merchant = "Synthetic Pine Supply";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Pine Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+
+    for (const [date, total] of [
+      ["2026-05-01", 6_000n],
+      ["2026-05-03", 8_000n],
+    ] as const) {
+      const order = await insert(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date,
+        statedTotal: total,
+      });
+      await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        date,
+        name: `Synthetic item ${total}`,
+        cost: total,
+        costType: "materials",
+        lineKind: "principal",
+        economicRole: "vendor",
+        lineBasis: "item_line",
+        trade: "other",
+      });
+      const charge = await insert(ctx.db, "financialTransaction", {
+        accountId: card.entityId,
+        amount: total,
+        kind: "purchase",
+        status: "posted",
+        postedDate: date,
+        merchant,
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: charge.id,
+        purchaseId: order.id,
+        amountMinor: total,
+      });
+    }
+
+    const refund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-05-10",
+      merchant,
+    });
+
+    // Exact amount ($60) must NOT break the tie while the $80 order remains a
+    // plausible partial-return candidate: hold both and leave the refund unallocated.
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 0,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    const refundAllocations = await getDb(ctx.db)
+      .select({ id: financialTransactionAllocation.id })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, refund.id),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(refundAllocations).toEqual([]);
+
+    const refundExpenses = await getDb(ctx.db)
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.bookingTransactionCode, refund.shortcode),
+          isNull(expense.deletedAt),
+        ),
+      );
+    expect(refundExpenses).toEqual([]);
+  });
+
+  it("enforces Purchase-level refund capacity under withMoneyLock so two $60 credits never over-allocate a $100 order and refused bookings do not consume capacity", async () => {
+    const merchant = "Synthetic Birch Supply";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Birch Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-01",
+      statedTotal: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-06-01",
+      name: "Synthetic tent",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 10_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-06-01",
+      merchant,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+
+    const refundA = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-06-10",
+      merchant,
+    });
+    const refundB = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-06-09",
+      merchant,
+    });
+
+    // Simulate refundA being refused on its booking attempt: because capacity is
+    // never pre-decremented before commit, refundB still sees full $100
+    // capacity under withMoneyLock and commits cleanly.
+    const realBook = financialBooking.bookFinancialTransaction;
+    const spy = vi
+      .spyOn(financialBooking, "bookFinancialTransaction")
+      .mockImplementation(async (db, input, actor) => {
+        if (input.transactionId === refundA.shortcode) {
+          throw new Error("Synthetic refusal on refundA");
+        }
+        return realBook(db, input, actor);
+      });
+    try {
+      const firstPass = await convergeRefundsPage(ctx.db);
+      expect(firstPass).toEqual({
+        booked: 1,
+        skipped: 1,
+        remaining: 0,
+        next: null,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Now refundA is no longer refused, and a third $60 refundC arrives.
+    // Concurrent convergence runs MUST see only $40 remaining capacity under
+    // withMoneyLock and leave both refundA and refundC unallocated.
+    const refundC = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-06-11",
+      merchant,
+    });
+    const [concurrent1, concurrent2] = await Promise.all([
+      convergeRefundsPage(ctx.db),
+      convergeRefundsPage(ctx.db),
+    ]);
+    expect(concurrent1.booked + concurrent2.booked).toBe(0);
+
+    const committedRefunds = await getDb(ctx.db)
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.id),
+          lt(financialTransactionAllocation.amountMinor, 0n),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(committedRefunds).toEqual([
+      { transactionId: refundB.id, amountMinor: -6_000n },
+    ]);
+    expect(committedRefunds.map((row) => row.transactionId)).not.toContain(
+      refundA.id,
+    );
+    expect(committedRefunds.map((row) => row.transactionId)).not.toContain(
+      refundC.id,
+    );
+  });
+
+  it("refuses a May 1 refund against a Purchase with only Jan 1 and Jul 1 posted charge legs even when another refund widens the page date window", async () => {
+    const merchant = "Synthetic Gap Outfitters";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Gap Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-01",
+      statedTotal: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-01-01",
+      name: "Synthetic split item",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    for (const postedDate of ["2026-01-01", "2026-07-01"] as const) {
+      const leg = await insert(ctx.db, "financialTransaction", {
+        accountId: card.entityId,
+        amount: 5_000n,
+        kind: "purchase",
+        status: "posted",
+        postedDate,
+        merchant,
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: leg.id,
+        purchaseId: order.id,
+        amountMinor: 5_000n,
+      });
+    }
+
+    // An unrelated Feb 15 refund on the same page widens [chargeFrom, chargeTo]
+    // to include 2026-01-01, forcing the gap Purchase into initialCandidates.
+    await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -2_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-02-15",
+      merchant: "Unrelated Merchant",
+    });
+    const mayRefund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-05-01",
+      merchant,
+    });
+
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 0,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    const allocated = await getDb(ctx.db)
+      .select({ id: financialTransactionAllocation.id })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, mayRefund.id),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(allocated).toEqual([]);
+  });
+
+  it("subtracts live negative adjustment allocations from Purchase refund capacity", async () => {
+    const merchant = "Synthetic Willow Goods";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Willow Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-07-01",
+      statedTotal: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-07-01",
+      name: "Synthetic backpack",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 10_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-07-01",
+      merchant,
+    });
+    const negativeAdj = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "adjustment",
+      status: "posted",
+      postedDate: "2026-07-05",
+      merchant,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: negativeAdj.id,
+      purchaseId: order.id,
+      amountMinor: -6_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-07-05",
+      name: "Synthetic paired adjustment",
+      cost: -6_000n,
+      costType: "materials",
+      lineKind: "other_adjustment",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+      bookingTransactionCode: negativeAdj.shortcode,
+    });
+
+    // Only $40 refund capacity remains after the -$60 paired adjustment, so
+    // a -$60 refund must stay unallocated while a -$40 refund commits.
+    const tooLargeRefund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-07-10",
+      merchant,
+    });
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 0,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    const fittingRefund = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -4_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-07-11",
+      merchant,
+    });
+    expect(await convergeRefundsPage(ctx.db)).toEqual({
+      booked: 1,
+      skipped: 0,
+      remaining: 0,
+      next: null,
+    });
+
+    const negativeAllocs = await getDb(ctx.db)
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.id),
+          lt(financialTransactionAllocation.amountMinor, 0n),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(negativeAllocs).toEqual(
+      expect.arrayContaining([
+        { transactionId: negativeAdj.id, amountMinor: -6_000n },
+        { transactionId: fittingRefund.id, amountMinor: -4_000n },
+      ]),
+    );
+    expect(negativeAllocs.map((row) => row.transactionId)).not.toContain(
+      tooLargeRefund.id,
+    );
+  });
+
+  it("serializes truly concurrent convergeRefundsPage runs racing into withMoneyLock against a fresh $100 order with two $60 refunds", async () => {
+    const merchant = "Synthetic Cedar Outdoors";
+    const card = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Cedar Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", { name: merchant });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-08-01",
+      statedTotal: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-08-01",
+      name: "Synthetic sleeping bag",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: 10_000n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-01",
+      merchant,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+
+    // Fresh $100 Purchase with TWO unallocated $60 refunds: BOTH pass the
+    // unlocked prefilter ($100 >= $60) and race concurrently into withMoneyLock.
+    const refund1 = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-08-09",
+      merchant,
+    });
+    const refund2 = await insert(ctx.db, "financialTransaction", {
+      accountId: card.entityId,
+      amount: -6_000n,
+      kind: "refund",
+      status: "posted",
+      postedDate: "2026-08-10",
+      merchant,
+    });
+
+    const [run1, run2] = await Promise.all([
+      convergeRefundsPage(ctx.db),
+      convergeRefundsPage(ctx.db),
+    ]);
+
+    expect(run1.booked + run2.booked).toBe(1);
+
+    const committedRefunds = await getDb(ctx.db)
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.id),
+          lt(financialTransactionAllocation.amountMinor, 0n),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      );
+    expect(committedRefunds).toHaveLength(1);
+    expect(committedRefunds[0]!.amountMinor).toBe(-6_000n);
+    expect([refund1.id, refund2.id]).toContain(
+      committedRefunds[0]!.transactionId,
+    );
+  });
 });

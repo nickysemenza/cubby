@@ -38,7 +38,7 @@ export function createRequestBatcher<TInput, TOutput>(
   send: SendBatch<TInput, TOutput>,
   {
     max = 25,
-    concurrency = 2,
+    concurrency = 4,
     sendOne,
     admit,
   }: {
@@ -132,10 +132,10 @@ export function createRequestBatcher<TInput, TOutput>(
         queued.push({ input, signal, resolve, reject });
         if (!scheduled) {
           scheduled = true;
-          // A macrotask, not a microtask: React Query starts each item's
-          // queryFn from separate effects within one commit, so a microtask
-          // would flush after the first item alone.
-          setTimeout(flush, 0);
+          // Flush on the microtask queue so synchronous loader prefetches and
+          // React's passive effect flush coalesce into one batch without paying
+          // a macrotask timer clamp (~4-16 ms in browsers).
+          queueMicrotask(flush);
         }
       });
     },
