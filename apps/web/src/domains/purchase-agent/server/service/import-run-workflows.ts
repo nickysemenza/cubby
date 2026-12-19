@@ -65,13 +65,13 @@ citations. Cubby applies the member’s policy.
    Compare linked payments, mail subjects, Shop orders, shipment scans and
    every line item before fetching more. Check each linked Product’s gaps,
    including explicit links and parcel contents without an expense.
-   Before opening a browser for a missing fact, check relevant linked receipts
-   with receiptAvailable=true. Use Promise.allSettled for independent receipts
-   so one failed read does not discard the others.
+   For refresh_all, read every linked receipt with receiptAvailable=true
+   in scope, regardless of subject. Report any you couldn't read.
+   Otherwise check relevant available receipts before browsing for missing facts.
+   Batch independent reads with Promise.allSettled.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
-   using the same order’s shortcode and emails[].shortcode. Follow continuation
-   with both shortcodes. For receipt evidence, cite the Email shortcode in the
-   action rationale or finding detail. Explain which facts match the purchase.
+   using the order’s shortcode and emails[].shortcode. Keep both on continuation.
+   Cite each Email shortcode and matching facts in the rationale or finding detail.
    After reading missing order details, refresh the first unfiltered repair_context.
    Report each vendorAccount.unassignedOrders match by order number and Purchase shortcode for review. Never import, assign, merge or target it with an action.
    For vendorAccount.unlinkedReceipts call repair_receipt with the exact

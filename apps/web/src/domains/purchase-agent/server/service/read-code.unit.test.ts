@@ -94,7 +94,7 @@ it("overlaps independent durable reads, admits the next on failure and retains t
     stopped: "",
   };
   const doc = async (kind: unknown) => (kind === ScriptAdmission ? state : {});
-  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  const gates = Array.from({ length: 8 }, () => Promise.withResolvers<void>());
   const started = gates.map(() => Promise.withResolvers<void>());
   const executeTool = vi.fn(
     async (
@@ -151,7 +151,8 @@ it("overlaps independent durable reads, admits the next on failure and retains t
       "fulfilled",
       "fulfilled",
     ]);
-    expect(await read(5)).toMatchObject({
+    await Promise.all([5, 6, 7, 8].map((id) => read(id)));
+    expect(await read(9)).toMatchObject({
       isError: true,
       diagnostics: [{ code: "script_call_limit" }],
     });
@@ -166,6 +167,14 @@ it("overlaps independent durable reads, admits the next on failure and retains t
   expect(
     await tool.execute({ code: "text(1)" }, fromPartial(api), fromPartial({})),
   ).toMatchObject({ isError: true });
-  expect(executeTool).toHaveBeenCalledTimes(4);
-  expect(Object.keys(state.resultSizes).sort()).toEqual(["c1", "c3", "c4"]);
+  expect(executeTool).toHaveBeenCalledTimes(8);
+  expect(Object.keys(state.resultSizes).sort()).toEqual([
+    "c1",
+    "c3",
+    "c4",
+    "c5",
+    "c6",
+    "c7",
+    "c8",
+  ]);
 });

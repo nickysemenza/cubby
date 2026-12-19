@@ -35,7 +35,8 @@ const scriptWallMs = 20_000;
 const callLimits = {
   mail_import: 32,
   photo_inventory: 24,
-  purchase_repair: 4,
+  // Eight 120 kB receipt pages fit under the shared 1 MiB result limit.
+  purchase_repair: 8,
 } as const;
 
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });
