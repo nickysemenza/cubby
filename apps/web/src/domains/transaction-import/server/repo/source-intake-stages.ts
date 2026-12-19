@@ -50,6 +50,7 @@ import {
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { evidenceAuditEntries } from "./intake-audit";
+import { upsertTransactionImportRecords } from "./transaction-import-record-writer";
 
 const consolidatedProof = z.object({ kind: z.literal("consolidated") });
 
@@ -610,19 +611,7 @@ export async function applySourceIntake(
           rowPosition: row.rowPosition,
           requestFingerprint: row.requestFingerprint,
         }));
-        await query
-          .insert(transactionImportRecord)
-          .values(memberships)
-          .onConflictDoUpdate({
-            target: [
-              transactionImportRecord.importId,
-              transactionImportRecord.statementRowId,
-            ],
-            set: {
-              rowPosition: sql`COALESCE(${transactionImportRecord.rowPosition},excluded."rowPosition")`,
-            },
-            setWhere: sql`${transactionImportRecord.rowPosition} IS NULL AND excluded."rowPosition" IS NOT NULL`,
-          });
+        await upsertTransactionImportRecords(tx, memberships);
         break;
       }
       case "audit_occurrences": {
