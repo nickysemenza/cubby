@@ -6,6 +6,7 @@ import {
   type ReportBlock,
 } from "@cubby/schemas/entity-report";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
@@ -101,10 +102,9 @@ function OperatorLinks({ operator }: { operator: OperatorSummary }) {
 }
 
 /**
- * The record's Operator Inspector (docs/guide/operator-inspector.md): one health line that
- * stays folded while the pipeline is healthy and opens itself when it warns, fails or stalls.
- * The body is the `<entity>.operator` report — the domain's deep inspector, then the baseline
- * every record shares.
+ * The record's Operator Inspector (docs/guide/operator-inspector.md): stays
+ * folded and defers fetching `<entity>.operator` until expanded, then shows
+ * the health summary, links, diagnostics copy action, and report blocks.
  */
 export function OperatorSection({
   entity,
@@ -113,27 +113,19 @@ export function OperatorSection({
   entity: Entity;
   id: string;
 }) {
-  const query = useInfiniteQuery(
-    cursorQueryOptions(entityReport.get, {
+  const recordKey = `${entity}:${id}`;
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const open = openKey === recordKey;
+  const enabled = open || loadedKey === recordKey;
+  const query = useInfiniteQuery({
+    ...cursorQueryOptions(entityReport.get, {
       slot: operatorSlotOf(entity),
       scope: { kind: "record", id },
     }),
-  );
-  if (query.isPending)
-    return (
-      <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
-        Loading…
-      </output>
-    );
-  if (query.isError)
-    return (
-      <ErrorDisplay
-        error={query.error}
-        title="the operator inspector"
-        onRetry={() => void query.refetch()}
-      />
-    );
-  const [page] = query.data.pages;
+    enabled,
+  });
+  const page = query.data?.pages[0];
   const operator = page?.operator;
   const blocks = page?.blocks ?? [];
   const health = operator?.health ?? "ok";
@@ -141,12 +133,18 @@ export function OperatorSection({
     <Stack gap="sm">
       <Disclosure
         trace
-        defaultOpen={health !== "ok"}
+        open={open}
+        onOpenChange={(nextOpen) => {
+          setOpenKey(nextOpen ? recordKey : null);
+          if (nextOpen) setLoadedKey(recordKey);
+        }}
         summary={
           <>
-            <EnumPill optionRole="status" stage={HEALTH_STAGE[health]}>
-              {HEALTH_LABEL[health]}
-            </EnumPill>
+            {page ? (
+              <EnumPill optionRole="status" stage={HEALTH_STAGE[health]}>
+                {HEALTH_LABEL[health]}
+              </EnumPill>
+            ) : null}
             <span className="min-w-0 font-normal text-muted-foreground">
               {operator?.summary ?? "Pipeline and provenance"}
             </span>
@@ -158,31 +156,45 @@ export function OperatorSection({
             : formatMs(operator.durationMs)
         }
         aside={
-          <Row gap="xs" className="flex-wrap">
-            {operator ? <OperatorLinks operator={operator} /> : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                void copyTextWithToast(
-                  diagnosticsText(entity, id, operator, blocks),
-                  "Diagnostics copied",
-                )
-              }
-            >
-              <CopyIcon />
-              Copy diagnostics
-            </Button>
-          </Row>
+          page ? (
+            <Row gap="xs" className="flex-wrap">
+              {operator ? <OperatorLinks operator={operator} /> : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  void copyTextWithToast(
+                    diagnosticsText(entity, id, operator, blocks),
+                    "Diagnostics copied",
+                  )
+                }
+              >
+                <CopyIcon />
+                Copy diagnostics
+              </Button>
+            </Row>
+          ) : null
         }
       >
-        <ReportBlocks
-          slot={operatorSlotOf(entity)}
-          scope={`${entity}:${id}:operator`}
-          blocks={blocks}
-          entity={entity}
-        />
+        {query.isPending ? (
+          <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
+            Loading…
+          </output>
+        ) : query.isError ? (
+          <ErrorDisplay
+            error={query.error}
+            title="the operator inspector"
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <ReportBlocks
+            slot={operatorSlotOf(entity)}
+            scope={`${entity}:${id}:operator`}
+            blocks={blocks}
+            entity={entity}
+          />
+        )}
       </Disclosure>
     </Stack>
   );

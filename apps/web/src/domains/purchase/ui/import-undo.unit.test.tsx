@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { it, expect } from "vite-plus/test";
 
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -39,6 +41,51 @@ it("shows the exact impact and only removes the original booking on confirmation
     expect(calls).toEqual([
       { purchaseId: "PUR-4K7M", operationId: "op", runId: "RUN-4K7M" },
     ]);
+  } finally {
+    restore();
+    harness.dispose();
+  }
+});
+
+it("reuses the cached preview across remounts and refetches immediately on purchase/run invalidation", async () => {
+  const harness = createBrowserTestHarness();
+  let previewCalls = 0;
+  let available = true;
+  const restore = overrideOperationDispatch(async (operation) => {
+    if (operation === "run.importUndoPreview") {
+      previewCalls += 1;
+      return {
+        ok: true,
+        data: available
+          ? {
+              operationId: "op",
+              runId: "RUN-4K7M",
+              lineCount: 1,
+              totalMinor: "500",
+            }
+          : null,
+      };
+    }
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+  try {
+    const first = render(<ImportUndo id="PUR-4K7M" />, {
+      wrapper: harness.wrapper,
+    });
+    expect(await screen.findByText("Undo receipt import")).toBeTruthy();
+    expect(previewCalls).toBe(1);
+    first.unmount();
+
+    render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
+    expect(await screen.findByText("Undo receipt import")).toBeTruthy();
+    expect(previewCalls).toBe(1);
+
+    available = false;
+    await invalidateOperationTags(harness.queryClient, ripple.purchase);
+    await waitFor(() => {
+      expect(previewCalls).toBe(2);
+      expect(screen.queryByText("Undo receipt import")).toBeNull();
+    });
   } finally {
     restore();
     harness.dispose();

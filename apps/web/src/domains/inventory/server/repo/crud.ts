@@ -248,30 +248,12 @@ export const inventoryScaffold = listScaffold<
       const ownership = bind.batch(({ db, rows }) =>
         loadStoredInventoryOwnershipTraces(db, rows),
       );
-      const references = bind.ids(async ({ db, ids }) => {
-        const related = await getRelationalDb(db).query.inventoryEntry.findMany(
-          {
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  inArray(inventoryEntry.id, inventoryIds(ids)),
-                ),
-            },
-            ...relations.inventory.list,
-          },
-        );
-        const prices = await loadStoredDerived(
-          db,
-          "product",
-          [...new Set(related.map((row) => row.productId))],
-          ["price"],
-        );
-        return { byId: new Map(related.map((row) => [row.id, row])), prices };
-      });
       // A record read embeds the full product: gallery, identifiers, unit
       // mappings and its display images, priced live.
-      const products = bind.ids(async ({ db, ids }) => {
+      const detailPages = new WeakSet<object>();
+      const products = bind.ids(async (page) => {
+        detailPages.add(page);
+        const { db, ids } = page;
         const related = await getRelationalDb(db).query.inventoryEntry.findMany(
           {
             where: {
@@ -301,6 +283,44 @@ export const inventoryScaffold = listScaffold<
           byId: new Map(related.map((row) => [row.id, row])),
           pricing,
           images,
+        };
+      });
+      const references = bind.batch(async ({ db, rows, idPage }) => {
+        // Detail reads already prefetch `relations.inventory.full` + live
+        // pricing for `product`; reuse that batch instead of running
+        // `relations.inventory.list` + `loadStoredDerived(product, ["price"])`
+        // only to discard `product`.
+        if (detailPages.has(idPage)) {
+          return {
+            kind: "detail" as const,
+            loaded: await products.load(idPage),
+          };
+        }
+        const related = await getRelationalDb(db).query.inventoryEntry.findMany(
+          {
+            where: {
+              RAW: (table: PgTable) =>
+                relationalSql(
+                  table,
+                  inArray(
+                    inventoryEntry.id,
+                    rows.map((row) => row.id),
+                  ),
+                ),
+            },
+            ...relations.inventory.list,
+          },
+        );
+        const prices = await loadStoredDerived(
+          db,
+          "product",
+          [...new Set(related.map((row) => row.productId))],
+          ["price"],
+        );
+        return {
+          kind: "list" as const,
+          byId: new Map(related.map((row) => [row.id, row])),
+          prices,
         };
       });
       return [
@@ -361,6 +381,32 @@ export const inventoryScaffold = listScaffold<
             locationId: true,
           }),
           (row, loaded) => {
+            if (loaded.kind === "detail") {
+              const entry = loaded.loaded.byId.get(row.id);
+              if (!entry)
+                throw new Error(
+                  "Inventory product/location references were not loaded",
+                );
+              return {
+                locationId: parseShortcodeFor(
+                  "location",
+                  entry.location.shortcode,
+                ),
+                location: {
+                  id: parseShortcodeFor("location", entry.location.shortcode),
+                  name: entry.location.name,
+                  type: parseLocationType(entry.location.type),
+                },
+                product: mapDbProductToInventoryList({
+                  ...entry.product,
+                  effectivePrice: requireLoadedProductPricing(
+                    loaded.loaded.pricing,
+                    entry.product.id,
+                  ).effectivePrice,
+                  primaryGtin: primaryGtinOf(entry.product.externalIds),
+                }),
+              };
+            }
             const entry = loaded.byId.get(row.id);
             if (!entry)
               throw new Error(
