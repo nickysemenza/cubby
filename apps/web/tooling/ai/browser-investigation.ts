@@ -2,18 +2,28 @@ import {
   purchaseRepairContextMcpResult,
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
+import {
+  supportedChatModelSchema,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import type { AssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   AssistantEntry,
   createRegistry,
   Harness,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
+import {
+  checkReplayScope,
+  startSubscriptionReplay,
+} from "tooling/e2e/subscription-replay";
 
 import {
+  BrowserCommandSignal,
   browserRepairExtension,
   initialInspectionHook,
 } from "~/domains/purchase-agent/server/service/browser-tools";
@@ -200,7 +210,15 @@ export async function runInvestigation(
 }
 
 export async function investigateFixture(
-  label: string,
+  label:
+    | string
+    | {
+        captureCase: string;
+        archive?: Pick<
+          RunServices,
+          "enqueueBrowserCommand" | "readBrowserCommand"
+        > & { generation: string; count: number };
+      },
   listings: Listings,
   prompt: string,
   load: (
@@ -218,22 +236,61 @@ export async function investigateFixture(
   },
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
-    throw new Error("Local synthetic subscription only");
+    throw new Error("Local subscription only");
+  const privateReplay = typeof label !== "string";
+  const archive = privateReplay ? label.archive : undefined;
+  const generation = archive?.generation ?? "fixture";
+  if (
+    privateReplay &&
+    (repair || mcp || orderPage || listings.length || !preload)
+  )
+    throw new Error("Capture replay requires an isolated read-only seed");
+  const selectedModel = supportedChatModelSchema.parse(
+    process.env.CUBBY_BROWSER_REPLAY_MODEL ?? STANDARD_MODEL,
+  );
+  const agentModel = cubbyAgentModel(selectedModel);
   const detail =
     typeof orderPage === "string"
       ? { url: orderUrl, text: orderPage }
       : orderPage;
-  const replay = await startSubscriptionReplay({
-    synthetic: true,
-    maxTurns: 9,
-  });
+  const scope = {
+    ...(privateReplay
+      ? { captureCase: label.captureCase }
+      : { synthetic: true as const }),
+    model: selectedModel,
+    maxTurns: privateReplay ? 1 + (archive?.count ?? 0) : 9,
+  };
+  const route = agentModel.provider;
+  const credit = route !== "openai";
+  checkReplayScope(scope);
+  const replay = credit ? undefined : await startSubscriptionReplay(scope);
+  const gatewayTurns: { status: number; funding: string }[] = [];
+  // Measure the tool calls Pi receives after provider policy, never raw payloads.
+  async function measure(stream: AssistantMessageEventStream) {
+    const result = await stream.result();
+    const { input, output, cacheRead, cacheWrite } = result.usage;
+    return {
+      stopReason: result.stopReason,
+      usage: { input, output, cacheRead, cacheWrite },
+      tools: result.content.flatMap((part) =>
+        part.type === "toolCall" ? [part.name] : [],
+      ),
+    };
+  }
+  const pending: ReturnType<typeof measure>[] = [];
+  function track(stream: AssistantMessageEventStream) {
+    pending.push(measure(stream));
+    return stream;
+  }
   try {
     const models = createModels();
     const requests: string[] = [];
     const commands: string[] = [];
     for (const provider of cubbyAgentProviders({
-      fixedModel: "openai-responses",
-      fundingFallback: false,
+      fixedModel: credit ? undefined : "openai-responses",
+      pinnedModel: true,
+      allowPaid: () => false,
+      fundingFallback: credit,
       gateway: () => {
         throw new Error("No production gateway in this replay");
       },
@@ -241,6 +298,15 @@ export async function investigateFixture(
       testModel: {
         fetch: async (request) => {
           const path = new URL(request.url).pathname;
+          if (!replay) {
+            const { sendCreditReplay } = await import("./credit-replay");
+            return sendCreditReplay(
+              request,
+              route,
+              gatewayTurns,
+              scope.maxTurns,
+            );
+          }
           if (path !== "/openai/responses")
             throw new Error("Unexpected replay route");
           return fetch(replay.agent.vars.REPLAY_ORIGIN + path, {
@@ -255,7 +321,15 @@ export async function investigateFixture(
         },
       },
     }))
-      models.setProvider(provider);
+      models.setProvider(
+        !credit
+          ? provider
+          : {
+              ...provider,
+              stream: (...args) => track(provider.stream(...args)),
+              streamSimple: (...args) => track(provider.streamSimple(...args)),
+            },
+      );
     const registry = createRegistry();
     mcp?.install(registry);
     const reads: Array<typeof repairContextSelection._input> = [];
@@ -269,24 +343,38 @@ export async function investigateFixture(
       initialInspection: preload
         ? initialInspectionHook({
             root: (ctx) => pi.root(ctx),
-            generation: () => "fixture",
+            generation: () => generation,
             read: () => snapshotRead(),
           })
         : undefined,
       services: () =>
         fromPartial({
           ...repair,
-          enqueueBrowserCommand: async ({
-            url,
-            commandId,
-            kind,
-          }: {
-            url: string;
-            kind: string;
-            commandId: string;
-          }) => {
+          readBrowserCommand: archive?.readBrowserCommand,
+          enqueueBrowserCommand: async (
+            input: Parameters<RunServices["enqueueBrowserCommand"]>[0],
+          ) => {
+            const { url, kind, commandId } = input;
             requests.push(url);
             commands.push(kind);
+            if (archive) {
+              const queued = await archive.enqueueBrowserCommand(input);
+              if (queued.status === "queued") {
+                // Reproduce an early wake after the local database confirms
+                // the receipt and signal, before Pi parks the tool.
+                await pi.commit(
+                  (tx) =>
+                    tx.signal(
+                      Number(input.piTaskId) as TaskId,
+                      BrowserCommandSignal,
+                      queued.commandId,
+                      { commandId: queued.commandId, status: "completed" },
+                    ),
+                  context,
+                );
+              }
+              return queued;
+            }
             if (detail && url === detail.url) {
               return {
                 status: "already_completed",
@@ -334,14 +422,16 @@ export async function investigateFixture(
             };
           },
         }),
-      generationFor: async () => "fixture",
+      generationFor: async () => generation,
       loadContext: (_api, _context, selection) => snapshotRead(selection),
     });
     registry.install({
       ...browser,
       tools: browser.tools?.filter(
         (t) =>
-          ["inspect_target_purchase", "browser_read"].includes(t.name) ||
+          ((!privateReplay || Boolean(archive)) &&
+            ["browser_follow", "browser_read"].includes(t.name)) ||
+          (!privateReplay && t.name === "inspect_target_purchase") ||
           Boolean(repair && t.name === "propose_purchase_repair"),
       ),
     });
@@ -358,7 +448,7 @@ export async function investigateFixture(
       const root = await pi.root(context);
       await root.configure(
         {
-          model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
+          model: agentModel,
           instructions:
             workflowForRun("purchase_repair", "RUN-TEST1", {
               readCode: mcp?.codeMode ?? false,
@@ -378,18 +468,27 @@ export async function investigateFixture(
         context,
       );
       const settled = await submission.wait(context);
+      const piTurns = await Promise.all(pending);
+      const selections =
+        replay?.selections() ?? piTurns.map((turn) => turn.tools);
       console.log(
         JSON.stringify({
           kind: "browser-investigation",
-          fixture: label,
+          fixture: privateReplay ? "private capture" : label,
           codeModeAvailable: mcp?.codeMode ?? false,
-          requestedModel: replay.requestedModel,
+          requestedModel: selectedModel,
+          agentModel: agentModel.modelId,
           reads: reads.length,
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,
-          completed: replay.completed(),
-          subscriptionTurns: replay.measurements,
-          selections: replay.selections(),
+          ...(replay
+            ? {
+                completed: replay.completed(),
+                refusals: replay.refusals(),
+                subscriptionTurns: replay.measurements,
+              }
+            : { gatewayTurns, piTurns }),
+          selections,
           requestedPages: requests.length,
           commands,
           uniquePages: new Set(requests).size,
@@ -408,7 +507,7 @@ export async function investigateFixture(
           body: "",
           requests,
           commands,
-          selections: replay.selections().flat(),
+          selections: selections.flat(),
         };
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
@@ -424,12 +523,12 @@ export async function investigateFixture(
         body,
         requests,
         commands,
-        selections: replay.selections().flat(),
+        selections: selections.flat(),
       };
     } finally {
       await pi.close(context);
     }
   } finally {
-    await replay.close();
+    await replay?.close();
   }
 }

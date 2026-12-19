@@ -366,6 +366,48 @@ test("a large menu cannot crowd out another landmark or a page continuation", as
   expect(links?.length).toBeLessThanOrEqual(20);
 });
 
+test("a long history retains printed orders beyond the clip preview limit", async () => {
+  const host = "books.example.com";
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://" + host + "/orders";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title><main>
+      <h1>Order history</h1><p>Orders placed</p>
+      <p>${"Shipping details ".repeat(760)}</p>
+      <article>Order #SYN-9001 <a href="/orders/SYN-9001">View order details</a></article>
+    </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.text.indexOf("SYN-9001")).toBeGreaterThan(12000);
+    expect(result.observation.truncated).toBe(false);
+    expect(
+      result.observation.links.find((link) => link.href === url + "/SYN-9001")
+        ?.textOffset,
+    ).toBe(result.observation.text.indexOf("View order details"));
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 for (const host of ["books.example.com", "www.shop.app"])
   test(
     "a printed order cannot restore a scripted link after navigation checks on " +

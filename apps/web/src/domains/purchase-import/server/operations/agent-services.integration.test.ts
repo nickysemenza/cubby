@@ -7599,6 +7599,367 @@ describe("non-agent host service authority", () => {
     expect(live.filter((x) => x.id === other.id)).toHaveLength(4);
   });
 
+  const captureCases = [
+    ...new Set(process.env.CUBBY_CAPTURE_REPLAY_CASE?.split(",") ?? []),
+  ];
+  it
+    .runIf(
+      !process.env.CI &&
+        process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1" &&
+        captureCases.length > 0,
+    )
+    .each(captureCases)(
+    "reads a private captured order through the disposable MCP context · %s",
+    async (captureCase) => {
+      const { readFile } = await import("node:fs/promises");
+      const { isAbsolute } = await import("node:path");
+      const { browserCommandObservation, BROWSER_READ_BATCH_SIZE } =
+        await import("@cubby/schemas/browser-repair");
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const { parseReplayJson } =
+        await import("tooling/e2e/subscription-replay");
+      const directory = process.env.CUBBY_CAPTURE_REPLAY_DIR;
+      if (
+        !directory ||
+        !isAbsolute(directory) ||
+        !captureCase ||
+        !/^[a-f0-9]{24}$/.test(captureCase) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(
+          new URL(ctx.databaseUrl).hostname,
+        )
+      )
+        throw new Error(
+          "Expected local test storage and a private corpus case",
+        );
+      const answer = z.object({
+        order: z.string(),
+        date: z.iso.date(),
+        totalCents: z.int(),
+        lines: z.array(z.string()).min(1),
+      });
+      const parsed = z
+        .object({
+          id: z.literal(captureCase),
+          source: z.enum(["production", "local"]),
+          observation: browserCommandObservation,
+          details: z
+            .array(
+              z.object({
+                observation: browserCommandObservation,
+                expected: answer,
+              }),
+            )
+            .min(1)
+            .max(BROWSER_READ_BATCH_SIZE - 1)
+            .optional(),
+          expected: z.union([
+            answer,
+            z.object({
+              destinations: z
+                .record(z.string().min(1), z.url())
+                .refine((items) => Object.keys(items).length > 0),
+            }),
+          ]),
+        })
+        .safeParse(
+          parseReplayJson(
+            await readFile(join(directory, captureCase + ".json"), "utf8"),
+            "corpus case",
+          ),
+        );
+      if (!parsed.success)
+        throw new Error(
+          "Expected a reviewed order with a complete Capture observation",
+        );
+      const { observation, expected } = parsed.data;
+      if (
+        ("destinations" in expected
+          ? observation.kind !== "order_list"
+          : observation.kind !== "order" || observation.truncated) ||
+        observation.url !== observation.finalUrl ||
+        observation.challenge.detected ||
+        observation.incomplete
+      )
+        throw new Error(
+          "Expected an unchallenged history or complete order matching the answer key",
+        );
+      const { party, env } = await services();
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Replay shop",
+        website: observation.origin,
+        orderEvidence: "online_account",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const instance = await resolveBrowserInstance(
+        ctx.db,
+        ctx.actor.userId,
+        crypto.randomUUID(),
+        { autoRegister: true },
+      );
+      if (instance.kind !== "active") throw new Error("Expected test grant");
+      const started = await withCfEnv(
+        {
+          ...env,
+          BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+            send: vi.fn(async () => {}),
+          }),
+        },
+        () =>
+          startPurchaseRepairRun(
+            ctx.db,
+            { userId: ctx.actor.userId, name: party.name, email: null },
+            {
+              ...party,
+              shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+            },
+            {
+              vendorAccountShortcode: parseShortcodeFor(
+                "vendorAccount",
+                account.shortcode,
+              ),
+              mode: "investigate",
+              includedOnly: true,
+              url: observation.finalUrl,
+            },
+            {
+              targetGrantId: instance.grant.id,
+              initialObservation: {
+                ...observation,
+                observedAt: new Date().toISOString(),
+              },
+            },
+          ),
+      );
+      const runId = parseEntityId("run", started.runId);
+      const [seed] = await getDb(ctx.db)
+        .select({ generation: browserAgentCommand.generation })
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, runId));
+      if (!seed) throw new Error("No stored observation");
+      const host = runServicesFor(env, testExecutionCtx, runId);
+      const invoke = runMcpClient(
+        () => host,
+        () => "local-replay",
+        "purchase_repair",
+      );
+      const snapshot = await loadPurchaseRepairMcpContext(
+        invoke,
+        runId,
+        async () => seed.generation,
+        undefined,
+        { includeInitialPage: true },
+      );
+      if (snapshot.initialPage?.observation.text !== observation.text)
+        throw new Error("Capture text did not round-trip");
+      const links = new Map(
+        snapshot.initialPage.observation.links.map((link) => [
+          link.ref,
+          link.href,
+        ]),
+      );
+      const targets =
+        "destinations" in expected ? Object.entries(expected.destinations) : [];
+      const available = new Set(links.values());
+      expect(targets.filter(([, href]) => !available.has(href)).length).toBe(0);
+      const details = parsed.data.details;
+      if (details) {
+        const pages = new Map(details.map((d) => [d.observation.url, d]));
+        if (
+          !("destinations" in expected) ||
+          pages.size !== targets.length ||
+          details.length !== targets.length ||
+          details.some(
+            ({ observation: page, expected: row }) =>
+              page.kind !== "order" ||
+              page.origin !== observation.origin ||
+              new URL(page.url).origin !== new URL(observation.url).origin ||
+              page.url !== page.finalUrl ||
+              page.challenge.detected ||
+              page.truncated ||
+              page.incomplete ||
+              expected.destinations[row.order] !== page.url,
+          )
+        )
+          throw new Error(
+            "Expected one complete same-origin detail per reviewed destination",
+          );
+        const grant = {
+          grantId: instance.grant.id,
+          deviceLabel: (await grantSummary(instance.grant)).deviceLabel,
+          member: instance.member,
+          memberName: instance.memberName,
+        };
+        const visited = new Set<string>();
+        const resumed = new Set<string>();
+        const { body, requests } = await investigateFixture(
+          {
+            captureCase,
+            archive: {
+              generation: seed.generation,
+              count: pages.size,
+              enqueueBrowserCommand: async (input) => {
+                const page = pages.get(input.url);
+                if (input.kind !== "follow" || !page || visited.has(input.url))
+                  return {
+                    status: "refused",
+                    reason: "Only distinct archived detail links are available",
+                  };
+                const result = await enqueueBrowserCommand(
+                  ctx.db,
+                  runId,
+                  input,
+                );
+                if (result.status !== "queued")
+                  throw new Error("Archive follow was not queued");
+                const { command } = await claimNextBrowserCommand(
+                  ctx.db,
+                  grant,
+                );
+                if (
+                  !command ||
+                  command.id !== result.commandId ||
+                  command.url !== input.url ||
+                  command.kind !== "follow"
+                )
+                  throw new Error(
+                    "Archive follow did not match the claimed command",
+                  );
+                const report = await reportBrowserCommandResult(
+                  ctx.db,
+                  grant,
+                  command.id,
+                  {
+                    outcome: "completed",
+                    claimToken: command.claimToken,
+                    observation: {
+                      ...page.observation,
+                      observedAt: new Date().toISOString(),
+                    },
+                  },
+                );
+                if (!report.accepted)
+                  throw new Error("Archive result was rejected");
+                const wake = (
+                  await listSettledPurchaseRepairSignals(ctx.db, runId)
+                ).find(
+                  (signal) =>
+                    signal.signalKind === "browser_command" &&
+                    signal.key === command.id &&
+                    signal.taskId === input.piTaskId,
+                );
+                if (
+                  wake?.value.commandId !== command.id ||
+                  wake.value.status !== "completed"
+                )
+                  throw new Error("Missing settled archive signal for Pi task");
+                visited.add(input.url);
+                return result;
+              },
+              readBrowserCommand: async (input) => {
+                const result = await readBrowserCommand(ctx.db, runId, input);
+                if (
+                  result.status !== "completed" ||
+                  !result.observation ||
+                  !visited.has(result.observation.url)
+                )
+                  throw new Error("Missing stored archive observation");
+                resumed.add(result.observation.url);
+                return result;
+              },
+            },
+          },
+          [],
+          'Read every distinct order detail on the attached history once. Return only JSON {"orders":[{"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}]}. Keep SKU punctuation and merchandise row order. Exclude discounts, taxes and shipping from lines.',
+          async () => snapshot,
+        );
+        if (
+          visited.size !== pages.size ||
+          resumed.size !== pages.size ||
+          requests.length !== pages.size
+        )
+          throw new Error(
+            `Archive visits ${visited.size}/${pages.size}, resumed ${resumed.size}, attempts ${requests.length}`,
+          );
+        const response = z
+          .object({ orders: z.array(answer) })
+          .safeParse(parseReplayJson(body, "orders"));
+        if (!response.success) throw new Error("Unexpected order batch shape");
+        const matches = details.filter((d) =>
+          response.data.orders.some(
+            (row) => JSON.stringify(row) === JSON.stringify(d.expected),
+          ),
+        ).length;
+        if (
+          matches !== details.length ||
+          response.data.orders.length !== details.length
+        )
+          throw new Error(
+            `Matched ${matches}/${details.length} archived orders`,
+          );
+        return;
+      }
+      const { body, requests } = await investigateFixture(
+        { captureCase },
+        [],
+        "destinations" in expected
+          ? 'Read only the attached history. Return JSON {"orders":[{"number":"order number without #","ref":"link reference"}]} for all visible orders with verified detail links. Preserve punctuation. Use each exact link ref, never a URL. Do not infer additional orders.'
+          : 'Read the attached order only. Return JSON {"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}. Include each merchandise row in page order. Keep SKU punctuation. Omit discounts, taxes and shipping from lines.',
+        async () => snapshot,
+      );
+      expect(requests.length).toBe(0);
+      if ("destinations" in expected) {
+        // A truncated history tests only the captured destinations.
+        const result = z
+          .object({
+            orders: z.array(z.object({ number: z.string(), ref: z.string() })),
+          })
+          .safeParse(parseReplayJson(body, "history"));
+        if (!result.success) throw new Error("Unexpected history shape");
+        const matched = new Set(
+          result.data.orders
+            .filter(
+              (row) =>
+                Object.hasOwn(expected.destinations, row.number) &&
+                links.get(row.ref) === expected.destinations[row.number],
+            )
+            .map((row) => row.number),
+        );
+        const printed = targets.filter(([number]) =>
+          observation.text.includes(number),
+        );
+        if (
+          matched.size !== targets.length ||
+          result.data.orders.length !== targets.length
+        ) {
+          const inText = printed.filter(([number]) =>
+            matched.has(number),
+          ).length;
+          throw new Error(
+            `Matched ${matched.size}/${targets.length} destinations (${inText}/${printed.length} in text), returned ${result.data.orders.length}`,
+          );
+        }
+        return;
+      }
+      const result = answer.safeParse(parseReplayJson(body, "extraction"));
+      if (!result.success) throw new Error("Unexpected extraction shape");
+      // A failing assertion should name fields without printing household data.
+      const fields = ["order", "date", "totalCents", "lines"] as const;
+      expect(
+        fields.filter(
+          (field) =>
+            JSON.stringify(result.data[field]) !==
+            JSON.stringify(expected[field]),
+        ),
+      ).toEqual([]);
+    },
+    180000,
+  );
+
   it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

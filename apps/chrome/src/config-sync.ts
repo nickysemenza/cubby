@@ -8,7 +8,7 @@
  * extension version and the Chrome host permissions this profile actually
  * holds, so Cubby can show policy-versus-Chrome mismatches per browser.
  */
-import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
+import { browserCarrierOrigins } from "@cubby/schemas/browser-evidence";
 import {
   extractUrlAsin,
   knownIndexHash,

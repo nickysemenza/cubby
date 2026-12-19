@@ -4,7 +4,7 @@ import {
   previousProfileSites,
   browserHistoryProfile,
   type BrowserHistoryProfile,
-} from "@cubby/schemas/browser-repair";
+} from "@cubby/schemas/browser-evidence";
 import type { DataCheckOf } from "@cubby/schemas/data-quality";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 /** The toolbar popup, persistent side panel, and options page. */

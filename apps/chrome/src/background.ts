@@ -12,7 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
-import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
+import { browserCarrierOrigins } from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,

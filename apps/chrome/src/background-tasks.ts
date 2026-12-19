@@ -13,6 +13,7 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import type { WorkerRequest } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -32,7 +33,7 @@ import {
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
-} from "@cubby/schemas/browser-repair";
+} from "@cubby/schemas/browser-evidence";
 
 import {
   readEvidenceDocument,
@@ -47,12 +48,7 @@ import {
   type RunStatusResponse,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
-import {
-  BUNDLE_TEXT_LIMIT,
-  clipTab,
-  readBundle,
-  type ClipTargets,
-} from "./clip.ts";
+import { clipTab, readBundle, type ClipTargets } from "./clip.ts";
 import {
   isChallengePage,
   waitForStableDom,
@@ -1056,7 +1052,7 @@ async function readReadyBundle(
   const startedAt = Date.now();
   let bundle = await readBundle(
     tabId,
-    "evidence",
+    "investigation",
     sectionHint,
     documentId,
     requestedPage,
@@ -1086,7 +1082,7 @@ async function readReadyBundle(
     if (!outcome) break;
     const next = await readBundle(
       tabId,
-      "evidence",
+      "investigation",
       sectionHint,
       documentId,
       requestedPage,
@@ -1828,7 +1824,7 @@ async function observationContent(
   return {
     kind,
     headings: (bundle.headings ?? []).slice(0, 30),
-    text: fullText.slice(0, 24_000),
+    text: fullText.slice(0, BROWSER_COMMAND_MAX_TEXT_CHARS),
     tables: (bundle.tables ?? []).slice(0, 12).map((table, index) => {
       const rowAssets = (bundle.tableAssets ?? []).flatMap((asset) => {
         if (asset.table !== index) return [];
@@ -1854,7 +1850,7 @@ async function observationContent(
       : {}),
     links,
     ...(visibleOrders.length ? { visibleOrders } : {}),
-    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+    truncated: fullText.length >= BROWSER_COMMAND_MAX_TEXT_CHARS,
   };
 }
 
@@ -2405,7 +2401,7 @@ export async function buildSeedObservationForTab(
     : undefined;
   const bundle = await readBundle(
     tabId,
-    "evidence",
+    "investigation",
     null,
     undefined,
     history,

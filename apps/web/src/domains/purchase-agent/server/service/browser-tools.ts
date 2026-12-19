@@ -925,7 +925,7 @@ const followSchema = z.toJSONSchema(
       .min(1)
       .max(16)
       .describe(
-        "Page reference returned by an earlier browser_read (e.g. p1).",
+        "Use savedEvidence.initialPage.pageRef or the pageRef of a browser result.",
       ),
     linkRef: z
       .string()
@@ -1538,7 +1538,7 @@ export function browserRepairExtension(input: {
             return jsonResult(
               {
                 ok: false,
-                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Only follow verified linkRefs returned by browser_read.`,
+                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Use a link ref from the saved page or a browser result.`,
               },
               { isError: true },
             );

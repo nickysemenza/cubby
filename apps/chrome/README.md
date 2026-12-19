@@ -353,6 +353,26 @@ On macOS, `sync` installs a developer build in the updater's shared
 `Extension` directory. Reload it in `chrome://extensions`. Use **Reset to
 release** to leave the local override.
 
+### Local feedback loop
+
+Run a focused check with `pnpm --dir apps/chrome test tests/capture.spec.ts -g "any non-denied store" --workers=1`.
+This builds Capture, connects a disposable Chrome profile to a loopback
+mock and checks what the server received. For test-only edits, use
+`pnpm --dir apps/chrome exec playwright test` with the same filters to
+reuse the build. Rebuild after changing extension code.
+
+For a real local Cubby server, use a separate Chrome profile. The
+development and release manifests share an extension ID. Load
+`apps/chrome/dist` as an unpacked extension in the development profile. Open
+**Capture settings**, enter the local origin and choose **Use server**.
+The choice replaces the current connection in that profile. Leave the
+installed release connected to production.
+
+Offline Cubby disables coordinator dispatch. Use the
+[subscription replay](../../docs/guide/pi-acceptance.md#real-inference-with-simulated-surroundings)
+for model checks with fictional pages. To inspect a real signed-in page
+without changing the installed connection, use the native bridge below.
+
 ### Private Capture corpus
 
 Open **System → Capture corpus** in Cubby to inspect the observations for your
