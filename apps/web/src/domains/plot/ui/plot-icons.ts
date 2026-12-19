@@ -1,5 +1,11 @@
-import type { PlotDomain, PlotMetricId } from "@cubby/schemas/plot";
+import {
+  PLOT_METRICS,
+  type PlotMetricDescriptor,
+  type PlotDomain,
+  type PlotMetricId,
+} from "@cubby/schemas/plot";
 
+import { ENTITY_ICONS } from "~/entity/generated/entity-icon-data.gen";
 import type { Icon } from "~/ui/icon";
 import { ActiveEnergyIcon } from "~/ui/icons/active-energy.gen";
 import { AiIcon } from "~/ui/icons/ai.gen";
@@ -8,32 +14,25 @@ import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { CarbsIcon } from "~/ui/icons/carbs.gen";
 import { CoachingIcon } from "~/ui/icons/coaching.gen";
 import { CookIcon } from "~/ui/icons/cook.gen";
-import { EmailIcon } from "~/ui/icons/email.gen";
 import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
 import { ExerciseIcon } from "~/ui/icons/exercise.gen";
 import { FatIcon } from "~/ui/icons/fat.gen";
 import { FiberIcon } from "~/ui/icons/fiber.gen";
 import { FinanceIcon } from "~/ui/icons/finance.gen";
-import { GardenEntryIcon } from "~/ui/icons/garden-entry.gen";
 import { GardenIcon } from "~/ui/icons/garden.gen";
 import { HealthIcon } from "~/ui/icons/health.gen";
 import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
 import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
 import { HouseIcon } from "~/ui/icons/house.gen";
-import { InventoryIcon } from "~/ui/icons/inventory.gen";
-import { MealIcon } from "~/ui/icons/meal.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { NumberIcon } from "~/ui/icons/number.gen";
 import { ProteinIcon } from "~/ui/icons/protein.gen";
-import { PurchaseIcon } from "~/ui/icons/purchase.gen";
 import { ReceiptIcon } from "~/ui/icons/receipt.gen";
 import { RefundIcon } from "~/ui/icons/refund.gen";
-import { ShipmentIcon } from "~/ui/icons/shipment.gen";
 import { SleepStagesIcon } from "~/ui/icons/sleep-stages.gen";
 import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { SystemIcon } from "~/ui/icons/system.gen";
-import { TaskIcon } from "~/ui/icons/task.gen";
 import { TransitTimeIcon } from "~/ui/icons/transit-time.gen";
 import { TrendIcon } from "~/ui/icons/trend.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
@@ -43,7 +42,7 @@ export const PLOT_DOMAIN_ICONS: Record<PlotDomain, Icon> = {
   finance: FinanceIcon,
   coaching: CoachingIcon,
   health: HealthIcon,
-  shipments: ShipmentIcon,
+  shipments: ENTITY_ICONS.shipment,
   kitchen: CookIcon,
   household: HouseIcon,
   garden: GardenIcon,
@@ -51,7 +50,7 @@ export const PLOT_DOMAIN_ICONS: Record<PlotDomain, Icon> = {
 };
 
 /** Canonical semantic glyph for each typed plot metric across `/explore`. */
-export const PLOT_METRIC_ICONS: Record<PlotMetricId, Icon> = {
+const metricOverrides: Partial<Record<PlotMetricId, Icon>> = {
   // Finance
   "expense.spending_net": MoneyIcon,
   "expense.spending_gross": ReceiptIcon,
@@ -76,26 +75,25 @@ export const PLOT_METRIC_ICONS: Record<PlotMetricId, Icon> = {
   "health.hrv": HeartRateVariabilityIcon,
   "health.exercise_minutes": ExerciseIcon,
   "health.body_fat": BodyCompositionIcon,
-  // Shipments & purchases
-  "shipment.count": ShipmentIcon,
-  "shipment.order_to_delivery_p50_days": TransitTimeIcon,
-  "shipment.order_to_delivery_p90_days": TransitTimeIcon,
-  "shipment.notice_to_delivery_p50_days": TransitTimeIcon,
-  "shipment.notice_to_delivery_p90_days": TransitTimeIcon,
-  "shipment.transit_p50_hours": TransitTimeIcon,
-  "shipment.transit_p90_hours": TransitTimeIcon,
-  "purchase.count": PurchaseIcon,
-  // Kitchen, household, garden
-  "meal.count": MealIcon,
-  "task.completed": TaskIcon,
-  "gardenEntry.count": GardenEntryIcon,
-  "inventory.received": InventoryIcon,
-  "financialTransaction.count": FinanceIcon,
-  "planting.count": GardenIcon,
-  "run.count": SystemIcon,
-  "email.count": EmailIcon,
   // System / AI
   "ai.charged_cost": AiIcon,
   "ai.standard_cost": AiIcon,
   "ai.calls_count": AiIcon,
 };
+
+/** Newly declared measures inherit their entity glyph without another registration. */
+function plotMetricIcon(metric: PlotMetricDescriptor): Icon {
+  const { id } = metric;
+  const override = metricOverrides[id];
+  if (override) return override;
+  if (metric.source === "shipment" && !metric.additive) return TransitTimeIcon;
+  const entity = metric.entity;
+  if (entity && Object.hasOwn(ENTITY_ICONS, entity)) {
+    return ENTITY_ICONS[entity as keyof typeof ENTITY_ICONS];
+  }
+  return PLOT_DOMAIN_ICONS[metric.domain];
+}
+
+export const PLOT_METRIC_ICONS = Object.fromEntries(
+  PLOT_METRICS.map((metric) => [metric.id, plotMetricIcon(metric)]),
+) as Record<PlotMetricId, Icon>;

@@ -1,6 +1,7 @@
 import type {
   PlotGranularity,
   PlotMetricDescriptor,
+  PlotMetricDrillCapability,
   PlotMetricId,
   PlotPreset,
   PlotQueryOutput,
@@ -469,6 +470,30 @@ function FilterPreviewNotice({
   );
 }
 
+function formatDrillCapability(drill: PlotMetricDrillCapability): string {
+  if (!drill.supported || drill.kind === "none") return "Summary only";
+  switch (drill.kind) {
+    case "entity_list":
+      return drill.supportsPivot ? "Entity list + pivot" : "Entity list";
+    case "expense_rows":
+      return drill.supportsPivot ? "Expense rows + pivot" : "Expense rows";
+    case "shipment_rows":
+      return "Shipment timing rows";
+    case "health_readings":
+      return "HealthKit readings";
+    case "coaching_days":
+      return "Coaching daily replay";
+  }
+}
+
+function formatMetricTimeBasis(desc: PlotMetricDescriptor): string {
+  if (!desc.timeBasis) return EXPLORE_DATE_BASIS_LABELS[metricDateBasis(desc)];
+  if (desc.timeBasis.basis === "entity_record" && desc.timeBasis.field) {
+    return `${desc.timeBasis.label} (${desc.timeBasis.field.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()})`;
+  }
+  return desc.timeBasis.label;
+}
+
 export interface ExploreInspectorProps {
   view: ExploreInspectorView;
   onViewChange: (view: ExploreInspectorView) => void;
@@ -831,7 +856,7 @@ export function ExploreInspector({
                       {formatMetricMeta(desc)}
                     </Badge>
                     <span className="text-2xs text-muted-foreground">
-                      {EXPLORE_DATE_BASIS_LABELS[metricDateBasis(desc)]} ·{" "}
+                      {formatMetricTimeBasis(desc)} ·{" "}
                       {EXPLORE_GRANULARITY_LABELS[granularity]} buckets ·
                       Missing: {desc.missingPolicy}
                     </span>
@@ -839,6 +864,22 @@ export function ExploreInspector({
                   <p className="text-2xs text-muted-foreground">
                     {desc.description}
                   </p>
+                  {desc.grain || desc.drill || desc.freshness ? (
+                    <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+                      {desc.grain ? <span>Grain: {desc.grain}</span> : null}
+                      {desc.drill ? (
+                        <span>Drill: {formatDrillCapability(desc.drill)}</span>
+                      ) : null}
+                      {desc.freshness ? (
+                        <span>Freshness: {desc.freshness.label}</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {desc.eligibility ? (
+                    <p className="text-2xs text-muted-foreground">
+                      Eligibility: {desc.eligibility}
+                    </p>
+                  ) : null}
                   {exclusions.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5 pt-0.5 text-2xs text-muted-foreground">
                       <span>Exclusions:</span>

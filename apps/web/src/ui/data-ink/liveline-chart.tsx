@@ -21,6 +21,8 @@ import { useChartTokens } from "~/lib/chart-theme";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
+import { ChartRange } from "./chart-range";
+
 const DEFAULT_MAX_POINTS = 600;
 
 function LiveBox() {
@@ -459,8 +461,7 @@ export function LivelineCard({
         {summaryText}
       </span>
       {displayedData.length > 0 ? (
-        <input
-          type="range"
+        <ChartRange
           className="sr-only"
           min={0}
           max={maxIndex}

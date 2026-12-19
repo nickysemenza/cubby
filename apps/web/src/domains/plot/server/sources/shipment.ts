@@ -3,7 +3,7 @@ import {
   FILTER_NONE,
   FILTER_NOT_PREFIX,
 } from "@cubby/schemas/filter-sentinel-fields";
-import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot";
+import { SHIPMENT_TIMING_METRIC_BY_ID } from "@cubby/schemas/plot";
 
 import { SHIPMENT_MULTIPLE_MERCHANTS_KEY } from "~/domains/shipment/server/repo/shipment-vendor";
 
@@ -19,41 +19,7 @@ import {
   runEntityPlotSource,
   type EntityPlotSourceOptions,
 } from "./entity-measures";
-import {
-  buildShipmentTimingSeries,
-  parseTimingMetric,
-} from "./shipment-timing";
-
-const shipmentCount: CompiledEntityAnalyticsMeasure = {
-  id: "shipment.count",
-  entity: "shipment",
-  localId: "count",
-  label: "Shipments",
-  shortLabel: "Shipments",
-  domain: "shipments",
-  description: "Shipments by activity date.",
-  dateField: "activityDate",
-  dateKind: "date",
-  dateFilterId: "activityDate",
-  value: "count",
-  defaultChart: "stacked_bar",
-  countNoun: ["shipment", "shipments"],
-  dimensions: [
-    { groupBy: "carrier", field: "carrierId", filterId: "carrierId" },
-    {
-      groupBy: "vendor",
-      field: "merchantGroupId",
-      filterId: "merchantGroupId",
-    },
-    {
-      groupBy: "shipmentStatus",
-      field: "shipmentStatus",
-      filterId: "shipmentStatus",
-    },
-  ],
-  filters: [{ key: "carrier", filterId: "carrierId" }],
-  supportsCompare: true,
-};
+import { buildShipmentTimingSeries } from "./shipment-timing";
 
 const shipmentCountOptions: EntityPlotSourceOptions = {
   resolveSegmentFilter: ({ segment, siblingKeys, maxDrillOtherKeys }) => {
@@ -107,10 +73,10 @@ export async function runShipmentPlotSource(
   ctx: PlotSourceContext,
 ): Promise<PlotSourceResult> {
   if (ctx.request.metric === "shipment.count") {
-    return runEntityPlotSource(ctx, shipmentCount, shipmentCountOptions);
+    return runEntityPlotSource(ctx, undefined, shipmentCountOptions);
   }
 
-  const timing = parseTimingMetric(ctx.request.metric);
+  const timing = SHIPMENT_TIMING_METRIC_BY_ID.get(ctx.request.metric);
   if (!timing) {
     return {
       series: [],

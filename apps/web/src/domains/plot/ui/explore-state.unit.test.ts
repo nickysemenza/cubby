@@ -27,6 +27,7 @@ import {
   compatibleGranularities,
   evaluatePanelFilters,
   getSeriesDimensions,
+  metricDateBasis,
   panelDisplayTitle,
   panelFromPreset,
   parseExploreSearch,
@@ -2188,5 +2189,37 @@ describe("incomplete explicit panels and bounded all-time comparisons", () => {
       PLOT_METRICS,
     );
     expect(unboundedReloaded.compare).toBe("none");
+  });
+});
+
+describe("metricDateBasis catalog-driven resolution", () => {
+  it("reads timeBasis.basis from descriptor data instead of metric ID prefixes", () => {
+    expect(metricDateBasis("expense.spending_net")).toBe("expense");
+    expect(metricDateBasis("shipment.count")).toBe("shipment_activity");
+    expect(metricDateBasis("shipment.order_to_delivery_p50_days")).toBe(
+      "shipment_delivery",
+    );
+    expect(metricDateBasis("health.sleep_duration")).toBe("health_day");
+    expect(metricDateBasis("coaching.intake")).toBe("coaching_day");
+    expect(metricDateBasis("ai.charged_cost")).toBe("ai_usage");
+    expect(metricDateBasis("meal.count")).toBe("entity_record");
+
+    // Explicit descriptor timeBasis wins even when the ID has a different prefix.
+    const customDesc: PlotMetricDescriptor = {
+      ...METRIC_BY_ID.get("shipment.count")!,
+      timeBasis: {
+        basis: "entity_record",
+        label: "Record date",
+        field: "activityDate",
+      },
+    };
+    expect(metricDateBasis(customDesc)).toBe("entity_record");
+
+    // Legacy descriptor without timeBasis derives from source metadata rather than ID prefix.
+    const legacyDesc: PlotMetricDescriptor = {
+      ...METRIC_BY_ID.get("expense.spending_net")!,
+      timeBasis: undefined,
+    };
+    expect(metricDateBasis(legacyDesc)).toBe("expense");
   });
 });

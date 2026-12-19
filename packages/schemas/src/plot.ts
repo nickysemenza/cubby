@@ -17,7 +17,10 @@ import {
   plotFormulaRequestSchema,
   plotFormulaSeriesOutSchema,
 } from "./plot-formula";
-import { plotShipmentRowsInputSchema as shipmentRows } from "./plot-shipment-rows";
+import {
+  plotShipmentRowsInputSchema as shipmentRows,
+  type PlotShipmentRowsInput,
+} from "./plot-shipment-rows";
 export {
   plotShipmentRowsOutputSchema,
   type PlotShipmentRowsInput,
@@ -27,6 +30,11 @@ export {
 export * from "./plot-formula";
 export * from "./plot-formula-eval";
 export * from "./plot-formula-starters";
+export * from "./plot-metric-capabilities";
+import {
+  plotMetricCapabilitiesSchema,
+  derivePlotMetricCapabilities,
+} from "./plot-metric-capabilities";
 import {
   plotAggregationSchema,
   plotCompareModeSchema,
@@ -74,6 +82,78 @@ export {
   type PlotUnit,
 };
 
+export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
+
+export const SHIPMENT_TIMING_METRICS = [
+  {
+    id: "shipment.order_to_delivery_p50_days",
+    basis: "order",
+    quantile: 0.5,
+    label: "Order to package delivery (p50)",
+    shortLabel: "Order wait p50",
+    description:
+      "Median calendar days from purchase date to delivery per incoming package, grouped by delivery date.",
+  },
+  {
+    id: "shipment.order_to_delivery_p90_days",
+    basis: "order",
+    quantile: 0.9,
+    label: "Order to package delivery (p90)",
+    shortLabel: "Order wait p90",
+    description:
+      "90th percentile calendar days from purchase date to delivery per incoming package, grouped by delivery date.",
+  },
+  {
+    id: "shipment.notice_to_delivery_p50_days",
+    basis: "notice",
+    quantile: 0.5,
+    label: "Shipping notice to package delivery (p50)",
+    shortLabel: "Shipping notice wait p50",
+    description:
+      "Median calendar days from first shipping notice to delivery per incoming package, grouped by delivery date.",
+  },
+  {
+    id: "shipment.notice_to_delivery_p90_days",
+    basis: "notice",
+    quantile: 0.9,
+    label: "Shipping notice to package delivery (p90)",
+    shortLabel: "Shipping notice wait p90",
+    description:
+      "90th percentile calendar days from first shipping notice to delivery per incoming package, grouped by delivery date.",
+  },
+  {
+    id: "shipment.transit_p50_hours",
+    basis: "carrier",
+    quantile: 0.5,
+    label: "Median carrier transit time",
+    shortLabel: "Transit p50",
+    description:
+      "Median hours from verified carrier possession to verified delivery (evidence-backed observations only).",
+  },
+  {
+    id: "shipment.transit_p90_hours",
+    basis: "carrier",
+    quantile: 0.9,
+    label: "p90 carrier transit time",
+    shortLabel: "Transit p90",
+    description:
+      "90th-percentile hours from verified carrier possession to verified delivery.",
+  },
+] as const satisfies readonly {
+  readonly id: `shipment.${string}`;
+  readonly basis: ShipmentTimingBasis;
+  readonly quantile: 0.5 | 0.9;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+}[];
+
+export type ShipmentTimingMetric = (typeof SHIPMENT_TIMING_METRICS)[number];
+export const SHIPMENT_TIMING_METRIC_BY_ID: ReadonlyMap<
+  string,
+  ShipmentTimingMetric
+> = new Map(SHIPMENT_TIMING_METRICS.map((metric) => [metric.id, metric]));
+
 /** @public Stable names for Swift plot models. */
 export { plotSemanticToneSchema, plotSeriesRoleSchema, plotUnitSchema };
 
@@ -103,13 +183,7 @@ export const plotMetricIdSchema = z.enum([
   "health.exercise_minutes",
   "health.body_fat",
   // Shipments (evidence-backed timeline & transit percentiles)
-  "shipment.count",
-  "shipment.order_to_delivery_p50_days",
-  "shipment.order_to_delivery_p90_days",
-  "shipment.notice_to_delivery_p50_days",
-  "shipment.notice_to_delivery_p90_days",
-  "shipment.transit_p50_hours",
-  "shipment.transit_p90_hours",
+  ...SHIPMENT_TIMING_METRICS.map(({ id }) => id),
   // System / AI
   "ai.charged_cost",
   "ai.standard_cost",
@@ -512,6 +586,7 @@ const plotMetricDescriptorSchema = z.object({
   supportedFilters: z.array(plotFilterKeySchema),
   requiresHealthAccess: z.boolean(),
   supportsCompare: z.boolean(),
+  ...plotMetricCapabilitiesSchema.partial().shape,
 });
 export type PlotMetricDescriptor = z.infer<typeof plotMetricDescriptorSchema>;
 
@@ -558,7 +633,7 @@ const NO_FILTERS: PlotFilterKey[] = [];
 const ENTITY_PLOT_METRICS: readonly PlotMetricDescriptor[] =
   ENTITY_ANALYTICS_MEASURES.map((measure) => ({
     id: measure.id as PlotMetricId,
-    source: "entity",
+    source: measure.id === "shipment.count" ? "shipment" : "entity",
     label: measure.label,
     shortLabel: measure.shortLabel,
     domain: measure.domain,
@@ -577,8 +652,17 @@ const ENTITY_PLOT_METRICS: readonly PlotMetricDescriptor[] =
     supportsCompare: measure.supportsCompare,
   }));
 
+const LOGGED_NUTRITION_ELIGIBILITY =
+  "Complete or fasting coaching days only. Partial and unlogged days stay blank. Replay covers up to 3,650 days.";
+const SLEEP_WINDOW = {
+  grain: "Sleep night",
+  timeBasis: { basis: "health_day", label: "Wake date (18:00–18:00 local)" },
+  eligibility:
+    "Overlapping sleep intervals count once per wake date. Nights without readings stay blank.",
+} as const;
+
 /** Canonical typed metric catalog shared across Web, Apple, and MCP. */
-export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
+const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   // Finance (Expense provider)
   {
     id: "expense.spending_net",
@@ -767,6 +851,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "coaching.intake",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
     source: "coaching",
     label: "Logged calorie intake",
     shortLabel: "Calories in",
@@ -786,6 +871,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "coaching.protein",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
     source: "coaching",
     label: "Protein intake",
     shortLabel: "Protein",
@@ -805,6 +891,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "coaching.carbs",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
     source: "coaching",
     label: "Carbohydrate intake",
     shortLabel: "Carbs",
@@ -824,6 +911,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "coaching.fat",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
     source: "coaching",
     label: "Fat intake",
     shortLabel: "Fat",
@@ -843,6 +931,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "coaching.fiber",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
     source: "coaching",
     label: "Fiber intake",
     shortLabel: "Fiber",
@@ -863,6 +952,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   // HealthKit provider
   {
     id: "health.sleep_duration",
+    ...SLEEP_WINDOW,
     source: "health",
     label: "Sleep duration",
     shortLabel: "Sleep",
@@ -883,6 +973,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
   {
     id: "health.sleep_stages",
+    ...SLEEP_WINDOW,
     source: "health",
     label: "Sleep stages",
     shortLabel: "Sleep stages",
@@ -1015,95 +1106,40 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     requiresHealthAccess: true,
     supportsCompare: false,
   },
-  // Shipments provider
-  {
-    id: "shipment.count",
-    source: "shipment",
-    label: "Shipments",
-    shortLabel: "Shipments",
-    domain: "shipments",
-    description:
-      "Shipments by activity/delivery date, optionally grouped by carrier, status, or vendor.",
-    unit: "count",
-    missingPolicy: "zero",
-    defaultAggregation: "count",
-    defaultChart: "stacked_bar",
-    additive: true,
-    countNoun: ["shipment", "shipments"],
-    entity: "shipment",
-    supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["carrier", "shipmentStatus", "vendor"],
-    supportedFilters: SHIPMENT_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: true,
-  },
-  ...(["order", "notice"] as const).flatMap((basis) =>
-    (["p50", "p90"] as const).map((percentile): PlotMetricDescriptor => {
-      const start = basis === "order" ? "Order" : "Shipping notice";
-      return {
-        id: `shipment.${basis}_to_delivery_${percentile}_days`,
-        source: "shipment",
-        label: `${start} to package delivery (${percentile})`,
-        shortLabel: `${start} wait ${percentile}`,
-        domain: "shipments",
-        description: `${percentile === "p50" ? "Median" : "90th percentile"} calendar days from ${basis === "order" ? "purchase date" : "first shipping notice"} to delivery per incoming package, grouped by delivery date.`,
-        unit: "days",
-        missingPolicy: "gap",
-        defaultAggregation: percentile,
-        defaultChart: "line",
-        additive: false,
-        countNoun: ["package", "packages"],
-        entity: "shipment",
-        supportedGranularities: ["day", "week", "month"],
-        supportedGroupBys: ["carrier"],
-        supportedFilters: SHIPMENT_FILTERS,
-        requiresHealthAccess: false,
-        supportsCompare: false,
-      };
+  // Shipments provider (timing percentiles; shipment.count comes from ENTITY_PLOT_METRICS)
+  ...SHIPMENT_TIMING_METRICS.map(
+    ({
+      id,
+      basis,
+      quantile,
+      label,
+      shortLabel,
+      description,
+    }): PlotMetricDescriptor => ({
+      id,
+      source: "shipment",
+      label,
+      shortLabel,
+      domain: "shipments",
+      description,
+      unit: basis === "carrier" ? "hours" : "days",
+      missingPolicy: "gap",
+      defaultAggregation: quantile === 0.5 ? "p50" : "p90",
+      defaultChart: basis === "carrier" ? "bar" : "line",
+      additive: false,
+      countNoun:
+        basis === "carrier"
+          ? ["shipment", "shipments"]
+          : ["package", "packages"],
+      entity: "shipment",
+      supportedGranularities:
+        basis === "carrier" ? ["week", "month"] : ["day", "week", "month"],
+      supportedGroupBys: ["carrier"],
+      supportedFilters: SHIPMENT_FILTERS,
+      requiresHealthAccess: false,
+      supportsCompare: false,
     }),
   ),
-  {
-    id: "shipment.transit_p50_hours",
-    source: "shipment",
-    label: "Median carrier transit time",
-    shortLabel: "Transit p50",
-    domain: "shipments",
-    description:
-      "Median hours from verified carrier possession to verified delivery (evidence-backed observations only).",
-    unit: "hours",
-    missingPolicy: "gap",
-    defaultAggregation: "p50",
-    defaultChart: "bar",
-    additive: false,
-    countNoun: ["shipment", "shipments"],
-    entity: "shipment",
-    supportedGranularities: ["week", "month"],
-    supportedGroupBys: ["carrier"],
-    supportedFilters: SHIPMENT_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: false,
-  },
-  {
-    id: "shipment.transit_p90_hours",
-    source: "shipment",
-    label: "p90 carrier transit time",
-    shortLabel: "Transit p90",
-    domain: "shipments",
-    description:
-      "90th-percentile hours from verified carrier possession to verified delivery.",
-    unit: "hours",
-    missingPolicy: "gap",
-    defaultAggregation: "p90",
-    defaultChart: "bar",
-    additive: false,
-    countNoun: ["shipment", "shipments"],
-    entity: "shipment",
-    supportedGranularities: ["week", "month"],
-    supportedGroupBys: ["carrier"],
-    supportedFilters: SHIPMENT_FILTERS,
-    requiresHealthAccess: false,
-    supportsCompare: false,
-  },
   // Entity-declared measures (compiled from entity definitions)
   ...ENTITY_PLOT_METRICS,
   // System / AI provider
@@ -1166,6 +1202,15 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportsCompare: true,
   },
 ];
+
+export const PLOT_METRICS: readonly PlotMetricDescriptor[] =
+  RAW_PLOT_METRICS.map((metric) => ({
+    ...derivePlotMetricCapabilities(
+      metric,
+      ENTITY_ANALYTICS_MEASURE_BY_ID.get(metric.id),
+    ),
+    ...metric,
+  }));
 
 export const PLOT_METRIC_BY_ID: ReadonlyMap<
   PlotMetricId,

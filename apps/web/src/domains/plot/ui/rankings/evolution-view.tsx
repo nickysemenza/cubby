@@ -25,9 +25,9 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { CalculationDisclosure } from "../calculation-disclosure";
 import { RankingBumpChart } from "./bump-chart";
 import { HeadToHeadEvidenceMatrix } from "./evidence-matrix";
-import { RankingHowCalculated } from "./how-calculated";
 
 function evolutionTakeaway(data: PlotRankingsOutput): string {
   const { evolution } = data;
@@ -507,7 +507,7 @@ export function RankingEvolutionView({
         </Panel>
       ) : null}
 
-      <RankingHowCalculated
+      <CalculationDisclosure
         entries={[
           {
             term: "Retrospective replay",

@@ -1,9 +1,11 @@
 import {
   PLOT_METRICS,
-  plotMetricIdSchema,
+  ENTITY_ANALYTICS_MEASURES,
   type PlotUnit,
 } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
+
+import { ENTITY_ICONS } from "~/entity/generated/entity-icon-data.gen";
 
 import { plotCsvUnitLabel, plotUnitLabel } from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
@@ -16,10 +18,10 @@ describe("plot icon & unit presentation", () => {
     }
   });
 
-  it("keys icons by the canonical namespaced metric ids only", () => {
-    expect(Object.keys(PLOT_METRIC_ICONS).sort()).toEqual(
-      [...plotMetricIdSchema.options].sort(),
-    );
+  it("inherits the entity glyph for manifest measures", () => {
+    for (const { id, entity } of ENTITY_ANALYTICS_MEASURES) {
+      expect(PLOT_METRIC_ICONS[id]).toBe(ENTITY_ICONS[entity]);
+    }
   });
 
   it("formats every plot unit into a human-readable short label without raw enum tokens", () => {

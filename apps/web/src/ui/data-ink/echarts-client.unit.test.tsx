@@ -398,6 +398,13 @@ describe("EChartClient rendering lifecycle", () => {
 
     const slider = view.getByRole("slider", { name: "Quarterly totals" });
     expect(slider.getAttribute("aria-valuetext")).toBe("Q2 value");
+    const sliderDescId = slider.getAttribute("aria-describedby");
+    expect(sliderDescId).toBeTruthy();
+    const sliderDesc = document.getElementById(sliderDescId!);
+    expect(sliderDesc?.textContent).toBe("Q2 value");
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
+    fireEvent.focus(slider);
+    expect(sliderDesc).toHaveAttribute("aria-live", "polite");
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     fireEvent.keyDown(slider, { key: "Home" });
     fireEvent.keyDown(slider, { key: "Enter" });

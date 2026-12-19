@@ -30,6 +30,7 @@ import {
 
 import { useChartTokens, type ChartTokens } from "~/lib/chart-theme";
 
+import { ChartRange } from "./chart-range";
 import {
   defaultEChartSpecialistLoader,
   detectEChartSpecialists,
@@ -842,8 +843,7 @@ export default function EChartClient({
         </span>
       ) : null}
       {keyboardNavigation && keyboardBucketCount > 0 ? (
-        <input
-          type="range"
+        <ChartRange
           className="sr-only"
           min={0}
           max={keyboardBucketCount - 1}

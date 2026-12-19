@@ -1,10 +1,13 @@
+import { ChartRange } from "./chart-range";
 import { cursorIndex, scrubKeyDown, type SeriesCursor } from "./series-cursor";
 
 /**
  * The keyboard twin of a canvas chart's pointer scrub: a visually hidden
  * native range over the chart's buckets. Arrows and Home/End move the shared
- * cursor, Enter locks, Escape clears; `valueText` is what a screen reader
- * hears. Style the chart's wrapper with `has-[input:focus-visible]:ring-2`.
+ * cursor, Enter locks, Escape clears; `valueText` is mirrored into both
+ * `aria-valuetext` and an accessible description so screen readers hear it
+ * across platforms. Style the chart's wrapper with
+ * `has-[input:focus-visible]:ring-2`.
  */
 export function ScrubRange({
   periods,
@@ -23,8 +26,7 @@ export function ScrubRange({
   const index = cursorIndex(selection, periods);
   const last = Math.max(0, periods.length - 1);
   return (
-    <input
-      type="range"
+    <ChartRange
       className="sr-only"
       min={0}
       max={last}

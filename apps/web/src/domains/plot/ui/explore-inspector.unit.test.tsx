@@ -1285,4 +1285,89 @@ describe("ExploreInspector UI", () => {
     expect(screen.queryByText(/My year in music does not filter/i)).toBeNull();
     expect(screen.queryByText(/Preview:/i)).toBeNull();
   });
+
+  it("renders catalog grain, time basis, eligibility, drill capability, and freshness in How calculated", () => {
+    const entitySeries = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "financialTransaction.count",
+      label: "Financial transactions",
+      unit: "count",
+      aggregation: "count",
+      additive: true,
+      values: [4, 6, 5],
+      total: 15,
+    });
+    const aiSeries = makeSeries({
+      id: "s1:all",
+      requestId: "s1",
+      metric: "ai.charged_cost",
+      label: "AI charged cost",
+      unit: "usd",
+      aggregation: "sum",
+      additive: true,
+      values: [1.2, 0.8, 1.5],
+      total: 3.5,
+    });
+    const plotData = makePlotData([entitySeries, aiSeries]);
+    const panel = makePanel("p1", "financialTransaction.count", {
+      series: [
+        { seriesKey: "s0", metric: "financialTransaction.count" },
+        { seriesKey: "s1", metric: "ai.charged_cost" },
+      ],
+    });
+    const metricById = new Map<PlotMetricId, PlotMetricDescriptor>([
+      [
+        "financialTransaction.count",
+        PLOT_METRIC_BY_ID.get("financialTransaction.count")!,
+      ],
+      ["ai.charged_cost", PLOT_METRIC_BY_ID.get("ai.charged_cost")!],
+    ]);
+
+    render(
+      <ExploreInspector
+        view="chart"
+        onViewChange={vi.fn()}
+        panels={[panel]}
+        activePanel={panel}
+        dataByPanelId={new Map([["p1", plotData]])}
+        dateFrom="2030-01-01"
+        dateTo="2030-03-31"
+        granularity="month"
+        presets={[]}
+        metricById={metricById}
+        highlight={null}
+        filterPreview={{
+          filter: null,
+          matchingPanelIds: [],
+          unaffectedPanelIds: [],
+          reason: "Select a mark first.",
+        }}
+        filters={[]}
+        onApplyHighlightFilter={vi.fn()}
+        onClearHighlight={vi.fn()}
+        onInspectHighlight={vi.fn()}
+        onSelectSeriesRow={vi.fn()}
+        onInspectTarget={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /How calculated/i }));
+
+    expect(screen.getByText(/Record date \(posted date\)/)).toBeTruthy();
+    expect(
+      screen.getByText("Grain: Financial transaction record"),
+    ).toBeTruthy();
+    expect(screen.getByText("Drill: Entity list + pivot")).toBeTruthy();
+    expect(screen.getByText("Freshness: Live database read")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Eligibility: Records dated within the selected period.",
+      ),
+    ).toBeTruthy();
+
+    expect(screen.getByText("Grain: AI call")).toBeTruthy();
+    expect(screen.getByText("Drill: Summary only")).toBeTruthy();
+    expect(screen.getByText("Freshness: Live + archived usage")).toBeTruthy();
+  });
 });

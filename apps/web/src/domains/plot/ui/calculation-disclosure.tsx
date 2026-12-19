@@ -2,20 +2,16 @@ import { useId, useState, type ReactNode } from "react";
 
 import { Button } from "~/ui/primitives/button";
 
-export interface RankingHowCalculatedEntry {
+interface CalculationEntry {
   term: string;
   detail: ReactNode;
 }
 
-/**
- * Accessible Orchard "How calculated" disclosure for ranking reports
- * (uses Button + aria-expanded instead of native `<details>`).
- */
-export function RankingHowCalculated({
+export function CalculationDisclosure({
   entries,
   exclusions,
 }: {
-  entries: readonly RankingHowCalculatedEntry[];
+  entries: readonly CalculationEntry[];
   exclusions: readonly string[];
 }) {
   const [open, setOpen] = useState(false);

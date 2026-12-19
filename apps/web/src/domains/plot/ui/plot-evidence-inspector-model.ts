@@ -3,6 +3,7 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   plotExpenseRowsFiltersSchema,
+  SHIPMENT_TIMING_METRIC_BY_ID,
   type ExpensePlotDimension,
   type ExpensePlotMetricId,
   type PlotBucket,
@@ -507,19 +508,7 @@ export function extractCoachingEvidenceObservation(
 function resolveShipmentTimingBasis(
   metric: PlotMetricId,
 ): ShipmentTimingBasis | null {
-  switch (metric) {
-    case "shipment.order_to_delivery_p50_days":
-    case "shipment.order_to_delivery_p90_days":
-      return "order";
-    case "shipment.notice_to_delivery_p50_days":
-    case "shipment.notice_to_delivery_p90_days":
-      return "notice";
-    case "shipment.transit_p50_hours":
-    case "shipment.transit_p90_hours":
-      return "carrier";
-    default:
-      return null;
-  }
+  return SHIPMENT_TIMING_METRIC_BY_ID.get(metric)?.basis ?? null;
 }
 
 /**

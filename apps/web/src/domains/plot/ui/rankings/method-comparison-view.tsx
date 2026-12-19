@@ -40,7 +40,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { RankingHowCalculated } from "./how-calculated";
+import { CalculationDisclosure } from "../calculation-disclosure";
 
 type MethodSortKey =
   | "fittedRank"
@@ -656,7 +656,7 @@ export function MethodComparisonView({
         </Stack>
       </Panel>
 
-      <RankingHowCalculated
+      <CalculationDisclosure
         entries={[
           {
             term: "Three distinct signals",
