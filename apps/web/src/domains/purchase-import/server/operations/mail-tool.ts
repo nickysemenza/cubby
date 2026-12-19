@@ -61,11 +61,13 @@ import { reopenMissingOriginalResearch } from "~/domains/email/server/repo/missi
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { paymentNoticePrefix } from "~/domains/financial-transaction/server/policy/bank-payment-notice";
 import { linkStagedPurchaseAttachment } from "~/domains/image/server/repo/image-storage";
+import { EMPTY_RETAINED_MAIL_CONTENT } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   RETAINED_MAIL_PROVIDERS,
-  readRetainedMail,
+  hydrateRetainedMailRow,
   readRetainedMailIdentity,
   retainedMailJoin,
+  retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { controlledMailScopeForRun } from "~/domains/purchase-import/server/repo/controlled-mail-import";
@@ -154,6 +156,7 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
@@ -214,6 +217,54 @@ async function memberPartyIds(db: Database, userId: UserId) {
   return rows.map(({ id }) => id);
 }
 
+type ActorRunRow = {
+  id: RunId;
+  shortcode: string;
+  purpose: string;
+  status: string;
+  retiredAt: Date | null;
+  deletedAt: Date | null;
+};
+
+async function readActorRunRow(
+  db: Database,
+  runId: RunId | null,
+  lock?: "share",
+): Promise<ActorRunRow | null> {
+  if (!runId) return null;
+  const query = getDb(db)
+    .select({
+      id: runTable.id,
+      shortcode: runTable.shortcode,
+      purpose: runTable.purpose,
+      status: runTable.status,
+      retiredAt: runTable.retiredAt,
+      deletedAt: runTable.deletedAt,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runId));
+  const [row] = await (lock ? query.for(lock) : query).limit(1);
+  return row ?? null;
+}
+
+const receiptFromActorRun = (run: ActorRunRow | null) =>
+  run ? { id: run.id, shortcode: run.shortcode, purpose: run.purpose } : null;
+
+function validateMailImportRunRow(
+  row: Pick<
+    ActorRunRow,
+    "id" | "purpose" | "status" | "retiredAt" | "deletedAt"
+  > | null,
+): RunId | null {
+  if (row?.purpose !== "mail_import") return null;
+  if (row.status !== "running" || row.retiredAt || row.deletedAt)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      `This Mail import Run is no longer running (${row.deletedAt ? "deleted" : row.retiredAt ? "retired" : row.status}).`,
+    );
+  return row.id;
+}
+
 /**
  * The Mail import Run this call executes under, when Pi is the caller. The
  * Run is share-locked so a concurrent cancel waits for this transaction, and a
@@ -233,13 +284,25 @@ async function mailImportRun(db: Database, runId: RunId | null) {
     .where(eq(runTable.id, runId))
     .for("share")
     .limit(1);
-  if (row?.purpose !== "mail_import") return null;
-  if (row.status !== "running" || row.retiredAt || row.deletedAt)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      `This Mail import Run is no longer running (${row.deletedAt ? "deleted" : row.retiredAt ? "retired" : row.status}).`,
-    );
-  return row.id;
+  return validateMailImportRunRow(row ?? null);
+}
+
+function matchesPreloadedRetainedMail(
+  row: {
+    id: string;
+    rawChecksum: string;
+    contentObjectKey: string | null;
+    headers: Record<string, string> | null;
+  },
+  preloaded: RetainedMail,
+) {
+  return (
+    row.id === preloaded.id &&
+    row.rawChecksum === preloaded.rawChecksum &&
+    row.contentObjectKey === preloaded.contentObjectKey &&
+    canonicalJson(jsonSnapshot.parse(row.headers)) ===
+      canonicalJson(jsonSnapshot.parse(preloaded.headers))
+  );
 }
 
 /**
@@ -253,42 +316,82 @@ async function ownedMail(
   actor: ActorContext,
   lock: "update" | "share",
   access: "read" | "write" = "write",
+  options?: {
+    actorRun?: ActorRunRow | null;
+    parties?: LedgerPartyId[];
+    preloadedMail?: RetainedMail;
+    hydrateContent?: boolean;
+  },
 ): Promise<{
   mail: RetainedMail;
   importRunId: RunId | null;
   admitted: boolean;
+  reusedPreloadedContent: boolean;
 }> {
   const tx = getDb(db);
-  const importRunId = await mailImportRun(db, actor.runId);
-  const parties = await memberPartyIds(db, actor.userId);
+  const [importRunId, parties] = await Promise.all([
+    options?.actorRun !== undefined
+      ? Promise.resolve(validateMailImportRunRow(options.actorRun))
+      : mailImportRun(db, actor.runId),
+    options?.parties !== undefined
+      ? Promise.resolve(options.parties)
+      : memberPartyIds(db, actor.userId),
+  ]);
   if (parties.length === 0)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only a household member can read retained Email.",
     );
-  const [mail] = await readRetainedMail(
-    db,
-    {
-      ledgerPartyIds: parties,
-      mailboxId: ref.mailboxId,
-      messageId: ref.messageId,
-    },
-    lock,
-  );
-  if (!mail)
+  const [row] = await tx
+    .select(retainedMailRowProjection)
+    .from(orderMail)
+    .innerJoin(emailTable, retainedMailJoin)
+    .where(
+      and(
+        inArray(emailTable.ledgerPartyId, parties),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
+        notDeleted(emailTable),
+        eq(emailTable.mailboxId, ref.mailboxId),
+        eq(emailTable.messageId, ref.messageId),
+      ),
+    )
+    .orderBy(asc(orderMail.id))
+    .for(lock)
+    .limit(1);
+  if (!row)
     throw createAppError(
       "EMAIL_NOT_FOUND",
       `No retained Email ${ref.messageId} in mailbox ${ref.mailboxId} belongs to this member.`,
     );
-  if (!importRunId) return { mail, importRunId, admitted: false };
+  let mail: RetainedMail;
+  let reusedPreloadedContent = false;
+  if (options?.hydrateContent === false) {
+    mail = {
+      ...row,
+      content: row.headers
+        ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
+        : EMPTY_RETAINED_MAIL_CONTENT,
+    };
+  } else if (
+    options?.preloadedMail &&
+    matchesPreloadedRetainedMail(row, options.preloadedMail)
+  ) {
+    mail = { ...row, content: options.preloadedMail.content };
+    reusedPreloadedContent = true;
+  } else {
+    mail = await hydrateRetainedMailRow(row);
+  }
+  if (!importRunId)
+    return { mail, importRunId, admitted: false, reusedPreloadedContent };
   if (access === "read")
     return {
       mail,
       importRunId,
       ...(await assertMailRunReadAuthority(tx, importRunId, mail)),
+      reusedPreloadedContent,
     };
   await assertMailRunMembership(tx, importRunId, mail.id);
-  return { mail, importRunId, admitted: true };
+  return { mail, importRunId, admitted: true, reusedPreloadedContent };
 }
 
 /** Resolve's verified financial-event path needs identity and checksum only. */
@@ -371,22 +474,35 @@ async function liveEmailForRetainedMail(
 async function associationsForMail(
   db: Database,
   mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
+  knownMessage?: { id: string; shortcode: string },
 ) {
-  const message = await liveEmailForRetainedMail(db, mail);
+  const message = knownMessage ?? (await liveEmailForRetainedMail(db, mail));
   const id = parseEntityId("email", message.id);
-  const purchases = await readEmailPurchaseAssociations(db, id);
+  const [
+    purchases,
+    state,
+    heldBy,
+    acceptedSourceOrders,
+    financialAssociations,
+  ] = await Promise.all([
+    readEmailPurchaseAssociations(db, id),
+    readMailState(db, id),
+    readMailHolder(db, id),
+    readEmailAcceptedSourceOrders(db, id),
+    readEmailFinancialAssociations(db, id),
+  ]);
   return {
     id: parseShortcodeFor("email", message.shortcode),
-    state: await readMailState(db, id),
-    heldBy: await readMailHolder(db, id),
+    state,
+    heldBy,
     purchaseIds: purchases.map((row) => row.shortcode),
     purchaseAssociations: purchases.map((row) => ({
       purchaseId: row.shortcode,
       purchaseDeleted: row.purchaseDeleted,
       kind: row.kind,
     })),
-    acceptedSourceOrders: await readEmailAcceptedSourceOrders(db, id),
-    financialAssociations: await readEmailFinancialAssociations(db, id),
+    acceptedSourceOrders,
+    financialAssociations,
   };
 }
 
@@ -401,30 +517,31 @@ async function financialAssociationsForMail(
 
 /** An Email's status, derived import outcome and holding Run, as `expected` compares them. */
 async function readMailState(db: Database, emailId: EmailId) {
-  const [row] = await getDb(db)
-    .select({ status: emailTable.status, run: runTable.shortcode })
-    .from(emailTable)
-    .leftJoin(runTable, eq(runTable.id, emailTable.runId))
-    .where(eq(emailTable.id, emailId))
-    .limit(1);
+  const [[row], [newest], outcomes] = await Promise.all([
+    getDb(db)
+      .select({ status: emailTable.status, run: runTable.shortcode })
+      .from(emailTable)
+      .leftJoin(runTable, eq(runTable.id, emailTable.runId))
+      .where(eq(emailTable.id, emailId))
+      .limit(1),
+    getDb(db)
+      .select({ id: runOperation.id })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.kind, "target_outcome"),
+          eq(runOperation.targetEntityId, emailId),
+        ),
+      )
+      .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+      .limit(1),
+    loadEmailImportOutcomes(db, [{ id: emailId }]),
+  ]);
   if (!row)
     throw createAppError("EMAIL_NOT_FOUND", "The Email no longer exists.");
-  const [newest] = await getDb(db)
-    .select({ id: runOperation.id })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.kind, "target_outcome"),
-        eq(runOperation.targetEntityId, emailId),
-      ),
-    )
-    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-    .limit(1);
   return mailState.parse({
     status: row.status,
-    outcome:
-      (await loadEmailImportOutcomes(db, [{ id: emailId }])).get(emailId)
-        ?.outcome ?? null,
+    outcome: outcomes.get(emailId)?.outcome ?? null,
     runId: row.run,
     revision: newest?.id ?? null,
   });
@@ -578,34 +695,12 @@ async function replayedResolve(
   return recordedResolve.parse(recorded.result);
 }
 
-/** Read predictions separately so the original can be graded blind first. */
-export async function readMailImportOutcomes(
+/** Internal page read when the caller already verified the Email's identity. */
+export async function readEmailImportOutcomesPage(
   db: Database,
-  raw: z.input<typeof mailImportOutcomesInput>,
-  actor: ActorContext,
+  emailId: EmailId,
+  pageInput: { limit: number; offset: number },
 ) {
-  const input = mailImportOutcomesInput.parse(raw);
-  const parties = await memberPartyIds(db, actor.userId);
-  const [source] = parties.length
-    ? await getDb(db)
-        .select({ id: emailTable.id })
-        .from(emailTable)
-        .where(
-          and(
-            inArray(emailTable.ledgerPartyId, parties),
-            inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
-            eq(emailTable.mailboxId, input.mailboxId),
-            eq(emailTable.messageId, input.messageId),
-            notDeleted(emailTable),
-          ),
-        )
-        .limit(1)
-    : [];
-  if (!source)
-    throw createAppError(
-      "EMAIL_NOT_FOUND",
-      "No Email in this mailbox belongs to this member.",
-    );
   const rows = await getDb(db)
     .select({
       result: runOperation.result,
@@ -613,14 +708,14 @@ export async function readMailImportOutcomes(
     })
     .from(runOperation)
     .leftJoin(runTable, eq(runTable.id, runOperation.runId))
-    .where(mailOutcomeOfEmailSql(source.id))
+    .where(mailOutcomeOfEmailSql(emailId))
     .orderBy(
       desc(sql`(${runOperation.result} #>> '{mailOutcome,createdAt}')`),
       desc(sql`(${runOperation.result} #>> '{mailOutcome,id}')`),
     )
-    .offset(input.offset)
-    .limit(input.limit + 1);
-  const page = rows.slice(0, input.limit).map((row) => ({
+    .offset(pageInput.offset)
+    .limit(pageInput.limit + 1);
+  const page = rows.slice(0, pageInput.limit).map((row) => ({
     row,
     mailOutcome: storedMailOutcome.parse(row.result).mailOutcome,
   }));
@@ -707,14 +802,54 @@ export async function readMailImportOutcomes(
         createdAt: mailOutcome.createdAt,
       };
     }),
-    nextOffset: rows.length > input.limit ? input.offset + input.limit : null,
+    nextOffset:
+      rows.length > pageInput.limit ? pageInput.offset + pageInput.limit : null,
   });
+}
+
+/** Read predictions separately so the original can be graded blind first. */
+export async function readMailImportOutcomes(
+  db: Database,
+  raw: z.input<typeof mailImportOutcomesInput>,
+  actor: ActorContext,
+) {
+  const input = mailImportOutcomesInput.parse(raw);
+  const parties = await memberPartyIds(db, actor.userId);
+  const [source] = parties.length
+    ? await getDb(db)
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .where(
+          and(
+            inArray(emailTable.ledgerPartyId, parties),
+            inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
+            eq(emailTable.mailboxId, input.mailboxId),
+            eq(emailTable.messageId, input.messageId),
+            notDeleted(emailTable),
+          ),
+        )
+        .limit(1)
+    : [];
+  if (!source)
+    throw createAppError(
+      "EMAIL_NOT_FOUND",
+      "No Email in this mailbox belongs to this member.",
+    );
+  return readEmailImportOutcomesPage(
+    db,
+    parseEntityId("email", source.id),
+    input,
+  );
 }
 
 export async function readMail(
   db: Database,
   rawInput: MailReadInput,
   actor: ActorContext,
+  preloaded?: {
+    mail: RetainedMail;
+    content?: ReturnType<typeof mailReadContent>;
+  },
 ) {
   const input = mailReadInput.parse(rawInput);
   // A Run's coordinator reads compact text only: raw HTML pages cost ~30k
@@ -750,42 +885,48 @@ export async function readMail(
       return fitMailRead(
         mailReadOut.parse({
           ...(await readEmailOriginalTransient(db, input, actor)),
-          ...(await associationsForMail(db, source.email)),
+          ...(await associationsForMail(db, source.email, source.email)),
         }),
       );
     }
   }
-  const { mail, attachments, admitted } = await withTransactionDatabase(
-    db,
-    async (tdb) => {
+  const { mail, message, attachments, admitted, reusedPreloadedContent } =
+    await withTransactionDatabase(db, async (tdb) => {
       const tx = getDb(tdb);
-      const owned = await ownedMail(tdb, input, actor, "share", "read");
+      const owned = await ownedMail(tdb, input, actor, "share", "read", {
+        preloadedMail: preloaded?.mail,
+      });
       // ownedMail already share-locks Email. Upgrading here can deadlock
       // concurrent readers holding the same share lock.
-      const message = await mailboxRow(tdb, owned.mail, "share");
+      const [messageRow, rows] = await Promise.all([
+        mailboxRow(tdb, owned.mail, "share"),
+        tx
+          .select({
+            id: orderMailAttachment.id,
+            attachmentId: orderMailAttachment.providerAttachmentId,
+            filename: orderMailAttachment.filename,
+            mimeType: orderMailAttachment.mimeType,
+            checksum: orderMailAttachment.checksum,
+          })
+          .from(orderMailAttachment)
+          .where(eq(orderMailAttachment.orderMailId, owned.mail.id)),
+      ]);
       if (
-        !message ||
-        message.orderMailId !== owned.mail.id ||
-        ["excluded", "deleted"].includes(message.status) ||
-        message.classification === "unrelated"
+        !messageRow ||
+        messageRow.orderMailId !== owned.mail.id ||
+        ["excluded", "deleted"].includes(messageRow.status) ||
+        messageRow.classification === "unrelated"
       )
         throw createAppError(
           "MAIL_EVIDENCE_STALE",
           "This Email is no longer retained for purchases.",
         );
-      const rows = await tx
-        .select({
-          id: orderMailAttachment.id,
-          attachmentId: orderMailAttachment.providerAttachmentId,
-          filename: orderMailAttachment.filename,
-          mimeType: orderMailAttachment.mimeType,
-          checksum: orderMailAttachment.checksum,
-        })
-        .from(orderMailAttachment)
-        .where(eq(orderMailAttachment.orderMailId, owned.mail.id));
-      return { ...owned, attachments: rows };
-    },
-  );
+      return {
+        ...owned,
+        message: { id: messageRow.id, shortcode: messageRow.shortcode },
+        attachments: rows,
+      };
+    });
   const requested = input.attachmentId
     ? attachments.find((row) => row.attachmentId === input.attachmentId)
     : undefined;
@@ -813,6 +954,12 @@ export async function readMail(
         ...(pdfMarkdown ? { markdownText: pdfMarkdown.markdown } : {}),
       }
     : undefined;
+  const canReuseCompactContent =
+    reusedPreloadedContent &&
+    preloaded?.content !== undefined &&
+    !input.includeHtml &&
+    input.byteOffset === undefined &&
+    input.maxBytes === undefined;
   const read = mailReadOut.parse({
     mailboxId: mail.mailboxId,
     messageId: mail.messageId,
@@ -821,11 +968,13 @@ export async function readMail(
     sender: mail.sender,
     subject: mail.subject,
     receivedAt: mail.receivedAt?.toISOString() ?? null,
-    content: mailReadContent(mail.content, input),
+    content: canReuseCompactContent
+      ? preloaded.content
+      : mailReadContent(mail.content, input),
     attachments: attachments.map(({ id: _id, ...row }) => row),
     originalAttachment: original,
     boundToRun: admitted,
-    ...(await associationsForMail(db, mail)),
+    ...(await associationsForMail(db, mail, message)),
   });
   return fitMailRead(read, admitted);
 }
@@ -986,40 +1135,42 @@ async function linkOrderMail(
   );
   // A member's dismissal of this Email for this Purchase, on any of its
   // events, wins over a later automatic or session link.
-  const [dismissed] = await tx
-    .select({ id: emailPurchaseDecision.id })
-    .from(emailPurchaseDecision)
-    .innerJoin(
-      orderMailEvent,
-      eq(orderMailEvent.id, emailPurchaseDecision.eventId),
-    )
-    .where(
-      and(
-        eq(orderMailEvent.orderMailId, input.mail.id),
-        eq(emailPurchaseDecision.purchaseId, chosen.id),
-        eq(emailPurchaseDecision.decision, "dismissed"),
-        eq(emailPurchaseDecision.active, true),
-      ),
-    )
-    .limit(1);
+  // One accepted Purchase per event: an existing link elsewhere stays the
+  // member's to change through review.
+  const [[dismissed], [other]] = await Promise.all([
+    tx
+      .select({ id: emailPurchaseDecision.id })
+      .from(emailPurchaseDecision)
+      .innerJoin(
+        orderMailEvent,
+        eq(orderMailEvent.id, emailPurchaseDecision.eventId),
+      )
+      .where(
+        and(
+          eq(orderMailEvent.orderMailId, input.mail.id),
+          eq(emailPurchaseDecision.purchaseId, chosen.id),
+          eq(emailPurchaseDecision.decision, "dismissed"),
+          eq(emailPurchaseDecision.active, true),
+        ),
+      )
+      .limit(1),
+    tx
+      .select({ purchaseId: emailPurchaseDecision.purchaseId })
+      .from(emailPurchaseDecision)
+      .where(
+        and(
+          eq(emailPurchaseDecision.eventId, event.id),
+          eq(emailPurchaseDecision.decision, "linked"),
+          eq(emailPurchaseDecision.active, true),
+        ),
+      )
+      .limit(1),
+  ]);
   if (dismissed)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "A member dismissed this Email for that Purchase; review the Email before linking it.",
     );
-  // One accepted Purchase per event: an existing link elsewhere stays the
-  // member's to change through review.
-  const [other] = await tx
-    .select({ purchaseId: emailPurchaseDecision.purchaseId })
-    .from(emailPurchaseDecision)
-    .where(
-      and(
-        eq(emailPurchaseDecision.eventId, event.id),
-        eq(emailPurchaseDecision.decision, "linked"),
-        eq(emailPurchaseDecision.active, true),
-      ),
-    )
-    .limit(1);
   if (other && other.purchaseId !== chosen.id)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1106,6 +1257,46 @@ function settlementRunIds(
   };
 }
 
+async function lockSettlementEmail(
+  tx: DrizzleTransaction,
+  identity: ReturnType<typeof and>,
+  importRunId: RunId | null,
+) {
+  const initialRunId = importRunId
+    ? importRunId
+    : (
+        await tx
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(identity)
+          .limit(1)
+      )[0]?.runId;
+  if (initialRunId === undefined)
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email assignment changed before settlement.",
+    );
+  const [ownerRun] = initialRunId
+    ? await tx
+        .select({ id: runTable.id, ledgerPartyId: runTable.ledgerPartyId })
+        .from(runTable)
+        .where(eq(runTable.id, initialRunId))
+        .for("update")
+    : [];
+  const [originalEmail] = await tx
+    .select()
+    .from(emailTable)
+    .where(identity)
+    .for("update")
+    .limit(1);
+  if (!originalEmail || originalEmail.runId !== initialRunId)
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email assignment changed before settlement.",
+    );
+  return { ownerRun, originalEmail };
+}
+
 export async function settleMail(
   db: Database,
   input: {
@@ -1146,34 +1337,11 @@ export async function settleMail(
       notDeleted(emailTable),
       input.importRunId ? eq(emailTable.runId, input.importRunId) : undefined,
     );
-    const [initialEmail] = await tx
-      .select({ runId: emailTable.runId })
-      .from(emailTable)
-      .where(identity)
-      .limit(1);
-    if (!initialEmail)
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "Email assignment changed before settlement.",
-      );
-    const [ownerRun] = initialEmail.runId
-      ? await tx
-          .select({ id: runTable.id, ledgerPartyId: runTable.ledgerPartyId })
-          .from(runTable)
-          .where(eq(runTable.id, initialEmail.runId))
-          .for("update")
-      : [];
-    const [originalEmail] = await tx
-      .select()
-      .from(emailTable)
-      .where(identity)
-      .for("update")
-      .limit(1);
-    if (!originalEmail || originalEmail.runId !== initialEmail.runId)
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "Email assignment changed before settlement.",
-      );
+    const { ownerRun, originalEmail } = await lockSettlementEmail(
+      tx,
+      identity,
+      input.importRunId,
+    );
     // Exhaustion must never replace a committed result or a member decision.
     if (
       input.importRunId &&
@@ -1424,8 +1592,17 @@ async function disposedUnrelatedMail(
   db: Database,
   input: MailResolveInput,
   actor: ActorContext,
+  options?: { actorRun?: ActorRunRow | null; parties?: LedgerPartyId[] },
 ) {
-  await mailImportRun(db, actor.runId);
+  const [, parties] = await Promise.all([
+    options?.actorRun !== undefined
+      ? Promise.resolve(validateMailImportRunRow(options.actorRun))
+      : mailImportRun(db, actor.runId),
+    options?.parties !== undefined
+      ? Promise.resolve(options.parties)
+      : memberPartyIds(db, actor.userId),
+  ]);
+  if (parties.length === 0) return undefined;
   const [message] = await getDb(db)
     .select({
       emailId: emailTable.id,
@@ -1437,10 +1614,7 @@ async function disposedUnrelatedMail(
     .from(emailTable)
     .where(
       and(
-        inArray(
-          emailTable.ledgerPartyId,
-          await memberPartyIds(db, actor.userId),
-        ),
+        inArray(emailTable.ledgerPartyId, parties),
         inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.mailboxId, input.mailboxId),
         eq(emailTable.messageId, input.messageId),
@@ -1961,6 +2135,7 @@ export async function prepareMailLink(
   options: {
     rule?: true;
     via?: Extract<MailResolveInput["disposition"], { kind: "linked" }>["via"];
+    preloadedMail?: RetainedMail;
   },
   decisionPort?: DecisionPort,
 ) {
@@ -1974,6 +2149,7 @@ export async function prepareMailLink(
     actor,
     "share",
     "read",
+    { preloadedMail: options.preloadedMail },
   );
   if (mail.rawChecksum !== input.checksum)
     throw createAppError(
@@ -1995,59 +2171,42 @@ export async function prepareMailLink(
           decisionPort,
         )
       : [];
-  const attachmentDecisions = await prepareMailAttachmentDecisions(
-    db,
-    mail,
-    actor,
-    decisionPort,
-  );
-  const purchaserContext = {
-    owner: await readMailOwnerEvidence(db, {
+  const [attachmentDecisions, owner] = await Promise.all([
+    prepareMailAttachmentDecisions(db, mail, actor, decisionPort),
+    readMailOwnerEvidence(db, {
       ledgerPartyId: mail.ledgerPartyId,
       mailboxIds: [mail.mailboxId],
     }),
+  ]);
+  const purchaserContext = {
+    owner,
     htmlText: mailJudgmentEvidence(mail).htmlText,
   };
-  return { mailId: mail.id, admissions, attachmentDecisions, purchaserContext };
+  return {
+    mailId: mail.id,
+    mail,
+    admissions,
+    attachmentDecisions,
+    purchaserContext,
+  };
 }
 
-export async function resolveMail(
-  db: Database,
-  rawInput: MailResolveInput,
-  actor: ActorContext,
-  storage: OrderMailAttachmentStorage = productionOrderMailAttachmentStorage,
-  decisionPort?: DecisionPort,
-  /**
-   * A Mail import rule settling the Email for its Run. It links only a
-   * Purchase on the Email owner's own account at that Vendor, so recipient
-   * attribution cannot change the write and is not judged.
-   */
-  rule?: {
-    revision: string;
-    discovery?: true;
-    link?: Awaited<ReturnType<typeof prepareMailLink>>;
-  },
-) {
-  const started = Date.now();
-  const input = mailResolveInput.parse(rawInput);
-  const { disposition, dryRun, expected } = input;
-  const automaticFinancial =
-    disposition.kind === "financial" &&
-    !disposition.review &&
-    !!(actor.runId || actor.agentId || dryRun);
-  const execution = input._runExecution;
-  const shipmentId = shipmentSettlementId(input, Boolean(rule));
-  const ruleRevision = rule?.revision;
-  const discovery = rule?.discovery;
-  const memberSession = actor.runId
-    ? (
-        await getDb(db)
-          .select({ purpose: runTable.purpose })
-          .from(runTable)
-          .where(eq(runTable.id, actor.runId))
-          .limit(1)
-      )[0]?.purpose === "member_session"
-    : false;
+function assertResolveMailPreconditions(input: {
+  actor: ActorContext;
+  memberSession: boolean;
+  dryRun?: boolean;
+  automaticFinancial: boolean;
+  execution: MailResolveInput["_runExecution"];
+  expected: MailResolveInput["expected"];
+}) {
+  const {
+    actor,
+    memberSession,
+    dryRun,
+    automaticFinancial,
+    execution,
+    expected,
+  } = input;
   if (memberSession && !dryRun && (!execution || !expected))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -2073,6 +2232,51 @@ export async function resolveMail(
       "MAIL_REQUEST_REFUSED",
       "_runExecution.runId names a delegated Run; a member names run.",
     );
+}
+
+const includeResolveFinancialAssociations = (
+  kind: MailResolveInput["disposition"]["kind"],
+) => kind !== "unrelated" && kind !== "unresolved";
+
+export async function resolveMail(
+  db: Database,
+  rawInput: MailResolveInput,
+  actor: ActorContext,
+  storage: OrderMailAttachmentStorage = productionOrderMailAttachmentStorage,
+  decisionPort?: DecisionPort,
+  /**
+   * A Mail import rule settling the Email for its Run. It links only a
+   * Purchase on the Email owner's own account at that Vendor, so recipient
+   * attribution cannot change the write and is not judged.
+   */
+  rule?: {
+    revision: string;
+    discovery?: true;
+    link?: Awaited<ReturnType<typeof prepareMailLink>>;
+    mail?: RetainedMail;
+  },
+) {
+  const started = Date.now();
+  const input = mailResolveInput.parse(rawInput);
+  const { disposition, dryRun, expected } = input;
+  const automaticFinancial =
+    disposition.kind === "financial" &&
+    !disposition.review &&
+    !!(actor.runId || actor.agentId || dryRun);
+  const execution = input._runExecution;
+  const shipmentId = shipmentSettlementId(input, Boolean(rule));
+  const ruleRevision = rule?.revision;
+  const discovery = rule?.discovery;
+  const preLockActorRun = await readActorRunRow(db, actor.runId);
+  const memberSession = preLockActorRun?.purpose === "member_session";
+  assertResolveMailPreconditions({
+    actor,
+    memberSession,
+    dryRun,
+    automaticFinancial,
+    execution,
+    expected,
+  });
   const fingerprint = execution
     ? await sha256Hex(
         JSON.stringify({
@@ -2088,17 +2292,27 @@ export async function resolveMail(
   const replayOutput = async (recorded: z.infer<typeof recordedResolve>) =>
     mailResolveOut.parse({
       ...recorded,
-      financialAssociations: await financialAssociationsForMail(db, recorded),
+      financialAssociations: includeResolveFinancialAssociations(
+        recorded.disposition,
+      )
+        ? await financialAssociationsForMail(db, recorded)
+        : [],
     });
   // A recorded operation replays before any paid review.
   if (execution && fingerprint) {
-    const receipt = await resolveReceiptRun(db, actor, execution, false);
+    const receipt = actor.runId
+      ? receiptFromActorRun(preLockActorRun)
+      : await resolveReceiptRun(db, actor, execution, false);
     const recorded = receipt
       ? await replayedResolve(db, receipt, execution.operationId, fingerprint)
       : null;
     if (recorded) return replayOutput(recorded);
   }
-  await checkPiWriteScope(db);
+  const hasPreLockWork =
+    automaticFinancial ||
+    (disposition.kind === "linked" && !rule?.link) ||
+    (disposition.kind === "financial" && Boolean(disposition.review));
+  if (hasPreLockWork) await checkPiWriteScope(db);
   if (
     disposition.kind === "financial" &&
     disposition.review &&
@@ -2119,7 +2333,11 @@ export async function resolveMail(
           db,
           input,
           actor,
-          { rule: rule && true, via: disposition.via },
+          {
+            rule: rule && true,
+            via: disposition.via,
+            preloadedMail: rule?.mail,
+          },
           decisionPort,
         )))
       : undefined;
@@ -2127,13 +2345,18 @@ export async function resolveMail(
   const writeResolution = async (
     tdb: Database,
     receipt: { id: RunId; purpose: string } | null,
+    lockedActorRun?: ActorRunRow | null,
   ) => {
     const receiptMetadata = {
       receiptRunId: receipt?.id,
       memberSessionReceipt: receipt?.purpose === "member_session",
     };
+    const parties = await memberPartyIds(tdb, actor.userId);
     if (disposition.kind === "unrelated") {
-      const disposed = await disposedUnrelatedMail(tdb, input, actor);
+      const disposed = await disposedUnrelatedMail(tdb, input, actor, {
+        actorRun: lockedActorRun,
+        parties,
+      });
       if (disposed) {
         await assertNoMemberDistinctForStandaloneCompletion(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
@@ -2157,7 +2380,26 @@ export async function resolveMail(
         };
       }
     }
-    const { mail, importRunId } = await ownedMail(tdb, input, actor, "update");
+    const needsRetainedContent =
+      disposition.kind === "linked" || disposition.kind === "shipment";
+    const { mail, importRunId } = await ownedMail(
+      tdb,
+      input,
+      actor,
+      "update",
+      "write",
+      {
+        actorRun: lockedActorRun,
+        parties,
+        hydrateContent: needsRetainedContent,
+        preloadedMail:
+          disposition.kind === "linked"
+            ? linkedPreparation?.mail
+            : disposition.kind === "shipment"
+              ? rule?.mail
+              : undefined,
+      },
+    );
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
@@ -2165,9 +2407,8 @@ export async function resolveMail(
       );
     if (disposition.kind === "unrelated")
       await assertNoMemberDistinctForStandaloneCompletion(tdb, mail);
-    const importRun = await mailImportRun(tdb, actor.runId);
-    if (importRun)
-      await applyMailSourceAdmissions(tdb, importRun, admissions, {
+    if (importRunId && admissions.length)
+      await applyMailSourceAdmissions(tdb, importRunId, admissions, {
         requireAttribution: false,
       });
     const history =
@@ -2485,8 +2726,13 @@ export async function resolveMail(
     db,
     async (tdb) => {
       await checkPiWriteScope(tdb);
+      const lockedActorRun = actor.runId
+        ? await readActorRunRow(tdb, actor.runId, "share")
+        : undefined;
       const receipt = execution
-        ? await resolveReceiptRun(tdb, actor, execution, true)
+        ? actor.runId
+          ? receiptFromActorRun(lockedActorRun ?? null)
+          : await resolveReceiptRun(tdb, actor, execution, true)
         : null;
       if (receipt && execution && fingerprint) {
         const recorded = await replayedResolve(
@@ -2499,7 +2745,7 @@ export async function resolveMail(
         if (recorded) return { recorded, replayed: true as const };
       }
       const writeStart = Date.now();
-      const written = await writeResolution(tdb, receipt);
+      const written = await writeResolution(tdb, receipt, lockedActorRun);
       writeMs = Date.now() - writeStart;
       const recorded =
         receipt && execution && fingerprint
@@ -2551,10 +2797,14 @@ export async function resolveMail(
       storage,
     );
   const associationsStart = Date.now();
-  const financialAssociations = await financialAssociationsForMail(
-    db,
-    written.mail,
-  );
+  const financialAssociations = includeResolveFinancialAssociations(
+    disposition.kind,
+  )
+    ? await readEmailFinancialAssociations(
+        db,
+        parseEntityId("email", written.mail.emailId),
+      )
+    : [];
   const finished = Date.now();
   if (actor.runId)
     memoryCheckpoint(
@@ -2772,18 +3022,19 @@ export async function linkImportedMail(
       purchaserPartyId: target.purchaserPartyId,
       attachmentDecisions: input.attachmentDecisions,
     });
-  const vendorIds = await getDb(db)
-    .select({ id: purchase.vendorId })
-    .from(purchase)
-    .where(
-      inArray(
-        purchase.id,
-        input.purchases
-          .filter((target) => target.event === "confirmation")
-          .map((target) => parseEntityId("purchase", target.purchaseId)),
-      ),
-    );
-  const uniqueVendors = [...new Set(vendorIds.map((row) => row.id))];
+  const purchaseById = new Map(purchases.map((row) => [row.id, row]));
+  const uniqueVendors = [
+    ...new Set(
+      input.purchases
+        .filter((target) => target.event === "confirmation")
+        .flatMap((target) => {
+          const matched = purchaseById.get(
+            parseEntityId("purchase", target.purchaseId),
+          );
+          return matched ? [matched.vendorId] : [];
+        }),
+    ),
+  ];
   if (uniqueVendors.length === 1 && uniqueVendors[0]) {
     await learnAcceptedSender(
       db,

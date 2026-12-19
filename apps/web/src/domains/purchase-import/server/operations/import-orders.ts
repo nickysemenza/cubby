@@ -25,6 +25,7 @@ import {
   preparePurchaseImportInput,
   preparePurchaseImportOut,
   runFindingEntity,
+  runPurpose,
   importOperationStatusInput,
   importOperationStatusOut,
   type CommitPurchaseImportInput,
@@ -45,7 +46,11 @@ import {
 import { decideExpenseLineRole } from "~/domains/expense/server/service/expense-line-role";
 import { convergePhysicalCopyLinksForPurchases } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
+  RETAINED_MAIL_PROVIDERS,
+  hydrateRetainedMailRow,
   parseMailSourceKey,
+  retainedMailJoin,
+  retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
@@ -83,6 +88,7 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
+  assertMailRunMembership,
   MAIL_SOURCE_TRANSFER_OPERATION,
   mailSourceTransferReceipt,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
@@ -158,12 +164,17 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
-import { checkPiWriteScope } from "~/server/db/pi-write-context";
+import {
+  checkPiWriteScope,
+  hasPiWriteScope,
+} from "~/server/db/pi-write-context";
 import {
   expense,
   importPreparedLine,
   importPreparedOrder,
   email as emailTable,
+  orderMail,
+  orderMailAttachment,
   product,
   purchase,
   run as runTable,
@@ -196,6 +207,7 @@ import { importUndoReceipt } from "../repo/undo-import";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
 import {
+  attachmentEvidenceFingerprint,
   prepareMailAttachmentDecisions,
   type PreparedMailAttachmentDecisions,
 } from "./mail-attachment-purpose";
@@ -285,13 +297,126 @@ async function preparedOrderVendor(
     vendorId !== scope.vendorId
   )
     throw new Error("This Mail import is limited to its selected Vendor.");
-  const [created] = await getDb(db)
+  let createdVendor = false;
+  if (!order.vendorId && seller) {
+    const [created] = await getDb(db)
+      .select({
+        now: sql<boolean>`${vendor.createdAt} >= transaction_timestamp()`,
+      })
+      .from(vendor)
+      .where(eq(vendor.id, vendorId));
+    createdVendor = created?.now === true;
+  }
+  return { vendorId, vendorCandidates, createdVendor };
+}
+
+const mailSourceCacheKey = (
+  source: { kind: string; externalKey: string; checksum: string },
+  evidenceChecksum: string,
+) =>
+  `${source.kind}\0${source.externalKey}\0${source.checksum}\0${evidenceChecksum}`;
+
+/**
+ * Re-verify a retained Email's live DB row, checksum, attachment checksum and
+ * roster membership under the write transaction, reusing pre-TX R2 content when
+ * `id`, `rawChecksum`, `contentObjectKey` and `headers` are unchanged.
+ */
+async function verifyRetainedMailSource(
+  db: Database,
+  scope: ImportScope,
+  source: z.infer<typeof importSourceKind> extends infer K
+    ? { kind: K; externalKey: string; checksum: string }
+    : never,
+  evidenceChecksum: string,
+  preloaded?: RetainedMail | null,
+): Promise<RetainedMail | null> {
+  if (source.kind !== "mail_message" && source.kind !== "mail_attachment") {
+    if (
+      scope.purpose &&
+      runPurposePolicy(scope.purpose).mailSources === "admitted"
+    )
+      throw new ImportSourceUnavailable(
+        "A Mail import Run imports only the Emails it admitted.",
+      );
+    return null;
+  }
+  const { provider, mailboxId, messageId, attachmentId } = parseMailSourceKey(
+    source.externalKey,
+  );
+  const isAttachment = source.kind === "mail_attachment";
+  if (
+    !provider ||
+    !mailboxId ||
+    !messageId ||
+    Boolean(attachmentId) !== isAttachment
+  )
+    throw new ImportSourceUnavailable(
+      `A mail source key is (${RETAINED_MAIL_PROVIDERS.join("|")}):<mailboxId>:<messageId>[:attachment:<attachmentId>].`,
+    );
+  const database = getDb(db);
+  const [retained] = await database
     .select({
-      now: sql<boolean>`${vendor.createdAt} >= transaction_timestamp()`,
+      mail: retainedMailRowProjection,
+      message: {
+        orderMailId: emailTable.orderMailId,
+        status: emailTable.status,
+        classification: emailTable.classification,
+      },
     })
-    .from(vendor)
-    .where(eq(vendor.id, vendorId));
-  return { vendorId, vendorCandidates, createdVendor: created?.now === true };
+    .from(orderMail)
+    .innerJoin(emailTable, retainedMailJoin)
+    .where(
+      and(
+        eq(orderMail.ledgerPartyId, scope.ledgerPartyId),
+        eq(emailTable.provider, provider),
+        notDeleted(emailTable),
+        eq(emailTable.mailboxId, mailboxId),
+        eq(emailTable.messageId, messageId),
+      ),
+    )
+    .limit(1);
+  const usable =
+    retained &&
+    retained.message.orderMailId === retained.mail.id &&
+    !["excluded", "deleted"].includes(retained.message.status) &&
+    retained.message.classification !== "unrelated";
+  let checksum = retained?.mail.rawChecksum;
+  if (usable && attachmentId) {
+    const [attachment] = await database
+      .select({ checksum: orderMailAttachment.checksum })
+      .from(orderMailAttachment)
+      .where(
+        and(
+          eq(orderMailAttachment.orderMailId, retained.mail.id),
+          eq(orderMailAttachment.providerAttachmentId, attachmentId),
+        ),
+      )
+      .limit(1);
+    checksum = attachment?.checksum;
+  }
+  if (
+    !usable ||
+    checksum !== source.checksum ||
+    evidenceChecksum !== source.checksum
+  )
+    throw new ImportSourceUnavailable(
+      "Purchase import must use the member's retained Email unchanged.",
+    );
+  if (
+    scope.purpose &&
+    runPurposePolicy(scope.purpose).mailSources === "admitted"
+  )
+    await assertMailRunMembership(database, scope.runId, retained.mail.id);
+  if (
+    preloaded &&
+    retained.mail.id === preloaded.id &&
+    retained.mail.rawChecksum === preloaded.rawChecksum &&
+    retained.mail.contentObjectKey === preloaded.contentObjectKey &&
+    canonicalJson(jsonSnapshot.parse(retained.mail.headers)) ===
+      canonicalJson(jsonSnapshot.parse(preloaded.headers))
+  )
+    return { ...retained.mail, content: preloaded.content };
+  return hydrateRetainedMailRow(retained.mail);
 }
 
 /** Each order's verified retained Email, checked before any write. */
@@ -299,16 +424,36 @@ async function retainedMailSources(
   db: Database,
   scope: ImportScope,
   orders: PreparePurchaseImportInput["orders"],
+  preloaded?: ReadonlyMap<string, RetainedMail | null>,
 ) {
   const retained = new Map<
     PreparePurchaseImportInput["orders"][number],
     RetainedMail | null
   >();
-  for (const order of orders)
-    retained.set(
-      order,
-      await retainedMailSource(db, scope, order.source, order.evidenceChecksum),
-    );
+  const verifiedByKey = new Map<string, RetainedMail | null>();
+  for (const order of orders) {
+    const key = mailSourceCacheKey(order.source, order.evidenceChecksum);
+    if (verifiedByKey.has(key)) {
+      retained.set(order, verifiedByKey.get(key) ?? null);
+      continue;
+    }
+    const mail = preloaded
+      ? await verifyRetainedMailSource(
+          db,
+          scope,
+          order.source,
+          order.evidenceChecksum,
+          preloaded.get(key),
+        )
+      : await retainedMailSource(
+          db,
+          scope,
+          order.source,
+          order.evidenceChecksum,
+        );
+    verifiedByKey.set(key, mail);
+    retained.set(order, mail);
+  }
   return retained;
 }
 
@@ -333,18 +478,13 @@ export async function prepareProductCandidates(
   lines: readonly ExtractedPurchaseLine[],
 ) {
   const principal = lines.filter((line) => line.lineKind === "principal");
+  if (principal.length === 0)
+    return new Map<
+      ExtractedPurchaseLine,
+      ReturnType<typeof rankProductCandidates>
+    >();
   const identified = principal.filter(
     (line) => line.sku || amazonAsin(line.productUrl),
-  );
-  const source = identified.length
-    ? await resolveVendorProductIdentifierSource(db, {
-        vendorId,
-        urls: identified.map(({ productUrl }) => productUrl),
-      })
-    : "";
-
-  const requests = new Map(
-    principal.map((line) => [line, lineIdentifierRequests(source, line)]),
   );
   const titles = [...new Set(principal.map((line) => line.title))];
   const modelTokensByTitle = new Map(
@@ -356,27 +496,55 @@ export async function prepareProductCandidates(
   const modelGroups = [...modelTokensByTitle].flatMap(([title, tokens]) =>
     tokens.length ? [{ title, tokens }] : [],
   );
-  const exactHits = await findProductsByExternalIds(
-    db,
-    [...requests.values()].flat(),
-  );
-  const names = await findProductNameCandidatesByName(db, titles);
-  const reviews = await findProductIdentityReviewCandidatesByName(db, titles);
+  const normalizedTitles = [
+    ...new Set(
+      titles.map((title) =>
+        title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gu, " ")
+          .trim(),
+      ),
+    ),
+  ].filter(Boolean);
   const database = getDb(db);
-  const [sellerVendor] = await database
+  const sourcePromise = identified.length
+    ? resolveVendorProductIdentifierSource(db, {
+        vendorId,
+        urls: identified.map(({ productUrl }) => productUrl),
+      })
+    : Promise.resolve("");
+  const sellerVendorPromise = database
     .select({ id: vendor.id, name: vendor.name, aliases: vendor.aliases })
     .from(vendor)
     .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-    .limit(1);
-  const sellerVendorName = sellerVendor?.name ?? null;
+    .limit(1)
+    .then(([row]) => row);
+  const requestsAndExactHitsPromise = sourcePromise.then(async (source) => {
+    const requests = new Map(
+      principal.map((line) => [line, lineIdentifierRequests(source, line)]),
+    );
+    const exactHits = await findProductsByExternalIds(
+      db,
+      [...requests.values()].flat(),
+    );
+    return { requests, exactHits };
+  });
   // Zero-LLM proof over the whole live catalog: a proven Product joins the
   // pool however far the brand pool or the ranked list would truncate it.
-  const seller = sellerVendor
-    ? { ...sellerVendor, issuerSource: source || null }
-    : null;
-  const proofs = new Map<ExtractedPurchaseLine, OrderLineProof>();
-  for (const line of principal)
-    proofs.set(line, await proveOrderLine(db, line, seller));
+  const proofsPromise = Promise.all([sourcePromise, sellerVendorPromise]).then(
+    async ([source, sellerVendor]) => {
+      const seller = sellerVendor
+        ? { ...sellerVendor, issuerSource: source || null }
+        : null;
+      const entries = await Promise.all(
+        principal.map(
+          async (line) =>
+            [line, await proveOrderLine(db, line, seller)] as const,
+        ),
+      );
+      return new Map<ExtractedPurchaseLine, OrderLineProof>(entries);
+    },
+  );
   const modelTitle = sql<string>`model_group.title`;
   const modelMatches = database
     .select({
@@ -395,76 +563,79 @@ export async function prepareProductCandidates(
     )
     .limit(20)
     .as("model_match");
-  const modelsByTitle = new Map<string, Omit<NameCandidate, "brandCode">[]>();
-  if (modelGroups.length) {
-    const rows = await database
-      .select({
-        title: modelTitle,
-        id: modelMatches.id,
-        shortcode: modelMatches.shortcode,
-        name: modelMatches.name,
-        brandName: modelMatches.brandName,
-        model: modelMatches.model,
-      })
-      .from(sql`jsonb_to_recordset(${JSON.stringify(modelGroups)}::jsonb)
-        AS model_group(title text, tokens text[])`)
-      .innerJoinLateral(modelMatches, sql`true`);
-    for (const { title, ...row } of rows) {
-      const matches = modelsByTitle.get(title);
-      if (matches) matches.push(row);
-      else modelsByTitle.set(title, [row]);
-    }
-  }
-  const normalizedTitles = [
-    ...new Set(
-      titles.map((title) =>
-        title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/gu, " ")
-          .trim(),
-      ),
-    ),
-  ].filter(Boolean);
-  const brandTokenSql = sql<string>`trim(regexp_replace(lower(${vendor.name}), '[^a-z0-9]+', ' ', 'g'))`;
-  const brandPool: CandidateIdentityRow[] = principal.length
-    ? await database
+  const modelRowsPromise = modelGroups.length
+    ? database
         .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-          aliases: product.aliases,
-          brandId: product.brandId,
-          brandName: vendor.name,
-          categoryId: product.categoryId,
-          model: product.model,
-          size: product.size,
-          sizeSystem: product.sizeSystem,
-          color: product.color,
-          fit: product.fit,
+          title: modelTitle,
+          id: modelMatches.id,
+          shortcode: modelMatches.shortcode,
+          name: modelMatches.name,
+          brandName: modelMatches.brandName,
+          model: modelMatches.model,
         })
-        .from(product)
-        .leftJoin(
-          vendor,
-          and(eq(vendor.id, product.brandId), notDeleted(vendor)),
-        )
-        .where(
-          and(
-            notDeleted(product),
-            or(
-              eq(product.brandId, vendorId),
-              normalizedTitles.length
-                ? and(
-                    sql`length(${brandTokenSql}) >= 3`,
-                    sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(normalizedTitles)}) AS line_title(title)
-                      WHERE strpos(' ' || line_title.title || ' ', ' ' || ${brandTokenSql} || ' ') > 0)`,
-                  )
-                : undefined,
-            ),
-          ),
-        )
-        .orderBy(asc(product.id))
-        .limit(500)
-    : [];
+        .from(sql`jsonb_to_recordset(${JSON.stringify(modelGroups)}::jsonb)
+          AS model_group(title text, tokens text[])`)
+        .innerJoinLateral(modelMatches, sql`true`)
+    : Promise.resolve([]);
+  const brandTokenSql = sql<string>`trim(regexp_replace(lower(${vendor.name}), '[^a-z0-9]+', ' ', 'g'))`;
+  const brandPoolPromise: Promise<CandidateIdentityRow[]> = database
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      name: product.name,
+      aliases: product.aliases,
+      brandId: product.brandId,
+      brandName: vendor.name,
+      categoryId: product.categoryId,
+      model: product.model,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+      color: product.color,
+      fit: product.fit,
+    })
+    .from(product)
+    .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+    .where(
+      and(
+        notDeleted(product),
+        or(
+          eq(product.brandId, vendorId),
+          normalizedTitles.length
+            ? and(
+                sql`length(${brandTokenSql}) >= 3`,
+                sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(normalizedTitles)}) AS line_title(title)
+                  WHERE strpos(' ' || line_title.title || ' ', ' ' || ${brandTokenSql} || ' ') > 0)`,
+              )
+            : undefined,
+        ),
+      ),
+    )
+    .orderBy(asc(product.id))
+    .limit(500);
+  const [
+    { requests, exactHits },
+    names,
+    reviews,
+    sellerVendor,
+    proofs,
+    modelRows,
+    brandPool,
+  ] = await Promise.all([
+    requestsAndExactHitsPromise,
+    findProductNameCandidatesByName(db, titles),
+    findProductIdentityReviewCandidatesByName(db, titles),
+    sellerVendorPromise,
+    proofsPromise,
+    modelRowsPromise,
+    brandPoolPromise,
+  ]);
+  const sellerVendorName = sellerVendor?.name ?? null;
+  const modelsByTitle = new Map<string, Omit<NameCandidate, "brandCode">[]>();
+  for (const { title, ...row } of modelRows) {
+    const matches = modelsByTitle.get(title);
+    if (matches) matches.push(row);
+    else modelsByTitle.set(title, [row]);
+  }
   const identityById = new Map<ProductId, CandidateIdentityRow>(
     brandPool.map((row) => [row.id, row]),
   );
@@ -969,7 +1140,7 @@ type StoredPreparation = {
   lines: Array<typeof importPreparedLine.$inferSelect>;
 };
 
-async function loadPreparation(
+async function loadPreparationOrEmpty(
   db: Database,
   runId: RunId,
   prepareOperationId: string,
@@ -985,7 +1156,7 @@ async function loadPreparation(
       ),
     )
     .orderBy(asc(importPreparedOrder.createdAt), asc(importPreparedOrder.id));
-  if (orders.length === 0) throw new Error("Prepared import was not found");
+  if (orders.length === 0) return [];
   const lines = await database
     .select()
     .from(importPreparedLine)
@@ -1003,6 +1174,16 @@ async function loadPreparation(
     order,
     lines: lines.filter((line) => line.preparedOrderId === order.id),
   }));
+}
+
+async function loadPreparation(
+  db: Database,
+  runId: RunId,
+  prepareOperationId: string,
+): Promise<StoredPreparation[]> {
+  const stored = await loadPreparationOrEmpty(db, runId, prepareOperationId);
+  if (stored.length === 0) throw new Error("Prepared import was not found");
+  return stored;
 }
 
 // Two orders of one source with the same Vendor and order id (or both
@@ -1027,23 +1208,49 @@ function claimDistinctSourceOrder(
   seen.add(key);
 }
 
+/** Lock the Run row for this transaction and return its scope columns once. */
+async function lockImportRunRow(db: Database, runId: RunId) {
+  const [row] = await getDb(db)
+    .select({
+      runId: runTable.id,
+      shortcode: runTable.shortcode,
+      purpose: runTable.purpose,
+      status: runTable.status,
+      ledgerPartyId: runTable.ledgerPartyId,
+      actorUserId: runTable.actorUserId,
+      vendorId: runTable.vendorId,
+      vendorAccountId: runTable.vendorAccountId,
+      deletedAt: runTable.deletedAt,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runId))
+    .for("no key update");
+  return row ?? null;
+}
+
 /** Called under the Run lock, after completed-operation replay and before any business writes. */
-async function assertLiveImportScope(
-  db: Database,
+function assertLockedImportScope(
+  row: Awaited<ReturnType<typeof lockImportRunRow>>,
   actor: ActorContext,
   expected: ImportScope,
 ) {
-  const live = await loadImportScope(db, expected.runId, actor);
-  if (live.status !== "running")
+  if (!row || row.deletedAt || !row.ledgerPartyId)
+    throw new ImportSourceUnavailable("Import run ownership is unavailable");
+  if (row.actorUserId !== actor.userId)
+    throw new ImportSourceUnavailable(
+      "Purchase import run is not owned by this member",
+    );
+  const livePurpose = runPurpose.parse(row.purpose);
+  if (row.status !== "running")
     throw createAppError(
       "RUN_CONTROL_REFUSED",
-      `Purchase import run is fenced in ${live.status}`,
+      `Purchase import run is fenced in ${row.status}`,
     );
   if (
-    live.ledgerPartyId !== expected.ledgerPartyId ||
-    live.vendorAccountId !== expected.vendorAccountId ||
-    live.vendorId !== expected.vendorId ||
-    live.purpose !== expected.purpose
+    row.ledgerPartyId !== expected.ledgerPartyId ||
+    row.vendorAccountId !== expected.vendorAccountId ||
+    row.vendorId !== expected.vendorId ||
+    livePurpose !== expected.purpose
   )
     throw new Error("Purchase import run scope changed during preparation");
 }
@@ -1344,15 +1551,30 @@ async function prepareInRun(
       if (prior) return prior;
       // Invalid keys or altered originals never reach paid source judgments.
       // The writer repeats these checks under its transaction after admission.
+      const preTxMail = new Map<string, RetainedMail | null>();
       if (scope.purpose === "mail_import")
-        for (const order of input.orders)
-          await readUnchangedMailSource(
-            db,
-            scope,
-            order.source,
-            order.evidenceChecksum,
-          );
-      await checkPiWriteScope(db);
+        for (const order of input.orders) {
+          const key = mailSourceCacheKey(order.source, order.evidenceChecksum);
+          if (!preTxMail.has(key))
+            preTxMail.set(
+              key,
+              await readUnchangedMailSource(
+                db,
+                scope,
+                order.source,
+                order.evidenceChecksum,
+              ),
+            );
+        }
+      const needsPreLockInference =
+        scope.purpose === "mail_import" ||
+        (!inferred &&
+          input.orders.some((order) =>
+            order.extraction.candidate?.lines.some(
+              (line) => line.lineKind === "unclassified",
+            ),
+          ));
+      if (needsPreLockInference) await checkPiWriteScope(db);
       const admissions =
         scope.purpose === "mail_import"
           ? await prepareMailSourceAdmissions(
@@ -1379,18 +1601,14 @@ async function prepareInRun(
       return withMoneyLock(db, async (transactionDb) => {
         const database = getDb(transactionDb);
         // Lock the Run before the operation: cancellation uses the same order.
-        await database
-          .select({ id: runTable.id })
-          .from(runTable)
-          .where(eq(runTable.id, scope.runId))
-          .for("no key update");
+        const lockedRun = await lockImportRunRow(transactionDb, scope.runId);
         const replayed = await ledger.replay(
           database,
           preparePurchaseImportOut,
         );
         if (replayed) return replayed;
         await checkPiWriteScope(transactionDb);
-        await assertLiveImportScope(transactionDb, actor, scope);
+        assertLockedImportScope(lockedRun, actor, scope);
         // After replay: a completed prepare returns its recorded result even
         // once its Email is excluded or resolved.
         await applyMailSourceAdmissions(
@@ -1405,6 +1623,7 @@ async function prepareInRun(
           transactionDb,
           scope,
           input.orders,
+          preTxMail.size > 0 ? preTxMail : undefined,
         );
         for (const order of input.orders) {
           const mail = retainedMail.get(order);
@@ -1529,23 +1748,26 @@ async function prepareInRun(
 
           const outputLines = [];
           const preparedLines: (typeof importPreparedLine.$inferInsert)[] = [];
-          const productCandidates = await prepareProductCandidates(
-            transactionDb,
-            vendorId,
-            preparedCandidateLines,
-          );
           const orderKey = sourceOrderKey({
             vendorId,
             orderId: candidate.orderId,
           });
-          const previous = preparedCandidateLines.some(
-            (line) =>
-              stableMerchandiseIdentity(line) || provableMerchandiseLine(line),
-          )
-            ? await priorOrderCaptures(transactionDb, scope.ledgerPartyId, [
-                orderKey,
-              ])
-            : [];
+          const [productCandidates, previous] = await Promise.all([
+            prepareProductCandidates(
+              transactionDb,
+              vendorId,
+              preparedCandidateLines,
+            ),
+            preparedCandidateLines.some(
+              (line) =>
+                stableMerchandiseIdentity(line) ||
+                provableMerchandiseLine(line),
+            )
+              ? priorOrderCaptures(transactionDb, scope.ledgerPartyId, [
+                  orderKey,
+                ])
+              : Promise.resolve([]),
+          ]);
           const sameCapture = previous.some((row) =>
             matchesOrderCapture(row, {
               orderKey,
@@ -1724,6 +1946,7 @@ async function transferImportedMailSources(
     holder: NonNullable<StandaloneMailSourceFence["holder"]>;
   })[],
 ) {
+  if (sources.length === 0) return [];
   const byRun = new Map<RunId, typeof sources>();
   for (const source of sources)
     byRun.set(source.holder.runId, [
@@ -1776,6 +1999,16 @@ async function transferImportedMailSources(
 }
 
 const log = createLogger("purchase-import");
+
+async function settleReleasedMailRuns(
+  database: Database,
+  released: readonly RunId[],
+) {
+  if (released.length === 0) return;
+  await withTransaction(database, async (tx) => {
+    for (const runId of released) await settleMailRunInReview(tx, runId);
+  });
+}
 
 async function finalizeReviewRun(
   db: Database,
@@ -1937,7 +2170,6 @@ async function commitInRun(
           "RUN_CONTROL_REFUSED",
           `Purchase import run is fenced in ${scope.status}`,
         );
-      await checkPiWriteScope(db);
       const preparedAttachments = new Map<
         string,
         PreparedMailAttachmentDecisions
@@ -1945,52 +2177,123 @@ async function commitInRun(
       /** Each Email's compact HTML text, for the purchaser check. */
       const purchaserHtml = new Map<string, string | null>();
       const purchaserMailboxes = new Set<string>();
-      for (const { order } of await loadPreparation(
+      const preTxMail = new Map<string, RetainedMail | null>();
+      const preTxUniqueMails = new Map<string, RetainedMail>();
+      const preTxStored = await loadPreparationOrEmpty(
         db,
         scope.runId,
         input.prepareOperationId,
-      )) {
-        const mail = await retainedMailSource(
-          db,
-          scope,
-          {
-            kind: importSourceKind.parse(order.sourceKind),
-            externalKey: order.sourceExternalKey,
-            checksum: order.sourceChecksum,
-          },
-          order.evidenceChecksum,
-        );
-        if (mail && !preparedAttachments.has(mail.id)) {
-          preparedAttachments.set(
-            mail.id,
-            await prepareMailAttachmentDecisions(
-              db,
-              mail,
-              { ...actor, runId: scope.runId },
-              _decisionPort,
-            ),
+      );
+      let deferredSourceError: unknown = null;
+      for (const { order } of preTxStored) {
+        const source = {
+          kind: importSourceKind.parse(order.sourceKind),
+          externalKey: order.sourceExternalKey,
+          checksum: order.sourceChecksum,
+        };
+        const key = mailSourceCacheKey(source, order.evidenceChecksum);
+        if (preTxMail.has(key)) continue;
+        try {
+          const mail = await retainedMailSource(
+            db,
+            scope,
+            source,
+            order.evidenceChecksum,
           );
-          purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
-          purchaserMailboxes.add(mail.mailboxId);
+          preTxMail.set(key, mail);
+          if (mail && !preTxUniqueMails.has(mail.id)) {
+            preTxUniqueMails.set(mail.id, mail);
+            purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
+            purchaserMailboxes.add(mail.mailboxId);
+          }
+        } catch (error) {
+          if (hasPiWriteScope() && error instanceof ImportSourceUnavailable) {
+            // Defer source refusal until after the authoritative in-TX Pi write scope check.
+            deferredSourceError = error;
+            break;
+          }
+          throw error;
         }
       }
+      const uniqueMails = deferredSourceError
+        ? []
+        : [...preTxUniqueMails.values()];
+      const ownerContextPromise: Promise<MailOwnerContext | null> =
+        uniqueMails.length
+          ? readMailOwnerEvidence(db, {
+              ledgerPartyId: scope.ledgerPartyId,
+              mailboxIds: [...purchaserMailboxes],
+            })
+          : Promise.resolve(null);
+      const attachmentPrepPromise = (async () => {
+        if (!uniqueMails.length) return;
+        const attachmentRows = await getDb(db)
+          .select()
+          .from(orderMailAttachment)
+          .where(
+            inArray(
+              orderMailAttachment.orderMailId,
+              uniqueMails.map((mail) => mail.id),
+            ),
+          );
+        const rowsByMailId = new Map<
+          string,
+          (typeof orderMailAttachment.$inferSelect)[]
+        >();
+        for (const row of attachmentRows) {
+          const list = rowsByMailId.get(row.orderMailId);
+          if (list) list.push(row);
+          else rowsByMailId.set(row.orderMailId, [row]);
+        }
+        const mailsNeedingReview = uniqueMails.filter((mail) =>
+          (rowsByMailId.get(mail.id) ?? []).some(
+            (attachment) => attachment.imageId || attachment.pendingObjectKey,
+          ),
+        );
+        if (mailsNeedingReview.length > 0) await checkPiWriteScope(db);
+        for (const mail of uniqueMails) {
+          const rows = rowsByMailId.get(mail.id) ?? [];
+          const hasEligible = rows.some(
+            (attachment) => attachment.imageId || attachment.pendingObjectKey,
+          );
+          if (hasEligible) {
+            preparedAttachments.set(
+              mail.id,
+              await prepareMailAttachmentDecisions(
+                db,
+                mail,
+                { ...actor, runId: scope.runId },
+                _decisionPort,
+              ),
+            );
+          } else {
+            const decisions: PreparedMailAttachmentDecisions["decisions"] =
+              new Map();
+            for (const attachment of rows) {
+              decisions.set(attachment.id, {
+                fingerprint: attachmentEvidenceFingerprint(attachment),
+                promote: false,
+                upload: undefined,
+              });
+            }
+            preparedAttachments.set(mail.id, {
+              mailChecksum: mail.rawChecksum,
+              decisions,
+            });
+          }
+        }
+      })();
       // Owner evidence reads Gmail profiles: before the gate, never under it.
-      const ownerContext: MailOwnerContext | null = preparedAttachments.size
-        ? await readMailOwnerEvidence(db, {
-            ledgerPartyId: scope.ledgerPartyId,
-            mailboxIds: [...purchaserMailboxes],
-          })
-        : null;
+      const [, ownerContext] = await Promise.all([
+        attachmentPrepPromise,
+        ownerContextPromise,
+      ]);
       return withMoneyLock(db, async (database) => {
         // Serialize same-member purchase-import commits so opposite Product
         // orders cannot deadlock and concurrent prepares observe the winner.
         await lockPartySettlement(getDb(database), scope.ledgerPartyId);
         // Cancellation locks the Run before the operation row too.
-        await getDb(database)
-          .select({ id: runTable.id })
-          .from(runTable)
-          .where(eq(runTable.id, scope.runId))
-          .for("no key update");
+        const lockedRun = await lockImportRunRow(database, scope.runId);
         const replay = await ledger.replay(getDb(database), recordedCommit, {
           forUpdate: true,
         });
@@ -2002,26 +2305,28 @@ async function commitInRun(
             thumbnailWork: [],
           };
         await checkPiWriteScope(database);
-        await assertLiveImportScope(database, actor, scope);
-        if (scope.purpose === "file_import") {
-          const [priorCommit] = await getDb(database)
-            .select({ id: runTable.id })
-            .from(runTable)
-            .where(
-              and(
-                eq(runTable.id, scope.runId),
-                preparedImportHasCommitSql(sql`${runTable.id}`, {
-                  allowFailed: true,
-                }),
-              ),
-            );
-          if (priorCommit)
-            throw new Error("This prepared import has already been committed");
-        }
-        const recorded = await readOperation(getDb(database), {
-          runId: scope.runId,
-          operationId: input.prepareOperationId,
-        });
+        assertLockedImportScope(lockedRun, actor, scope);
+        const [priorCommitRows, recorded] = await Promise.all([
+          scope.purpose === "file_import"
+            ? getDb(database)
+                .select({ id: runTable.id })
+                .from(runTable)
+                .where(
+                  and(
+                    eq(runTable.id, scope.runId),
+                    preparedImportHasCommitSql(sql`${runTable.id}`, {
+                      allowFailed: true,
+                    }),
+                  ),
+                )
+            : Promise.resolve([]),
+          readOperation(getDb(database), {
+            runId: scope.runId,
+            operationId: input.prepareOperationId,
+          }),
+        ]);
+        if (priorCommitRows[0])
+          throw new Error("This prepared import has already been committed");
         if (
           recorded?.kind !== "prepare_purchase_import" ||
           recorded.state !== "completed"
@@ -2046,17 +2351,27 @@ async function commitInRun(
          * without observations commits only an Email no Run holds.
          */
         async function fencePreparedMailSources() {
+          const verifiedByKey = new Map<string, RetainedMail | null>();
           for (const { order } of stored) {
-            const mail = await retainedMailSource(
-              database,
-              scope,
-              {
-                kind: importSourceKind.parse(order.sourceKind),
-                externalKey: order.sourceExternalKey,
-                checksum: order.sourceChecksum,
-              },
-              order.evidenceChecksum,
-            );
+            const source = {
+              kind: importSourceKind.parse(order.sourceKind),
+              externalKey: order.sourceExternalKey,
+              checksum: order.sourceChecksum,
+            };
+            const key = mailSourceCacheKey(source, order.evidenceChecksum);
+            let mail: RetainedMail | null;
+            if (verifiedByKey.has(key)) {
+              mail = verifiedByKey.get(key) ?? null;
+            } else {
+              mail = await verifyRetainedMailSource(
+                database,
+                scope,
+                source,
+                order.evidenceChecksum,
+                preTxMail.get(key),
+              );
+              verifiedByKey.set(key, mail);
+            }
             if (mail)
               await assertMemberDistinctForImport(database, {
                 emailId: parseEntityId("email", mail.emailId),
@@ -2093,11 +2408,14 @@ async function commitInRun(
               });
           }
         }
-        const stored = await loadPreparation(
-          database,
-          scope.runId,
-          input.prepareOperationId,
-        );
+        const stored =
+          preTxStored.length > 0
+            ? preTxStored
+            : await loadPreparation(
+                database,
+                scope.runId,
+                input.prepareOperationId,
+              );
         const mailSources = new Map<string, RetainedMail | null>();
         const orderTargets = new Map<
           string,
@@ -2122,11 +2440,34 @@ async function commitInRun(
             const vendorId = order.vendorId ?? scope.vendorId;
             if (!vendorId)
               throw new Error("Prepared purchase import order has no Vendor");
-            const [liveVendor] = await getDb(database)
-              .select({ id: vendor.id })
-              .from(vendor)
-              .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-              .limit(1);
+            const source = {
+              kind: importSourceKind.parse(order.sourceKind),
+              externalKey: order.sourceExternalKey,
+              checksum: order.sourceChecksum,
+            };
+            const mail = mailSources.get(order.id) ?? null;
+            const [[liveVendor], exactReplayResult] = await Promise.all([
+              getDb(database)
+                .select({ id: vendor.id })
+                .from(vendor)
+                .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+                .limit(1),
+              mail
+                ? getDb(database).execute<{
+                    vendorAccountId: string | null;
+                  }>(sql`
+                    SELECT p."vendorAccountId" FROM ${acceptedOrdersForEmailSql(
+                      sql`${mail.emailId}::uuid`,
+                      sql`${scope.ledgerPartyId}::uuid`,
+                    )} accepted
+                    JOIN ${purchase} p ON p.id = accepted."boundPurchaseId"
+                    WHERE accepted.checksum = ${source.checksum}
+                      AND accepted."sourceKind" = ${source.kind}
+                      AND accepted."sourceExternalKey" = ${source.externalKey}
+                      AND accepted."vendorId" = ${vendorId}::uuid
+                    LIMIT 1`)
+                : Promise.resolve({ rows: [] }),
+            ]);
             if (!liveVendor)
               throw new Error(
                 "The prepared order's Vendor was deleted or merged; prepare it again.",
@@ -2148,12 +2489,6 @@ async function commitInRun(
               throw new Error(
                 "This Mail import is limited to its selected Vendor.",
               );
-            const source = {
-              kind: importSourceKind.parse(order.sourceKind),
-              externalKey: order.sourceExternalKey,
-              checksum: order.sourceChecksum,
-            };
-            const mail = mailSources.get(order.id) ?? null;
             const extraction = importExtractionOutcome.parse(order.extraction);
             if (!extraction.candidate)
               throw new Error(
@@ -2199,23 +2534,7 @@ async function commitInRun(
             // The same bytes this member's accepted source already holds,
             // with its canonical Purchase live, only verify: no new binding
             // or attribution write, so no fresh purchaser proof.
-            const [exactReplay] = mail
-              ? (
-                  await getDb(database).execute<{
-                    vendorAccountId: string | null;
-                  }>(sql`
-                    SELECT p."vendorAccountId" FROM ${acceptedOrdersForEmailSql(
-                      sql`${mail.emailId}::uuid`,
-                      sql`${scope.ledgerPartyId}::uuid`,
-                    )} accepted
-                    JOIN ${purchase} p ON p.id = accepted."boundPurchaseId"
-                    WHERE accepted.checksum = ${source.checksum}
-                      AND accepted."sourceKind" = ${source.kind}
-                      AND accepted."sourceExternalKey" = ${source.externalKey}
-                      AND accepted."vendorId" = ${vendorId}::uuid
-                    LIMIT 1`)
-                ).rows
-              : [];
+            const [exactReplay] = exactReplayResult.rows;
             // A member can prove the buyer from the signed-in order page even
             // when the receipt is the first source and no Email is linked yet.
             const orderId = extraction.candidate.orderId;
@@ -2572,18 +2891,26 @@ async function commitInRun(
           publicPreparation.orders.length !== preparation.acceptedOrders.length
         )
           throw new Error("Prepared order roster changed before commit");
-        const boundBefore = await getDb(database)
-          .select({
-            id: acceptedOrders.id,
-            purchaseId: acceptedOrders.purchaseId,
-          })
-          .from(acceptedOrders)
-          .where(
-            inArray(
-              acceptedOrders.id,
-              observations.map((row) => row.id),
+        const [boundBefore, projectId, outingId] = await Promise.all([
+          getDb(database)
+            .select({
+              id: acceptedOrders.id,
+              purchaseId: acceptedOrders.purchaseId,
+            })
+            .from(acceptedOrders)
+            .where(
+              inArray(
+                acceptedOrders.id,
+                observations.map((row) => row.id),
+              ),
             ),
-          );
+          input.defaultProjectId
+            ? resolveOrThrow(database, "project", input.defaultProjectId)
+            : Promise.resolve(undefined),
+          input.defaultOutingId
+            ? resolveOrThrow(database, "outing", input.defaultOutingId)
+            : Promise.resolve(undefined),
+        ]);
         const reimports = await prepareDeletedPurchaseReimport(
           database,
           observations.filter(
@@ -2591,12 +2918,6 @@ async function commitInRun(
           ),
         );
         const decisions: OrderCommitDecision[] = [...reimports.decisions];
-        const projectId = input.defaultProjectId
-          ? await resolveOrThrow(database, "project", input.defaultProjectId)
-          : undefined;
-        const outingId = input.defaultOutingId
-          ? await resolveOrThrow(database, "outing", input.defaultOutingId)
-          : undefined;
         async function retainPreparedDecisions() {
           for (const prepared of preparation.acceptedOrders) {
             const observation = observations.find(
@@ -3005,11 +3326,13 @@ async function commitInRun(
             purchaserPartyId: purchaserParties.get(order.id) ?? null,
           };
           // Thumbnails still attach to the Purchase this order reached.
-          thumbnailWork.push({
-            purchaseId: saved.id,
-            mailContent: mail.content,
-            lines: extraction.candidate?.lines ?? [],
-          });
+          const candidateLines = extraction.candidate?.lines ?? [];
+          if (candidateLines.some((line) => line.imageUrl))
+            thumbnailWork.push({
+              purchaseId: saved.id,
+              mailContent: mail.content,
+              lines: candidateLines,
+            });
           if (incompleteMail.has(mail.id)) continue;
           const current = importedMail.get(mail.id);
           const newBooking = item.outcome !== "replayed";
@@ -3041,9 +3364,7 @@ async function commitInRun(
         for (const emailImport of importedMail.values())
           await linkImportedMail(database, emailImport);
         // After the link: the old Run's settlement reads the completed Email.
-        await withTransaction(database, async (tx) => {
-          for (const runId of released) await settleMailRunInReview(tx, runId);
-        });
+        await settleReleasedMailRuns(database, released);
         if (
           importedMail.size &&
           items.some(

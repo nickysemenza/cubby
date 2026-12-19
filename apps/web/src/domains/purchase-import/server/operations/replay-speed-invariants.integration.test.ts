@@ -1,0 +1,323 @@
+import { buildActorContext } from "@cubby/schemas/context";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  commitPurchaseImportInput,
+  preparePurchaseImportInput,
+} from "@cubby/schemas/purchase-import";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
+import type { DecisionPort } from "~/server/ai/decision-model";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { withPiWriteScope } from "~/server/db/pi-write-context";
+import { email as emailTable } from "~/server/db/schema";
+
+import { startMailImport } from "../repo/mail-import-run";
+import {
+  commitPurchaseImport,
+  prepareProductCandidates,
+  preparePurchaseImport,
+} from "./import-orders";
+import { claimMailImportWork } from "./mail-import-claim";
+import { resolveMail } from "./mail-tool";
+import { retainedMailFixture } from "./order-import.fixtures";
+
+const mailboxId = "synthetic-speed-mailbox";
+const sender = "Synthetic Speed Shop <orders@speed-shop.example.test>";
+
+const recipientDecision = vi.fn<DecisionPort>(async () => ({
+  answers: {
+    selection: {
+      type: "choice",
+      choice: "c0",
+      confidence: 0.97,
+      probabilities: { c0: 0.97, c1: 0.01, c2: 0.01 },
+    },
+  },
+}));
+
+describe("Wave P3-Speed replay invariants", () => {
+  const ctx = withTestDb();
+
+  async function seedWorld() {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Speed Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Speed Shop",
+      orderEmailSenders: ["orders@speed-shop.example.test"],
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: seller.id,
+      ledgerPartyId: party.id,
+    });
+    return { party, seller, account };
+  }
+
+  it("claims an Email with a single R2 body read and settles unresolved without R2 reads", async () => {
+    const { party } = await seedWorld();
+    const bodyText =
+      "Please clarify which of your two identical orders this message concerns.";
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-speed-claim-1",
+      sender,
+      subject: "Synthetic order inquiry",
+      checksum: await sha256Hex(`Synthetic order inquiry\n${bodyText}`),
+      content: { snippet: null, bodyText, bodyHtml: null },
+    });
+    const [started] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+      expectedChecksums: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+    });
+    expect(started?.runId).toBeTruthy();
+    if (!started) return;
+
+    const r2Get = vi.spyOn(productionOrderMailContentStorage, "get");
+    const claimed = await claimMailImportWork(ctx.db, started.runId);
+    expect(claimed.kind).toBe("email");
+    expect(claimed.kind === "email" ? claimed.read?.checksum : null).toBe(
+      mail.rawChecksum,
+    );
+    // One R2 read in settleByRule reused across claimedRead without a second fetch.
+    expect(r2Get).toHaveBeenCalledTimes(1);
+
+    r2Get.mockClear();
+    const runActor = buildActorContext(ctx.actor.userId, "system", {
+      runId: started.runId,
+    });
+    const resolveInput = {
+      mailboxId,
+      messageId: "synthetic-speed-claim-1",
+      checksum: mail.rawChecksum,
+      disposition: {
+        kind: "unresolved" as const,
+        category: "identity_ambiguity" as const,
+        reason: "No order identifier is printed.",
+      },
+      _runExecution: {
+        runId: started.runId,
+        operationId: "speed-unresolved-1",
+      },
+    };
+    const resolved = await resolveMail(ctx.db, resolveInput, runActor);
+    expect(resolved.status).toBe("unsettled");
+    expect(resolved.disposition).toBe("unresolved");
+    expect(resolved.financialAssociations).toEqual([]);
+    // Unresolved disposition needs no R2 content hydration under the money lock.
+    expect(r2Get).toHaveBeenCalledTimes(0);
+
+    // Exact replay parity for financialAssociations and response shape.
+    const replayed = await resolveMail(ctx.db, resolveInput, runActor);
+    expect(replayed).toEqual(resolved);
+    r2Get.mockRestore();
+  });
+
+  it("commits a mail order without duplicate R2 reads and preserves Pi write-scope + fence invariants", async () => {
+    const { party, seller } = await seedWorld();
+    const bodyText = [
+      "Order SYN-9001 placed September 20, 2026.",
+      "1 x Synthetic Ceramic Cup: $15.00",
+      "Order total: $15.00",
+    ].join("\n");
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-speed-commit-1",
+      sender,
+      subject: "Order SYN-9001 confirmed",
+      checksum: await sha256Hex(`Order SYN-9001 confirmed\n${bodyText}`),
+      content: { snippet: null, bodyText, bodyHtml: null },
+    });
+    const [started] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+      expectedChecksums: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+    });
+    expect(started?.runId).toBeTruthy();
+    if (!started) return;
+    const runActor = buildActorContext(ctx.actor.userId, "system", {
+      runId: started.runId,
+    });
+    const prepared = await preparePurchaseImport(
+      ctx.db,
+      preparePurchaseImportInput.parse({
+        _runExecution: {
+          runId: started.runId,
+          operationId: "speed-prepare-1",
+        },
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            stableOrderId: "speed-order-1",
+            itemOperationId: "speed-item-1",
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${mailboxId}:synthetic-speed-commit-1`,
+              checksum: mail.rawChecksum,
+            },
+            evidenceChecksum: mail.rawChecksum,
+            extractionRevision: "mail-extraction@2",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-9001",
+                orderedAt: "2026-09-20",
+                merchant: "Synthetic Speed Shop",
+                currency: "USD",
+                printedGrandTotal: 15,
+                lines: [
+                  {
+                    title: "Synthetic Ceramic Cup",
+                    amount: 15,
+                    quantity: 1,
+                    lineKind: "principal",
+                    costType: "materials",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["line-1"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      }),
+      runActor,
+      recipientDecision,
+    );
+
+    const r2Get = vi.spyOn(productionOrderMailContentStorage, "get");
+    const piScopeChecks = vi.fn(async () => undefined);
+    const committed = await withPiWriteScope(piScopeChecks, () =>
+      commitPurchaseImport(
+        ctx.db,
+        commitPurchaseImportInput.parse({
+          _runExecution: {
+            runId: started.runId,
+            operationId: "speed-commit-1",
+          },
+          prepareOperationId: prepared.operationId,
+          resolutions: [
+            {
+              stableOrderId: "speed-order-1",
+              stableLineId: "line-1",
+              resolution: { kind: "new" },
+            },
+          ],
+        }),
+        runActor,
+        recipientDecision,
+      ),
+    );
+    expect(committed.items).toEqual([
+      expect.objectContaining({
+        stableOrderId: "speed-order-1",
+        outcome: "created",
+      }),
+    ]);
+    // One R2 read pre-TX, reused under the TX fence without a second R2 fetch.
+    expect(r2Get).toHaveBeenCalledTimes(1);
+    // Single authoritative in-TX Pi write scope check when no attachments need AI review.
+    expect(piScopeChecks).toHaveBeenCalledTimes(1);
+
+    // Concurrent status change to excluded still fails closed under the in-TX fence.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "excluded" })
+      .where(eq(emailTable.id, mail.emailId));
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        commitPurchaseImportInput.parse({
+          _runExecution: {
+            runId: started.runId,
+            operationId: "speed-commit-after-exclude",
+          },
+          prepareOperationId: prepared.operationId,
+          resolutions: [
+            {
+              stableOrderId: "speed-order-1",
+              stableLineId: "line-1",
+              resolution: { kind: "new" },
+            },
+          ],
+        }),
+        runActor,
+        recipientDecision,
+      ),
+    ).rejects.toThrow(
+      "Purchase import must use the member's retained Email unchanged.",
+    );
+    r2Get.mockRestore();
+  });
+
+  it("ranks parallel prepareProductCandidates deterministically and short-circuits empty principal lines", async () => {
+    const { seller } = await seedWorld();
+    const empty = await prepareProductCandidates(ctx.db, seller.id, [
+      {
+        title: "Sales tax",
+        amount: 1.5,
+        quantity: 1,
+        lineKind: "tax",
+        costType: "services",
+      },
+    ]);
+    expect(empty.size).toBe(0);
+
+    const mug = await insertWithShortcode(ctx.db, "product", {
+      name: "Northwind MUG742 ceramic mug 350 ml cobalt",
+      brandId: seller.id,
+      model: "MUG742",
+      size: "350 ml",
+      color: "cobalt",
+    });
+    await insertWithShortcode(ctx.db, "product", {
+      name: "Northwind MUG742 ceramic mug 500 ml cobalt",
+      brandId: seller.id,
+      model: "MUG742",
+      size: "500 ml",
+      color: "cobalt",
+    });
+    const towel = await insertWithShortcode(ctx.db, "product", {
+      name: "Northwind LIN936 cotton tea towel 40x60 cm sage",
+      brandId: seller.id,
+      model: "LIN936",
+      size: "40x60 cm",
+      color: "sage",
+    });
+
+    const lines = [
+      {
+        title: "Northwind MUG742 ceramic mug 350 ml cobalt",
+        amount: 12,
+        quantity: 1,
+        lineKind: "principal" as const,
+        costType: "materials" as const,
+      },
+      {
+        title: "Northwind LIN936 cotton tea towel 40x60 cm sage",
+        amount: 9,
+        quantity: 2,
+        lineKind: "principal" as const,
+        costType: "materials" as const,
+      },
+    ];
+    const first = await prepareProductCandidates(ctx.db, seller.id, lines);
+    const second = await prepareProductCandidates(ctx.db, seller.id, lines);
+    expect(first.get(lines[0]!)?.[0]?.productId).toBe(mug.shortcode);
+    expect(first.get(lines[1]!)?.[0]?.productId).toBe(towel.shortcode);
+    expect([...first.values()]).toEqual([...second.values()]);
+  });
+});
