@@ -254,6 +254,7 @@ import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
+  type RepositoryQueryInput,
   repositoryTransaction,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
@@ -300,7 +301,13 @@ import {
   resolveEntityIdentity,
   resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
-import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  insertPayloadWithIdentity,
+  redirectAndTombstoneEntityIdentities,
+  repointEntityMergeRedirects,
+  restoreEntityIdentities,
+  tombstoneEntityIdentities,
+} from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   AppError,
   constraintViolation,
@@ -4793,11 +4800,12 @@ async function captureFxAffectedSurvivorExpenses(
  * expenses are never resurrected.
  */
 async function restorePreFoldSurvivorExpenses(
-  q: ReturnType<typeof repositoryQueries>,
+  tx: RepositoryQueryInput,
   priorExpenses: readonly PreFoldSurvivorExpense[],
   now: Date,
 ): Promise<void> {
   if (priorExpenses.length === 0) return;
+  const q = repositoryQueries(tx);
   const retiredIds: ExpenseId[] = [];
   const retiredAttributionIds: string[] = [];
   for (const prior of priorExpenses) {
@@ -4826,10 +4834,7 @@ async function restorePreFoldSurvivorExpenses(
     }
   }
   if (retiredIds.length > 0) {
-    await q
-      .update(entityIdentity)
-      .set({ deletedAt: null })
-      .where(inArray(entityIdentity.id, retiredIds));
+    await restoreEntityIdentities(tx, retiredIds);
     await q
       .update(searchDocument)
       .set({ deletedAt: null })
@@ -6077,16 +6082,16 @@ export async function undoGroupedDuplicateSettlementReconcile(
         .update(purchase)
         .set({ deletedAt: null, updatedAt: now })
         .where(inArray(purchase.id, lumpIds));
-      await innerQ
-        .update(entityIdentity)
-        .set({ deletedAt: null, mergedIntoId: null })
-        .where(inArray(entityIdentity.id, lumpIds));
+      await restoreEntityIdentities(innerTx, lumpIds, {
+        clearMergedIntoId: true,
+      });
       for (const donor of receipt.donors) {
         if (donor.redirectedEntityIds.length === 0) continue;
-        await innerQ
-          .update(entityIdentity)
-          .set({ mergedIntoId: donor.lumpId })
-          .where(inArray(entityIdentity.id, donor.redirectedEntityIds));
+        await repointEntityMergeRedirects(
+          innerTx,
+          donor.redirectedEntityIds,
+          donor.lumpId,
+        );
       }
 
       // 2. Restore retired donor bank-lump Expenses and their ExpenseAttribution children.
@@ -6094,10 +6099,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
         .update(expense)
         .set({ deletedAt: null, updatedAt: now })
         .where(inArray(expense.id, expenseIds));
-      await innerQ
-        .update(entityIdentity)
-        .set({ deletedAt: null })
-        .where(inArray(entityIdentity.id, expenseIds));
+      await restoreEntityIdentities(innerTx, expenseIds);
       if (expenseAttributionIds.length > 0) {
         await innerQ
           .update(expenseAttribution)
@@ -6223,7 +6225,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
 
       if (receipt.orderExpensesBefore?.length) {
         await restorePreFoldSurvivorExpenses(
-          innerQ,
+          innerTx,
           receipt.orderExpensesBefore,
           now,
         );
@@ -6962,25 +6964,9 @@ async function softDeleteEntityRows(
     // SAFETY: every "expense" caller passes Expense row ids.
     await removeExpenseChildren(tx, ids as readonly ExpenseId[]);
   if (mergedIntoId) {
-    await q
-      .update(entityIdentity)
-      .set({
-        mergedIntoId,
-        deletedAt: sql`coalesce(${entityIdentity.deletedAt}, ${now})`,
-      })
-      .where(
-        or(
-          inArray(entityIdentity.id, [...ids]),
-          inArray(entityIdentity.mergedIntoId, [...ids]),
-        ),
-      );
+    await redirectAndTombstoneEntityIdentities(tx, mergedIntoId, ids, now);
   } else {
-    await q
-      .update(entityIdentity)
-      .set({
-        deletedAt: sql`coalesce(${entityIdentity.deletedAt}, ${now})`,
-      })
-      .where(inArray(entityIdentity.id, [...ids]));
+    await tombstoneEntityIdentities(tx, ids, now, { pruneSnapshots: false });
   }
   await q
     .update(searchDocument)
@@ -12539,15 +12525,15 @@ export async function undoOrderSettlementSetFold(
         .update(purchase)
         .set({ deletedAt: null, updatedAt: now })
         .where(inArray(purchase.id, lumpPurchaseIds));
-      await q
-        .update(entityIdentity)
-        .set({ deletedAt: null, mergedIntoId: null })
-        .where(inArray(entityIdentity.id, lumpPurchaseIds));
+      await restoreEntityIdentities(tx, lumpPurchaseIds, {
+        clearMergedIntoId: true,
+      });
       for (const redirect of receipt.transitiveRedirects) {
-        await q
-          .update(entityIdentity)
-          .set({ mergedIntoId: redirect.priorMergedIntoId })
-          .where(eq(entityIdentity.id, redirect.entityId));
+        await repointEntityMergeRedirects(
+          tx,
+          [redirect.entityId],
+          redirect.priorMergedIntoId,
+        );
       }
       await q
         .update(searchDocument)
@@ -12566,10 +12552,7 @@ export async function undoOrderSettlementSetFold(
         .update(expense)
         .set({ deletedAt: null, updatedAt: now })
         .where(inArray(expense.id, lumpExpenseIds));
-      await q
-        .update(entityIdentity)
-        .set({ deletedAt: null })
-        .where(inArray(entityIdentity.id, lumpExpenseIds));
+      await restoreEntityIdentities(tx, lumpExpenseIds);
       await q
         .update(searchDocument)
         .set({ deletedAt: null })
@@ -12733,7 +12716,7 @@ export async function undoOrderSettlementSetFold(
         .where(eq(purchase.id, survivorPurchaseId));
       if (includeFx && receipt.survivorExpensesBefore?.length) {
         await restorePreFoldSurvivorExpenses(
-          q,
+          tx,
           receipt.survivorExpensesBefore,
           now,
         );

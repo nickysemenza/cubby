@@ -15,7 +15,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -23,6 +23,7 @@ import { type Database } from "~/server/db/database";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { entityIdentity } from "~/server/db/retained-tables";
+import { redirectAndTombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 
 export type EntityIdentityResolution =
   | { state: "live"; kind: ShortcodeEntity; id: string; shortcode: string }
@@ -209,23 +210,5 @@ export async function recordMergeRedirects(
   keepId: string,
   loserIds: readonly string[],
 ): Promise<{ id: string; kind: string; shortcode: string | null }[]> {
-  if (loserIds.length === 0) return [];
-  const redirected = await tx
-    .update(entityIdentity)
-    .set({
-      mergedIntoId: keepId,
-      deletedAt: sql`coalesce(${entityIdentity.deletedAt}, now())`,
-    })
-    .where(
-      or(
-        inArray(entityIdentity.id, [...loserIds]),
-        inArray(entityIdentity.mergedIntoId, [...loserIds]),
-      ),
-    )
-    .returning({
-      id: entityIdentity.id,
-      kind: entityIdentity.kind,
-      shortcode: entityIdentity.shortcode,
-    });
-  return redirected;
+  return redirectAndTombstoneEntityIdentities(tx, keepId, loserIds);
 }

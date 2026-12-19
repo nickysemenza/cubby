@@ -9,6 +9,9 @@ export function entityKindCountDdl(): string {
   return `CREATE OR REPLACE FUNCTION entity_kind_count_on_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('cubby.app_entity_kind_count', true) = 'on' THEN
+    RETURN NULL;
+  END IF;
   INSERT INTO "EntityKindCountDelta" (kind, delta)
   SELECT kind, count(*)::int
   FROM new_rows
@@ -20,6 +23,9 @@ END $$;
 CREATE OR REPLACE FUNCTION entity_kind_count_on_delete() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('cubby.app_entity_kind_count', true) = 'on' THEN
+    RETURN NULL;
+  END IF;
   INSERT INTO "EntityKindCountDelta" (kind, delta)
   SELECT kind, -count(*)::int
   FROM old_rows
@@ -31,6 +37,9 @@ END $$;
 CREATE OR REPLACE FUNCTION entity_kind_count_on_update() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('cubby.app_entity_kind_count', true) = 'on' THEN
+    RETURN NULL;
+  END IF;
   INSERT INTO "EntityKindCountDelta" (kind, delta)
   SELECT kind, sum(delta)::int
   FROM (

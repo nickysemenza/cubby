@@ -55,6 +55,50 @@ function createSavepointCheckingTx(options?: {
       rollback() {
         throw new Error("rollback");
       },
+      async execute(query: unknown) {
+        await Promise.resolve();
+        // Extract the JSON array parameter passed to `insertEntityIdentities`
+        // (`jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)`).
+        const extractRows = (
+          node: unknown,
+        ): Array<{ id: string; kind: string; shortcode: string }> => {
+          if (!node || typeof node !== "object") return [];
+          const chunks = (node as { queryChunks?: unknown[] }).queryChunks;
+          if (!Array.isArray(chunks)) return [];
+          for (const chunk of chunks) {
+            if (typeof chunk === "string" && chunk.startsWith("[")) {
+              try {
+                const parsed = JSON.parse(chunk) as unknown;
+                if (
+                  Array.isArray(parsed) &&
+                  parsed.every(
+                    (row) =>
+                      row &&
+                      typeof row === "object" &&
+                      typeof (row as { id?: unknown }).id === "string",
+                  )
+                ) {
+                  return parsed as Array<{
+                    id: string;
+                    kind: string;
+                    shortcode: string;
+                  }>;
+                }
+              } catch {
+                // Not the JSON rows payload.
+              }
+            }
+            const nested = extractRows(chunk);
+            if (nested.length > 0) return nested;
+          }
+          return [];
+        };
+        const inserted = extractRows(query);
+        for (const item of inserted) {
+          identities.add(item.id);
+        }
+        return { rows: inserted };
+      },
       select() {
         return {
           from() {
