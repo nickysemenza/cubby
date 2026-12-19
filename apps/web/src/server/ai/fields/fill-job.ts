@@ -18,6 +18,10 @@ import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  assertPurchaseVendorOrderIdentity,
+  purchasePatchTouchesOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
+import {
   prepareFieldQuestions,
   produceFieldAnswer,
 } from "~/server/ai/fields/produce";
@@ -497,6 +501,12 @@ async function writeFieldValue(
       .update(plan.table)
       .set({ [field.key]: value })
       .where(eq(plan.table.id, recordId));
+    if (
+      plan.entity === "purchase" &&
+      purchasePatchTouchesOrderIdentity({ [field.key]: value })
+    ) {
+      await assertPurchaseVendorOrderIdentity(tx, [recordId]);
+    }
     // The audit row's provenance names the Answer, so Why this value
     // (`field-origin.ts`) attributes the value to Cubby.
     if (isAuditableEntity(plan.entity)) {

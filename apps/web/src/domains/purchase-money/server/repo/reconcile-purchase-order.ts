@@ -233,6 +233,10 @@ import {
   assertFoldResult,
   verifyFoldBindings,
 } from "~/domains/purchase/server/repo/purchase-fold-evidence";
+import {
+  assertPurchaseVendorOrderIdentity,
+  purchasePatchTouchesOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { vendorNameResolution } from "~/domains/vendor/server/policy/vendor-identity";
@@ -2233,6 +2237,7 @@ async function createPurchaseFromBankTransaction(
           spendingCategoryId: null,
         },
       );
+      await assertPurchaseVendorOrderIdentity(innerTx, [insertedPurchase.id]);
 
       const expSpec = bookingPlan.expense!;
       const insertedExpense = await insertPayloadWithIdentity(
@@ -6082,6 +6087,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
         .update(purchase)
         .set({ deletedAt: null, updatedAt: now })
         .where(inArray(purchase.id, lumpIds));
+      await assertPurchaseVendorOrderIdentity(innerTx, lumpIds);
       await restoreEntityIdentities(innerTx, lumpIds, {
         clearMergedIntoId: true,
       });
@@ -7828,6 +7834,9 @@ async function applyPurchaseEnrichment(
     .update(purchase)
     .set({ ...values, updatedAt: new Date() })
     .where(eq(purchase.id, existing.id));
+  if (purchasePatchTouchesOrderIdentity(values)) {
+    await assertPurchaseVendorOrderIdentity(tx, [existing.id]);
+  }
   const changes = purchaseEventAuditDiff(existing, Object.entries(values));
   if (changes) {
     const runAudit = () =>
@@ -11691,26 +11700,33 @@ async function resolveOrCreateSettlementSetSurvivor(
       ? candidate.lines[0]!.title.slice(0, 200)
       : vendorRow.name;
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
-  const survivorRow = await repositoryTransaction(tx, async (innerTx) =>
-    insertPayloadWithIdentity(innerTx, purchase, "purchase", {
-      shortcode: generateShortcode("purchase"),
-      vendorId: effectiveVendorId,
-      vendorAccountId,
-      purchaserOverrideId,
-      orderId: canonOrderId,
-      displayLabel,
-      date: orderDate,
-      statedTotal: orderTotalMinor,
-      sourceCurrency: booking.sourceCurrency,
-      sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
-      fxStatus: booking.sourceCurrency ? "estimated" : null,
-      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-      defaultProjectId: scopeDecisions.headerDefaultProjectId,
-      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-      notes,
-      runId: observation.runId ?? null,
-    }),
-  );
+  const survivorRow = await repositoryTransaction(tx, async (innerTx) => {
+    const inserted = await insertPayloadWithIdentity(
+      innerTx,
+      purchase,
+      "purchase",
+      {
+        shortcode: generateShortcode("purchase"),
+        vendorId: effectiveVendorId,
+        vendorAccountId,
+        purchaserOverrideId,
+        orderId: canonOrderId,
+        displayLabel,
+        date: orderDate,
+        statedTotal: orderTotalMinor,
+        sourceCurrency: booking.sourceCurrency,
+        sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
+        fxStatus: booking.sourceCurrency ? "estimated" : null,
+        defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+        defaultProjectId: scopeDecisions.headerDefaultProjectId,
+        spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+        notes,
+        runId: observation.runId ?? null,
+      },
+    );
+    await assertPurchaseVendorOrderIdentity(innerTx, [inserted.id]);
+    return inserted;
+  });
   await withKernelApply(provenance, () =>
     logAuditEntry(tx, actor, {
       entityKind: "purchase",
@@ -12721,6 +12737,17 @@ export async function undoOrderSettlementSetFold(
           now,
         );
       }
+    }
+    // Check vendor+order identity after BOTH restored lump Purchases and the
+    // survivor retirement/reversion have landed (deferred-trigger parity).
+    const restoredIdentityIds = [
+      ...lumpPurchaseIds,
+      ...(!receipt.createdNewSurvivor && receipt.survivorBefore
+        ? [survivorPurchaseId]
+        : []),
+    ];
+    if (restoredIdentityIds.length > 0) {
+      await assertPurchaseVendorOrderIdentity(tx, restoredIdentityIds);
     }
 
     for (const emailId of touchedEmailIds) {
@@ -15878,6 +15905,7 @@ async function convergeSiblingOrderVendor(
       updatedAt: new Date(),
     })
     .where(eq(purchase.id, existingRow.id));
+  await assertPurchaseVendorOrderIdentity(tx, [existingRow.id]);
   const changes = computeChanges(
     {
       vendorId: existingRow.vendorId,
@@ -16805,29 +16833,36 @@ async function createNewPurchaseFromOrder(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const provenance = buildOrderProvenance(eventKey, observation.id);
 
-  const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
-    insertPayloadWithIdentity(innerTx, purchase, "purchase", {
-      shortcode: generateShortcode("purchase"),
-      vendorId: effectiveVendorId,
-      vendorAccountId,
-      purchaserOverrideId,
-      orderId: canonOrderId,
-      displayLabel,
-      date: orderDate,
-      statedTotal: incomplete ? null : orderTotalMinor,
-      sourceCurrency: incomplete ? null : booking.sourceCurrency,
-      sourceStatedTotalMinor: incomplete
-        ? null
-        : booking.sourceStatedTotalMinor,
-      fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
-      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-      defaultProjectId: scopeDecisions.headerDefaultProjectId,
-      defaultOutingId: scopeDecisions.headerDefaultOutingId,
-      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-      notes,
-      runId: observation.runId ?? null,
-    }),
-  );
+  const createdPurchase = await repositoryTransaction(tx, async (innerTx) => {
+    const inserted = await insertPayloadWithIdentity(
+      innerTx,
+      purchase,
+      "purchase",
+      {
+        shortcode: generateShortcode("purchase"),
+        vendorId: effectiveVendorId,
+        vendorAccountId,
+        purchaserOverrideId,
+        orderId: canonOrderId,
+        displayLabel,
+        date: orderDate,
+        statedTotal: incomplete ? null : orderTotalMinor,
+        sourceCurrency: incomplete ? null : booking.sourceCurrency,
+        sourceStatedTotalMinor: incomplete
+          ? null
+          : booking.sourceStatedTotalMinor,
+        fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
+        defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+        defaultProjectId: scopeDecisions.headerDefaultProjectId,
+        defaultOutingId: scopeDecisions.headerDefaultOutingId,
+        spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+        notes,
+        runId: observation.runId ?? null,
+      },
+    );
+    await assertPurchaseVendorOrderIdentity(innerTx, [inserted.id]);
+    return inserted;
+  });
 
   await withKernelApply(provenance, () =>
     logAuditEntry(tx, actor, {

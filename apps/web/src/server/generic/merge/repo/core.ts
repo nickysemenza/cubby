@@ -7,8 +7,14 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { Entity } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { EntityId } from "@cubby/schemas/identifiers";
-import { getColumnTable } from "drizzle-orm";
-import { type AnyColumn, and, getTableColumns, inArray } from "drizzle-orm";
+import {
+  type AnyColumn,
+  and,
+  getColumnTable,
+  getTableColumns,
+  getTableName,
+  inArray,
+} from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
@@ -17,6 +23,7 @@ import type { IncomingEdge } from "~/server/db/entity-incoming-edges";
 import type { IncomingEdgeKey } from "~/server/db/entity-incoming-edges";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
 import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -155,7 +162,19 @@ export const repointEdge = async <E extends Entity>(
     .set({ [property]: args.to })
     .where(and(...conditions))
     .returning({ id: table.id });
-  return rows.map((row) => String(row.id));
+  const movedIds = rows.map((row) => String(row.id));
+  if (
+    getTableName(table) === "Purchase" &&
+    movedIds.length > 0 &&
+    (property === "vendorId" ||
+      property === "orderId" ||
+      property === "deletedAt")
+  ) {
+    const { assertPurchaseVendorOrderIdentity } =
+      await loadPurchaseOrderIdentityGuard();
+    await assertPurchaseVendorOrderIdentity(tx, movedIds);
+  }
+  return movedIds;
 };
 
 /**

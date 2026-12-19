@@ -22,6 +22,10 @@ import type {
   PurchaseEventTable,
 } from "~/domains/financial-transaction/server/repo/purchase-event-records";
 import { purchaseEventTables as purchaseEventTablesImported } from "~/domains/financial-transaction/server/repo/purchase-event-records";
+import {
+  assertPurchaseVendorOrderIdentity,
+  purchasePatchTouchesOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -227,6 +231,10 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           shortcode: parseShortcodeFor("purchase", created.shortcode),
         });
       }
+      await assertPurchaseVendorOrderIdentity(
+        tx,
+        saved.map((row) => row.id),
+      );
       // SAFETY: narrowed by `entity === "purchase"`.
       return saved as Saved<K>[];
     }
@@ -518,6 +526,7 @@ export async function updatePurchaseEventRecordsReturning<
     const now = new Date();
     const subjectEntity = target.entity ?? target.name;
     const hasUpdatedAt = "updatedAt" in columns;
+    const purchaseIdentityTouchedIds: string[] = [];
 
     for (const run of distinctRuns(changes)) {
       const assignments: (typeof decision.$inferInsert)[] = [];
@@ -563,6 +572,12 @@ export async function updatePurchaseEventRecordsReturning<
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
         patches.push({ id: change.id, values });
+        if (
+          entity === "purchase" &&
+          purchasePatchTouchesOrderIdentity(values)
+        ) {
+          purchaseIdentityTouchedIds.push(change.id);
+        }
         if (entity === "purchase" || entity === "expense") {
           audits.push({
             entityKind: entity,
@@ -606,6 +621,9 @@ export async function updatePurchaseEventRecordsReturning<
         }
       }
       await logAuditEntries(tx, actor, audits);
+    }
+    if (entity === "purchase" && purchaseIdentityTouchedIds.length > 0) {
+      await assertPurchaseVendorOrderIdentity(tx, purchaseIdentityTouchedIds);
     }
     return ids.map((id) => rowById.get(id)!);
   });
@@ -715,6 +733,15 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
           sql`, `,
         )} WHERE ${table.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
       );
+      if (
+        entity === "purchase" &&
+        purchasePatchTouchesOrderIdentity(Object.fromEntries(authored))
+      ) {
+        await assertPurchaseVendorOrderIdentity(
+          tx,
+          rows.map((row) => row.id),
+        );
+      }
     }
 
     // SAFETY: these are the table's typed rows, with its column decoding intact.

@@ -32,10 +32,11 @@ import {
   type ImageShortcode,
   parseEntityRef,
 } from "@cubby/schemas/identifiers";
-import { getColumnTable } from "drizzle-orm";
 import {
   and,
+  getColumnTable,
   getTableColumns,
+  getTableName,
   inArray,
   notInArray,
   type SQL,
@@ -56,7 +57,10 @@ import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { entityAttachment, photoRunImage } from "~/server/db/schema";
-import { loadRemovalDomainHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadPurchaseOrderIdentityGuard,
+  loadRemovalDomainHooks,
+} from "~/server/entity-kernel/plugins";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";
 import { createAppError, createBlockedError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
@@ -571,6 +575,20 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       .set({ [edge.property]: args.keepId })
       .where(where)
       .returning();
+    if (
+      getTableName(edge.table) === "Purchase" &&
+      rows.length > 0 &&
+      (edge.property === "vendorId" ||
+        edge.property === "orderId" ||
+        edge.property === "deletedAt")
+    ) {
+      const { assertPurchaseVendorOrderIdentity } =
+        await loadPurchaseOrderIdentityGuard();
+      await assertPurchaseVendorOrderIdentity(
+        tx,
+        rows.map((row) => String((row as { id: unknown }).id)),
+      );
+    }
     repointed[edge.key] = rows.length;
   }
   return repointed;

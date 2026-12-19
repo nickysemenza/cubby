@@ -779,3 +779,14 @@ export async function loadReceiptProductAutoCreateHooks() {
     await import("~/domains/purchase-import/server/repo/receipt-product-auto-create");
   return { ensureReceiptLineProducts };
 }
+
+export async function loadPurchaseOrderIdentityGuard() {
+  const {
+    assertPurchaseVendorOrderIdentity,
+    purchasePatchTouchesOrderIdentity,
+  } = await import("~/domains/purchase/server/repo/purchase-order-identity");
+  return {
+    assertPurchaseVendorOrderIdentity,
+    purchasePatchTouchesOrderIdentity,
+  };
+}
