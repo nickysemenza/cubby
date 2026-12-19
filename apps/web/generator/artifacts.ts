@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { globSync } from "node:fs";
+import { globSync, readdirSync } from "node:fs";
 import {
   mkdir,
   readFile,
@@ -265,15 +265,14 @@ const carriesGeneratedHeader = async (absolutePath: string) => {
  * Deletes files carrying the generated header in an artifact directory that
  * no artifact claims, including wholly retired output directories.
  */
-const removeExtraArtifactsInScope = async (
+const removeExtraArtifactsFromTargets = async (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
-  globPatterns: readonly string[],
+  targets: readonly string[],
 ) => {
   const expected = new Set(artifacts.map(({ relativePath }) => relativePath));
   const directories = new Set([...expected].map(dirname));
-  for (const path of globSync([...globPatterns], { cwd: root }))
-    directories.add(dirname(path));
+  for (const path of targets) directories.add(dirname(path));
   const removed = (
     await Promise.all(
       [...directories].map(async (directory) => {
@@ -313,6 +312,17 @@ const removeExtraArtifactsInScope = async (
   return removed.sort();
 };
 
+const removeExtraArtifactsInScope = (
+  root: string,
+  artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
+  globPatterns: readonly string[],
+) =>
+  removeExtraArtifactsFromTargets(
+    root,
+    artifacts,
+    globSync([...globPatterns], { cwd: root }),
+  );
+
 const generatedRoutes = "apps/web/src/routes/_authenticated/{,*/}*.tsx";
 
 export const EXTRA_ARTIFACT_GLOBS = [
@@ -323,6 +333,66 @@ export const EXTRA_ARTIFACT_GLOBS = [
   "apps/apple/CubbyKit/Sources/**/*.gen.swift",
   "apps/apple/Generated/**/*.swift",
 ] as const;
+
+function walkMatchingTargets(
+  root: string,
+  dirRel: string,
+  predicate: (rel: string, name: string) => boolean,
+  out: string[] = [],
+): string[] {
+  let entries;
+  try {
+    entries = readdirSync(resolve(root, dirRel), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const rel = `${dirRel}/${entry.name}`;
+    if (entry.isDirectory()) {
+      walkMatchingTargets(root, rel, predicate, out);
+    } else if (entry.isFile() && predicate(rel, entry.name)) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+/**
+ * Single source of truth for discovering files matched by `EXTRA_ARTIFACT_GLOBS`
+ * shared by `removeExtraArtifacts` and `publish.ts` stamp verification. Traverses
+ * every subdirectory without extra exclusions so stray generated files under
+ * directories like `dist/`, `target/`, or `coverage/` are discovered and pruned
+ * identically.
+ */
+export function discoverExtraArtifactTargets(root: string): string[] {
+  const implPrefix = "apps/web/src/lib/generated/route-page-impls/";
+  const routesPrefix = "apps/web/src/routes/_authenticated/";
+  return [
+    ...new Set([
+      ...walkMatchingTargets(
+        root,
+        "apps/web/src",
+        (rel, name) =>
+          name.endsWith(".gen.ts") ||
+          (rel.startsWith(implPrefix) &&
+            !rel.slice(implPrefix.length).includes("/") &&
+            name.endsWith(".gen.tsx")) ||
+          (rel.startsWith(routesPrefix) &&
+            rel.slice(routesPrefix.length).split("/").length <= 2 &&
+            name.endsWith(".tsx")),
+      ),
+      ...walkMatchingTargets(root, "packages/schemas/src", (_, name) =>
+        name.endsWith(".gen.ts"),
+      ),
+      ...walkMatchingTargets(root, "apps/apple/CubbyKit/Sources", (_, name) =>
+        name.endsWith(".gen.swift"),
+      ),
+      ...walkMatchingTargets(root, "apps/apple/Generated", (_, name) =>
+        name.endsWith(".swift"),
+      ),
+    ]),
+  ].sort();
+}
 
 export const removeExtraRoutes = (
   root: string,
@@ -339,7 +409,12 @@ export const removeExtraRoutes = (
 export const removeExtraArtifacts = (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
-) => removeExtraArtifactsInScope(root, artifacts, EXTRA_ARTIFACT_GLOBS);
+) =>
+  removeExtraArtifactsFromTargets(
+    root,
+    artifacts,
+    discoverExtraArtifactTargets(root),
+  );
 
 /** Cached snapshot published by the contracts task in the root vite.config.ts. */
 export const CONTRACT_SNAPSHOT = ".cubby-tasks/contracts.json";

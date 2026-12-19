@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -14,14 +13,19 @@ import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   type ArtifactStampSpec,
+  computeArtifactStampDigest,
   verifyArtifactStamp,
   writeArtifactStamp,
 } from "../../../tools/lib/artifact-stamp.ts";
-import { CONTRACT_SNAPSHOT } from "./artifacts.ts";
+import {
+  CONTRACT_SNAPSHOT,
+  discoverExtraArtifactTargets,
+} from "./artifacts.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
-const PUBLISH_MANIFEST_REL = ".cubby-tasks/contracts-published-manifest.json";
-const PUBLISH_STAMP_REL = ".cubby-tasks/contracts-published-stamp.json";
+export const PUBLISH_MANIFEST_REL =
+  ".cubby-tasks/contracts-published-manifest.json";
+export const PUBLISH_STAMP_REL = ".cubby-tasks/contracts-published-stamp.json";
 
 const NOISE_DIRS = new Set([
   "node_modules",
@@ -122,65 +126,41 @@ function pruneNestedDirs(dirs: readonly string[]): string[] {
   return kept;
 }
 
-function walkMatchingFiles(
+function hashUtf8FilesFromDisk(
   root: string,
-  dirRel: string,
-  predicate: (rel: string, name: string) => boolean,
-  out: string[] = [],
-): string[] {
-  let entries;
-  try {
-    entries = readdirSync(resolve(root, dirRel), { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    const rel = `${dirRel}/${entry.name}`;
-    if (entry.isDirectory()) {
-      if (!NOISE_DIRS.has(entry.name)) {
-        walkMatchingFiles(root, rel, predicate, out);
-      }
-    } else if (predicate(rel, entry.name)) {
-      out.push(rel);
+  relFiles: readonly string[],
+): string | null {
+  const hash = createHash("sha256");
+  for (const file of relFiles) {
+    try {
+      const content = readFileSync(resolve(root, file), "utf8");
+      hash.update(file).update("\0").update(content).update("\0");
+    } catch {
+      return null;
     }
   }
-  return out;
+  return hash.digest("hex");
 }
 
-/**
- * Resolve every file currently matched by `EXTRA_ARTIFACT_GLOBS` in
- * `artifacts.ts` so stray generated files in retired nested directories always
- * invalidate the stamp and get pruned. Uses direct `readdirSync` walks instead
- * of `fs.globSync` for speed while matching the exact same file set.
- */
-export function discoverCleanupGlobTargets(root: string): string[] {
-  const implPrefix = "apps/web/src/lib/generated/route-page-impls/";
-  const routesPrefix = "apps/web/src/routes/_authenticated/";
-  return [
-    ...new Set([
-      ...walkMatchingFiles(
-        root,
-        "apps/web/src",
-        (rel, name) =>
-          name.endsWith(".gen.ts") ||
-          (rel.startsWith(implPrefix) &&
-            !rel.slice(implPrefix.length).includes("/") &&
-            name.endsWith(".gen.tsx")) ||
-          (rel.startsWith(routesPrefix) &&
-            rel.slice(routesPrefix.length).split("/").length <= 2 &&
-            name.endsWith(".tsx")),
-      ),
-      ...walkMatchingFiles(root, "packages/schemas/src", (_, name) =>
-        name.endsWith(".gen.ts"),
-      ),
-      ...walkMatchingFiles(root, "apps/apple/CubbyKit/Sources", (_, name) =>
-        name.endsWith(".gen.swift"),
-      ),
-      ...walkMatchingFiles(root, "apps/apple/Generated", (_, name) =>
-        name.endsWith(".swift"),
-      ),
-    ]),
-  ].sort();
+function buildPrePublishInputSpec(root: string): ArtifactStampSpec {
+  const recursiveTrees = pruneNestedDirs([".agents/skills", "docs/guide"]);
+  return {
+    scope: "contracts-publish-inputs",
+    repoRoot: root,
+    requiredFiles: [
+      resolve(root, "apps/web/generator/publish.ts"),
+      resolve(root, "apps/web/generator/artifacts.ts"),
+      resolve(root, "apps/web/generator/agent-prompts.ts"),
+      resolve(root, "apps/web/generator/playbooks.ts"),
+      resolve(root, "apps/web/generator/playbook-skills.ts"),
+      resolve(root, "tools/lib/artifact-stamp.ts"),
+    ],
+    trees: recursiveTrees.map((rel) => ({
+      root: resolve(root, rel),
+      skipDirs: NOISE_DIRS,
+      skipFile: (name: string) => name === ".DS_Store" || name.endsWith(".tmp"),
+    })),
+  };
 }
 
 /**
@@ -221,7 +201,7 @@ export function buildContractsPublishStampSpec(
     )
     .sort();
 
-  const cleanupTargets = discoverCleanupGlobTargets(root);
+  const cleanupTargets = discoverExtraArtifactTargets(root);
   const cleanupTargetsDigest = createHash("sha256")
     .update(cleanupTargets.join("\0"))
     .digest("hex");
@@ -331,6 +311,9 @@ export async function publishContracts(
     return { changed: [], removed: [], cached: true };
   }
 
+  const preInputSpec = buildPrePublishInputSpec(root);
+  const preInputDigest = computeArtifactStampDigest(preInputSpec, env);
+
   const [
     { renderAgentPromptArtifact },
     { removeExtraArtifacts, writeArtifacts },
@@ -365,12 +348,30 @@ export async function publishContracts(
     playbookCheckedTargets: playbooks.checkedTargets,
   });
 
-  // Guard against TOCTOU: stamp the exact `snapshotSha256` parsed from
-  // `rawBuffer` above without re-reading `contracts.json` from disk. If a
-  // concurrent writer replaced `contracts.json` mid-publish, the stamp records
-  // the consumed digest so the next invocation hashes the newer file, misses,
-  // and republishes it.
-  const nextSpec = buildContractsPublishStampSpec(root, { snapshotSha256 });
+  // Guard against TOCTOU across ALL consumed inputs: only commit the stamp if
+  // `contracts.json`, every consumed playbook Markdown file (including linked
+  // files like `README.md`), every checked link target, and static skill/guide
+  // trees still match what was consumed above. On any mid-flight change, remove
+  // the stamp so the next invocation fails closed and republishes.
+  const postInputDigest = computeArtifactStampDigest(preInputSpec, env);
+  const currentSnapshotSha256 = sha256File(resolve(root, CONTRACT_SNAPSHOT));
+  const currentPlaybookContentsDigest = hashUtf8FilesFromDisk(
+    root,
+    playbooks.inputFiles,
+  );
+  const allCheckedTargetsExist = playbooks.checkedTargets.every((rel) =>
+    existsSync(resolve(root, rel)),
+  );
+  const inputsUnchanged =
+    preInputDigest !== null &&
+    postInputDigest === preInputDigest &&
+    currentSnapshotSha256 === snapshotSha256 &&
+    currentPlaybookContentsDigest === playbooks.inputContentsDigest &&
+    allCheckedTargetsExist;
+
+  const nextSpec = inputsUnchanged
+    ? buildContractsPublishStampSpec(root, { snapshotSha256 })
+    : null;
   if (nextSpec) writeArtifactStamp(stampPath, nextSpec, env);
   else rmSync(stampPath, { force: true });
 

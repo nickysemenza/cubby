@@ -168,7 +168,7 @@ function hashTree(
  * toolchains, required files, and directory trees. Returns `null` when any
  * required input/output is missing, unreadable, or empty.
  */
-function computeArtifactStampDigest(
+export function computeArtifactStampDigest(
   spec: ArtifactStampSpec,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
@@ -302,6 +302,33 @@ function readPersistedStamp(stampPath: string): PersistedStamp | null {
 }
 
 /**
+ * Verifies a persisted stamp against `spec` and returns its verified digest,
+ * or `null` when missing, stale, or mismatched. Set `ignoreFresh: true` only
+ * when verifying inner prerequisite stamps during post-run certification under
+ * `CUBBY_FRESH=1` (outer readiness reads still enforce `CUBBY_FRESH`).
+ */
+export function readVerifiedArtifactStampDigest(
+  stampPath: string,
+  spec: ArtifactStampSpec,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { readonly ignoreFresh?: boolean } = {},
+): string | null {
+  if (!options.ignoreFresh && env.CUBBY_FRESH) return null;
+  const persisted = readPersistedStamp(stampPath);
+  if (
+    !persisted ||
+    persisted.scope !== spec.scope ||
+    persisted.repoRoot !== spec.repoRoot
+  ) {
+    return null;
+  }
+  const current = computeArtifactStampDigest(spec, env);
+  return current !== null && current === persisted.digest
+    ? persisted.digest
+    : null;
+}
+
+/**
  * Returns true only when the persisted stamp exists, matches schema/scope/root,
  * `CUBBY_FRESH` is unset, and every input/output stat digest matches exactly.
  */
@@ -310,17 +337,7 @@ export function verifyArtifactStamp(
   spec: ArtifactStampSpec,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (env.CUBBY_FRESH) return false;
-  const persisted = readPersistedStamp(stampPath);
-  if (
-    !persisted ||
-    persisted.scope !== spec.scope ||
-    persisted.repoRoot !== spec.repoRoot
-  ) {
-    return false;
-  }
-  const current = computeArtifactStampDigest(spec, env);
-  return current !== null && current === persisted.digest;
+  return readVerifiedArtifactStampDigest(stampPath, spec, env) !== null;
 }
 
 /**

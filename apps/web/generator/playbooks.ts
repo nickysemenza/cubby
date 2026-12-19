@@ -39,6 +39,8 @@ interface PlaybookBundle {
   readonly files: Readonly<Record<string, string>>;
   /** Every repository Markdown file whose contents were read (including linked files like `README.md`). */
   readonly inputFiles: readonly string[];
+  /** SHA-256 over the exact raw Markdown contents consumed from `inputFiles` (prevents TOCTOU). */
+  readonly inputContentsDigest: string;
   /** Non-content link targets whose existence `localTargets` verified (e.g. directories or non-Markdown files). */
   readonly checkedTargets: readonly string[];
 }
@@ -290,15 +292,31 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
   });
 
   const inputFiles = [...sources.keys()].sort((a, b) => a.localeCompare(b));
+  const inputContentsHash = createHash("sha256");
+  for (const file of inputFiles) {
+    inputContentsHash
+      .update(file)
+      .update("\0")
+      .update(sources.get(file) ?? "")
+      .update("\0");
+  }
+  const inputContentsDigest = inputContentsHash.digest("hex");
   const existenceTargets = [...checkedTargets]
     .filter((target) => !sources.has(target))
     .sort((a, b) => a.localeCompare(b));
-  return { skills, files, inputFiles, checkedTargets: existenceTargets };
+  return {
+    skills,
+    files,
+    inputFiles,
+    inputContentsDigest,
+    checkedTargets: existenceTargets,
+  };
 }
 
 export async function renderPlaybookArtifact(root: string): Promise<{
   readonly artifact: EntityArtifacts;
   readonly inputFiles: readonly string[];
+  readonly inputContentsDigest: string;
   readonly checkedTargets: readonly string[];
 }> {
   const bundle = await collectPlaybooks(root);
@@ -317,6 +335,7 @@ export async function renderPlaybookArtifact(root: string): Promise<{
       }),
     },
     inputFiles: bundle.inputFiles,
+    inputContentsDigest: bundle.inputContentsDigest,
     checkedTargets: bundle.checkedTargets,
   };
 }

@@ -20,6 +20,18 @@ import {
   writeArtifactStamp,
 } from "./lib/artifact-stamp.ts";
 import {
+  PUBLISH_MANIFEST_REL,
+  PUBLISH_STAMP_REL,
+  buildContractsPublishStampSpec,
+  publishContracts,
+} from "../apps/web/generator/publish.ts";
+import {
+  EXTRA_ARTIFACT_GLOBS,
+  discoverExtraArtifactTargets,
+  generatedHeader,
+} from "../apps/web/generator/artifacts.ts";
+import {
+  buildCaptureWebStampSpec,
   buildPrepareWebStampSpec,
   buildWasmKeysStampSpec,
   buildWasmValidatedStampSpec,
@@ -390,20 +402,25 @@ test("artifact stamp invalidates on missing, edited, backdated, extra, env, tool
 
 test("buildPrepareWebStampSpec fails closed when wasm-roots.json is absent or invalid", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-prepare-spec-"));
-  t.onTestFinished(() =>
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
-  );
+  const externalCrate = mkdtempSync(join(tmpdir(), "cubby-ext-spec-"));
+  t.onTestFinished(() => {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(externalCrate, { recursive: true, force: true, maxRetries: 5 });
+  });
   assert.equal(buildPrepareWebStampSpec(root), null);
-  mkdirSync(join(root, ".cubby-tasks"), { recursive: true });
+  createSyntheticPrepareWebCheckout(root);
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
   writeFileSync(join(root, ".cubby-tasks/wasm-roots.json"), "{bad");
-  assert.equal(buildPrepareWebStampSpec(root), null);
+  assert.equal(buildPrepareWebStampSpec(root, env), null);
+  writeFileSync(join(externalCrate, "Cargo.toml"), '[package]\nname = "ext"\n');
   writeFileSync(
     join(root, ".cubby-tasks/wasm-roots.json"),
-    JSON.stringify([join(root, "crates/cubby-capture"), "/tmp/external-crate"]),
+    JSON.stringify([join(root, "crates/cubby-capture"), externalCrate]),
   );
-  const spec = buildPrepareWebStampSpec(root);
+  certifySyntheticInnerStamps(root, env);
+  const spec = buildPrepareWebStampSpec(root, env);
   assert.ok(spec);
-  assert.ok(spec.trees.some((tree) => tree.root === "/tmp/external-crate"));
+  assert.ok(spec.trees.some((tree) => tree.root === externalCrate));
 });
 
 test("normalizeEnsureEnv strips only pnpm's injected NODE_PATH ESM hook from NODE_OPTIONS", () => {
@@ -540,8 +557,60 @@ function createSyntheticPrepareWebCheckout(root: string): void {
     "apps/web/src/lib/public-manual-pickup.ts",
     "export const publicManualIdentity = {};\n",
   );
+  write("Cargo.lock", "version = 4\n");
+  write("apps/web/DESIGN.md", "# Design\n");
+  write("README.md", "# Cubby\n");
+  for (const rel of [
+    "apps/web/generator/publish.ts",
+    "apps/web/generator/artifacts.ts",
+    "apps/web/generator/agent-prompts.ts",
+    "apps/web/generator/playbooks.ts",
+    "apps/web/generator/playbook-skills.ts",
+    "tools/ensure.ts",
+    "tools/wasm.ts",
+    "tools/rust-fingerprint.ts",
+    "tools/lib/tree-digest.ts",
+    "tools/lib/artifact-stamp.ts",
+  ]) {
+    write(rel, "// stub\n");
+  }
+  const fakeRustc = join(root, ".fake-toolchain/bin/rustc");
+  mkdirSync(dirname(fakeRustc), { recursive: true });
+  writeFileSync(fakeRustc, "#!/bin/sh\necho 1.85.0\n");
+  chmodSync(fakeRustc, 0o755);
+  write(
+    ".cubby-tasks/wasm-toolchain.json",
+    `${JSON.stringify({ rustcBinary: fakeRustc })}\n`,
+  );
+  write(
+    ".cubby-tasks/contracts-published-manifest.json",
+    `${JSON.stringify({
+      artifactPaths: [
+        "apps/web/src/routeTree.gen.ts",
+        "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+        "apps/web/src/server/generated/playbooks.gen.ts",
+        "apps/web/src/entity/generated/entity-routes.gen.ts",
+      ],
+      outputDirs: [
+        "apps/web/src",
+        "apps/web/src/server/ai/policy/prompts",
+        "apps/web/src/server/generated",
+        "apps/web/src/entity/generated",
+      ],
+      playbookInputFiles: [
+        ".agents/skills/purchase-import/SKILL.md",
+        "README.md",
+      ],
+      playbookCheckedTargets: ["apps/web/DESIGN.md"],
+    })}\n`,
+  );
   write("crates/cubby-capture/src/lib.rs", "pub fn capture() {}\n");
   write(".agents/skills/purchase-import/SKILL.md", "# Purchase import\n");
+  write("packages/wasm/capture-web/cubby_capture.js", "export default {};\n");
+  // Valid minimal WebAssembly binary (\0asm v1).
+  const minimalWasm = Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  ]);
   for (const [dir, file] of [
     ["capture-web", "cubby_capture_bg.wasm"],
     ["capture", "cubby_capture_bg.wasm"],
@@ -550,8 +619,42 @@ function createSyntheticPrepareWebCheckout(root: string): void {
     ["html", "cubby_html_bg.wasm"],
     ["cookbook", "recipebridge_cookbook_bg.wasm"],
   ]) {
-    write(`packages/wasm/${dir}/${file}`, "wasm-bytes");
+    const abs = join(root, `packages/wasm/${dir}/${file}`);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, minimalWasm);
   }
+}
+
+function certifySyntheticInnerStamps(
+  root: string,
+  env: NodeJS.ProcessEnv,
+): void {
+  const keysSpec = buildWasmKeysStampSpec(root, env);
+  assert.ok(keysSpec);
+  assert.equal(
+    writeArtifactStamp(
+      join(root, ".cubby-tasks/wasm-keys-stamp.json"),
+      keysSpec,
+      env,
+    ),
+    true,
+  );
+  const validatedSpec = buildWasmValidatedStampSpec(root);
+  assert.ok(validatedSpec);
+  assert.equal(
+    writeArtifactStamp(
+      join(root, ".cubby-tasks/wasm-validated-stamp.json"),
+      validatedSpec,
+      env,
+    ),
+    true,
+  );
+  const contractsSpec = buildContractsPublishStampSpec(root);
+  assert.ok(contractsSpec);
+  assert.equal(
+    writeArtifactStamp(join(root, PUBLISH_STAMP_REL), contractsSpec, env),
+    true,
+  );
 }
 
 test("buildPrepareWebStampSpec invalidates on every real generator/WASM input and hits on leaf UI/domain edits", (t) => {
@@ -564,14 +667,14 @@ test("buildPrepareWebStampSpec invalidates on every real generator/WASM input an
   const stampPath = join(root, ".cubby-tasks/web-ready.json");
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
   const writeStamp = () => {
+    certifySyntheticInnerStamps(root, env);
     const spec = buildPrepareWebStampSpec(root, env);
     assert.ok(spec);
     assert.equal(writeArtifactStamp(stampPath, spec, env), true);
   };
   const isHit = () => {
     const spec = buildPrepareWebStampSpec(root, env);
-    assert.ok(spec);
-    return verifyArtifactStamp(stampPath, spec, env);
+    return spec !== null && verifyArtifactStamp(stampPath, spec, env);
   };
 
   writeStamp();
@@ -916,6 +1019,144 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
   );
   assert.equal(ciRun.cached, false);
   assert.equal(calls, 2);
+
+  // TOCTOU: mutating a Rust source file mid-flight during computeKeys leaves
+  // wasm-keys uncertified (no stamp written), so the next call misses.
+  rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"), { force: true });
+  const rustSrc = join(root, "crates/cubby-capture/src/lib.rs");
+  const midFlightRun = await ensureWasmKeys(
+    root,
+    ordinaryEnv,
+    async (baseEnv) => {
+      const result = await computeKeys(baseEnv);
+      write(rustSrc, "pub fn capture_mutated_mid_flight() {}\n");
+      return result;
+    },
+  );
+  assert.equal(midFlightRun.cached, false);
+  assert.equal(
+    existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
+    false,
+    "Mid-flight Rust mutation must prevent certifying wasm-keys stamp",
+  );
+  const afterMidFlight = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
+  assert.equal(afterMidFlight.cached, false);
+  assert.equal(
+    existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
+    true,
+  );
+  assert.equal(
+    (await ensureWasmKeys(root, ordinaryEnv, computeKeys)).cached,
+    true,
+  );
+});
+
+test("outer readiness stamps (prepare-web and capture-web) require valid inner prerequisite stamps", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-outer-readiness-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  createSyntheticPrepareWebCheckout(root);
+
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
+  const webReadyStamp = join(root, ".cubby-tasks/web-ready.json");
+  const captureReadyStamp = join(root, ".cubby-tasks/capture-web-ready.json");
+  const fakeRustc = join(root, ".fake-toolchain/bin/rustc");
+  const cargoLock = join(root, "Cargo.lock");
+  const designMd = join(root, "apps/web/DESIGN.md");
+  const captureWasm = join(
+    root,
+    "packages/wasm/capture-web/cubby_capture_bg.wasm",
+  );
+  const cookbookWasm = join(
+    root,
+    "packages/wasm/cookbook/recipebridge_cookbook_bg.wasm",
+  );
+
+  // Without inner stamps certified, outer readiness refuses to build a spec
+  // (cannot falsely hit AND cannot be certified post-run).
+  assert.equal(buildPrepareWebStampSpec(root, env), null);
+  assert.equal(buildCaptureWebStampSpec(root, env), null);
+
+  const certifyOuter = () => {
+    certifySyntheticInnerStamps(root, env);
+    const webSpec = buildPrepareWebStampSpec(root, env);
+    const capSpec = buildCaptureWebStampSpec(root, env);
+    assert.ok(webSpec);
+    assert.ok(capSpec);
+    assert.equal(writeArtifactStamp(webReadyStamp, webSpec, env), true);
+    assert.equal(writeArtifactStamp(captureReadyStamp, capSpec, env), true);
+  };
+  const webHit = () => {
+    const spec = buildPrepareWebStampSpec(root, env);
+    return spec !== null && verifyArtifactStamp(webReadyStamp, spec, env);
+  };
+  const capHit = () => {
+    const spec = buildCaptureWebStampSpec(root, env);
+    return spec !== null && verifyArtifactStamp(captureReadyStamp, spec, env);
+  };
+
+  certifyOuter();
+  assert.equal(webHit(), true);
+  assert.equal(capHit(), true);
+
+  // 1. Removing the active compiler binary invalidates both outer stamps.
+  rmSync(fakeRustc);
+  assert.equal(webHit(), false);
+  assert.equal(capHit(), false);
+  writeFileSync(fakeRustc, "#!/bin/sh\necho 1.85.0\n");
+  chmodSync(fakeRustc, 0o755);
+
+  // 2. Removing Cargo.lock invalidates both outer stamps.
+  certifyOuter();
+  rmSync(cargoLock);
+  assert.equal(webHit(), false);
+  assert.equal(capHit(), false);
+  writeFileSync(cargoLock, "version = 4\n");
+
+  // 3. Removing a checked playbook target (apps/web/DESIGN.md) invalidates prepare-web.
+  certifyOuter();
+  rmSync(designMd);
+  assert.equal(webHit(), false);
+  writeFileSync(designMd, "# Design\n");
+
+  // 4. Replacing a .wasm binary after validation (even same-length with backdated
+  // mtime) invalidates prepare-web (and capture-web for cubby_capture_bg.wasm).
+  const validWasmA = Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x61,
+  ]);
+  const validWasmB = Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x62,
+  ]);
+  writeFileSync(cookbookWasm, validWasmA);
+  utimesSync(cookbookWasm, 1_700_000_000, 1_700_000_000);
+  writeFileSync(captureWasm, validWasmA);
+  utimesSync(captureWasm, 1_700_000_000, 1_700_000_000);
+  certifyOuter();
+  assert.equal(webHit(), true);
+  assert.equal(capHit(), true);
+
+  writeFileSync(cookbookWasm, validWasmB);
+  utimesSync(cookbookWasm, 1_700_000_000, 1_700_000_000);
+  assert.equal(webHit(), false);
+
+  certifyOuter();
+  writeFileSync(captureWasm, validWasmB);
+  utimesSync(captureWasm, 1_700_000_000, 1_700_000_000);
+  assert.equal(webHit(), false);
+  assert.equal(capHit(), false);
+
+  // 5. Missing any single inner stamp prevents certifying the outer stamp.
+  certifyOuter();
+  rmSync(join(root, PUBLISH_STAMP_REL));
+  assert.equal(buildPrepareWebStampSpec(root, env), null);
+  certifyOuter();
+  rmSync(join(root, ".cubby-tasks/wasm-validated-stamp.json"));
+  assert.equal(buildPrepareWebStampSpec(root, env), null);
+  certifyOuter();
+  rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"));
+  assert.equal(buildPrepareWebStampSpec(root, env), null);
+  assert.equal(buildCaptureWebStampSpec(root, env), null);
 });
 
 test("ensureWasmValidated stamps the exact validated bytes instead of re-reading mutated disk files (TOCTOU)", async (t) => {
@@ -973,13 +1214,6 @@ test("ensureWasmValidated stamps the exact validated bytes instead of re-reading
 });
 
 test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on snapshot, skill, missing, edited, extra, or CUBBY_FRESH changes", async (t) => {
-  const {
-    buildContractsPublishStampSpec,
-    discoverCleanupGlobTargets,
-    publishContracts,
-  } = await import("../apps/web/generator/publish.ts");
-  const { EXTRA_ARTIFACT_GLOBS, generatedHeader } =
-    await import("../apps/web/generator/artifacts.ts");
   const { PLAYBOOK_SKILLS } =
     await import("../apps/web/generator/playbook-skills.ts");
   const root = mkdtempSync(join(tmpdir(), "cubby-publish-stamp-"));
@@ -1134,13 +1368,18 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   );
 
   // 11. Stray generated files in retired nested schema/Apple directories
-  // matched by EXTRA_ARTIFACT_GLOBS invalidate the stamp and get pruned.
+  // (including under dist/ and target/ subdirs) matched by EXTRA_ARTIFACT_GLOBS
+  // invalidate the stamp and get pruned via shared discovery.
   const retiredSchemaRel = "packages/schemas/src/generated/retired/old.gen.ts";
+  const retiredDistRel = "packages/schemas/src/generated/dist/old.gen.ts";
+  const retiredTargetRel = "apps/web/src/entity/generated/target/old.gen.ts";
   const retiredAppleRel = "apps/apple/Generated/Retired/Old.swift";
   write(retiredSchemaRel, `${generatedHeader}export const old = 1;\n`);
+  write(retiredDistRel, `${generatedHeader}export const oldDist = 1;\n`);
+  write(retiredTargetRel, `${generatedHeader}export const oldTarget = 1;\n`);
   write(retiredAppleRel, `${generatedHeader}public enum Old {}\n`);
   assert.deepEqual(
-    discoverCleanupGlobTargets(root),
+    discoverExtraArtifactTargets(root),
     [
       ...new Set(
         globSync([...EXTRA_ARTIFACT_GLOBS], { cwd: root }).map((rel) =>
@@ -1152,13 +1391,16 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   const afterRetired = await publishContracts(root, {});
   assert.equal(afterRetired.cached, false);
   assert.ok(afterRetired.removed.includes(retiredSchemaRel));
+  assert.ok(afterRetired.removed.includes(retiredDistRel));
+  assert.ok(afterRetired.removed.includes(retiredTargetRel));
   assert.ok(afterRetired.removed.includes(retiredAppleRel));
   assert.equal(existsSync(join(root, retiredSchemaRel)), false);
+  assert.equal(existsSync(join(root, retiredDistRel)), false);
+  assert.equal(existsSync(join(root, retiredTargetRel)), false);
   assert.equal(existsSync(join(root, retiredAppleRel)), false);
 
-  // 12. TOCTOU: if contracts.json changes mid-publish after readSnapshot,
-  // the stamp records the consumed bytes (not the unread newer bytes), so
-  // the next publish misses and publishes the newer snapshot.
+  // 12. TOCTOU on contracts.json: mid-publish snapshot mutation leaves stamp
+  // uncertified so the next publish misses and publishes the newer snapshot.
   const snapshotA = JSON.stringify([
     {
       relativePath: artifactRel,
@@ -1187,6 +1429,11 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
     createHash("sha256").update(snapshotA).digest("hex"),
   );
   assert.equal(
+    existsSync(join(root, PUBLISH_STAMP_REL)),
+    false,
+    "Mid-flight contracts.json edit must leave contracts stamp uncertified",
+  );
+  assert.equal(
     readFileSync(join(root, artifactRel), "utf8"),
     `${generatedHeader}export const sample = 4;\n`,
   );
@@ -1196,4 +1443,39 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
     readFileSync(join(root, artifactRel), "utf8"),
     `${generatedHeader}export const sample = 5;\n`,
   );
+
+  // 13. TOCTOU on linked README.md: mutating README.md mid-flight during
+  // publishContracts leaves the stamp uncertified so the next call misses and
+  // updates playbooks.gen.ts with the newer README content.
+  write("README.md", "# Cubby README v3\n");
+  const midFlightReadmeRun = await publishContracts(
+    root,
+    {},
+    {
+      onAfterReadSnapshot: () => {
+        write("README.md", "# Cubby README v4\n");
+      },
+    },
+  );
+  assert.equal(midFlightReadmeRun.cached, false);
+  assert.equal(
+    existsSync(join(root, PUBLISH_STAMP_REL)),
+    false,
+    "Mid-flight README.md edit must leave contracts stamp uncertified",
+  );
+  const afterMidFlightReadme = await publishContracts(root, {});
+  assert.equal(afterMidFlightReadme.cached, false);
+  assert.ok(
+    afterMidFlightReadme.changed.includes(
+      "apps/web/src/server/generated/playbooks.gen.ts",
+    ),
+  );
+  assert.ok(
+    readFileSync(
+      join(root, "apps/web/src/server/generated/playbooks.gen.ts"),
+      "utf8",
+    ).includes("Cubby README v4"),
+  );
+  assert.equal((await publishContracts(root, {})).cached, true);
+  assert.ok(existsSync(join(root, PUBLISH_MANIFEST_REL)));
 });

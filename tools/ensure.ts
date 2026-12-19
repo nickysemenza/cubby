@@ -14,7 +14,14 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+  PUBLISH_MANIFEST_REL,
+  PUBLISH_STAMP_REL,
+  buildContractsPublishStampSpec,
+} from "../apps/web/generator/publish.ts";
+import {
   type ArtifactStampSpec,
+  computeArtifactStampDigest,
+  readVerifiedArtifactStampDigest,
   verifyArtifactStamp,
   writeArtifactStamp,
 } from "./lib/artifact-stamp.ts";
@@ -215,6 +222,17 @@ function cargoTrees(root: string, externalRoots: readonly string[]) {
   }));
 }
 
+function verifyInnerPrerequisiteStamp(
+  stampPath: string,
+  spec: ArtifactStampSpec | null,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (!spec) return null;
+  return readVerifiedArtifactStampDigest(stampPath, spec, env, {
+    ignoreFresh: true,
+  });
+}
+
 export function buildPrepareWebStampSpec(
   root = ROOT,
   env: NodeJS.ProcessEnv = process.env,
@@ -223,6 +241,31 @@ export function buildPrepareWebStampSpec(
   const rootsFile = join(tasksDir, "wasm-roots.json");
   const externalRoots = readExternalCargoRoots(rootsFile, root);
   if (externalRoots === null) return null;
+
+  // Outer readiness may only hit (or be certified post-run) when every inner
+  // prerequisite stamp is currently valid on disk.
+  const wasmKeysStamp = join(tasksDir, "wasm-keys-stamp.json");
+  const wasmValidatedStamp = join(tasksDir, "wasm-validated-stamp.json");
+  const contractsStamp = join(root, PUBLISH_STAMP_REL);
+  const wasmKeysDigest = verifyInnerPrerequisiteStamp(
+    wasmKeysStamp,
+    buildWasmKeysStampSpec(root, env),
+    env,
+  );
+  const wasmValidatedDigest = verifyInnerPrerequisiteStamp(
+    wasmValidatedStamp,
+    buildWasmValidatedStampSpec(root),
+    env,
+  );
+  const contractsPublishedDigest = verifyInnerPrerequisiteStamp(
+    contractsStamp,
+    buildContractsPublishStampSpec(root),
+    env,
+  );
+  if (!wasmKeysDigest || !wasmValidatedDigest || !contractsPublishedDigest) {
+    return null;
+  }
+
   const wasmModules =
     root === ROOT
       ? WASM_MODULE_FILES
@@ -232,6 +275,11 @@ export function buildPrepareWebStampSpec(
   return {
     scope: "prepare-web",
     repoRoot: root,
+    meta: {
+      wasmKeysDigest,
+      wasmValidatedDigest,
+      contractsPublishedDigest,
+    },
     envNames: [
       "CI",
       "ImageVersion",
@@ -284,6 +332,11 @@ export function buildPrepareWebStampSpec(
       join(tasksDir, "capture-web.key"),
       join(tasksDir, "wasm.key"),
       rootsFile,
+      join(tasksDir, "wasm-toolchain.json"),
+      wasmKeysStamp,
+      wasmValidatedStamp,
+      contractsStamp,
+      join(root, PUBLISH_MANIFEST_REL),
       join(root, "apps/web/src/routeTree.gen.ts"),
       join(
         root,
@@ -425,19 +478,14 @@ export function buildPrepareWebStampSpec(
   };
 }
 
-export function buildWasmKeysStampSpec(
-  root = ROOT,
-  env: NodeJS.ProcessEnv = process.env,
-): ArtifactStampSpec | null {
-  const tasksDir = join(root, ".cubby-tasks");
-  const rootsFile = join(tasksDir, "wasm-roots.json");
-  const toolchainFile = join(tasksDir, "wasm-toolchain.json");
-  const externalRoots = readExternalCargoRoots(rootsFile, root);
-  if (externalRoots === null) return null;
-  const toolchain = readWasmToolchainMeta(toolchainFile);
-  if (toolchain === null) return null;
+function buildWasmKeysInputSpec(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  externalRoots: readonly string[],
+  rustcBinary: string | null,
+): ArtifactStampSpec {
   return {
-    scope: "wasm-keys",
+    scope: "wasm-keys-inputs",
     repoRoot: root,
     envNames: ["CI", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
     envPatterns: RUST_ENV_PATTERNS,
@@ -455,13 +503,39 @@ export function buildWasmKeysStampSpec(
       join(root, "tools/rust-fingerprint.ts"),
       join(root, "tools/lib/tree-digest.ts"),
       join(root, "tools/lib/artifact-stamp.ts"),
+      ...(rustcBinary ? [rustcBinary] : []),
+    ],
+    trees: cargoTrees(root, externalRoots),
+  };
+}
+
+export function buildWasmKeysStampSpec(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): ArtifactStampSpec | null {
+  const tasksDir = join(root, ".cubby-tasks");
+  const rootsFile = join(tasksDir, "wasm-roots.json");
+  const toolchainFile = join(tasksDir, "wasm-toolchain.json");
+  const externalRoots = readExternalCargoRoots(rootsFile, root);
+  if (externalRoots === null) return null;
+  const toolchain = readWasmToolchainMeta(toolchainFile);
+  if (toolchain === null) return null;
+  const inputSpec = buildWasmKeysInputSpec(
+    root,
+    env,
+    externalRoots,
+    toolchain.rustcBinary,
+  );
+  return {
+    ...inputSpec,
+    scope: "wasm-keys",
+    requiredFiles: [
+      ...(inputSpec.requiredFiles ?? []),
       join(tasksDir, "capture-web.key"),
       join(tasksDir, "wasm.key"),
       rootsFile,
       toolchainFile,
-      ...(toolchain.rustcBinary ? [toolchain.rustcBinary] : []),
     ],
-    trees: cargoTrees(root, externalRoots),
   };
 }
 
@@ -518,13 +592,36 @@ export function buildCaptureWebStampSpec(
   const rootsFile = join(tasksDir, "wasm-roots.json");
   const externalRoots = readExternalCargoRoots(rootsFile, root);
   if (externalRoots === null) return null;
+
+  // Outer readiness requires a currently valid `wasm-keys` inner stamp and a
+  // valid capture-web WASM binary whose exact bytes are bound into the stamp.
+  const wasmKeysStamp = join(tasksDir, "wasm-keys-stamp.json");
+  const wasmKeysDigest = verifyInnerPrerequisiteStamp(
+    wasmKeysStamp,
+    buildWasmKeysStampSpec(root, env),
+    env,
+  );
+  if (!wasmKeysDigest) return null;
+
   const captureModule =
     root === ROOT
       ? CAPTURE_WEB_MODULE_FILE
       : join(root, CAPTURE_WEB_MODULE_FILE.slice(ROOT.length + 1));
+  let captureModuleBytes: Buffer;
+  try {
+    captureModuleBytes = readFileSync(captureModule);
+  } catch {
+    return null;
+  }
+  if (!WebAssembly.validate(captureModuleBytes)) return null;
+  const captureWebWasmSha256 = hashWasmBuffers([
+    [captureModule, captureModuleBytes],
+  ]);
+
   return {
     scope: "capture-web",
     repoRoot: root,
+    meta: { wasmKeysDigest, captureWebWasmSha256 },
     envNames: ["CI", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
     envPatterns: RUST_ENV_PATTERNS,
     envExclude: RUST_ENV_EXCLUDE,
@@ -543,6 +640,8 @@ export function buildCaptureWebStampSpec(
       join(root, "tools/lib/artifact-stamp.ts"),
       join(tasksDir, "capture-web.key"),
       rootsFile,
+      join(tasksDir, "wasm-toolchain.json"),
+      wasmKeysStamp,
       captureModule,
       join(root, "packages/wasm/capture-web/cubby_capture.js"),
     ],
@@ -559,18 +658,18 @@ export function buildCaptureWebStampSpec(
 
 function stampConfigForTarget(name: string): {
   stampPath: string;
-  buildSpec: () => ArtifactStampSpec | null;
+  buildSpec: (env: NodeJS.ProcessEnv) => ArtifactStampSpec | null;
 } | null {
   if (name === "prepare-web") {
     return {
       stampPath: WEB_READY_STAMP,
-      buildSpec: () => buildPrepareWebStampSpec(ROOT, process.env),
+      buildSpec: (env) => buildPrepareWebStampSpec(ROOT, env),
     };
   }
   if (name === "capture-web") {
     return {
       stampPath: CAPTURE_WEB_READY_STAMP,
-      buildSpec: () => buildCaptureWebStampSpec(ROOT, process.env),
+      buildSpec: (env) => buildCaptureWebStampSpec(ROOT, env),
     };
   }
   return null;
@@ -590,7 +689,7 @@ async function runTarget(name: string, force = false) {
     const stampConfig = stampConfigForTarget(name);
     const stampEnv = normalizeEnsureEnv(process.env);
     if (stampConfig && !force && !process.env.CUBBY_FRESH) {
-      const spec = stampConfig.buildSpec();
+      const spec = stampConfig.buildSpec(stampEnv);
       if (spec && verifyArtifactStamp(stampConfig.stampPath, spec, stampEnv)) {
         return true;
       }
@@ -605,7 +704,7 @@ async function runTarget(name: string, force = false) {
     );
     if (status !== 0) throw new Error(`vp run ${name} exited with ${status}`);
     if (stampConfig) {
-      const spec = stampConfig.buildSpec();
+      const spec = stampConfig.buildSpec(stampEnv);
       if (spec) writeArtifactStamp(stampConfig.stampPath, spec, stampEnv);
       else rmSync(stampConfig.stampPath, { force: true });
     }
@@ -647,6 +746,16 @@ export async function ensureWasmKeys(
   if (existingSpec && verifyArtifactStamp(stampPath, existingSpec, stampEnv)) {
     return { cached: true };
   }
+  const preExternalRoots = readExternalCargoRoots(rootsFile, root) ?? [];
+  const preRustcBinary =
+    readWasmToolchainMeta(toolchainFile)?.rustcBinary ?? null;
+  const preInputSpec = buildWasmKeysInputSpec(
+    root,
+    stampEnv,
+    preExternalRoots,
+    preRustcBinary,
+  );
+  const preInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
   const resolveKeys =
     computeKeys ?? (await import("./wasm.ts")).wasmArtifactKeys;
   mkdirSync(tasksDir, { recursive: true });
@@ -656,7 +765,13 @@ export async function ensureWasmKeys(
   }
   writeAtomicIfChanged(rootsFile, `${JSON.stringify(localRoots)}\n`);
   writeAtomicIfChanged(toolchainFile, `${JSON.stringify({ rustcBinary })}\n`);
-  const nextSpec = buildWasmKeysStampSpec(root, stampEnv);
+  // Guard against TOCTOU: if any Rust/Cargo/toolchain input mutated mid-flight
+  // while computing keys, leave the stamp uncertified so the next call misses.
+  const postInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
+  const nextSpec =
+    preInputDigest !== null && postInputDigest === preInputDigest
+      ? buildWasmKeysStampSpec(root, stampEnv)
+      : null;
   if (nextSpec) writeArtifactStamp(stampPath, nextSpec, stampEnv);
   else rmSync(stampPath, { force: true });
   return { cached: false };
