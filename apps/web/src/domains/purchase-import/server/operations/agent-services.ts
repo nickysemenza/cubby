@@ -347,7 +347,7 @@ export function agentModelTurn(
   ctx: HostContext,
   rawRunId: string,
   input: { generation: string; request: z.JSONType; recovery?: "unknown" },
-  send: (warm: () => void) => Promise<Response>,
+  send: (warm: () => boolean) => Promise<Response>,
   fence: (db: Database) => Promise<void>,
 ): Promise<Response> {
   return withHostDatabase(env, ctx, async (db, service) => {
@@ -355,10 +355,12 @@ export function agentModelTurn(
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     function warmPrivateCapture() {
-      if (scope.public.purpose !== "purchase_repair") return;
+      if (scope.public.purpose !== "purchase_repair") return false;
       const repair = purchaseRepairRunInput.safeParse(scope.repairInput).data;
-      if (repair?.allowedOrigins.length && !publicResearchScope(repair))
-        ctx.waitUntil(warmCaptureCommands(scope.actorUserId));
+      if (!repair?.allowedOrigins.length || publicResearchScope(repair))
+        return false;
+      ctx.waitUntil(warmCaptureCommands(scope.actorUserId));
+      return true;
     }
     return withExternalOAuthMember(
       async () => scope.ledgerPartyId,

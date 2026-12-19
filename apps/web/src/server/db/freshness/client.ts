@@ -26,16 +26,19 @@ export const getCaptureCommandPort = (userId: string) =>
 // Overlap cold object startup with inference. Only the post-commit
 // notification may advance the revision or cause a browser claim.
 export async function warmCaptureCommands(userId: string) {
+  const start = Date.now();
   try {
     const port = getCaptureCommandPort(userId);
     if (!port) return;
-    const start = Date.now();
     await boundedRpc(() => port.warmCaptureCommands());
     log.info("Capture notification service ready", {
       warmupMs: Date.now() - start,
     });
   } catch (error) {
-    log.warn("Capture notification warmup failed", { error });
+    log.warn("Capture notification warmup failed", {
+      warmupMs: Date.now() - start,
+      error,
+    });
   }
 }
 
