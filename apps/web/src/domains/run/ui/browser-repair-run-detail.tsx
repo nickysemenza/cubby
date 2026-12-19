@@ -1060,15 +1060,24 @@ export function BrowserRepairRunView({
     setLocalOutcomesOverride(new Map());
   }, [proposal?.proposalId]);
 
+  // Consecutive reads can arrive between two updates of the same stage.
+  const pendingPage = browserState?.browserCommands?.find(
+    (command) => command.status === "pending",
+  )?.pageRef;
+  const waitingForCommand =
+    (stage === "waiting_for_chrome" &&
+      !browserState?.browserCommands?.some(
+        (command) => command.status === "claimed",
+      )) ||
+    (pendingPage &&
+      (stage === "analyzing" || stage === "inspecting_cubby" || !stage));
+  const wakeTarget =
+    waitingForCommand && run.status === "running" && chromeStatus?.connected
+      ? (pendingPage ?? run.publicId)
+      : undefined;
   useEffect(() => {
-    if (
-      run.status === "running" &&
-      stage === "waiting_for_chrome" &&
-      chromeStatus?.connected
-    ) {
-      void wakeChromeAgentCommands();
-    }
-  }, [run.status, stage, chromeStatus?.connected]);
+    if (wakeTarget) void wakeChromeAgentCommands();
+  }, [wakeTarget]);
 
   const canImportBoundOrder = Boolean(
     chromeStatus?.connected &&
