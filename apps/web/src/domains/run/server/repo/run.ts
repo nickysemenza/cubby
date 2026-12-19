@@ -766,6 +766,8 @@ export const runScaffold = listScaffold("run", runTable, {
           OR (${runTable.purpose} = ${runPurpose.enum.purchase_repair} AND ${runTable.input}->>'publicResearch' = 'true')
           OR ${runTable.input}->>'kind' = ANY(${textArrayParam(runPhraseInputKinds)})
         THEN ${runTable.input}
+        WHEN ${runTable.purpose} = ${runPurpose.enum.purchase_repair}
+        THEN jsonb_build_object('mode', ${runTable.input}->>'mode')
       END`,
     },
   },

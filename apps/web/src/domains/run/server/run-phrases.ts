@@ -312,6 +312,11 @@ export function runWhatLine(
     const photos = photoCount(row.input);
     return photos ? `${plural(photos, "photo")} in one batch` : null;
   }
+  if (
+    purpose === "purchase_repair" &&
+    z.object({ mode: z.literal("investigate") }).safeParse(row.input).success
+  )
+    return "Pi gathers evidence and reports findings for review. Nothing is applied automatically.";
   return purpose ? RUN_KINDS[purpose].description : null;
 }
 
