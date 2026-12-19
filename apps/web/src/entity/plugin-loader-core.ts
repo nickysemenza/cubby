@@ -8,6 +8,29 @@ export type RawEntityPluginLoader = (
 let pluginLoader: RawEntityPluginLoader | undefined;
 const loadedPlugins = new Map<Entity, { readonly entity: Entity }>();
 const inFlightPlugins = new Map<Entity, Promise<{ readonly entity: Entity }>>();
+const pluginPreloaders = new Map<Entity, () => Promise<unknown>>();
+const preloadedDetailSummaries = new Map<Entity, unknown>();
+
+/** Registers an eager chunk preloader invoked when `preloadEntityWebPlugin` runs. */
+export function registerEntityPluginPreloader(
+  entity: Entity,
+  preload: () => Promise<unknown>,
+): void {
+  pluginPreloaders.set(entity, preload);
+}
+
+/** Records a resolved detail summary component so first render skips Suspense. */
+export function registerPreloadedDetailSummary(
+  entity: Entity,
+  component: unknown,
+): void {
+  preloadedDetailSummaries.set(entity, component);
+}
+
+/** Returns a preloaded detail summary component when already resolved. */
+export function getPreloadedDetailSummary(entity: Entity): unknown {
+  return preloadedDetailSummaries.get(entity);
+}
 
 export function setRawEntityPluginLoader(loader: RawEntityPluginLoader): void {
   pluginLoader = loader;
@@ -59,6 +82,7 @@ export function ensureRawEntityWebPlugin(
 /** Preloads an entity's web plugin without pulling plugin UI types into metadata loaders. */
 export async function preloadEntityWebPlugin(entity: Entity): Promise<void> {
   await ensureRawEntityWebPlugin(entity);
+  await pluginPreloaders.get(entity)?.();
 }
 
 export async function preloadAllEntityWebPlugins(): Promise<void> {

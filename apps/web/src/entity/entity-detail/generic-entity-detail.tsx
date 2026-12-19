@@ -1,6 +1,5 @@
-import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
 import { dataQuality } from "@cubby/schemas/data-quality";
-import { entitySchema } from "@cubby/schemas/entity";
+import { type EntityRef, entitySchema } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { type EntityFieldModel } from "@cubby/schemas/entity-fields";
@@ -24,7 +23,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useLocation, useSearch } from "@tanstack/react-router";
-import { type ReactNode, Suspense, useState } from "react";
+import { type ReactNode, Suspense, useMemo, useState } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
@@ -50,6 +49,10 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
 import {
+  EntityDisplayImagesProvider,
+  extractSeededDisplayImages,
+} from "~/entity/entity-media/entity-display-images";
+import {
   BorrowedMediaGallery,
   SingularMediaTile,
 } from "~/entity/entity-media/entity-media-section";
@@ -68,8 +71,13 @@ import {
 } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page, usePageDetailContext } from "~/entity/page/page";
+import { getPreloadedDetailSummary } from "~/entity/plugin-loader-core";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
+import {
+  countedDetailRelations,
+  relationCountsQueryOptions,
+} from "~/entity/routing/detail-loader";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -132,7 +140,10 @@ import {
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
-import type { FullRecordBridgeItem } from "./summary-contract";
+import type {
+  EntitySummaryComponent,
+  FullRecordBridgeItem,
+} from "./summary-contract";
 import {
   resolveEntityRecordComponent,
   resolveEntitySummaryComponent,
@@ -365,31 +376,8 @@ function declaredSections<E extends GenericDetailEntity>(
   return orderSections(detail.variant, sections, built);
 }
 
-/**
- * The graph counts local paths only, and a filter override points the table at a
- * different query, so otherwise its count can read 0 over rows the table shows.
- * Such a relation gets no count and never draws as a ghost.
- */
-function graphCountsRelation(
-  queryClient: QueryClient,
-  entity: GenericDetailEntity,
-  relation: string,
-  detail: {
-    relationFilterOverrides?: Readonly<Record<string, { descriptor: string }>>;
-  },
-) {
-  if (detail.relationFilterOverrides?.[relation]) return false;
-  const declared = entityMetadata(
-    queryClient,
-    entity,
-  ).descriptor.relationships.find((candidate) => candidate.key === relation);
-  return (
-    declared !== undefined &&
-    relationshipSources(declared).every(
-      (source) => source.provenance.kind === "local-path",
-    )
-  );
-}
+const EMPTY_RELATION_COUNTS = new Map<string, number>();
+const EMPTY_DISPLAY_IMAGE_REFS: readonly EntityRef[] = [];
 
 function useRelationCounts(
   entity: GenericDetailEntity,
@@ -401,19 +389,19 @@ function useRelationCounts(
   const enabled =
     hydrated && relations.length > 0 && supportsEntityGraph(entity);
   const query = useQuery({
-    ...operations.graph.queryOptions({
-      roots: [{ entityKind: entity, entityId: id }],
-      relationshipKeys: [...relations],
-      limit: 0,
-    }),
+    ...relationCountsQueryOptions(entity, id, relations, operations),
     enabled,
   });
-  const counts = new Map(
-    query.data?.branches.map((branch) => [
-      branch.relationshipKey,
-      branch.totalCount,
-    ]),
-  );
+  // Gate read-out on `hydrated` so SSR-prefetched counts keep initial
+  // hydration markup identical to SSR, then settle on the next tick with 0 RPCs.
+  const counts = hydrated
+    ? new Map(
+        query.data?.branches.map((branch) => [
+          branch.relationshipKey,
+          branch.totalCount,
+        ]),
+      )
+    : EMPTY_RELATION_COUNTS;
   return {
     count: (relation: string) => counts.get(relation),
     pending:
@@ -486,13 +474,7 @@ function useRecordSections<E extends GenericDetailEntity>(
   const { detail } = presentationOf(queryClient, entity);
   const bag = detailRecordSchema.parse(record);
   const { images, documents } = detailFiles(entity, record);
-  const declaredRelations = detail.sections.flatMap((section) =>
-    section.kind === "relation" &&
-    onDetailSurface(section, "web") &&
-    graphCountsRelation(queryClient, entity, section.relation, detail)
-      ? [section.relation]
-      : [],
-  );
+  const declaredRelations = countedDetailRelations(queryClient, entity);
   const relationCounts = useRelationCounts(
     entity,
     bag.id,
@@ -906,12 +888,7 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
   const declared = detail.sections.filter((section) =>
     onDetailSurface(section, "web"),
   );
-  const counted = declared.flatMap((section) =>
-    section.kind === "relation" &&
-    graphCountsRelation(queryClient, entity, section.relation, detail)
-      ? [section.relation]
-      : [],
-  );
+  const counted = countedDetailRelations(queryClient, entity);
   const counts = useRelationCounts(entity, bag.id, counted, operations.graph);
   const slots = detailSlotsFor(entity);
   const links = declared.flatMap((section): FullRecordBridgeItem[] => {
@@ -984,7 +961,11 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
   const identity = usePageDetailContext()?.identity;
   const { detail } = presentationOf(queryClient, entity);
   const fullRecordLinks = useFullRecordLinks(entity, record, operations);
-  const Specialized = resolveEntitySummaryComponent(entity);
+  const preloadedSummary = getPreloadedDetailSummary(entity);
+  // SAFETY: `registerPreloadedDetailSummary` only stores `entity`'s own `EntitySummaryComponent<E>`.
+  const Specialized =
+    (preloadedSummary as EntitySummaryComponent<E> | undefined) ??
+    resolveEntitySummaryComponent(entity);
   const props = {
     entity,
     record,
@@ -1210,145 +1191,155 @@ function FullEntityDetail<E extends GenericDetailEntity>({
     ),
   };
 
+  const seededDisplayImages = useMemo(
+    () => extractSeededDisplayImages(entity, record),
+    [entity, record],
+  );
+
   return (
-    <DetailActionProvider>
-      <Page
-        variant="detail"
-        workspace
-        entity={entity}
-        wayfinding={hosted ? false : detailWayfinding(entity, record)}
-        title={
-          <span className="flex min-w-0 items-center gap-2">
-            {((!heroImages?.length && !heroDisplayImage) || emoji) && (
-              <DetailIdentityMark
-                entity={entity}
-                record={record}
-                id={bag.id}
-                title={title}
-                emoji={emoji}
-              />
-            )}
-            <span className="min-w-0">{title}</span>
-          </span>
-        }
-        rawData={record}
-        heroImages={heroImages}
-        heroDisplayImage={heroDisplayImage}
-        heroNo={bag.id}
-        status={status}
-        summary={
-          <>
-            <RecordContextLines entity={entity} record={record} />
-            {absorbed ? (
-              <p className="basis-full text-sm text-foreground">
-                {absorbedRecordNotice(absorbed)}{" "}
-                <EntityRefLink entity={entity} id={bag.id} name={title} />
-              </p>
-            ) : null}
-            {summary && effectiveLens === "record" ? (
-              <div className="basis-full">
-                <RecordAiSummary
-                  text={summary.text}
-                  attribution={
-                    summary.writtenAt
-                      ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                      : "Summary by Cubby"
+    <EntityDisplayImagesProvider
+      refs={EMPTY_DISPLAY_IMAGE_REFS}
+      seeded={seededDisplayImages}
+    >
+      <DetailActionProvider>
+        <Page
+          variant="detail"
+          workspace
+          entity={entity}
+          wayfinding={hosted ? false : detailWayfinding(entity, record)}
+          title={
+            <span className="flex min-w-0 items-center gap-2">
+              {((!heroImages?.length && !heroDisplayImage) || emoji) && (
+                <DetailIdentityMark
+                  entity={entity}
+                  record={record}
+                  id={bag.id}
+                  title={title}
+                  emoji={emoji}
+                />
+              )}
+              <span className="min-w-0">{title}</span>
+            </span>
+          }
+          rawData={record}
+          heroImages={heroImages}
+          heroDisplayImage={heroDisplayImage}
+          heroNo={bag.id}
+          status={status}
+          summary={
+            <>
+              <RecordContextLines entity={entity} record={record} />
+              {absorbed ? (
+                <p className="basis-full text-sm text-foreground">
+                  {absorbedRecordNotice(absorbed)}{" "}
+                  <EntityRefLink entity={entity} id={bag.id} name={title} />
+                </p>
+              ) : null}
+              {summary && effectiveLens === "record" ? (
+                <div className="basis-full">
+                  <RecordAiSummary
+                    text={summary.text}
+                    attribution={
+                      summary.writtenAt
+                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                        : "Summary by Cubby"
+                    }
+                  />
+                </div>
+              ) : null}
+            </>
+          }
+          heroActions={plateActions}
+        >
+          {effectiveLens === "summary" ? (
+            <RecordSummaryLens
+              entity={entity}
+              record={record}
+              operations={operations}
+              onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
+            />
+          ) : (
+            (() => {
+              const SpecializedRecord = hosted
+                ? undefined
+                : resolveEntityRecordComponent(entity);
+              const fallbackRecordBody = (
+                <RecordDetailBody
+                  entity={entity}
+                  record={record}
+                  operations={operations}
+                  onEdit={editable ? () => setEditing(true) : null}
+                  compact={
+                    <>
+                      {emoji ? (
+                        <RecordEmoji
+                          entity={entity}
+                          record={record}
+                          emoji={emoji}
+                          size={16}
+                        />
+                      ) : heroImages?.length || heroDisplayImage ? (
+                        <EntityCover
+                          images={
+                            heroImages?.length
+                              ? heroImages
+                              : heroDisplayImage
+                                ? [heroDisplayImage]
+                                : []
+                          }
+                          entity={entity}
+                          alt=""
+                          size={20}
+                        />
+                      ) : (
+                        <DetailIdentityMark
+                          entity={entity}
+                          record={record}
+                          id={bag.id}
+                          title={title}
+                          emoji={null}
+                          compact
+                        />
+                      )}
+                      <span className="min-w-0 truncate">{title}</span>
+                    </>
                   }
                 />
-              </div>
-            ) : null}
-          </>
-        }
-        heroActions={plateActions}
-      >
-        {effectiveLens === "summary" ? (
-          <RecordSummaryLens
-            entity={entity}
-            record={record}
-            operations={operations}
-            onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
-          />
-        ) : (
-          (() => {
-            const SpecializedRecord = hosted
-              ? undefined
-              : resolveEntityRecordComponent(entity);
-            const fallbackRecordBody = (
-              <RecordDetailBody
-                entity={entity}
-                record={record}
-                operations={operations}
-                onEdit={editable ? () => setEditing(true) : null}
-                compact={
-                  <>
-                    {emoji ? (
-                      <RecordEmoji
-                        entity={entity}
-                        record={record}
-                        emoji={emoji}
-                        size={16}
-                      />
-                    ) : heroImages?.length || heroDisplayImage ? (
-                      <EntityCover
-                        images={
-                          heroImages?.length
-                            ? heroImages
-                            : heroDisplayImage
-                              ? [heroDisplayImage]
-                              : []
-                        }
-                        entity={entity}
-                        alt=""
-                        size={20}
-                      />
-                    ) : (
-                      <DetailIdentityMark
-                        entity={entity}
-                        record={record}
-                        id={bag.id}
-                        title={title}
-                        emoji={null}
-                        compact
-                      />
-                    )}
-                    <span className="min-w-0 truncate">{title}</span>
-                  </>
-                }
+              );
+              if (!SpecializedRecord) return fallbackRecordBody;
+              return (
+                <div data-detail-lens="record">
+                  <Suspense fallback={<BandPending />}>
+                    <SpecializedRecord
+                      entity={entity}
+                      record={record}
+                      onOpenSummary={() => setLens("summary")}
+                      fallbackRecordBody={fallbackRecordBody}
+                    />
+                  </Suspense>
+                </div>
+              );
+            })()
+          )}
+          {editable && editing ? (
+            EditOverride ? (
+              <Suspense fallback={null}>
+                {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
+                <EditOverride
+                  record={overrideRecord}
+                  onClose={() => setEditing(false)}
+                />
+              </Suspense>
+            ) : (
+              <EntityEditDialog<EditableEntity>
+                open
+                onOpenChange={setEditing}
+                request={editRequestFor<E>(queryClient, entity, record)}
               />
-            );
-            if (!SpecializedRecord) return fallbackRecordBody;
-            return (
-              <div data-detail-lens="record">
-                <Suspense fallback={<BandPending />}>
-                  <SpecializedRecord
-                    entity={entity}
-                    record={record}
-                    onOpenSummary={() => setLens("summary")}
-                    fallbackRecordBody={fallbackRecordBody}
-                  />
-                </Suspense>
-              </div>
-            );
-          })()
-        )}
-        {editable && editing ? (
-          EditOverride ? (
-            <Suspense fallback={null}>
-              {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
-              <EditOverride
-                record={overrideRecord}
-                onClose={() => setEditing(false)}
-              />
-            </Suspense>
-          ) : (
-            <EntityEditDialog<EditableEntity>
-              open
-              onOpenChange={setEditing}
-              request={editRequestFor<E>(queryClient, entity, record)}
-            />
-          )
-        ) : null}
-      </Page>
-    </DetailActionProvider>
+            )
+          ) : null}
+        </Page>
+      </DetailActionProvider>
+    </EntityDisplayImagesProvider>
   );
 }

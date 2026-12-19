@@ -182,4 +182,33 @@ describe("request batcher", () => {
     );
     expect(peak).toBe(2);
   });
+
+  it("defaults to concurrency 4 and flushes on a microtask before macrotasks", async () => {
+    const order: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const send = vi.fn(async (items: Item[]) => {
+      if (order.length === 0) order.push("flush");
+      active += 1;
+      peak = Math.max(peak, active);
+      await sleep(5);
+      active -= 1;
+      return echo(items);
+    });
+    const batcher = createRequestBatcher(send, { max: 1 });
+    const macrotask = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        order.push("macrotask");
+        resolve();
+      }, 0);
+    });
+    await Promise.all([
+      ...["A", "B", "C", "D", "E", "F"].map((id) =>
+        batcher.load(input(id), live()),
+      ),
+      macrotask,
+    ]);
+    expect(peak).toBe(4);
+    expect(order[0]).toBe("flush");
+  });
 });

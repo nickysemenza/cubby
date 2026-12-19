@@ -1,9 +1,23 @@
-import { entityRefKey, type EntityRef } from "@cubby/schemas/entity";
+import {
+  displayCoverField,
+  displayImagesField,
+} from "@cubby/schemas/display-images";
+import {
+  type Entity,
+  entityRefKey,
+  entitySchema,
+  type EntityRef,
+} from "@cubby/schemas/entity";
 import {
   ID_CHUNK_SIZE,
   type EntityDisplayImagesOutput,
 } from "@cubby/schemas/entity-media";
-import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
+import {
+  imageUrlSummary,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   type UseQueryResult,
   useQueries,
@@ -37,10 +51,10 @@ type ImageWaiter = {
 };
 
 let imageWaiters: ImageWaiter[] = [];
-let imageFlush: ReturnType<typeof setTimeout> | undefined;
+let imageFlushScheduled = false;
 
 function flushDisplayImages() {
-  imageFlush = undefined;
+  imageFlushScheduled = false;
   const waiters = imageWaiters;
   imageWaiters = [];
   const unique = new Map<string, EntityRef>();
@@ -51,7 +65,7 @@ function flushDisplayImages() {
   for (const refs of chunk([...unique.values()], ID_CHUNK_SIZE)) {
     const read = entityMedia.displayImages.call(
       { refs },
-      strong ? { consistency: "strong" } : undefined,
+      strong ? { batch: false, consistency: "strong" } : { batch: false },
     );
     for (const ref of refs) readOf.set(entityDisplayImageKey(ref), read);
   }
@@ -123,7 +137,10 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
             done: resolve,
             fail: reject,
           });
-          imageFlush ??= setTimeout(flushDisplayImages, 0);
+          if (!imageFlushScheduled) {
+            imageFlushScheduled = true;
+            queueMicrotask(flushDisplayImages);
+          }
         },
       );
       return Object.assign(own, fetched);
@@ -169,6 +186,119 @@ const noop = () => {};
 
 export const entityDisplayImageKey = (ref: EntityRef): string =>
   entityRefKey(ref.entityKind, ref.entityId);
+
+const SKIP_SEED_WALK_KEYS = new Set([
+  "fields",
+  "attachments",
+  "images",
+  "displayImages",
+  "displayFallbacks",
+  "displayCover",
+]);
+
+function toImageUrlSummary(
+  image: {
+    url: string;
+    representations?: ImageUrlSummary["representations"];
+  } | null,
+): ImageUrlSummary | null {
+  if (!image) return null;
+  return image.representations
+    ? { url: image.url, representations: image.representations }
+    : { url: image.url };
+}
+
+function extractCoverFromCandidate(
+  candidate: object,
+): { found: true; image: ImageUrlSummary | null } | { found: false } {
+  if ("displayCover" in candidate && candidate.displayCover != null) {
+    const parsed = displayCoverField.safeParse(candidate.displayCover);
+    if (parsed.success) {
+      return { found: true, image: toImageUrlSummary(parsed.data.image) };
+    }
+  }
+  if ("displayImage" in candidate && candidate.displayImage !== undefined) {
+    if (candidate.displayImage === null) return { found: true, image: null };
+    const parsed = imageUrlSummary.safeParse(candidate.displayImage);
+    if (parsed.success) return { found: true, image: parsed.data };
+  }
+  const envelope = fieldEnvelopeFor(candidate, "displayImages");
+  if (envelope && envelope.result.kind !== "missing") {
+    const parsed = displayImagesField
+      .nullable()
+      .safeParse(fieldValueOf(envelope));
+    if (parsed.success) {
+      return {
+        found: true,
+        image: toImageUrlSummary(parsed.data?.[0] ?? null),
+      };
+    }
+  }
+  if ("displayImages" in candidate && Array.isArray(candidate.displayImages)) {
+    const parsed = displayImagesField.safeParse(candidate.displayImages);
+    if (parsed.success) {
+      return {
+        found: true,
+        image: toImageUrlSummary(parsed.data[0] ?? null),
+      };
+    }
+  }
+  return { found: false };
+}
+
+/**
+ * Extracts already-resolved display images from a loaded detail record and its
+ * embedded shortcode-identified records (such as `inventory.product` or
+ * `product.location`), so mounted pills reuse them without a redundant
+ * `entityMedia.displayImages` RPC.
+ */
+export function extractSeededDisplayImages(
+  entity: Entity,
+  record: object,
+): EntityDisplayImageMap {
+  const seeded: EntityDisplayImageMap = {};
+  if ("id" in record && typeof record.id === "string") {
+    const cover = extractCoverFromCandidate(record);
+    if (cover.found) {
+      seeded[
+        entityDisplayImageKey({ entityKind: entity, entityId: record.id })
+      ] = cover.image;
+    }
+  }
+  const visit = (value: unknown, depth: number) => {
+    if (depth > 2 || value === null || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth);
+      return;
+    }
+    if ("id" in value && typeof value.id === "string") {
+      const parsed = parseShortcode(value.id);
+      if (parsed) {
+        const entityKind = entitySchema.safeParse(parsed.type);
+        if (entityKind.success) {
+          const key = entityDisplayImageKey({
+            entityKind: entityKind.data,
+            entityId: parsed.shortcode,
+          });
+          if (!Object.hasOwn(seeded, key)) {
+            const cover = extractCoverFromCandidate(value);
+            if (cover.found) seeded[key] = cover.image;
+          }
+        }
+      }
+    }
+    if (depth === 2) return;
+    for (const [prop, child] of Object.entries(value)) {
+      if (SKIP_SEED_WALK_KEYS.has(prop)) continue;
+      visit(child, depth + 1);
+    }
+  };
+  for (const [prop, child] of Object.entries(record)) {
+    if (SKIP_SEED_WALK_KEYS.has(prop)) continue;
+    visit(child, 1);
+  }
+  return seeded;
+}
 
 // Keep even the last partial batch on append: changing its key would discard
 // its displayed thumbnails while the larger batch loads.
