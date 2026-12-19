@@ -73,13 +73,20 @@ describe("agent tool catalog", () => {
     }
   });
 
-  it("asks for receipt coverage and one payment verdict per purchase", () => {
+  it("separates refresh coverage from Product link eligibility", () => {
     for (const includedOnly of [true, false]) {
       const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
         includedOnly,
       });
       expect(instructions).toMatch(
         /refresh_all, read every linked receipt with receiptAvailable=true/,
+      );
+      expect(instructions).toContain(
+        "refresh_all, read every distinct listing",
+      );
+      expect(instructions).toContain("even when `productExpected` is false");
+      expect(instructions).toContain(
+        "Propose Product links only when `productExpected` is true",
       );
       expect(instructions).toContain("settlementStatus");
       expect(instructions).toContain("each Purchase once");
