@@ -1,5 +1,7 @@
 import { productListItemOut } from "@cubby/schemas/entities/product";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { productShortcode } from "@cubby/schemas/identifiers";
+import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
 
@@ -29,6 +31,7 @@ import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
+import { ProductArtistsField } from "./product-artists-editor";
 import { productMedia } from "./product-editor-media";
 
 const ProductExternalIdsField = lazy(() =>
@@ -49,6 +52,9 @@ const ProductUsdaFoodField = lazy(() =>
 const ProductDiscardDialog = lazy(() =>
   named(import("./product-discard-dialog"), "ProductDiscardDialog"),
 );
+const ProductArtistsDialog = lazy(() =>
+  named(import("./product-artists-editor"), "ProductArtistsDialog"),
+);
 
 const addToInventory = lazyEntityActionModule(
   () => import("./add-to-inventory-action"),
@@ -56,6 +62,61 @@ const addToInventory = lazyEntityActionModule(
 
 const singleRow = (rows: readonly EntityActionRow[]) =>
   rows.length === 1 ? rows[0] : undefined;
+
+function useLinkArtistsAction(): EntityActionHandles {
+  const [target, setTarget] = useState<{
+    id: z.infer<typeof productShortcode>;
+    name: string;
+    initialArtists?: z.infer<typeof productArtistRefOut>[];
+  } | null>(null);
+
+  const stage = (row: EntityActionRow) => {
+    const parsedId = productShortcode.safeParse(row.id);
+    if (!parsedId.success) return false;
+    const rawName =
+      typeof row.name === "string" && row.name.trim()
+        ? row.name
+        : parsedId.data;
+    const parsedArtists = productArtistRefOut
+      .array()
+      .safeParse("linkedArtists" in row ? row.linkedArtists : undefined);
+    setTarget({
+      id: parsedId.data,
+      name: rawName,
+      initialArtists: parsedArtists.success ? parsedArtists.data : undefined,
+    });
+    return true;
+  };
+
+  return {
+    run: async (rows) => {
+      const row = singleRow(rows);
+      return { success: row !== undefined && stage(row) };
+    },
+    rowMenuItem: (row) => (
+      <VerbMenuItem
+        verb="linkArtists"
+        onSelect={(event) => {
+          event.stopPropagation();
+          stage(row);
+        }}
+      />
+    ),
+    dialog: target !== null && (
+      <Suspense fallback={null}>
+        <ProductArtistsDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setTarget(null);
+          }}
+          productId={target.id}
+          productName={target.name}
+          initialArtists={target.initialArtists}
+        />
+      </Suspense>
+    ),
+  };
+}
 
 /** "Record sale" is a disposition expense capture seeded with the product. */
 function useRecordSaleAction(): EntityActionHandles {
@@ -181,6 +242,23 @@ export const plugin = defineEntityWebPlugin("product")({
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),
     "product-category": implemented(productDetailFields["product-category"]),
+    "product-artists": implemented((product) => {
+      const linkedArtists = product.linkedArtists ?? [];
+      const categoryFeature = fieldValueOf(product.fields.categoryFeature);
+      if (linkedArtists.length === 0 && categoryFeature !== "music") {
+        return { hidden: true, value: undefined };
+      }
+      return {
+        filterAction: null,
+        value: (
+          <ProductArtistsField
+            productId={product.id}
+            productName={product.name}
+            linkedArtists={linkedArtists}
+          />
+        ),
+      };
+    }),
     "product-primary-gtin": implemented(
       productDetailFields["product-primary-gtin"],
     ),
@@ -220,6 +298,15 @@ export const plugin = defineEntityWebPlugin("product")({
       ...addToInventory((m) => m.useAddToInventoryAction),
     }),
     ...productRosterEntityActionDefinitions,
+    defineEntityAction({
+      verb: "linkArtists",
+      entities: ["product"],
+      arity: "single",
+      surfaces: ["row", "inspector", "detail"],
+      group: "lifecycle",
+      priority: 40,
+      use: useLinkArtistsAction,
+    }),
     defineEntityAction({
       verb: "recordSale",
       entities: ["product"],

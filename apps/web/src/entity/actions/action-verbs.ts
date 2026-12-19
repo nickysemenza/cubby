@@ -3,6 +3,7 @@ import { AddFolderIcon } from "~/ui/icons/add-folder.gen";
 import { AddToStackIcon } from "~/ui/icons/add-to-stack.gen";
 import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { AiIcon } from "~/ui/icons/ai.gen";
+import { ArtistIcon } from "~/ui/icons/artist.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
@@ -99,6 +100,7 @@ export const actionVerbs = {
   logEntry: { label: "Log entry...", icon: NoteIcon },
   importPhotos: { label: "Import photos...", icon: PhotosIcon },
   setProjectUses: { label: "Set project uses...", icon: MaintenanceIcon },
+  linkArtists: { label: "Link artists...", icon: ArtistIcon },
   setTradeCost: { label: "Set trade cost...", icon: ReimbursementIcon },
   reclassify: { label: "Reclassify selected...", icon: SyncIcon },
   linkToPurchase: { label: "Link to this Purchase", icon: LinkIcon },

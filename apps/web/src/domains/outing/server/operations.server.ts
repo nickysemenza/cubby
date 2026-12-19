@@ -27,7 +27,8 @@ export const outingHandlers = implementOperationDomain(outingContract, {
     upsertOutingSetAttendance(context.db, input, context.actorContext),
   setExpenses: (context, input) =>
     setOutingExpenses(context.db, input, context.actorContext),
-  setProductArtists: (context, input) => setProductArtists(context.db, input),
+  setProductArtists: (context, input) =>
+    setProductArtists(context.db, input, context.actorContext),
   placeOutings: (context, input) => getPlaceOutings(context.db, input),
   artistActivity: (context, input) => getArtistActivity(context.db, input),
   expenses: (context, input) => getOutingExpenses(context.db, input),

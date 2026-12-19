@@ -217,7 +217,13 @@ function useSummaryModel<E extends GenericDetailEntity>(
       placed.add(key);
       const field = fieldOf(key);
       if (!field || !field.display.detail) continue;
-      if (!fieldRecorded(entity, record, field)) continue;
+      const rendered = renderers[key]?.(record as never, queryClient);
+      if (rendered?.hidden) continue;
+      if (
+        !fieldRecorded(entity, record, field) &&
+        rendered?.value === undefined
+      )
+        continue;
       if (prose(field)) {
         const text = readPathValue(
           record,
@@ -233,7 +239,7 @@ function useSummaryModel<E extends GenericDetailEntity>(
         key,
         label: field.label,
         icon: field.icon,
-        value: valueOf(field),
+        value: rendered !== undefined ? rendered.value : valueOf(field),
         figure: isFigureField(field),
       });
     }

@@ -327,7 +327,17 @@ const { definition, readSchemas } = defineEntityModel({
   },
   filters: {
     audit: true,
-    descriptors: [],
+    descriptors: [
+      {
+        columnId: "name",
+        field: "search",
+        urlKey: "q",
+        kind: "text",
+        placeholder: "Search artists...",
+        deriveSchema: true,
+        anyOf: ["name", "aliases"],
+      },
+    ],
   },
   search: false,
   capabilities: {

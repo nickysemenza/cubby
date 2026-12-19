@@ -7,6 +7,7 @@ import { outingRawOut as rawOutingOut } from "@cubby/schemas/entity-contracts/ou
 import {
   type ArtistId,
   type ArtistShortcode,
+  artistShortcode,
   type ExpenseShortcode,
   type LedgerPartyId,
   type LedgerPartyShortcode,
@@ -30,6 +31,7 @@ import {
 } from "@cubby/schemas/outing-fields";
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
+import { z } from "zod";
 
 import {
   loadPlaceSubtreeIds,
@@ -46,6 +48,7 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   artist,
+  auditLog,
   entityLink,
   expense,
   ledgerParty,
@@ -71,6 +74,9 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
+  decodeAuditCursor,
+  diffUnorderedIdSet,
+  encodeAuditCursor,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -1118,23 +1124,118 @@ export async function setOutingExpenses(
   });
 }
 
+const productArtistAuditChangeSchema = z.object({
+  from: z.array(artistShortcode),
+  to: z.array(artistShortcode),
+});
+
+async function loadLiveProductArtistCodes(
+  tx: DrizzleTransaction,
+  productId: string,
+): Promise<ArtistShortcode[]> {
+  const rows = await tx
+    .select({ shortcode: artist.shortcode })
+    .from(entityLink)
+    .innerJoin(
+      artist,
+      and(eq(artist.id, entityLink.toEntityId), notDeleted(artist)),
+    )
+    .where(
+      and(liveLinks("productArtist"), eq(entityLink.fromEntityId, productId)),
+    )
+    .orderBy(asc(artist.name), asc(artist.shortcode));
+  return rows.map((row) => parseShortcodeFor("artist", row.shortcode));
+}
+
+function productArtistsUndoStale(message?: string): never {
+  throw createAppError(
+    "RECORD_WORK_STALE",
+    message ??
+      "Product artist links changed after that receipt; refresh before retrying.",
+  );
+}
+
 export async function setProductArtists(
   db: Database,
   input: {
     productId: ProductShortcode;
     artistIds: readonly ArtistShortcode[];
+    undoEntryKey?: string;
   },
-): Promise<{ artistIds: ArtistShortcode[] }> {
+  actor: ActorContext,
+): Promise<{ artistIds: ArtistShortcode[]; auditEntryKey: string | null }> {
   return withTransaction(db, async (tx) => {
     const resolvedProductId = await resolveOrThrow(
       tx,
       "product",
       input.productId,
     );
-    const uniqueCodes = uniq(input.artistIds);
+    const [liveProduct] = await tx
+      .select({ id: product.id })
+      .from(product)
+      .where(and(eq(product.id, resolvedProductId), notDeleted(product)))
+      .for("update");
+    if (!liveProduct) {
+      throw createAppError(
+        "PRODUCT_NOT_FOUND",
+        `Product ${input.productId} not found.`,
+      );
+    }
+
+    const beforeCodes = await loadLiveProductArtistCodes(tx, resolvedProductId);
+    let targetCodes = uniq(input.artistIds);
+    let effectiveActor = actor;
+
+    if (input.undoEntryKey) {
+      let auditId: string;
+      try {
+        auditId = z.uuid().parse(decodeAuditCursor(input.undoEntryKey).id);
+      } catch {
+        // SILENT: malformed audit keys get the same stale refusal as missing entries.
+        productArtistsUndoStale();
+      }
+      const [entry] = await tx
+        .select()
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "product"),
+            eq(auditLog.entityId, resolvedProductId),
+            eq(auditLog.id, auditId),
+          ),
+        );
+      if (!entry || encodeAuditCursor(entry) !== input.undoEntryKey) {
+        productArtistsUndoStale();
+      }
+      const parsedChange = productArtistAuditChangeSchema.safeParse(
+        entry.changes?.artistIds,
+      );
+      if (!parsedChange.success) {
+        productArtistsUndoStale();
+      }
+      const { from, to } = parsedChange.data;
+      if (diffUnorderedIdSet(beforeCodes, to) !== undefined) {
+        productArtistsUndoStale(
+          "Cannot undo artist links because a newer edit already changed them.",
+        );
+      }
+      if (diffUnorderedIdSet(targetCodes, from) !== undefined) {
+        productArtistsUndoStale(
+          "Undo target artistIds do not match the audit receipt's prior state.",
+        );
+      }
+      targetCodes = uniq(from);
+      effectiveActor = { ...actor, writeSource: "repair_undo" };
+    }
+
+    const diff = diffUnorderedIdSet(beforeCodes, targetCodes);
+    if (!diff) {
+      return { artistIds: beforeCodes, auditEntryKey: null };
+    }
+
     const resolvedArtistIds =
-      uniqueCodes.length > 0
-        ? await resolveAllOrThrow(tx, "artist", uniqueCodes)
+      targetCodes.length > 0
+        ? await resolveAllOrThrow(tx, "artist", targetCodes)
         : [];
     await replaceLinkSet(
       tx,
@@ -1142,7 +1243,19 @@ export async function setProductArtists(
       resolvedProductId,
       resolvedArtistIds,
     );
-    return { artistIds: uniqueCodes };
+    const afterCodes = await loadLiveProductArtistCodes(tx, resolvedProductId);
+    const auditEntryKey = await logAuditEntry(tx, effectiveActor, {
+      entityKind: "product",
+      entityId: resolvedProductId,
+      action: "update",
+      changes: {
+        artistIds: {
+          from: beforeCodes,
+          to: afterCodes,
+        },
+      },
+    });
+    return { artistIds: afterCodes, auditEntryKey };
   });
 }
 

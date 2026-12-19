@@ -168,6 +168,7 @@ import { mapImages } from "~/server/db/helpers/transform";
 import { acquireMoneyScope } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
+  artist,
   cookbook,
   device,
   entityAttachment,
@@ -878,6 +879,30 @@ export const productScaffold = listScaffold<
           (row) => row.productId ?? "",
         ),
       );
+      const linkedArtists = bind.ids(async ({ db, ids }) =>
+        grouped(
+          ids,
+          await unwrapDb(db)
+            .select({
+              productId: entityLink.fromEntityId,
+              shortcode: artist.shortcode,
+              name: artist.name,
+            })
+            .from(entityLink)
+            .innerJoin(
+              artist,
+              and(eq(artist.id, entityLink.toEntityId), notDeleted(artist)),
+            )
+            .where(
+              and(
+                liveLinks("productArtist"),
+                inArray(entityLink.fromEntityId, productIds(ids)),
+              ),
+            )
+            .orderBy(asc(artist.name), asc(artist.shortcode)),
+          (row) => row.productId,
+        ),
+      );
       const recipeUsages = bind.batch(async (page) => {
         const linked = await ingredients.load(page);
         const database = readerDatabase(page.db);
@@ -1122,6 +1147,16 @@ export const productScaffold = listScaffold<
             cookbooks: (loaded.get(row.id) ?? []).map((book) => ({
               id: parseShortcodeFor("cookbook", book.shortcode),
               name: book.name,
+            })),
+          }),
+          { scope: "detail" },
+        ),
+        linkedArtists.fields(
+          rawProductDetail.pick({ linkedArtists: true }),
+          (row, loaded) => ({
+            linkedArtists: (loaded.get(row.id) ?? []).map((linked) => ({
+              id: parseShortcodeFor("artist", linked.shortcode),
+              name: linked.name,
             })),
           }),
           { scope: "detail" },
