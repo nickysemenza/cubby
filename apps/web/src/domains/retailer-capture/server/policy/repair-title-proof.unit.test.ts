@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   extractTitleEvidenceTokens,
+  matchesProductTitles,
   titleEvidenceTokenSet,
   tokenSetCorroboratesTitle,
 } from "./repair-title-proof";
@@ -243,4 +244,22 @@ describe("tokenSetCorroboratesTitle", () => {
       ).toBe(false);
     }
   });
+});
+
+it("holds accessory, bundle and underspecified catalog names in either direction", () => {
+  const mug = "Ceramic Mug Violet";
+  const listing = titleEvidenceTokenSet(mug);
+  for (const other of [
+    "Lid for Ceramic Mug Violet",
+    "Ceramic Mug Violet and Saucer",
+    "Ceramic Mug",
+  ]) {
+    expect(matchesProductTitles(listing, [mug, other])).toBe(false);
+    expect(matchesProductTitles(titleEvidenceTokenSet(other), [mug])).toBe(
+      false,
+    );
+  }
+  expect(matchesProductTitles(listing, [mug, "The Ceramic-Mug (Violet)"])).toBe(
+    true,
+  );
 });

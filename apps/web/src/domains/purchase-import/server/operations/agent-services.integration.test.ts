@@ -1787,6 +1787,12 @@ describe("non-agent host service authority", () => {
 
   it.each([
     "selected",
+    "accessory listing",
+    "accessory link",
+    "accessory SKU",
+    "labeled SKU",
+    "color in SKU",
+    "actual accessory",
     "catalog match",
     "catalog conflict",
     "recommendation",
@@ -1805,7 +1811,9 @@ describe("non-agent host service authority", () => {
       const url = "https://store.example/products/ceramic-mug";
       const { owned, db, blue, green, vendor, member, generation } =
         await parcelFixture(url, "repair");
-      const name = "Synthetic ceramic mug violet";
+      const mug = "Synthetic ceramic mug violet";
+      const lid = "Replacement lid for " + mug;
+      const name = scenario === "actual accessory" ? lid : mug;
       await db
         .update(expense)
         .set({
@@ -1827,7 +1835,7 @@ describe("non-agent host service authority", () => {
             lineBasis: "item_line",
           })
           .where(eq(expense.shortcode, green.expenseId));
-      const sku = "MUG-317";
+      const sku = scenario === "color in SKU" ? "VIOLET-317" : "MUG-317";
       const catalog = scenario.startsWith("catalog");
       if (catalog) {
         const source = "vendor-" + vendor.id;
@@ -1861,14 +1869,16 @@ describe("non-agent host service authority", () => {
         scenario === "recommendation" ||
         scenario === "contradicted link"
           ? "Synthetic ceramic mug ivory"
-          : name;
+          : scenario === "accessory listing"
+            ? lid
+            : name;
       const linked = scenario.endsWith("link");
       const links = linked
         ? [url, scenario === "ambiguous link" ? url + "-other" : url].map(
             (href, i) => ({
               ref: String(i + 1),
               href,
-              label: name,
+              label: scenario === "accessory link" ? lid : name,
               kind: "product" as const,
             }),
           )
@@ -1902,13 +1912,19 @@ describe("non-agent host service authority", () => {
               : "order",
           headings: [title],
           text:
-            scenario === "table SKU"
-              ? "noise\n".repeat(601)
-              : scenario === "partial SKU"
-                ? name + " " + sku + "-XL"
-                : catalog || scenario === "inline SKU"
-                  ? name + " " + sku
-                  : title + "\nYou might also like\nViolet plate " + sku,
+            scenario === "color in SKU"
+              ? "Synthetic ceramic mug SKU: " + sku
+              : scenario === "accessory SKU"
+                ? lid + " SKU: " + sku
+                : scenario === "labeled SKU"
+                  ? "SYNTHETIC Ceramic-Mug (violet) — SKU: " + sku
+                  : scenario === "table SKU"
+                    ? "noise\n".repeat(601)
+                    : scenario === "partial SKU"
+                      ? name + " " + sku + "-XL"
+                      : catalog || scenario === "inline SKU"
+                        ? name + " " + sku
+                        : title + "\nYou might also like\nViolet plate " + sku,
           tables: scenario === "table SKU" ? [{ rows: [[name, sku]] }] : [],
           identifiers: { sku },
           links,
@@ -1961,6 +1977,8 @@ describe("non-agent host service authority", () => {
         },
       });
       const automatic =
+        scenario === "labeled SKU" ||
+        scenario === "actual accessory" ||
         scenario === "catalog match" ||
         scenario === "selected" ||
         scenario === "inline SKU" ||

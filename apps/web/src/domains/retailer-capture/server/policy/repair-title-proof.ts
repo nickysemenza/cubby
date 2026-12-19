@@ -99,3 +99,19 @@ export function tokenSetCorroboratesTitle(
   }
   return hasAnchor;
 }
+
+// A base name can occur verbatim inside an accessory or bundle name.
+// Extra descriptive terms on either side require review.
+export function matchesProductTitles(
+  observed: ReadonlySet<string>,
+  titles: readonly string[],
+): boolean {
+  return titles.every((title) => {
+    if (!tokenSetCorroboratesTitle(observed, title)) return false;
+    const expected = titleEvidenceTokenSet(title);
+    for (const token of observed) {
+      if (!TITLE_STOP_WORDS.has(token) && !expected.has(token)) return false;
+    }
+    return true;
+  });
+}

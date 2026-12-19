@@ -200,7 +200,7 @@ import { supportsOrderFinding } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
 import {
   titleEvidenceTokenSet,
-  tokenSetCorroboratesTitle,
+  matchesProductTitles,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { reviewedProposal } from "../repo/browser-repair-state";
@@ -2283,9 +2283,9 @@ async function validateProposalScopeAndExpenses(
 }
 
 type RunObservedSegment = {
+  isTitle: boolean;
   lower: string;
-  tokens: Set<string>;
-  gtinSpans: Set<string>;
+  gtinSpans: Map<string, [number, number]>;
 };
 
 type RunObservedProductLink = {
@@ -2334,8 +2334,8 @@ function isBareGtinValue(raw: string): boolean {
 }
 
 /** Extracts contiguous bounded digit/hyphen/space spans (8–14 digits) for exact GTIN checks. */
-function extractDigitGroupSpans(text: string): Set<string> {
-  const spans = new Set<string>();
+function extractDigitGroupSpans(text: string): Map<string, [number, number]> {
+  const spans = new Map<string, [number, number]>();
   let i = 0;
   while (i < text.length) {
     if (!isAsciiDigit(text.charCodeAt(i))) {
@@ -2365,7 +2365,7 @@ function extractDigitGroupSpans(text: string): Set<string> {
       startIdx === 0 || !isAsciiAlnum(text.charCodeAt(startIdx - 1));
     const afterOk = j === text.length || !isAsciiAlnum(text.charCodeAt(j));
     if (beforeOk && afterOk && digits.length >= 8 && digits.length <= 14) {
-      spans.add(digits);
+      spans.set(digits, [startIdx, j]);
     }
     i = j;
   }
@@ -2374,17 +2374,17 @@ function extractDigitGroupSpans(text: string): Set<string> {
 
 // A hyphen or slash can continue a SKU, even when the prefix is a
 // complete catalog identifier in its own right.
-function containsBoundedToken(text: string, sku: string): boolean {
-  if (!sku) return false;
+function boundedSkuIndex(text: string, sku: string): number {
+  if (!sku) return -1;
   const continuation = /[\p{L}\p{M}\p{N}_./-]/u;
   for (let i = text.indexOf(sku); i !== -1; i = text.indexOf(sku, i + 1)) {
     if (
       !continuation.test(text.charAt(i - 1)) &&
       !continuation.test(text.charAt(i + sku.length))
     )
-      return true;
+      return i;
   }
-  return false;
+  return -1;
 }
 
 type RunObservedEvidence = {
@@ -2452,7 +2452,8 @@ async function collectRunObservedEvidence(
       .filter((s) => s.length >= 3)
       .map((lower) => ({
         lower,
-        tokens: titleEvidenceTokenSet(lower),
+        isTitle:
+          obs.kind === "product" && lower === obs.title.trim().toLowerCase(),
         gtinSpans: extractDigitGroupSpans(lower),
       }));
     pages.push({
@@ -2663,13 +2664,25 @@ type LineProductEvidence = {
   productUrl?: string;
 };
 
-function segmentContainsIdentifier(
+// Remove the actual identifier span before comparing names. A SKU such
+// as RED-12 cannot itself supply a missing color or quantity.
+function segmentItemName(
   seg: RunObservedSegment,
   kind: "gtin" | "sku",
   value: string,
-): boolean {
-  if (kind === "gtin") return seg.gtinSpans.has(value);
-  return containsBoundedToken(seg.lower, value.toLowerCase());
+) {
+  const sku = value.toLowerCase();
+  const start = kind === "sku" ? boundedSkuIndex(seg.lower, sku) : -1;
+  const span =
+    kind === "gtin"
+      ? seg.gtinSpans.get(value)
+      : ([start, start + sku.length] as const);
+  if (!span || span[0] < 0) return null;
+  const [index, end] = span;
+  const prefix = seg.lower
+    .slice(0, index)
+    .replace(/\b(?:sku|gtin|upc|ean)\s*[:#-]?\s*$/u, "");
+  return titleEvidenceTokenSet(prefix + " " + seg.lower.slice(end));
 }
 
 function pageAssociatesIdentifierWithTitles(
@@ -2681,16 +2694,13 @@ function pageAssociatesIdentifierWithTitles(
   // A recommendation can contain a complete item name and identifier.
   // On a dedicated listing the page title must independently agree.
   const { productTitle } = page;
-  if (
-    productTitle &&
-    !titles.every((t) => tokenSetCorroboratesTitle(productTitle, t))
-  )
-    return false;
-  return page.segments.some(
-    (seg) =>
-      titles.every((t) => tokenSetCorroboratesTitle(seg.tokens, t)) &&
-      segmentContainsIdentifier(seg, kind, value),
-  );
+  return page.segments.some((seg) => {
+    const name = segmentItemName(seg, kind, value);
+    if (!name || !matchesProductTitles(name, titles)) return false;
+    return (
+      !productTitle || seg.isTitle || matchesProductTitles(productTitle, titles)
+    );
+  });
 }
 
 // A repeated label can point to distinct variants. Require one destination
@@ -2701,7 +2711,7 @@ function uniquelyObservedProductUrl(
   normalizedUrl: string,
 ): boolean {
   const matches = (tokens: ReadonlySet<string>) =>
-    titles.every((title) => tokenSetCorroboratesTitle(tokens, title));
+    matchesProductTitles(tokens, titles);
   let found = false;
   for (const page of pages) {
     if (page.productTitle && page.finalProductUrl) {
