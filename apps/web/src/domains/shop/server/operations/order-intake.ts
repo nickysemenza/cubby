@@ -66,6 +66,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  run,
   shopOrder,
   entityExternalId,
   expense,
@@ -762,6 +763,85 @@ async function auditShopOrderIntake(
   });
 }
 
+async function prepareShopReplay(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  runId: RunId,
+  row: MappedShopOrder["row"],
+) {
+  const q = getDb(tx);
+  const [prior] = await q
+    .select({
+      order: {
+        id: shopOrder.id,
+        status: shopOrder.status,
+        deliveryStatus: shopOrder.deliveryStatus,
+        linkedPurchaseId: shopOrder.linkedPurchaseId,
+        financialChecksum: shopOrder.financialChecksum,
+      },
+      livePurchaseId: purchase.id,
+    })
+    .from(shopOrder)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, shopOrder.linkedPurchaseId), notDeleted(purchase)),
+    )
+    .where(
+      and(
+        notDeleted(shopOrder),
+        eq(shopOrder.shopOrderId, row.shopOrderId),
+        eq(shopOrder.ledgerPartyId, ledgerPartyId),
+      ),
+    );
+  const previous = prior?.order;
+  if (previous?.linkedPurchaseId && !prior?.livePurchaseId) {
+    // Keep the broken link visible in Work. A source refresh cannot undo
+    // deletion, reassign aliases or book the order a second time.
+    const [active] = await q
+      .select({ id: run.id })
+      .from(run)
+      .where(
+        and(
+          eq(run.id, runId),
+          eq(run.actorUserId, actor.userId),
+          eq(run.ledgerPartyId, ledgerPartyId),
+          eq(run.purpose, "shop_sync"),
+          eq(run.status, "running"),
+          notDeleted(run),
+          isNull(run.retiredAt),
+        ),
+      )
+      .for("share");
+    if (!active)
+      throw new Error(
+        "This Shop sync Run does not own the order or is no longer running.",
+      );
+    await q
+      .update(shopOrder)
+      .set({
+        ...row,
+        // A changed total has not been reconciled. A later restore must
+        // take the full booking path even if the next payload is identical.
+        financialChecksum:
+          previous.financialChecksum === row.financialChecksum
+            ? row.financialChecksum
+            : null,
+        lastSyncedAt: new Date(),
+      })
+      .where(eq(shopOrder.id, previous.id));
+    await auditShopOrderIntake(
+      tx,
+      actorInRun(actor, runId),
+      previous,
+      previous.id,
+    );
+    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+    return { sourceOnly: true } as const;
+  }
+  return { sourceOnly: false, previous } as const;
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -775,16 +855,15 @@ export function intakeShopOrder(
   return withMoneyLock(db, async (tx) => {
     const q = getDb(tx);
     const { row, candidate } = mapped;
-    const [previous] = await q
-      .select()
-      .from(shopOrder)
-      .where(
-        and(
-          notDeleted(shopOrder),
-          eq(shopOrder.shopOrderId, row.shopOrderId),
-          eq(shopOrder.ledgerPartyId, ledgerPartyId),
-        ),
-      );
+    const replay = await prepareShopReplay(
+      tx,
+      actor,
+      ledgerPartyId,
+      runId,
+      row,
+    );
+    if (replay.sourceOnly) return { purchaseId: null };
+    const { previous } = replay;
     const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
     const linkedPurchaseId =
       (row.source === "email"

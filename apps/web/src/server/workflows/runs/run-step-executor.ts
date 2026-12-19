@@ -72,6 +72,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
 import {
+  purchase,
   run as runTable,
   shopOrder,
   shopSyncWindowReceipt,
@@ -1442,6 +1443,13 @@ async function executeShopSyncStep(
               count: sql<number>`count(DISTINCT ${shopOrder.linkedPurchaseId})::int`,
             })
             .from(shopOrder)
+            .innerJoin(
+              purchase,
+              and(
+                eq(purchase.id, shopOrder.linkedPurchaseId),
+                notDeleted(purchase),
+              ),
+            )
             .where(
               and(
                 eq(shopOrder.ledgerPartyId, row.ledgerPartyId!),

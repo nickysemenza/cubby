@@ -9,6 +9,7 @@ import {
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -66,6 +67,70 @@ it("refuses foreign Shop orders, other Run purposes and inactive Shop Runs", asy
   expect(await q.select().from(shipmentSourceCapture)).toEqual([]);
   expect(await q.select().from(shopOrder)).toEqual([]);
 });
+
+it.each([false, true])(
+  "refreshes a Shop email lead without returning a deleted purchase to the sync (priced upgrade %s)",
+  async (upgrade) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const runId = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const raw = {
+      ...shopOrderFixture(),
+      id: "synthetic-email",
+      source: "email",
+      shopify_order_id: null,
+      totals: [],
+      permalink_url: null,
+    };
+    const ingest = async () =>
+      intakeShopOrder(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        runId,
+        await mapShopOrder(raw),
+      );
+    await ingest();
+    const old = await insertFieldsFixture(ctx.db, "purchase", {
+      date: "2026-09-03",
+      vendorId: seller.id,
+      purchaserOverrideId: party.id,
+    });
+    const q = getDb(ctx.db);
+    await q
+      .update(shopOrder)
+      .set({ linkedPurchaseId: old.id })
+      .where(eq(shopOrder.shopOrderId, raw.id));
+    await deletePurchases(
+      ctx.db,
+      [parseShortcodeFor("purchase", old.shortcode)],
+      ctx.actor,
+    );
+    const next = await mapShopOrder(
+      upgrade ? { ...shopOrderFixture(), id: raw.id } : raw,
+    );
+    expect(Boolean(next.row.financialChecksum)).toBe(upgrade);
+    expect(
+      await intakeShopOrder(ctx.db, ctx.actor, party.id, runId, next),
+    ).toEqual({ purchaseId: null });
+    expect(await q.select().from(shopOrder)).toMatchObject([
+      {
+        source: next.row.source,
+        linkedPurchaseId: old.id,
+        financialChecksum: null,
+      },
+    ]);
+    await q.update(run).set({ status: "completed" }).where(eq(run.id, runId));
+    await expect(ingest()).rejects.toThrow(/no longer running/);
+  },
+);
 
 it("requires retained Shop evidence even for a running sync owned by the member", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
