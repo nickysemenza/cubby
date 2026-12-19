@@ -55,15 +55,6 @@ const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 const CATCH_UP_FENCE_YIELD_MS = 2_000;
 
-const MEAL_DECISION_TOTALS_TABLES = [
-  "EntityExternalId",
-  "Ingredient",
-  "MealRecipe",
-  "Product",
-  "ProductUnitMapping",
-  "Recipe",
-] as const;
-
 function recipeTotalsTables(): string[] {
   const declaration = rebuildDeclarations().find(
     (entry) => entry.compute === "recipe.totals",
@@ -80,6 +71,11 @@ function recipeTotalsTables(): string[] {
         "RecipeSectionIngredient",
         "RecipeSectionIngredientOption",
       ];
+}
+
+/** Source tables contributing to planned meal decision totals (includes all recipe costing inputs). */
+export function mealDecisionTotalsTables(): string[] {
+  return [...new Set([...recipeTotalsTables(), "MealRecipe"])].sort();
 }
 
 function searchTablesForEntities(
@@ -311,7 +307,7 @@ export async function catchUpDerivedPage(
       }
       const revisionFence = await captureSourceRevisionFence(
         db,
-        MEAL_DECISION_TOTALS_TABLES,
+        mealDecisionTotalsTables(),
         [],
         undefined,
         { trackDrainXmin: true },
@@ -454,6 +450,31 @@ export async function catchUpDerivedPage(
       },
     };
     return pageResult;
+  }
+
+  // Before marking catch-up idle, re-check earlier phases so stale recipe or
+  // meal decision totals that arrived after this chain passed them are never stranded.
+  if (cursor.phase === "search") {
+    const { enumerateStaleMealRecipeDecisionTotals } =
+      await loadDerivedCatchUpDomainHooks();
+    const [staleRecipes, staleMeals] = await Promise.all([
+      enumerateStaleRecipeTotals(db, null, 1),
+      enumerateStaleMealRecipeDecisionTotals(db, null, 1),
+    ]);
+    if (staleRecipes.length > 0 || staleMeals.length > 0) {
+      return {
+        cursor: {
+          phase: "recipe_totals",
+          afterRecipeId: null,
+          afterMealRecipeId: null,
+          kindIndex: 0,
+          skippedIds: [],
+          dirtySearchRefs: [],
+          processed: cursor.processed,
+        },
+        done: false,
+      };
+    }
   }
 
   return {

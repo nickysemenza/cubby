@@ -20,6 +20,7 @@ import {
   captureSourceRevisionFence,
   isSourceRevisionFresh,
   latestSweepMarker,
+  oldestSweepMarkerDirtyAt,
   requestTargetSweep,
   settleSweepMarkers,
   StaleSourceRevision,
@@ -418,7 +419,8 @@ export async function sweepDerivedTargetPage(
     };
   // A sweep publishes without capture, so the values that depend on this one
   // sweep after it; their markers land before this one settles, so they never
-  // read fresh in between.
+  // read fresh in between, and carry forward the parent sweep's oldest dirtyAt.
+  const parentDirtyAt = await oldestSweepMarkerDirtyAt(db, target);
   for (const dependent of rebuildDeclarations())
     if (
       dependent.target !== target &&
@@ -426,7 +428,7 @@ export async function sweepDerivedTargetPage(
         (dependency) => `${dependency.entity}.${dependency.key}` === target,
       )
     )
-      await requestTargetSweep(db, dependent.target);
+      await requestTargetSweep(db, dependent.target, parentDirtyAt);
   await settleSweepMarkers(db, target, upTo);
   return { cursor: null, done: true };
 }

@@ -473,13 +473,16 @@ async function runSingletonSweepPage(
   if (cursor === null && !options.allowWhenActive && stub) {
     const active = await stub.activeSlotCount(pool).catch(() => 0);
     if (active > 0) {
-      // An older sweep may already have passed a kind whose rules changed.
-      if (pool === "derived_quality") {
+      // An older sweep may already have passed a kind or phase whose inputs changed.
+      if (pool === "derived_quality" || pool === "derived_catch_up") {
+        const delaySeconds = pool === "derived_catch_up" ? 15 : 60;
         const sent = await enqueueBackgroundJob(options.next(null), {
-          delaySeconds: 60,
+          delaySeconds,
         });
         if (!sent)
-          throw new Error("Could not defer the overlapping quality refresh.");
+          throw new Error(
+            `Could not defer the overlapping ${pool === "derived_catch_up" ? "catch-up" : "quality"} refresh.`,
+          );
       }
       return;
     }

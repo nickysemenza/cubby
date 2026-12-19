@@ -137,6 +137,20 @@ export async function latestSweepMarker(
   return Number(rows[0]?.version ?? 0);
 }
 
+/** The oldest pending sweep marker's `dirtyAt` of `target`, preserving unserved age across dependent handoffs. */
+export async function oldestSweepMarkerDirtyAt(
+  db: Database,
+  target: string,
+): Promise<Date | undefined> {
+  const { rows } = await getDb(db).execute<{ dirtyAt: Date | null }>(sql`
+    SELECT min("dirtyAt")::timestamptz AS "dirtyAt"
+    FROM "DerivedDirtyTarget"
+    WHERE compute = ${sweepMarker(target)}
+      AND op = ${SWEEP}`);
+  const raw = rows[0]?.dirtyAt;
+  return raw ? new Date(raw) : undefined;
+}
+
 /** Clear the sweep marker if no newer sweep request bumped its `version`. */
 export async function settleSweepMarkers(
   db: Database,

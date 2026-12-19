@@ -1362,4 +1362,110 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(outcomeV2.more).toBe(false);
     expect(afterRefreshBatches).toEqual([["Project"]]);
   });
+
+  it("defers overlapping derived_catch_up wakes when active and restarts catch-up when earlier phases turn stale", async () => {
+    // 1. Overlapping fresh derived_catch_up while CronGate slot is active MUST defer (not drop).
+    const deferred: { kind?: string; delaySeconds?: number }[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            batch: Iterable<{
+              body: { kind?: string };
+              delaySeconds?: number;
+            }>,
+          ) => {
+            for (const entry of batch) {
+              deferred.push({
+                kind: entry.body.kind,
+                delaySeconds: entry.delaySeconds,
+              });
+            }
+          },
+        },
+        CRON_GATE: {
+          idFromName: (name: string) => name as never,
+          get: () => ({
+            activeSlotCount: async () => 1,
+          }),
+        },
+      }),
+    );
+
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "derived_catch_up",
+    });
+    expect(deferred).toContainEqual({
+      kind: "derived_catch_up",
+      delaySeconds: 15,
+    });
+
+    // 2. Finishing search phase re-checks earlier phases and restarts if new stale recipe totals appeared.
+    queue = captureBackgroundQueue();
+    const recipe = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic Late Stale Recipe",
+    });
+    await drainAll();
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Recipe" SET "totalsComputedAt" = NULL, totals = NULL WHERE id = ${recipe.id}::uuid`,
+    );
+    const claim = {
+      deadline: new Date(Date.now() + 60_000),
+      signal: new AbortController().signal,
+      renew: async () => true,
+      fence: async () => {},
+      fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
+        work(ctx.db),
+    };
+    const endOfSearch = await catchUpDerivedPage(
+      ctx.db,
+      testComputes,
+      {
+        phase: "search",
+        afterRecipeId: null,
+        afterMealRecipeId: null,
+        kindIndex: 999,
+        skippedIds: [],
+        dirtySearchRefs: [],
+        processed: 5,
+      },
+      claim,
+    );
+    expect(endOfSearch.done).toBe(false);
+    expect(endOfSearch.cursor).toEqual(
+      expect.objectContaining({
+        phase: "recipe_totals",
+        afterRecipeId: null,
+        processed: 5,
+      }),
+    );
+  });
+
+  it("propagates parent sweep dirtyAt to dependent sweeps when a target sweep finishes", async () => {
+    const db = unwrapDb(ctx.db);
+    await drainAll();
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+    // inventory.valuation has dependent location.valuationRollup.
+    await db.execute(sql`
+      INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+      VALUES ('sweep:inventory.valuation', ${DERIVED_BROAD_ENTITY_ID}::uuid, ${derivedWriteOpSchema.enum.sweep}, now() - interval '15 minutes')`);
+
+    const page = await sweepDerivedTargetPage(
+      ctx.db,
+      testComputes,
+      "inventory.valuation",
+      null,
+    );
+    expect(page.done).toBe(true);
+
+    const status = await readDerivedRecomputeStatus(ctx.db, null);
+    const dependentSweep = status.sweeps.find(
+      (entry) => entry.target === "location.valuationRollup",
+    );
+    expect(dependentSweep).toBeDefined();
+    expect(dependentSweep!.oldestAgeMs).toBeGreaterThanOrEqual(13 * 60_000);
+    expect(status.health).toBe("warning");
+  });
 });

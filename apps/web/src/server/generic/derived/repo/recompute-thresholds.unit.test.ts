@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { summarizeDerivedRecompute } from "~/domains/work/server/repo/kernel-diagnostics";
+import { mealDecisionTotalsTables } from "~/server/generic/derived/service/catch-up";
 
 import {
   ANALYTICS_FRESHNESS_WARNING_MS,
@@ -196,5 +197,22 @@ describe("derived recompute freshness thresholds", () => {
     expect(isSearchSweepTarget("project.searchDocument")).toBe(true);
     expect(isSearchSweepTarget("search.project")).toBe(true);
     expect(isSearchSweepTarget("project.rollups")).toBe(false);
+  });
+
+  it("includes recipe costing tables in meal decision totals catch-up fence", () => {
+    const tables = mealDecisionTotalsTables();
+    expect(tables).toEqual(
+      expect.arrayContaining([
+        "MealRecipe",
+        "Recipe",
+        "RecipeSection",
+        "RecipeSectionIngredient",
+        "RecipeSectionIngredientOption",
+        "Ingredient",
+        "Product",
+        "ProductUnitMapping",
+        "EntityExternalId",
+      ]),
+    );
   });
 });
