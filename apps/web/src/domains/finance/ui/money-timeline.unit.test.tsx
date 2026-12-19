@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { ContributionGapsTable } from "./household-contribution-format";
+import { ContributionGapsTable } from "./contribution-gap-summary";
 import { MoneyTimeline, type MoneyMonth } from "./money-timeline";
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;

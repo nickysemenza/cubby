@@ -87,6 +87,8 @@ const projectContributionGapOut = z.object({
   amount: money.optional(),
   count: z.number().int().positive().optional(),
   targetIds: z.array(expenseShortcode),
+  /** The target Expense's date; absent on aggregated codes. */
+  date: plainDate.optional(),
 });
 
 export const householdContributionLedgerOut = z.object({

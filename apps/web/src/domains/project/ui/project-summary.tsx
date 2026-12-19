@@ -5,7 +5,6 @@ import type {
 import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProjectContributionOut } from "@cubby/schemas/household-contribution";
-import { contributionGapLabels } from "@cubby/schemas/household-contribution-labels";
 import type { projectImageSummarySchema } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
@@ -16,6 +15,7 @@ import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 import type { z } from "zod";
 
+import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordStateOf } from "~/entity/entity-detail/record-header";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
@@ -1202,31 +1202,14 @@ function ContributionTable({ data }: { data: ProjectContributionOut }) {
         </TableBody>
       </Table>
       {data.gaps.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs">
-          {data.gaps.map((gap) => (
-            <li
-              key={`${gap.code}:${gap.targetIds.join(",")}:${gap.amount ?? ""}`}
-              className="flex items-center gap-2 rounded-control bg-warning-surface px-2 py-1 text-warning-ink"
-            >
-              <span className="min-w-0 flex-1">
-                {contributionGapLabels[gap.code]}
-              </span>
-              {gap.count != null && (
-                <span>{countLabel(gap.count, "expense")}</span>
-              )}
-              {gap.amount != null && (
-                <span className="font-mono tabular-nums">
-                  {money(gap.amount)}
-                </span>
-              )}
-            </li>
-          ))}
+        <div className="flex flex-col gap-1.5">
+          <ContributionGapsTable gaps={data.gaps} />
           {data.gapsTruncated && (
-            <li className="text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               More gaps in the full record.
-            </li>
+            </p>
           )}
-        </ul>
+        </div>
       )}
     </section>
   );
