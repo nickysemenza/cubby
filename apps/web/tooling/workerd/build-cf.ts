@@ -5,7 +5,7 @@ import {
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
 import { execFile, execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,20 +27,28 @@ const run = (command: string, args: string[], env = process.env) => {
   execFileSync(command, args, { cwd: webRoot, stdio: "inherit", env });
 };
 
-const sourceMapSchema = z
-  .object({
-    sources: z.array(z.unknown()).optional(),
-  })
-  .loose();
+function resolveCfBin(): string {
+  const localBin = path.join(webRoot, "node_modules/.bin/cf");
+  if (existsSync(localBin)) return localBin;
+  const rootBin = path.join(repoRoot, "node_modules/.bin/cf");
+  if (existsSync(rootBin)) return rootBin;
+  return "cf";
+}
 
-async function rewriteMapSources(mapFile: string): Promise<void> {
+async function rewriteMapSources(mapFile: string): Promise<string[] | null> {
   const mapDir = path.dirname(mapFile);
-  const parsed = sourceMapSchema.safeParse(
-    JSON.parse(await readFile(mapFile, "utf8")),
-  );
-  if (!parsed.success || !parsed.data.sources) return;
+  const parsed: unknown = JSON.parse(await readFile(mapFile, "utf8"));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("sources" in parsed) ||
+    !Array.isArray((parsed as { sources?: unknown }).sources)
+  ) {
+    return null;
+  }
+  const mapRecord = parsed as { sources: unknown[] };
   let changed = false;
-  parsed.data.sources = parsed.data.sources.map((entry) => {
+  const rewritten = mapRecord.sources.map((entry) => {
     if (typeof entry !== "string" || !/^\.\.?\//u.test(entry)) return entry;
     changed = true;
     return path
@@ -48,7 +56,13 @@ async function rewriteMapSources(mapFile: string): Promise<void> {
       .split(path.sep)
       .join("/");
   });
-  if (changed) await writeFile(mapFile, JSON.stringify(parsed.data));
+  if (changed) {
+    mapRecord.sources = rewritten;
+    await writeFile(mapFile, JSON.stringify(mapRecord));
+  }
+  return rewritten
+    .filter((source): source is string => typeof source === "string")
+    .map((source) => source.replaceAll("\\", "/"));
 }
 
 async function runBatched<T>(
@@ -154,16 +168,41 @@ async function finalizeProductionOutput(): Promise<void> {
   );
   const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir);
   const configStripped = stripSourcemapsFromWorkerConfig();
+  // Attach noop rejection handlers to background promises that are awaited
+  // after `clientMapsReady` / `readChunksAsync` so an early failure never
+  // triggers Node's `unhandledRejection` while still rejecting `Promise.all`.
+  configStripped.catch(() => {});
 
-  // `checkClientBundle` checks assets, wasm, dev routes, and that no client
-  // `.map` files remain; it never reads server `.map` files, so it can overlap
-  // with rewriting server maps once both debug-ID injections finish.
+  // Rewrite server map sources repo-relative while collecting each chunk's
+  // rewritten sources in memory so `checkServerClosure` can overlap `.js`
+  // scanning with map rewriting and verify bans without re-reading `.map` files.
   const serverMapsRewritten = serverInjectedPromise.then(async () => {
     const bundleMaps = walkFiles(bundleDir).filter((file) =>
       file.endsWith(".map"),
     );
-    await runBatched(bundleMaps, 64, rewriteMapSources);
+    const rewrittenSources = new Map<string, readonly string[]>();
+    await runBatched(bundleMaps, 64, async (mapFile) => {
+      const sources = await rewriteMapSources(mapFile);
+      if (sources) {
+        const jsRel = path
+          .relative(bundleDir, mapFile.slice(0, -".map".length))
+          .split(path.sep)
+          .join("/");
+        rewrittenSources.set(jsRel, sources);
+      }
+    });
+    return rewrittenSources;
   });
+  serverMapsRewritten.catch(() => {});
+
+  // Start Worker chunk reading + Faker/Orchestrion/closure graph tracing as
+  // soon as server debug IDs are injected, overlapping with `rewriteMapSources`.
+  const serverClosureChecked = serverInjectedPromise.then(() =>
+    checkServerClosure(webRoot, false, {
+      mapSourcesPromise: serverMapsRewritten,
+    }),
+  );
+  serverClosureChecked.catch(() => {});
 
   const [clientInjected, serverInjected] = await Promise.all([
     clientMapsReady,
@@ -176,7 +215,7 @@ async function finalizeProductionOutput(): Promise<void> {
   await Promise.all([
     configStripped,
     checkClientBundle(webRoot, false),
-    serverMapsRewritten.then(() => checkServerClosure(webRoot, false)),
+    serverClosureChecked,
   ]);
 }
 
@@ -184,15 +223,20 @@ async function buildCloudflare() {
   // Prepare before clearing the previous build. Vite shares the same marker.
   await prepareWebArtifacts("CUBBY_VITE_ENSURED");
   clearPreviewBuildStamp(webRoot);
-  rmSync(path.join(webRoot, ".cloudflare/output"), {
-    recursive: true,
-    force: true,
-  });
-  rmSync(path.join(webRoot, ".cloudflare/sourcemaps"), {
-    recursive: true,
-    force: true,
-  });
-  run("pnpm", ["exec", "cf", "build"], {
+  // Under `vp run build-cf`, the `clean-worker` prerequisite already removed
+  // `.cloudflare/output` and `.cloudflare/sourcemaps`; keep cleanup for direct
+  // `build:cf` invocations outside the task graph.
+  if (process.env.CUBBY_TASK !== "1") {
+    rmSync(path.join(webRoot, ".cloudflare/output"), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(path.join(webRoot, ".cloudflare/sourcemaps"), {
+      recursive: true,
+      force: true,
+    });
+  }
+  run(resolveCfBin(), ["build"], {
     ...process.env,
     DEPLOY_TARGET: "cloudflare",
     NODE_ENV: "production",

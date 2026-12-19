@@ -96,9 +96,14 @@ const parseCargoMetadata = (input: string): CargoMetadata =>
 // Progress output (Cargo's crate downloads, rustup's toolchain sync) stays
 // captured: it varies between cold and warm runners and must never reach a
 // key. A failure throws with it attached.
-export const command = (program: string, args: string[]) =>
+export const command = (
+  program: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+) =>
   execFileSync(program, args, {
     cwd: ROOT,
+    env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 1 << 26,
@@ -108,6 +113,7 @@ export const cargoMetadata = (
   manifestPath: string,
   features: string[] = [],
   defaultFeatures = false,
+  env: NodeJS.ProcessEnv = process.env,
 ): CargoMetadata => {
   const metadataArgs = [
     "metadata",
@@ -122,9 +128,13 @@ export const cargoMetadata = (
     // A restored graph needs no registry refresh. Locked mode rejects stale
     // manifests and local overrides that require a new resolution; a cold or
     // incomplete cache falls back to Cargo's existing resolver below.
-    metadata = command("cargo", [...metadataArgs, "--locked", "--offline"]);
+    metadata = command(
+      "cargo",
+      [...metadataArgs, "--locked", "--offline"],
+      env,
+    );
   } catch {
-    metadata = command("cargo", metadataArgs);
+    metadata = command("cargo", metadataArgs, env);
   }
   return parseCargoMetadata(metadata);
 };
@@ -138,8 +148,10 @@ export const rustFingerprintForGraph = (
   packageNames: string[],
   extra: string[],
   ignoredEnv: string[] = [],
-  rustcVersion = command("rustc", ["-vV"]),
+  rustcVersion?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): string => {
+  const resolvedRustcVersion = rustcVersion ?? command("rustc", ["-vV"], env);
   const nodes = new Map(graph.resolve.nodes.map((node) => [node.id, node]));
   const reachable = new Set<string>();
   const visit = (id: string) => {
@@ -204,7 +216,7 @@ export const rustFingerprintForGraph = (
   // Cargo reads configuration from the invocation directory's ancestors and
   // CARGO_HOME. Preserve that behavior, including explicit local dev overrides.
   const configDirectories = new Set([
-    process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
+    env.CARGO_HOME ?? join(homedir(), ".cargo"),
   ]);
   for (let path = ROOT; ; path = dirname(path)) {
     configDirectories.add(join(path, ".cargo"));
@@ -216,11 +228,11 @@ export const rustFingerprintForGraph = (
       if (existsSync(path)) add(readFileSync(path, "utf8"));
     }
   }
-  add(rustcVersion);
+  add(resolvedRustcVersion);
   for (const value of extra) add(value);
   add(
     JSON.stringify(
-      Object.entries(process.env)
+      Object.entries(env)
         // Offline startup strips inherited logging settings. Rust's log filter
         // changes diagnostics, while compiler flags must still invalidate output.
         .filter(
@@ -242,10 +254,13 @@ export const rustFingerprint = (
   features: string[] = [],
   ignoredEnv: string[] = [],
   defaultFeatures = false,
+  env: NodeJS.ProcessEnv = process.env,
 ): string =>
   rustFingerprintForGraph(
-    cargoMetadata(manifestPath, features, defaultFeatures),
+    cargoMetadata(manifestPath, features, defaultFeatures, env),
     packageNames,
     extra,
     ignoredEnv,
+    undefined,
+    env,
   );

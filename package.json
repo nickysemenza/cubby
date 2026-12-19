@@ -35,7 +35,7 @@
     "verify:local:full": "CUBBY_FRESH=1 pnpm verify:local",
     "test": "pnpm --filter @cubby/web test && pnpm --filter @cubby/chrome test",
     "test:postgres": "pnpm --filter @cubby/web test:postgres",
-    "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache",
+    "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
     "test:e2e": "pnpm --filter @cubby/web test:e2e",
     "test:e2e:affected": "pnpm --filter @cubby/web test:e2e:affected",
     "test:e2e:household": "pnpm --filter @cubby/web test:e2e:household",
@@ -50,7 +50,7 @@
     "db:check": "pnpm --filter @cubby/web db:check",
     "typecheck:all": "pnpm -r --workspace-concurrency=4 typecheck && node tools/tsc.ts --noEmit -p tsconfig.json",
     "lint:all": "vp lint --threads=2 .",
-    "knip:all": "knip --no-gitignore --treat-config-hints-as-errors --cache && pnpm knip:production",
+    "knip:all": "knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
     "safari-extension": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist"
   },
   "dependencies": {

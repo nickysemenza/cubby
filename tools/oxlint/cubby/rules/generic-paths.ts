@@ -811,6 +811,15 @@ function isInClassString(node: ESTree.Node): boolean {
   return false;
 }
 
+const classNameTextCache = new WeakMap<ESTree.Node, string | undefined>();
+
+function cachedClassNameText(node: ESTree.Node): string | undefined {
+  if (classNameTextCache.has(node)) return classNameTextCache.get(node);
+  const text = classNameText(node);
+  classNameTextCache.set(node, text);
+  return text;
+}
+
 /**
  * Class text a rule rejects; a match may return message data. `perString`
  * rules read each class string alone, since a pair may span exclusive branches.
@@ -819,6 +828,7 @@ const CLASS_TEXT_RULES: Record<
   string,
   RuleSpec<(text: string) => boolean | Record<string, string> | undefined> & {
     perString?: true;
+    prefilter?: (text: string) => boolean;
   }
 > = {
   /** `dark:` utilities: dark appearance uses semantic tokens in styles.css. */
@@ -876,6 +886,7 @@ const CLASS_TEXT_RULES: Record<
     message:
       "Use `{{prefix}}size-{{size}}` instead of separate `{{prefix}}h-{{size}}` and `{{prefix}}w-{{size}}`.",
     perString: true,
+    prefilter: (text) => text.includes("h-") && text.includes("w-"),
     match: (text) => {
       const tokens = new Set(text.trim().split(/\s+/u));
       for (const token of tokens) {
@@ -889,7 +900,7 @@ const CLASS_TEXT_RULES: Record<
 
 export const classTextRules = Object.fromEntries(
   Object.entries(CLASS_TEXT_RULES).map(
-    ([name, { description, message, match, perString }]) => [
+    ([name, { description, message, match, perString, prefilter }]) => [
       name,
       defineRule({
         meta: {
@@ -898,7 +909,10 @@ export const classTextRules = Object.fromEntries(
           messages: { classText: message },
         },
         createOnce(context) {
-          const check = (node: ESTree.Node, text = classNameText(node)) => {
+          const check = (
+            node: ESTree.Node,
+            text = cachedClassNameText(node),
+          ) => {
             const data = text ? match(text) : undefined;
             if (data)
               context.report({
@@ -910,13 +924,23 @@ export const classTextRules = Object.fromEntries(
           if (perString)
             return {
               Literal(node) {
-                if (typeof node.value === "string" && isInClassString(node))
+                if (
+                  typeof node.value === "string" &&
+                  (!prefilter || prefilter(node.value)) &&
+                  isInClassString(node)
+                )
                   check(node, node.value);
               },
               TemplateLiteral(node) {
-                if (isInClassString(node))
-                  for (const quasi of node.quasis)
-                    check(node, quasi.value.cooked ?? quasi.value.raw);
+                const candidate = node.quasis.some((quasi) => {
+                  const text = quasi.value.cooked ?? quasi.value.raw;
+                  return !prefilter || prefilter(text);
+                });
+                if (candidate && isInClassString(node))
+                  for (const quasi of node.quasis) {
+                    const text = quasi.value.cooked ?? quasi.value.raw;
+                    if (!prefilter || prefilter(text)) check(node, text);
+                  }
               },
             };
           return {

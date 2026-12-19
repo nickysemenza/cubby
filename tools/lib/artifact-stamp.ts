@@ -43,6 +43,15 @@ export interface ArtifactStampSpec {
   readonly optionalFiles?: readonly string[];
   /** Files that must exist as regular files; any missing file fails closed. */
   readonly requiredFiles?: readonly string[];
+  /**
+   * Files verified by SHA-256 content digest of their on-disk bytes. When
+   * `precomputedFileDigests` supplies the exact in-memory SHA-256 for a file
+   * during stamp writing, `writeArtifactStamp` binds that expected digest
+   * directly without re-reading the file from disk.
+   */
+  readonly contentFiles?: readonly string[];
+  /** In-memory expected SHA-256 hex digests for `contentFiles` (write-side only). */
+  readonly precomputedFileDigests?: Readonly<Record<string, string>>;
   /** Directory trees whose full entry layout and file stats must stay identical. */
   readonly trees: readonly StampTreeSpec[];
   /** Output trees that must exist and contain at least one file. */
@@ -168,7 +177,7 @@ function hashTree(
  * toolchains, required files, and directory trees. Returns `null` when any
  * required input/output is missing, unreadable, or empty.
  */
-function computeArtifactStampDigest(
+export function computeArtifactStampDigest(
   spec: ArtifactStampSpec,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
@@ -258,6 +267,28 @@ function computeArtifactStampDigest(
       .update("\0");
   }
 
+  for (const file of spec.contentFiles ?? []) {
+    const precomputed = spec.precomputedFileDigests?.[file];
+    let fileSha256: string;
+    if (precomputed !== undefined) {
+      fileSha256 = precomputed;
+    } else {
+      try {
+        fileSha256 = createHash("sha256")
+          .update(readFileSync(file))
+          .digest("hex");
+      } catch {
+        return null;
+      }
+    }
+    hash
+      .update("C\0")
+      .update(file)
+      .update("\0")
+      .update(fileSha256)
+      .update("\0");
+  }
+
   for (const tree of spec.trees) {
     if (!hashTree(hash, tree, false)) return null;
   }
@@ -302,6 +333,33 @@ function readPersistedStamp(stampPath: string): PersistedStamp | null {
 }
 
 /**
+ * Verifies a persisted stamp against `spec` and returns its verified digest,
+ * or `null` when missing, stale, or mismatched. Set `ignoreFresh: true` only
+ * when verifying inner prerequisite stamps during post-run certification under
+ * `CUBBY_FRESH=1` (outer readiness reads still enforce `CUBBY_FRESH`).
+ */
+export function readVerifiedArtifactStampDigest(
+  stampPath: string,
+  spec: ArtifactStampSpec,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { readonly ignoreFresh?: boolean } = {},
+): string | null {
+  if (!options.ignoreFresh && env.CUBBY_FRESH) return null;
+  const persisted = readPersistedStamp(stampPath);
+  if (
+    !persisted ||
+    persisted.scope !== spec.scope ||
+    persisted.repoRoot !== spec.repoRoot
+  ) {
+    return null;
+  }
+  const current = computeArtifactStampDigest(spec, env);
+  return current !== null && current === persisted.digest
+    ? persisted.digest
+    : null;
+}
+
+/**
  * Returns true only when the persisted stamp exists, matches schema/scope/root,
  * `CUBBY_FRESH` is unset, and every input/output stat digest matches exactly.
  */
@@ -310,17 +368,7 @@ export function verifyArtifactStamp(
   spec: ArtifactStampSpec,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (env.CUBBY_FRESH) return false;
-  const persisted = readPersistedStamp(stampPath);
-  if (
-    !persisted ||
-    persisted.scope !== spec.scope ||
-    persisted.repoRoot !== spec.repoRoot
-  ) {
-    return false;
-  }
-  const current = computeArtifactStampDigest(spec, env);
-  return current !== null && current === persisted.digest;
+  return readVerifiedArtifactStampDigest(stampPath, spec, env) !== null;
 }
 
 /**

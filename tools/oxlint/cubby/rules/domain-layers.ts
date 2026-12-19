@@ -228,7 +228,7 @@ export const domainLayersRule = defineRule({
   },
   create(context) {
     const filename = relative(repoRoot, context.filename).split("\\").join("/");
-    const skip = !filename.startsWith(SRC) || EXEMPT.test(filename);
+    if (!filename.startsWith(SRC) || EXEMPT.test(filename)) return {};
     const barrel = BARREL.test(filename);
     const check = (
       node: ESTree.Node,
@@ -236,7 +236,6 @@ export const domainLayersRule = defineRule({
       typeOnly: boolean,
     ) => {
       if (
-        skip ||
         sourceNode?.type !== "Literal" ||
         typeof sourceNode.value !== "string"
       )
@@ -277,7 +276,7 @@ export const domainLayersRule = defineRule({
     };
     return {
       CallExpression(node) {
-        if (skip || !filename.endsWith(".tsx")) return;
+        if (!filename.endsWith(".tsx")) return;
         const callee = node.callee;
         const key =
           callee.type === "MemberExpression" ? callee.property : callee;
