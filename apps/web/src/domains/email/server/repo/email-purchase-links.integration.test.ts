@@ -5,12 +5,16 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { emailLinkDecisionsRead } from "~/domains/email/server/repo/email-decision-sql";
-import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import {
+  publishEmailLinkDecision,
+  retractAutomaticEmailLinks,
+} from "~/domains/email/server/repo/email-link-write";
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import {
   emailPurchaseChoiceBasis,
   emailInScopeSql,
   emailLinkStateSql,
+  readExactOrderLinkCandidates,
   readEmailPurchaseEvidence,
   readEmailPurchaseLinks,
   cachedEmailLinkedSql,
@@ -83,6 +87,136 @@ describe("Email Purchase link decisions", () => {
     if (!event || !mail) throw new Error("Missing synthetic Email evidence");
     return { party, vendor, purchase, event, mail, checksum, original };
   }
+  async function replaceHolder(
+    f: Awaited<ReturnType<typeof fixture>>,
+    checksum: string,
+  ) {
+    const other = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: f.party.id,
+      vendorId: f.vendor.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-holder-message",
+      threadId: "synthetic-holder-thread",
+      sender: "orders@example.test",
+      subject: "Synthetic order copy",
+      receivedAt: new Date("2026-10-01T12:00:00Z"),
+      rawChecksum: checksum,
+      content: { bodyText: "Synthetic copy", bodyHtml: null, snippet: null },
+    });
+    const [holder] = await getDb(ctx.db)
+      .select()
+      .from(email)
+      .where(eq(email.orderMailId, other.id));
+    if (!holder) throw new Error("Missing replacement holder");
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderMailId: null })
+      .where(eq(email.id, f.mail.id));
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderMailId: f.original.id })
+      .where(eq(email.id, holder.id));
+    return holder;
+  }
+  it("keeps a withdrawn event out of automatic matching when another purchase takes the order number", async () => {
+    const f = await fixture();
+    const { mail, purchase, party, vendor, event, checksum } = f;
+    const q = getDb(ctx.db);
+    await publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: event.id,
+        purchaseId: purchase.id,
+        decision: "linked",
+        evidenceChecksum: checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+        emailId: mail.id,
+      },
+      "automatic",
+    );
+    await retractAutomaticEmailLinks(ctx.db, {
+      emailId: mail.id,
+      evidenceChecksum: checksum,
+      decidedByUserId: ctx.actor.userId,
+    });
+    await q
+      .update(purchaseTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchaseTable.id, purchase.id));
+    const replacement = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: event.orderId,
+      purchaserOverrideId: party.id,
+    });
+    await q.insert(sourceOrderObservation).values({
+      ledgerPartyId: party.id,
+      purchaseId: replacement.id,
+      vendorId: vendor.id,
+      orderKey: "synthetic-reimport",
+      sourceKind: "vendor_export",
+      sourceExternalKey: "synthetic-export",
+      checksum: "d".repeat(64),
+      contentFingerprint: "b".repeat(64),
+      productBindings: [],
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId: replacement.orderId,
+          orderedAt: "2026-10-01",
+          merchant: "Synthetic link merchant",
+          currency: "USD",
+          printedGrandTotal: 10,
+          lines: [
+            { title: "Synthetic item", amount: 10, lineKind: "principal" },
+          ],
+          payments: [],
+        },
+      },
+    });
+    expect(
+      await readExactOrderLinkCandidates(ctx.db, {
+        purchaseIds: [replacement.id],
+      }),
+    ).toEqual([]);
+    expect(
+      await readExactOrderLinkCandidates(
+        ctx.db,
+        { emailIds: [mail.id] },
+        "same-event",
+      ),
+    ).toEqual([]);
+    expect(
+      await readEmailPurchaseEvidence(
+        ctx.db,
+        [mail.id],
+        null,
+        "respect",
+        "live",
+      ),
+    ).toMatchObject([
+      { kind: "suggested", eventId: event.id, purchaseId: replacement.id },
+    ]);
+    const holder = await replaceHolder(f, checksum);
+    expect(
+      await readExactOrderLinkCandidates(ctx.db, { emailIds: [holder.id] }),
+    ).toEqual([]);
+    const [fresh] = await q
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: event.orderMailId,
+        event: "shipped",
+        orderId: event.orderId,
+        sourceKey: "fresh-order-proof",
+      })
+      .returning();
+    if (!fresh) throw new Error("Missing fresh evidence");
+    const candidates = await readExactOrderLinkCandidates(ctx.db, {
+      purchaseIds: [replacement.id],
+    });
+    expect(candidates.map((row) => row.eventId)).toEqual([fresh.id]);
+  });
+
   it("rebuilds acceptance from the surviving reimport and retains checksum drift", async () => {
     const { mail, purchase, party, vendor } = await fixture();
     const q = getDb(ctx.db);
@@ -505,34 +639,11 @@ describe("Email Purchase link decisions", () => {
       .from(decision)
       .where(eq(decision.id, dismissal.id));
     expect(stored?.value).toMatchObject({ eventId: f.event.id });
-    const other = await syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: f.party.id,
-      vendorId: f.vendor.id,
-      mailboxId: "synthetic-mailbox",
-      messageId: "synthetic-holder-message",
-      threadId: "synthetic-holder-thread",
-      sender: "orders@example.test",
-      subject: "Synthetic order copy",
-      receivedAt: new Date("2026-10-01T12:00:00Z"),
-      rawChecksum: "d".repeat(64),
-      content: { bodyText: "Synthetic copy", bodyHtml: null, snippet: null },
-    });
-    const [holder] = await getDb(ctx.db)
-      .select()
-      .from(email)
-      .where(eq(email.orderMailId, other.id));
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderMailId: null })
-      .where(eq(email.id, f.mail.id));
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderMailId: f.original.id })
-      .where(eq(email.id, holder!.id));
-    for (const keys of [[holder!.id], [f.mail.id, holder!.id]]) {
+    const holder = await replaceHolder(f, "d".repeat(64));
+    for (const keys of [[holder.id], [f.mail.id, holder.id]]) {
       for (const key of keys) await reconcileEmail(ctx.db, key);
-      const linkMap = await readEmailPurchaseLinks(ctx.db, [holder!.id], null);
-      expect(linkMap.get(holder!.id)).toMatchObject([
+      const linkMap = await readEmailPurchaseLinks(ctx.db, [holder.id], null);
+      expect(linkMap.get(holder.id)).toMatchObject([
         {
           purchaseId: f.purchase.shortcode,
           state: "dismissed",

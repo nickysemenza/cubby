@@ -10,6 +10,8 @@ import {
   type EmailPurchaseLink,
 } from "@cubby/schemas/email-fields";
 import { emailPurchaseFact } from "@cubby/schemas/email-relationship-facts";
+import { entitySchema } from "@cubby/schemas/entity";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import type {
   EmailId,
   LedgerPartyId,
@@ -45,6 +47,7 @@ import {
 } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   purchase,
   vendorAccount,
@@ -373,7 +376,17 @@ export async function readExactOrderLinkCandidates(
       u."checksum", u."ownerUserId"
     FROM unique_candidates u
     INNER JOIN "Email" ON "Email"."id" = u."emailId"
+    -- A withdrawn event can carry the order number copied from the old
+    -- target. Reusing that number on another Purchase is not new proof.
     WHERE NOT EXISTS (
+        SELECT 1 FROM "DecisionCurrentState" withdrawn
+        WHERE withdrawn.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND withdrawn."subjectType" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
+          AND withdrawn.field LIKE 'link:%' AND withdrawn.kind = ${decisionKind.enum.none}
+          AND withdrawn.value->>'withdrawn' = 'true'
+          AND withdrawn.value->>'eventId' = u."eventId"::text
+          AND withdrawn.value->>'originalId' = u."originalId"::text
+      )
+      AND NOT EXISTS (
         SELECT 1 FROM scoped_decisions decided
         WHERE decided."emailId" = u."emailId" AND decided."purchaseId" = u."purchaseId"
           AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})
