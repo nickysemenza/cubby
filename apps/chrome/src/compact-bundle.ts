@@ -936,20 +936,33 @@ export function compactPageBundle(limits: {
       );
   };
   const historyPath = location.pathname.replace(/\/$/u, "");
-  const scopedHistory =
-    limits.sharedHistory === location.href &&
-    location.href === location.origin + location.pathname &&
-    /^\/[0-9]+\/account\/orders$/u.test(historyPath);
-  const historyChild = (url: URL) =>
-    scopedHistory &&
-    url.origin === location.origin &&
-    url.pathname.slice(0, url.pathname.lastIndexOf("/")) === historyPath;
-  // A shared history belongs to one storefront even when its neighbors
-  // use short routing keys that pass the generic URL checks.
-  const outsideHistory = (url: URL) =>
-    scopedHistory &&
-    !historyChild(url) &&
-    url.pathname.replace(/\/$/u, "") !== historyPath;
+  const { scopedHistory, historyChild, outsideHistory } = (() => {
+    const historyIndex = /^\/[0-9]+\/account\/orders$/u;
+    const requested = limits.sharedHistory
+      ? URL.parse(limits.sharedHistory)
+      : null;
+    const requestedPath = requested?.pathname.replace(/\/$/u, "") ?? "";
+    const atHistory = historyIndex.test(historyPath);
+    const scopedHistory =
+      atHistory &&
+      limits.sharedHistory === location.href &&
+      location.href === location.origin + location.pathname;
+    const directChild = (url: URL) =>
+      url.origin === location.origin &&
+      url.pathname.slice(0, url.pathname.lastIndexOf("/")) === historyPath;
+    const historyChild = (url: URL) => scopedHistory && directChild(url);
+    // A redirect must not switch off the storefront boundary. Short routing
+    // keys pass generic URL checks even on another store's history.
+    const outsideHistory = (url: URL) =>
+      requested &&
+      (atHistory || historyIndex.test(requestedPath)) &&
+      (requested.origin !== location.origin ||
+        requestedPath !== historyPath ||
+        (!directChild(url) &&
+          (url.origin !== location.origin ||
+            url.pathname.replace(/\/$/u, "") !== historyPath)));
+    return { scopedHistory, historyChild, outsideHistory };
+  })();
   // Keep row pairing and navigation on the same query-free child. No
   // additional parameters, encoded values or fragments can be discarded.
   const regionalDetails = new WeakMap<HTMLAnchorElement, string>();

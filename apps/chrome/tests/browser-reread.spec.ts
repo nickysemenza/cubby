@@ -1647,7 +1647,13 @@ test("shared history strips only a single region hint from a paired child", asyn
   expect(
     result.orderRows?.find((row) => row.orderId === "60000")?.detailUrl,
   ).toBe(detail(0));
-  expect((await read(url.replace("123456", "654321"))).links ?? []).toEqual([]);
+  await page.setContent(
+    '<main><h1>Order history</h1><article><a href="/123456/account/orders/5000000000001">Order #65001</a></article></main>',
+  );
+  expect((await read(url)).links?.map((link) => link.href)).toEqual([numeric]);
+  const redirected = await read(url.replace("123456", "654321"));
+  expect(redirected.links).toEqual([]);
+  expect(redirected.orderRows).toEqual([]);
 });
 
 test("shared history diagnoses dropped queries without retaining their values or following redirects", async ({
