@@ -47,10 +47,11 @@ import { TRACKING_LINK_LIFETIME_MS } from "~/domains/shipment/server/repo/tracki
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
+  emailTrackingRef,
   expense,
   product,
   orderMail,
@@ -568,21 +569,68 @@ async function readMailEvidenceForMails(
       ];
       computed.structuredSignals.resolvedTracking = merged.slice(0, 50);
     }
-    await getDb(db)
-      .update(emailTable)
-      .set({
-        ...computed,
-        mailKeysChecksum: mail.rawChecksum,
-        // Derived keys are not an Email change: evidence recovery compares
-        // `updatedAt` with the holder's unresolved outcome.
-        updatedAt: sql`${emailTable.updatedAt}`,
-      })
-      .where(
-        and(
-          eq(emailTable.orderMailId, mail.id),
-          eq(emailTable.checksum, mail.rawChecksum),
-        ),
-      );
+    await withTransactionOn(db, async (tx) => {
+      const updatedRows = await tx
+        .update(emailTable)
+        .set({
+          ...computed,
+          mailKeysChecksum: mail.rawChecksum,
+          // Derived keys are not an Email change: evidence recovery compares
+          // `updatedAt` with the holder's unresolved outcome.
+          updatedAt: sql`${emailTable.updatedAt}`,
+        })
+        .where(
+          and(
+            eq(emailTable.orderMailId, mail.id),
+            eq(emailTable.checksum, mail.rawChecksum),
+          ),
+        )
+        .returning({ id: emailTable.id });
+      if (updatedRows.length === 0) return;
+      const updatedIds = updatedRows.map((row) => row.id);
+      await tx
+        .delete(emailTrackingRef)
+        .where(inArray(emailTrackingRef.emailId, updatedIds));
+      const refsByNumber = new Map<string, string | null>();
+      for (const entry of computed.trackingKeys) {
+        const normalizedNumber = entry.number
+          .replace(/[^A-Za-z0-9]/g, "")
+          .toUpperCase();
+        if (normalizedNumber.length < 8) continue;
+        const trimmedCarrier = entry.carrier?.trim() ?? "";
+        const carrier = trimmedCarrier.length > 0 ? trimmedCarrier : null;
+        const existing = refsByNumber.get(normalizedNumber);
+        if (existing === undefined) {
+          refsByNumber.set(normalizedNumber, carrier);
+        } else if (
+          carrier !== null &&
+          (existing === null || carrier < existing)
+        ) {
+          refsByNumber.set(normalizedNumber, carrier);
+        }
+      }
+      if (refsByNumber.size > 0) {
+        await tx
+          .insert(emailTrackingRef)
+          .values(
+            updatedIds.flatMap((emailId) =>
+              [...refsByNumber.entries()].map(
+                ([normalizedNumber, carrier]) => ({
+                  emailId,
+                  normalizedNumber,
+                  carrier,
+                }),
+              ),
+            ),
+          )
+          .onConflictDoNothing({
+            target: [
+              emailTrackingRef.emailId,
+              emailTrackingRef.normalizedNumber,
+            ],
+          });
+      }
+    });
     keys.set(mail.id, computed);
   }
   return keys;

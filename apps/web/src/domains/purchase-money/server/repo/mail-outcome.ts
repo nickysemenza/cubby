@@ -157,9 +157,6 @@ export async function writeMailOutcomeReceipt(
       inputFingerprint: fingerprint,
       startedAt: now,
       completedAt: now,
-      targetEntityId: emailId,
-      targetEntityKind: "email",
-      hasMailOutcome: Boolean(mailOutcome),
       result: {
         ...(mailOutcome ? { mailOutcome } : {}),
         ...runTargetOutcomeReceipt.parse({
