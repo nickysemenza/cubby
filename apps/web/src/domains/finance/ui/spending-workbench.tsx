@@ -1103,10 +1103,13 @@ export function SpendingWorkbench({
       s.path?.find((seg) => seg.dimension === "spendingCategory") ?? null;
     if (catSegment) {
       // Depth-1 matrix rows arrive as `role: "rollup"` prefix rollups while 1D
-      // rows and depth-2 matrix cells arrive as `role: "named"`.
+      // rows and depth-2 matrix cells arrive as `role: "named"`. Exclude
+      // synthetic/unresolved buckets (`__other__`, `uncategorized`, `unclassified`).
       return (
         (s.role === "named" || (s.role === "rollup" && s.path?.length === 1)) &&
-        !catSegment.key.startsWith("__")
+        !catSegment.key.startsWith("__") &&
+        catSegment.key !== "uncategorized" &&
+        catSegment.key !== "unclassified"
       );
     }
     if (s.role !== "named") return false;
