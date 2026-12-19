@@ -242,18 +242,47 @@ async function inputs(
   return { ing, foods, stamp, matches, foodStamp, deliberate };
 }
 
+const MASS_UNITS = new Set([
+  "mg",
+  "milligram",
+  "milligrams",
+  "g",
+  "gram",
+  "grams",
+  "kg",
+  "kilogram",
+  "kilograms",
+  "oz",
+  "ounce",
+  "ounces",
+  "lb",
+  "lbs",
+  "pound",
+  "pounds",
+]);
+
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
 function hasUnitMapping(food: Food, units: readonly string[]) {
   return food.unitMappings.some((m) =>
     [m.a, m.b].some((side) => units.includes(side.unit.toLowerCase())),
   );
 }
+function hasPackageWeight(food: Food) {
+  return food.unitMappings.some((m) => {
+    const a = m.a.unit.toLowerCase();
+    const b = m.b.unit.toLowerCase();
+    return (
+      (COUNT_UNITS.includes(a) && MASS_UNITS.has(b)) ||
+      (COUNT_UNITS.includes(b) && MASS_UNITS.has(a))
+    );
+  });
+}
 function packageCoverage(foods: Food[]) {
   let weights = 0;
   let calories = 0;
   let servings = 0;
   for (const product of foods) {
-    if (hasUnitMapping(product, COUNT_UNITS)) weights++;
+    if (hasPackageWeight(product)) weights++;
     const unit = product.labelNutrition ? "g" : servingBasisUnit(product.food);
     const { kcal } = calculateFoodAmount(
       { value: 100, unit },

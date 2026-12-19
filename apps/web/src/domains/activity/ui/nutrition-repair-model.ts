@@ -54,12 +54,17 @@ export function parseNutritionSource(source: string): {
   verifyNetWeight: boolean;
   otherParts: string[];
 } {
+  const splitParts = (text: string) =>
+    text
+      .split("·")
+      .map((part) => part.trim())
+      .filter(Boolean);
   const match = STORED_TITLE_RE.exec(source);
   if (!match) {
     return {
       quotedTitle: null,
       verifyNetWeight: false,
-      otherParts: source.trim() ? [source.trim()] : [],
+      otherParts: splitParts(source),
     };
   }
   const quotedTitle = match[1]?.trim() || null;
@@ -67,11 +72,11 @@ export function parseNutritionSource(source: string): {
     match[0],
   );
   const remaining = `${source.slice(0, match.index)} ${source.slice(match.index + match[0].length)}`;
-  const otherParts = remaining
-    .split("·")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return { quotedTitle, verifyNetWeight, otherParts };
+  return {
+    quotedTitle,
+    verifyNetWeight,
+    otherParts: splitParts(remaining),
+  };
 }
 
 export interface SharedUsdaGroup {

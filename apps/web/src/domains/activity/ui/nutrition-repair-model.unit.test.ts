@@ -14,41 +14,41 @@ import {
 describe("highlightPackageUnitInTitle", () => {
   it("highlights exact and plural weight expressions without partial digit matches", () => {
     expect(
-      highlightPackageUnitInTitle("Dried Bay Leaves - 1 oz", {
-        value: 1,
+      highlightPackageUnitInTitle("Dried Sage Sprigs - 2 oz", {
+        value: 2,
         unit: "oz",
       }),
     ).toEqual({
-      before: "Dried Bay Leaves - ",
-      match: "1 oz",
+      before: "Dried Sage Sprigs - ",
+      match: "2 oz",
       after: "",
     });
 
     expect(
-      highlightPackageUnitInTitle("Farmstand Onions, 5 lbs Bag", {
-        value: 5,
+      highlightPackageUnitInTitle("Sunridge Baby Carrots, 4 lbs Bag", {
+        value: 4,
         unit: "lb",
       }),
     ).toEqual({
-      before: "Farmstand Onions, ",
-      match: "5 lbs",
+      before: "Sunridge Baby Carrots, ",
+      match: "4 lbs",
       after: " Bag",
     });
 
     expect(
-      highlightPackageUnitInTitle("Kettle Chips - 7.5oz", {
-        value: 7.5,
+      highlightPackageUnitInTitle("Oat Cracker Squares - 6.5oz", {
+        value: 6.5,
         unit: "oz",
       }),
     ).toEqual({
-      before: "Kettle Chips - ",
-      match: "7.5oz",
+      before: "Oat Cracker Squares - ",
+      match: "6.5oz",
       after: "",
     });
 
     expect(
-      highlightPackageUnitInTitle("Dried Bay Leaves - 11 oz", {
-        value: 1,
+      highlightPackageUnitInTitle("Dried Sage Sprigs - 12 oz", {
+        value: 2,
         unit: "oz",
       }),
     ).toBeNull();
@@ -56,25 +56,43 @@ describe("highlightPackageUnitInTitle", () => {
 });
 
 describe("parseNutritionSource", () => {
-  it("extracts stored product title boilerplate while keeping extra notes intact", () => {
+  it("extracts stored product title boilerplate and splits dot-separated notes consistently", () => {
     expect(
       parseNutritionSource(
-        "Stored product title: “Dried Bay Leaves - 1 oz”. Verify the single package net weight before approving.",
+        "Stored product title: “Dried Sage Sprigs - 2 oz”. Verify the single package net weight before approving.",
       ),
     ).toEqual({
-      quotedTitle: "Dried Bay Leaves - 1 oz",
+      quotedTitle: "Dried Sage Sprigs - 2 oz",
       verifyNetWeight: true,
       otherParts: [],
     });
 
     expect(
       parseNutritionSource(
-        "USDA generic reference · confirm raw form · Onions, raw · Stored product title: “Yellow Onions, 5 lbs”. Verify the single package net weight before approving.",
+        "USDA generic reference · confirm raw form · Carrots, raw · Stored product title: “Sunridge Baby Carrots, 4 lbs”. Verify the single package net weight before approving.",
       ),
     ).toEqual({
-      quotedTitle: "Yellow Onions, 5 lbs",
+      quotedTitle: "Sunridge Baby Carrots, 4 lbs",
       verifyNetWeight: true,
-      otherParts: ["USDA generic reference", "confirm raw form", "Onions, raw"],
+      otherParts: [
+        "USDA generic reference",
+        "confirm raw form",
+        "Carrots, raw",
+      ],
+    });
+
+    expect(
+      parseNutritionSource(
+        "USDA generic reference · confirm raw form · Carrots, raw",
+      ),
+    ).toEqual({
+      quotedTitle: null,
+      verifyNetWeight: false,
+      otherParts: [
+        "USDA generic reference",
+        "confirm raw form",
+        "Carrots, raw",
+      ],
     });
 
     expect(parseNutritionSource("Label photo IMG-AAA2")).toEqual({
@@ -95,36 +113,36 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
     products: [
       {
         id: "PRD-AAA2",
-        name: "Farmstand Yellow Onions, 5 lb",
-        fdcDescription: "Onions, raw",
-        genericReference: "Onions, raw",
+        name: "Sunridge Baby Carrots, 4 lb",
+        fdcDescription: "Carrots, raw",
+        genericReference: "Carrots, raw",
         change: {
           id: "PRD-AAA2",
-          fdcId: 170000,
-          packageAmount: { value: 5, unit: "lb" },
+          fdcId: 222222,
+          packageAmount: { value: 4, unit: "lb" },
           source:
-            "USDA generic reference · confirm raw form · Onions, raw · Stored product title: “Farmstand Yellow Onions, 5 lb”. Verify the single package net weight before approving.",
+            "USDA generic reference · confirm raw form · Carrots, raw · Stored product title: “Sunridge Baby Carrots, 4 lb”. Verify the single package net weight before approving.",
         },
       },
       {
         id: "PRD-AAA3",
-        name: "Loose Yellow Onions",
-        fdcDescription: "Onions, raw",
-        genericReference: "Onions, raw",
+        name: "Loose Baby Carrots",
+        fdcDescription: "Carrots, raw",
+        genericReference: "Carrots, raw",
         change: {
           id: "PRD-AAA3",
-          fdcId: 170000,
-          source: "USDA generic reference · confirm raw form · Onions, raw",
+          fdcId: 222222,
+          source: "USDA generic reference · confirm raw form · Carrots, raw",
         },
       },
       {
         id: "PRD-AAA4",
-        name: "Valley Yellow Onions - 3 lb",
+        name: "Hilltop Baby Carrots - 2 lb",
         change: {
           id: "PRD-AAA4",
-          packageAmount: { value: 3, unit: "lb" },
+          packageAmount: { value: 2, unit: "lb" },
           source:
-            "Stored product title: “Valley Yellow Onions - 3 lb”. Verify the single package net weight before approving.",
+            "Stored product title: “Hilltop Baby Carrots - 2 lb”. Verify the single package net weight before approving.",
         },
       },
     ],
@@ -133,31 +151,31 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
         productId: "PRD-AAA2",
         basis: "100 g",
         before: "Unknown kcal · Unknown g protein",
-        after: "40 kcal · 1.1 g protein",
+        after: "41 kcal · 0.93 g protein",
       },
       {
         productId: "PRD-AAA2",
         basis: "1 serving",
         before: "Unknown kcal · Unknown g protein",
-        after: "110 g · 44 kcal · 1.21 g protein",
+        after: "85 g · 34.85 kcal · 0.79 g protein",
       },
       {
         productId: "PRD-AAA2",
         basis: "1 package",
         before: "Weight unknown",
-        after: "5 lb · 907.18 kcal · 24.95 g protein",
+        after: "4 lb · 743.89 kcal · 16.87 g protein",
       },
       {
         productId: "PRD-AAA3",
         basis: "100 g",
         before: "Unknown kcal · Unknown g protein",
-        after: "40 kcal · 1.1 g protein",
+        after: "41 kcal · 0.93 g protein",
       },
       {
         productId: "PRD-AAA3",
         basis: "1 serving",
         before: "Unknown kcal · Unknown g protein",
-        after: "110 g · 44 kcal · 1.21 g protein",
+        after: "85 g · 34.85 kcal · 0.79 g protein",
       },
       {
         productId: "PRD-AAA4",
@@ -169,7 +187,7 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
         productId: "PRD-AAA4",
         basis: "1 package",
         before: "Weight unknown",
-        after: "3 lb · Unknown kcal · Unknown g protein",
+        after: "2 lb · Unknown kcal · Unknown g protein",
       },
     ],
     recipes: [],
@@ -188,8 +206,8 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
     );
     expect(groups).toHaveLength(1);
     expect(groups[0]).toMatchObject({
-      fdcId: 170000,
-      description: "Onions, raw",
+      fdcId: 222222,
+      description: "Carrots, raw",
       confirmRawForm: true,
       selectedCount: 2,
     });

@@ -1,3 +1,4 @@
+import { productShortcode } from "@cubby/schemas/identifiers";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import {
@@ -45,12 +46,12 @@ function makeWeightOnlyPreview(): RepairPreviewData {
     products: [
       {
         id: "PRD-AAA2",
-        name: "Fresh Curry Leaves, California Grown - 1 oz",
+        name: "Dried Sage Sprigs, Garden Harvest - 2 oz",
         change: {
           id: "PRD-AAA2",
-          packageAmount: { value: 1, unit: "oz" },
+          packageAmount: { value: 2, unit: "oz" },
           source:
-            "Stored product title: “Fresh Curry Leaves, California Grown - 1 oz”. Verify the single package net weight before approving.",
+            "Stored product title: “Dried Sage Sprigs, Garden Harvest - 2 oz (IMG-AAA2)”. Verify the single package net weight before approving.",
         },
       },
     ],
@@ -71,7 +72,7 @@ function makeWeightOnlyPreview(): RepairPreviewData {
         productId: "PRD-AAA2",
         basis: "1 package",
         before: "Weight unknown",
-        after: "1 oz · Unknown kcal · Unknown g protein",
+        after: "2 oz · Unknown kcal · Unknown g protein",
       },
     ],
     recipes: [],
@@ -83,32 +84,32 @@ function makeSharedUsdaPreview(): RepairPreviewData {
   return repairPreview.parse({
     revision: "b".repeat(64),
     coverage: {
-      before: { weights: 0, calories: 0, servings: 0, total: 2 },
-      after: { weights: 1, calories: 2, servings: 2, total: 2 },
+      before: { weights: 0, calories: 0, servings: 0, total: 3 },
+      after: { weights: 1, calories: 2, servings: 2, total: 3 },
     },
     products: [
       {
         id: "PRD-AAA3",
-        name: "Organic Yellow Onions, 5 lb",
-        fdcDescription: "Onions, raw",
-        genericReference: "Onions, raw",
+        name: "Sunridge Baby Carrots, 4 lb",
+        fdcDescription: "Carrots, raw",
+        genericReference: "Carrots, raw",
         change: {
           id: "PRD-AAA3",
-          fdcId: 170000,
-          packageAmount: { value: 5, unit: "lb" },
+          fdcId: 222222,
+          packageAmount: { value: 4, unit: "lb" },
           source:
-            "USDA generic reference · confirm raw form · Onions, raw · Stored product title: “Organic Yellow Onions, 5 lb”. Verify the single package net weight before approving.",
+            "USDA generic reference · confirm raw form · Carrots, raw · Stored product title: “Sunridge Baby Carrots, 4 lb”. Verify the single package net weight before approving.",
         },
       },
       {
         id: "PRD-AAA4",
-        name: "Loose Yellow Onions",
-        fdcDescription: "Onions, raw",
-        genericReference: "Onions, raw",
+        name: "Loose Baby Carrots",
+        fdcDescription: "Carrots, raw",
+        genericReference: "Carrots, raw",
         change: {
           id: "PRD-AAA4",
-          fdcId: 170000,
-          source: "USDA generic reference · confirm raw form · Onions, raw",
+          fdcId: 222222,
+          source: "USDA generic reference · confirm raw form · Carrots, raw",
         },
       },
     ],
@@ -117,19 +118,19 @@ function makeSharedUsdaPreview(): RepairPreviewData {
         productId: "PRD-AAA3",
         basis: "100 g",
         before: "Unknown kcal · Unknown g protein",
-        after: "40 kcal · 1.1 g protein",
+        after: "41 kcal · 0.93 g protein",
       },
       {
         productId: "PRD-AAA3",
         basis: "1 package",
         before: "Weight unknown",
-        after: "5 lb · 907.18 kcal · 24.95 g protein",
+        after: "4 lb · 743.89 kcal · 16.87 g protein",
       },
       {
         productId: "PRD-AAA4",
         basis: "100 g",
         before: "Unknown kcal · Unknown g protein",
-        after: "40 kcal · 1.1 g protein",
+        after: "41 kcal · 0.93 g protein",
       },
     ],
     recipes: [],
@@ -138,7 +139,7 @@ function makeSharedUsdaPreview(): RepairPreviewData {
 }
 
 describe("NutritionRepair", () => {
-  it("hides unchanged Unknown kcal rows on weight-only proposals, highlights the matched weight, and wires hotkey approve", async () => {
+  it("hides unchanged Unknown kcal rows on weight-only proposals, renders title shortcodes as links, and wires hotkey approve", async () => {
     const preview = makeWeightOnlyPreview();
     const approvedCalls: unknown[] = [];
     restore = overrideOperationDispatch(
@@ -149,6 +150,31 @@ describe("NutritionRepair", () => {
         if (key === "product.approveNutritionRepair") {
           approvedCalls.push(input);
           return { ok: true, data: { applied: 1 } };
+        }
+        if (key === "entity.list") {
+          const req = input as { entity?: string; fields?: string[] };
+          return {
+            ok: true,
+            data: {
+              selectedFields: req.fields ?? [],
+              items:
+                req.entity === "image"
+                  ? [
+                      {
+                        id: "IMG-AAA2",
+                        label: "Package label photo",
+                        fields: {},
+                      },
+                    ]
+                  : [],
+              meta: {
+                totalCount: req.entity === "image" ? 1 : 0,
+                pageIndex: 0,
+                pageSize: 50,
+                hasNextPage: false,
+              },
+            },
+          };
         }
         return {
           ok: false,
@@ -163,7 +189,7 @@ describe("NutritionRepair", () => {
     const onDone = vi.fn();
     const approveRef = createRef<(() => void) | null>();
 
-    render(
+    const { container } = render(
       <NutritionRepair
         questionId={QUESTION_ID}
         onDone={onDone}
@@ -179,6 +205,10 @@ describe("NutritionRepair", () => {
     expect(screen.getByText("Servings: 0/2")).toBeTruthy();
     expect(screen.queryByText(/Unknown kcal/u)).toBeNull();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    // Shortcode inside the quoted title is rendered as an entity link, not raw text.
+    await waitFor(() => {
+      expect(container.querySelector('a[href*="IMG-AAA2"]')).not.toBeNull();
+    });
 
     // Toggling "All rows" reveals the hidden unchanged nutrition rows.
     fireEvent.click(screen.getByRole("button", { name: /All rows/u }));
@@ -200,8 +230,19 @@ describe("NutritionRepair", () => {
     });
   });
 
-  it("renders a shared USDA banner for multi-product FDC links and supports bulk Clear/Select all", async () => {
+  it("renders a shared USDA banner without repeating boilerplate notes and keeps Select all off deliberateSelection items", async () => {
     const preview = makeSharedUsdaPreview();
+    const deliberateId = productShortcode.parse("PRD-AAA5");
+    preview.products.push({
+      id: deliberateId,
+      name: "Shredded Carrot Variant, 1 lb",
+      deliberateSelection: true,
+      change: {
+        id: deliberateId,
+        packageAmount: { value: 1, unit: "lb" },
+        source: "Variant match requires review.",
+      },
+    });
     restore = overrideOperationDispatch(
       async (key): Promise<OperationResult<OperationWireValue>> => {
         if (key === "product.nutritionRepairPreview") {
@@ -222,13 +263,16 @@ describe("NutritionRepair", () => {
     });
 
     expect(await screen.findByText("Shared USDA link")).toBeTruthy();
-    expect(screen.getByText("Onions, raw")).toBeTruthy();
-    expect(screen.getByText("40 kcal · 1.1 g protein")).toBeTruthy();
-    expect(screen.getByText("2 of 2 selected")).toBeTruthy();
+    expect(screen.getByText("Carrots, raw")).toBeTruthy();
+    expect(screen.getByText("41 kcal · 0.93 g protein")).toBeTruthy();
+    // Combined USDA boilerplate on Loose Baby Carrots is suppressed once lifted to the banner.
+    expect(screen.queryByText(/USDA generic reference/u)).toBeNull();
+    // Deliberate item starts unchecked (2 of 3 selected).
+    expect(screen.getByText("2 of 3 selected")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => {
-      expect(screen.getByText("0 of 2 selected")).toBeTruthy();
+      expect(screen.getByText("0 of 3 selected")).toBeTruthy();
     });
     expect(
       screen.getByRole<HTMLButtonElement>("button", {
@@ -243,12 +287,13 @@ describe("NutritionRepair", () => {
       expect(selectAllButton.disabled).toBe(false);
     });
     fireEvent.click(selectAllButton);
+    // Select all only re-selects the 2 ordinary products, never the deliberate variant.
     await waitFor(() => {
-      expect(screen.getByText("2 of 2 selected")).toBeTruthy();
+      expect(screen.getByText("2 of 3 selected")).toBeTruthy();
     });
   });
 
-  it("disables hotkey approval when deliberateSelection is present and keeps footer actions on error", async () => {
+  it("keeps footer actions usable on error and disables hotkey approval", async () => {
     const approveRef = createRef<(() => void) | null>();
     restore = overrideOperationDispatch(
       async (key): Promise<OperationResult<OperationWireValue>> => {

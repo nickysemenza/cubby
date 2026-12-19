@@ -420,8 +420,10 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   useScopedHotkeys(
     (event) => {
       const key = event.key.toLowerCase();
-      if (key === "a") approve();
-      else if (key === "s") skip();
+      if (key === "a") {
+        if (event.repeat) return true;
+        approve();
+      } else if (key === "s") skip();
       else if (key === "e") openRecord();
       else return false;
       return true;
