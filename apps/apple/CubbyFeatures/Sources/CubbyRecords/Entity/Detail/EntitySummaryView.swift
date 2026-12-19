@@ -49,11 +49,29 @@ struct EntitySummaryView: View {
         }
         .background(CubbyTokens.canvas)
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue).summary")
-        .task(id: row.id) {
-            for section in relationSections { await section.list.loadInitial() }
+        .task(id: RelationSectionsLoadKey(rowID: row.id, sectionIDs: relationSections.map(\.id))) {
+            await Self.loadRelationSections(relationSections)
         }
         .photoPreviewPresentation(item: $galleryPhoto) { photo in
             PhotoPreview(photos: facts.gallery, selectedID: photo.id)
+        }
+    }
+
+    private struct RelationSectionsLoadKey: Hashable {
+        let rowID: String
+        let sectionIDs: [String]
+    }
+
+    /// Loads every declared relation section in one parallel wave, preserving exact per-section
+    /// `totalCount` metadata for both `connectedRows` and `bridgeLinks`.
+    static func loadRelationSections(_ sections: [RelationSectionModel]) async {
+        guard !sections.isEmpty else { return }
+        await withDiscardingTaskGroup { group in
+            for section in sections {
+                group.addTask {
+                    await section.list.loadInitial()
+                }
+            }
         }
     }
 
@@ -83,10 +101,14 @@ struct EntitySummaryView: View {
     }
 
     /// Each loaded, non-empty relation as a counted row (`Recipes 12`), in declared order.
-    private var connectedRows: [SummaryConnections.Row] {
+    private var connectedRows: [SummaryConnectionRow] {
+        Self.connectedRows(from: relationSections)
+    }
+
+    static func connectedRows(from relationSections: [RelationSectionModel]) -> [SummaryConnectionRow] {
         relationSections.compactMap { section in
             guard let total = section.list.meta?.totalCount, total > 0 else { return nil }
-            return .init(
+            return SummaryConnectionRow(
                 id: section.id, label: section.title, count: total, entity: section.target.key)
         }
     }
@@ -94,6 +116,13 @@ struct EntitySummaryView: View {
     /// The counted ways back into the Full Record: its lead, Properties, Relations, Evidence and
     /// Activity, each opening the Full Record at that band's anchor.
     private var bridgeLinks: [SummaryBridgeLink] {
+        Self.bridgeLinks(presentation: presentation, relationSections: relationSections)
+    }
+
+    static func bridgeLinks(
+        presentation: EntityPresentation,
+        relationSections: [RelationSectionModel]
+    ) -> [SummaryBridgeLink] {
         let bands = DetailBands(sections: presentation.detailSections) { _ in false }
         var links: [SummaryBridgeLink] = []
         if let lead = bands.lead {
@@ -176,18 +205,18 @@ private struct SummaryRecordMasthead: View {
     }
 }
 
+struct SummaryConnectionRow: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let count: Int
+    let entity: EntityKey
+}
+
 /// What a record connects to, as aligned counts. Counts of different kinds share no whole, so
 /// they are never drawn as parts of one bar.
 private struct SummaryConnections: View {
-    struct Row: Identifiable, Hashable {
-        let id: String
-        let label: String
-        let count: Int
-        let entity: EntityKey
-    }
-
     let title: String
-    let rows: [Row]
+    let rows: [SummaryConnectionRow]
     let open: () -> Void
 
     var body: some View {
@@ -227,7 +256,7 @@ private struct GenericSummaryLayout: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let facts: EntitySummaryFacts
-    let connected: [SummaryConnections.Row]
+    let connected: [SummaryConnectionRow]
     let openFullRecord: (String?) -> Void
     let onPhoto: (SummaryPhoto) -> Void
 

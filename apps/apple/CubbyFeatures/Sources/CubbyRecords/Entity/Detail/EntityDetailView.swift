@@ -40,6 +40,9 @@ package struct EntityDetailView: View {
     @State private var handledMutationRevision: Int?
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
+    /// Tracks whether the Full Record sidecars (`connectedRecords`, `quality`) match the latest
+    /// loaded row, so Summary lens skips fetching them until Full Record is shown.
+    @State private var sidecarLoadState = FullRecordSidecarState()
     /// The member's last explicit lens for this kind, sticky across records and launches; empty
     /// falls back to the manifest's `detailDefaultLens`.
     @AppStorage private var lensOverride: String
@@ -117,11 +120,19 @@ package struct EntityDetailView: View {
         sheets(on: lifecycle(on: titled, model: model))
     }
 
+    private struct FullRecordLoadKey: Hashable {
+        let rowID: String?
+        let showsFullRecord: Bool
+    }
+
     /// Extracted so `body` stays under the project's 200ms type-check budget: the load/refresh
     /// `.task`s, pull-to-refresh, and the Handoff `.userActivity`.
     private func lifecycle<V: View>(on view: V, model: GenericEntityDetailModel?) -> some View {
         view
             .task(id: id) { await setup() }
+            .task(id: FullRecordLoadKey(rowID: model?.row?.id, showsFullRecord: showsFullRecord)) {
+                await loadFullRecordSidecarsIfNeeded()
+            }
             .task(id: appModel.entityMutationRevision) {
                 let revision = appModel.entityMutationRevision
                 defer { handledMutationRevision = revision }
@@ -188,7 +199,9 @@ package struct EntityDetailView: View {
                 ) { _ in
                     Task {
                         await section.list.refresh()
-                        await section.loadConnectionEvidence()
+                        if showsFullRecord {
+                            await section.loadConnectionEvidence()
+                        }
                     }
                 }
                 .environment(appModel)
@@ -206,6 +219,9 @@ package struct EntityDetailView: View {
     /// A compact iPhone task reads as one checklist whatever lens the member last chose; iPad
     /// and Mac keep Summary and Full Record.
     private var showsChecklist: Bool { key == .task && lensBelowToolbar }
+
+    /// True whenever `EntityDetailContent` is on screen and needs its Full Record sidecars.
+    private var showsFullRecord: Bool { lens == .record || showsChecklist }
 
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
@@ -480,21 +496,41 @@ package struct EntityDetailView: View {
         await model.loadInitial(id: id)
         guard let row = model.row else { return }
         let survivorID = row.id
-        if relationSections.isEmpty {
+        if relationSections.isEmpty || (setUpID != nil && relationSections.first?.recordID != survivorID) {
             relationSections = RelationSectionModel.sections(
                 of: descriptor, recordID: survivorID, client: appModel.client)
         }
-        if connectedRecords == nil && !descriptor.presentation.connectedViews.isEmpty {
+        ensureFullRecordSidecars(for: survivorID)
+        if !Task.isCancelled { setUpID = id }
+    }
+
+    /// Instantiates the Full Record sidecar models without issuing network reads.
+    private func ensureFullRecordSidecars(for survivorID: String) {
+        if connectedRecords?.source.id != survivorID, !descriptor.presentation.connectedViews.isEmpty {
             connectedRecords = ConnectedRecordsPreviewModel(
                 source: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
-        if quality == nil, DetailQualityModel.applies(to: descriptor) {
+        if quality?.subject.id != survivorID, DetailQualityModel.applies(to: descriptor) {
             quality = DetailQualityModel(
                 subject: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
-        await connectedRecords?.loadInitial()
-        await quality?.load(row: row)
-        if !Task.isCancelled { setUpID = id }
+    }
+
+    /// Loads or refreshes `connectedRecords` and `quality` concurrently only when Full Record is
+    /// visible, skipping both requests while the member stays on Summary.
+    private func loadFullRecordSidecarsIfNeeded() async {
+        guard showsFullRecord, let row = model?.row else { return }
+        ensureFullRecordSidecars(for: row.id)
+        guard let action = sidecarLoadState.action(for: row.id, showsFullRecord: true) else { return }
+        await EntityDetailConcurrency.loadFullRecordSidecars(
+            connectedRecords: connectedRecords,
+            quality: quality,
+            row: row,
+            refreshing: action == .refresh
+        )
+        if !Task.isCancelled, connectedRecords?.error == nil, quality?.error == nil {
+            sidecarLoadState.markLoaded(rowID: row.id)
+        }
     }
 
     /// Pull-to-refresh is a `@Sendable` closure, so the token bump stays on the
@@ -508,12 +544,26 @@ package struct EntityDetailView: View {
         guard let model else { return }
         let survivorID = model.row?.id ?? id
         await model.refresh(id: survivorID)
-        for section in relationSections {
-            await section.list.refresh()
-            await section.loadConnectionEvidence()
+        let row = model.row
+        let includeFullRecord = showsFullRecord
+        if let row {
+            ensureFullRecordSidecars(for: row.id)
         }
-        await connectedRecords?.refresh()
-        if let row = model.row { await quality?.load(row: row) }
+        if !includeFullRecord {
+            sidecarLoadState.markStaleIfLoaded()
+        }
+        await EntityDetailConcurrency.refreshSecondary(
+            relationSections: relationSections,
+            connectedRecords: includeFullRecord ? connectedRecords : nil,
+            quality: includeFullRecord ? quality : nil,
+            row: row,
+            includeConnectionEvidence: includeFullRecord
+        )
+        if includeFullRecord, let row, !Task.isCancelled,
+            connectedRecords?.error == nil, quality?.error == nil
+        {
+            sidecarLoadState.markLoaded(rowID: row.id)
+        }
     }
 
     /// Runs one placed action from the action bar, More or a menu command.
@@ -739,8 +789,9 @@ struct EntityDetailContent: View {
             .environment(\.reportBatchStore, reportBatches)
             .task { reportBatches.onRecordStale = onChanged }
             .task(id: row.id) {
-                await loadTimelineIfDeclared()
-                await loadActivity()
+                async let timelineLoad: Void = loadTimelineIfDeclared()
+                async let activityLoad: Void = loadActivity()
+                _ = await (timelineLoad, activityLoad)
             }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }
@@ -1222,6 +1273,96 @@ struct EntityDetailContent: View {
         } catch  where error.isCancellation {
         } catch {
             activityError = error.userMessage
+        }
+    }
+}
+
+/// Tracks whether the Full Record sidecars (`connectedRecords` and `quality`) match the latest
+/// loaded row. Summary lens skips fetching them; switching into Full Record loads them on demand
+/// (or refreshes them if a refresh ran while Summary was active).
+struct FullRecordSidecarState: Equatable {
+    enum Action: Equatable {
+        case loadInitial
+        case refresh
+    }
+
+    private(set) var loadedRowID: String?
+    private(set) var needsRefresh = false
+
+    func action(for rowID: String, showsFullRecord: Bool) -> Action? {
+        guard showsFullRecord else { return nil }
+        if loadedRowID != rowID { return .loadInitial }
+        if needsRefresh { return .refresh }
+        return nil
+    }
+
+    mutating func markStaleIfLoaded() {
+        if loadedRowID != nil {
+            needsRefresh = true
+        }
+    }
+
+    mutating func markLoaded(rowID: String) {
+        loadedRowID = rowID
+        needsRefresh = false
+    }
+}
+
+/// Structured concurrency helpers for `EntityDetailView` and `EntityDetailContent`.
+enum EntityDetailConcurrency {
+    /// Loads or refreshes `connectedRecords` and `quality` in one parallel wave.
+    static func loadFullRecordSidecars(
+        connectedRecords: ConnectedRecordsPreviewModel?,
+        quality: DetailQualityModel?,
+        row: EntityRow,
+        refreshing: Bool
+    ) async {
+        await withDiscardingTaskGroup { group in
+            if let connectedRecords {
+                group.addTask {
+                    if refreshing {
+                        await connectedRecords.refresh()
+                    } else {
+                        await connectedRecords.loadInitial()
+                    }
+                }
+            }
+            if let quality {
+                group.addTask {
+                    await quality.load(row: row)
+                }
+            }
+        }
+    }
+
+    /// Refreshes all declared relation sections and (when Full Record is active) connection
+    /// evidence, connected records, and quality checks concurrently.
+    static func refreshSecondary(
+        relationSections: [RelationSectionModel],
+        connectedRecords: ConnectedRecordsPreviewModel?,
+        quality: DetailQualityModel?,
+        row: EntityRow?,
+        includeConnectionEvidence: Bool
+    ) async {
+        await withDiscardingTaskGroup { group in
+            for section in relationSections {
+                group.addTask {
+                    await section.list.refresh()
+                    if includeConnectionEvidence {
+                        await section.loadConnectionEvidence()
+                    }
+                }
+            }
+            if let connectedRecords {
+                group.addTask {
+                    await connectedRecords.refresh()
+                }
+            }
+            if let quality, let row {
+                group.addTask {
+                    await quality.load(row: row)
+                }
+            }
         }
     }
 }
