@@ -865,6 +865,7 @@ test("Cubby-origin bridge survives reinjection and reports session changes", asy
     });
     const webInspect = await bridgeCall("inspectUrl", {
       url: "https://shop.example/item",
+      corpus: true,
     });
     expect(webInspect).toMatchObject({
       ok: false,

@@ -59,6 +59,13 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import {
+  CORPUS_HTML_BUDGET,
+  CORPUS_PATH_PATTERN,
+  corpusPageUrl,
+  readCorpusHtml,
+  type CorpusSnapshot,
+} from "./corpus-snapshot.ts";
+import {
   carrierEligibility,
   orderCheckAccess,
   deniedDomains,
@@ -841,6 +848,7 @@ async function openGuardedBackgroundTab(options: {
   grantId?: string | null;
   requireSamePath?: boolean;
   allowRootRedirect?: boolean;
+  pinDocument?: boolean;
   quietMs?: number;
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
@@ -978,10 +986,14 @@ async function openGuardedBackgroundTab(options: {
   const loadedCheck = await checkUrl(loaded.url, tabId);
   if (!loadedCheck.ok) return loadedCheck;
 
+  const pinned = options.pinDocument ? await currentDocument(tabId) : null;
+  if (options.pinDocument && (!pinned || pinned.url !== loaded.url))
+    return { ok: false, tabId, kind: "open_failed" };
   const documentId =
-    previous && options.command?.kind === "reread"
+    pinned?.documentId ??
+    (previous && options.command?.kind === "reread"
       ? previous.documentId
-      : undefined;
+      : undefined);
   const settleStart = performance.now();
   if (!options.exactUrl)
     await chrome.scripting
@@ -1094,6 +1106,7 @@ async function verifyPostReadDocument(options: {
   expectedHost: string;
   settledParsed: URL;
   snapshotUrl?: string;
+  exactDocument?: { id: string; url: string };
 }): Promise<PostReadCheck> {
   const after = await chrome.tabs.get(options.tabId).catch(() => null);
   const postUrls = [after?.url, after?.pendingUrl, options.snapshotUrl].filter(
@@ -1152,6 +1165,16 @@ async function verifyPostReadDocument(options: {
       })());
   if (!liveSameDocument || !snapshotSameDocument)
     return { ok: false, kind: "navigated" };
+  if (options.exactDocument) {
+    const current = await currentDocument(options.tabId);
+    if (
+      after?.url !== options.exactDocument.url ||
+      after.pendingUrl ||
+      current?.documentId !== options.exactDocument.id ||
+      current.url !== options.exactDocument.url
+    )
+      return { ok: false, kind: "navigated" };
+  }
   return { ok: true };
 }
 
@@ -1165,7 +1188,8 @@ export async function inspectUrlInBackground<
 >(
   url: string,
   readDebug: (tabId: number) => Promise<TSnapshot | null>,
-): Promise<InspectUrlResult<TSnapshot>> {
+  corpus = false,
+): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> {
   const state = await readState();
   if (isCubbyOrigin(url, state.connection))
     return { ok: false, message: "Cubby doesn’t inspect its own pages." };
@@ -1179,11 +1203,13 @@ export async function inspectUrlInBackground<
   return navigator.locks.request(
     RUNNER_LOCK,
     { ifAvailable: true },
-    async (lock): Promise<InspectUrlResult<TSnapshot>> => {
+    async (lock): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> => {
       if (!lock)
         return { ok: false, message: "Another capture is already running." };
-      const initialGrantId =
-        (await readState()).config?.config.grant.id ?? null;
+      const initialState = await readState();
+      const initialGrantId = initialState.config?.config.grant.id ?? null;
+      const responseUrl = corpus ? corpusPageUrl : bareUrl;
+      const requestedUrl = corpus ? (corpusPageUrl(url) ?? "") : url;
       let tabId: number | undefined;
       try {
         const guarded = await openGuardedBackgroundTab({
@@ -1191,14 +1217,15 @@ export async function inspectUrlInBackground<
           taskId: "inspect-url",
           grantId: initialGrantId,
           allowRootRedirect: true,
+          pinDocument: corpus,
         });
         tabId = guarded.tabId;
         if (!guarded.ok) {
           if (guarded.kind === "human") {
             return {
               ok: true,
-              requestedUrl: url,
-              landedUrl: guarded.url ? bareUrl(guarded.url) : null,
+              requestedUrl,
+              landedUrl: responseUrl(guarded.url),
               needsHuman: guarded.reason ?? "login_required",
               redirectedToRoot: Boolean(guarded.redirectedToRoot),
               redirectedHost: Boolean(guarded.redirectedHost),
@@ -1208,8 +1235,8 @@ export async function inspectUrlInBackground<
           if (guarded.kind === "host_mismatch") {
             return {
               ok: true,
-              requestedUrl: url,
-              landedUrl: guarded.url ? bareUrl(guarded.url) : null,
+              requestedUrl,
+              landedUrl: responseUrl(guarded.url),
               needsHuman: null,
               redirectedToRoot: false,
               redirectedHost: true,
@@ -1228,19 +1255,91 @@ export async function inspectUrlInBackground<
                     : "Couldn’t open background tab.",
           };
         }
-        const snapshot = await readDebug(guarded.tabId);
+        let snapshot: TSnapshot | CorpusSnapshot | null;
+        let exactDocument: { id: string; url: string } | undefined;
+        let grantAllowsRead: (() => Promise<boolean>) | undefined;
+        if (corpus) {
+          const { documentId, settledTab } = guarded;
+          const href = settledTab.url;
+          const pageUrl = corpusPageUrl(href);
+          if (
+            !documentId ||
+            !href ||
+            !pageUrl ||
+            settledTab.incognito ||
+            settledTab.pendingUrl
+          )
+            return {
+              ok: false,
+              message: "Page is unavailable for corpus capture.",
+            };
+          exactDocument = { id: documentId, url: href };
+          const target = { tabId: guarded.tabId, documentIds: [documentId] };
+          grantAllowsRead = async () => {
+            if (!(await hasHostPermission(href))) return false;
+            const live = await readState();
+            return Boolean(
+              initialGrantId &&
+              live.config?.config.grant.id === initialGrantId &&
+              sameConnection(live.connection, initialState.connection) &&
+              live.connection &&
+              !live.connection.refusedAt &&
+              !live.connection.signedOut &&
+              !isDenied(href, live),
+            );
+          };
+          if (!(await grantAllowsRead()))
+            return { ok: false, message: "Access changed during inspection." };
+          const [read] = await chrome.scripting.executeScript({
+            target,
+            func: readCorpusHtml,
+            args: [href, CORPUS_PATH_PATTERN, CORPUS_HTML_BUDGET],
+          });
+          const [challenge] = await chrome.scripting.executeScript({
+            target,
+            func: isChallengePage,
+          });
+          if (
+            read?.documentId !== documentId ||
+            challenge?.documentId !== documentId ||
+            typeof challenge.result !== "boolean"
+          ) {
+            return {
+              ok: false,
+              message: "The page navigated away during inspection.",
+            };
+          }
+          if (challenge.result) {
+            snapshot = { pageUrl, challenge: true, html: "" };
+          } else if (read.result && "html" in read.result) {
+            snapshot = { pageUrl, challenge: false, html: read.result.html };
+          } else {
+            return {
+              ok: false,
+              message:
+                read.result?.error === "oversize"
+                  ? "Page exceeded the corpus capture size or nesting limit."
+                  : "Page is unavailable for corpus capture.",
+            };
+          }
+        } else {
+          snapshot = await readDebug(guarded.tabId);
+        }
         const post = await verifyPostReadDocument({
           tabId: guarded.tabId,
           expectedHost: guarded.expectedHost,
           settledParsed: guarded.settledParsed,
-          ...(snapshot?.pageUrl ? { snapshotUrl: snapshot.pageUrl } : {}),
+          ...(exactDocument ? { exactDocument } : {}),
+          ...(!exactDocument && snapshot?.pageUrl
+            ? { snapshotUrl: snapshot.pageUrl }
+            : {}),
         });
         if (!post.ok) {
           if (post.kind === "human") {
             return {
               ok: true,
-              requestedUrl: url,
-              landedUrl: post.url ? bareUrl(post.url) : null,
+              requestedUrl,
+              landedUrl: responseUrl(post.url),
               needsHuman: post.reason ?? "login_required",
               redirectedToRoot: false,
               redirectedHost: Boolean(post.redirectedHost),
@@ -1255,11 +1354,13 @@ export async function inspectUrlInBackground<
                 : "The page navigated away during inspection.",
           };
         }
+        if (grantAllowsRead && !(await grantAllowsRead()))
+          return { ok: false, message: "Access changed during inspection." };
         if (snapshot?.challenge) {
           return {
             ok: true,
-            requestedUrl: url,
-            landedUrl: bareUrl(snapshot.pageUrl),
+            requestedUrl,
+            landedUrl: responseUrl(snapshot.pageUrl),
             needsHuman: "login_required",
             redirectedToRoot: guarded.redirectedToRoot,
             redirectedHost: false,
@@ -1268,8 +1369,8 @@ export async function inspectUrlInBackground<
         }
         return {
           ok: true,
-          requestedUrl: url,
-          landedUrl: bareUrl(snapshot?.pageUrl ?? guarded.settledTab.url ?? ""),
+          requestedUrl,
+          landedUrl: responseUrl(snapshot?.pageUrl ?? guarded.settledTab.url),
           needsHuman: null,
           redirectedToRoot: guarded.redirectedToRoot,
           redirectedHost: false,

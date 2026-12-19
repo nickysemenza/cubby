@@ -211,6 +211,8 @@ export const getImageProcessingNamespace = () => currentEnv()?.IMAGE_PROCESSING;
  */
 export const getAi = () => currentEnv()?.AI;
 
+export const getCaptureCorpus = () => currentEnv()?.CAPTURE_CORPUS;
+
 /**
  * The optional Cloudflare Browser Run binding (`env.BROWSER`) from the Worker
  * environment, used as a JS-rendering fallback when direct fetches are blocked

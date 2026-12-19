@@ -352,3 +352,25 @@ requires configured non-local HTTPS Cubby origins and disables local origins.
 On macOS, `sync` installs a developer build in the updater's shared
 `Extension` directory. Reload it in `chrome://extensions`. Use **Reset to
 release** to leave the local override.
+
+### Private Capture corpus
+
+Open **System → Capture corpus** in Cubby to inspect the observations for your
+signed-in account. Search by case ID, site, title, type, `reviewed` or
+`unreviewed`. A reviewed case has reference data. Unreviewed cases are useful
+for reproducing failures but have no answer key. Record the Git revision with
+the case ID when comparing results.
+
+The native host accepts
+`{"command":"inspectUrl","payload":{"url":"https://shop.example/orders","corpus":true}}`.
+It returns simplified rendered HTML in `data.snapshot.html` locally. The
+extension omits scripts, controls and hidden elements. Treat the remaining
+text as private. The command never publishes a case.
+
+The private development repository stores a JSON index and one file per
+case under the SHA-256 digest of the account's user ID. Each case has
+`id`, `observation`, nullable `expected` and optional `html`. Use a fresh case
+ID for a new observation. For offline comparisons, use the observation as
+input and keep expected results separate until scoring. The viewer displays
+HTML as text. Keep page content, URLs and reference data out of source control
+in this project.

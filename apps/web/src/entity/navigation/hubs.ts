@@ -362,6 +362,13 @@ export const HUBS: readonly Hub[] = [
         icon: SchemaIcon,
       },
       {
+        to: "/system/corpus",
+        label: "Capture corpus",
+        name: "Capture corpus",
+        icon: FileImportIcon,
+        aliases: ["Page fixtures", "Extraction expectations"],
+      },
+      {
         to: "/system/ui",
         label: "UI",
         name: "Kitchen Sink",
