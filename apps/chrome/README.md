@@ -147,9 +147,10 @@ A filtered list can still confirm a matching order or provide a next page.
 If Capture detects an active search, a date or status filter, or a partial
 result count, it leaves an unmatched order unresolved at the end of the list.
 A miss on an unfiltered enrolled history means only that Capture did
-not find the order on the pages it checked. A saved sign-in limited to a
-single preview leaves misses unresolved. Capture never sends the sought
-order number as a search query.
+not find the order on the pages it checked. If the history shows the number
+but Capture cannot verify the matching order, the check stays unresolved.
+A saved sign-in limited to a single preview leaves misses unresolved.
+Capture never sends the sought order number as a search query.
 
 When the order number is part of a detail link’s path, Capture checks
 the number printed on the link or in a heading on the same card or table

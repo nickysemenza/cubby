@@ -674,7 +674,9 @@ export async function readEvidenceDocument(
     const cardSelector =
       '[itemscope][itemtype="https://schema.org/Order"],article,li,tr,[role="row"],[role="article"],[role="listitem"]';
     const mentionsTarget = (value: string) =>
-      value.split(/[^a-z0-9_.-]+/iu).includes(orderNumber);
+      value
+        .split(/[^a-z0-9_.-]+/iu)
+        .some((token) => token === orderNumber || token === orderNumber + ".");
     // Scope the read to one visible history landmark. A matching link
     // elsewhere on the account page cannot corroborate this history.
     const historyRegion = () => {
@@ -1021,6 +1023,15 @@ export async function readEvidenceDocument(
     };
 
     const readOrderMiss = (): DomRead => {
+      // A printed number can rule out a miss even when its row has no
+      // verifiable detail link. It cannot establish a hit or a receipt.
+      if (
+        unresolvedTarget ||
+        !(main instanceof HTMLElement) ||
+        mentionsTarget(main.innerText) ||
+        (!target.history && !legacyPaging)
+      )
+        return { kind: "refused", reason: "unavailable" };
       // A live cursor or an unfinished render cannot establish the end of
       // history. Only pass a link to the runner, which checks the exact route.
       let laterPage = false;
@@ -1080,9 +1091,6 @@ export async function readEvidenceDocument(
         nextPageUrl = link.href;
       }
       if (!nextPageUrl && (laterPage || partialHistory()))
-        return { kind: "refused", reason: "unavailable" };
-      // A single-page preview cannot establish the end of a history.
-      if (unresolvedTarget || (!target.history && !legacyPaging))
         return { kind: "refused", reason: "unavailable" };
       const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
         (element) =>
