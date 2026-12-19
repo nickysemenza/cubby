@@ -1,3 +1,4 @@
+import { availableParallelism, totalmem } from "node:os";
 import { defineConfig } from "vite-plus";
 import type { DummyRuleMap } from "vite-plus/lint";
 
@@ -299,6 +300,22 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
+// Keep CI and smaller hosts bounded to 2 threads while letting 16+ GiB local
+// workstations use up to 4 threads for oxlint and oxfmt without memory pressure.
+const checkThreads =
+  process.env.CI || totalmem() / 1024 ** 3 < 16
+    ? 2
+    : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2)));
+const checkCache = {
+  input: [
+    ...source,
+    ".claude/workflows/**",
+    "apps/chrome/{native-host,tests}/**",
+    "apps/chrome/playwright.config.ts",
+  ],
+  env: runtime,
+  output: [],
+};
 // Under file tracing, Postgres and Playwright shards read only Worker sources
 // and root configs (PostCSS probes the root). Workflows provision Node and
 // Chromium, the lockfile pins Postgres, and crates build their WASM.
@@ -417,23 +434,39 @@ export default defineConfig({
         cache: false,
       },
       "prepare-web": { command: "true", dependsOn: web, cache: false },
-      "check-web": {
-        command: [
-          "CUBBY_TASK=1 pnpm typecheck:all",
-          "CUBBY_TASK=1 pnpm lint:all",
-          "CUBBY_TASK=1 pnpm knip:all",
-        ],
+      "typecheck-web": {
+        command: "CUBBY_TASK=1 pnpm typecheck:all",
         dependsOn: web,
-        cache: {
-          input: [
-            ...source,
-            ".claude/workflows/**",
-            "apps/chrome/{native-host,tests}/**",
-            "apps/chrome/playwright.config.ts",
-          ],
-          env: runtime,
-          output: [],
-        },
+        cache: checkCache,
+      },
+      "lint-web": {
+        command: `CUBBY_TASK=1 pnpm exec vp lint --threads=${checkThreads} .`,
+        dependsOn: web,
+        cache: checkCache,
+      },
+      "knip-web": {
+        command: "CUBBY_TASK=1 pnpm knip:all",
+        dependsOn: web,
+        cache: checkCache,
+      },
+      "format-check": {
+        command: `pnpm exec vp fmt --check --threads=${checkThreads} .`,
+        dependsOn: web,
+        cache: false,
+      },
+      "design-tokens-check": {
+        command: "pnpm check:design-tokens",
+        cache: false,
+      },
+      "check-web": {
+        command: "true",
+        dependsOn: ["typecheck-web", "lint-web", "knip-web"],
+        cache: false,
+      },
+      "check-all": {
+        command: "true",
+        dependsOn: ["design-tokens-check", "check-web", "format-check"],
+        cache: false,
       },
       // Vite restores archived files but leaves obsolete chunks in place.
       "clean-worker": { command: "rm -rf " + worker.join(" "), cache: false },

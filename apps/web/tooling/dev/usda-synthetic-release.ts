@@ -114,6 +114,9 @@ export async function seedUsdaRelease(
   bucket: Pick<R2Bucket, "put">,
   release: ReleaseId,
 ): Promise<void> {
-  for (const file of syntheticUsdaReleaseFiles(release))
-    await bucket.put(file.key, file.body);
+  await Promise.all(
+    syntheticUsdaReleaseFiles(release).map((file) =>
+      bucket.put(file.key, file.body),
+    ),
+  );
 }

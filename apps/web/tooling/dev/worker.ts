@@ -99,6 +99,13 @@ async function readiness(env: LocalDevEnv, fixturesRequired: boolean) {
       );
     }
     if (fixturesRequired) {
+      // Kick off the USDA DO status check alongside the PostgreSQL readiness queries.
+      const usdaPromise = activeUsdaRelease(env)
+        .status()
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
       const migrations = await client.query<{ hash: string }>(
         "SELECT hash FROM drizzle.__drizzle_migrations ORDER BY created_at, id",
       );
@@ -110,13 +117,16 @@ async function readiness(env: LocalDevEnv, fixturesRequired: boolean) {
           "Local migrations differ from this checkout; restart pnpm dev to migrate",
         );
       migrationsReady = true;
-      const fixtures = await client.query(
-        "SELECT EXISTS (SELECT 1 FROM cubby_dev_fixture WHERE pack = 'core' AND version = $1 AND state = 'complete') AS fixtures_ready",
-        [LOCAL_FIXTURE_VERSION],
-      );
+      const [fixtures, usdaResult] = await Promise.all([
+        client.query(
+          "SELECT EXISTS (SELECT 1 FROM cubby_dev_fixture WHERE pack = 'core' AND version = $1 AND state = 'complete') AS fixtures_ready",
+          [LOCAL_FIXTURE_VERSION],
+        ),
+        usdaPromise,
+      ]);
       fixturesReady = fixturesRow.parse(fixtures.rows[0]).fixtures_ready;
-      // The first status() starts the load; a loading release is not ready yet.
-      const usda = await activeUsdaRelease(env).status();
+      if (!usdaResult.ok) throw usdaResult.error;
+      const usda = usdaResult.value;
       if (usda.state === "failed")
         throw new Error(
           `USDA release ${usda.release} failed to load: ${usda.error}`,
@@ -265,6 +275,13 @@ export default {
       if (request.method !== "POST")
         return new Response(null, { status: 405, headers: { Allow: "POST" } });
       const started = performance.now();
+      // Start loading the synthetic USDA release in the Durable Object while
+      // core Postgres fixtures seed so `/__dev/ready` can succeed on first poll.
+      ctx.waitUntil(
+        activeUsdaRelease(env)
+          .status()
+          .catch(() => undefined),
+      );
       return withCfEnv(env, async () => {
         try {
           const { seedCoreFixtures } = await import("./seed-core");
@@ -273,6 +290,7 @@ export default {
             origin: url.origin,
             bucket: env.R2_BUCKET_NAME,
             keyPrefix: env.R2_KEY_PREFIX,
+            mediaBucket: env.MEDIA_BUCKET,
             // The first auth request also binds the Worker env, which gives the
             // corpus's writes the local background queue.
             post: (path, body) =>

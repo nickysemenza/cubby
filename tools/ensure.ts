@@ -70,10 +70,41 @@ const WASM_EXECUTABLES = ["rustc", "wasm-pack", "wasm-opt", "cargo"] as const;
 const isNoiseDir = (name: string) =>
   NOISE_DIRS.has(name) || name.startsWith(".lint-fixture-");
 
+// Subdirectories inside `apps/web/src/domains/*` and `apps/web/src/server/generic/*`
+// that never hold operation contracts (`*.contract.ts`) or operation handler
+// tables (`operations.server.ts`, `operations/*.server.ts`).
+const DOMAIN_NON_GENERATOR_DIRS = new Set([
+  "ui",
+  "repo",
+  "service",
+  "policy",
+  "components",
+  "hooks",
+  "queries",
+  "pages",
+  "charts",
+  "sections",
+  "testing",
+  "tests",
+  "test",
+  "fixtures",
+  "__fixtures__",
+]);
+
+const isNonGeneratorDomainDir = (name: string) =>
+  isNoiseDir(name) || DOMAIN_NON_GENERATOR_DIRS.has(name);
+
 const isNonSourceTestFile = (name: string) =>
   name === ".DS_Store" ||
   name.startsWith(".lint-fixture-") ||
   /\.(?:test|spec|stories|fixtures|live-eval)\.[^.]+$/u.test(name);
+
+const isNonContractOrHandlerFile = (name: string) =>
+  isNonSourceTestFile(name) ||
+  (!name.endsWith(".contract.ts") && !name.endsWith(".server.ts"));
+
+const isNonServerHandlerFile = (name: string) =>
+  isNonSourceTestFile(name) || !name.endsWith(".server.ts");
 
 const PNPM_NODE_OPTIONS_HOOK =
   /--import=data:text\/javascript,\S*isEntryPointUnknownToEsm\S*/gu;
@@ -175,6 +206,26 @@ export function buildPrepareWebStampSpec(
       join(root, ".nvmrc"),
       join(root, "rust-toolchain.toml"),
       ...cargoConfigFiles(root, env),
+      // Non-src generator inputs traced from apps/web/generator/main.ts and publish.ts.
+      join(root, "apps/web/cloudflare.config.ts"),
+      join(root, "apps/web/worker-identity.json"),
+      join(root, "apps/web/tooling/web-paths.ts"),
+      join(root, "apps/web/tooling/workerd/cloudflare-public-config.ts"),
+      join(root, "apps/web/tooling/workerd/source-identity.ts"),
+      join(root, "apps/web/tooling/dev/config.ts"),
+      join(root, "apps/web/tooling/dev-services/dev-profile.ts"),
+      join(root, "packages/design-tokens/tokens.json"),
+      // Individual apps/web/src modules imported or matched directly by the generator.
+      join(root, "apps/web/src/lib/http/route-handler.ts"),
+      join(root, "apps/web/src/lib/operation-wire.ts"),
+      join(root, "apps/web/src/lib/public-manual-pickup.ts"),
+      join(root, "apps/web/src/server/entity-kernel/contracts.ts"),
+      join(root, "apps/web/src/ui/forms/select-options.ts"),
+      join(root, "apps/web/src/ui/domain/option-glyphs.gen.ts"),
+      join(root, "apps/web/src/server/ai/chatgpt/chatgpt.server.ts"),
+      join(root, "apps/web/src/server/http/oauth/oauth.server.ts"),
+      join(root, "apps/web/src/server/mcp/mcp.server.ts"),
+      join(root, "apps/web/src/server/mcp/playbooks.server.ts"),
     ],
     requiredFiles: [
       join(root, "package.json"),
@@ -202,8 +253,90 @@ export function buildPrepareWebStampSpec(
         skipDir: isNoiseDir,
         skipFile: isNonSourceTestFile,
       },
+      // Narrowed apps/web/src inputs and generated outputs read/written by
+      // generator/main.ts, generator/publish.ts, and TanStack Router codegen.
+      // Leaf UI, repo, service, and policy modules stay out so leaf edits
+      // keep a prepare-web cache hit.
       {
-        root: join(root, "apps/web/src"),
+        root: join(root, "apps/web/src/contracts"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/domains"),
+        skipDir: isNonGeneratorDomainDir,
+        skipFile: isNonContractOrHandlerFile,
+      },
+      {
+        root: join(root, "apps/web/src/entity/model"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/entity/generated"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(
+          root,
+          "apps/web/src/integrations/tanstack-query/operation-overrides",
+        ),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/integrations/tanstack-query/generated"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/lib/generated"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/routes"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/db"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/entity-reads"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/generated"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/generic"),
+        skipDir: isNonGeneratorDomainDir,
+        skipFile: isNonServerHandlerFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/ai/operations"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/http/routes"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/server/operation-runtime"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src/ui/icons"),
         skipDir: isNoiseDir,
         skipFile: isNonSourceTestFile,
       },
@@ -338,7 +471,7 @@ async function runTarget(name: string, force = false) {
     const status = await spawnToExit(
       join(ROOT, "node_modules/.bin/vp"),
       ["run", ...(force ? ["--no-cache"] : []), name],
-      { cwd: ROOT, stdio: "inherit" },
+      { cwd: ROOT, stdio: "inherit", env: stampEnv },
     );
     if (status !== 0) throw new Error(`vp run ${name} exited with ${status}`);
     if (stampConfig) {

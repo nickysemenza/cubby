@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, vi } from "vite-plus/test";
 import {
   type ArtifactStampSpec,
@@ -394,4 +394,225 @@ test("normalizeEnsureEnv strips only pnpm's injected NODE_PATH ESM hook from NOD
     normalizeEnsureEnv({ NODE_OPTIONS: "--conditions=custom" }).NODE_OPTIONS,
     "--conditions=custom",
   );
+});
+
+function createSyntheticPrepareWebCheckout(root: string): void {
+  const write = (rel: string, content = "// fixture\n") => {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  write("package.json", '{"name":"cubby"}\n');
+  write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  write("vite.config.ts", "export default {};\n");
+  write("Cargo.toml", "[workspace]\nmembers = []\n");
+  write("apps/web/package.json", '{"name":"@cubby/web"}\n');
+  write("apps/web/tsconfig.json", "{}\n");
+  write(
+    "apps/web/cloudflare.config.ts",
+    "export const productionWorker = {};\n",
+  );
+  write("apps/web/worker-identity.json", "{}\n");
+  write(
+    "apps/web/tooling/web-paths.ts",
+    "export const isServerModule = () => false;\n",
+  );
+  write("packages/schemas/package.json", '{"name":"@cubby/schemas"}\n');
+  write(
+    "packages/schemas/src/entity-definitions/00-product.entity.ts",
+    "export default { key: 'product' };\n",
+  );
+  write("packages/design-tokens/tokens.json", '{"color":{}}\n');
+  write(".cubby-tasks/contracts.json", "[]\n");
+  write(".cubby-tasks/capture-web.key", "k1\n");
+  write(".cubby-tasks/wasm.key", "k2\n");
+  write(".cubby-tasks/wasm-roots.json", "[]\n");
+  write("apps/web/generator/main.ts", "export const gen = 1;\n");
+  write("apps/web/src/routeTree.gen.ts", "// generated\n");
+  write(
+    "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+    "// generated\n",
+  );
+  write("apps/web/src/server/generated/playbooks.gen.ts", "// generated\n");
+  write("apps/web/src/entity/generated/entity-routes.gen.ts", "// generated\n");
+  write("apps/web/src/ui/icons/search.gen.ts", "// generated\n");
+  write("apps/web/src/ui/domain/option-glyphs.gen.ts", "// generated\n");
+  write(
+    "apps/web/src/contracts/entity-list.contract.ts",
+    "export const c = 1;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/purchase.contract.ts",
+    "export const purchaseContract = 1;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/server/operations/purchase.server.ts",
+    "export const purchaseHandlers = 1;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/server/operations.server.ts",
+    "export const rootHandlers = 1;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/ui/slots.tsx",
+    "export const PurchaseSlots = () => null;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/server/repo/purchase.ts",
+    "export const getPurchase = () => null;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/server/service/summary.ts",
+    "export const summarize = () => null;\n",
+  );
+  write(
+    "apps/web/src/domains/purchase/server/policy/rules.ts",
+    "export const allow = () => true;\n",
+  );
+  write(
+    "apps/web/src/ui/primitives/button.tsx",
+    "export const Button = () => null;\n",
+  );
+  write(
+    "apps/web/src/entity/components/card.tsx",
+    "export const EntityCard = () => null;\n",
+  );
+  write(
+    "apps/web/src/server/generic/search/operations/search.server.ts",
+    "export const searchHandlers = 1;\n",
+  );
+  write(
+    "apps/web/src/server/operation-runtime/operation-handlers.server.ts",
+    "export const modules = {};\n",
+  );
+  write(
+    "apps/web/src/routes/_authenticated/purchases.index.tsx",
+    "export const Route = {};\n",
+  );
+  write("apps/web/src/server/db/retained-tables.ts", "export const t = 1;\n");
+  write("apps/web/src/entity/model/list-contracts.ts", "export const l = 1;\n");
+  write(
+    "apps/web/src/server/entity-reads/list-contracts.ts",
+    "export const r = 1;\n",
+  );
+  write(
+    "apps/web/src/server/entity-kernel/contracts.ts",
+    "export const k = 1;\n",
+  );
+  write(
+    "apps/web/src/integrations/tanstack-query/operation-overrides/entityList.ts",
+    "export const entityListOverrides = {};\n",
+  );
+  write(
+    "apps/web/src/ui/forms/select-options.ts",
+    "export const options = [];\n",
+  );
+  write(
+    "apps/web/src/lib/public-manual-pickup.ts",
+    "export const publicManualIdentity = {};\n",
+  );
+  write("crates/cubby-capture/src/lib.rs", "pub fn capture() {}\n");
+  write(".agents/skills/purchase-import/SKILL.md", "# Purchase import\n");
+  for (const [dir, file] of [
+    ["capture-web", "cubby_capture_bg.wasm"],
+    ["capture", "cubby_capture_bg.wasm"],
+    ["recipebridge", "recipebridge_bg.wasm"],
+    ["media", "cubby_media_bg.wasm"],
+    ["html", "cubby_html_bg.wasm"],
+    ["cookbook", "recipebridge_cookbook_bg.wasm"],
+  ]) {
+    write(`packages/wasm/${dir}/${file}`, "wasm-bytes");
+  }
+}
+
+test("buildPrepareWebStampSpec invalidates on every real generator/WASM input and hits on leaf UI/domain edits", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-prepare-narrow-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  createSyntheticPrepareWebCheckout(root);
+
+  const stampPath = join(root, ".cubby-tasks/web-ready.json");
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
+  const writeStamp = () => {
+    const spec = buildPrepareWebStampSpec(root, env);
+    assert.ok(spec);
+    assert.equal(writeArtifactStamp(stampPath, spec, env), true);
+  };
+  const isHit = () => {
+    const spec = buildPrepareWebStampSpec(root, env);
+    assert.ok(spec);
+    return verifyArtifactStamp(stampPath, spec, env);
+  };
+
+  writeStamp();
+  assert.equal(isHit(), true);
+
+  // Unrelated leaf UI and domain implementation edits MUST stay cache hits.
+  const leafEdits = [
+    "apps/web/src/domains/purchase/ui/slots.tsx",
+    "apps/web/src/domains/purchase/ui/new-panel.tsx",
+    "apps/web/src/domains/purchase/server/repo/purchase.ts",
+    "apps/web/src/domains/purchase/server/service/summary.ts",
+    "apps/web/src/domains/purchase/server/policy/rules.ts",
+    "apps/web/src/ui/primitives/button.tsx",
+    "apps/web/src/entity/components/card.tsx",
+  ];
+  for (const rel of leafEdits) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, `// leaf edit to ${rel}\n`);
+    assert.equal(
+      isHit(),
+      true,
+      `Expected prepare-web cache HIT after editing ${rel}`,
+    );
+  }
+
+  // Every real generator, contract, route, schema, config, WASM, or generated
+  // output change MUST invalidate the stamp (zero false cache hits).
+  const invalidatingEdits = [
+    "packages/schemas/src/entity-definitions/00-product.entity.ts",
+    "apps/web/src/contracts/entity-list.contract.ts",
+    "apps/web/src/domains/purchase/purchase.contract.ts",
+    "apps/web/src/domains/new-domain/new-domain.contract.ts",
+    "apps/web/src/domains/purchase/server/operations/purchase.server.ts",
+    "apps/web/src/domains/purchase/server/operations.server.ts",
+    "apps/web/src/server/generic/search/operations/search.server.ts",
+    "apps/web/src/server/operation-runtime/operation-handlers.server.ts",
+    "apps/web/src/routes/_authenticated/purchases.index.tsx",
+    "apps/web/src/routes/_authenticated/new-page.tsx",
+    "apps/web/generator/main.ts",
+    "apps/web/src/server/db/retained-tables.ts",
+    "apps/web/src/entity/model/list-contracts.ts",
+    "apps/web/src/server/entity-reads/list-contracts.ts",
+    "apps/web/src/server/entity-kernel/contracts.ts",
+    "apps/web/src/integrations/tanstack-query/operation-overrides/entityList.ts",
+    "apps/web/src/ui/forms/select-options.ts",
+    "apps/web/src/lib/public-manual-pickup.ts",
+    "apps/web/cloudflare.config.ts",
+    "apps/web/tooling/web-paths.ts",
+    "packages/design-tokens/tokens.json",
+    "crates/cubby-capture/src/lib.rs",
+    ".agents/skills/purchase-import/SKILL.md",
+    "apps/web/src/ui/icons/search.gen.ts",
+    "apps/web/src/ui/domain/option-glyphs.gen.ts",
+    "apps/web/src/entity/generated/entity-routes.gen.ts",
+  ];
+  for (const rel of invalidatingEdits) {
+    writeStamp();
+    assert.equal(
+      isHit(),
+      true,
+      `Baseline stamp should hit before editing ${rel}`,
+    );
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, `// changed ${rel}\n`);
+    assert.equal(
+      isHit(),
+      false,
+      `Expected prepare-web cache MISS after editing ${rel}`,
+    );
+  }
 });
