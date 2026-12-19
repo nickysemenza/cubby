@@ -4,7 +4,7 @@ import {
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
@@ -21,6 +21,22 @@ import { createAppError } from "~/server/errors/app-error";
 
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
+
+// The hint and the read require the same current link, including its evidence
+// checksum. Automatic associations alone can supply a subject but no body.
+export const repairReceiptSourcesSql = (
+  requested: SQL,
+  member: CaptureMember,
+) => sql` SELECT source."purchaseId",source."emailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
+ FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}) source
+ JOIN "Email" ON "Email".id=source."emailId"
+ JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
+ JOIN "Purchase" p ON p.id=source."purchaseId"
+ WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId}
+ AND "Email".classification=${mailboxClassification.enum.related} AND "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
+ AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
+ AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
+`;
 
 export async function repairReceiptSource(
   db: Database,
@@ -41,15 +57,9 @@ export async function repairReceiptSource(
       checksum: string;
       contentObjectKey: string;
     }>(sql`
- SELECT "Email".checksum,m."contentObjectKey"
- FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}) source
- JOIN "Email" ON "Email".id=source."emailId"
- JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
- JOIN "Purchase" p ON p.id=source."purchaseId"
- WHERE "Email".shortcode=${emailShortcode} AND "Email"."ledgerPartyId"=${member.ledgerPartyId}
- AND "Email".classification=${mailboxClassification.enum.related} AND "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
- AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
- AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
+ SELECT receipt.checksum,receipt."contentObjectKey"
+ FROM (${repairReceiptSourcesSql(requested, member)}) receipt
+ WHERE receipt.shortcode=${emailShortcode}
  `)
   ).rows[0];
   if (!row || (continuation && continuation.checksum !== row.checksum))

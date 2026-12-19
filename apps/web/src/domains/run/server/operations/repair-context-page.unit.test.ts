@@ -80,6 +80,7 @@ describe("repair evidence continuation", () => {
     const emails = Array.from({ length: 1300 }, (_, i) => ({
       shortcode: "EML-" + i,
       subject: "茶".repeat(120),
+      receiptAvailable: i % 2 === 0,
     }));
     const order = {
       id: crypto.randomUUID(),
