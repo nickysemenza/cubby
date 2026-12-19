@@ -892,9 +892,13 @@ export async function readEvidenceDocument(
       if (heading === null) return;
       // A path key needs independent, visible confirmation. A bare detail
       // label counts only within the same uniquely labelled order card.
+      // inHistory checked the storefront, so drop its prefix before matching.
+      const detailPath = sharedHistory
+        ? url.pathname.slice(url.pathname.indexOf("/", 1))
+        : url.pathname;
       const pathKey =
         /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
-          url.pathname,
+          detailPath,
         );
       if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
         if (url.search || url.origin !== expected.origin || visible !== label)

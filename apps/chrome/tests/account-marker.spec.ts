@@ -610,35 +610,46 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
     history: { origin, key: await sha256Hex(history) },
     vendorAccount: "VACCT-2ABC",
   };
-  const read = async (
-    store: string,
-    structured: boolean,
-    boundary = history,
-  ) => {
-    const index = "/" + store + "/account/orders";
-    await page.setContent(
-      nav +
-        (structured
-          ? `<main itemscope itemtype="https://schema.org/ItemList"><article itemprop="itemListElement" itemscope itemtype="https://schema.org/Order"><a itemprop="url" href="${index}/SO-4567"><span itemprop="orderNumber">SO-4567</span></a></article></main>`
-          : `<main><h1>Orders</h1><a href="${index}/detail?orderId=SO-4567">View order details</a></main>`),
-    );
+  const read = async (body: string, boundary = history) => {
+    await page.setContent(nav + body);
     return page.evaluate(
       `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,false,undefined,false,${JSON.stringify(boundary)})`,
     );
   };
-  for (const structured of [false, true]) {
-    expect(await read("store-a", structured)).toMatchObject({
+  const card = (index: string, id = "SO-4567") =>
+    `<main><h1>Orders</h1><article><h2>Order #${id}</h2><a href="${index}/SO-4567">View details</a></article></main>`;
+  const refused = { kind: "refused", reason: "unavailable" };
+  for (const render of [
+    (index: string) =>
+      `<main itemscope itemtype="https://schema.org/ItemList"><article itemprop="itemListElement" itemscope itemtype="https://schema.org/Order"><a itemprop="url" href="${index}/SO-4567"><span itemprop="orderNumber">SO-4567</span></a></article></main>`,
+    (index: string) =>
+      `<main><h1>Orders</h1><a href="${index}/detail?orderId=SO-4567">View order details</a></main>`,
+    (index: string) =>
+      `<main><h1>Orders</h1><a href="${index}/SO-4567">Order #SO-4567</a></main>`,
+    card,
+  ]) {
+    expect.soft(await read(render(history))).toMatchObject({
       kind: "order",
       orderFound: true,
     });
-    expect(
-      await read("store-a", structured, origin + "/account/orders"),
-    ).toEqual({ kind: "refused", reason: "unavailable" });
-    expect(await read("store-b", structured)).toEqual({
-      kind: "refused",
-      reason: "unavailable",
-    });
+    expect(await read(render(history), origin + "/account/orders")).toEqual(
+      refused,
+    );
+    expect(await read(render(origin + "/store-b/account/orders"))).toEqual(
+      refused,
+    );
   }
+  expect(await read(card(history, "SO-1234"))).toEqual(refused);
+  expect(await read(card(history + "/archive"))).toEqual(refused);
+  expect(
+    await read(card(history).replace('SO-4567">', 'SO-4567?orderId=SO-1234">')),
+  ).toEqual(refused);
+  expect(await read(card(history).replace("<h2>", "<h2 hidden>"))).toEqual(
+    refused,
+  );
+  expect(
+    await read(card(history).replace("View details", "Cancel order")),
+  ).toEqual(refused);
 });
 
 test("an unscoped shared order index cannot enroll or prove a hit or miss", async ({
