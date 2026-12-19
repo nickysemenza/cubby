@@ -496,11 +496,18 @@ const purchaseRepairContextResult = z.object({
       knownOrderIds: z.array(z.string()),
       unassignedBookings: z
         .array(
-          z.object({
-            purchaseShortcode,
-            purchaseDate: z.iso.date(),
-            postedUsd: z.number(),
-          }),
+          z
+            .object({
+              purchaseShortcode,
+              purchaseDate: z.iso.date(),
+              postedUsd: z.number().positive().optional(),
+              expenseUsd: z.number().positive().optional(),
+            })
+            .refine(
+              (lead) =>
+                (lead.postedUsd === undefined) !==
+                (lead.expenseUsd === undefined),
+            ),
         )
         .optional(),
       filteredOrderNumbers: historyOrderNumbers.optional(),

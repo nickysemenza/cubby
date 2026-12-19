@@ -72,12 +72,7 @@ import {
   sendHeartbeat,
   syncConfig,
 } from "./config-sync.ts";
-import {
-  hostOf,
-  isDeniedUrl,
-  safeOrderDetailUrl,
-  orderLinkDomain,
-} from "./deny-list.ts";
+import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
 import {
   inspectBundle,
   receiptFingerprint,
@@ -875,7 +870,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     "diagnostics",
     null,
     undefined,
-    orderLinkDomain(tab.url),
+    tab.url,
   ).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);

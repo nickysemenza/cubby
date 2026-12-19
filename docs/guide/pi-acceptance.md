@@ -790,6 +790,19 @@ evidence continuations for the selected orders and report each outcome before
 spending visits on unrelated orders. Only reconciliation requires the entire
 unfiltered scan. Record saved pages read, details verified and elapsed time.
 
+Run an account reconciliation with an order missing from the account but
+already recorded as a standalone Purchase. Give the buyer a matching date
+and a single principal Expense. Try both a visible posted charge and a
+payment visible only to another member. Check that Pi identifies the
+possible duplicate in each case and only cites a posting in the first.
+Neither lead should increase the account count or authorize a merge.
+
+On a shared storefront, compare the printed order count with the number
+of usable detail links. Verify that a same-store detail opens from its
+printed row and that a different tenant, a redirected index or a link
+that loses a query parameter cannot supply the same proof. Record which
+details Pi actually visited before counting the scan as complete.
+
 For a live comparison, use an authorized private Run with a missing fact and
 a linked receipt. Record time to the first verified fact, browser visits and
 any refusal. Count a receipt as useful only when its text settles the fact.

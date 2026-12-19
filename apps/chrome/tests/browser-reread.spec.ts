@@ -1430,3 +1430,104 @@ test("commanded history exposes opaque detail keys paired with printed order num
     await harness.cleanup();
   }
 });
+
+test("commanded shared commerce history scopes opaque detail keys to the requested tenant", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "shopify.com";
+  const url = "https://" + host + "/123456/account/orders";
+  const unscopedUrl = "https://" + host + "/account/orders";
+  const key = (suffix: string) => suffix.padStart(32, "a");
+  const paired = url + "/" + key("1234");
+  const otherTenant =
+    "https://" + host + "/654321/account/orders/" + key("1235");
+  const unscopedDetail = "https://" + host + "/orders/" + key("1236");
+  const withQuery = url + "/" + key("1237") + "?orderId=SYN-1237";
+  const otherOrigin =
+    "https://other." + host + "/123456/account/orders/" + key("1238");
+  const unpaired = url + "/" + key("abc123");
+  const unscopedRoot = unscopedUrl + "/" + key("1239");
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Account</title><main><h1>Order History</h1><table>
+   <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
+   <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
+   <tr><td><a href="${unscopedDetail}">#SYN-1236</a></td><td>Paid Fulfilled $16.00</td></tr>
+   <tr><td><a href="${withQuery}">#SYN-1237</a></td><td>Paid Fulfilled $18.00</td></tr>
+   <tr><td><a href="${otherOrigin}">#SYN-1238</a></td><td>Paid Fulfilled $20.00</td></tr></table>
+   <a href="${unpaired}">Help</a></main>`,
+    );
+    await harness.serve(
+      unscopedUrl,
+      `<title>Account</title><main><h1>Order History</h1><table>
+   <tr><td><a href="${unscopedRoot}">#SYN-1239</a></td><td>Paid Fulfilled $22.00</td></tr></table></main>`,
+    );
+    for (const target of [url, unscopedUrl]) {
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+        kind: "read",
+        url: target,
+        expectedHost: host,
+        sectionHint: null,
+        claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+      });
+    }
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(2);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.links.map((link) => link.href)).toEqual([paired]);
+    expect(result.observation.visibleOrders).toEqual([
+      { orderId: "SYN-1234", linkRef: "l1" },
+    ]);
+    const unscopedResult = mock.results[1];
+    if (unscopedResult?.outcome !== "completed")
+      throw new Error("Missing unscoped history");
+    expect(unscopedResult.observation.links).toEqual([]);
+    expect(unscopedResult.observation.visibleOrders).toBeUndefined();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("shared history diagnoses dropped queries without retaining their values or following redirects", async ({
+  page,
+}) => {
+  const url = "https://platform.example/123456/account/orders";
+  const detail = (n: number) => url + "/" + String(n).padStart(32, "a");
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>
+ ${["locale=en-US", "return_url=private-path", "option=private-value", ""].map((q, i) => `<article><a href="${detail(i)}${q ? "?" + q : ""}">Order #6000${i}</a></article>`).join("")}</main>`,
+    }),
+  );
+  await page.goto(url);
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
+      text: 4000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      diagnostics: true,
+      sharedHistory,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const result = await read(url);
+  expect(result.navigationDiagnostics?.orderQueryStops).toEqual({
+    locale: 1,
+    returnPath: 1,
+    other: 1,
+  });
+  expect(JSON.stringify(result.navigationDiagnostics)).not.toContain("private");
+  expect(result.links?.map((link) => link.href)).toEqual([detail(3)]);
+  expect(
+    (await read(url.replace("123456", "234567"))).links ?? [],
+  ).toHaveLength(0);
+});

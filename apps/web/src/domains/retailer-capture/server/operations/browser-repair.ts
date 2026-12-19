@@ -1452,7 +1452,7 @@ async function loadProductRepairContextBranch(
   };
 }
 
-// A posted charge can predate its receipt. Keep these leads separate from
+// A booking can predate its receipt. Keep these leads separate from
 // account membership, progress, order identity and authorized repair targets.
 async function unassignedBookings(
   db: Database,
@@ -1465,8 +1465,18 @@ async function unassignedBookings(
       id: purchase.id,
       shortcode: purchase.shortcode,
       date: purchase.date,
+      // A single recorded expense can flag a duplicate even when the buyer
+      // has no visible tender. It says nothing about who paid.
+      expenseMinor: sql<string | null>`case when count(${expense.id}) = 1
+        and coalesce(${purchase.sourceCurrency}, 'USD') = 'USD'
+        then max(${expense.cost}) filter (where ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
+          and ${expense.future} is false) end`,
     })
     .from(purchase)
+    .leftJoin(
+      expense,
+      and(eq(expense.purchaseId, purchase.id), notDeleted(expense)),
+    )
     .where(
       and(
         eq(purchase.vendorId, vendorId),
@@ -1479,6 +1489,7 @@ async function unassignedBookings(
         notDeleted(purchase),
       ),
     )
+    .groupBy(purchase.id)
     .orderBy(desc(purchase.date), asc(purchase.shortcode));
   const amounts = await loadPurchaseFinancialAggregates(
     db,
@@ -1487,20 +1498,23 @@ async function unassignedBookings(
   );
   return rows.flatMap((row) => {
     const amount = amounts.get(row.id);
-    if (
-      !row.date ||
-      !amount ||
-      amount.brokenAllocation ||
-      !amount.postedTransactionCount ||
-      !amount.verifiedPostedTotal ||
-      amount.verifiedPostedTotal < 0
-    )
-      return [];
+    const posted =
+      amount && !amount.brokenAllocation && amount.postedTransactionCount
+        ? amount.verifiedPostedTotal
+        : undefined;
+    const expenseUsd = Number(row.expenseMinor) / 100;
+    const lead =
+      posted && posted > 0
+        ? { postedUsd: posted }
+        : expenseUsd > 0
+          ? { expenseUsd }
+          : null;
+    if (!row.date || !lead) return [];
     return [
       {
         purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
         purchaseDate: String(row.date),
-        postedUsd: amount.verifiedPostedTotal,
+        ...lead,
       },
     ];
   });
