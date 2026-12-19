@@ -342,6 +342,13 @@ describe("nutrition repair review", () => {
       makeProductInput({
         name: "Loose grains",
         ingredientId: ing.id,
+        unitMappings: [
+          {
+            a: { value: 1, unit: "each" },
+            b: { value: 500, unit: "ml" },
+            source: "Container volume",
+          },
+        ],
         labelNutrition: {
           servingGrams: 30,
           nutrients: { kcal: 120 },
