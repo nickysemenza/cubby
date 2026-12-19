@@ -1002,25 +1002,27 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
     };
   };
 
+  // Cold run discovers realRustc (not previously cached), so it runs discovery
+  // + one stability pass before certifying the stamp.
   const first = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
   assert.equal(first.cached, false);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.deepEqual(ordinaryEnv, envBefore);
 
   const second = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
   assert.equal(second.cached, true);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
 
-  // Toggling CI invalidates the stamp immediately.
+  // Toggling CI invalidates the stamp immediately (warm roots/compiler -> 1 pass).
   const ciRun = await ensureWasmKeys(
     root,
     { ...ordinaryEnv, CI: "1" },
     computeKeys,
   );
   assert.equal(ciRun.cached, false);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 
-  // TOCTOU: mutating a Rust source file mid-flight during computeKeys leaves
+  // TOCTOU #1: mutating a Rust source file mid-flight during computeKeys leaves
   // wasm-keys uncertified (no stamp written), so the next call misses.
   rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"), { force: true });
   const rustSrc = join(root, "crates/cubby-capture/src/lib.rs");
@@ -1049,6 +1051,76 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
     (await ensureWasmKeys(root, ordinaryEnv, computeKeys)).cached,
     true,
   );
+
+  // TOCTOU #2: mutating a Rust source file AFTER verification and immediately
+  // BEFORE writeArtifactStamp still binds the pre-captured inputDigest into
+  // the stamp, so the next ensureWasmKeys call is guaranteed to miss.
+  rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"), { force: true });
+  const callsBeforeRace = calls;
+  const raceRun = await ensureWasmKeys(root, ordinaryEnv, computeKeys, {
+    onBeforeWriteStamp: () => {
+      write(rustSrc, "pub fn capture_mutated_before_stamp_write() {}\n");
+    },
+  });
+  assert.equal(raceRun.cached, false);
+  assert.equal(calls, callsBeforeRace + 1);
+  assert.equal(
+    existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
+    true,
+  );
+  const afterRace = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
+  assert.equal(
+    afterRace.cached,
+    false,
+    "Stamp written with pre-captured inputDigest must miss after post-verify mutation",
+  );
+  assert.equal(calls, callsBeforeRace + 2);
+
+  // TOCTOU #3: cold/new `[patch]` crate root discovered during computeKeys
+  // runs a stability pass over the newly discovered root, so mutating a file
+  // inside that newly discovered patch root mid-computation fails closed.
+  const externalPatch = mkdtempSync(join(tmpdir(), "cubby-new-patch-"));
+  t.onTestFinished(() =>
+    rmSync(externalPatch, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  write(join(externalPatch, "Cargo.toml"), '[package]\nname = "patch-ext"\n');
+  write(join(externalPatch, "src/lib.rs"), "pub fn patch_v1() {}\n");
+  rmSync(join(root, ".cubby-tasks"), { recursive: true, force: true });
+  let patchCalls = 0;
+  const patchCompute = async () => {
+    patchCalls++;
+    if (patchCalls === 2) {
+      // Stability pass: mutate the newly discovered patch root mid-computation.
+      write(
+        join(externalPatch, "src/lib.rs"),
+        "pub fn patch_v2_mid_flight() {}\n",
+      );
+    }
+    return {
+      keys: {
+        "capture-web": `cap-patch-${patchCalls}\n`,
+        wasm: `wasm-patch-${patchCalls}\n`,
+      },
+      localRoots: [join(root, "crates/cubby-capture"), externalPatch],
+      rustcBinary: realRustc,
+    };
+  };
+  const coldPatchRun = await ensureWasmKeys(root, ordinaryEnv, patchCompute);
+  assert.equal(coldPatchRun.cached, false);
+  assert.equal(patchCalls, 2);
+  assert.equal(
+    existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
+    false,
+    "Mid-computation edit inside newly discovered patch root must fail closed",
+  );
+  const nextPatchRun = await ensureWasmKeys(root, ordinaryEnv, patchCompute);
+  assert.equal(nextPatchRun.cached, false);
+  assert.equal(patchCalls, 3);
+  assert.equal(
+    (await ensureWasmKeys(root, ordinaryEnv, patchCompute)).cached,
+    true,
+  );
+  assert.equal(patchCalls, 3);
 });
 
 test("outer readiness stamps (prepare-web and capture-web) require valid inner prerequisite stamps", (t) => {
@@ -1369,17 +1441,22 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
 
   // 11. Stray generated files in retired nested schema/Apple directories
   // (including under dist/ and target/ subdirs) matched by EXTRA_ARTIFACT_GLOBS
-  // invalidate the stamp and get pruned via shared discovery.
+  // invalidate the stamp and get pruned via shared discovery, while dot
+  // directories (like `.backup/`) stay excluded to match glob `dot: false`.
   const retiredSchemaRel = "packages/schemas/src/generated/retired/old.gen.ts";
   const retiredDistRel = "packages/schemas/src/generated/dist/old.gen.ts";
   const retiredTargetRel = "apps/web/src/entity/generated/target/old.gen.ts";
   const retiredAppleRel = "apps/apple/Generated/Retired/Old.swift";
+  const hiddenBackupRel = "packages/schemas/src/.backup/old.gen.ts";
   write(retiredSchemaRel, `${generatedHeader}export const old = 1;\n`);
   write(retiredDistRel, `${generatedHeader}export const oldDist = 1;\n`);
   write(retiredTargetRel, `${generatedHeader}export const oldTarget = 1;\n`);
   write(retiredAppleRel, `${generatedHeader}public enum Old {}\n`);
+  write(hiddenBackupRel, `${generatedHeader}export const keepHidden = 1;\n`);
+  const discoveredTargets = discoverExtraArtifactTargets(root);
+  assert.equal(discoveredTargets.includes(hiddenBackupRel), false);
   assert.deepEqual(
-    discoverExtraArtifactTargets(root),
+    discoveredTargets,
     [
       ...new Set(
         globSync([...EXTRA_ARTIFACT_GLOBS], { cwd: root }).map((rel) =>
@@ -1394,10 +1471,12 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   assert.ok(afterRetired.removed.includes(retiredDistRel));
   assert.ok(afterRetired.removed.includes(retiredTargetRel));
   assert.ok(afterRetired.removed.includes(retiredAppleRel));
+  assert.equal(afterRetired.removed.includes(hiddenBackupRel), false);
   assert.equal(existsSync(join(root, retiredSchemaRel)), false);
   assert.equal(existsSync(join(root, retiredDistRel)), false);
   assert.equal(existsSync(join(root, retiredTargetRel)), false);
   assert.equal(existsSync(join(root, retiredAppleRel)), false);
+  assert.equal(existsSync(join(root, hiddenBackupRel)), true);
 
   // 12. TOCTOU on contracts.json: mid-publish snapshot mutation leaves stamp
   // uncertified so the next publish misses and publishes the newer snapshot.
@@ -1478,4 +1557,34 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
   );
   assert.equal((await publishContracts(root, {})).cached, true);
   assert.ok(existsSync(join(root, PUBLISH_MANIFEST_REL)));
+
+  // 14. Race between input verification and writeArtifactStamp: mutating
+  // README.md right before writeArtifactStamp still writes the consumed v4
+  // digest into the stamp, guaranteeing the next publishContracts call misses
+  // and updates playbooks.gen.ts to v5.
+  write("README.md", "# Cubby README v4b\n");
+  const stampWriteRaceRun = await publishContracts(
+    root,
+    {},
+    {
+      onBeforeWriteStamp: () => {
+        write("README.md", "# Cubby README v5\n");
+      },
+    },
+  );
+  assert.equal(stampWriteRaceRun.cached, false);
+  assert.equal(existsSync(join(root, PUBLISH_STAMP_REL)), true);
+  const afterStampWriteRace = await publishContracts(root, {});
+  assert.equal(
+    afterStampWriteRace.cached,
+    false,
+    "Stamp written with pre-computed input digests must miss after post-verify mutation",
+  );
+  assert.ok(
+    readFileSync(
+      join(root, "apps/web/src/server/generated/playbooks.gen.ts"),
+      "utf8",
+    ).includes("Cubby README v5"),
+  );
+  assert.equal((await publishContracts(root, {})).cached, true);
 });

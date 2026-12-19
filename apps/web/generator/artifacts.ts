@@ -347,6 +347,10 @@ function walkMatchingTargets(
     return out;
   }
   for (const entry of entries) {
+    // Match `fs.globSync`'s default (`dot: false`): skip hidden files and
+    // dot-directories while still descending into non-dot directories such as
+    // `dist/`, `target/`, and `coverage/`.
+    if (entry.name.startsWith(".")) continue;
     const rel = `${dirRel}/${entry.name}`;
     if (entry.isDirectory()) {
       walkMatchingTargets(root, rel, predicate, out);

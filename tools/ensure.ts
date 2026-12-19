@@ -188,6 +188,18 @@ function cargoConfigFiles(
   return files;
 }
 
+function extractExternalCargoRoots(
+  localRoots: readonly string[],
+  root: string,
+): string[] {
+  const cratesPrefix = `${resolve(root, "crates")}/`;
+  const cratesRoot = resolve(root, "crates");
+  return localRoots
+    .map((entry) => resolve(entry))
+    .filter((entry) => entry !== cratesRoot && !entry.startsWith(cratesPrefix))
+    .sort();
+}
+
 function readExternalCargoRoots(
   rootsFile: string,
   root: string,
@@ -200,14 +212,7 @@ function readExternalCargoRoots(
     ) {
       return null;
     }
-    const cratesPrefix = `${resolve(root, "crates")}/`;
-    const cratesRoot = resolve(root, "crates");
-    return parsed
-      .map((entry) => resolve(entry))
-      .filter(
-        (entry) => entry !== cratesRoot && !entry.startsWith(cratesPrefix),
-      )
-      .sort();
+    return extractExternalCargoRoots(parsed, root);
   } catch {
     return null;
   }
@@ -512,6 +517,7 @@ function buildWasmKeysInputSpec(
 export function buildWasmKeysStampSpec(
   root = ROOT,
   env: NodeJS.ProcessEnv = process.env,
+  precomputedInputDigest?: string,
 ): ArtifactStampSpec | null {
   const tasksDir = join(root, ".cubby-tasks");
   const rootsFile = join(tasksDir, "wasm-roots.json");
@@ -520,22 +526,27 @@ export function buildWasmKeysStampSpec(
   if (externalRoots === null) return null;
   const toolchain = readWasmToolchainMeta(toolchainFile);
   if (toolchain === null) return null;
-  const inputSpec = buildWasmKeysInputSpec(
-    root,
-    env,
-    externalRoots,
-    toolchain.rustcBinary,
-  );
+  // On reads, hash all Rust/Cargo/toolchain inputs from disk. On writes,
+  // `ensureWasmKeys` passes the pre-captured `preInputDigest` so
+  // `writeArtifactStamp` never re-reads inputs (eliminating any write race).
+  const inputDigest =
+    precomputedInputDigest ??
+    computeArtifactStampDigest(
+      buildWasmKeysInputSpec(root, env, externalRoots, toolchain.rustcBinary),
+      env,
+    );
+  if (!inputDigest) return null;
   return {
-    ...inputSpec,
     scope: "wasm-keys",
+    repoRoot: root,
+    meta: { inputDigest },
     requiredFiles: [
-      ...(inputSpec.requiredFiles ?? []),
       join(tasksDir, "capture-web.key"),
       join(tasksDir, "wasm.key"),
       rootsFile,
       toolchainFile,
     ],
+    trees: [],
   };
 }
 
@@ -732,10 +743,21 @@ function writeAtomicIfChanged(path: string, content: string) {
   renameSync(temp, path);
 }
 
+function sameStringList(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => entry === right[index])
+  );
+}
+
 export async function ensureWasmKeys(
   root = ROOT,
   env: NodeJS.ProcessEnv = process.env,
   computeKeys?: (baseEnv: NodeJS.ProcessEnv) => Promise<WasmArtifactKeys>,
+  options: { readonly onBeforeWriteStamp?: () => void } = {},
 ): Promise<{ cached: boolean }> {
   const tasksDir = join(root, ".cubby-tasks");
   const stampPath = join(tasksDir, "wasm-keys-stamp.json");
@@ -746,32 +768,82 @@ export async function ensureWasmKeys(
   if (existingSpec && verifyArtifactStamp(stampPath, existingSpec, stampEnv)) {
     return { cached: true };
   }
-  const preExternalRoots = readExternalCargoRoots(rootsFile, root) ?? [];
-  const preRustcBinary =
-    readWasmToolchainMeta(toolchainFile)?.rustcBinary ?? null;
-  const preInputSpec = buildWasmKeysInputSpec(
-    root,
-    stampEnv,
-    preExternalRoots,
-    preRustcBinary,
-  );
-  const preInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
   const resolveKeys =
     computeKeys ?? (await import("./wasm.ts")).wasmArtifactKeys;
   mkdirSync(tasksDir, { recursive: true });
-  const { keys, localRoots, rustcBinary } = await resolveKeys(stampEnv);
-  for (const artifact of ["capture-web", "wasm"] as const) {
-    writeAtomicIfChanged(join(tasksDir, `${artifact}.key`), keys[artifact]);
+
+  let coveredExternalRoots = readExternalCargoRoots(rootsFile, root) ?? [];
+  let coveredRustcBinary =
+    readWasmToolchainMeta(toolchainFile)?.rustcBinary ?? null;
+  let preInputSpec = buildWasmKeysInputSpec(
+    root,
+    stampEnv,
+    coveredExternalRoots,
+    coveredRustcBinary,
+  );
+  let preInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
+  let result = await resolveKeys(stampEnv);
+  let discoveredExternalRoots = extractExternalCargoRoots(
+    result.localRoots,
+    root,
+  );
+  let discoveredRustcBinary = result.rustcBinary;
+
+  // On a cold run or when a new `[patch]` crate root / active compiler binary
+  // is discovered, re-snapshot the full discovered input set and run one
+  // stability pass so mid-computation edits inside newly discovered patch roots
+  // or compiler binaries cannot escape verification.
+  let discoveryStable =
+    sameStringList(discoveredExternalRoots, coveredExternalRoots) &&
+    discoveredRustcBinary === coveredRustcBinary;
+  if (!discoveryStable) {
+    coveredExternalRoots = discoveredExternalRoots;
+    coveredRustcBinary = discoveredRustcBinary;
+    preInputSpec = buildWasmKeysInputSpec(
+      root,
+      stampEnv,
+      coveredExternalRoots,
+      coveredRustcBinary,
+    );
+    preInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
+    result = await resolveKeys(stampEnv);
+    discoveredExternalRoots = extractExternalCargoRoots(
+      result.localRoots,
+      root,
+    );
+    discoveredRustcBinary = result.rustcBinary;
+    discoveryStable =
+      sameStringList(discoveredExternalRoots, coveredExternalRoots) &&
+      discoveredRustcBinary === coveredRustcBinary;
   }
-  writeAtomicIfChanged(rootsFile, `${JSON.stringify(localRoots)}\n`);
-  writeAtomicIfChanged(toolchainFile, `${JSON.stringify({ rustcBinary })}\n`);
-  // Guard against TOCTOU: if any Rust/Cargo/toolchain input mutated mid-flight
-  // while computing keys, leave the stamp uncertified so the next call misses.
+
+  for (const artifact of ["capture-web", "wasm"] as const) {
+    writeAtomicIfChanged(
+      join(tasksDir, `${artifact}.key`),
+      result.keys[artifact],
+    );
+  }
+  writeAtomicIfChanged(rootsFile, `${JSON.stringify(result.localRoots)}\n`);
+  writeAtomicIfChanged(
+    toolchainFile,
+    `${JSON.stringify({ rustcBinary: result.rustcBinary })}\n`,
+  );
+
+  // Guard against TOCTOU: verify the full discovered input set stayed unchanged
+  // AND pass `preInputDigest` directly into `buildWasmKeysStampSpec` so
+  // `writeArtifactStamp` never re-reads inputs from disk.
   const postInputDigest = computeArtifactStampDigest(preInputSpec, stampEnv);
-  const nextSpec =
-    preInputDigest !== null && postInputDigest === preInputDigest
-      ? buildWasmKeysStampSpec(root, stampEnv)
-      : null;
+  if (
+    !discoveryStable ||
+    preInputDigest === null ||
+    postInputDigest !== preInputDigest
+  ) {
+    rmSync(stampPath, { force: true });
+    return { cached: false };
+  }
+
+  options.onBeforeWriteStamp?.();
+  const nextSpec = buildWasmKeysStampSpec(root, stampEnv, preInputDigest);
   if (nextSpec) writeArtifactStamp(stampPath, nextSpec, stampEnv);
   else rmSync(stampPath, { force: true });
   return { cached: false };

@@ -163,39 +163,73 @@ function buildPrePublishInputSpec(root: string): ArtifactStampSpec {
   };
 }
 
+function hashCheckedTargetsAllPresent(targets: readonly string[]): string {
+  return createHash("sha256")
+    .update(targets.map((rel) => `${rel}:1`).join("\0"))
+    .digest("hex");
+}
+
+function hashCheckedTargetsFromDisk(
+  root: string,
+  targets: readonly string[],
+): string {
+  return createHash("sha256")
+    .update(
+      targets
+        .map((rel) => `${rel}:${existsSync(resolve(root, rel)) ? "1" : "0"}`)
+        .join("\0"),
+    )
+    .digest("hex");
+}
+
 /**
  * Fail-closed stamp spec covering the contract snapshot content digest,
- * generator publishers, every resolved playbook input (including linked repo
- * Markdown like `README.md`), every output directory, and every file matched
- * by `removeExtraArtifacts`'s recursive cleanup globs.
+ * static input trees/generator scripts, every resolved playbook Markdown file's
+ * contents (including linked repo files like `README.md`), checked link target
+ * existence, every output directory, and every file matched by
+ * `discoverExtraArtifactTargets`.
  *
- * Hashing `contracts.json` bytes (rather than its stat) preserves stamp hits
- * when `vp` restores an identical snapshot from cache with a fresh inode/mtime.
- * Output directories are checked non-recursively (matching `removeExtraArtifacts`'s
- * direct `readdir` per output directory) while `EXTRA_ARTIFACT_GLOBS` catches
- * any stray generated files in retired nested directories without pulling
- * unrelated `apps/web/src/domains/**` source edits into the stamp.
+ * When `precomputedInputs` is supplied by `publishContracts` post-publish, all
+ * input digests are bound directly from the pre-captured / consumed values so
+ * `writeArtifactStamp` NEVER re-reads or re-stats inputs from disk (eliminating
+ * any race window between input verification and stamp write).
  */
 export function buildContractsPublishStampSpec(
   root = ROOT,
-  options: { readonly snapshotSha256?: string } = {},
+  precomputedInputs: {
+    readonly snapshotSha256?: string;
+    readonly playbookContentsDigest?: string;
+    readonly playbookTargetsDigest?: string;
+    readonly staticInputsDigest?: string;
+  } = {},
 ): ArtifactStampSpec | null {
   const manifestPath = resolve(root, PUBLISH_MANIFEST_REL);
   const manifest = readPublishManifest(manifestPath);
   if (!manifest) return null;
   const snapshotSha256 =
-    options.snapshotSha256 ?? sha256File(resolve(root, CONTRACT_SNAPSHOT));
+    precomputedInputs.snapshotSha256 ??
+    sha256File(resolve(root, CONTRACT_SNAPSHOT));
   if (!snapshotSha256) return null;
 
-  const recursiveTrees = pruneNestedDirs([
-    "apps/web/src/routes/_authenticated",
-    ".agents/skills",
-    "docs/guide",
-  ]);
+  const playbookContentsDigest =
+    precomputedInputs.playbookContentsDigest ??
+    hashUtf8FilesFromDisk(root, manifest.playbookInputFiles);
+  if (!playbookContentsDigest) return null;
+
+  const playbookTargetsDigest =
+    precomputedInputs.playbookTargetsDigest ??
+    hashCheckedTargetsFromDisk(root, manifest.playbookCheckedTargets);
+
+  const staticInputsDigest =
+    precomputedInputs.staticInputsDigest ??
+    computeArtifactStampDigest(buildPrePublishInputSpec(root));
+  if (!staticInputsDigest) return null;
+
+  const outputRecursiveTrees = ["apps/web/src/routes/_authenticated"];
   const shallowOutputDirs = [...new Set(manifest.outputDirs)]
     .filter(
       (dir) =>
-        !recursiveTrees.some(
+        !outputRecursiveTrees.some(
           (parent) => dir === parent || dir.startsWith(`${parent}/`),
         ),
     )
@@ -206,28 +240,10 @@ export function buildContractsPublishStampSpec(
     .update(cleanupTargets.join("\0"))
     .digest("hex");
 
-  // Non-content playbook link targets (e.g. linked repo directories) only have
-  // their existence verified by `localTargets`; hash existence booleans rather
-  // than walking those directories recursively.
-  const playbookTargetsDigest = createHash("sha256")
-    .update(
-      manifest.playbookCheckedTargets
-        .map((rel) => `${rel}:${existsSync(resolve(root, rel)) ? "1" : "0"}`)
-        .join("\0"),
-    )
-    .digest("hex");
-
   const requiredFiles = [
     ...new Set([
       manifestPath,
-      resolve(root, "apps/web/generator/publish.ts"),
-      resolve(root, "apps/web/generator/artifacts.ts"),
-      resolve(root, "apps/web/generator/agent-prompts.ts"),
-      resolve(root, "apps/web/generator/playbooks.ts"),
-      resolve(root, "apps/web/generator/playbook-skills.ts"),
-      resolve(root, "tools/lib/artifact-stamp.ts"),
       ...manifest.artifactPaths.map((rel) => resolve(root, rel)),
-      ...manifest.playbookInputFiles.map((rel) => resolve(root, rel)),
       ...cleanupTargets.map((rel) => resolve(root, rel)),
     ]),
   ].sort();
@@ -235,10 +251,16 @@ export function buildContractsPublishStampSpec(
   return {
     scope: "contracts-publish",
     repoRoot: root,
-    meta: { snapshotSha256, cleanupTargetsDigest, playbookTargetsDigest },
+    meta: {
+      snapshotSha256,
+      playbookContentsDigest,
+      playbookTargetsDigest,
+      staticInputsDigest,
+      cleanupTargetsDigest,
+    },
     requiredFiles,
     trees: [
-      ...recursiveTrees.map((rel) => ({
+      ...outputRecursiveTrees.map((rel) => ({
         root: resolve(root, rel),
         skipDirs: NOISE_DIRS,
         skipFile: (name: string) =>
@@ -298,7 +320,10 @@ async function readSnapshot(root: string) {
 export async function publishContracts(
   root = ROOT,
   env: NodeJS.ProcessEnv = process.env,
-  options: { readonly onAfterReadSnapshot?: () => void } = {},
+  options: {
+    readonly onAfterReadSnapshot?: () => void;
+    readonly onBeforeWriteStamp?: () => void;
+  } = {},
 ): Promise<{
   changed: string[];
   removed: string[];
@@ -348,11 +373,11 @@ export async function publishContracts(
     playbookCheckedTargets: playbooks.checkedTargets,
   });
 
-  // Guard against TOCTOU across ALL consumed inputs: only commit the stamp if
-  // `contracts.json`, every consumed playbook Markdown file (including linked
-  // files like `README.md`), every checked link target, and static skill/guide
-  // trees still match what was consumed above. On any mid-flight change, remove
-  // the stamp so the next invocation fails closed and republishes.
+  // Guard against TOCTOU across ALL consumed inputs: verify nothing changed
+  // mid-flight AND bind the exact pre-captured / consumed input digests into
+  // the stamp spec so `writeArtifactStamp` never re-reads inputs from disk.
+  // Even an edit occurring between verification and `writeArtifactStamp` leaves
+  // the old consumed digest in the stamp, guaranteeing the next call misses.
   const postInputDigest = computeArtifactStampDigest(preInputSpec, env);
   const currentSnapshotSha256 = sha256File(resolve(root, CONTRACT_SNAPSHOT));
   const currentPlaybookContentsDigest = hashUtf8FilesFromDisk(
@@ -369,9 +394,20 @@ export async function publishContracts(
     currentPlaybookContentsDigest === playbooks.inputContentsDigest &&
     allCheckedTargetsExist;
 
-  const nextSpec = inputsUnchanged
-    ? buildContractsPublishStampSpec(root, { snapshotSha256 })
-    : null;
+  if (!inputsUnchanged) {
+    rmSync(stampPath, { force: true });
+    return { changed, removed, cached: false, snapshotSha256 };
+  }
+
+  options.onBeforeWriteStamp?.();
+  const nextSpec = buildContractsPublishStampSpec(root, {
+    snapshotSha256,
+    playbookContentsDigest: playbooks.inputContentsDigest,
+    playbookTargetsDigest: hashCheckedTargetsAllPresent(
+      playbooks.checkedTargets,
+    ),
+    staticInputsDigest: preInputDigest,
+  });
   if (nextSpec) writeArtifactStamp(stampPath, nextSpec, env);
   else rmSync(stampPath, { force: true });
 
