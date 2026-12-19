@@ -798,3 +798,55 @@ it("does not highlight a status for a different carrier", () => {
     result.matches.filter((m) => m.seriesMatched).map((m) => m.series.id),
   ).toEqual(["a"]);
 });
+
+it.each([true, false])(
+  "checks carrier scope before bucket fallback (source grouped %s)",
+  (sourceGrouped) => {
+    const metric = "shipment.count";
+    const grouped = makeSeries({
+      id: "delivered",
+      requestId: "s0",
+      metric,
+      breakdownKey: "delivered",
+      path: [
+        { dimension: "shipmentStatus", key: "delivered", label: "Delivered" },
+      ],
+    });
+    const total = makeSeries({
+      id: "total",
+      requestId: "s0",
+      metric,
+      breakdownKey: null,
+      breakdownLabel: null,
+    });
+    const [source, target] = sourceGrouped
+      ? [grouped, total]
+      : [total, grouped];
+    const data = makePlotData([target]);
+    const first = testShortcode("vendor", "first");
+    const resolve = (carrier: typeof first) =>
+      resolvePlotHighlight({
+        highlight: makeHighlight({
+          series: source,
+          dateBasis: "shipment_activity",
+          bucket: data.buckets[1],
+          bucketIndex: 1,
+          sourceScope: { metric, requestId: "s0", filters: { carrier: first } },
+        }),
+        panelId: "p2",
+        data,
+        plotted: [target],
+        layout: "overlay",
+        breakdownMode: "amount",
+        requests: [
+          {
+            metric,
+            groupBy: sourceGrouped ? undefined : "shipmentStatus",
+            filters: { carrier },
+          },
+        ],
+      });
+    expect(resolve(first).matchedBucketIndex).toBe(1);
+    expect(resolve(testShortcode("vendor", "second")).hasMatch).toBe(false);
+  },
+);

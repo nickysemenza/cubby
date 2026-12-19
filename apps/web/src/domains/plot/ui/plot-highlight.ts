@@ -140,19 +140,21 @@ function matchSeriesDimension(
     return { matched: false, conflicts: true };
   }
 
+  // Conflicting populations cannot match by date alone, even if only
+  // one side has a breakdown.
+  if (
+    target.metric === highlight.series.metric &&
+    (highlight.sourceScope || context.targetRequest) &&
+    (!highlight.sourceScope ||
+      !context.targetRequest ||
+      !areRequestFiltersEquivalent(
+        highlight.sourceScope.filters,
+        context.targetRequest.filters,
+      ))
+  ) {
+    return { matched: false, conflicts: true };
+  }
   if (sourcePath.length > 0 && targetPath.length > 0) {
-    if (
-      target.metric === highlight.series.metric &&
-      (highlight.sourceScope || context.targetRequest) &&
-      (!highlight.sourceScope ||
-        !context.targetRequest ||
-        !areRequestFiltersEquivalent(
-          highlight.sourceScope.filters,
-          context.targetRequest.filters,
-        ))
-    ) {
-      return { matched: false, conflicts: true };
-    }
     const sourceByDim = new Map(sourcePath.map((s) => [s.dimension, s]));
     const commonSteps = targetPath.filter((t) => sourceByDim.has(t.dimension));
     if (commonSteps.length === 0) {
