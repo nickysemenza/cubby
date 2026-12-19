@@ -1,6 +1,8 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   expenseShortcode,
   inventoryShortcode,
+  ledgerPartyShortcode,
   productShortcode,
 } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
@@ -19,6 +21,8 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { ExpenseIcon } from "~/ui/icons/expense.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Stack } from "~/ui/surfaces/stack";
 
 export function InventoryExpenseActions({
   record,
@@ -116,27 +120,68 @@ export function InventoryRecordExpenseAction({
   record: DetailRecordOf<"inventory">;
 }) {
   const [open, setOpen] = useState(false);
+  const [proceedWithoutContext, setProceedWithoutContext] = useState(false);
   const inventoryEntryId = inventoryShortcode.parse(record.id);
   const productId = productShortcode.parse(record.product.id);
-  const context = useQuery(
-    expense.inventoryOwnershipContext.queryOptions({ inventoryEntryId }),
-  );
+  const context = useQuery({
+    ...expense.inventoryOwnershipContext.queryOptions({ inventoryEntryId }),
+    enabled: open,
+  });
+  const fallbackBeneficiaries = useMemo(() => {
+    const owner = fieldValueOf(record.fields.ownerLedgerPartyId);
+    const parsed = ledgerPartyShortcode.safeParse(owner);
+    return parsed.success ? [{ partyId: parsed.data, weight: 1 }] : [];
+  }, [record.fields.ownerLedgerPartyId]);
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) setProceedWithoutContext(false);
+  };
+  const readyForEditor =
+    open && (context.data !== undefined || proceedWithoutContext);
   return (
     <>
-      <Button
-        variant="outline"
-        disabled={!context.data}
-        onClick={() => setOpen(true)}
-      >
+      <Button variant="outline" onClick={() => setOpen(true)}>
         <ExpenseIcon />
         Record expense
       </Button>
+      {open && !readyForEditor ? (
+        <Overlay
+          finalFocus={false}
+          open={open}
+          onOpenChange={handleOpenChange}
+          title="Record expense"
+        >
+          {context.isError ? (
+            <Stack gap="sm">
+              <ErrorDisplay
+                error={context.error}
+                title="ownership evidence"
+                onRetry={() => void context.refetch()}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="self-start"
+                onClick={() => setProceedWithoutContext(true)}
+              >
+                Continue anyway
+              </Button>
+            </Stack>
+          ) : (
+            <output className="text-sm text-muted-foreground">
+              Loading ownership details…
+            </output>
+          )}
+        </Overlay>
+      ) : null}
       <EntityEditDialog
-        open={open}
-        onOpenChange={setOpen}
+        open={readyForEditor}
+        onOpenChange={handleOpenChange}
         request={expenseCaptureRequest({
           productId,
-          beneficiaries: context.data?.suggestedBeneficiaries ?? [],
+          beneficiaries:
+            context.data?.suggestedBeneficiaries ?? fallbackBeneficiaries,
         })}
       />
     </>

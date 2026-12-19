@@ -93,48 +93,52 @@ async function loadFoodSources(
   },
 ) {
   const productCodes = [...new Set(wanted.productCodes)];
-  const products = productCodes.length
-    ? await batchEnrichWithFood(
-        (
-          await productScaffold.get(
+  const ingredientIds = [...new Set(wanted.ingredientIds)];
+  const [products, ingredients] = await Promise.all([
+    productCodes.length
+      ? productScaffold
+          .get(
             db,
             productCodes.map((code) => code.toUpperCase()),
             Object.keys(nutritionProduct.shape),
           )
-        ).data.map((row) => nutritionProduct.parse(row)),
-        foodLookupParamFromProduct,
-        usdaClient,
-      )
-    : [];
-
-  const ingredientIds = [...new Set(wanted.ingredientIds)];
-  const initialIngredients = ingredientIds.length
-    ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
-    : [];
-  const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
-  const derivedSourceCodes = [
-    ...new Set(
-      initialIngredients.flatMap((i) =>
-        i.derivedFromIngredientId &&
-        !loadedIngCodes.has(i.derivedFromIngredientId)
-          ? [i.derivedFromIngredientId]
-          : [],
-      ),
-    ),
-  ];
-  const derivedSources =
-    derivedSourceCodes.length > 0
-      ? await getCostingIngredientsByIDs(
-          db,
-          usdaClient,
-          await resolveAllPresent(db, "ingredient", derivedSourceCodes),
-        )
-      : [];
+          .then(({ data }) =>
+            batchEnrichWithFood(
+              data.map((row) => nutritionProduct.parse(row)),
+              foodLookupParamFromProduct,
+              usdaClient,
+            ),
+          )
+      : Promise.resolve([]),
+    (async () => {
+      const initialIngredients = ingredientIds.length
+        ? await getCostingIngredientsByIDs(db, usdaClient, ingredientIds)
+        : [];
+      const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
+      const derivedSourceCodes = [
+        ...new Set(
+          initialIngredients.flatMap((i) =>
+            i.derivedFromIngredientId &&
+            !loadedIngCodes.has(i.derivedFromIngredientId)
+              ? [i.derivedFromIngredientId]
+              : [],
+          ),
+        ),
+      ];
+      const derivedSources =
+        derivedSourceCodes.length > 0
+          ? await getCostingIngredientsByIDs(
+              db,
+              usdaClient,
+              await resolveAllPresent(db, "ingredient", derivedSourceCodes),
+            )
+          : [];
+      return [...initialIngredients, ...derivedSources];
+    })(),
+  ]);
   return {
     productById: new Map(products.map((p) => [p.id, p])),
-    ingredientById: new Map(
-      [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
-    ),
+    ingredientById: new Map(ingredients.map((i) => [i.id, i])),
   };
 }
 
@@ -229,42 +233,6 @@ export async function hydrateMealNutritionRows(
   usdaClient: UsdaFoodBatchPort,
   recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
 ) {
-  const publicMeals = rows.meals.length
-    ? await publicFieldEnvelopeRows({
-        db,
-        entity: "meal",
-        schema: nutritionMeal,
-        rows: rows.meals.map((m) => ({ ...m, id: m.shortcode })),
-      })
-    : [];
-  const publicMealByCode = new Map(publicMeals.map((m) => [m.id, m]));
-  const mealsByInternalId = new Map<string, NutritionMealOut>(
-    rows.meals.map((m) => {
-      const projected = publicMealByCode.get(
-        parseShortcodeFor("meal", m.shortcode),
-      );
-      if (!projected) throw new Error("Nutrition read produced no public Meal");
-      return [m.id, projected] as const;
-    }),
-  );
-
-  const { productById, ingredientById } = await loadFoodSources(
-    db,
-    usdaClient,
-    {
-      productCodes: rows.foods.flatMap((row) =>
-        row.productId && row.productDeletedAt == null
-          ? [parseShortcodeFor("product", row.productId)]
-          : [],
-      ),
-      ingredientIds: rows.foods.flatMap((row) =>
-        row.entry.ingredientId && row.ingredientDeletedAt == null
-          ? [row.entry.ingredientId]
-          : [],
-      ),
-    },
-  );
-
   const decisionEntries: Array<{
     mealRecipeId: string;
     recipeId: RecipeId;
@@ -287,21 +255,6 @@ export async function hydrateMealNutritionRows(
       });
     }
   }
-  const decisionTotalsByMealRecipeId = new Map<string, RecipeTotals>();
-  if (decisionEntries.length > 0) {
-    const costingService =
-      recipeCosting ?? new RecipeCostingService(db, usdaClient);
-    const computed = await costingService.computeTotalsWithDecisions(
-      decisionEntries.map(({ recipeId, decisions }) => ({
-        recipeId,
-        decisions,
-      })),
-    );
-    decisionEntries.forEach((entry, index) => {
-      const totals = computed.get(index);
-      if (totals) decisionTotalsByMealRecipeId.set(entry.mealRecipeId, totals);
-    });
-  }
 
   // Resolve once for the entire diary window. Keep the logged basis and
   // description even when the current portion table has changed.
@@ -312,14 +265,70 @@ export async function hydrateMealNutritionRows(
       ),
     ),
   ];
-  const currentFoods = directIds.length
-    ? await usdaClient
-        .findFoodsBatch(directIds.map((fdc_id) => ({ kind: "fdc", fdc_id })))
-        .catch(() => {
-          // SILENT: a USDA outage must leave the saved nutrient snapshot readable.
-          return [];
+
+  const [
+    publicMeals,
+    { productById, ingredientById },
+    computedDecisions,
+    currentFoods,
+  ] = await Promise.all([
+    rows.meals.length
+      ? publicFieldEnvelopeRows({
+          db,
+          entity: "meal",
+          schema: nutritionMeal,
+          rows: rows.meals.map((m) => ({ ...m, id: m.shortcode })),
         })
-    : [];
+      : Promise.resolve([]),
+    loadFoodSources(db, usdaClient, {
+      productCodes: rows.foods.flatMap((row) =>
+        row.productId && row.productDeletedAt == null
+          ? [parseShortcodeFor("product", row.productId)]
+          : [],
+      ),
+      ingredientIds: rows.foods.flatMap((row) =>
+        row.entry.ingredientId && row.ingredientDeletedAt == null
+          ? [row.entry.ingredientId]
+          : [],
+      ),
+    }),
+    decisionEntries.length > 0
+      ? (
+          recipeCosting ?? new RecipeCostingService(db, usdaClient)
+        ).computeTotalsWithDecisions(
+          decisionEntries.map(({ recipeId, decisions }) => ({
+            recipeId,
+            decisions,
+          })),
+        )
+      : Promise.resolve(new Map<number, RecipeTotals>()),
+    directIds.length
+      ? usdaClient
+          .findFoodsBatch(directIds.map((fdc_id) => ({ kind: "fdc", fdc_id })))
+          .catch(() => {
+            // SILENT: a USDA outage must leave the saved nutrient snapshot readable.
+            return [];
+          })
+      : Promise.resolve([]),
+  ]);
+
+  const publicMealByCode = new Map(publicMeals.map((m) => [m.id, m]));
+  const mealsByInternalId = new Map<string, NutritionMealOut>(
+    rows.meals.map((m) => {
+      const projected = publicMealByCode.get(
+        parseShortcodeFor("meal", m.shortcode),
+      );
+      if (!projected) throw new Error("Nutrition read produced no public Meal");
+      return [m.id, projected] as const;
+    }),
+  );
+
+  const decisionTotalsByMealRecipeId = new Map<string, RecipeTotals>();
+  decisionEntries.forEach((entry, index) => {
+    const totals = computedDecisions.get(index);
+    if (totals) decisionTotalsByMealRecipeId.set(entry.mealRecipeId, totals);
+  });
+
   const directById = new Map(
     currentFoods.flatMap((food, index) =>
       food &&

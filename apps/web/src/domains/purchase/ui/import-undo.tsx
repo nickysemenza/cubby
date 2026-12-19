@@ -14,10 +14,20 @@ export function ImportUndo({ id }: { id: string }) {
   const purchaseId = parseShortcodeFor("purchase", id);
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState(false);
+  const previewOptions = run.importUndoPreview.queryOptions({ purchaseId });
   const preview = useQuery({
-    ...run.importUndoPreview.queryOptions({ purchaseId }),
-    staleTime: 0,
-    refetchOnMount: "always",
+    ...previewOptions,
+    // Keep cached across remounts, but tag with run/purchase/expense so import,
+    // undo, and purchase edits invalidate immediately.
+    meta: {
+      ...previewOptions.meta,
+      cacheTags: [
+        ...(previewOptions.meta?.cacheTags ?? []),
+        ["run"],
+        ["purchase"],
+        ["expense"],
+      ],
+    },
   });
   const undo = useMutation(run.undoPrepared.mutationOptions());
   if (undo.isError)

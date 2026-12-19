@@ -460,8 +460,34 @@ const RUN_BATCH_SLOTS = [
   "run.import-prepared-orders",
   "run.import-timeline",
 ] as const satisfies readonly EntityReportInput["slot"][];
-const isBatchSlot = (slot: EntityReportInput["slot"]) =>
-  RUN_BATCH_SLOTS.some((candidate) => candidate === slot);
+
+/**
+ * The Purchase finance slots shared across both Summary header actions and
+ * Record sections through `purchaseFinance`: one `getMany` read resolves the
+ * purchase once for both, with no live polling or Run status-sync invalidation.
+ * `purchase.project-allocation` stays standalone so Summary lens never computes
+ * project-allocation summaries that only mount on Record lens.
+ */
+const PURCHASE_BATCH_SLOTS = [
+  "purchase.financial-settlement",
+  "purchase.reconciliation",
+] as const satisfies readonly EntityReportInput["slot"][];
+
+const batchGroupOf = (slot: EntityReportInput["slot"]) => {
+  if (RUN_BATCH_SLOTS.some((candidate) => candidate === slot))
+    return {
+      slots: RUN_BATCH_SLOTS,
+      poll: true,
+      syncRunStatus: true,
+    } as const;
+  if (PURCHASE_BATCH_SLOTS.some((candidate) => candidate === slot))
+    return {
+      slots: PURCHASE_BATCH_SLOTS,
+      poll: false,
+      syncRunStatus: false,
+    } as const;
+  return null;
+};
 
 type Records = Extract<ReportBlock, { kind: "records" }>;
 
@@ -512,8 +538,9 @@ function syncRecordStatus(
 }
 
 /**
- * The blocks of one slot. A Run slot of the page's polled batch reads the shared `getMany`
- * query; every other slot reads on its own and pages with the server's `nextCursor`.
+ * The blocks of one slot. Run and Purchase finance slots share their own
+ * dedicated `getMany` batches; every other slot reads on its own and pages
+ * with the server's `nextCursor`.
  */
 function useReportBlocks(
   input: RecordReportInput,
@@ -521,14 +548,17 @@ function useReportBlocks(
   nested: boolean,
 ) {
   const client = useQueryClient();
-  const batched = isBatchSlot(input.slot);
+  const batchGroup =
+    input.cursor === undefined ? batchGroupOf(input.slot) : null;
+  const batched = batchGroup !== null;
   const batch = useQuery({
     ...entityReport.getMany.queryOptions({
-      slots: [...RUN_BATCH_SLOTS],
+      slots: [...(batchGroup?.slots ?? RUN_BATCH_SLOTS)],
       id: input.id,
     }),
     enabled: batched,
     refetchInterval: (state) =>
+      batchGroup?.poll &&
       state.state.data?.reports.some((entry) => entry.report.live)
         ? LIVE_REPORT_POLL_MS
         : false,
@@ -545,9 +575,10 @@ function useReportBlocks(
     (entry) => entry.slot === input.slot,
   )?.report;
   const serverStatus = report?.status;
+  const syncRunStatus = batchGroup?.syncRunStatus ?? false;
   useEffect(() => {
-    if (batched) syncRecordStatus(client, input.id, serverStatus, status);
-  }, [batched, client, input.id, serverStatus, status]);
+    if (syncRunStatus) syncRecordStatus(client, input.id, serverStatus, status);
+  }, [syncRunStatus, client, input.id, serverStatus, status]);
   const blocks = batched
     ? (report?.blocks ?? [])
     : mergePages(paged.data?.pages ?? []);

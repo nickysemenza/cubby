@@ -1,8 +1,10 @@
 import type {
+  IngredientId,
   LedgerPartyId,
   MealFoodEntryId,
   MealId,
   MealRecipeId,
+  ProductId,
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import { nutritionMeal } from "@cubby/schemas/meal";
@@ -15,8 +17,10 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { diaryDay } from "~/domains/diary/server/service/diary.service";
+import * as ingredientWithFood from "~/domains/ingredient/server/repo/ingredient-with-food";
 import { dailyIntake } from "~/domains/meal/server/operations.server";
 import * as foodRepo from "~/domains/meal/server/repo/food";
+import { productScaffold } from "~/domains/product/server/repo/crud";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import { createIntakeClock, mealTargetTime } from "~/lib/meal-intake";
 import { mock } from "~/lib/test/mock-schema";
@@ -25,6 +29,7 @@ import * as publicRead from "~/server/generic/derived/repo/public-read";
 import {
   assembleMealNutrition,
   getNutritionRange,
+  hydrateMealNutritionRows,
 } from "./meal-nutrition.service";
 
 const complete = (lower: number) => ({
@@ -620,6 +625,228 @@ describe("meal nutrition intake unification", () => {
     } finally {
       rowsSpy.mockRestore();
       envelopeSpy.mockRestore();
+    }
+  });
+
+  it("overlaps envelope, product, ingredient, recipe decision, and USDA stages concurrently", async () => {
+    const mealId = "00000000-0000-4000-8000-000000000101" as MealId;
+    const mealCode = testShortcode("meal", "MEL-PAR1");
+    const productId = "00000000-0000-4000-8000-000000000102" as ProductId;
+    const productCode = testShortcode("product", "PRD-PAR1");
+    const ingredientId = "00000000-0000-4000-8000-000000000103" as IngredientId;
+    const ingredientCode = testShortcode("ingredient", "ING-PAR1");
+    const eaterCode = testShortcode("ledgerParty", "LPY-PAR1");
+    const recipeId = "00000000-0000-4000-8000-000000000104" as RecipeId;
+    const recipeCode = testShortcode("recipe", "RCP-PAR1");
+    const mealRecipeId = "00000000-0000-4000-8000-000000000105" as MealRecipeId;
+
+    const started: string[] = [];
+    const envelopeGate =
+      Promise.withResolvers<Array<ReturnType<typeof makePublicMeal>>>();
+    const productGate = Promise.withResolvers<{ data: unknown[] }>();
+    const ingredientGate = Promise.withResolvers<unknown[]>();
+    const decisionGate = Promise.withResolvers<Map<number, unknown>>();
+    const usdaGate = Promise.withResolvers<unknown[]>();
+
+    const envelopeSpy = vi
+      .spyOn(publicRead, "publicFieldEnvelopeRows")
+      .mockImplementation(() => {
+        started.push("envelope");
+        return envelopeGate.promise;
+      });
+    const productSpy = vi
+      .spyOn(productScaffold, "get")
+      .mockImplementation(() => {
+        started.push("products");
+        return productGate.promise as never;
+      });
+    const ingredientSpy = vi
+      .spyOn(ingredientWithFood, "getCostingIngredientsByIDs")
+      .mockImplementation(() => {
+        started.push("ingredients");
+        return ingredientGate.promise as never;
+      });
+    const computeTotalsWithDecisions = vi.fn(() => {
+      started.push("decisions");
+      return decisionGate.promise as never;
+    });
+    const findFoodsBatch = vi.fn(() => {
+      started.push("usda");
+      return usdaGate.promise as never;
+    });
+
+    const now = new Date("2026-08-15T12:00:00Z");
+    try {
+      const pending = hydrateMealNutritionRows(
+        {} as never,
+        {
+          meals: [
+            {
+              id: mealId,
+              shortcode: mealCode,
+              date: "2026-08-15",
+              name: "Parallel meal",
+              mealType: "lunch",
+            },
+          ],
+          portions: [
+            {
+              mealId,
+              eaterId: eaterCode,
+              eaterName: "Synthetic Member",
+              amount: { value: 1, unit: "serving" },
+              confirmedAt: null,
+              intakeIntent: "logged",
+              intakeUpdatedAt: now,
+              mealRecipeId,
+              sourceMealId: mealCode,
+              recipeInternalId: recipeId,
+              recipeId: recipeCode,
+              name: "Parallel soup",
+              recipeTotals: null,
+              totalsComputedAt: null,
+              recipeYield: null,
+              recipeServings: 2,
+              scale: 1,
+              decisions: { "row-garnish": { excluded: true } },
+              decisionTotals: null,
+              decisionTotalsComputedAt: null,
+              actualYieldGrams: null,
+              estimatedYieldGrams: null,
+            },
+          ],
+          foods: [
+            {
+              entry: {
+                id: "00000000-0000-4000-8000-000000000111" as MealFoodEntryId,
+                mealId,
+                ledgerPartyId:
+                  "00000000-0000-4000-8000-000000000120" as LedgerPartyId,
+                sourceKind: "product",
+                ingredientId: null,
+                productId,
+                amountValue: 1,
+                amountUnit: "each",
+                name: "Product food",
+                nutrients: null,
+                isEstimate: false,
+                evidence: null,
+                intakeIntent: "logged",
+                intakeUpdatedAt: now,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null,
+              },
+              eaterId: eaterCode,
+              eaterName: "Synthetic Member",
+              productId: productCode,
+              productName: "Product food",
+              productDeletedAt: null,
+              ingredientId: null,
+              ingredientName: null,
+              ingredientDeletedAt: null,
+            },
+            {
+              entry: {
+                id: "00000000-0000-4000-8000-000000000112" as MealFoodEntryId,
+                mealId,
+                ledgerPartyId:
+                  "00000000-0000-4000-8000-000000000120" as LedgerPartyId,
+                sourceKind: "ingredient",
+                ingredientId,
+                productId: null,
+                amountValue: 100,
+                amountUnit: "g",
+                name: "Ingredient food",
+                nutrients: null,
+                isEstimate: false,
+                evidence: null,
+                intakeIntent: "logged",
+                intakeUpdatedAt: now,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null,
+              },
+              eaterId: eaterCode,
+              eaterName: "Synthetic Member",
+              productId: null,
+              productName: null,
+              productDeletedAt: null,
+              ingredientId: ingredientCode,
+              ingredientName: "Ingredient food",
+              ingredientDeletedAt: null,
+            },
+            {
+              entry: {
+                id: "00000000-0000-4000-8000-000000000113" as MealFoodEntryId,
+                mealId,
+                ledgerPartyId:
+                  "00000000-0000-4000-8000-000000000120" as LedgerPartyId,
+                sourceKind: "manual",
+                ingredientId: null,
+                productId: null,
+                amountValue: 100,
+                amountUnit: "g",
+                name: "Manual USDA food",
+                nutrients: {
+                  kcal: 200,
+                  usda: {
+                    food: { fdcId: 12345, dataTypeLabel: "Foundation" },
+                    basis: { unit: "g", grams: 100 },
+                  },
+                } as never,
+                isEstimate: false,
+                evidence: null,
+                intakeIntent: "logged",
+                intakeUpdatedAt: now,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null,
+              },
+              eaterId: eaterCode,
+              eaterName: "Synthetic Member",
+              productId: null,
+              productName: null,
+              productDeletedAt: null,
+              ingredientId: null,
+              ingredientName: null,
+              ingredientDeletedAt: null,
+            },
+          ],
+        },
+        { findFoodsBatch },
+        { computeTotalsWithDecisions },
+      );
+
+      // Flush microtasks without resolving any gate: all 5 independent loaders must already be in flight.
+      await Promise.resolve();
+      expect(started).toEqual(
+        expect.arrayContaining([
+          "envelope",
+          "products",
+          "ingredients",
+          "decisions",
+          "usda",
+        ]),
+      );
+
+      envelopeGate.resolve([
+        makePublicMeal(mealCode, "2026-08-15", "lunch", "Parallel meal"),
+      ]);
+      productGate.resolve({ data: [] });
+      ingredientGate.resolve([]);
+      decisionGate.resolve(new Map([[0, batchTotals(600, 30)]]));
+      usdaGate.resolve([]);
+
+      const hydrated = await pending;
+      expect(hydrated.mealsByInternalId.has(mealId)).toBe(true);
+      expect(hydrated.decisionTotalsByMealRecipeId.has(mealRecipeId)).toBe(
+        true,
+      );
+    } finally {
+      envelopeSpy.mockRestore();
+      productSpy.mockRestore();
+      ingredientSpy.mockRestore();
     }
   });
 });

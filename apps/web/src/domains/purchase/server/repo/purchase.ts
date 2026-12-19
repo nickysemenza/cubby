@@ -1,6 +1,7 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { DataCheckOf } from "@cubby/schemas/data-quality";
+import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
   resolveExpenseLineKind,
@@ -14,6 +15,7 @@ import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import {
   type ExpenseId,
   type LedgerPartyId,
+  type LedgerPartyShortcode,
   type OutingId,
   type ProductId,
   type ProjectId,
@@ -47,9 +49,15 @@ import {
   type RawPurchaseOut,
   rawPurchaseOut,
 } from "@cubby/schemas/purchase-raw-read";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import {
+  spendingCategorySummarySchema,
+  type SpendingCategorySummary,
+} from "@cubby/schemas/spending-classification";
 import {
   cents,
   CURRENCY_MINOR_DIGITS,
+  dollars,
   moneyToMinor,
   minorToMoney,
   nullableWholeCentToMinor,
@@ -83,6 +91,7 @@ import {
   validateExpenseInheritance,
   validateExpenseInheritances,
 } from "~/domains/expense/server/repo/expense-inheritance";
+import { expenseSpendingAllocationSql } from "~/domains/expense/server/repo/expense-spending-allocation";
 import { assertQuantitySignMatchesCost } from "~/domains/expense/server/repo/helpers";
 import {
   validateProductPolicy,
@@ -94,9 +103,13 @@ import {
 } from "~/domains/expense/server/repo/line-role-classifier";
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
+import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/server/repo/financial-allocation-integrity";
 import {
   calculateFinancialReconciliation,
   hasPostedSettlementCharge,
+  outstandingSettlementSql,
+  partialSettlementProofTotalSql,
+  postedRefundPredicate,
   postedRefundTotal,
   purchaseFinancialMismatch,
   settleableExpenseTotal,
@@ -123,6 +136,7 @@ import {
   updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import {
@@ -134,6 +148,7 @@ import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { awaitingOrderDetailsSql } from "~/domains/purchase-money/server/repo/notice-purchase";
 import {
   canonicalOrderId,
@@ -157,16 +172,17 @@ import {
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import {
   emptyPurchaseFinancialAggregate,
-  loadPurchaseFinancialAggregates,
+  type PurchaseFinancialAggregate,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import { readFoldSources } from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import {
-  loadProductsByPurchaseIds,
   loadShipmentsByPurchaseIds,
+  type ProductPill,
+  type ShipmentPill,
 } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
-  loadPurchasePurchasers,
+  purchasePurchasersSql,
   purchasePurchaserSql,
 } from "~/domains/purchase/server/repo/purchase-purchaser";
 import {
@@ -177,12 +193,20 @@ import {
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { resolveSplitPartClassification } from "~/domains/purchase/server/repo/purchase-split-draft";
 import { purchaseSearch } from "~/domains/purchase/server/repo/search-read-purchase";
+import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import {
   mergeDuplicateOrderSources,
   settleFoldSources,
 } from "~/domains/purchase/server/repo/source-order-fold";
-import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
-import { loadEmailsByPurchaseIds } from "~/domains/shop/server/repo/shop-order-emails";
+import {
+  deriveEffectiveDeliveryStatus,
+  loadShipmentDeliveryStates,
+  type EffectiveDeliveryStatus,
+} from "~/domains/shipment/server/repo/delivery-state";
+import {
+  loadEmailsByPurchaseIds,
+  type EmailPill,
+} from "~/domains/shop/server/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   vendorLogoKeySql,
@@ -204,7 +228,10 @@ import {
 } from "~/server/db/helpers/core";
 import { galleryBinding, touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { lockAndValidateForDelete } from "~/server/db/helpers/query";
+import {
+  lockAndValidateForDelete,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock, acquireMoneyScope } from "~/server/db/money-lock";
@@ -214,7 +241,6 @@ import {
   expenseAttribution,
   financialTransaction,
   financialTransactionAllocation,
-  image,
   importSourceOrder,
   importSourceProduct,
   ledgerSourceClaim,
@@ -225,6 +251,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   readMutationById,
   type MutationReceipt,
@@ -360,36 +387,762 @@ const purchaseVendorOrderUrlTemplate = purchaseVendor().value<string>(
 
 const purchaseVendorLogoKey = vendorLogoKeySql(outer(purchase.vendorId));
 
-const loadPurchaseImages = async (
-  db: Database | DrizzleTransaction,
-  id: PurchaseId,
-): Promise<RawPurchaseOut["images"]> => {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: image.shortcode,
-      filename: image.filename,
-      contentType: image.contentType,
-      key: image.key,
-      documentKind: entityAttachment.documentKind,
-    })
-    .from(entityAttachment)
-    .innerJoin(image, eq(entityAttachment.imageId, image.id))
-    .where(
-      and(
-        eq(entityAttachment.entityId, id),
-        notDeleted(entityAttachment),
-        notDeleted(image),
-      ),
-    )
-    .orderBy(asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt));
+const purchasePostedTransaction = sqlEnumConstant(
+  financialTransactionStatus,
+  financialTransactionStatus.enum.posted,
+);
+
+const purchaseVerifiedPosting = sql`${financialTransaction.status} = ${purchasePostedTransaction}
+  AND NOT ${allocationIntegrityDefectSql('"FinancialTransaction"')}`;
+
+const purchaseImageRowSchema = z.object({
+  shortcode: z.string(),
+  filename: z.string(),
+  contentType: z.string(),
+  key: z.string(),
+  documentKind: z.string().nullable(),
+});
+
+const purchasePillRowSchema = z.object({
+  shortcode: z.string(),
+  name: z.string(),
+});
+
+const purchaseEmailRowSchema = z.object({
+  shortcode: z.string(),
+  subject: z.string().nullable(),
+});
+
+const purchaseCategoryRowSchema = z.object({
+  expenseId: z.string(),
+  hasAllocation: z.boolean(),
+  spendingCategoryShortcode: z.string().nullable(),
+  spendingCategoryName: z.string().nullable(),
+  amount: z.number().nullable(),
+  incomplete: z.boolean().nullable(),
+});
+
+const decodePurchaseImages = (raw: unknown): RawPurchaseOut["images"] => {
+  const rows = z.array(purchaseImageRowSchema).parse(raw ?? []);
   return rows.map(({ shortcode, key, documentKind, ...rest }) => ({
     ...rest,
     // Every Purchase attachment is classified; `other` is the insert default.
-    documentKind: documentKind ?? "other",
+    documentKind: rawPurchaseOut.shape.images.element.shape.documentKind.parse(
+      documentKind ?? "other",
+    ),
     id: parseShortcodeFor("image", shortcode),
     key,
     url: getR2PublicUrl(key),
   }));
+};
+
+const decodeProductPills = (raw: unknown): ProductPill[] => {
+  const rows = z.array(purchasePillRowSchema).parse(raw ?? []);
+  const seen = new Set<string>();
+  const out: ProductPill[] = [];
+  for (const row of rows) {
+    if (seen.has(row.shortcode)) continue;
+    seen.add(row.shortcode);
+    out.push({
+      id: parseShortcodeFor("product", row.shortcode),
+      name: row.name,
+    });
+  }
+  return out;
+};
+
+const decodeShipmentPills = (raw: unknown): ShipmentPill[] =>
+  z
+    .array(purchasePillRowSchema)
+    .parse(raw ?? [])
+    .map((row) => ({
+      id: parseShortcodeFor("shipment", row.shortcode),
+      name: row.name,
+    }));
+
+const decodeEmailPills = (raw: unknown): EmailPill[] =>
+  z
+    .array(purchaseEmailRowSchema)
+    .parse(raw ?? [])
+    .map((row) => {
+      const trimmed = row.subject?.trim();
+      return {
+        id: parseShortcodeFor("email", row.shortcode),
+        name: trimmed ? trimmed : row.shortcode,
+      };
+    });
+
+const summarizePurchaseCategoryRows = (
+  raw: unknown,
+): SpendingCategorySummary => {
+  const rows = z.array(purchaseCategoryRowSchema).parse(raw ?? []);
+  if (rows.length === 0) return emptySpendingCategorySummary();
+
+  const lineIds: string[] = [];
+  const allocations = new Map<
+    string,
+    Array<z.output<typeof purchaseCategoryRowSchema>>
+  >();
+  for (const row of rows) {
+    let list = allocations.get(row.expenseId);
+    if (!list) {
+      list = [];
+      allocations.set(row.expenseId, list);
+      lineIds.push(row.expenseId);
+    }
+    if (row.hasAllocation) list.push(row);
+  }
+
+  const categories = new Map<
+    string,
+    SpendingCategorySummary["categories"][number]
+  >();
+  let categorizedLineCount = 0;
+  let amountsKnown = lineIds.length > 0;
+  for (const id of lineIds) {
+    const lineRows = allocations.get(id) ?? [];
+    if (
+      lineRows.length &&
+      lineRows.every(
+        (row) =>
+          row.spendingCategoryShortcode &&
+          row.spendingCategoryName &&
+          !row.incomplete,
+      )
+    )
+      categorizedLineCount++;
+    if (!lineRows.length || lineRows.some((row) => row.amount === null))
+      amountsKnown = false;
+    for (const row of lineRows) {
+      if (!row.spendingCategoryShortcode || !row.spendingCategoryName) continue;
+      const categoryId = parseShortcodeFor(
+        "spendingCategory",
+        row.spendingCategoryShortcode,
+      );
+      const existing = categories.get(categoryId);
+      const amount =
+        row.amount === null || existing?.amount === null
+          ? null
+          : dollars(cents(existing?.amount ?? 0) + cents(row.amount));
+      categories.set(categoryId, {
+        id: categoryId,
+        name: row.spendingCategoryName,
+        amount,
+      });
+    }
+  }
+  const uncategorizedLineCount = lineIds.length - categorizedLineCount;
+  const state: SpendingCategorySummary["state"] = !categories.size
+    ? "unclassified"
+    : uncategorizedLineCount > 0
+      ? "partial"
+      : categories.size > 1
+        ? "mixed"
+        : "single";
+  return spendingCategorySummarySchema.parse({
+    state,
+    categories: [...categories.values()].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    ),
+    lineCount: lineIds.length,
+    categorizedLineCount,
+    uncategorizedLineCount,
+    complete: lineIds.length > 0 && uncategorizedLineCount === 0,
+    amountsKnown,
+  });
+};
+
+const AGGREGATE_HYDRATION_KEYS = [
+  "coverage",
+  "bookingCoverage",
+  "documentCoverage",
+  "itemizationCoverage",
+  "productsCoverage",
+  "expenseCountLabel",
+] as const;
+
+const FINANCIAL_HYDRATION_KEYS = [
+  "reconciliation",
+  "financialReconciliation",
+  "reconciliationLabel",
+  "financialReconciliationLabel",
+] as const;
+
+type PurchaseAggregateRow = {
+  coverage: RawPurchaseOut["coverage"];
+  expenseCount: number;
+  unpricedExpenseCount: number;
+  expenseTotal: number;
+  vendorExpenseTotal: number;
+  vendorGrossExpenseTotal: number;
+  vendorRefundExpenseCount: number;
+  vendorChargeUsdNativeFeeTotal: number;
+  vendorExpenseCount: number;
+  vendorUnpricedExpenseCount: number;
+  vendorSourceExpenseTotalMinor: number;
+  vendorSourceGrossExpenseTotalMinor: number;
+  vendorSourceExpenseCount: number;
+  vendorSourceUnpricedExpenseCount: number;
+  settleableExpenseTotal: number;
+  settleableUnpricedExpenseCount: number;
+  awaitingOrderDetails: boolean;
+};
+
+type HydratedPurchaseBatch = {
+  aggregates: Map<PurchaseId, PurchaseAggregateRow>;
+  financial: Map<PurchaseId, PurchaseFinancialAggregate>;
+  pending: Map<PurchaseId, number>;
+  categories: Map<PurchaseId, SpendingCategorySummary>;
+  products: Map<PurchaseId, ProductPill[]>;
+  shipments: Map<PurchaseId, ShipmentPill[]>;
+  emails: Map<PurchaseId, EmailPill[]>;
+  delivery: Map<PurchaseId, EffectiveDeliveryStatus | null>;
+  purchasers: Map<PurchaseId, LedgerPartyShortcode | null>;
+  images: Map<PurchaseId, RawPurchaseOut["images"]>;
+};
+
+const emptyHydratedPurchaseBatch = (): HydratedPurchaseBatch => ({
+  aggregates: new Map(),
+  financial: new Map(),
+  pending: new Map(),
+  categories: new Map(),
+  products: new Map(),
+  shipments: new Map(),
+  emails: new Map(),
+  delivery: new Map(),
+  purchasers: new Map(),
+  images: new Map(),
+});
+
+const decodeHydratedAggregate = (row: {
+  id: PurchaseId;
+  coverage?: RawPurchaseOut["coverage"];
+  expenseCount?: number;
+  unpricedExpenseCount?: number;
+  expenseTotal?: number;
+  vendorExpenseTotal?: number;
+  vendorGrossExpenseTotal?: number;
+  vendorRefundExpenseCount?: number;
+  vendorChargeUsdNativeFeeTotal?: number;
+  vendorExpenseCount?: number;
+  vendorUnpricedExpenseCount?: number;
+  vendorSourceExpenseTotalMinor?: number;
+  vendorSourceGrossExpenseTotalMinor?: number;
+  vendorSourceExpenseCount?: number;
+  vendorSourceUnpricedExpenseCount?: number;
+  settleableExpenseTotal?: number;
+  settleableUnpricedExpenseCount?: number;
+  awaitingOrderDetails?: boolean;
+}): PurchaseAggregateRow => {
+  if (!row.coverage)
+    throw new Error(`Purchase coverage was not loaded: ${row.id}`);
+  return {
+    coverage: row.coverage,
+    expenseCount: Number(row.expenseCount ?? 0),
+    unpricedExpenseCount: Number(row.unpricedExpenseCount ?? 0),
+    expenseTotal: Number(row.expenseTotal ?? 0),
+    vendorExpenseTotal: Number(row.vendorExpenseTotal ?? 0),
+    vendorGrossExpenseTotal: Number(row.vendorGrossExpenseTotal ?? 0),
+    vendorRefundExpenseCount: Number(row.vendorRefundExpenseCount ?? 0),
+    vendorChargeUsdNativeFeeTotal: Number(
+      row.vendorChargeUsdNativeFeeTotal ?? 0,
+    ),
+    vendorExpenseCount: Number(row.vendorExpenseCount ?? 0),
+    vendorUnpricedExpenseCount: Number(row.vendorUnpricedExpenseCount ?? 0),
+    vendorSourceExpenseTotalMinor: Number(
+      row.vendorSourceExpenseTotalMinor ?? 0,
+    ),
+    vendorSourceGrossExpenseTotalMinor: Number(
+      row.vendorSourceGrossExpenseTotalMinor ?? 0,
+    ),
+    vendorSourceExpenseCount: Number(row.vendorSourceExpenseCount ?? 0),
+    vendorSourceUnpricedExpenseCount: Number(
+      row.vendorSourceUnpricedExpenseCount ?? 0,
+    ),
+    settleableExpenseTotal: Number(row.settleableExpenseTotal ?? 0),
+    settleableUnpricedExpenseCount: Number(
+      row.settleableUnpricedExpenseCount ?? 0,
+    ),
+    awaitingOrderDetails: Boolean(row.awaitingOrderDetails),
+  };
+};
+
+const decodeHydratedFinancial = (row: {
+  finTxCount?: number | null;
+  finPostedTxCount?: number | null;
+  finOutstandingTxCount?: number | null;
+  finPostedTotal?: number | null;
+  finBroken?: boolean | null;
+  finVerifiedPostedTotal?: number | null;
+  finPartialProofTotal?: number | null;
+  finProjectedTotal?: number | null;
+  finPostedRefundTotal?: number | null;
+}): PurchaseFinancialAggregate =>
+  row.finTxCount == null
+    ? emptyPurchaseFinancialAggregate()
+    : {
+        transactionCount: Number(row.finTxCount),
+        postedTransactionCount: Number(row.finPostedTxCount ?? 0),
+        outstandingTransactionCount: Number(row.finOutstandingTxCount ?? 0),
+        postedTotal: Number(row.finPostedTotal ?? 0),
+        brokenAllocation: Boolean(row.finBroken),
+        verifiedPostedTotal: Number(row.finVerifiedPostedTotal ?? 0),
+        partialProofTotal: row.finPartialProofTotal ?? null,
+        projectedTotal: Number(row.finProjectedTotal ?? 0),
+        postedRefundTotal: Number(row.finPostedRefundTotal ?? 0),
+      };
+
+const isPendingShipmentEligible = (
+  agg: PurchaseAggregateRow,
+  fin: PurchaseFinancialAggregate,
+): boolean => {
+  const preliminary = calculateFinancialReconciliation({
+    settleableExpenseTotal: agg.settleableExpenseTotal,
+    settleableUnpricedExpenseCount: agg.settleableUnpricedExpenseCount,
+    ...fin,
+  });
+  // Pending shipment charges are strictly positive (`amountMinor > 0`),
+  // so settled, overpaid, mismatched, or outstanding orders can never use them.
+  return (
+    preliminary.expectedRemainder != null &&
+    preliminary.expectedRemainder > 0 &&
+    !fin.outstandingTransactionCount &&
+    preliminary.status !== "mismatch"
+  );
+};
+
+type PurchaseHydrationDemand = {
+  wantFinancials: boolean;
+  wantAggregates: boolean;
+  wantCategories: boolean;
+  wantProducts: boolean;
+  wantShipments: boolean;
+  wantEmails: boolean;
+  wantDelivery: boolean;
+  wantPurchaser: boolean;
+  wantImages: boolean;
+  demandedGroups: number;
+};
+
+const purchaseHydrationDemand = (
+  projection: readonly string[],
+): PurchaseHydrationDemand => {
+  const wanted = new Set(projection);
+  const wantFinancials = FINANCIAL_HYDRATION_KEYS.some((key) =>
+    wanted.has(key),
+  );
+  const wantAggregates =
+    wantFinancials || AGGREGATE_HYDRATION_KEYS.some((key) => wanted.has(key));
+  const wantCategories = wanted.has("spendingCategorySummary");
+  const wantProducts = wanted.has("products");
+  const wantShipments = wanted.has("shipments");
+  const wantEmails = wanted.has("emails");
+  const wantDelivery = wanted.has("effectiveDeliveryStatus");
+  const wantPurchaser = wanted.has("purchaserId");
+  const wantImages = wanted.has("images");
+  return {
+    wantFinancials,
+    wantAggregates,
+    wantCategories,
+    wantProducts,
+    wantShipments,
+    wantEmails,
+    wantDelivery,
+    wantPurchaser,
+    wantImages,
+    demandedGroups:
+      Number(wantAggregates) +
+      Number(wantCategories) +
+      Number(wantProducts) +
+      Number(wantShipments) +
+      Number(wantEmails) +
+      Number(wantDelivery) +
+      Number(wantPurchaser) +
+      Number(wantImages),
+  };
+};
+
+const purchaseProductsJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(
+    json_build_object('shortcode', t.shortcode, 'name', t.name)
+    ORDER BY t.src ASC, t."createdAt" ASC, t.id ASC
+  )
+  FROM (
+    SELECT 0 AS src, e."createdAt", e.id, p.shortcode, p.name
+    FROM "Expense" e
+    INNER JOIN "Product" p ON p.id = e."productId" AND ${notDeleted("p")}
+    WHERE e."purchaseId" = ${purchase.id} AND ${notDeleted("e")}
+    UNION ALL
+    SELECT 1 AS src, el."createdAt", el.id, p.shortcode, p.name
+    FROM "EntityLink" el
+    INNER JOIN "Product" p ON p.id = el."toEntityId" AND ${notDeleted("p")}
+    WHERE el.kind = 'purchaseProduct'
+      AND ${notDeleted("el")}
+      AND el."fromEntityId" = ${purchase.id}
+  ) t
+), '[]'::json)`;
+
+const purchaseShipmentsJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(
+    json_build_object('shortcode', s.shortcode, 'name', s.name)
+    ORDER BY s."createdAt" ASC, s.id ASC
+  )
+  FROM "Shipment" s
+  WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+), '[]'::json)`;
+
+const purchaseEmailsJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(
+    json_build_object('shortcode', sub.shortcode, 'subject', sub.subject)
+  )
+  FROM (
+    SELECT DISTINCT ON (e.id) e.shortcode, e.subject
+    FROM "EmailPurchaseLink" epl
+    INNER JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
+    LEFT JOIN "VendorAccount" account
+      ON account.id = ${purchase.vendorAccountId} AND ${notDeleted("account")}
+    WHERE epl."purchaseId" = ${purchase.id}
+      AND ${purchase.deletedAt} IS NULL
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`${purchase.purchaserOverrideId}`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
+    ORDER BY e.id, e."receivedAt" DESC
+  ) sub
+), '[]'::json)`;
+
+const purchaseImagesJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(
+    json_build_object(
+      'shortcode', img.shortcode,
+      'filename', img.filename,
+      'contentType', img."contentType",
+      'key', img.key,
+      'documentKind', ea."documentKind"
+    )
+    ORDER BY ea."sortOrder" ASC, ea."createdAt" ASC
+  )
+  FROM "EntityAttachment" ea
+  INNER JOIN "Image" img ON ea."imageId" = img.id
+  WHERE ea."entityId" = ${purchase.id}
+    AND ${notDeleted("ea")}
+    AND ${notDeleted("img")}
+), '[]'::json)`;
+
+const purchaseDeliveryShipmentIdsJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(DISTINCT d.sid)
+  FROM (
+    SELECT s.id::text AS sid
+    FROM "Shipment" s
+    WHERE s."purchaseId" = ${purchase.id}
+      AND ${notDeleted("s")}
+      AND s.purpose <> ${shipmentPurpose.enum.return}
+    UNION
+    SELECT o."shipmentId"::text AS sid
+    FROM "ShopOrder" so
+    INNER JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
+    INNER JOIN "ShipmentObservation" o
+      ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
+    INNER JOIN "Shipment" s
+      ON s.id = o."shipmentId"
+      AND ${notDeleted("s")}
+      AND s.purpose <> ${shipmentPurpose.enum.return}
+    WHERE so."linkedPurchaseId" = ${purchase.id}
+      AND ${notDeleted("so")}
+  ) d
+), '[]'::json)`;
+
+const loadPurchaseHydrationRows = async (
+  db: Database | DrizzleTransaction,
+  pageIds: readonly PurchaseId[],
+  demand: PurchaseHydrationDemand,
+) => {
+  const client = unwrapDb(db);
+  const paperwork = demand.wantAggregates
+    ? vendorExpenseAggregate((id) => inArray(id, pageIds), true)
+    : null;
+  const financialSubquery = demand.wantFinancials
+    ? client
+        .select({
+          purchaseId: financialTransactionAllocation.purchaseId,
+          transactionCount:
+            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`.as(
+              "fin_tx_count",
+            ),
+          postedTransactionCount:
+            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${purchasePostedTransaction})::int`.as(
+              "fin_posted_tx_count",
+            ),
+          outstandingTransactionCount:
+            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`.as(
+              "fin_outstanding_tx_count",
+            ),
+          postedTotal:
+            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${purchasePostedTransaction}), 0)::double precision`.as(
+              "fin_posted_total",
+            ),
+          brokenAllocation:
+            sql<boolean>`bool_or(${allocationIntegrityDefectSql('"FinancialTransaction"')})`.as(
+              "fin_broken",
+            ),
+          verifiedPostedTotal:
+            sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${purchaseVerifiedPosting}), 0)::double precision / 100`.as(
+              "fin_verified_posted_total",
+            ),
+          partialProofTotal: sql<
+            number | null
+          >`max(${partialSettlementProofTotalSql(financialTransactionAllocation.id, financialTransactionAllocation.purchaseId, financialTransactionAllocation.amountMinor, financialTransactionAllocation.updatedAt)}) FILTER (WHERE ${purchaseVerifiedPosting})::double precision`.as(
+            "fin_partial_proof_total",
+          ),
+          projectedTotal:
+            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}), 0)::double precision`.as(
+              "fin_projected_total",
+            ),
+          postedRefundTotal:
+            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${sql.raw(postedRefundPredicate('"FinancialTransaction"'))}), 0)::double precision`.as(
+              "fin_posted_refund_total",
+            ),
+        })
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          financialTransaction,
+          eq(
+            financialTransaction.id,
+            financialTransactionAllocation.transactionId,
+          ),
+        )
+        .where(
+          and(
+            inArray(financialTransactionAllocation.purchaseId, pageIds),
+            liveSettlementAllocationWhere,
+          ),
+        )
+        .groupBy(financialTransactionAllocation.purchaseId)
+        .as("fin")
+    : null;
+  const purchaserSql = demand.wantPurchaser
+    ? purchasePurchasersSql(sql`
+        ${purchaseRowSql(sql`p`)}
+        FROM "Purchase" p
+        WHERE p.id = ANY(${uuidArrayParam(pageIds)})
+      `)
+    : null;
+  const categoryAllocationsSql = demand.wantCategories
+    ? expenseSpendingAllocationSql({
+        select: sql`SELECT e_sel.id
+          FROM "Expense" e_sel
+          INNER JOIN "Purchase" p_sel ON p_sel.id = e_sel."purchaseId"
+          WHERE p_sel.id = ANY(${uuidArrayParam(pageIds)})
+            AND ${notDeleted("p_sel")}
+            AND ${notDeleted("e_sel")}`,
+      })
+    : null;
+
+  let query = client
+    .select({
+      id: purchase.id,
+      ...(demand.wantAggregates
+        ? {
+            coverage: purchaseCoverageSql("Purchase"),
+            expenseCount: purchaseExpenseCount,
+            unpricedExpenseCount: purchaseUnpricedExpenseCount,
+            expenseTotal: purchaseExpenseTotal,
+            vendorExpenseTotal: sql<number>`coalesce(paperwork."vendorTotal", 0)`,
+            vendorGrossExpenseTotal: sql<number>`coalesce(paperwork."vendorGrossTotal", 0)`,
+            vendorRefundExpenseCount: sql<number>`coalesce(paperwork."vendorRefundCount", 0)`,
+            vendorChargeUsdNativeFeeTotal: sql<number>`coalesce(paperwork."vendorChargeUsdNativeFeeTotal", 0)`,
+            vendorExpenseCount: sql<number>`coalesce(paperwork."vendorCount", 0)`,
+            vendorUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorUnpricedCount", 0)`,
+            vendorSourceExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceTotalMinor", 0)`,
+            vendorSourceGrossExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceGrossTotalMinor", 0)`,
+            vendorSourceExpenseCount: sql<number>`coalesce(paperwork."vendorSourceCount", 0)`,
+            vendorSourceUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorSourceUnpricedCount", 0)`,
+            settleableExpenseTotal: purchaseSettleableExpenseTotal,
+            settleableUnpricedExpenseCount:
+              purchaseSettleableUnpricedExpenseCount,
+            awaitingOrderDetails: awaitingOrderDetailsSql(sql`${purchase.id}`),
+          }
+        : {}),
+      ...(financialSubquery
+        ? {
+            finTxCount: financialSubquery.transactionCount,
+            finPostedTxCount: financialSubquery.postedTransactionCount,
+            finOutstandingTxCount:
+              financialSubquery.outstandingTransactionCount,
+            finPostedTotal: financialSubquery.postedTotal,
+            finBroken: financialSubquery.brokenAllocation,
+            finVerifiedPostedTotal: financialSubquery.verifiedPostedTotal,
+            finPartialProofTotal: financialSubquery.partialProofTotal,
+            finProjectedTotal: financialSubquery.projectedTotal,
+            finPostedRefundTotal: financialSubquery.postedRefundTotal,
+          }
+        : {}),
+      ...(demand.wantPurchaser
+        ? {
+            purchaserId: sql<LedgerPartyShortcode | null>`purchaser_row.value`,
+          }
+        : {}),
+      ...(demand.wantCategories
+        ? { categoriesJson: sql<unknown>`cat_rows.rows` }
+        : {}),
+      ...(demand.wantProducts
+        ? { productsJson: purchaseProductsJsonSql() }
+        : {}),
+      ...(demand.wantShipments
+        ? { shipmentsJson: purchaseShipmentsJsonSql() }
+        : {}),
+      ...(demand.wantEmails ? { emailsJson: purchaseEmailsJsonSql() } : {}),
+      ...(demand.wantImages ? { imagesJson: purchaseImagesJsonSql() } : {}),
+      ...(demand.wantDelivery
+        ? { deliveryShipmentIdsJson: purchaseDeliveryShipmentIdsJsonSql() }
+        : {}),
+    })
+    .from(purchase)
+    .$dynamic();
+
+  if (paperwork) {
+    query = query.leftJoin(
+      sql`(${paperwork}) paperwork`,
+      sql`paperwork."purchaseId" = ${purchase.id}`,
+    );
+  }
+  if (financialSubquery) {
+    query = query.leftJoin(
+      financialSubquery,
+      eq(financialSubquery.purchaseId, purchase.id),
+    );
+  }
+  if (purchaserSql) {
+    query = query.leftJoin(
+      sql`(${purchaserSql}) purchaser_row`,
+      sql`purchaser_row.id = ${purchase.id}`,
+    );
+  }
+  if (categoryAllocationsSql) {
+    query = query.leftJoin(
+      sql`(
+        SELECT e."purchaseId" AS "purchaseId",
+          json_agg(
+            json_build_object(
+              'expenseId', e.id::text,
+              'hasAllocation', (a."expenseId" IS NOT NULL),
+              'spendingCategoryShortcode', a."spendingCategoryShortcode",
+              'spendingCategoryName', a."spendingCategoryName",
+              'amount', a.amount,
+              'incomplete', a.incomplete
+            )
+            ORDER BY e.id
+          ) AS rows
+        FROM "Expense" e
+        INNER JOIN "Purchase" p_cat
+          ON p_cat.id = e."purchaseId" AND ${notDeleted("p_cat")}
+        LEFT JOIN (${categoryAllocationsSql}) a
+          ON a."expenseId" = e.id
+        WHERE e."purchaseId" = ANY(${uuidArrayParam(pageIds)})
+          AND ${notDeleted("e")}
+        GROUP BY e."purchaseId"
+      ) cat_rows`,
+      sql`cat_rows."purchaseId" = ${purchase.id}`,
+    );
+  }
+
+  return query.where(inArray(purchase.id, pageIds));
+};
+
+const hydratePurchaseBatch = async (
+  db: Database | DrizzleTransaction,
+  pageIds: readonly PurchaseId[],
+  projection: readonly string[],
+): Promise<HydratedPurchaseBatch> => {
+  const result = emptyHydratedPurchaseBatch();
+  if (pageIds.length === 0) return result;
+
+  const demand = purchaseHydrationDemand(projection);
+  // Single-group list projections skip scanning `"Purchase"` when their
+  // dedicated table loader already answers in one statement.
+  if (demand.demandedGroups === 1) {
+    if (demand.wantCategories) {
+      result.categories = await loadPurchaseSpendingCategorySummaries(
+        db,
+        pageIds,
+      );
+      return result;
+    }
+    if (demand.wantShipments) {
+      result.shipments = await loadShipmentsByPurchaseIds(db, pageIds);
+      return result;
+    }
+    if (demand.wantEmails) {
+      result.emails = await loadEmailsByPurchaseIds(db, pageIds);
+      return result;
+    }
+  }
+
+  const rows = await loadPurchaseHydrationRows(db, pageIds, demand);
+  const pendingEligibleIds: PurchaseId[] = [];
+  const deliveryIdsByPurchase = new Map<PurchaseId, string[]>();
+  const allDeliveryShipmentIds: string[] = [];
+
+  for (const row of rows) {
+    const agg = demand.wantAggregates ? decodeHydratedAggregate(row) : null;
+    if (agg) result.aggregates.set(row.id, agg);
+    if (demand.wantFinancials && agg) {
+      const fin = decodeHydratedFinancial(row);
+      result.financial.set(row.id, fin);
+      if (isPendingShipmentEligible(agg, fin)) pendingEligibleIds.push(row.id);
+    }
+    if (demand.wantPurchaser)
+      result.purchasers.set(row.id, row.purchaserId ?? null);
+    if (demand.wantCategories)
+      result.categories.set(
+        row.id,
+        summarizePurchaseCategoryRows(row.categoriesJson),
+      );
+    if (demand.wantProducts)
+      result.products.set(row.id, decodeProductPills(row.productsJson));
+    if (demand.wantShipments)
+      result.shipments.set(row.id, decodeShipmentPills(row.shipmentsJson));
+    if (demand.wantEmails)
+      result.emails.set(row.id, decodeEmailPills(row.emailsJson));
+    if (demand.wantImages)
+      result.images.set(row.id, decodePurchaseImages(row.imagesJson));
+    if (demand.wantDelivery) {
+      const shipmentIds = z
+        .array(z.string())
+        .parse(row.deliveryShipmentIdsJson ?? []);
+      deliveryIdsByPurchase.set(row.id, shipmentIds);
+      allDeliveryShipmentIds.push(...shipmentIds);
+    }
+  }
+
+  const [pendingMap, deliveryStates] = await Promise.all([
+    pendingEligibleIds.length > 0
+      ? pendingShipmentEvidence(db, pendingEligibleIds)
+      : Promise.resolve(new Map<PurchaseId, number>()),
+    allDeliveryShipmentIds.length > 0
+      ? loadShipmentDeliveryStates(db, allDeliveryShipmentIds)
+      : Promise.resolve(null),
+  ]);
+  result.pending = pendingMap;
+  if (demand.wantDelivery) {
+    for (const id of pageIds) {
+      const shipmentIds = deliveryIdsByPurchase.get(id) ?? [];
+      result.delivery.set(
+        id,
+        deliveryStates && shipmentIds.length > 0
+          ? deriveEffectiveDeliveryStatus(
+              shipmentIds.flatMap((sid) => {
+                const state = deliveryStates.get(sid);
+                return state ? [state] : [];
+              }),
+            )
+          : null,
+      );
+    }
+  }
+  return result;
 };
 
 /** Sync purchase documents transactionally with explicit ordering; defer R2 deletion until commit. */
@@ -559,86 +1312,23 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     bindings: (bind) => {
       const purchaseIds = (ids: readonly string[]) =>
         ids.map((id) => parseEntityId("purchase", id));
-      // Expense rollups the coverage and reconciliation verdicts read; loaded
-      // only when a projection names one of those keys.
-      const aggregates = bind.ids(async ({ db, ids }) => {
-        const pageIds = purchaseIds(ids);
-        const paperwork = vendorExpenseAggregate(
-          (id) => inArray(id, pageIds),
-          true,
-        );
-        const rows = await unwrapDb(db)
-          .select({
-            id: purchase.id,
-            coverage: purchaseCoverageSql("Purchase"),
-            expenseCount: purchaseExpenseCount,
-            unpricedExpenseCount: purchaseUnpricedExpenseCount,
-            expenseTotal: purchaseExpenseTotal,
-            vendorExpenseTotal: sql<number>`coalesce(paperwork."vendorTotal", 0)`,
-            vendorGrossExpenseTotal: sql<number>`coalesce(paperwork."vendorGrossTotal", 0)`,
-            vendorRefundExpenseCount: sql<number>`coalesce(paperwork."vendorRefundCount", 0)`,
-            vendorChargeUsdNativeFeeTotal: sql<number>`coalesce(paperwork."vendorChargeUsdNativeFeeTotal", 0)`,
-            vendorExpenseCount: sql<number>`coalesce(paperwork."vendorCount", 0)`,
-            vendorUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorUnpricedCount", 0)`,
-            vendorSourceExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceTotalMinor", 0)`,
-            vendorSourceGrossExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceGrossTotalMinor", 0)`,
-            vendorSourceExpenseCount: sql<number>`coalesce(paperwork."vendorSourceCount", 0)`,
-            vendorSourceUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorSourceUnpricedCount", 0)`,
-            settleableExpenseTotal: purchaseSettleableExpenseTotal,
-            settleableUnpricedExpenseCount:
-              purchaseSettleableUnpricedExpenseCount,
-            awaitingOrderDetails: awaitingOrderDetailsSql(sql`${purchase.id}`),
-          })
-          .from(purchase)
-          .leftJoin(
-            sql`(${paperwork}) paperwork`,
-            sql`paperwork."purchaseId" = ${purchase.id}`,
-          )
-          .where(inArray(purchase.id, pageIds));
-        return new Map(rows.map((row) => [row.id, row]));
-      });
+
+      // Coalesce all demanded id-scoped Purchase sub-reads into one SQL query
+      // per page, running only the joins/subqueries requested by `projection`
+      // and deferring secondary reads (`loadShipmentDeliveryStates`,
+      // `pendingShipmentEvidence`) until a row actually needs them.
+      const hydration = bind.ids(({ db, ids, projection }) =>
+        hydratePurchaseBatch(db, purchaseIds(ids), projection),
+      );
+
       const aggregateOf = (
-        loaded: Awaited<ReturnType<typeof aggregates.load>>,
+        loaded: HydratedPurchaseBatch,
         id: PurchaseId,
-      ) => {
-        const row = loaded.get(id);
+      ): PurchaseAggregateRow => {
+        const row = loaded.aggregates.get(id);
         if (!row) throw new Error(`Purchase aggregates were not loaded: ${id}`);
         return row;
       };
-      const financials = bind.ids(async (page) => ({
-        aggregates: await aggregates.load(page),
-        pending: await pendingShipmentEvidence(page.db, purchaseIds(page.ids)),
-        financial: await loadPurchaseFinancialAggregates(
-          page.db,
-          purchaseIds(page.ids),
-        ),
-      }));
-      const categories = bind.ids(({ db, ids }) =>
-        loadPurchaseSpendingCategorySummaries(db, purchaseIds(ids)),
-      );
-      const products = bind.ids(({ db, ids }) =>
-        loadProductsByPurchaseIds(db, purchaseIds(ids)),
-      );
-      const shipments = bind.ids(({ db, ids }) =>
-        loadShipmentsByPurchaseIds(db, purchaseIds(ids)),
-      );
-      const emails = bind.ids(({ db, ids }) =>
-        loadEmailsByPurchaseIds(db, purchaseIds(ids)),
-      );
-      const delivery = bind.ids(({ db, ids }) =>
-        loadPurchaseEffectiveDeliveryStatuses(db, purchaseIds(ids)),
-      );
-      const purchasers = bind.ids(({ db, ids }) =>
-        loadPurchasePurchasers(db, purchaseIds(ids)),
-      );
-      const images = bind.ids(async ({ db, ids }) => {
-        const byId = await Promise.all(
-          purchaseIds(ids).map(
-            async (id) => [id, await loadPurchaseImages(db, id)] as const,
-          ),
-        );
-        return new Map(byId);
-      });
       return [
         bind(
           rawPurchaseOut.pick({ vendorName: true, displayName: true }),
@@ -699,12 +1389,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         })),
         // A page shows the display image; only the record read lists files.
         bind(rawPurchaseOut.pick({ images: true }), () => ({ images: [] })),
-        images.fields(
+        hydration.fields(
           rawPurchaseOut.pick({ images: true }),
-          (row, loaded) => ({ images: loaded.get(row.id) ?? [] }),
+          (row, loaded) => ({ images: loaded.images.get(row.id) ?? [] }),
           { scope: "detail" },
         ),
-        aggregates.fields(
+        hydration.fields(
           rawPurchaseOut.pick({
             coverage: true,
             bookingCoverage: true,
@@ -731,41 +1421,44 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             };
           },
         ),
-        categories.fields(
+        hydration.fields(
           rawPurchaseOut.pick({ spendingCategorySummary: true }),
           (row, loaded) => ({
             spendingCategorySummary:
-              loaded.get(row.id) ?? emptySpendingCategorySummary(),
+              loaded.categories.get(row.id) ?? emptySpendingCategorySummary(),
           }),
         ),
-        products.fields(
+        hydration.fields(
           rawPurchaseOut.pick({ products: true }),
           (row, loaded) => ({
-            products: loaded.get(row.id) ?? [],
+            products: loaded.products.get(row.id) ?? [],
           }),
         ),
-        shipments.fields(
+        hydration.fields(
           rawPurchaseOut.pick({ shipments: true }),
           (row, loaded) => ({
-            shipments: loaded.get(row.id) ?? [],
+            shipments: loaded.shipments.get(row.id) ?? [],
           }),
         ),
-        emails.fields(rawPurchaseOut.pick({ emails: true }), (row, loaded) => ({
-          emails: loaded.get(row.id) ?? [],
-        })),
-        delivery.fields(
+        hydration.fields(
+          rawPurchaseOut.pick({ emails: true }),
+          (row, loaded) => ({
+            emails: loaded.emails.get(row.id) ?? [],
+          }),
+        ),
+        hydration.fields(
           rawPurchaseOut.pick({ effectiveDeliveryStatus: true }),
           (row, loaded) => ({
-            effectiveDeliveryStatus: loaded.get(row.id) ?? null,
+            effectiveDeliveryStatus: loaded.delivery.get(row.id) ?? null,
           }),
         ),
-        purchasers.fields(
+        hydration.fields(
           rawPurchaseOut.pick({ purchaserId: true }),
           (row, loaded) => ({
-            purchaserId: loaded.get(row.id) ?? null,
+            purchaserId: loaded.purchasers.get(row.id) ?? null,
           }),
         ),
-        financials.fields(
+        hydration.fields(
           rawPurchaseOut.pick({
             reconciliation: true,
             financialReconciliation: true,
@@ -773,7 +1466,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             financialReconciliationLabel: true,
           }),
           (row, loaded) => {
-            const value = aggregateOf(loaded.aggregates, row.id);
+            const value = aggregateOf(loaded, row.id);
             const financial =
               loaded.financial.get(row.id) ?? emptyPurchaseFinancialAggregate();
             const reconciliation = reconcilePurchase({

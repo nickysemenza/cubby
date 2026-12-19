@@ -27,7 +27,7 @@ function InventoryOwnerField({
       <Disclosure
         summary="Purchase or sale evidence"
         className="max-w-2xl"
-        keepMounted
+        keepFolded
       >
         <InventoryExpenseActions record={record} />
       </Disclosure>

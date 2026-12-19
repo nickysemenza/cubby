@@ -19,6 +19,11 @@ import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
+import {
+  invalidateOperationTags,
+  matchesDatabaseChanges,
+} from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
 import { DetailActionProvider } from "./detail-action-bar";
@@ -630,6 +635,142 @@ describe("EntityReportSlot records", () => {
       expect(
         screen.queryByRole("button", { name: "Approve and import" }),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Purchase finance batch group", () => {
+    const PURCHASE_ID = shortcode("PUR-4K7M");
+
+    it("batches purchase finance slots into one getMany call without polling or runOnly invalidation", async () => {
+      let invalidateCalls = 0;
+      const unsubscribe = harness.queryClient
+        .getQueryCache()
+        .subscribe((event) => {
+          if (event.type === "updated" && event.action.type === "invalidate") {
+            invalidateCalls += 1;
+          }
+        });
+
+      restoreDispatch();
+      restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+        calls.push({ operation, input });
+        if (operation === "entityReport.getMany") {
+          const parsed = input as { slots: string[]; id: string };
+          return {
+            ok: true,
+            data: {
+              reports: parsed.slots.map((slot) => ({
+                slot,
+                report: {
+                  // Even if a payload ever carried live/status, Purchase must not poll or invalidate runOnly.
+                  live: true,
+                  status: "completed",
+                  blocks: [
+                    {
+                      kind: "note",
+                      text: `Rendered ${slot}`,
+                    },
+                  ],
+                },
+              })),
+            },
+          };
+        }
+        if (operation === "entityReport.get") {
+          const parsed = input as { slot: string };
+          return {
+            ok: true,
+            data: {
+              blocks: [{ kind: "note", text: `Rendered ${parsed.slot}` }],
+            },
+          };
+        }
+        throw new Error(`Unexpected operation: ${operation}`);
+      });
+
+      render(
+        <>
+          <ReportDetailActions
+            slot="purchase.financial-settlement"
+            id={PURCHASE_ID}
+            status="pending"
+          />
+          <ReportDetailActions
+            slot="purchase.reconciliation"
+            id={PURCHASE_ID}
+            status="pending"
+          />
+          <EntityReportSlot
+            slot="purchase.financial-settlement"
+            id={PURCHASE_ID}
+            status="pending"
+          />
+          <EntityReportSlot
+            slot="purchase.reconciliation"
+            id={PURCHASE_ID}
+            status="pending"
+          />
+          <EntityReportSlot
+            slot="purchase.project-allocation"
+            id={PURCHASE_ID}
+            status="pending"
+          />
+        </>,
+        { wrapper: harness.wrapper },
+      );
+
+      expect(
+        await screen.findByText("Rendered purchase.financial-settlement"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Rendered purchase.reconciliation"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Rendered purchase.project-allocation"),
+      ).toBeInTheDocument();
+
+      const getManyCalls = calls.filter(
+        (call) => call.operation === "entityReport.getMany",
+      );
+      expect(getManyCalls).toHaveLength(1);
+      expect(getManyCalls[0]?.input).toEqual({
+        slots: ["purchase.financial-settlement", "purchase.reconciliation"],
+        id: PURCHASE_ID,
+      });
+      const getCalls = calls.filter(
+        (call) => call.operation === "entityReport.get",
+      );
+      expect(getCalls).toHaveLength(1);
+      expect(getCalls[0]?.input).toMatchObject({
+        slot: "purchase.project-allocation",
+        scope: { kind: "record", id: PURCHASE_ID },
+      });
+      expect(invalidateCalls).toBe(0);
+
+      // Verify cache invalidation matches purchase changes and ignores unrelated purchases.
+      const batchQuery = harness.queryClient
+        .getQueryCache()
+        .findAll()
+        .find((q) => q.meta?.operation === "entityReport.getMany");
+      expect(batchQuery).toBeDefined();
+      expect(
+        matchesDatabaseChanges({ purchase: [PURCHASE_ID] })(batchQuery!),
+      ).toBe(true);
+      expect(
+        matchesDatabaseChanges({ purchase: [shortcode("PUR-8N2R")] })(
+          batchQuery!,
+        ),
+      ).toBe(false);
+      expect(matchesDatabaseChanges({ expense: null })(batchQuery!)).toBe(true);
+
+      // Explicit tag invalidation refetches the batched Purchase query cleanly.
+      unsubscribe();
+      await invalidateOperationTags(harness.queryClient, ripple.purchase);
+      await waitFor(() =>
+        expect(
+          calls.filter((call) => call.operation === "entityReport.getMany"),
+        ).toHaveLength(2),
+      );
     });
   });
 });
