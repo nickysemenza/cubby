@@ -105,9 +105,10 @@ const optionalCarrier = z
 
 const optionalExcludeCarriers = z
   .unknown()
-  .transform((value) => normalizeValidatedExcludeCarriers(value))
-  .optional()
-  .catch(undefined);
+  // An explicit but invalid list must reach the error state. Only an absent
+  // list is allowed to derive a fresh complement from the current ranking.
+  .transform((value) => normalizeValidatedExcludeCarriers(value) ?? [])
+  .optional();
 
 const shipmentsInsightsSearchSchema = z.object({
   from: optionalWindowFrom,
@@ -203,9 +204,7 @@ export function compactShipmentsInsightsSearch(
     const validatedExcluded = normalizeValidatedExcludeCarriers(
       search.excludeCarriers,
     );
-    if (validatedExcluded) {
-      next.excludeCarriers = validatedExcluded;
-    }
+    next.excludeCarriers = validatedExcluded ?? [];
   }
 
   if (

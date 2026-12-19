@@ -588,7 +588,7 @@ describe("shipment-timing-model", () => {
         carrier: OTHER_CARRIER_KEY,
         excludeCarriers: `${top7[0]},not-a-shortcode`,
       }),
-    ).toEqual({ carrier: OTHER_CARRIER_KEY });
+    ).toEqual({ carrier: OTHER_CARRIER_KEY, excludeCarriers: [] });
     expect(
       parseShipmentsInsightsSearch({
         carrier: top7[0],
@@ -1372,7 +1372,10 @@ describe("shipment-timing-model", () => {
       resolveOtherComplementState({
         appliedCarrier: OTHER_CARRIER_KEY,
         excludeCarriers: all8,
-        explicitExcludeCarriers: [top7[0]!, "not-a-shortcode"],
+        explicitExcludeCarriers: parseShipmentsInsightsSearch({
+          carrier: OTHER_CARRIER_KEY,
+          excludeCarriers: [top7[0]!, "not-a-shortcode"],
+        }).excludeCarriers,
         timingSettled: true,
         volumeSettled: true,
         timingHasOther: false,
