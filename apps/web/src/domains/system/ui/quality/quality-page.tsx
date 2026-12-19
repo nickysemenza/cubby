@@ -240,12 +240,12 @@ export function QualityPage({
     overview?.meta.quietHoursActive ||
     clientQuietHours,
   );
-  const staleAt =
-    overview?.meta.stale && !quietHours ? overview.meta.computedAt : null;
+  const staleAt = overview?.meta.stale ? overview.meta.computedAt : null;
   const attempted = useRef<string | null>(null);
   const { mutate, isPending } = refresh;
   useEffect(() => {
     if (
+      quietHours ||
       !staleAt ||
       attempted.current === staleAt ||
       isPending ||
@@ -254,7 +254,7 @@ export function QualityPage({
       return;
     attempted.current = staleAt;
     mutate();
-  }, [staleAt, isPending, mutate, view]);
+  }, [quietHours, staleAt, isPending, mutate, view]);
   const until = overview?.meta.quietHoursUntil
     ? ` until ${formatInstant(overview.meta.quietHoursUntil, "clock")} PT`
     : "";
@@ -319,7 +319,7 @@ export function QualityPage({
               icon={NightModeIcon}
               description={
                 overview.meta.quietHoursActive
-                  ? `Neon is asleep${until}; rollups return after quiet hours.`
+                  ? `Quiet hours are active${until}. Refresh to compute a snapshot now.`
                   : "Refresh to compute the first snapshot."
               }
             >

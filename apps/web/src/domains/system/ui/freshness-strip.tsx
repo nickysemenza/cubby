@@ -25,18 +25,13 @@ export function wakeTime(meta: Pick<SnapshotMeta, "quietHoursUntil">) {
 }
 
 function snapshotText(meta: SnapshotMeta, now: number | undefined) {
-  if (meta.nightMode)
-    return `Night cache · Neon sleeping until ${wakeTime(meta)}`;
   if (!meta.computedAt) return "No snapshot yet";
   return now === undefined
     ? `Snapshot ${formatInstant(meta.computedAt, "clock")}`
     : `Snapshot ${formatCompactRelative(meta.computedAt, now)}`;
 }
 
-/**
- * When the numbers were read, whether Neon may wake for new ones, and the
- * manual refresh that stays off while quiet hours let the database sleep.
- */
+/** Automatic reads can use the night cache. An explicit refresh can wake Neon. */
 export function FreshnessStrip({
   meta,
   refreshing,
@@ -90,17 +85,14 @@ export function FreshnessStrip({
       <div className="flex items-center gap-2 text-xs">
         {quiet ? (
           <span id={hintId} className="text-muted-foreground">
-            Refresh resumes {wakeTime(meta)} so Neon can sleep
+            Refreshing now may wake the database.
           </span>
         ) : null}
         <Button
           variant="outline"
           size="sm"
-          disabled={quiet || refreshing}
+          disabled={refreshing}
           aria-describedby={quiet ? hintId : undefined}
-          title={
-            quiet ? `Quiet hours: refresh resumes ${wakeTime(meta)}` : undefined
-          }
           onClick={onRefresh}
         >
           {refreshing ? "Refreshing…" : "Refresh"}
