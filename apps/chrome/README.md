@@ -54,6 +54,11 @@ Pi can follow a visible order number to its detail page even when the
 store uses a separate opaque order key. Opening Capture alone does
 not import orders or enroll the account in scheduled checks.
 
+On a saved order, **Itemized** means Cubby has the line items. **Settled**
+requires posted payments visible to you that cover the order and pass
+reconciliation. A pending charge can leave the order at **Itemized**
+even when all the other checks pass.
+
 Use **Reconcile now** on a Purchase, Vendor or Vendor Account in Cubby, or the
 reconciliation controls under **Ask Pi** when offered in the extension.
 **Fill gaps** reuses fresh evidence and investigates missing, stale or

@@ -1029,9 +1029,13 @@ async function computeOrderListDiff(
   }
   if (!dedupedByKey.size) return null;
   const [byOrder, held] = await Promise.all([
-    findMemberPurchasesByOrder(db, member, vendorIds, [
-      ...dedupedByKey.values(),
-    ]),
+    findMemberPurchasesByOrder(
+      db,
+      member,
+      vendorIds,
+      [...dedupedByKey.values()],
+      "history",
+    ),
     heldOrderKeys(db, member, vendorIds),
   ]);
   let recordedCount = 0;

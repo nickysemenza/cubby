@@ -248,6 +248,7 @@ async function openVendorAccount(
 
 async function purchaseOutcome(
   db: Database,
+  member: CaptureMember,
   purchaseId: string | null,
   extractionNeedsReview: boolean,
 ) {
@@ -264,7 +265,9 @@ async function purchaseOutcome(
     .select({ shortcode: purchase.shortcode })
     .from(purchase)
     .where(eq(purchase.id, purchaseId as never));
-  const state = (await readPurchaseStates(db, [purchaseId])).get(purchaseId)!;
+  const state = (await readPurchaseStates(db, [purchaseId], member)).get(
+    purchaseId,
+  )!;
   return {
     stage: extractionNeedsReview ? ("needs_review" as const) : state.stage,
     purchaseShortcode: row
@@ -916,6 +919,7 @@ function clipPorts(
               : [];
         const outcome = await purchaseOutcome(
           tx,
+          member,
           purchaseId,
           reviewReasons.length > 0,
         );
