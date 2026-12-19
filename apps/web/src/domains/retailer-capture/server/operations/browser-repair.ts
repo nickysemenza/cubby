@@ -113,6 +113,7 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
+import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   normalizeOrderKey,
@@ -135,7 +136,10 @@ import {
   applyReviewedParcelLine,
   validateParcelLines,
 } from "~/domains/shipment/server/repo/evidence";
-import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
+import {
+  needsProductBrandReview,
+  resolveProductBrandName,
+} from "~/domains/vendor/server/repo/product-brand";
 import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
@@ -1141,20 +1145,6 @@ function flattenBulkEntryCandidates(
   for (const h of entry.exactNameHits) add(h, "exact_name");
   for (const h of entry.lexicalCandidates) add(h, "lexical");
   return out;
-}
-
-async function tryResolveBrandCode(
-  db: Database,
-  brandName: string | null | undefined,
-): Promise<string | null> {
-  const trimmed = brandName?.trim();
-  if (!trimmed) return null;
-  try {
-    return await resolveProductBrandName(db, trimmed);
-  } catch {
-    // SILENT: Brand name resolution is best-effort; caller falls back to notes when unresolved.
-    return null;
-  }
 }
 
 async function loadRelevantCatalogCandidates(
@@ -3373,6 +3363,15 @@ async function partitionAutoApproveActions(
         tier = 3;
       }
     }
+    if (tier === 1 || tier === 2) {
+      const brand =
+        action.kind === "update_product_metadata"
+          ? action.brand
+          : action.kind === "link_expense_product"
+            ? action.createProduct?.brand
+            : undefined;
+      if (brand && (await needsProductBrandReview(db, brand))) tier = 3;
+    }
     tierByActionId.set(action.id, tier);
     if (tier === 1 || tier === 2) autoActionIds.push(action.id);
     else reviewActionIds.push(action.id);
@@ -5170,13 +5169,12 @@ async function createProductForLinkAction(
     )
       ? parsedProdUrl.toString()
       : undefined;
-  const resolvedBrandCode = await tryResolveBrandCode(ctx.db, createSpec.brand);
-  const noteParts = [
-    !resolvedBrandCode && createSpec.brand
-      ? `Brand: ${createSpec.brand}`
-      : null,
-    safeProdUrl ? `Observed from ${safeProdUrl}` : null,
-  ].filter((part): part is string => Boolean(part));
+  // A conflicting identity must fail this action inside its savepoint.
+  const resolvedBrandCode = await resolveProductBrandName(
+    ctx.db,
+    createSpec.brand,
+    { existingOnly: ctx.requireUnlinkedForAuto },
+  );
 
   // Persist typed retailer_sku through Product create and fail closed on any
   // issuer resolution error or collision (for both auto and member-approved
@@ -5243,7 +5241,7 @@ async function createProductForLinkAction(
         name: createSpec.name,
         ...(resolvedBrandCode ? { brandId: resolvedBrandCode } : {}),
         ...(externalIds ? { externalIds } : {}),
-        ...(noteParts.length > 0 ? { notes: noteParts.join("\n") } : {}),
+        ...(safeProdUrl ? { notes: `Observed from ${safeProdUrl}` } : {}),
       },
     }),
   );
@@ -5567,7 +5565,11 @@ async function applyUpdateProductMetadataAction(
     }
     patch.name = action.name;
   }
-  const resolvedBrandCode = await tryResolveBrandCode(ctx.db, action.brand);
+  const resolvedBrandCode = await resolveProductBrandName(
+    ctx.db,
+    action.brand,
+    { existingOnly: ctx.requireUnlinkedForAuto },
+  );
   if (resolvedBrandCode) {
     if (ctx.requireUnlinkedForAuto && existingProduct?.brandId) {
       return {
@@ -5581,15 +5583,9 @@ async function applyUpdateProductMetadataAction(
     }
     patch.brandId = resolvedBrandCode;
   }
-  const noteAdditions = [
-    !resolvedBrandCode && action.brand ? `Brand: ${action.brand}` : null,
-    action.notes ?? null,
-  ].filter((part): part is string => Boolean(part));
-  if (noteAdditions.length > 0) {
+  if (action.notes) {
     const existing = existingProduct?.notes?.trim() ?? "";
-    patch.notes = existing
-      ? `${existing}\n\n${noteAdditions.join("\n")}`
-      : noteAdditions.join("\n");
+    patch.notes = existing ? `${existing}\n\n${action.notes}` : action.notes;
   }
   if (Object.keys(patch).length === 0) {
     return {
@@ -6484,12 +6480,13 @@ async function executeProposalActionsInTx(opts: {
     pendingReviewActionIds,
   } = opts;
 
-  // The shipment writer takes the money lock before locking purchase and
-  // expense rows. Take it in that order for the whole selected batch.
+  // Brand resolution and parcel writes need the exclusive lock. Take it
+  // before any row or individual Product scope, since a later action cannot
+  // upgrade a scoped lock or extend it to a second Product.
   if (
     actions.some(
       (action) =>
-        action.kind === "attach_parcel_line" &&
+        action.kind !== "record_browser_evidence" &&
         selectedActionIds.includes(action.id),
     )
   )
@@ -6650,7 +6647,11 @@ async function executeProposalActionsInTx(opts: {
           requireUnlinkedForAuto,
           ...(observedEvidence ? { observedEvidence } : {}),
         };
-        return applySingleRepairAction(spCtx, action);
+        const result = await applySingleRepairAction(spCtx, action);
+        // Brand resolution can create a Vendor before a later check refuses
+        // the action. Roll back those writes just as we do for thrown errors.
+        if (result.status === "failed") throw new Error(result.detail);
+        return result;
       });
       outcomes.push(
         outcome.status === "applied"
@@ -7144,13 +7145,13 @@ async function undoLinkExpenseProductInTx(
       undo.createdProductShortcode,
       "product",
     );
-    if (prodUuid) {
+    if (prodUuid && prodUuid === undo.after?.productId) {
       createdProdId = parseEntityId("product", prodUuid);
       const [prodRow] = await repositoryQueries(txDb)
         .select({ updatedAt: product.updatedAt })
         .from(product)
         .where(and(eq(product.id, createdProdId), notDeleted(product)))
-        .for("no key update")
+        .for("update")
         .limit(1);
       const attachments = await repositoryQueries(txDb)
         .select({ imageShortcode: imageTable.shortcode })
@@ -7229,18 +7230,13 @@ async function undoLinkExpenseProductInTx(
     }),
   );
   if (undo.createdProductShortcode && createdProdId && createdProdUntouched) {
-    const otherLinks = await repositoryQueries(txDb)
-      .select({ id: expense.id })
-      .from(expense)
-      .where(and(eq(expense.productId, createdProdId), notDeleted(expense)))
-      .limit(1);
-    if (otherLinks.length === 0) {
+    if (!(await hasRepairProductDependencies(txDb, createdProdId))) {
       await executeEntity(
         kernelCtx,
         entityBrowserMutationCommandSchema.parse({
           action: "delete",
           entity: "product",
-          id: undo.createdProductShortcode,
+          ids: [undo.createdProductShortcode],
         }),
       );
     }
@@ -7454,6 +7450,8 @@ export async function undoBrowserRepairProposal(
         return (
           undo?.parcel ||
           undo?.purchaseShortcode ||
+          undo?.kind === "attach_product_cover" ||
+          undo?.kind === "update_product_metadata" ||
           undo?.kind === "link_expense_product"
         );
       })

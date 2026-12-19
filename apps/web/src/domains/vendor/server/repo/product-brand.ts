@@ -9,6 +9,10 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  repositoryQueries,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -28,10 +32,38 @@ export const parseBrandClaim = (raw: string | null | undefined) => {
   return { name, generic };
 };
 
+function matchingBrands(
+  db: RepositoryQueryInput,
+  { name, generic }: NonNullable<ReturnType<typeof parseBrandClaim>>,
+) {
+  return repositoryQueries(db)
+    .select({ shortcode: vendor.shortcode })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        generic
+          ? eq(vendor.systemKey, GENERIC_BRAND_SYSTEM_KEY)
+          : and(isNull(vendor.systemKey), vendorNamedSql(name)),
+      ),
+    )
+    .limit(2);
+}
+
+// Automatic repairs can undo a brand link but cannot retire a new Vendor.
+export async function needsProductBrandReview(
+  db: Database,
+  raw: string | undefined | null,
+) {
+  const claim = parseBrandClaim(raw);
+  return claim !== null && (await matchingBrands(db, claim)).length !== 1;
+}
+
 /** External evidence names a marketed brand; ordinary domain writes use its reference. */
 export async function resolveProductBrandName(
   db: Database,
   raw: string | null | undefined,
+  options?: { existingOnly: boolean },
 ): Promise<VendorShortcode | null> {
   const claim = parseBrandClaim(raw);
   if (!claim) return null;
@@ -45,17 +77,7 @@ export async function resolveProductBrandName(
         name.replace(/\s+/g, " ").toLowerCase(),
       );
     }
-    const matches = await tx
-      .select({ id: vendor.id, shortcode: vendor.shortcode })
-      .from(vendor)
-      .where(
-        and(
-          notDeleted(vendor),
-          generic
-            ? eq(vendor.systemKey, GENERIC_BRAND_SYSTEM_KEY)
-            : and(isNull(vendor.systemKey), vendorNamedSql(name)),
-        ),
-      );
+    const matches = await matchingBrands(tx, claim);
     if (matches.length > 1)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
@@ -66,6 +88,11 @@ export async function resolveProductBrandName(
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The system Generic / Unbranded brand is missing.",
+      );
+    if (options?.existingOnly)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Creating a brand requires review.",
       );
     const id = await findOrCreateVendor(tx, name, {
       website: null,
