@@ -1,5 +1,6 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { ExpenseId } from "@cubby/schemas/identifiers";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { sql, type SQL, type SQLWrapper, type Subquery } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 
@@ -56,13 +57,20 @@ type DerivedReadOptions = {
   draft?: ExpenseSpendingCategoryResolutionDraft;
   expenseIds?: ExpenseIdSelection;
   source?: SQL;
+  forceSource?: boolean;
 };
 
 export function expenseDerivedReadSql(
   read: DerivedRead,
-  { scope, expenseIds, draft, source: preparedSource }: DerivedReadOptions = {},
+  {
+    scope,
+    expenseIds,
+    draft,
+    source: preparedSource,
+    forceSource = false,
+  }: DerivedReadOptions = {},
 ): SQL {
-  if (read === "costs" && !scope)
+  if (read === "costs" && !scope && !forceSource)
     return sql`SELECT source."id" AS "expenseId", source."costMinor"::float8 / 100 AS cost,
       source."costMinor" AS "costCents", source."projectId"
       FROM "Expense" source WHERE ${notDeleted("source")}
@@ -139,7 +147,7 @@ export function expenseDerivedReadSql(
         GROUP BY a."expenseId", a."spendingCategoryId", a."spendingCategoryShortcode", a."spendingCategoryName", a.basis
         ORDER BY a."expenseId", a."spendingCategoryId" NULLS LAST`;
     case "costs":
-      if (!condition)
+      if (!condition && !forceSource)
         return sql`SELECT DISTINCT source."id" AS "expenseId", source."costMinor"::float8 / 100 AS cost,
         source."costMinor" AS "costCents", source."projectId"
         FROM (${allocations}) derived_share JOIN "Expense" source ON source.id = derived_share."expenseId"`;
@@ -338,16 +346,18 @@ export function expenseDerivedCostRead(
   scope?: ExpenseAllocationProjectScope,
   expenseIds?: ExpenseIdSelection,
   preparedCosts?: SQL,
+  forceDerivedCosts = false,
 ) {
+  const useDerived = Boolean(scope || forceDerivedCosts);
   const relation =
     preparedCosts ??
     sql`(${expenseDerivedCostsSql(scope, expenseIds)}) derived_cost`;
-  const cost = scope
+  const cost = useDerived
     ? sql<number | null>`derived_cost.cost`
     : sql<number | null>`${minorToDollarsSql(expense.cost, "float8")}`;
   const select = <Fields extends SelectedFields>(fields: Fields) => {
     const query = unwrapDb(db).select(fields).from(expense);
-    return scope
+    return useDerived
       ? query.innerJoin(relation, sql`derived_cost."expenseId" = ${expense.id}`)
       : query;
   };
@@ -404,10 +414,21 @@ export type ExpenseDerivedReadContext = {
   expenseIds: readonly ExpenseId[] | ExpenseIdRelation;
 };
 
+export type ExpenseDerivedBatchOptions = {
+  /**
+   * When supplied, apportions each expense's shares across raw beneficiary
+   * weights via Proportional Floor + Residual Interval Overlap, drops
+   * `guest`-kind beneficiary shares, and re-sums remaining non-guest shares
+   * before downstream cost/share projections.
+   */
+  guestBeneficiaryWeightsSql?: SQL;
+};
+
 const derivedBatchRead = (
   db: Database,
   context: ExpenseDerivedReadContext,
   group = 0,
+  forceDerivedCosts = false,
 ) => ({
   ...context,
   ...expenseDerivedCostRead(
@@ -415,6 +436,7 @@ const derivedBatchRead = (
     context.scope,
     context.expenseIds,
     sql`${sql.identifier(`expense_derived_cost_${group}`)} derived_cost`,
+    forceDerivedCosts,
   ),
   allocations: sql`${sql.identifier(`expense_derived_share_${group}`)} allocation`,
   unscopedAllocations: sql`expense_derived_allocation allocation`,
@@ -431,9 +453,13 @@ export async function executeExpenseDerivedBatch<
   db: Database,
   context: ExpenseDerivedReadContext,
   projections: (read: ExpenseDerivedBatchRead) => Queries,
+  options?: ExpenseDerivedBatchOptions,
 ): Promise<DerivedProjectionResults<Queries>> {
-  return executeExpenseDerivedBatches(db, { read: context }, (reads) =>
-    projections(reads.read!),
+  return executeExpenseDerivedBatches(
+    db,
+    { read: context },
+    (reads) => projections(reads.read!),
+    options,
   );
 }
 
@@ -447,9 +473,10 @@ export async function executeExpenseDerivedBatches<
   projections: (
     reads: Readonly<Record<string, ExpenseDerivedBatchRead>>,
   ) => Queries,
+  options?: ExpenseDerivedBatchOptions,
 ): Promise<DerivedProjectionResults<Queries>> {
   const result = await unwrapDb(db).execute<DerivedProjectionResults<Queries>>(
-    expenseDerivedBatchesSql(db, contexts, projections),
+    expenseDerivedBatchesSql(db, contexts, projections, options),
     "objects",
   );
   // SAFETY: the builder names each JSON array with its projection key and
@@ -477,7 +504,10 @@ export function expenseDerivedBatchesSql<
   projections: (
     reads: Readonly<Record<string, ExpenseDerivedBatchRead>>,
   ) => Queries,
+  options?: ExpenseDerivedBatchOptions,
 ): SQL {
+  const guestWeightsSql = options?.guestBeneficiaryWeightsSql;
+  const forceDerivedCosts = Boolean(guestWeightsSql);
   const groups: Array<{ scope: ExpenseAllocationProjectScope | undefined }> =
     [];
   const groupByScope = new Map<string, number>();
@@ -509,7 +539,7 @@ export function expenseDerivedBatchesSql<
         groups.push({ scope });
         groupByScope.set(mask, group);
       }
-      return [key, derivedBatchRead(db, context, group)];
+      return [key, derivedBatchRead(db, context, group, forceDerivedCosts)];
     }),
   );
   const queries = projections(reads);
@@ -540,14 +570,197 @@ export function expenseDerivedBatchesSql<
     const costs = expenseDerivedReadSql("costs", {
       scope,
       source: sql`SELECT * FROM ${shareName}`,
+      forceSource: forceDerivedCosts,
     });
     return [
       sql`${shareName} AS MATERIALIZED (${shares})`,
       sql`${costName} AS MATERIALIZED (${costs})`,
     ];
   });
+  const guestKind = ledgerPartyKind.enum.guest;
+  const allocationCtes = guestWeightsSql
+    ? sql`
+      _eda_raw AS MATERIALIZED (
+        SELECT
+          row_number() OVER (
+            PARTITION BY allocation."expenseId"
+            ORDER BY
+              coalesce(allocation."principalExpenseId"::text, ''),
+              coalesce(allocation."projectId"::text, ''),
+              coalesce(allocation."spendingCategoryId"::text, ''),
+              coalesce(allocation."productCategoryId"::text, ''),
+              coalesce(allocation."productCategoryRemainder", ''),
+              coalesce(allocation."costType", ''),
+              coalesce(allocation.trade, ''),
+              allocation.basis
+          ) AS _exp_share_idx,
+          allocation.*
+        FROM (${expenseSharesStoredOrLiveSql(expenseIds)}) allocation
+      ),
+      _eda_weights AS (${guestWeightsSql}),
+      _eda_exp_totals AS (
+        SELECT
+          "expenseId",
+          sum("attributedCents"::bigint)::bigint AS _exp_total,
+          bool_or("attributedCents" IS NULL) AS _exp_unpriced
+        FROM _eda_raw
+        GROUP BY "expenseId"
+      ),
+      _eda_party_seed AS (
+        SELECT
+          et."expenseId",
+          et._exp_total,
+          et._exp_unpriced,
+          coalesce(w."partyKey", '__unattributed_beneficiary__') AS _party_key,
+          w."partyKind" AS _party_kind,
+          coalesce(w.weight::numeric, 1::numeric) AS _weight,
+          sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
+        FROM _eda_exp_totals et
+        LEFT JOIN _eda_weights w ON w."expenseId" = et."expenseId"
+      ),
+      _eda_party_based AS (
+        SELECT
+          ps.*,
+          CASE
+            WHEN ps._exp_unpriced OR ps._exp_total = 0 THEN 0::bigint
+            ELSE floor(abs(ps._exp_total)::numeric * ps._weight / ps._total_weight)::bigint
+          END AS _p_base,
+          CASE
+            WHEN ps._exp_unpriced OR ps._exp_total = 0 THEN 0::numeric
+            ELSE mod(abs(ps._exp_total)::numeric * ps._weight, ps._total_weight)
+          END AS _p_rem
+        FROM _eda_party_seed ps
+      ),
+      _eda_party_alloc AS (
+        SELECT
+          pb."expenseId",
+          pb._exp_total,
+          pb._exp_unpriced,
+          pb._party_key,
+          pb._party_kind,
+          CASE
+            WHEN pb._exp_unpriced THEN NULL::bigint
+            WHEN pb._exp_total = 0 THEN 0::bigint
+            ELSE (pb._p_base + CASE WHEN pb._p_rank <= abs(pb._exp_total) - pb._p_assigned THEN 1 ELSE 0 END)::bigint
+          END AS _abs_party_cents
+        FROM (
+          SELECT
+            b.*,
+            sum(b._p_base) OVER (PARTITION BY b."expenseId")::bigint AS _p_assigned,
+            row_number() OVER (
+              PARTITION BY b."expenseId"
+              ORDER BY b._p_rem DESC, b._party_key ASC
+            ) AS _p_rank
+          FROM _eda_party_based b
+        ) pb
+      ),
+      _eda_cells AS (
+        SELECT
+          s."expenseId",
+          s._exp_share_idx,
+          s."attributedCents"::bigint AS _share_cents,
+          pa._exp_total,
+          pa._exp_unpriced,
+          pa._party_key,
+          pa._party_kind,
+          pa._abs_party_cents,
+          CASE
+            WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
+            WHEN pa._exp_total = 0 THEN 0::bigint
+            ELSE floor(abs(s."attributedCents"::bigint)::numeric * pa._abs_party_cents::numeric / abs(pa._exp_total)::numeric)::bigint
+          END AS _cell_base
+        FROM _eda_raw s
+        JOIN _eda_party_alloc pa ON pa."expenseId" = s."expenseId"
+      ),
+      _eda_row_def AS (
+        SELECT
+          "expenseId",
+          _exp_share_idx,
+          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _exp_share_idx)::bigint AS _r_end,
+          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _exp_share_idx) - _row_def)::bigint AS _r_start
+        FROM (
+          SELECT
+            "expenseId",
+            _exp_share_idx,
+            CASE
+              WHEN bool_or(_exp_unpriced) THEN 0::bigint
+              ELSE (abs(max(_share_cents))::bigint - sum(_cell_base))::bigint
+            END AS _row_def
+          FROM _eda_cells
+          GROUP BY "expenseId", _exp_share_idx
+        ) rd
+      ),
+      _eda_col_def AS (
+        SELECT
+          "expenseId",
+          _party_key,
+          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _party_key ASC)::bigint AS _c_end,
+          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _party_key ASC) - _col_def)::bigint AS _c_start
+        FROM (
+          SELECT
+            "expenseId",
+            _party_key,
+            CASE
+              WHEN bool_or(_exp_unpriced) THEN 0::bigint
+              ELSE (max(_abs_party_cents) - sum(_cell_base))::bigint
+            END AS _col_def
+          FROM _eda_cells
+          GROUP BY "expenseId", _party_key
+        ) cd
+      ),
+      _eda_household_share AS (
+        SELECT
+          c."expenseId",
+          c._exp_share_idx,
+          CASE
+            WHEN bool_or(c._exp_unpriced OR c._share_cents IS NULL) THEN NULL::text
+            ELSE sum(
+              CASE
+                WHEN c._exp_total = 0 THEN 0::bigint
+                ELSE (
+                  CASE WHEN c._exp_total < 0 THEN -1 ELSE 1 END
+                  * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
+                )::bigint
+              END
+            )::bigint::text
+          END AS "attributedCents"
+        FROM _eda_cells c
+        JOIN _eda_row_def rd
+          ON rd."expenseId" = c."expenseId" AND rd._exp_share_idx = c._exp_share_idx
+        JOIN _eda_col_def cd
+          ON cd."expenseId" = c."expenseId" AND cd._party_key = c._party_key
+        WHERE c._party_kind IS DISTINCT FROM ${guestKind}
+        GROUP BY c."expenseId", c._exp_share_idx
+      ),
+      expense_derived_allocation AS MATERIALIZED (
+        SELECT
+          s."expenseId",
+          s."purchaseId",
+          s."principalExpenseId",
+          s."projectId",
+          s."projectShortcode",
+          s."projectName",
+          s."productCategoryId",
+          s."productCategoryShortcode",
+          s."productCategoryName",
+          s."productCategoryRemainder",
+          s."spendingCategoryId",
+          s."spendingCategoryShortcode",
+          s."spendingCategoryName",
+          s."sourceCents",
+          h."attributedCents",
+          s.basis,
+          s.incomplete,
+          s."categoryIncomplete",
+          s.trade,
+          s."costType"
+        FROM _eda_raw s
+        JOIN _eda_household_share h
+          ON h."expenseId" = s."expenseId" AND h._exp_share_idx = s._exp_share_idx
+      )`
+    : sql`expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds)})`;
   return sql`
-    WITH expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds)}),
+    WITH ${allocationCtes},
       ${sql.join(relations, sql`, `)}
     SELECT ${sql.join(columns, sql`, `)}
   `;

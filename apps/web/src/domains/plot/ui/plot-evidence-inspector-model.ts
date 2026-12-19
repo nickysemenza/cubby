@@ -279,7 +279,7 @@ export interface ResolvePlotEvidencePlanInput {
   windowRange?: PlotDrillRange;
   granularity?: PlotGranularity;
   siblingSeries?: readonly PlotSeriesOut[];
-  requestFilters?: PlotSeriesRequest["filters"];
+  requestFilters?: ResolvedSeriesRequestFilters;
 }
 
 const SKIPPED_KEYS = new Set([
@@ -646,16 +646,22 @@ export function describeEvidenceTimeBasis(
   return { label: "Plotted period" };
 }
 
+export type ResolvedSeriesRequestFilters =
+  | (Omit<NonNullable<PlotSeriesRequest["filters"]>, "attributionRole"> & {
+      attributionRole?: "beneficiary" | "funder" | "both";
+    })
+  | undefined;
+
 /**
  * Find the originating `PlotSeriesRequest["filters"]` matching a series
- * `requestId`, preserving `attributionRole: "funder"` when a funder-grouped
- * request has no explicit party filter so rollup/intermediate drills do not
- * fall back to beneficiary accounting.
+ * `requestId`, preserving `attributionRole` (`"funder"` or `"both"`) when a
+ * funder-grouped or mixed beneficiary × funder request has no explicit party
+ * filter so rollup/intermediate drills do not drop guest exclusion on an axis.
  */
 export function findRequestFiltersForSeries(
   requests: readonly PlotSeriesRequest[] | undefined,
   requestId: string,
-): PlotSeriesRequest["filters"] | undefined {
+): ResolvedSeriesRequestFilters {
   if (!requests || requests.length === 0) return undefined;
   const match = requests.find(
     (req, index) => (req.seriesKey ?? `s${index}`) === requestId,
@@ -667,9 +673,17 @@ export function findRequestFiltersForSeries(
       : match.groupBy
         ? [match.groupBy]
         : [];
+  const hasBeneficiaryDim = reqDimensions.includes("beneficiary");
+  const hasFunderDim = reqDimensions.includes("funder");
+  if (hasBeneficiaryDim && hasFunderDim) {
+    return {
+      ...match.filters,
+      attributionRole: "both",
+    };
+  }
   const funderOnlyRequest =
-    reqDimensions.includes("funder") &&
-    !reqDimensions.includes("beneficiary") &&
+    hasFunderDim &&
+    !hasBeneficiaryDim &&
     !match.filters?.beneficiaries?.length &&
     !match.filters?.funders?.length &&
     !match.filters?.attributionRole;
@@ -804,7 +818,7 @@ function joinFilterValues(
 export function inferExpenseRowsFilters(
   series: PlotSeriesOut,
   siblings: readonly PlotSeriesOut[] | undefined,
-  explicitFilters?: PlotSeriesRequest["filters"],
+  explicitFilters?: ResolvedSeriesRequestFilters,
 ): PlotExpenseRowsFilters {
   if (explicitFilters) {
     const candidate: Record<string, unknown> = {};
@@ -919,7 +933,9 @@ export function inferExpenseRowsFilters(
   const hasBeneficiarySibling = sameRequest?.some((s) =>
     s.path?.some((seg) => seg.dimension === "beneficiary"),
   );
-  if (hasFunderSibling && !hasBeneficiarySibling) {
+  if (hasFunderSibling && hasBeneficiarySibling) {
+    candidate.attributionRole = "both";
+  } else if (hasFunderSibling && !hasBeneficiarySibling) {
     candidate.attributionRole = "funder";
   }
 
@@ -931,7 +947,7 @@ export function inferExpenseRowsFilters(
 function resolveShipmentCarrierScope(
   series: PlotSeriesOut,
   siblings: readonly PlotSeriesOut[] | undefined,
-  explicitFilters?: PlotSeriesRequest["filters"],
+  explicitFilters?: ResolvedSeriesRequestFilters,
 ):
   | {
       ok: true;

@@ -57,7 +57,7 @@ export const plotExpenseRowsFiltersSchema = z
     includeFuture: z.boolean().optional(),
     beneficiaries: z.array(z.string().min(1)).min(1).max(32).optional(),
     funders: z.array(z.string().min(1)).min(1).max(32).optional(),
-    attributionRole: contributionRole.optional(),
+    attributionRole: z.union([contributionRole, z.literal("both")]).optional(),
     effectiveHouseholdSplit: z.boolean().optional(),
   })
   .optional();

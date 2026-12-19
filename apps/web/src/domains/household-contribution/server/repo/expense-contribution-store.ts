@@ -13,6 +13,7 @@ import { and, gte, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
 import {
+  DELETED_PARTY_ALLOCATION_PREFIX,
   expenseAllocationSeedsSql,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
@@ -528,6 +529,27 @@ export async function hasGuestExpenseAttribution(
 }
 
 /**
+ * Return beneficiary attribution weights SQL when any guest beneficiary
+ * attribution exists, or `undefined` when no guest shares exist to exclude.
+ */
+export async function prepareGuestBeneficiaryExclusionWeightsSql(
+  db: Database | DrizzleTransaction,
+): Promise<SQL | undefined> {
+  if (!(await hasGuestExpenseAttribution(db, "beneficiary"))) {
+    return undefined;
+  }
+  const scope: ExpenseAllocationScope = { includeFuture: true };
+  const dirty = await checkDirtyExpenseContributions(db, scope);
+  return buildExpenseContributionWeightsSql({
+    role: "beneficiary",
+    scope,
+    dirty,
+    unattributedKey: "__unattributed_beneficiary__",
+    unattributedLabel: "Unattributed",
+  });
+}
+
+/**
  * Active household members ordered deterministically by shortcode for
  * largest-remainder redistribution of already-allocated Household cents.
  */
@@ -674,21 +696,23 @@ export function buildExpenseContributionWeightsSql(params: {
           ${unpricedExplicitSource}
         `;
 
-  const isResolvedOrGuest = sql`lp.id IS NOT NULL AND ((NOT raw."partyDeleted" AND ${notDeleted("lp")}) OR lp.kind = ${guestKindSql})`;
+  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
+  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
   return sql`
-    -- includes-deleted: soft-deleted guests keep their kind so callers exclude their shares
+    -- includes-deleted: soft-deleted guests keep their canonical deleted-party tiebreak key and guest kind so callers apportion identically to allocation-seeds and drop their shares
     SELECT
       raw."expenseId",
       CASE
-        WHEN ${isResolvedOrGuest} THEN lp.shortcode
+        WHEN ${isLive} THEN lp.shortcode
+        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
         ELSE ${unattributedKey}
       END AS "partyKey",
       CASE
-        WHEN ${isResolvedOrGuest} THEN lp.name
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
         ELSE ${unattributedLabel}
       END AS "partyLabel",
       CASE
-        WHEN ${isResolvedOrGuest} THEN lp.kind::text
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
         ELSE NULL::text
       END AS "partyKind",
       sum(raw.weight)::bigint AS weight

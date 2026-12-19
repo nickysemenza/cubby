@@ -655,13 +655,24 @@ export async function projectContribution(
 
   const consumed = new Map<LedgerPartyId, bigint>();
   const initiallyFunded = new Map<LedgerPartyId, bigint>();
+  const guestConsumedByExpense = new Map<string, bigint>();
+  const nonGuestBeneficiaryExpenses = new Set<string>();
+  const guestBeneficiaryExpenses = new Set<string>();
   let unattributedConsumption = 0n;
   let unattributedInitialFunding = 0n;
   for (const row of allocations) {
     if (row.ledgerPartyId && directory.guestPartyIds.has(row.ledgerPartyId)) {
+      if (row.role === "beneficiary") {
+        guestBeneficiaryExpenses.add(row.expenseShortcode);
+        guestConsumedByExpense.set(
+          row.expenseShortcode,
+          (guestConsumedByExpense.get(row.expenseShortcode) ?? 0n) + row.cents,
+        );
+      }
       continue;
     }
     if (row.role === "beneficiary") {
+      nonGuestBeneficiaryExpenses.add(row.expenseShortcode);
       if (row.ledgerPartyId && directory.parties.has(row.ledgerPartyId)) {
         consumed.set(
           row.ledgerPartyId,
@@ -708,12 +719,26 @@ export async function projectContribution(
   // thousands of unaggregated gap rows.
   const gapLimit = 200;
 
-  // The same decomposition the project budget already shows, computed
-  // from the identical helper so the two panels cannot disagree about what
-  // "committed" means. `wholeGroupCost` stays the blended figure it always was.
+  // Exclude guest-consumed shares from project spend figures so actual,
+  // committed, credits, and total cost match household-only spending summaries.
+  const householdFacts = facts.flatMap((row) => {
+    const isGuestOnly =
+      guestBeneficiaryExpenses.has(row.shortcode) &&
+      !nonGuestBeneficiaryExpenses.has(row.shortcode);
+    if (isGuestOnly) return [];
+    const guestCents = guestConsumedByExpense.get(row.shortcode) ?? 0n;
+    const adjustedCents =
+      row.costCents === null ? null : BigInt(row.costCents) - guestCents;
+    return [
+      {
+        ...row,
+        adjustedCents,
+      },
+    ];
+  });
   const spend = splitExpenseSpend(
-    facts.map((row) => ({
-      cost: row.costCents === null ? null : money(BigInt(row.costCents)),
+    householdFacts.map((row) => ({
+      cost: row.adjustedCents === null ? null : money(row.adjustedCents),
       future: row.future,
     })),
   );
@@ -722,8 +747,8 @@ export async function projectContribution(
     projectId: input.projectId,
     wholeGroupCost: money(
       sum(
-        facts.flatMap((row) =>
-          row.costCents === null ? [] : [BigInt(row.costCents)],
+        householdFacts.flatMap((row) =>
+          row.adjustedCents === null ? [] : [row.adjustedCents],
         ),
       ),
     ),

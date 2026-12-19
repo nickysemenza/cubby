@@ -136,70 +136,81 @@ const apportionSharesWithPartyTotals = (
 };
 
 /**
- * Allocate whole-expense cents across raw recorded parties first, then (when
- * `effectiveMembers` is non-empty) redistribute only Household's awarded cents
- * evenly across active members in shortcode order. Guarantees toggling
- * effective Household split never changes any guest or visible-household total.
+ * Apportion one Expense's complete set of shares across raw recorded parties
+ * first, then (when `effectiveMembers` is non-empty) redistribute ONLY
+ * Household's already-allocated share cells across active members while
+ * preserving every non-household cell and every Household share total
+ * identically. Mathematically identical to `expenseAllocationRelationWithAttribution`.
  */
-export const allocateExpensePartyTotals = <
+export const apportionExpenseSharesForParties = <
   T extends { key: string; label: string; kind: string | null; weight: bigint },
 >(
-  absTotal: bigint,
+  shares: readonly bigint[],
   rawParties: readonly T[],
   effectiveMembers: readonly { key: string; label: string }[],
-): Array<{
-  key: string;
-  label: string;
-  kind: string | null;
-  absCents: bigint;
-}> => {
-  const rawTotals = splitCents(
-    absTotal,
+): {
+  parties: Array<{ key: string; label: string; kind: string | null }>;
+  parts: bigint[][];
+} => {
+  const rawParts = apportionSharesAcrossParties(
+    shares,
     rawParties.map((party) => party.weight),
   );
   if (effectiveMembers.length === 0) {
-    return rawParties.map((party, index) => ({
-      key: party.key,
-      label: party.label,
-      kind: party.kind,
-      absCents: rawTotals[index] ?? 0n,
-    }));
+    return {
+      parties: rawParties.map((party) => ({
+        key: party.key,
+        label: party.label,
+        kind: party.kind,
+      })),
+      parts: rawParts,
+    };
   }
   const memberOnes = effectiveMembers.map(() => 1n);
   const merged = new Map<
     string,
-    { key: string; label: string; kind: string | null; absCents: bigint }
+    { key: string; label: string; kind: string | null; perShare: bigint[] }
   >();
-  const add = (
+  const addColumn = (
     key: string,
     label: string,
     kind: string | null,
-    absCents: bigint,
+    col: readonly bigint[],
   ) => {
     const existing = merged.get(key);
     if (existing) {
-      existing.absCents += absCents;
+      for (let j = 0; j < shares.length; j++) {
+        existing.perShare[j] = (existing.perShare[j] ?? 0n) + (col[j] ?? 0n);
+      }
       return;
     }
-    merged.set(key, { key, label, kind, absCents });
+    merged.set(key, { key, label, kind, perShare: [...col] });
   };
-  rawParties.forEach((party, index) => {
-    const cents = rawTotals[index] ?? 0n;
+
+  rawParties.forEach((party, partyIndex) => {
+    const col = shares.map((_, j) => rawParts[j]?.[partyIndex] ?? 0n);
     if (party.kind === ledgerPartyKind.enum.household) {
-      const memberShares = splitCents(cents, memberOnes);
+      const memberMatrix = apportionSharesAcrossParties(col, memberOnes);
       effectiveMembers.forEach((member, memberIndex) => {
-        add(
+        addColumn(
           member.key,
           member.label,
           ledgerPartyKind.enum.member,
-          memberShares[memberIndex] ?? 0n,
+          shares.map((_, j) => memberMatrix[j]?.[memberIndex] ?? 0n),
         );
       });
       return;
     }
-    add(party.key, party.label, party.kind, cents);
+    addColumn(party.key, party.label, party.kind, col);
   });
-  return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
+
+  const sorted = [...merged.values()].sort((a, b) =>
+    a.key.localeCompare(b.key),
+  );
+  return {
+    parties: sorted.map(({ key, label, kind }) => ({ key, label, kind })),
+    parts: shares.map((_, j) => sorted.map((p) => p.perShare[j] ?? 0n)),
+  };
 };
 
 /**
@@ -428,17 +439,8 @@ export async function expenseFlowSankey(
     );
     const rawSplit = funders.length > 0 ? funders : [unknownFunder];
     const shareCents = expenseShares.map((share) => BigInt(share.cents));
-    const total = shareCents.reduce((sum, cents) => sum + cents, 0n);
-    const absTotal = total < 0n ? -total : total;
-    const allocatedParties = allocateExpensePartyTotals(
-      absTotal,
-      rawSplit,
-      effectiveMembers,
-    );
-    const parts = apportionSharesWithPartyTotals(
-      shareCents,
-      allocatedParties.map((party) => party.absCents),
-    );
+    const { parties: allocatedParties, parts } =
+      apportionExpenseSharesForParties(shareCents, rawSplit, effectiveMembers);
     expenseShares.forEach((share, shareIndex) => {
       if (!share.inScope) return;
       allocatedParties.forEach((funderOf, funderIndex) => {

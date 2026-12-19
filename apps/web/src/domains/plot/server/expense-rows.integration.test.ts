@@ -6,6 +6,10 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  expenseMonthlySummary,
+  expenseSpendSummary,
+} from "~/domains/expense/server/repo/analytics";
 import { expenseFlowSankey } from "~/domains/expense/server/repo/flow-sankey";
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -1609,6 +1613,49 @@ describe("executePlotExpenseRows", () => {
     ]);
     expect(sparkBeneficiary.seriesById[cat.shortcode]?.values).toEqual([15000]);
     expect(sparkFunder.seriesById[cat.shortcode]?.values).toEqual([20000]);
+
+    // Home monthly spend & expense spend summary also exclude guest beneficiary shares ($150 net).
+    const [monthlySummary, spendSummary, bothRoleMatrix, bothRoleDrill] =
+      await Promise.all([
+        expenseMonthlySummary(ctx.db, { dateFrom, dateTo }),
+        expenseSpendSummary(ctx.db, { dateFrom, dateTo }),
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "bf",
+                metric: "expense.spending_net",
+                dimensions: ["beneficiary", "funder"],
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotExpenseRows(context, {
+          metric: "expense.spending_net",
+          dateFrom,
+          dateTo,
+          filters: { attributionRole: "both" },
+          mode: "contributions",
+          page: 1,
+          pageSize: 50,
+          sortBy: "date",
+          sortDirection: "asc",
+        }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+      ]);
+    expect(monthlySummary.map((m) => m.net)).toEqual([150]);
+    expect(spendSummary.net).toBe(150);
+    // Mixed beneficiary × funder grand-total drill excludes guests on BOTH axes
+    // ($100 Alex-consumed/Alex-funded only; the $50 Guest-funded treat is excluded).
+    expect(bothRoleMatrix.series.find((s) => s.role === "rollup")?.total).toBe(
+      10000,
+    );
+    expect(bothRoleDrill.summary.allocatedNetCents).toBe(10000);
 
     // Finance anomalies keeps an unrelated unsettled purchase with no priced
     // expenses even when guest exclusion activates.

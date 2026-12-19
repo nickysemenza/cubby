@@ -316,6 +316,7 @@ async function loadEntertainmentSpendingData(args: {
     weight: bigint;
   }[] = [];
   let allocatedAdjustments: {
+    adjustmentExpenseId: ExpenseId;
     principalExpenseId: ExpenseId;
     attributedCents: bigint;
   }[] = [];
@@ -418,10 +419,12 @@ async function loadEntertainmentSpendingData(args: {
         // Allocate unlinked shared purchase adjustments onto linked principals
         // using the same canonical expenseJointAllocationSql helper as outing-cost.ts.
         const result = await queryDb.execute<{
+          adjustmentExpenseId: ExpenseId;
           principalExpenseId: ExpenseId;
           attributedCents: string;
         }>(sql`
           SELECT
+            alloc."expenseId" AS "adjustmentExpenseId",
             alloc."principalExpenseId",
             sum(alloc."attributedCents"::bigint)::text AS "attributedCents"
           FROM (${expenseJointAllocationSql(
@@ -448,9 +451,10 @@ async function loadEntertainmentSpendingData(args: {
           )}) alloc
           WHERE alloc."principalExpenseId" = ANY(${uuidArrayParam(linkedPrincipalIds)})
             AND alloc."attributedCents" IS NOT NULL
-          GROUP BY alloc."principalExpenseId"
+          GROUP BY alloc."expenseId", alloc."principalExpenseId"
         `);
         allocatedAdjustments = result.rows.map((row) => ({
+          adjustmentExpenseId: row.adjustmentExpenseId,
           principalExpenseId: row.principalExpenseId,
           attributedCents: BigInt(row.attributedCents),
         }));
@@ -459,27 +463,64 @@ async function loadEntertainmentSpendingData(args: {
     concurrency,
   );
 
+  const adjustmentIds = [
+    ...new Set(allocatedAdjustments.map((row) => row.adjustmentExpenseId)),
+  ];
+  const explicitAdjustmentBeneficiaries =
+    adjustmentIds.length > 0
+      ? await queryDb
+          .select({
+            expenseId: expenseAttribution.expenseId,
+            ledgerPartyId: expenseAttribution.ledgerPartyId,
+            weight: expenseAttribution.weight,
+          })
+          .from(expenseAttribution)
+          .where(
+            and(
+              inArray(expenseAttribution.expenseId, adjustmentIds),
+              eq(expenseAttribution.role, "beneficiary"),
+              notDeleted(expenseAttribution),
+            ),
+          )
+      : [];
+
   const purchaseById = new Map(purchaseRows.map((p) => [p.id, p]));
   const spendingCategoryById = new Map(
     spendingCategoryRows.map((c) => [c.id, c]),
   );
-  const allocatedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
-  for (const row of allocatedAdjustments) {
-    allocatedAdjustmentByExpenseId.set(
-      row.principalExpenseId,
-      (allocatedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
-        row.attributedCents,
-    );
-  }
-
   const explicitByExpense = new Map<
     ExpenseId,
     { ledgerPartyId: LedgerPartyId | null; weight: number }[]
   >();
-  for (const row of explicitBeneficiaries) {
+  for (const row of [
+    ...explicitBeneficiaries,
+    ...explicitAdjustmentBeneficiaries,
+  ]) {
     const list = explicitByExpense.get(row.expenseId) ?? [];
     list.push(row);
     explicitByExpense.set(row.expenseId, list);
+  }
+  const unattributedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
+  const explicitAdjustmentsByExpenseId = new Map<
+    ExpenseId,
+    { adjustmentExpenseId: ExpenseId; attributedCents: bigint }[]
+  >();
+  for (const row of allocatedAdjustments) {
+    if ((explicitByExpense.get(row.adjustmentExpenseId)?.length ?? 0) > 0) {
+      const list =
+        explicitAdjustmentsByExpenseId.get(row.principalExpenseId) ?? [];
+      list.push({
+        adjustmentExpenseId: row.adjustmentExpenseId,
+        attributedCents: row.attributedCents,
+      });
+      explicitAdjustmentsByExpenseId.set(row.principalExpenseId, list);
+    } else {
+      unattributedAdjustmentByExpenseId.set(
+        row.principalExpenseId,
+        (unattributedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
+          row.attributedCents,
+      );
+    }
   }
   const contribsByExpense = new Map<
     ExpenseId,
@@ -495,46 +536,72 @@ async function loadEntertainmentSpendingData(args: {
     .filter((row) => row.costMinor !== null)
     .flatMap((row): RawEntertainmentExpense[] => {
       const baseCents = row.costMinor!;
-      const adjustmentCents =
+      const isVendorPrincipal =
         row.economicRole !== expenseEconomicRoleSchema.enum.reimbursement &&
-        row.lineKind === expenseLineKindSchema.enum.principal
-          ? (allocatedAdjustmentByExpenseId.get(row.id) ?? 0n)
-          : 0n;
-      const totalCents = baseCents + adjustmentCents;
+        row.lineKind === expenseLineKindSchema.enum.principal;
+      const unattributedAdjCents = isVendorPrincipal
+        ? (unattributedAdjustmentByExpenseId.get(row.id) ?? 0n)
+        : 0n;
+      const explicitAdjRows = isVendorPrincipal
+        ? (explicitAdjustmentsByExpenseId.get(row.id) ?? [])
+        : [];
+      const principalTotalCents = baseCents + unattributedAdjCents;
 
       const shareMap = new Map<LedgerPartyId, number>();
-      const explicit = explicitByExpense.get(row.id);
-      const beneficiaries =
-        explicit && explicit.length > 0
-          ? explicit
-          : contribsByExpense.get(row.id);
-      let householdCostCents = totalCents;
-      if (beneficiaries && beneficiaries.length > 0) {
+      let hasNonGuestShare = false;
+      const allocateIntoShares = (
+        amountCents: bigint,
+        beneficiaries:
+          | readonly {
+              ledgerPartyId: LedgerPartyId | null;
+              weight: number | bigint;
+            }[]
+          | undefined,
+      ): bigint => {
+        if (!beneficiaries || beneficiaries.length === 0) {
+          hasNonGuestShare = true;
+          return amountCents;
+        }
         const ordered = beneficiaries.toSorted((a, b) =>
           compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
         );
         const splits = splitSignedMinor(
-          totalCents,
+          amountCents,
           ordered.map((e) => BigInt(e.weight)),
         );
         let guestCents = 0n;
-        let hasNonGuestBeneficiary = false;
         ordered.forEach((entry, idx) => {
           const share = splits[idx] ?? 0n;
           if (entry.ledgerPartyId && guestPartyIds.has(entry.ledgerPartyId)) {
             guestCents += share;
             return;
           }
-          hasNonGuestBeneficiary = true;
+          hasNonGuestShare = true;
           if (!entry.ledgerPartyId) return;
           shareMap.set(
             entry.ledgerPartyId,
             (shareMap.get(entry.ledgerPartyId) ?? 0) + Number(share),
           );
         });
-        if (!hasNonGuestBeneficiary) return [];
-        householdCostCents = totalCents - guestCents;
+        return amountCents - guestCents;
+      };
+
+      const explicit = explicitByExpense.get(row.id);
+      const principalBeneficiaries =
+        explicit && explicit.length > 0
+          ? explicit
+          : contribsByExpense.get(row.id);
+      let householdCostCents = allocateIntoShares(
+        principalTotalCents,
+        principalBeneficiaries,
+      );
+      for (const adj of explicitAdjRows) {
+        householdCostCents += allocateIntoShares(
+          adj.attributedCents,
+          explicitByExpense.get(adj.adjustmentExpenseId),
+        );
       }
+      if (!hasNonGuestShare) return [];
 
       const proj = row.projectId ? projectById.get(row.projectId) : null;
       const purch = row.purchaseId ? purchaseById.get(row.purchaseId) : null;

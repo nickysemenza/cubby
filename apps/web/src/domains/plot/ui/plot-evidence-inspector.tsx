@@ -89,6 +89,7 @@ import {
   type EvidencePageSummary,
   type EvidenceScopeChip,
   type PlotEvidencePlan,
+  type ResolvedSeriesRequestFilters,
   type SleepEvidenceWindow,
 } from "./plot-evidence-inspector-model";
 import {
@@ -117,7 +118,7 @@ export interface PlotEvidenceSelection {
   /** Sibling series from the same `PlotQueryOutput` request (proves reproducible `Other`). */
   siblingSeries?: readonly PlotSeriesOut[];
   /** Explicit request filters from the originating `PlotSeriesRequest`, when supplied. */
-  requestFilters?: PlotSeriesRequest["filters"];
+  requestFilters?: ResolvedSeriesRequestFilters;
 }
 
 /** Query output shape accepted by `usePlotEvidence().inspect`. */
@@ -129,7 +130,7 @@ export interface PlotEvidencePlottedInput {
 }
 
 export interface PlotEvidenceInspectOptions {
-  requestFilters?: PlotSeriesRequest["filters"];
+  requestFilters?: ResolvedSeriesRequestFilters;
   requests?: readonly PlotSeriesRequest[];
 }
 
