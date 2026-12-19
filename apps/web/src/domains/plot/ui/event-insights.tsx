@@ -406,18 +406,14 @@ function SleepAfterConcertsView({
           ) : null}
           {analysis.adjacentEventNights > 0 ? (
             <Badge variant="info" size="sm">
-              {countLabel(
-                analysis.adjacentEventNights,
-                "night with adjacent outing",
-              )}
+              {countLabel(analysis.adjacentEventNights, "night")} with an
+              adjacent outing
             </Badge>
           ) : null}
           {analysis.unmatchedWeekdayNights > 0 ? (
             <Badge variant="outline" size="sm">
-              {countLabel(
-                analysis.unmatchedWeekdayNights,
-                "night without weekday baseline",
-              )}
+              {countLabel(analysis.unmatchedWeekdayNights, "night")} without a
+              weekday baseline
             </Badge>
           ) : null}
           {analysis.unconfirmedMultiDayConcerts.length > 0 ? (

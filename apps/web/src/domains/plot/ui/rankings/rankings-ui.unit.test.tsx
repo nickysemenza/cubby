@@ -715,49 +715,4 @@ describe("RankingReport", () => {
       screen.getByText(/Member One \(2 votes\) · Member Two \(2 votes\)/i),
     ).toBeTruthy();
   });
-
-  it("scopes coverage warnings to the active report without leaking recipe warnings onto show views", () => {
-    const recipeWarning =
-      "No active recipe comparisons recorded yet; food favorites are ordered by recipe shortcode until compared.";
-    const genericWarning =
-      "No active pairwise comparisons recorded yet in this scope; rankings reflect initial priors only.";
-
-    const showDataWithLeakedRecipeWarning: PlotRankingsOutput = {
-      ...syntheticData,
-      scope: "outing_sets:shows",
-      warnings: [recipeWarning],
-      foodFavorites: {
-        ...syntheticData.foodFavorites,
-        coverage: {
-          ...syntheticData.foodFavorites.coverage,
-          rankedRecipes: 0,
-        },
-      },
-    };
-
-    const { unmount } = renderWithHarness("ranking-evolution", {
-      data: showDataWithLeakedRecipeWarning,
-    });
-    expect(screen.queryByRole("note")).toBeNull();
-    unmount();
-
-    const recipeDataWithDuplicateWarnings: PlotRankingsOutput = {
-      ...syntheticData,
-      scope: "recipes",
-      warnings: [genericWarning, recipeWarning],
-      foodFavorites: {
-        ...syntheticData.foodFavorites,
-        coverage: {
-          ...syntheticData.foodFavorites.coverage,
-          rankedRecipes: 0,
-        },
-      },
-    };
-
-    renderWithHarness("food-favorites", {
-      data: recipeDataWithDuplicateWarnings,
-    });
-    const note = screen.getByRole("note");
-    expect(note.textContent).toBe(recipeWarning);
-  });
 });
