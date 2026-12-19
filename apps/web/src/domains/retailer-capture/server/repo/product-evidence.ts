@@ -4,7 +4,7 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
@@ -51,6 +51,43 @@ export async function recordProductEvidence(
     })
     .returning({ id: browserProductEvidence.id });
   return rows.length > 0;
+}
+
+/** Only SKU evidence for this listing can contradict a submitted listing SKU. */
+export async function listingSkuConflict(
+  db: Database,
+  member: CaptureMember,
+  input: { vendorId: VendorId; productId: ProductId; url: string; sku: string },
+) {
+  const q = repositoryQueries(db);
+  const [observed] = await q
+    .select({ id: browserProductEvidence.id })
+    .from(browserProductEvidence)
+    .where(
+      and(
+        eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
+        eq(browserProductEvidence.vendorId, input.vendorId),
+        eq(browserProductEvidence.productId, input.productId),
+        eq(browserProductEvidence.url, input.url),
+        ne(browserProductEvidence.sku, input.sku),
+      ),
+    )
+    .limit(1);
+  if (observed) return true;
+  const [catalog] = await q
+    .select({ id: entityExternalId.id })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, input.productId),
+        notDeleted(entityExternalId),
+        eq(entityExternalId.kind, "retailer_sku"),
+        eq(entityExternalId.url, input.url),
+        ne(entityExternalId.externalId, input.sku),
+      ),
+    )
+    .limit(1);
+  return !!catalog;
 }
 
 /** Listing URLs this member's browser observed per Product, newest first. */
