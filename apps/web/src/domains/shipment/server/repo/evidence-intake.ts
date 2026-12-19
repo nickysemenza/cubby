@@ -2238,7 +2238,9 @@ async function admitAndWriteShipment(
     ambiguity ||
     observationTrackingConflict(
       projection ?? { trackingNumber: number, extraTrackingNumbers },
-      effectiveObservations,
+      // Replay may store a submitted scan as superseded. Validate that scan
+      // even when period checks use the retained revision.
+      packet.observations,
     )
   ) {
     state.unresolvedPackages.push({

@@ -367,6 +367,78 @@ describe("Shipment retained evidence", () => {
     );
   });
 
+  it("checks the incoming scan even when a newer revision stays current", async () => {
+    await recordShipmentEvidence(ctx.db, capture("replay"), ctx.actor);
+    const older = packet();
+    older.observations[0]!.trackingNumber = "OTHER-5005";
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "replay",
+        [older],
+        "2026-06-05T09:00:00Z",
+        "Earlier conflicting scan",
+      ),
+      ctx.actor,
+    );
+    expect(result).toMatchObject({
+      insertedObservations: 0,
+      unresolvedPackages: [{ sourceShipmentKey: older.sourceShipmentKey }],
+    });
+    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps a clean new scan alongside a retained revision with a retired number", async () => {
+    const original = packet();
+    original.extraTrackingNumbers.push({
+      trackingNumber: "OLD-8888",
+      carrierId: null,
+      carrierName: null,
+    });
+    original.observations[0]!.trackingNumber = "OLD-8888";
+    await recordShipmentEvidence(
+      ctx.db,
+      capture("retired", [original]),
+      ctx.actor,
+    );
+    const [stored] = await getDb(ctx.db).select().from(shipment);
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({ extraTrackingNumbers: [] })
+      .where(eq(shipment.id, stored!.id));
+    const clean = packet();
+    clean.observations.push({
+      ...clean.observations[0]!,
+      sourceEventKey: "scan-two",
+      kind: "delivered",
+      rawStatus: "Delivered",
+      time: { kind: "instant", value: "2026-06-04T10:00:00Z" },
+    });
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "retired",
+        [clean],
+        "2026-06-05T09:00:00Z",
+        "Earlier clean scans",
+      ),
+      ctx.actor,
+    );
+    expect(result.unresolvedPackages).toEqual([]);
+    expect(
+      await getDb(ctx.db).select().from(shipmentObservation),
+    ).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          kind: "delivered",
+          trackingNumber: clean.trackingNumber,
+        }),
+      }),
+    );
+  });
+
   it("keeps a scan when only the observation carries a tracking number", async () => {
     const parcel = packet("SCAN-7007");
     parcel.trackingNumber = null;
