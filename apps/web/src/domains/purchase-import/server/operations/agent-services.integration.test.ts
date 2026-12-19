@@ -1124,6 +1124,54 @@ describe("non-agent host service authority", () => {
     await db
       .insert(decision)
       .values({ ...head, kind: "none", at: new Date("2026-09-03") });
+    // A saved listing code can recover a candidate despite title drift.
+    // It cannot grant navigation, link the Expense or cross a seller boundary.
+    const candidate = await insertWithShortcode(ctx.db, "product", {
+      name: "Porcelain saucer",
+    });
+    const listing = "https://shop.example.com/catalog/ITEM-221";
+    await db.insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: candidate.id,
+      source,
+      kind: "item_number",
+      externalId: "ITEM-221",
+      isPrimary: true,
+    });
+    const unlinked = await insertWithShortcode(ctx.db, "expense", {
+      name: "ZX91 replacement",
+      date: "2026-09-01",
+      lineKind: "principal",
+      cost: 1000n,
+      costType: "materials",
+      trade: "other",
+      purchaseId: order.id,
+      url: listing,
+    });
+    const candidates = async () =>
+      (
+        (await snapshot()) as {
+          purchase: { catalogCandidates: { shortcode: string }[] };
+        }
+      ).purchase.catalogCandidates.map((row) => row.shortcode);
+    expect(await candidates()).toContain(candidate.shortcode);
+    expect(await read("read", listing)).toMatchObject({ status: "refused" });
+    for (const bad of [
+      listing + "?next=1",
+      listing.replace("shop.", "other."),
+    ]) {
+      await db
+        .update(expense)
+        .set({ url: bad })
+        .where(eq(expense.id, unlinked.id));
+      expect(await candidates()).not.toContain(candidate.shortcode);
+    }
+    expect(
+      await db
+        .select({ id: expense.productId })
+        .from(expense)
+        .where(eq(expense.id, unlinked.id)),
+    ).toEqual([{ id: null }]);
     const firstVisit = await read();
     expect(firstVisit).toMatchObject({ status: "queued" });
     const connect = async () => {

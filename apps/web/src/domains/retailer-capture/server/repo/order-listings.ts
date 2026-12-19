@@ -22,6 +22,24 @@ import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 
+/** A seller-scoped search hint. Navigation still requires the bound order line below. */
+export function sellerListingCode(website: string | null, url: string | null) {
+  if (!website || !url || verifiedPageUrl(url) !== url) return null;
+  const parsed = URL.parse(url);
+  const host = normalizeBrowserDomain(website);
+  if (
+    !host ||
+    !parsed ||
+    parsed.search ||
+    normalizeBrowserDomain(parsed.hostname) !== host
+  )
+    return null;
+  const path = /^\/[a-z-]{1,24}\/([A-Za-z0-9_-]{4,48})$/iu.exec(
+    parsed.pathname,
+  );
+  return path?.[1] ?? null;
+}
+
 // The saved line, its current Expense and the live catalog identifier must agree.
 // Never synthesize a listing from an identifier or promote a private URL to the catalog.
 export async function orderListings(
@@ -129,24 +147,7 @@ export async function orderListings(
     );
   const verified = rows.filter((row) => {
     if (row.subject !== "purchaseEvent:" + orderEventKey(row)) return false;
-    const { website, url, code } = row;
-    const parsed = URL.parse(url);
-    if (
-      !website ||
-      !parsed ||
-      verifiedPageUrl(url) !== url ||
-      parsed.search ||
-      normalizeBrowserDomain(parsed.hostname) !==
-        normalizeBrowserDomain(website)
-    )
-      return false;
-    const parts = parsed.pathname.split("/");
-    return (
-      parts.length === 3 &&
-      /^[a-z-]{1,24}$/iu.test(parts[1]!) &&
-      /^[A-Za-z0-9_-]{4,48}$/u.test(code) &&
-      parts[2] === code
-    );
+    return sellerListingCode(row.website, row.url) === row.code;
   });
   const listings = new Map<
     string,
