@@ -2372,24 +2372,17 @@ function extractDigitGroupSpans(text: string): Set<string> {
   return spans;
 }
 
-/** True when `needleLower` appears in `haystackLower` bounded by non-alnum chars. */
-function containsBoundedToken(
-  haystackLower: string,
-  needleLower: string,
-): boolean {
-  if (!needleLower) return false;
-  let from = 0;
-  while (from <= haystackLower.length - needleLower.length) {
-    const idx = haystackLower.indexOf(needleLower, from);
-    if (idx === -1) return false;
-    const beforeOk =
-      idx === 0 || !isAsciiAlnum(haystackLower.charCodeAt(idx - 1));
-    const end = idx + needleLower.length;
-    const afterOk =
-      end === haystackLower.length ||
-      !isAsciiAlnum(haystackLower.charCodeAt(end));
-    if (beforeOk && afterOk) return true;
-    from = idx + 1;
+// A hyphen or slash can continue a SKU, even when the prefix is a
+// complete catalog identifier in its own right.
+function containsBoundedToken(text: string, sku: string): boolean {
+  if (!sku) return false;
+  const continuation = /[\p{L}\p{M}\p{N}_./-]/u;
+  for (let i = text.indexOf(sku); i !== -1; i = text.indexOf(sku, i + 1)) {
+    if (
+      !continuation.test(text.charAt(i - 1)) &&
+      !continuation.test(text.charAt(i + sku.length))
+    )
+      return true;
   }
   return false;
 }
@@ -2431,7 +2424,7 @@ async function collectRunObservedEvidence(
     }
     for (const link of obs.links ?? []) {
       addTo(urls, link.href);
-      if (link.kind === "product") {
+      if (obs.kind !== "product" && link.kind === "product") {
         const parsedLink = parseVerifiedBrowserUrl(link.href)?.toString();
         if (parsedLink) {
           productLinks.push({
@@ -2445,7 +2438,11 @@ async function collectRunObservedEvidence(
     // Only a title, line or table row can bind an identifier to this item.
     const rawSegments: string[] = [
       ...(obs.kind === "product" ? [obs.title] : []),
-      ...(obs.text ?? "").split("\n"),
+      // Tables have their own schema limits. Budget only the free text.
+      ...(obs.text ?? "")
+        .split("\n")
+        .filter((line) => line.trim().length >= 3)
+        .slice(0, 600),
       ...(obs.tables ?? []).flatMap((t) =>
         (t.rows ?? []).map((cells) => cells.join(" ")),
       ),
@@ -2453,7 +2450,6 @@ async function collectRunObservedEvidence(
     const segments: RunObservedSegment[] = rawSegments
       .map((s) => s.trim().toLowerCase())
       .filter((s) => s.length >= 3)
-      .slice(0, 600)
       .map((lower) => ({
         lower,
         tokens: titleEvidenceTokenSet(lower),
@@ -2782,31 +2778,6 @@ async function isVerifiedUniqueProductMatch(
     if (!observedEvidence || observedEvidence.pages.length === 0) {
       return false;
     }
-    for (const id of identifiers) {
-      if (
-        !observedEvidence.pages.some((p) =>
-          pageAssociatesIdentifierWithTitles(
-            p,
-            [expenseTitle],
-            id.kind,
-            id.value,
-          ),
-        )
-      ) {
-        return false;
-      }
-    }
-    if (
-      normalizedUrl &&
-      !uniquelyObservedProductUrl(
-        observedEvidence.pages,
-        [expenseTitle],
-        normalizedUrl,
-      )
-    ) {
-      return false;
-    }
-
     const scope = vendorId
       ? { vendorIds: [vendorId], exactVendorIds: [vendorId] }
       : { vendorIds: [], exactVendorIds: [] };
@@ -2819,6 +2790,28 @@ async function isVerifiedUniqueProductMatch(
       },
       scope,
     );
+    // A reused listing or SKU can resolve to a different catalog variant.
+    // Require the same evidence to support both names, as for creation.
+    const titles =
+      matched.kind === "matched"
+        ? [expenseTitle, matched.name]
+        : [expenseTitle];
+    for (const id of identifiers) {
+      if (
+        !observedEvidence.pages.some((p) =>
+          pageAssociatesIdentifierWithTitles(p, titles, id.kind, id.value),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (
+      normalizedUrl &&
+      !uniquelyObservedProductUrl(observedEvidence.pages, titles, normalizedUrl)
+    ) {
+      return false;
+    }
+
     if (matched.kind === "matched") {
       // Unique identifier/listing match: accept only if it agrees with the target
       // Product; reject immediately on conflict!
@@ -3130,9 +3123,10 @@ async function partitionAutoApproveActions(
       ? loaded.input.purchaseShortcode
       : undefined;
 
-  // Hold any duplicate createProduct SKU or normalized name within the same
+  // Hold any duplicate createProduct SKU, URL or normalized name within the same
   // proposal for member review so two Tier 2 actions never create duplicates.
   const createSkuCounts = new Map<string, number>();
+  const createUrlCounts = new Map<string, number>();
   const createNameCounts = new Map<string, number>();
   for (const action of actions) {
     if (action.kind !== "link_expense_product" || !action.createProduct) {
@@ -3145,6 +3139,8 @@ async function partitionAutoApproveActions(
       const key = `${pInfo.vendorId}:${sku}`;
       createSkuCounts.set(key, (createSkuCounts.get(key) ?? 0) + 1);
     }
+    const url = parseVerifiedBrowserUrl(action.createProduct.productUrl)?.href;
+    if (url) createUrlCounts.set(url, (createUrlCounts.get(url) ?? 0) + 1);
     const normName = action.createProduct.name.trim().toLowerCase();
     if (normName) {
       createNameCounts.set(normName, (createNameCounts.get(normName) ?? 0) + 1);
@@ -3170,7 +3166,11 @@ async function partitionAutoApproveActions(
       const sku = action.createProduct.sku?.trim().toLowerCase();
       const skuKey = sku && pInfo?.vendorId ? `${pInfo.vendorId}:${sku}` : null;
       const normName = action.createProduct.name.trim().toLowerCase();
+      const url = parseVerifiedBrowserUrl(
+        action.createProduct.productUrl,
+      )?.href;
       if (
+        (url && (createUrlCounts.get(url) ?? 0) > 1) ||
         (skuKey && (createSkuCounts.get(skuKey) ?? 0) > 1) ||
         (normName && (createNameCounts.get(normName) ?? 0) > 1)
       ) {

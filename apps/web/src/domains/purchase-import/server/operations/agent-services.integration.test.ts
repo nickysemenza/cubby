@@ -1787,20 +1787,24 @@ describe("non-agent host service authority", () => {
 
   it.each([
     "selected",
+    "catalog match",
+    "catalog conflict",
     "recommendation",
     "unrelated SKU",
     "inline SKU",
+    "table SKU",
+    "partial SKU",
+    "recommended link",
+    "shared destination",
     "duplicate link",
     "ambiguous link",
     "contradicted link",
   ])(
-    "binds automatic Product creation to the selected listing (%s)",
+    "binds automatic Product links to the selected listing (%s)",
     async (scenario) => {
       const url = "https://store.example/products/ceramic-mug";
-      const { owned, db, blue, member, generation } = await parcelFixture(
-        url,
-        "repair",
-      );
+      const { owned, db, blue, green, vendor, member, generation } =
+        await parcelFixture(url, "repair");
       const name = "Synthetic ceramic mug violet";
       await db
         .update(expense)
@@ -1811,9 +1815,51 @@ describe("non-agent host service authority", () => {
           lineBasis: "item_line",
         })
         .where(eq(expense.shortcode, blue.expenseId));
+      const shared = scenario === "shared destination";
+      const other = "Ceramic mug violet";
+      if (shared)
+        await db
+          .update(expense)
+          .set({
+            name: other,
+            productId: null,
+            productQuantity: null,
+            lineBasis: "item_line",
+          })
+          .where(eq(expense.shortcode, green.expenseId));
       const sku = "MUG-317";
+      const catalog = scenario.startsWith("catalog");
+      if (catalog) {
+        const source = "vendor-" + vendor.id;
+        await db.insert(externalSource).values({
+          slug: source,
+          label: "Synthetic issuer",
+          vendorId: vendor.id,
+        });
+        const [item] = await db
+          .update(product)
+          .set({
+            name:
+              scenario === "catalog match"
+                ? name
+                : "Synthetic ceramic mug ivory",
+          })
+          .where(eq(product.shortcode, blue.productId))
+          .returning({ id: product.id });
+
+        await db.insert(entityExternalId).values({
+          entityKind: "product",
+          entityId: item!.id,
+          source,
+          kind: "retailer_sku",
+          externalId: sku,
+          isPrimary: true,
+        });
+      }
       const title =
-        scenario === "recommendation" || scenario === "contradicted link"
+        scenario === "recommended link" ||
+        scenario === "recommendation" ||
+        scenario === "contradicted link"
           ? "Synthetic ceramic mug ivory"
           : name;
       const linked = scenario.endsWith("link");
@@ -1828,9 +1874,11 @@ describe("non-agent host service authority", () => {
           )
         : [];
       const pageUrl =
-        linked && scenario !== "contradicted link"
-          ? "https://store.example/orders/TEST-495"
-          : url;
+        scenario === "recommended link"
+          ? url + "-ivory"
+          : linked && scenario !== "contradicted link"
+            ? "https://store.example/orders/TEST-495"
+            : url;
       await db.insert(browserAgentCommand).values({
         runId: owned.id,
         ledgerPartyId: member.id,
@@ -1848,13 +1896,20 @@ describe("non-agent host service authority", () => {
           finalUrl: pageUrl,
           origin: new URL(url).origin,
           title,
-          kind: pageUrl === url ? "product" : "order",
+          kind:
+            pageUrl === url || scenario === "recommended link"
+              ? "product"
+              : "order",
           headings: [title],
           text:
-            scenario === "inline SKU"
-              ? name + " " + sku
-              : title + "\nYou might also like\nViolet plate " + sku,
-          tables: [],
+            scenario === "table SKU"
+              ? "noise\n".repeat(601)
+              : scenario === "partial SKU"
+                ? name + " " + sku + "-XL"
+                : catalog || scenario === "inline SKU"
+                  ? name + " " + sku
+                  : title + "\nYou might also like\nViolet plate " + sku,
+          tables: scenario === "table SKU" ? [{ rows: [[name, sku]] }] : [],
           identifiers: { sku },
           links,
           images: [],
@@ -1877,21 +1932,44 @@ describe("non-agent host service authority", () => {
               label: "Link mug",
               rationale: "Listing identity",
               expenseShortcode: blue.expenseId,
-              createProduct: {
-                name,
-                productUrl: url,
-                ...(scenario.endsWith("SKU") ? { sku } : {}),
-              },
+              ...(catalog
+                ? {
+                    existingProductShortcode: blue.productId,
+                    evidenceIdentifiers: { sku },
+                  }
+                : {
+                    createProduct: {
+                      name,
+                      productUrl: url,
+                      ...(scenario.endsWith("SKU") ? { sku } : {}),
+                    },
+                  }),
             },
+            ...(shared
+              ? [
+                  {
+                    id: "other",
+                    kind: "link_expense_product" as const,
+                    label: "Other mug",
+                    rationale: "Same listing",
+                    expenseShortcode: green.expenseId,
+                    createProduct: { name: other, productUrl: url },
+                  },
+                ]
+              : []),
           ],
         },
       });
       const automatic =
+        scenario === "catalog match" ||
         scenario === "selected" ||
         scenario === "inline SKU" ||
+        scenario === "table SKU" ||
         scenario === "duplicate link";
       expect(result.autoApprovedActionIds).toEqual(automatic ? ["mug"] : []);
-      expect(result.pendingReviewActionIds).toEqual(automatic ? [] : ["mug"]);
+      expect(result.pendingReviewActionIds).toEqual(
+        automatic ? [] : shared ? ["mug", "other"] : ["mug"],
+      );
       const [line] = await db
         .select({ productId: expense.productId })
         .from(expense)

@@ -58,6 +58,15 @@ describe("extractTitleEvidenceTokens", () => {
 });
 
 describe("tokenSetCorroboratesTitle", () => {
+  it("distinguishes variants and quantities from punctuation", () => {
+    expect(corroborates("Mug (Blue),5 oz", "Mug (Blue), 5 oz")).toBe(true);
+    expect(corroborates("Mug 2/1 in", "Mug 1/2 in")).toBe(false);
+    expect(corroborates("Grade B Syrup", "Grade A Syrup")).toBe(false);
+    expect(corroborates("Bottle 12 oz", "12 oz")).toBe(false);
+    expect(corroborates("Bottle 12oz", "12oz")).toBe(false);
+    expect(corroborates("Bottle 2 Pack", "2 Pack")).toBe(false);
+  });
+
   it("rejects long titles when a distinguishing color token differs", () => {
     const redPage =
       "Synthetic Heavyweight Brushed Cotton Travel Jacket - Red - SKU SYN-101";

@@ -1,5 +1,4 @@
 const TITLE_STOP_WORDS = new Set([
-  "a",
   "an",
   "as",
   "at",
@@ -61,7 +60,7 @@ const INTERNAL_APOSTROPHE_RE = /(?<=[\p{L}\p{M}])['\u2019](?=\p{L})/gu;
 // Preserve the spelling: guessing whether a comma means thousands or a
 // decimal could conflate distinct measurements.
 const TITLE_TOKEN_RE =
-  /(?:[\p{L}\p{N}]|(?<![\p{L}\p{M}\p{N}.,])[.,](?=\p{Nd}))(?:[\p{L}\p{M}\p{N}]|(?<=\p{Nd})[.,](?=\p{Nd}))*/gu;
+  /(?:[\p{L}\p{N}]|(?<![\p{L}\p{M}\p{N}.,])\.(?=\p{Nd}))(?:[\p{L}\p{M}\p{N}]|(?<=\p{Nd})[.,/](?=\p{Nd}))*/gu;
 
 export function extractTitleEvidenceTokens(text: string): string[] {
   const normalized = text
@@ -89,9 +88,11 @@ export function tokenSetCorroboratesTitle(
   for (const token of extractTitleEvidenceTokens(title)) {
     if (TITLE_STOP_WORDS.has(token)) continue;
     if (!tokenSet.has(token)) return false;
+    const word = token.replace(/^[\p{N}.,/]+/u, "");
     if (
-      !TITLE_UNIT_TOKENS.has(token) &&
-      (/\p{N}/u.test(token) || /\p{L}.*\p{L}/u.test(token))
+      !TITLE_UNIT_TOKENS.has(word) &&
+      !TITLE_STOP_WORDS.has(word) &&
+      /\p{L}.*\p{L}/u.test(word)
     ) {
       hasAnchor = true;
     }
