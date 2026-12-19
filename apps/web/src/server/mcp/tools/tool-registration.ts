@@ -1,6 +1,7 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   type AgentToolArguments,
+  PURCHASE_REPAIR_SHOP_ACTION,
   scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
@@ -1439,6 +1440,21 @@ function handoffTask(
   return undefined;
 }
 
+function refusesExternalRead(
+  caller: ToolExtra | LocalRepair,
+  tool: CompiledTool,
+  action: CompiledAction,
+) {
+  return (
+    action.spec.openWorld &&
+    !(
+      !("mcpReq" in caller) &&
+      caller.principal.delegation?.scope === "purchase_repair" &&
+      tool.name === "run_read" &&
+      shortName(action) === PURCHASE_REPAIR_SHOP_ACTION
+    )
+  );
+}
 type LocalRepair = { principal: Principal; signal: AbortSignal };
 
 function toolHandler(
@@ -1514,7 +1530,7 @@ function toolHandler(
         if (delegation) {
           const { assertPiControl } = await loadMcpPiControlHooks();
           assertPiControl(action.name, raw);
-          if (!mutation && action.spec.openWorld)
+          if (!mutation && refusesExternalRead(caller, tool, action))
             throw new Error(
               "This call requires external access through a member session.",
             );

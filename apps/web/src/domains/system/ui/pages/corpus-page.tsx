@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { corpusCase, corpusIndex } from "~/domains/system/corpus";
+import { CaptureExchange } from "~/domains/browser-companion/ui/capture-exchange";
+import { corpusAssets, corpusCase, corpusIndex } from "~/domains/system/corpus";
 import { Page } from "~/entity/page/page";
 import { authClient } from "~/lib/auth-client";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { Table } from "~/ui/primitives/table";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 async function readCorpus(
@@ -42,10 +44,11 @@ export function CorpusPage() {
   const revision = index.data?.revision;
   const search = filter.trim().toLowerCase();
   const cases = index.data?.cases.filter((item) => {
+    if (search === "html") return item.markup;
     if (search === "reviewed" || search === "unreviewed")
       return item.reviewed === (search === "reviewed");
-    return [item.site, item.title, item.id, item.kind].some((field) =>
-      field.toLowerCase().includes(search),
+    return [item.site, item.title, item.id, item.kind, item.source ?? ""].some(
+      (field) => field.toLowerCase().includes(search),
     );
   });
   const current = cases?.find((item) => item.id === selected) ?? cases?.[0];
@@ -108,6 +111,7 @@ export function CorpusPage() {
                     </span>
                     <span className="block text-xs text-muted-foreground">
                       {item.reviewed ? "Expected results" : "Unreviewed"}
+                      {item.source ? " · " + item.source : ""}
                       {item.markup ? " · HTML" : ""} · {item.id.slice(0, 8)}
                     </span>
                   </span>
@@ -128,7 +132,7 @@ export function CorpusPage() {
                   {current.title || current.site}
                 </h2>
                 <p className="text-sm break-all">
-                  {entry.observation.finalUrl}
+                  {entry.observation?.finalUrl}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   Case <code>{current.id}</code> · {current.observedAt}
@@ -147,16 +151,23 @@ export function CorpusPage() {
                 )}
               </section>
               <section>
+                <CapturedAssets entry={entry} />
+              </section>
+              <section>
                 <h3 className="font-medium">Captured text</h3>
                 <pre className="max-h-96 overflow-auto text-sm break-words whitespace-pre-wrap">
-                  {entry.observation.text}
+                  {entry.observation?.text ?? "No page text was recorded."}
                 </pre>
               </section>
-              <Disclosure summary="Capture observation">
-                <pre className="max-h-96 overflow-auto text-xs">
-                  {JSON.stringify(entry.observation, null, 2)}
-                </pre>
-              </Disclosure>
+              <CaptureExchange
+                source={entry.source ?? "Unlabelled archive"}
+                data={
+                  entry.exchange ?? {
+                    request: null,
+                    response: { observation: entry.observation },
+                  }
+                }
+              />
               {entry.html && (
                 <Disclosure summary="Rendered HTML">
                   <pre className="max-h-96 overflow-auto text-xs">
@@ -169,5 +180,83 @@ export function CorpusPage() {
         </div>
       )}
     </Page>
+  );
+}
+
+function CapturedAssets({
+  entry,
+}: {
+  entry: ReturnType<typeof corpusCase.parse>;
+}) {
+  const result = corpusAssets.safeParse(entry.observation);
+  if (!result.success) return null;
+  const { tables = [], images = [], links = [] } = result.data;
+  return (
+    <>
+      {Array.from(tables.entries()).map(([t, { rows, rowAssets, caption }]) => (
+        <div key={entry.id + "-table-" + t} className="max-h-96 overflow-auto">
+          <Table className="caption-top text-left text-sm">
+            <caption className="text-left font-medium">
+              {caption || "Captured table " + (t + 1)}
+            </caption>
+            <tbody>
+              {Array.from(rows.entries()).map(([r, cells]) => {
+                const assets = rowAssets?.find((item) => item.row === r);
+                return (
+                  <tr
+                    key={entry.id + "-row-" + r}
+                    className="border-b align-top"
+                  >
+                    {Array.from(cells.entries()).map(([c, cell]) => (
+                      <td
+                        key={entry.id + "-cell-" + c}
+                        className="px-2 py-1 wrap-anywhere"
+                      >
+                        {cell}
+                        {c === 0 && assets && (
+                          <div className="text-xs text-muted-foreground">
+                            {assets.imageRef}{" "}
+                            {assets.linkRefs.map((ref) => (
+                              <p key={ref}>
+                                {ref} ·{" "}
+                                {links.find((link) => link.ref === ref)?.href}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </div>
+      ))}
+      {images.length > 0 && (
+        <section>
+          <h3 className="font-medium">Captured images</h3>
+          {images.map((image) => {
+            const thumbnail = entry.thumbnails?.[image.ref];
+            return (
+              <figure key={image.ref} className="flex items-center gap-3 py-2">
+                {thumbnail && (
+                  <img
+                    src={thumbnail}
+                    alt={image.alt}
+                    className="size-16 object-contain"
+                  />
+                )}
+                <figcaption className="text-sm break-all">
+                  {image.ref} · {image.alt || "No description"} · {image.width}{" "}
+                  × {image.height}
+                  <p className="text-xs text-muted-foreground">{image.src}</p>
+                </figcaption>
+              </figure>
+            );
+          })}
+        </section>
+      )}
+    </>
   );
 }

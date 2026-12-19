@@ -24,6 +24,34 @@ import {
   purchaseOrderKey,
 } from "./purchase-scope";
 
+export function observedTrackingLabels(
+  pages: readonly BrowserCommandObservation[],
+  window: { from?: string; to?: string } | undefined,
+  allowed: (url: string) => boolean,
+) {
+  const labels = new Map<
+    string,
+    { key: string; url: string; quote: string; number: string }
+  >();
+  for (const { key, text, url } of observedParcelOrders(pages, window)) {
+    if (!allowed(url) || key.length > 64 || url.length > 2048) continue;
+    for (const [quote, name, raw] of text.matchAll(
+      /(?<![\p{L}\p{N}\p{M}_-])([a-z]{2,20})(?:[ \t]+tracking)?[ \t]*[#:][ \t]*([a-z0-9]{8,38})(?![\p{L}\p{N}\p{M}_-])/giu,
+    )) {
+      if (!name || !raw || quote.length > 500) continue;
+      const carrier = carrierFamilyName(name);
+      if (
+        !carrier ||
+        carrierFromNumberInContext(raw.toUpperCase(), name) !== carrier
+      )
+        continue;
+      const number = trackingIdentityNumber(raw.toUpperCase());
+      labels.set(key + "|" + number, { key, url, quote, number });
+    }
+  }
+  return labels;
+}
+
 // Review only. Repeated fulfillment labels do not establish parcel contents,
 // carrier possession or delivery. Never create a shipment from a page label.
 export async function addTrackingFindings(
@@ -43,29 +71,7 @@ export async function addTrackingFindings(
     )
   )
     return proposal;
-  const labels = new Map<
-    string,
-    { key: string; url: string; quote: string; number: string }
-  >();
-  for (const { key, text, url } of observedParcelOrders(
-    pages,
-    target.reconciliation,
-  )) {
-    if (!allowed(url) || key.length > 64 || url.length > 2048) continue;
-    for (const [quote, name, raw] of text.matchAll(
-      /(?<![\p{L}\p{N}\p{M}_-])([a-z]{2,20})(?:[ \t]+tracking)?[ \t]*[#:][ \t]*([a-z0-9]{8,38})(?![\p{L}\p{N}\p{M}_-])/giu,
-    )) {
-      if (!name || !raw || quote.length > 500) continue;
-      const carrier = carrierFamilyName(name);
-      if (
-        !carrier ||
-        carrierFromNumberInContext(raw.toUpperCase(), name) !== carrier
-      )
-        continue;
-      const number = trackingIdentityNumber(raw.toUpperCase());
-      labels.set(key + "|" + number, { key, url, quote, number });
-    }
-  }
+  const labels = observedTrackingLabels(pages, target.reconciliation, allowed);
   if (!labels.size) return proposal;
 
   const rows = await repositoryQueries(db)

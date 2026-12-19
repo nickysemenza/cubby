@@ -58,6 +58,7 @@ import {
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
+import { keepArchive, savePageArchive } from "./page-archive.ts";
 import {
   CORPUS_HTML_BUDGET,
   CORPUS_PATH_PATTERN,
@@ -1189,6 +1190,7 @@ export async function inspectUrlInBackground<
   url: string,
   readDebug: (tabId: number) => Promise<TSnapshot | null>,
   corpus = false,
+  archive = false,
 ): Promise<InspectUrlResult<TSnapshot | CorpusSnapshot>> {
   const state = await readState();
   if (isCubbyOrigin(url, state.connection))
@@ -1256,6 +1258,7 @@ export async function inspectUrlInBackground<
           };
         }
         let snapshot: TSnapshot | CorpusSnapshot | null;
+        let archiveFile: Awaited<ReturnType<typeof savePageArchive>> = null;
         let exactDocument: { id: string; url: string } | undefined;
         let grantAllowsRead: (() => Promise<boolean>) | undefined;
         if (corpus) {
@@ -1290,38 +1293,27 @@ export async function inspectUrlInBackground<
           };
           if (!(await grantAllowsRead()))
             return { ok: false, message: "Access changed during inspection." };
-          const [read] = await chrome.scripting.executeScript({
-            target,
-            func: readCorpusHtml,
-            args: [href, CORPUS_PATH_PATTERN, CORPUS_HTML_BUDGET],
-          });
-          const [challenge] = await chrome.scripting.executeScript({
-            target,
-            func: isChallengePage,
-          });
-          if (
-            read?.documentId !== documentId ||
-            challenge?.documentId !== documentId ||
-            typeof challenge.result !== "boolean"
-          ) {
-            return {
-              ok: false,
-              message: "The page navigated away during inspection.",
-            };
+          if (archive) {
+            archiveFile = await savePageArchive(
+              guarded.tabId,
+              documentId,
+              href,
+            );
+            if (!archiveFile)
+              return {
+                ok: false,
+                message: "Chrome could not archive this page.",
+              };
           }
-          if (challenge.result) {
-            snapshot = { pageUrl, challenge: true, html: "" };
-          } else if (read.result && "html" in read.result) {
-            snapshot = { pageUrl, challenge: false, html: read.result.html };
-          } else {
-            return {
-              ok: false,
-              message:
-                read.result?.error === "oversize"
-                  ? "Page exceeded the corpus capture size or nesting limit."
-                  : "Page is unavailable for corpus capture.",
-            };
-          }
+          const capture = await readCorpusSnapshot(
+            target,
+            documentId,
+            href,
+            pageUrl,
+            Boolean(archiveFile),
+          );
+          if (!capture.ok) return capture;
+          snapshot = capture.snapshot;
         } else {
           snapshot = await readDebug(guarded.tabId);
         }
@@ -1374,6 +1366,14 @@ export async function inspectUrlInBackground<
           needsHuman: null,
           redirectedToRoot: guarded.redirectedToRoot,
           redirectedHost: false,
+          ...(archiveFile && grantAllowsRead
+            ? {
+                archive: {
+                  ...keepArchive(archiveFile.blob, grantAllowsRead),
+                  images: archiveFile.images,
+                },
+              }
+            : {}),
           snapshot,
         };
       } catch {
@@ -1812,6 +1812,7 @@ async function observationContent(
   bundle: PageBundle,
   postState: Awaited<ReturnType<typeof readState>>,
   safeUrl: string,
+  rawImages: readonly string[],
 ) {
   const inspection = await inspectBundle(bundle);
   const kind = reviewKind(inspection);
@@ -1827,7 +1828,24 @@ async function observationContent(
     kind,
     headings: (bundle.headings ?? []).slice(0, 30),
     text: fullText.slice(0, 24_000),
-    tables: (bundle.tables ?? []).slice(0, 12),
+    tables: (bundle.tables ?? []).slice(0, 12).map((table, index) => {
+      const rowAssets = (bundle.tableAssets ?? []).flatMap((asset) => {
+        if (asset.table !== index) return [];
+        const linkRefs = links
+          .filter((link) => asset.hrefs.includes(link.href))
+          .map((link) => link.ref);
+        const i = asset.imageSrc ? rawImages.indexOf(asset.imageSrc) : -1;
+        if (!linkRefs.length && i < 0) return [];
+        return [
+          {
+            row: asset.row,
+            linkRefs,
+            ...(i >= 0 ? { imageRef: "i" + (i + 1) } : {}),
+          },
+        ];
+      });
+      return rowAssets.length ? { ...table, rowAssets } : table;
+    }),
     identifiers: bundle.identifiers ?? {},
     ...(jsonLdSummary ? { jsonLdSummary } : {}),
     ...(bundle.labelEvidenceComplete
@@ -1908,6 +1926,19 @@ function pairVisibleOrderLinks(
   return visibleOrders;
 }
 
+function observationImages(bundle: PageBundle) {
+  const urls = new Set(bundle.candidateImageUrls ?? []);
+  for (const asset of bundle.tableAssets ?? []) {
+    if (
+      asset.imageSrc &&
+      bareUrl(asset.imageSrc) &&
+      asset.imageSrc.length <= 2048
+    )
+      urls.add(asset.imageSrc);
+  }
+  return [...urls].slice(0, 12);
+}
+
 function buildObservedImages(
   bundle: PageBundle,
   rawImages: readonly string[],
@@ -1938,7 +1969,12 @@ function buildObservedImages(
       return {
         ref: `i${idx + 1}`,
         src: cleanSrc,
-        alt: "",
+        alt:
+          bundle.tableAssets?.find((asset) => asset.imageSrc === rawSrc)?.alt ??
+          bundle.evidenceDoc?.images.find(
+            (image) => bundle.evidenceImageSources?.[image.id] === rawSrc,
+          )?.alt ??
+          "",
         width: dims?.width ?? 0,
         height: dims?.height ?? 0,
         ...(stagedKeys[idx] ? { stagedMediaKey: stagedKeys[idx] } : {}),
@@ -2152,7 +2188,7 @@ async function observeAgentPage(
     const imageStart = performance.now();
     // Stage up to 4 candidate hero images so Pi / Clef-flash can pick the
     // cleanest product photo without server-side URL fetches.
-    const rawImages = (bundle.candidateImageUrls ?? []).slice(0, 12);
+    const rawImages = observationImages(bundle);
     const stagedKeys =
       rawImages.length > 0
         ? await stageEachImage(
@@ -2209,7 +2245,12 @@ async function observeAgentPage(
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
 
     const postState = await readState();
-    const page = await observationContent(bundle, postState, bundle.pageUrl);
+    const page = await observationContent(
+      bundle,
+      postState,
+      bundle.pageUrl,
+      rawImages,
+    );
     const incomplete =
       bundle.readiness && !bundle.readiness.ready
         ? {
@@ -2393,7 +2434,7 @@ export async function buildSeedObservationForTab(
   if (!postTab?.url || postTab.url !== tab.url || postTab.pendingUrl) {
     return null;
   }
-  const rawImages = (bundle.candidateImageUrls ?? []).slice(0, 12);
+  const rawImages = observationImages(bundle);
   const stagedKeys =
     rawImages.length > 0
       ? await stageEachImage(
@@ -2421,7 +2462,7 @@ export async function buildSeedObservationForTab(
     finalUrl: safeUrl,
     origin: new URL(safeUrl).origin,
     title: (bundle.title || tab.title || "").slice(0, 400),
-    ...(await observationContent(bundle, postState, safeUrl)),
+    ...(await observationContent(bundle, postState, safeUrl, rawImages)),
     images,
     challenge: { detected: false },
     observedAt: new Date().toISOString(),
@@ -3502,4 +3543,61 @@ function scheduleAgentBurst(
   if (burstTimer !== null) clearTimeout(burstTimer);
   if (poll === "continuation") burstTimer = setTimeout(() => void tick(), 2500);
   else void tick();
+}
+
+async function readCorpusSnapshot(
+  target: { tabId: number; documentIds: string[] },
+  documentId: string,
+  href: string,
+  pageUrl: string,
+  archived: boolean,
+) {
+  const [read] = await chrome.scripting.executeScript({
+    target,
+    func: readCorpusHtml,
+    args: [href, CORPUS_PATH_PATTERN, CORPUS_HTML_BUDGET],
+  });
+  const [challenge] = await chrome.scripting.executeScript({
+    target,
+    func: isChallengePage,
+  });
+  if (
+    read?.documentId !== documentId ||
+    challenge?.documentId !== documentId ||
+    typeof challenge.result !== "boolean"
+  ) {
+    return {
+      ok: false as const,
+      message: "The page navigated away during inspection.",
+    };
+  }
+  if (challenge.result) {
+    return {
+      ok: true as const,
+      snapshot: { pageUrl, challenge: true, html: "" },
+    };
+  } else if (
+    archived &&
+    read.result &&
+    "error" in read.result &&
+    read.result.error === "oversize"
+  ) {
+    return {
+      ok: true as const,
+      snapshot: { pageUrl, challenge: false, html: "" },
+    };
+  } else if (read.result && "html" in read.result) {
+    return {
+      ok: true as const,
+      snapshot: { pageUrl, challenge: false, html: read.result.html },
+    };
+  } else {
+    return {
+      ok: false as const,
+      message:
+        read.result?.error === "oversize"
+          ? "Page exceeded the corpus capture size or nesting limit."
+          : "Page is unavailable for corpus capture.",
+    };
+  }
 }

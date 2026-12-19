@@ -9,6 +9,7 @@ import {
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
+  userId,
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
@@ -71,7 +72,10 @@ import {
   applyBrowserRepairProposal,
   undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
-import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import {
+  readCaptureExchange,
+  overlayLiveBrowserRepairState,
+} from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import { verifyCoverOnce } from "~/domains/retailer-capture/server/repo/cover-verification";
 import {
@@ -84,6 +88,8 @@ import { repairProductSources } from "~/domains/retailer-capture/server/repo/pro
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import * as repairShop from "~/domains/shop/server/operations/repair-shop";
+import { shopOrderFixture } from "~/domains/shop/server/policy/order.fixtures";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -1363,6 +1369,37 @@ describe("non-agent host service authority", () => {
       new Date(claimAt.getTime() + 1234),
     );
     expect(reported.accepted).toBe(true);
+    const exchange = await readCaptureExchange(
+      ctx.db,
+      one.member,
+      command.runShortcode,
+      pageRef,
+    );
+    expect(exchange).toMatchObject({
+      request: { id: command.id, url, kind: command.kind },
+      response: {
+        status: "completed",
+        observation: { title: "Synthetic cup", captureMs },
+      },
+    });
+    expect(JSON.stringify(exchange)).not.toContain(command.claimToken);
+    expect(
+      await readCaptureExchange(
+        ctx.db,
+        one.member,
+        command.runShortcode,
+        "page_" + "f".repeat(32),
+      ),
+    ).toBeNull();
+    expect(
+      await readCaptureExchange(
+        ctx.db,
+        { ...one.member, userId: userId.parse(crypto.randomUUID()) },
+        command.runShortcode,
+        pageRef,
+      ),
+    ).toBeNull();
+
     const timed = await overlayLiveBrowserRepairState(
       ctx.db,
       owned.id,
@@ -5561,6 +5598,65 @@ describe("non-agent host service authority", () => {
       direct,
     };
   }
+
+  it("returns matching Shop evidence only while the repair dispatch stays current", async () => {
+    const { db, generation, invoke, order, owned, party, vendor } =
+      await receiptFixture();
+    const orderId = "1042";
+    const trackingNumber = "SYNTRACK1042";
+    await db.update(purchase).set({ orderId }).where(eq(purchase.id, order.id));
+    await trackedBox(order.shortcode, trackingNumber, "2026-10-02");
+
+    const shopOrder = shopOrderFixture();
+    const shopResponse = {
+      orders: [
+        {
+          ...shopOrder,
+          placed_at: "2026-10-01T18:00:00Z",
+          order_name: `#${orderId}`,
+          seller: { ...shopOrder.seller, domain: "paper.example" },
+          fulfillment: {
+            events: [{ tracking_number: trackingNumber, type: "shipped" }],
+          },
+        },
+      ],
+      pagination: { has_next_page: false },
+    };
+    using search = vi
+      .spyOn(repairShop, "searchRepairShop")
+      .mockResolvedValueOnce(shopResponse)
+      .mockImplementationOnce(async () => {
+        await db
+          .update(run)
+          .set({ dispatchEventId: crypto.randomUUID() })
+          .where(eq(run.id, owned.id));
+        return shopResponse;
+      });
+    const readShop = (operationId: string) =>
+      invoke("run_read", {
+        action: "repair_shop",
+        input: {},
+        _runExecution: { runId: owned.id, generation, operationId },
+      });
+
+    const matched = await readShop("read:shop");
+    expect(matched.structuredContent).toMatchObject({
+      status: "matched",
+      orders: [
+        {
+          orderId,
+          shopifyOrderId: shopOrder.shopify_order_id,
+          events: [{ trackingNumber, type: "shipped" }],
+        },
+      ],
+    });
+    expect(search).toHaveBeenCalledExactlyOnceWith(party.id, vendor.name);
+
+    const refused = await readShop("read:shop-stale");
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toBeUndefined();
+  });
 
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     { count: 1, codeMode: true, long: false, split: false },

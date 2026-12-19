@@ -572,6 +572,34 @@ const oneReceiptTarget = (value: {
   purchaseShortcode?: string;
   orderId?: string;
 }) => (value.purchaseShortcode !== undefined) !== (value.orderId !== undefined);
+export const repairShopRequest = z.strictObject({});
+export const repairShopResult = z.object({
+  status: z.enum(["matched", "no_match", "no_scope", "unavailable", "partial"]),
+  orders: z.array(
+    z.object({
+      orderId: z.string(),
+      shopifyOrderId: z.string(),
+      placedAt: z.string(),
+      currency: z.string(),
+      totalMinor: z.int(),
+      items: z.array(
+        z.object({
+          title: z.string(),
+          quantity: z.int(),
+          amountMinor: z.int().nullable(),
+        }),
+      ),
+      events: z.array(
+        z.object({
+          trackingNumber: z.string(),
+          type: z.string(),
+          status: z.string().nullable(),
+          occurredAt: z.string().nullable(),
+        }),
+      ),
+    }),
+  ),
+});
 export const repairReceiptRequest = z
   .strictObject({
     ...receiptTarget,

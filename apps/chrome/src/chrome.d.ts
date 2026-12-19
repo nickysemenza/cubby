@@ -5,6 +5,9 @@
  * access).
  */
 declare namespace chrome {
+  namespace pageCapture {
+    function saveAsMHTML(details: { tabId: number }): Promise<Blob | undefined>;
+  }
   namespace runtime {
     const id: string;
     function getManifest(): { version: string };

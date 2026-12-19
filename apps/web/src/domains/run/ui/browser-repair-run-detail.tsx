@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { RunCaptureExchange } from "~/domains/browser-companion/ui/capture-exchange";
 import {
   captureUrlWithChrome,
   useChromeBridgeStatus,
@@ -487,6 +488,13 @@ function EvidenceDrawer({
                   {formatDuration(command.captureMs.images)} staging images
                 </div>
               ) : null}
+              <Disclosure trace summary="Capture exchange">
+                <RunCaptureExchange
+                  runId={runPublicId}
+                  pageRef={command.pageRef}
+                  status={command.status}
+                />
+              </Disclosure>
             </div>
           ))}
           {browserState.visitedPages.length > 0 ? (

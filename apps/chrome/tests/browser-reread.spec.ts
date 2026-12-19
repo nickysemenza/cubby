@@ -2001,3 +2001,52 @@ test("local diagnostics match the shared history boundary without hiding challen
     await harness.cleanup();
   }
 });
+
+test("repair keeps visible columns, blank cells and same-row product and image references", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/1042";
+    await harness.serve(
+      url,
+      `<title>Order #1042</title><main><h1>Order #1042</h1><table>
+ <tr><th>Item</th><th>SKU</th><th>Price</th><th>Qty</th><th>Total</th></tr>
+ <tr><td style="display:none">copy</td><td><a href="/products/hand-painted-blue-coffee-cup-1"><img src="https://cdn.shop.example/cup.png" alt="Blue cup">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
+ </table><a href="/products/abcdef0123456789abcdef0123456789">Private</a><p>Order total $10.00</p></main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing detail");
+    const { tables, links, images } = result.observation;
+    expect(links).toHaveLength(1);
+    expect(links[0]?.href).toBe(
+      "https://store.example/products/hand-painted-blue-coffee-cup-1",
+    );
+    expect(images[0]?.alt).toBe("Blue cup");
+    expect(tables[0]).toEqual({
+      rows: [
+        ["Item", "SKU", "Price", "Qty", "Total"],
+        ["Cup", "", "$5.00", "2", "$10.00"],
+      ],
+      rowAssets: [
+        { row: 1, linkRefs: [links[0]?.ref], imageRef: images[0]?.ref },
+      ],
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});

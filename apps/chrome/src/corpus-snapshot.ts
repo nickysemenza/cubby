@@ -42,7 +42,7 @@ export function readCorpusHtml(
 
   const safePath = new RegExp(pathPattern, "iu");
   const omit = new Set(
-    "script style template noscript iframe frame object embed svg math canvas video audio input textarea select option button datalist output meter progress".split(
+    "script style template noscript iframe frame object embed svg math canvas video audio input textarea option button datalist output meter progress".split(
       " ",
     ),
   );
@@ -53,6 +53,7 @@ export function readCorpusHtml(
   );
   const encoder = new TextEncoder();
   const chunks: string[] = [];
+  const thumbnailCandidates: { index: number; image: HTMLImageElement }[] = [];
   let bytes = 0;
   const escape = (value: string) =>
     value
@@ -60,11 +61,14 @@ export function readCorpusHtml(
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
-  function append(chunk: string): boolean {
+  function wireBytes(chunk: string): number {
     // Count JSON-escaped UTF-8, including literal whitespace and controls.
     // Reserve six bytes for characters a native JSON writer may hex-escape.
     const wire = JSON.stringify(chunk).replace(/[<>&\u2028\u2029]/gu, "______");
-    bytes += encoder.encode(wire).length - 2;
+    return encoder.encode(wire).length - 2;
+  }
+  function append(chunk: string): boolean {
+    bytes += wireBytes(chunk);
     if (bytes > byteBudget) return false;
     chunks.push(chunk);
     return true;
@@ -84,18 +88,131 @@ export function readCorpusHtml(
       return null;
     return url.origin + url.pathname;
   }
+  function scrubText(value: string): string {
+    return value
+      .replace(/https?:\/\/[^\s<>"']+/giu, (url) => safeHref(url) ?? "[link]")
+      .replace(
+        /\b(?:authorization|bearer|password|passwd|csrf[-_]?token|(?:access|refresh|session|api)[-_ ]?(?:token|key))["']?(?:\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|\S+)/giu,
+        "[redacted]",
+      );
+  }
+  function safeLabel(value: string | null): string {
+    if (value === null || value.length > 300) return "";
+    return scrubText(
+      value
+        .replace(
+          /(?:https?:)?\/\/[^\s<>"']+/giu,
+          (url) => safeHref(url) ?? "[link]",
+        )
+        .replace(
+          /\b(?:token|secret|credentials?|signature|sig|key)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/giu,
+          "[redacted]",
+        ),
+    )
+      .replace(/[a-z0-9_~+-]{32,}={0,2}/giu, "[redacted]")
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .trim();
+  }
+  function safeImageSrc(image: HTMLImageElement): string | null {
+    const raw = image.currentSrc || image.getAttribute("src");
+    if (!raw || raw.length > 2_000) return null;
+    const url = URL.parse(raw, expectedUrl);
+    if (
+      !url ||
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.port ||
+      !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/iu.test(url.hostname) ||
+      /[a-z0-9-]{32}/iu.test(url.hostname) ||
+      !safePath.test(url.pathname)
+    )
+      return null;
+    return url.origin + url.pathname;
+  }
+  function writeImage(image: HTMLImageElement): boolean {
+    const src = safeImageSrc(image);
+    let attrs = ` alt="${escape(safeLabel(image.getAttribute("alt")))}"`;
+    if (src) attrs += ` src="${escape(src)}"`;
+    for (const [name, natural] of [
+      ["width", image.naturalWidth],
+      ["height", image.naturalHeight],
+    ] as const) {
+      const declared = image.getAttribute(name);
+      const dimension =
+        declared && /^\d{1,5}$/u.test(declared) ? declared : natural;
+      if (dimension) attrs += ` ${name}="${dimension}"`;
+    }
+    if (
+      src &&
+      image.complete &&
+      image.naturalWidth &&
+      image.naturalHeight &&
+      thumbnailCandidates.length < 64
+    )
+      thumbnailCandidates.push({ index: chunks.length, image });
+    return append(`<img${attrs}>`);
+  }
+  function addThumbnails(): void {
+    // Optional image bytes can use spare capacity but never crowd out order markup.
+    let remaining = Math.min(128 * 1024, byteBudget - bytes);
+    if (!thumbnailCandidates.length || remaining <= 0) return;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    for (const { index, image } of thumbnailCandidates) {
+      const scale = Math.min(
+        1,
+        160 / Math.max(image.naturalWidth, image.naturalHeight),
+      );
+      // Assigning dimensions resets the canvas, including its origin-clean flag.
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      try {
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", 0.7);
+        if (!data.startsWith("data:image/jpeg;base64,")) continue;
+        const attr = ` data-cubby-thumbnail="${data}"`;
+        const cost = wireBytes(attr);
+        if (cost > remaining) continue;
+        chunks[index] = chunks[index]!.slice(0, -1) + attr + ">";
+        remaining -= cost;
+      } catch {
+        // Cross-origin pixels without CORS taint the canvas. Keep the image markup.
+      }
+    }
+  }
+  function writeVariant(select: HTMLSelectElement): boolean {
+    const name = [select.getAttribute("aria-label"), select.name].find(
+      (label) =>
+        label &&
+        /^(?:variant|size|colou?r|style|finish|pattern|material|options\[(?:size|colou?r|style|finish|pattern|material)\])$/iu.test(
+          label,
+        ),
+    );
+    if (!name) return true;
+    const labels = Array.from(select.selectedOptions)
+      .filter(
+        (option) =>
+          !option.closest('[hidden], [aria-hidden="true"]') &&
+          getComputedStyle(option).display !== "none",
+      )
+      .map((option) => safeLabel(option.label))
+      .filter(Boolean);
+    if (!labels.length) return true;
+    const options = labels.map(
+      (label) => `<option selected>${escape(label)}</option>`,
+    );
+    return append(
+      `<select aria-label="${name}"${select.multiple ? " multiple" : ""}>${options.join("")}</select>`,
+    );
+  }
   function write(node: Node, depth: number): boolean {
     if (depth > 128) return false;
     if (node.nodeType === Node.TEXT_NODE) {
       const value = node.nodeValue ?? "";
       if (value.length > byteBudget - bytes) return false;
-      const scrubbed = value
-        .replace(/https?:\/\/[^\s<>"']+/giu, (url) => safeHref(url) ?? "[link]")
-        .replace(
-          /\b(?:authorization|bearer|password|passwd|csrf[-_]?token|(?:access|refresh|session|api)[-_ ]?(?:token|key))["']?(?:\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|\S+)/giu,
-          "[redacted]",
-        );
-      return append(escape(scrubbed));
+      return append(escape(scrubText(value)));
     }
     if (!(node instanceof HTMLElement)) return true;
     const tag = node.localName;
@@ -115,6 +232,9 @@ export function readCorpusHtml(
     )
       return true;
 
+    if (node instanceof HTMLImageElement) return writeImage(node);
+    if (node instanceof HTMLSelectElement) return writeVariant(node);
+
     const keep = markup.has(tag);
     if (keep) {
       let attrs = "";
@@ -128,6 +248,18 @@ export function readCorpusHtml(
           const span = node.getAttribute(name);
           if (span && /^\d{1,3}$/u.test(span)) attrs += ` ${name}="${span}"`;
         }
+        const label = safeLabel(node.getAttribute("data-label"));
+        if (label) attrs += ` data-label="${escape(label)}"`;
+      }
+      if (tag === "time") {
+        const datetime = node.getAttribute("datetime");
+        if (
+          datetime &&
+          /^(?:\d{4}-\d{2}(?:-\d{2})?|\d{4}-W\d{2}|\d{2}-\d{2}|\d{4}|(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)$/u.test(
+            datetime,
+          )
+        )
+          attrs += ` datetime="${datetime}"`;
       }
       if (!append(`<${tag}${attrs}>`)) return false;
     }
@@ -149,5 +281,6 @@ export function readCorpusHtml(
     !append("</body></html>")
   )
     return { error: "oversize" };
+  addThumbnails();
   return { html: chunks.join("") };
 }
