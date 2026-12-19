@@ -100,7 +100,7 @@ export function LiveReadout({
       >
         <span
           className={cn(
-            "font-mono font-semibold text-foreground-strong tabular-nums",
+            "font-mono font-normal text-foreground-strong tabular-nums",
             size === "hero"
               ? "text-2xl leading-tight tracking-[-0.02em]"
               : "text-base leading-snug",

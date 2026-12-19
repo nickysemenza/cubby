@@ -23,7 +23,7 @@ describe("purchase reconciliation statuses", () => {
       />,
     );
 
-    const label = screen.getByText("Refund-adjusted -$127.10");
+    const label = screen.getByText("Refund-adjusted −$127.10");
     const pill = label.closest("[data-enum-role]");
     expect(pill).toHaveAttribute("data-enum-role", "status");
     // A done stage: StateBadge's unfilled positive treatment, never the
@@ -44,7 +44,7 @@ describe("purchase reconciliation statuses", () => {
       />,
     );
 
-    const label = screen.getByText("Needs review -$127.10");
+    const label = screen.getByText("Needs review −$127.10");
     expect(label.closest("[data-enum-role]")).toHaveClass("bg-signal");
   });
 

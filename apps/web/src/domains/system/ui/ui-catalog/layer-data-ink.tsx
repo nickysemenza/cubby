@@ -27,7 +27,6 @@ import {
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
-import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
 import {
   CurrencyTooltip,
   CurrencyValue,
@@ -49,12 +48,9 @@ import {
   DualCostSummaryInline,
 } from "~/ui/data-ink/dual-cost-display";
 import { EChart } from "~/ui/data-ink/echarts";
+import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
-import {
-  CategoryDonut,
-  RankedBarBreakdown,
-  SpendTrend,
-} from "~/ui/data-ink/kit";
+import { RankedBarBreakdown, SpendTrend } from "~/ui/data-ink/kit";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { HierarchicalSheet } from "~/ui/data-ink/matrix/hierarchical-sheet";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
@@ -77,17 +73,22 @@ import {
   QuantityDisplay,
   UnitSystemSwitch,
 } from "~/ui/data-ink/quantity-display";
+import {
+  RangePillCell,
+  RangePillScaleHeader,
+} from "~/ui/data-ink/range-pill-cell";
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
 import { useSeriesCursor } from "~/ui/data-ink/series-cursor";
 import { SlopeChart } from "~/ui/data-ink/slope-chart";
-import { PeriodBars, SparkBars } from "~/ui/data-ink/spark-bars";
 import {
-  EChartRangePill,
   EChartBulletBar,
-  EChartSparkLine,
+  EChartRangePill,
   EChartSparkBars,
+  EChartSparkLine,
+  PeriodBars,
+  SparkBars,
+  SparkLine,
 } from "~/ui/data-ink/spark-echarts";
-import { SparkLine } from "~/ui/data-ink/spark-line";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
 import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
@@ -849,19 +850,6 @@ function ChartKitSpecimen() {
   const rows = chartRows(f);
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <CategoryDonut
-        title="Category donut"
-        data={rows.map((row) => ({
-          id: row.key,
-          label: String(row.label),
-          value: row.value ?? 0,
-          color: row.color ?? "var(--chart-1)",
-        }))}
-        centerValue={rows.reduce((sum, row) => sum + (row.value ?? 0), 0)}
-        centerLabel="Total"
-        emptyIcon={ItemIcon}
-        emptyTitle="No spend"
-      />
       <RankedBarBreakdown
         title="Ranked bars"
         data={rows.map((row) => ({
@@ -873,24 +861,22 @@ function ChartKitSpecimen() {
         emptyIcon={ItemIcon}
         emptyTitle="No spend"
       />
-      <div className="lg:col-span-2">
-        <SpendTrend
-          title="Spend trend"
-          rows={rows}
-          rowsLabel="Spend by month"
-          data={[
-            {
-              id: "spend",
-              data: [
-                { x: "Aug", y: 380 },
-                { x: "Sep", y: 512 },
-                { x: "Oct", y: 441 },
-                { x: "Nov", y: 598 },
-              ],
-            },
-          ]}
-        />
-      </div>
+      <SpendTrend
+        title="Spend trend"
+        rows={rows}
+        rowsLabel="Spend by month"
+        data={[
+          {
+            id: "spend",
+            data: [
+              { x: "Aug", y: 380 },
+              { x: "Sep", y: 512 },
+              { x: "Oct", y: 441 },
+              { x: "Nov", y: 598 },
+            ],
+          },
+        ]}
+      />
     </div>
   );
 }
@@ -1038,6 +1024,30 @@ function SparkBarsSpecimen() {
         value={52}
         label="52, usual range 24 to 60"
       />
+      <div className="w-40">
+        <InlineSparkCell
+          value="98.4%"
+          label="7-day completion"
+          values={[92, 95, 96, 94, 97, 98, 98.4]}
+        />
+      </div>
+      <div className="flex flex-col items-end gap-1">
+        <RangePillScaleHeader title="Transit" minLabel="0d" maxLabel="14d" />
+        <RangePillCell
+          label="4.5d · p90 11d"
+          pill={
+            <EChartRangePill
+              min={0}
+              max={14}
+              low={2}
+              high={11}
+              p50={4.5}
+              value={4.5}
+              label="Median 4.5 days, p90 11 days"
+            />
+          }
+        />
+      </div>
     </Demo>
   );
 }
@@ -1154,32 +1164,6 @@ function NutritionBarsSpecimen() {
         basisLabel="per serving"
       />
     </div>
-  );
-}
-
-const MONTHS = ["Sep", "Oct", "Nov"].map((month) => ({
-  key: month,
-  data: month,
-}));
-const CATEGORY_ROWS = [
-  { key: "groceries", data: { label: "Groceries", values: [380, 412, 455] } },
-  { key: "household", data: { label: "Household", values: [96, null, 128] } },
-];
-
-function CrossTabTableSpecimen() {
-  return (
-    <CrossTabTable
-      cornerLabel="Category"
-      caption="Spend by month"
-      columns={MONTHS}
-      rows={CATEGORY_ROWS}
-      renderColumnHeader={(column) => column.data}
-      renderRowHeader={(row) => row.data.label}
-      renderCell={(row, column) => {
-        const value = row.data.values[MONTHS.indexOf(column)];
-        return value == null ? null : <CurrencyValue value={value} />;
-      }}
-    />
   );
 }
 
@@ -1897,7 +1881,6 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "spark-bars": SparkBarsSpecimen,
   "meter-bar": MeterBarSpecimen,
   "nutrition-bars": NutritionBarsSpecimen,
-  "cross-tab-table": CrossTabTableSpecimen,
   "hierarchical-sheet": HierarchicalSheetSpecimen,
   "relational-matrix": RelationalMatrixSpecimen,
   "dependency-graph": DependencyGraphSpecimen,

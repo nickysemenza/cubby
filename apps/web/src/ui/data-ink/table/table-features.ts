@@ -129,7 +129,7 @@ function withUnpagedDefault<TOptions extends PaginationOptions>(
 
 /** An unpaged table has no pages to step through, so it shows no pager. */
 export function isUnpaged(pageSize: number): boolean {
-  return pageSize === UNPAGED.pageSize;
+  return pageSize >= UNPAGED.pageSize;
 }
 
 type StructuralTableState = ReturnType<

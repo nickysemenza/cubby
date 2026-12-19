@@ -31,7 +31,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { ChartRows } from "~/ui/data-ink/chart-card";
-import { PeriodBars } from "~/ui/data-ink/spark-bars";
+import { PeriodBars } from "~/ui/data-ink/spark-echarts";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {

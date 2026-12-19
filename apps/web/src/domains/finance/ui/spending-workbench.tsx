@@ -56,7 +56,11 @@ import {
 } from "~/domains/plot/ui/use-analytics-window";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
-import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
+import {
+  resolvePartyColorVar,
+  resolvePlotSeriesStyle,
+  useChartTokens,
+} from "~/lib/chart-theme";
 import { shiftPlainDate } from "~/lib/household-date";
 import {
   formatCount,
@@ -90,6 +94,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -1945,6 +1950,116 @@ function SpendingYtdTab({
   );
 }
 
+function ShareBreakdownCard({
+  data,
+  title,
+  subtitle,
+  emptyLabel,
+  usePartyColors = false,
+  onInspect,
+}: {
+  data: PlotQueryOutput;
+  title: string;
+  subtitle: string;
+  emptyLabel: string;
+  usePartyColors?: boolean;
+  onInspect: (target: PlotInspectTarget) => void;
+}) {
+  const tokens = useChartTokens();
+  const formatCentsFixed = (cents: number) =>
+    formatCurrency(cents / 100, 2, { fixedCents: true });
+  const { plotted } = splitRollupSeries(data.series);
+  const positive = plotted
+    .filter((s) => (s.total ?? 0) > 0)
+    .toSorted((a, b) => (b.total ?? 0) - (a.total ?? 0));
+  const grandTotal = positive.reduce((sum, s) => sum + (s.total ?? 0), 0);
+  const memberRankById = new Map<string, number>();
+  if (usePartyColors) {
+    const members = positive
+      .filter(
+        (s) =>
+          s.role !== "unresolved" &&
+          s.breakdownKey !== "household" &&
+          !/^household$/i.test(seriesDisplayLabel(s)),
+      )
+      .toSorted((a, b) =>
+        seriesDisplayLabel(a).localeCompare(seriesDisplayLabel(b)),
+      );
+    for (const [idx, member] of members.entries()) {
+      memberRankById.set(member.id, idx);
+    }
+  }
+  const rows: ChartRowsDatum[] = [];
+  for (const s of positive) {
+    const value = s.total ?? 0;
+    const style = resolvePlotSeriesStyle(s, tokens);
+    let color = style.color;
+    if (usePartyColors) {
+      if (s.role === "unresolved") {
+        color = resolvePartyColorVar("unattributed", 0);
+      } else if (
+        s.breakdownKey === "household" ||
+        /^household$/i.test(seriesDisplayLabel(s))
+      ) {
+        color = resolvePartyColorVar("household", 0);
+      } else {
+        color = resolvePartyColorVar("member", memberRankById.get(s.id) ?? 0);
+      }
+    }
+    const shareText = grandTotal > 0 ? formatPercent(value / grandTotal) : null;
+    const sampleText =
+      s.count !== null ? formatSeriesSampleCount(s, s.count) : null;
+    rows.push({
+      key: s.id,
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <span>{seriesDisplayLabel(s)}</span>
+          <PlotSeriesRoleBadge series={s} />
+        </span>
+      ),
+      value,
+      color,
+      pattern: style.pattern ?? undefined,
+      detail: [shareText, sampleText].filter(Boolean).join(" · ") || undefined,
+      onSelect: s.drill
+        ? () =>
+            onInspect({
+              series: s,
+              bucketIndex: null,
+              bucket: null,
+              value,
+              buckets: data.buckets,
+            })
+        : undefined,
+    });
+  }
+  return (
+    <ChartCard
+      eyebrow={title}
+      hero={formatCentsFixed(grandTotal)}
+      meta={subtitle}
+      rows={rows}
+      rowsLabel={title}
+      formatValue={formatCentsFixed}
+      total={null}
+      hideRowsToggle
+    >
+      {rows.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          {emptyLabel}
+        </p>
+      ) : (
+        <ChartRows
+          label={title}
+          rows={rows}
+          formatValue={formatCentsFixed}
+          total={null}
+        />
+      )}
+    </ChartCard>
+  );
+}
+
 function SpendingDistributionTab({
   role,
   effectiveHouseholdSplit,
@@ -1991,9 +2106,8 @@ function SpendingDistributionTab({
             error={partyError}
           />
         ) : partyData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={partyData}
-            layout="donut"
             title={
               role === "funder"
                 ? "Funder share"
@@ -2001,9 +2115,9 @@ function SpendingDistributionTab({
                   ? "Effective personal share"
                   : "Attribution share"
             }
-            subtitle="Share of positive net spend · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Share of positive net spend · click a row to inspect"
+            emptyLabel="No positive attributed spend in this window."
+            usePartyColors
             onInspect={onInspectParty}
           />
         ) : (
@@ -2012,13 +2126,11 @@ function SpendingDistributionTab({
         {heroError ? (
           <QueryErrorSheet label="category distribution" error={heroError} />
         ) : heroData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={heroData}
-            layout="donut"
             title="Category share"
-            subtitle="Share of positive net spend · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Share of positive net spend · click a row to inspect"
+            emptyLabel="No positive category spend in this window."
             onInspect={onInspectHero}
           />
         ) : (
@@ -2030,13 +2142,11 @@ function SpendingDistributionTab({
             error={costTypeError}
           />
         ) : costTypeData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={costTypeData}
-            layout="donut"
             title="Cost type share"
-            subtitle="Materials, tools, and services · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Materials, tools, and services · click a row to inspect"
+            emptyLabel="No positive cost type spend in this window."
             onInspect={onInspectCostType}
           />
         ) : (
@@ -2160,7 +2270,9 @@ function SpendingVendorsTab({
       >
         <ChartRows
           label="Top vendors by net spend"
-          formatValue={(val) => formatPlotValue(val, "currency_cents")}
+          formatValue={(val) =>
+            formatCurrency(val / 100, 2, { fixedCents: true })
+          }
           total={null}
           rows={[...vendorView.named, ...vendorView.gaps].map(
             (s): ChartRowsDatum => {
@@ -2306,7 +2418,9 @@ function SpendingProjectsTab({
       >
         <ChartRows
           label="Projects by net spend"
-          formatValue={(val) => formatPlotValue(val, "currency_cents")}
+          formatValue={(val) =>
+            formatCurrency(val / 100, 2, { fixedCents: true })
+          }
           total={null}
           rows={[...projectView.named, ...projectView.gaps].map(
             (s): ChartRowsDatum => {
@@ -2553,6 +2667,39 @@ function SpendingCategoryTable({
         : "text-muted-foreground";
   const formatAlignedCents = (cents: number | null) =>
     cents === null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
+  const totals = useMemo(() => {
+    let windowCents = 0;
+    let hasWindow = false;
+    let periodCents = 0;
+    let hasPeriod = false;
+    let compareCents = 0;
+    let hasCompare = false;
+    for (const s of series) {
+      if (s.total !== null) {
+        windowCents += s.total;
+        hasWindow = true;
+      }
+      const periodVal = bucket ? (s.values[at] ?? null) : null;
+      if (periodVal !== null) {
+        periodCents += periodVal;
+        hasPeriod = true;
+      }
+      if (s.compareTotal !== null) {
+        compareCents += s.compareTotal;
+        hasCompare = true;
+      }
+    }
+    return {
+      window: hasWindow ? windowCents : null,
+      period: hasPeriod ? periodCents : null,
+      compare: hasCompare ? compareCents : null,
+    };
+  }, [series, bucket, at]);
+  const totalDelta = formatPlotDelta(
+    totals.window,
+    totals.compare,
+    "currency_cents",
+  );
   return (
     <Panel tone="default" flush className="overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline px-4 py-3">
@@ -2732,6 +2879,38 @@ function SpendingCategoryTable({
               );
             })}
           </TableBody>
+          {series.length > 0 ? (
+            <TableFooter>
+              <TableRow>
+                <TableCell className="sticky left-0 z-10 bg-well font-semibold text-foreground-strong">
+                  Total
+                </TableCell>
+                <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+                  {formatAlignedCents(totals.window)}
+                </TableCell>
+                <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+                  {formatAlignedCents(totals.period)}
+                </TableCell>
+                {compare !== "none" ? (
+                  <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
+                    {totalDelta ? (
+                      <span className={deltaClass(totalDelta.direction)}>
+                        {totalDelta.text}
+                        {totalDelta.pctText ? ` (${totalDelta.pctText})` : ""}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
+                ) : null}
+                <TableCell className="text-right font-mono text-xs font-semibold text-muted-foreground tabular-nums">
+                  {positiveDenominator > 0 ? "100%" : "—"}
+                </TableCell>
+                <TableCell />
+                <TableCell />
+              </TableRow>
+            </TableFooter>
+          ) : null}
         </Table>
       </div>
     </Panel>

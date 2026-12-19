@@ -24,7 +24,11 @@ import RTable from "~/entity/table/table";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { formatExactCurrency } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
+
+/** Round dollar charge totals to integer cents so IEEE-754 sums never leak extra digits. */
+const formatChargeCurrency = (value: number): string =>
+  formatCurrency(Math.round(value * 100) / 100, 2, { fixedCents: true });
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
@@ -907,7 +911,7 @@ function CellInspector({
           [
             "Charges without an order",
             row.unallocatedCharges.count
-              ? `${countLabel(row.unallocatedCharges.count, "charge")} · ${formatExactCurrency(row.unallocatedCharges.amount)}`
+              ? `${countLabel(row.unallocatedCharges.count, "charge")} · ${formatChargeCurrency(row.unallocatedCharges.amount)}`
               : "None",
           ],
           [
@@ -1115,7 +1119,7 @@ function MerchantsInspector({
                 <span className="font-medium">{row.merchant}</span>
                 <span className="font-mono tabular-nums">
                   {countLabel(row.charges, "charge")} ·{" "}
-                  {formatExactCurrency(row.amount)}
+                  {formatChargeCurrency(row.amount)}
                 </span>
                 <Badge variant="outline">{mailCoverageLabel(row.state)}</Badge>
                 {row.runId ? (
@@ -1165,16 +1169,16 @@ function CoverageSummary({
   const withVendor = rows.reduce(
     (total, row) => ({
       count: total.count + row.unallocatedCharges.count,
-      amount: total.amount + row.unallocatedCharges.amount,
+      cents: total.cents + Math.round(row.unallocatedCharges.amount * 100),
     }),
-    { count: 0, amount: 0 },
+    { count: 0, cents: 0 },
   );
   const withoutVendor = merchants.reduce(
     (total, entry) => ({
       count: total.count + entry.charges,
-      amount: total.amount + entry.amount,
+      cents: total.cents + Math.round(entry.amount * 100),
     }),
-    { count: 0, amount: 0 },
+    { count: 0, cents: 0 },
   );
   const charges = withVendor.count + withoutVendor.count;
   return (
@@ -1183,7 +1187,13 @@ function CoverageSummary({
         {charges ? (
           <>
             <span className="font-mono font-semibold tabular-nums">
-              {formatExactCurrency(withVendor.amount + withoutVendor.amount)}
+              {formatCurrency(
+                (withVendor.cents + withoutVendor.cents) / 100,
+                2,
+                {
+                  fixedCents: true,
+                },
+              )}
             </span>{" "}
             in {countLabel(charges, "charge")} has no order.
           </>
@@ -1197,7 +1207,7 @@ function CoverageSummary({
             Charges with a Vendor
             <StatusText tone="warning" className="font-mono tabular-nums">
               {countLabel(withVendor.count, "charge")} ·{" "}
-              {formatExactCurrency(withVendor.amount)}
+              {formatCurrency(withVendor.cents / 100, 2, { fixedCents: true })}
             </StatusText>
           </Button>
         ) : null}
@@ -1409,7 +1419,7 @@ function CoverageTable({
             cell: ({ row: { original: row } }) =>
               row.unallocatedCharges.count ? (
                 <StatusText tone="warning" className="whitespace-nowrap">
-                  {formatExactCurrency(row.unallocatedCharges.amount)} ·{" "}
+                  {formatChargeCurrency(row.unallocatedCharges.amount)} ·{" "}
                   {row.unallocatedCharges.count}
                 </StatusText>
               ) : (

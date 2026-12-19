@@ -7,7 +7,7 @@ description: Orchard colors and Ink density for shared web surfaces, controls, a
 
 ## Overview
 
-Cubby uses Orchard colors and Ink density. Shared colors come from the same light and dark palette on web, Apple, and Chrome. Desktop layouts use compact spacing. Touch layouts keep larger targets.
+Cubby uses Orchard colors and Ink density. Shared colors come from the same light and dark palette on web, Apple, and Chrome. Desktop layouts use compact spacing. Touch layouts keep larger targets. Canonical visualization, financial-table, typography, contrast, interaction, motion, and writing references live in [Gold standards](../../docs/guide/gold-standards.md).
 
 - **One token source.** `packages/design-tokens/tokens.json` generates `packages/design-tokens/brand.css` (web/Chrome), `packages/design-tokens/inline-css.json` (inlined with `packages/design-tokens/orchard.css` into MCP Apps), and Apple `Assets.xcassets` / `CubbyMetrics.swift`. Shared surface/pill/domain/image-well primitives live in `packages/design-tokens/orchard.css` and are consumed by web (`apps/web/src/styles.css`), Chrome (`apps/chrome`), and MCP Apps (`apps/web/src/server/mcp/entity-preview.html`). Change `tokens.json`, `orchard.css`, or `styles.css`, never generated files.
 - **Appearance.** `data-theme` on `<html>` holds the resolved scheme (`system` / `light` / `dark`, see `lib/hooks/use-appearance`). Components bind semantic tokens; Tailwind `dark:` variants are banned everywhere, including `ui/primitives/**` (`cubby/no-dark-variant`).

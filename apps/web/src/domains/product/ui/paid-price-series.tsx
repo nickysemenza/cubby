@@ -19,8 +19,7 @@ import {
   useSeriesCursor,
   type SeriesCursor,
 } from "~/ui/data-ink/series-cursor";
-import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
-import { SparkLine } from "~/ui/data-ink/spark-line";
+import { EChartRangePill, SparkLine } from "~/ui/data-ink/spark-echarts";
 import { SearchField } from "~/ui/forms/search-field";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";

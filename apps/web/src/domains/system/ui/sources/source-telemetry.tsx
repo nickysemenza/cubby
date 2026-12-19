@@ -3,13 +3,11 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-
 import {
-  TelemetryKey,
-  TelemetryPeriodChart,
-  telemetryAxes,
-  telemetryDelta,
-} from "../telemetry-period-chart";
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
+import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 
 type Data = NonNullable<SourcesOverview["data"]>;
 const CONNECTORS = [
@@ -89,12 +87,30 @@ export function SourceTelemetry({
     ),
   });
   if (!periods.length) return null;
+  const tableRows: ChartRowsDatum[] = periods.map((period, index) => {
+    const dayRows = receiptsByDay[index] ?? [];
+    const gates = GATES.map(({ id, label }) => {
+      const val = sumMetric(dayRows, id);
+      return val === null ? null : `${formatCount(val)} ${label.toLowerCase()}`;
+    }).filter(Boolean);
+    return {
+      key: period,
+      label: `${formatCalendarDay(period, "dateShort")} UTC`,
+      value: sumMetric(dayRows, "receipts"),
+      color: "var(--chart-1)",
+      detail: [gates.join(" · "), index === last ? "partial" : null]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  });
   return (
-    <TelemetryPeriodChart
+    <PeriodChart
       title="Sync receipts & provider gates · 7d UTC"
+      ariaLabel="Sync receipts & provider gates · 7d UTC"
       sharedCursor
+      chartClassName="h-72"
       delta={(index) =>
-        telemetryDelta(
+        periodDelta(
           sumMetric(receiptsByDay[index] ?? [], "receipts"),
           sumMetric(receiptsByDay[index - 1] ?? [], "receipts"),
           "receipts vs prior day",
@@ -103,24 +119,32 @@ export function SourceTelemetry({
       periods={periods}
       partialIndexes={[last]}
       formatPeriod={(day) => `${formatCalendarDay(day, "dateShort")} UTC`}
+      formatAxisLabel={(day) => formatCalendarDay(day, "dateShort")}
       summary={display(receiptRows)}
       describe={(index) => display(receiptsByDay[index] ?? [])}
-      legend={[
-        ...[...CONNECTORS, ...GATES].map(({ id, label, color }) => (
-          <TelemetryKey key={id} color={color}>
-            {label}
-          </TelemetryKey>
-        )),
-        <span key="coverage">
-          Gate counts reflect connectors that record them.
-        </span>,
-      ]}
-      option={{
-        ...telemetryAxes(tokens, periods, (day) =>
-          formatCalendarDay(day, "dateShort"),
-        ),
-        series: [
-          ...CONNECTORS.map(({ id, label, color }) =>
+      rows={tableRows}
+      rowsLabel="Daily sync receipts and provider gate counts"
+      formatValue={(value) => formatCount(value)}
+      total={sumMetric(receiptRows, "receipts")}
+      totalLabel="Total receipts"
+      caption="Gate counts reflect connectors that record them."
+      legend={
+        <ChartInlineLegend
+          className="pt-0"
+          items={[...CONNECTORS, ...GATES].map(({ id, label, color }) => ({
+            key: id,
+            label,
+            color,
+          }))}
+        />
+      }
+      panels={[
+        {
+          id: "receipts",
+          label: "Sync receipts by connector",
+          height: 1.3,
+          yAxis: { min: 0, splitNumber: 3 },
+          series: CONNECTORS.map(({ id, label, color }) =>
             bar(
               id,
               label,
@@ -133,7 +157,13 @@ export function SourceTelemetry({
               ),
             ),
           ),
-          ...GATES.map(({ id, label, color }) =>
+        },
+        {
+          id: "gates",
+          label: "Provider gate counts",
+          height: 1,
+          yAxis: { min: 0, minInterval: 1, splitNumber: 2 },
+          series: GATES.map(({ id, label, color }) =>
             bar(
               id,
               label,
@@ -142,8 +172,8 @@ export function SourceTelemetry({
               receiptsByDay.map((rows) => sumMetric(rows, id)),
             ),
           ),
-        ],
-      }}
+        },
+      ]}
     />
   );
 }

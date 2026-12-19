@@ -7,6 +7,7 @@ import { cn } from "cn";
 
 import { formatPlotValue } from "~/domains/plot/ui/plot-format";
 import { seriesDisplayLabel } from "~/domains/plot/ui/plot-legend";
+import { resolvePartyColorVar } from "~/lib/chart-theme";
 import { formatPercent } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
@@ -27,29 +28,6 @@ export interface SpendingPartySummary {
   colorVar: string;
   totalCents: number;
   isUnresolved: boolean;
-}
-
-const MEMBER_SERIES_VARS = [
-  "var(--series-3)",
-  "var(--category-7)",
-  "var(--series-6)",
-  "var(--series-5)",
-  "var(--series-2)",
-] as const;
-
-/**
- * Deterministic Orchard token palette per LedgerParty:
- * Household anchors on Cobalt (`--series-1`), members step through Orchid,
- * Cerulean, Marigold, Crimson (never colliding with emerald positive,
- * crimson destructive alerts, or persimmon signal).
- */
-function resolvePartyColorVar(
-  kind: LedgerPartyKind | "unattributed",
-  memberIndex: number,
-): string {
-  if (kind === "household") return "var(--series-1)";
-  if (kind === "unattributed") return "var(--chart-gap)";
-  return MEMBER_SERIES_VARS[memberIndex % MEMBER_SERIES_VARS.length]!;
 }
 
 /**
@@ -133,7 +111,7 @@ export function buildSpendingParties({
       key: s.breakdownKey,
       label: seriesDisplayLabel(s),
       kind: "unattributed",
-      colorVar: "var(--chart-gap)",
+      colorVar: resolvePartyColorVar("unattributed", 0),
       totalCents: s.total ?? 0,
       isUnresolved: true,
     });

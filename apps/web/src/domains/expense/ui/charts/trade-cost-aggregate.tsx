@@ -21,9 +21,7 @@ import {
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
-import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
 import { EChart } from "~/ui/data-ink/echarts";
-import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 import {
   cellMono,
@@ -31,6 +29,11 @@ import {
   emptyCell,
   totalCell,
 } from "~/ui/data-ink/matrix-chrome";
+import type { FlattenedMatrixRow } from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  RelationalMatrix,
+  type RelationalMatrixColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { PurchasesIcon } from "~/ui/icons/purchases.gen";
@@ -47,12 +50,15 @@ const tradeLabel = (trade: Trade | null) =>
   trade === null ? "Unassigned trade" : TRADE_LABELS[trade];
 
 /** Column key is the cost type itself, so cells index `row.cells` directly. */
-const COLUMNS: CrossTabColumn<CostType>[] = COST_KEYS.map((key) => ({
+const COLUMNS: RelationalMatrixColumn<CostType>[] = COST_KEYS.map((key) => ({
   key,
+  exportLabel: capitalize(key),
   data: key,
 }));
 
-const PINNED = [{ key: "total", label: "Total", className: totalCell }];
+function formatUnitlessCurrency(value: number): string {
+  return formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
+}
 
 /**
  * `expense.analytics`'s `tradeCostMatrix` is already one row per trade×costType
@@ -266,91 +272,118 @@ export function TradeCostMatrixAggregate({
     "block w-full text-right hover:ring-1 hover:ring-primary/40 hover:ring-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
   const activeCellRing = "ring-2 ring-primary ring-inset";
 
+  const matrixRows: FlattenedMatrixRow<(typeof rows)[number]>[] = rows.map(
+    (row) => ({
+      id: row.trade ?? UNASSIGNED_TRADE_KEY,
+      depth: 0,
+      hasChildren: false,
+      childCount: 0,
+      expanded: false,
+      matched: true,
+      data: row,
+    }),
+  );
+
   return (
-    <CrossTabTable
+    <RelationalMatrix
       cornerLabel="Trade"
       columns={COLUMNS}
-      rows={rows.map((row) => ({
-        key: row.trade ?? UNASSIGNED_TRADE_KEY,
-        data: row,
-      }))}
-      pinned={PINNED}
+      rows={matrixRows}
+      rowIndent={false}
+      columnHeaderLayout="horizontal"
+      hideToolbar
       bareCells={Boolean(onCellClick)}
+      trailingColumns={[
+        {
+          key: "total",
+          header: "Total ($)",
+          align: "right",
+          cellClassName: totalCell,
+          exportValue: (row) => formatCurrency(row.data.total, 2),
+          cell: ({ data: row }) => {
+            const trade = row.trade;
+            const label = formatUnitlessCurrency(row.total);
+            return onCellClick && trade !== null ? (
+              <button
+                type="button"
+                onClick={() => onCellClick(trade, null)}
+                title={formatCurrency(row.total, 2)}
+                className={cn(
+                  cellMono,
+                  totalCell,
+                  interactiveCell,
+                  isActive(trade, null) && activeCellRing,
+                )}
+              >
+                {label}
+              </button>
+            ) : (
+              <span className={cn(cellMono, totalCell, "block")}>{label}</span>
+            );
+          },
+        },
+      ]}
       footer={[
         {
           key: "total",
-          label: "Total",
+          label: "Total ($)",
           cellClassName: "font-semibold text-primary",
           cell: (key) => {
             const costType = costTypeForKey(key);
-            return formatCurrency(costType ? columnTotals[costType] : 0, 2, {
-              fixedCents: true,
-            });
+            return formatUnitlessCurrency(
+              costType ? columnTotals[costType] : 0,
+            );
           },
-          pinnedCell: () => formatCurrency(grandTotal, 2, { fixedCents: true }),
+          pinnedCell: () => formatUnitlessCurrency(grandTotal),
         },
       ]}
       renderColumnHeader={({ key }) => capitalize(key)}
+      getRowExportLabel={({ data: row }) => tradeLabel(row.trade)}
       renderRowHeader={({ data: row }) => tradeLabel(row.trade)}
-      cellTitle={({ data: row }, { key }) => {
+      getCell={({ data: row }, { key }) => {
+        const trade = row.trade;
         const costType = costTypeForKey(key);
         const value = costType ? row.cells[costType] : 0;
-        return value !== 0 ? formatCurrency(value, 2) : undefined;
-      }}
-      cellClassName={({ data: row }, { key }) => {
-        const costType = costTypeForKey(key);
-        const value = costType ? row.cells[costType] : 0;
-        return value === 0
+        const isZero = value === 0;
+        const label = isZero ? EMPTY_MARK : formatUnitlessCurrency(value);
+        const heat = isZero
           ? emptyCell
-          : HEAT_CLASSES[heatBucket(value, maxCell)];
-      }}
-      renderCell={({ data: row }, { key }) => {
-        const trade = row.trade;
-        const costType = costTypeForKey(key);
-        const value = costType ? row.cells[costType] : 0;
-        const label =
-          value !== 0
-            ? formatCurrency(value, 2, { fixedCents: true })
-            : EMPTY_MARK;
-        if (!onCellClick || trade === null) return label;
-        const heat =
-          value === 0 ? emptyCell : HEAT_CLASSES[heatBucket(value, maxCell)];
-        return (
-          <button
-            type="button"
-            onClick={() => {
-              onCellClick(trade, costType ?? null);
-            }}
-            title={value !== 0 ? formatCurrency(value, 2) : undefined}
-            className={cn(
-              cellMono,
-              heat,
-              interactiveCell,
-              isActive(trade, costType ?? null) && activeCellRing,
-            )}
-          >
-            {label}
-          </button>
-        );
-      }}
-      renderPinnedCell={({ data: row }) => {
-        const trade = row.trade;
-        return onCellClick && trade !== null ? (
-          <button
-            type="button"
-            onClick={() => onCellClick(trade, null)}
-            className={cn(
-              cellMono,
-              totalCell,
-              interactiveCell,
-              isActive(trade, null) && activeCellRing,
-            )}
-          >
-            {formatCurrency(row.total)}
-          </button>
-        ) : (
-          formatCurrency(row.total)
-        );
+          : value < 0
+            ? "bg-positive-surface text-positive font-medium"
+            : HEAT_CLASSES[heatBucket(value, maxCell)];
+
+        if (!onCellClick || trade === null) {
+          return {
+            numericValue: isZero ? null : value,
+            exportText: isZero ? "" : formatCurrency(value, 2),
+            title: isZero ? undefined : formatCurrency(value, 2),
+            className: cn(cellMono, heat),
+            content: label,
+          };
+        }
+
+        return {
+          numericValue: isZero ? null : value,
+          exportText: isZero ? "" : formatCurrency(value, 2),
+          className: heat,
+          content: (
+            <button
+              type="button"
+              onClick={() => {
+                onCellClick(trade, costType ?? null);
+              }}
+              title={isZero ? undefined : formatCurrency(value, 2)}
+              className={cn(
+                cellMono,
+                heat,
+                interactiveCell,
+                isActive(trade, costType ?? null) && activeCellRing,
+              )}
+            >
+              {label}
+            </button>
+          ),
+        };
       }}
     />
   );

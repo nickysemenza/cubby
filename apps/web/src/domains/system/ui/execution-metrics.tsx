@@ -15,8 +15,13 @@ import {
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import {
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
@@ -34,12 +39,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
-
-import {
-  TelemetryKey,
-  TelemetryPeriodChart,
-  telemetryDelta,
-} from "./telemetry-period-chart";
 
 export const executionMetricsQueryOptions = () =>
   ai.executionMetrics.queryOptions(undefined);
@@ -325,9 +324,24 @@ function NeonTimeline({
         No hourly database wake observations in the last 24 hours.
       </p>
     );
+  const tableRows: ChartRowsDatum[] = chartData.map((d, index) => ({
+    key: d.hour,
+    label: `${formatInstant(d.hour, "isoDateTime")} PT`,
+    value: d.daytime + d.quietInteractive + d.quietRoutine,
+    color: d.quietRoutine > 0 ? "var(--destructive)" : "var(--chart-1)",
+    detail: [
+      `${formatCount(d.daytime)} daytime`,
+      `${formatCount(d.quietInteractive)} quiet interactive`,
+      `${formatCount(d.quietRoutine)} quiet routine`,
+      index === chartData.length - 1 ? "partial" : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  }));
   return (
-    <TelemetryPeriodChart
+    <PeriodChart
       title="Neon wakes (24h, Pacific)"
+      ariaLabel="Neon wakes (24h, Pacific)"
       periods={chartData.map((d) => d.hour)}
       partialIndexes={[chartData.length - 1]}
       formatPeriod={(period) => `${formatInstant(period, "isoDateTime")} PT`}
@@ -335,7 +349,7 @@ function NeonTimeline({
       option={option}
       summary={formatCount(sum(timeline.map((d) => d.wakeCount))) + " wakes"}
       delta={(index) =>
-        telemetryDelta(
+        periodDelta(
           timeline[index]?.wakeCount,
           timeline[index - 1]?.wakeCount,
           "wakes vs prior hour",
@@ -357,11 +371,21 @@ function NeonTimeline({
           .filter(Boolean)
           .join(" · ");
       }}
-      legend={wakeKinds.map((k) => (
-        <TelemetryKey key={k.key} color={k.color}>
-          {k.name}
-        </TelemetryKey>
-      ))}
+      rows={tableRows}
+      rowsLabel="Neon wakes by Pacific hour"
+      formatValue={(v) => formatCount(v)}
+      total={sum(timeline.map((d) => d.wakeCount))}
+      totalLabel="Total wakes"
+      legend={
+        <ChartInlineLegend
+          className="pt-0"
+          items={wakeKinds.map((k) => ({
+            key: k.key,
+            label: k.name,
+            color: k.color,
+          }))}
+        />
+      }
     />
   );
 }

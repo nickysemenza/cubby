@@ -136,7 +136,7 @@ describe("entity report", () => {
     );
     expect(trade?.rows).toContainEqual(
       expect.objectContaining({
-        cells: ["other", "$0.00", "$0.00", "-$5.00", "-$5.00", "1"],
+        cells: ["other", "$0.00", "$0.00", "−$5.00", "−$5.00", "1"],
       }),
     );
   });

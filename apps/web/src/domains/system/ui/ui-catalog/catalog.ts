@@ -347,18 +347,17 @@ const SPECIMEN_SPECS = {
     ["visualization", "Visualization states"],
     [
       "spark-bars",
-      "Period bars and sparklines",
+      "Period bars, sparklines, inline spark & range-pill cells",
       {
         files: [
-          "ui/data-ink/spark-bars.tsx",
-          "ui/data-ink/spark-line.tsx",
           "ui/data-ink/spark-echarts.tsx",
+          "ui/data-ink/inline-spark-cell.tsx",
+          "ui/data-ink/range-pill-cell.tsx",
         ],
       },
     ],
     "meter-bar",
     "nutrition-bars",
-    "cross-tab-table",
     [
       "hierarchical-sheet",
       "Hierarchical sheet",
@@ -572,12 +571,9 @@ const SPECIMEN_SPECS = {
     ],
     [
       "spend-charts",
-      "CostTypeDonut and MonthlySpend",
+      "MonthlySpend",
       {
-        sourceFiles: [
-          "domains/expense/ui/charts/cost-type-donut.tsx",
-          "domains/expense/ui/charts/monthly-spend.tsx",
-        ],
+        sourceFiles: ["domains/expense/ui/charts/monthly-spend.tsx"],
       },
     ],
     [

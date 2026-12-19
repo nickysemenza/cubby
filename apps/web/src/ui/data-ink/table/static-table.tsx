@@ -5,6 +5,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -20,8 +21,17 @@ export interface StaticTableColumn<T> {
   width?: string;
   /** Middle-truncates plain string cell outputs with a hover tooltip. */
   truncate?: boolean | "code";
+  /** Horizontal alignment applied to header, body, and footer cells. */
+  align?: "left" | "right";
+  /** Marks numeric columns: right-aligned tabular mono by default. */
+  numeric?: boolean;
+  /** Boundary unit appended once in the column header (e.g. `"$"` -> `Amount ($)`). */
+  unit?: string;
+  /** Optional summary footer cell rendered in `<tfoot>` when any column provides one. */
+  footer?: ReactNode;
   headClassName?: string;
   cellClassName?: string;
+  footerClassName?: string;
   headProps?: ComponentProps<"th">;
   /** Null omits a cell covered by an earlier column's span. */
   cellProps?: (row: T, index: number) => ComponentProps<"td"> | null;
@@ -38,8 +48,11 @@ export function StaticTable<T>({
   containerClassName,
   headClassName,
   cellClassName,
+  footerClassName,
   rowClassName,
   hideHeader = false,
+  stickyFirstColumn = false,
+  maxHeightClassName,
   emptyMessage,
   rowDetail,
   layout,
@@ -53,8 +66,14 @@ export function StaticTable<T>({
   headClassName?: string;
   /** Applied to every body cell, before the column's own. */
   cellClassName?: string;
+  /** Applied to every footer cell when any column defines `footer`. */
+  footerClassName?: string;
   rowClassName?: string | ((row: T, index: number) => string | undefined);
   hideHeader?: boolean;
+  /** Pin column 0 horizontally when wide reporting tables scroll. */
+  stickyFirstColumn?: boolean;
+  /** Optional Tailwind max-height class (e.g. `"max-h-[65vh]"`) with sticky header. */
+  maxHeightClassName?: string;
   emptyMessage?: ReactNode;
   layout?: "content" | "fixed";
   /**
@@ -65,12 +84,21 @@ export function StaticTable<T>({
 }) {
   const visibleColumns = columns.filter((column) => !column.hidden);
   const hasWidths = visibleColumns.some((column) => column.width !== undefined);
+  const hasFooter = visibleColumns.some(
+    (column) => column.footer !== undefined,
+  );
+  const resolvedAlign = (column: StaticTableColumn<T>) =>
+    column.align ?? (column.numeric ? "right" : "left");
+
   return (
     <Table
       {...tableProps}
       layout={layout ?? (hasWidths ? "fixed" : "content")}
       className={className}
-      containerClassName={containerClassName}
+      containerClassName={cn(
+        maxHeightClassName && ["overflow-y-auto", maxHeightClassName],
+        containerClassName,
+      )}
     >
       {hasWidths ? (
         <colgroup>
@@ -83,25 +111,37 @@ export function StaticTable<T>({
         </colgroup>
       ) : null}
       {!hideHeader && (
-        <TableHeader>
+        <TableHeader className={cn(maxHeightClassName && "sticky top-0 z-20")}>
           <TableRow
             className={
               typeof rowClassName === "string" ? rowClassName : undefined
             }
           >
-            {visibleColumns.map((column) => (
-              <TableHead
-                key={column.id}
-                {...column.headProps}
-                className={cn(
-                  headClassName,
-                  column.headClassName,
-                  column.headProps?.className,
-                )}
-              >
-                {column.header}
-              </TableHead>
-            ))}
+            {visibleColumns.map((column, colIdx) => {
+              const align = resolvedAlign(column);
+              return (
+                <TableHead
+                  key={column.id}
+                  {...column.headProps}
+                  className={cn(
+                    align === "right" && "text-right",
+                    stickyFirstColumn &&
+                      colIdx === 0 &&
+                      "sticky left-0 z-30 border-r border-hairline-soft bg-card",
+                    headClassName,
+                    column.headClassName,
+                    column.headProps?.className,
+                  )}
+                >
+                  {column.header}
+                  {column.unit ? (
+                    <span className="ml-1 font-normal text-muted-foreground">
+                      ({column.unit})
+                    </span>
+                  ) : null}
+                </TableHead>
+              );
+            })}
           </TableRow>
         </TableHeader>
       )}
@@ -117,10 +157,11 @@ export function StaticTable<T>({
                     : rowClassName
                 }
               >
-                {visibleColumns.map((column) => {
+                {visibleColumns.map((column, colIdx) => {
                   const props = column.cellProps?.(row, index);
                   if (props === null) return null;
                   const Cell = column.rowHeader ? TableHead : TableCell;
+                  const align = resolvedAlign(column);
                   const rendered = column.cell(row, index);
                   const content =
                     column.truncate && typeof rendered === "string" ? (
@@ -138,6 +179,11 @@ export function StaticTable<T>({
                       scope={column.rowHeader ? "row" : undefined}
                       {...props}
                       className={cn(
+                        align === "right" && "text-right",
+                        column.numeric && "font-mono tabular-nums",
+                        stickyFirstColumn &&
+                          colIdx === 0 &&
+                          "sticky left-0 z-10 border-r border-hairline-soft bg-card",
                         cellClassName,
                         column.cellClassName,
                         props?.className,
@@ -172,6 +218,33 @@ export function StaticTable<T>({
           </TableRow>
         )}
       </TableBody>
+      {hasFooter && (
+        <TableFooter>
+          <TableRow>
+            {visibleColumns.map((column, colIdx) => {
+              const align = resolvedAlign(column);
+              const Cell = column.rowHeader ? TableHead : TableCell;
+              return (
+                <Cell
+                  key={column.id}
+                  scope={column.rowHeader ? "row" : undefined}
+                  className={cn(
+                    align === "right" && "text-right",
+                    column.numeric && "font-mono tabular-nums",
+                    stickyFirstColumn &&
+                      colIdx === 0 &&
+                      "sticky left-0 z-10 border-r border-hairline-soft bg-card",
+                    footerClassName,
+                    column.footerClassName,
+                  )}
+                >
+                  {column.footer ?? null}
+                </Cell>
+              );
+            })}
+          </TableRow>
+        </TableFooter>
+      )}
     </Table>
   );
 }

@@ -8,7 +8,7 @@ import {
   type ChartTokens,
 } from "~/lib/chart-theme";
 
-import type { ValuePolarity } from "./spark-bars";
+import type { ValuePolarity } from "./spark-options";
 
 /** Prefix a figure with + or a true minus sign. Zero stays unsigned. */
 export function signed(value: number, format: (value: number) => string) {

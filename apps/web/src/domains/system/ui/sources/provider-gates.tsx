@@ -75,7 +75,9 @@ export function ProviderGatesPanel({
   const ticking = hasFutureUnblock(gates, useDisplayNow() ?? mountedAt);
   const now = useSecondClock(ticking);
   if (!gates.length) return null;
+  const open = gates.filter((gate) => gate.status === "open");
   const blocked = gates.filter(isBlockedGate);
+  const disconnected = gates.filter((gate) => gate.status === "disconnected");
   const earliest = earliestUnblockMs(gates, now);
   const earliestAt =
     earliest === null ? null : new Date(earliest).toISOString();
@@ -91,11 +93,26 @@ export function ProviderGatesPanel({
           layout="inline"
           facts={[
             {
+              label: "Open gates",
+              value: formatCount(open.length),
+              className: MONO,
+            },
+            {
               label: "Blocked gates",
               value: formatCount(blocked.length),
               className: MONO,
               tone: blocked.length ? "warning" : undefined,
             },
+            ...(disconnected.length > 0
+              ? [
+                  {
+                    label: "Disconnected",
+                    value: formatCount(disconnected.length),
+                    className: MONO,
+                    tone: "muted" as const,
+                  },
+                ]
+              : []),
             {
               label: "Next unblock",
               value:

@@ -478,12 +478,27 @@ function UnifiedCategoryTreeSheet() {
         cell: (row) => (
           <span className="font-mono tabular-nums">
             <CurrencyValue value={row.data.netCents / 100} />
-            {row.data.unpricedCount > 0 ? " + unknown" : ""}
           </span>
         ),
       },
+      ...(nodes.some((node) => node.data.unpricedCount > 0)
+        ? [
+            {
+              id: "unpriced",
+              header: "Unpriced",
+              align: "left" as const,
+              width: "6.5rem",
+              cell: (row: FlattenedMatrixRow<UnifiedCategoryNodeData>) =>
+                row.data.unpricedCount > 0 ? (
+                  <Badge variant="warning" size="xs">
+                    +{formatCount(row.data.unpricedCount)} unpriced
+                  </Badge>
+                ) : null,
+            },
+          ]
+        : []),
     ],
-    [axis, drawer],
+    [axis, drawer, nodes],
   );
 
   return (

@@ -5,7 +5,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { PeriodBars } from "~/ui/data-ink/spark-bars";
+import { PeriodBars } from "~/ui/data-ink/spark-echarts";
 
 import { PaidPriceSeries, PaidPriceCell } from "./paid-price-series";
 

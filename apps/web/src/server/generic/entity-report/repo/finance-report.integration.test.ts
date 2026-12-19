@@ -330,7 +330,7 @@ describe("finance entity reports", () => {
         label: "Verdict",
         value: null,
         format: "text",
-        text: "Needs review -$50",
+        text: "Needs review −$50",
         tone: "warning",
       },
     ]);
@@ -382,7 +382,7 @@ describe("finance entity reports", () => {
     expect(
       stats(await report("purchase.reconciliation", purchase.shortcode))
         ?.figures[2]?.text,
-    ).toBe("Needs review -$120");
+    ).toBe("Needs review −$120");
     // Posted evidence, not merely a pending refund, explains the vendor gap.
     await transaction("posted");
     const slots = [
@@ -407,7 +407,7 @@ describe("finance entity reports", () => {
     ).toMatchObject([
       { value: 100 },
       { value: -20 },
-      { text: "Refund-adjusted -$120" },
+      { text: "Refund-adjusted −$120" },
     ]);
     expect(
       stats(await report("purchase.project-allocation", purchase.shortcode))

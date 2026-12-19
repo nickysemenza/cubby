@@ -2,7 +2,7 @@
 // shopping matrix, the recipe component grid, the trade pivots and the tool
 // matrix read as one instrument rather than four near-identical tables.
 //
-// Class strings only — no component, no abstraction. `CrossTabTable` composes
+// Class strings only — no component, no abstraction. `RelationalMatrix` composes
 // these for the surfaces whose layout it can own; the matrices it deliberately
 // doesn't own (tool-matrix-page, RecipeCompareGrid) still import the same
 // strings, which is the whole point of keeping this tier separate.

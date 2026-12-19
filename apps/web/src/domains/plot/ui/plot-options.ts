@@ -807,10 +807,11 @@ function buildAxisTooltipOption(opts: {
   };
 }
 
-function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
+function buildShareBarsOption(input: PlotMainOptionInput): EChartsCoreOption {
   const { plotted, tokens, styles, seriesById, primaryUnit, negativeKeys } =
     input;
   const base = orchardBaseOption(tokens);
+  const axis = chartAxisBase(tokens);
   const positive = plotted
     .filter(
       (s) =>
@@ -829,82 +830,85 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
             style.pattern ?? undefined,
             tokens,
           ),
-          borderRadius: 6,
+          borderRadius: [0, 4, 4, 0],
         },
       };
     });
-  const grandTotal = positive.reduce((sum, item) => sum + item.value, 0);
-  const centerSubtitle =
-    input.donutCenterLabel ??
-    (primaryUnit === "currency_cents" || primaryUnit === "usd"
-      ? "Total spend"
-      : "Total");
+  const grandTotal = positive.reduce((sum, item) => sum + item.value, 0) || 1;
   return {
     ...base,
+    grid: { left: 120, right: 64, top: 8, bottom: 20 },
     tooltip: {
       ...orchardTooltipOption(tokens),
       trigger: "item",
       formatter: (params: {
         name?: string;
         value?: number;
-        percent?: number;
         data?: { seriesId?: string };
       }) => {
         const match = params.data?.seriesId
           ? seriesById.get(params.data.seriesId)
           : undefined;
         const style = match ? styles.get(match.id) : undefined;
+        const val = params.value ?? 0;
+        const pct = (val / grandTotal) * 100;
         return tooltipRowsHtml(
           null,
           [
             {
               label: params.name ?? "",
-              value: formatPlotValue(params.value ?? 0, primaryUnit),
+              value: formatPlotValue(val, primaryUnit),
               color: style?.color ?? tokens.mutedForeground,
               pattern: style?.pattern ?? undefined,
-              detail: `${formatCount(params.percent ?? 0, 1)}%`,
+              detail: `${formatCount(pct, 1)}%`,
             },
           ],
           tokens,
         );
       },
     },
+    xAxis: {
+      ...axis.xAxis,
+      type: "value",
+      min: 0,
+      splitNumber: 2,
+      axisLabel: {
+        ...axis.xAxis.axisLabel,
+        formatter: (value: number) => formatPlotValue(value, primaryUnit, true),
+      },
+    },
+    yAxis: {
+      ...axis.yAxis,
+      type: "category",
+      inverse: true,
+      data: positive.map((item) => item.name),
+      splitLine: { show: false },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: {
+        ...axis.yAxis.axisLabel,
+        width: 108,
+        overflow: "truncate",
+      },
+    },
     series: [
       {
-        type: "pie",
-        radius: ["56%", "82%"],
-        center: ["50%", "50%"],
-        padAngle: 3.5,
-        itemStyle: { borderRadius: 6 },
-        label: { show: false },
-        labelLine: { show: false },
-        emphasis: { focus: "self", scale: true, scaleSize: 4 },
+        type: "bar",
+        barMaxWidth: 20,
+        emphasis: { focus: "self" },
         blur: { itemStyle: { opacity: 0.3 } },
+        label: {
+          show: true,
+          position: "right",
+          color: tokens.mutedForeground,
+          fontFamily: tokens.fontMono,
+          fontSize: 11,
+          formatter: (params: { value?: number }) => {
+            const val = Number(params.value ?? 0);
+            return `${formatCount((val / grandTotal) * 100, 1)}%`;
+          },
+        },
         data: positive,
-      },
-    ],
-    graphic: [
-      {
-        type: "text",
-        left: "center",
-        top: "42%",
-        style: {
-          text: formatPlotValue(grandTotal, primaryUnit, true),
-          fill: tokens.foregroundStrong,
-          font: `600 22px ${tokens.fontMono}`,
-          textAlign: "center",
-        },
-      },
-      {
-        type: "text",
-        left: "center",
-        top: "55%",
-        style: {
-          text: centerSubtitle,
-          fill: tokens.mutedForeground,
-          font: `500 11px ${tokens.fontSans}`,
-          textAlign: "center",
-        },
       },
     ],
   };
@@ -1535,7 +1539,7 @@ export function buildPlotMainOption(
   switch (input.layout) {
     case "donut":
       if (canUseShareLayout(input.plotted, input.negativeKeys)) {
-        return buildDonutOption(input);
+        return buildShareBarsOption(input);
       }
       return buildBreakdownOption({ ...input, breakdownMode: "amount" });
     case "scatter":

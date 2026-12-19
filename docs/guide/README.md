@@ -4,6 +4,9 @@ How Cubby works for the household. Links between these pages stay within
 Documentation.
 
 - [Terminology](terminology.md) defines the product and data vocabulary.
+- [Gold standards](gold-standards.md) enumerates the canonical design,
+  visualization, financial-reporting, accessibility, Apple, architecture, and
+  protocol standards Cubby builds and audits against.
 - [Evidence arrives in any order](import-journey.md) explains how email,
   transactions, receipts and photos converge on the same household records.
 - [One view of the work](work-queue.md) owns executor routing, prerequisites,
