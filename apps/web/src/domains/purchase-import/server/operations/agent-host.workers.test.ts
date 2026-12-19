@@ -10,12 +10,14 @@ import {
   UserEntry,
   UsageDoc,
 } from "@earendil-works/pi-durable";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { openPiSessionStore } from "agents/harness/pi";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
+import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 
 import {
@@ -24,6 +26,58 @@ import {
 } from "../service/agent-transcript";
 
 describe("purchase agent host observation", () => {
+  it("settles an idle submission immediately and keeps recovery through pending work and outages", async () => {
+    const jobs = new Set<string>();
+    class TestSettlement extends RunSettlement {
+      protected override get lifecycle(): RunSettlement["lifecycle"] {
+        return fromPartial({
+          jobs: {
+            get: (id: string) =>
+              jobs.has(id) ? fromPartial({ id }) : undefined,
+            push: async ({ id }: { id: string }) => {
+              jobs.add(id);
+              return fromPartial({ id });
+            },
+            cancel: async (id: string) => jobs.delete(id),
+          },
+        });
+      }
+    }
+    let pending = true;
+    const reconcile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ reconciled: true, status: "completed" });
+    const settlement = new TestSettlement(
+      fromPartial({
+        pending: async () =>
+          pending ? [fromPartial({ operationId: "repair" })] : [],
+        wait: async () =>
+          fromPartial({ operationId: "repair", status: "done" }),
+      }),
+      () => fromPartial({ reconcileSettledRun: reconcile }),
+      vi.fn(),
+      vi.fn(),
+      {
+        latest: () => "repair",
+        progressStamp: () => ({ generation: "synthetic", sequence: 1 }),
+        receivedEventIds: () => ["start"],
+      },
+      () => 10000,
+    );
+    await settlement.watch({ operationId: "repair" });
+    await settlement.settleIdle();
+    expect(reconcile).not.toHaveBeenCalled();
+    pending = false;
+    await settlement.settleIdle();
+    expect(jobs.has("settle:repair")).toBe(true);
+    await settlement.settleIdle();
+    expect(jobs.size).toBe(0);
+    await settlement.settleIdle();
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    expect(reconcile.mock.calls[0]).toEqual(reconcile.mock.calls[1]);
+  });
+
   it("answers a cold stream from retained storage without constructing the agent", async () => {
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
