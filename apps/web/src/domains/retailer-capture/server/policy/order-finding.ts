@@ -136,6 +136,19 @@ export function observedParcelOrders(
   pages: readonly BrowserCommandObservation[],
   window?: { from?: string; to?: string },
 ) {
+  // Each candidate must still check every rival page. Parse a document
+  // once per scan, including failed parses, without sharing across reads.
+  const documents = new Map<
+    BrowserCommandObservation,
+    ReturnType<typeof documentOrder>
+  >();
+  function readOrder(page: BrowserCommandObservation) {
+    const cached = documents.get(page);
+    if (cached !== undefined) return cached;
+    const result = documentOrder(page);
+    documents.set(page, result);
+    return result;
+  }
   return pages.flatMap((page) => {
     if (
       page.kind !== "order" ||
@@ -145,7 +158,7 @@ export function observedParcelOrders(
       page.url !== page.finalUrl
     )
       return [];
-    const evidence = documentOrder(page);
+    const evidence = readOrder(page);
     const key = evidence?.key;
     const [date] = evidence?.dates ?? [];
     if (
@@ -161,7 +174,7 @@ export function observedParcelOrders(
     if (
       !key ||
       !url ||
-      !supportsOrderFinding(pages, url, { orderId: key }, "complete_detail")
+      !matchesOrder(pages, url, { orderId: key }, "complete_detail", readOrder)
     )
       return [];
     return [{ key, text: page.text, url }];
@@ -175,6 +188,16 @@ export function supportsOrderFinding(
   source: string,
   finding: { orderId: string; orderDate?: string },
   proof: "history_or_detail" | "complete_detail" = "history_or_detail",
+) {
+  return matchesOrder(pages, source, finding, proof, documentOrder);
+}
+
+function matchesOrder(
+  pages: readonly BrowserCommandObservation[],
+  source: string,
+  finding: { orderId: string; orderDate?: string },
+  proof: "history_or_detail" | "complete_detail",
+  readOrder: typeof documentOrder,
 ) {
   const expected = browserOrderKey(finding.orderId);
   const targetUrl = verifiedPageUrl(source);
@@ -202,12 +225,12 @@ export function supportsOrderFinding(
       }
     }
     if (landed !== targetUrl) {
-      if (page.kind === "order" && documentOrder(page)?.key === expected)
+      if (page.kind === "order" && readOrder(page)?.key === expected)
         return false;
       continue;
     }
     if (page.kind !== "order") return false;
-    const evidence = documentOrder(page);
+    const evidence = readOrder(page);
     if (!evidence) return false;
     const { key, dates } = evidence;
     if (key !== expected) return false;
