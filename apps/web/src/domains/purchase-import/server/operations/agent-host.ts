@@ -521,10 +521,26 @@ class PurchaseImportRunAgentHost
     if (request.method === "GET" && pathname === "/pending-intervention") {
       return this.admit(
         async () => {
+          const start = Date.now();
           if (await this.fenced()) return retired();
+          const authorized = Date.now();
           const { readStoredBrowserProgress } =
             await import("../service/agent-transcript");
-          return Response.json(readStoredBrowserProgress(this.ctx.storage.sql));
+          const response = Response.json(
+            readStoredBrowserProgress(this.ctx.storage.sql),
+          );
+          const elapsedMs = Date.now() - start;
+          // A progress request can share a trace with ongoing model work.
+          if (elapsedMs > 500)
+            memoryCheckpoint(
+              "repair.progress",
+              {
+                elapsedMs,
+                fenceMs: authorized - start,
+              },
+              parseImportRunAgentIdentity(this.ctx.id.name),
+            );
+          return response;
         },
         Response.json({ pendingIntervention: null }),
       );

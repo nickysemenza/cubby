@@ -190,6 +190,7 @@ import {
   buildCrudServices,
   type CurrentParty,
 } from "~/server/http/request-context";
+import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
 import {
   effectiveDeniedDomains,
@@ -3471,6 +3472,7 @@ export async function saveBrowserRepairProposal(
   runId: RunId,
   rawInput: z.input<typeof saveBrowserRepairProposalInput>,
 ) {
+  memoryCheckpoint("proposal.writer", {}, runId);
   const input = saveBrowserRepairProposalInput.parse(rawInput);
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded || loaded.run.status !== "running") {
@@ -3666,6 +3668,14 @@ export async function saveBrowserRepairProposal(
         )
       : new Map<string, PreboundStagedImage>();
 
+  memoryCheckpoint(
+    "proposal.checked",
+    {
+      pages: observedEvidence.observations.length,
+      findings: boundProposal.findings.length,
+    },
+    runId,
+  );
   let dbCommitted = false;
   try {
     const result = await withTransaction(db, async (tx) => {

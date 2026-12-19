@@ -24,10 +24,12 @@ pnpm --dir apps/web exec cf o11y telemetry query --body "$(
 )" | jq '.events.events | sort_by(.timestamp)[] |
   select(.["$workers"].outcome == "exceededMemory" or .source.scope == "isolate") |
   {timestamp,outcome:.["$workers"].outcome,requestId:.["$workers"].requestId,
+   traceId:.["$metadata"].traceId,
    sample:(.source | {runId,isolateId,isolateInvocation,stage,activeAgents,
      activeQueues,activeHttp,activeModelTurns,activeModelRequestBytes,
      declaredBytes,entryBytes,requestBytes,responseBytes,answerBytes,
-     wasmKiB:.["wasm.memory.total_kb"]})}'
+     elapsedMs,fenceMs,pages,actions,findings,
+     wasmKiB:(.wasm.memory.total_kb // .["wasm.memory.total_kb"])})}'
 ```
 
 Join the Worker and coordinator by `runId`. Within each isolate, group by `isolateInvocation` and look for overlapping work on the same `isolateId`. These counters track instrumented handlers until they return. Streaming and background work may continue. A new isolate ID alone does not establish a reset.
@@ -37,6 +39,22 @@ Join the Worker and coordinator by `runId`. Within each isolate, group by `isola
 - `model.ready` precedes provider request construction. `model.admission` measures the serialized request entering durable answer lookup. A stored answer can skip `model.send`, `model.headers` and `model.buffered`. A fresh answer passes those stages before `model.answer`. Check Agent Tracing for provider timing and retries.
 - After `model.response`, `model.contextPending` precedes the wait for context accounting. `model.usagePending` follows local persistence and precedes the usage RPC. `model.recorded` means the call returned, including handled failures. A last checkpoint narrows the interval of a reset. Allocation can begin much earlier.
 - Entry bytes describe the newest stored transcript row. Model bytes describe UTF-8 payloads. WASM KiB measure linear memory. These values can overlap and cannot be summed to calculate heap usage.
+
+### Trace a repair proposal
+
+Follow the same Run through these stages. A reset can interrupt any step.
+
+| Stage                | What happened                                                     |
+| -------------------- | ----------------------------------------------------------------- |
+| `proposal.save`      | Pi reserved the proposal ID and is calling the service.           |
+| `proposal.writer`    | The service reached the database writer.                          |
+| `proposal.checked`   | Evidence checks finished. The transaction is next.                |
+| `proposal.saved`     | The service returned a new or existing proposal.                  |
+| `proposal.committed` | Pi committed the conversation document and recorded tool details. |
+
+A retry can return an existing proposal before `proposal.checked`. Verify the stored proposal ID and creation time before counting a second write. Resuming a parked approval reads the decision and skips the save path.
+
+A progress read can share a trace with model work. For successful reads taking over 500 ms, `repair.progress` records total wall time and the portion spent checking whether the Run was retired (`fenceMs`). The trace's CPU time can include other work. Compare invocation IDs and timestamps before attributing a delay to the read.
 
 ## Compare with Cloudflare metrics
 
