@@ -8,7 +8,7 @@ export type SleepStageKey =
   | "awake";
 
 /** Higher priority wins when overlapping devices/sources disagree on stage. */
-export const SLEEP_STAGE_PRIORITY: Record<SleepStageKey, number> = {
+const SLEEP_STAGE_PRIORITY: Record<SleepStageKey, number> = {
   asleepREM: 5,
   asleepDeep: 4,
   asleepCore: 3,
@@ -23,7 +23,7 @@ export const ASLEEP_STAGE_KEYS: readonly SleepStageKey[] = [
   "asleepUnspecified",
 ];
 
-export const ALL_SLEEP_STAGE_KEYS: readonly SleepStageKey[] = [
+const ALL_SLEEP_STAGE_KEYS: readonly SleepStageKey[] = [
   "asleepREM",
   "asleepDeep",
   "asleepCore",
@@ -67,7 +67,7 @@ export function requiredSleepEvidenceStages(
   );
 }
 
-export interface SleepWakeWindow {
+interface SleepWakeWindow {
   wakeDate: string;
   startMs: number;
   endMs: number;
@@ -79,7 +79,7 @@ export interface SleepIntervalInput {
   label?: string | null;
 }
 
-export interface ResolvedSleepSegment<T extends SleepIntervalInput> {
+interface ResolvedSleepSegment<T extends SleepIntervalInput> {
   wakeDate: string;
   nightStartMs: number;
   nightEndMs: number;
@@ -100,11 +100,11 @@ export interface ResolvedSleepNight<T extends SleepIntervalInput> {
 }
 
 /** Local 18:00 timestamp for a civil date `YYYY-MM-DD` in the household timezone. */
-export function localSleep1800Ms(plainDate: string): number {
+function localSleep1800Ms(plainDate: string): number {
   return householdDateTime(plainDate, 18 * 60).getTime();
 }
 
-export function buildSleepWakeWindows(range: {
+function buildSleepWakeWindows(range: {
   dateFrom: string;
   dateTo: string;
 }): SleepWakeWindow[] {
