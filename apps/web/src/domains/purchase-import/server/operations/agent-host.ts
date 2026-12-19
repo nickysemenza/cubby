@@ -743,6 +743,14 @@ class PurchaseImportRunAgentHost
     return { disposed: false };
   }
 
+  private async hasBufferedInput() {
+    return Boolean(
+      (await this.ctx.storage.get(ABORT_PENDING)) ||
+      (await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size ||
+      (await this.ctx.storage.list({ prefix: SIGNAL_PREFIX, limit: 1 })).size,
+    );
+  }
+
   async alarm(): Promise<void> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return;
     if (isMaintenanceMode(this.env)) {
@@ -753,10 +761,7 @@ class PurchaseImportRunAgentHost
     if (
       deferred &&
       !(await this.ctx.storage.get("cubby_admitted")) &&
-      !(await this.ctx.storage.get(ABORT_PENDING)) &&
-      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 }))
-        .size &&
-      !(await this.ctx.storage.list({ prefix: SIGNAL_PREFIX, limit: 1 })).size
+      !(await this.hasBufferedInput())
     ) {
       await this.ctx.storage.setAlarm(deferred);
       return;
@@ -975,6 +980,11 @@ class PurchaseImportRunAgentHost
             );
             return paused;
           }
+          if (wake && wake.at === undefined)
+            await agent.settleIdleRepair(
+              async () =>
+                !(await this.hasBufferedInput()) && !page.signal.aborted,
+            );
           await this.clearAdmission(claim.token, wake?.at);
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
           return { state: "idle" };

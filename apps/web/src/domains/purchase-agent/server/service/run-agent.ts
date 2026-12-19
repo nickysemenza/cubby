@@ -403,6 +403,11 @@ export class PurchaseImportRunAgent
     return (await this.harness.pi()).wake().active;
   }
 
+  async settleIdleRepair(stillIdle: () => Promise<boolean>) {
+    if (this.identity()?.purpose === "purchase_repair" && (await stillIdle()))
+      await this.settlement.settleIdle();
+  }
+
   private wakeChanged = Promise.withResolvers<void>();
 
   /** Wait for the SDK to park or finish, driven by its scheduler notification. */

@@ -49,6 +49,21 @@ export class RunSettlement extends LifecycleCapability {
   async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
     // SAFETY: only `watch` pushes jobs for this capability, with this payload.
     const { operationId } = job.payload as SettlementJob;
+    return this.check(operationId);
+  }
+
+  // The host still owns its claim here. Keep the alarm until the same
+  // idempotent report used after eviction has finished successfully.
+  async settleIdle() {
+    const operationId = this.submissions.latest();
+    if (!operationId) return;
+    const id = `settle:${operationId}`;
+    if (!this.lifecycle.jobs.get(id)) return;
+    if ((await this.check(operationId)) === undefined)
+      await this.lifecycle.jobs.cancel(id);
+  }
+
+  private async check(operationId: string) {
     const outcome = await reportSettlement(
       {
         harness: this.harness,
