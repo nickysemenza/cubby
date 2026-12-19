@@ -2,7 +2,11 @@ import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { it, expect } from "vite-plus/test";
 
-import { observedParcelOrders, supportsOrderFinding } from "./order-finding";
+import {
+  observedParcelOrders,
+  supportsOrderFinding,
+  reviewOrderPayments,
+} from "./order-finding";
 
 const source = "https://shop.example/orders/8341";
 const order = { orderId: "SYN-12345" };
@@ -283,4 +287,41 @@ it("only compares parcels against complete, consistent order details", () => {
   expect(
     observedParcelOrders([detail, { ...detail, text: "Order #SYN-77777" }]),
   ).toEqual([]);
+});
+
+it("keeps a zero-total order with a positive payment for review without offering a second import", () => {
+  const finding = {
+    id: "gap",
+    severity: "gap" as const,
+    title: "Order",
+    detail: "Check the receipt.",
+    sourceUrl: source,
+    missingOrder: order,
+  };
+  const page = (body: string) => ({
+    ...detail,
+    text: detail.text + "\n" + body,
+  });
+  const conflict = page(
+    "Subtotal · 0 items\n$0.00\nTotal\nUSD $0.00\nPayment\nGift cardAB12\n$34.75 USDPaidJan 8",
+  );
+  const result = reviewOrderPayments([finding], [history, conflict]);
+  expect(result[0]).toMatchObject({
+    severity: "warning",
+    sourceUrl: source,
+    detail: expect.stringContaining("Check the receipt."),
+  });
+  expect(result[0]).not.toHaveProperty("missingOrder");
+  expect(finding.missingOrder).toEqual(order);
+  for (const clean of [
+    page("Total: $34.75\nPaid $34.75"),
+    page("Total: $0.00\nPaid $0.00"),
+    page("Total: $0.00\nDiscount: $34.75\nPaid $0.00"),
+    { ...conflict, finalUrl: history.finalUrl },
+    { ...conflict, text: conflict.text.replace("SYN-12345", "OTHER-700") },
+  ])
+    expect(reviewOrderPayments([finding], [clean])).toEqual([finding]);
+  expect(
+    reviewOrderPayments([finding], [page("Total: $0.00\nPaid $12.00")])[0],
+  ).not.toHaveProperty("missingOrder");
 });

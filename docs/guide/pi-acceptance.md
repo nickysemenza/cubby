@@ -821,6 +821,12 @@ payment visible only to another member. Check that Pi identifies the
 possible duplicate in each case and only cites a posting in the first.
 Neither lead should increase the account count or authorize a merge.
 
+Compare an exchanged order with its replacement. If the original detail
+shows a zero total alongside a positive payment, check that Pi cites the
+conflict without offering another import. Verify the same warning on a
+previously saved finding in Run detail and Capture. A free order with no
+charge and an unrelated order from another attempt are controls.
+
 On a shared storefront, compare the printed order count with the number
 of usable detail links. Verify that a same-store detail opens from its
 printed row, including a link labeled by the row heading. A direct child

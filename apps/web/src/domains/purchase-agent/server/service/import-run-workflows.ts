@@ -166,6 +166,11 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
          payment or identify the payer. Report plausible candidates by shortcode for
          review instead of offering an import. Never infer a match from amount
          alone, count these as account orders or target them with actions.
+       - Check returns and exchanges across order numbers. When a detail shows
+         zero items or a zero total alongside a payment, investigate the original
+         and replacement together. Cite the conflict in a warning without
+         \`missingOrder\`. Do the same for unresolved exchanges. Never infer
+         another charge or a refund from the replacement alone.
        - **Missing orders on the store website not in Cubby**: report each one
          as a \`finding\` with \`severity: "gap"\`, verified \`sourceUrl\` (the
          exact detail URL paired with the printed ID in \`visibleOrders\`, or the

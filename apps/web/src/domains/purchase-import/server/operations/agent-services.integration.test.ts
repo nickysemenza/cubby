@@ -1623,6 +1623,79 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("rechecks saved import offers against only the cited generation in Chrome and Run detail", async () => {
+    const { url, owned, db, order, member, generation } =
+      await reviewedParcelFixture("primary");
+    const text = "Order #TEST-495\nTotal: $0.00\nPaid $15.20";
+    await db
+      .update(browserAgentCommand)
+      .set({
+        observation: sql`jsonb_set(${browserAgentCommand.observation}, '{text}', to_jsonb(${text}::text))`,
+      })
+      .where(eq(browserAgentCommand.runId, owned.id));
+    const proposalId = crypto.randomUUID();
+    await db.insert(browserRepairProposal).values({
+      id: proposalId,
+      runId: owned.id,
+      purchaseId: order.id,
+      ledgerPartyId: member.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "test",
+      status: "findings_only",
+      proposal: {
+        summary: "Order review",
+        actions: [],
+        findings: [
+          {
+            id: "returned",
+            severity: "gap",
+            title: "Order",
+            detail: "Check original.",
+            sourceUrl: url,
+            missingOrder: { orderId: "TEST-495" },
+          },
+        ],
+      },
+      proposalHash: "a".repeat(64),
+    });
+    const read = async () => {
+      const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+        observationsUsed: 1,
+        maxObservations: 8,
+        visitedPages: [],
+        pendingIntervention: null,
+        latestProposal: null,
+      });
+      const chrome = await readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: crypto.randomUUID(),
+          deviceLabel: "Companion",
+          memberName: "Member",
+          member: { userId: ctx.actor.userId, ledgerPartyId: member.id },
+        },
+        owned.shortcode,
+      );
+      return [
+        web.latestProposal?.proposal.findings[0],
+        chrome?.pendingProposal?.findings[0],
+      ];
+    };
+    expect(await read()).toMatchObject([
+      { severity: "warning" },
+      { severity: "warning", missingOrderId: null },
+    ]);
+    await db
+      .update(browserAgentCommand)
+      .set({ generation: "different" })
+      .where(eq(browserAgentCommand.runId, owned.id));
+    expect(await read()).toMatchObject([
+      { missingOrder: { orderId: "TEST-495" } },
+      { missingOrderId: "TEST-495" },
+    ]);
+  });
+
   it.each([
     "item",
     "allocation",

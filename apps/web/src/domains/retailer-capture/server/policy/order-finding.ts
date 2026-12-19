@@ -1,4 +1,7 @@
-import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import type {
+  BrowserCommandObservation,
+  BrowserRepairProposalPayload,
+} from "@cubby/schemas/browser-repair";
 import {
   browserOrderKey,
   browserOrderFacts,
@@ -124,6 +127,7 @@ function documentOrder(page: BrowserCommandObservation) {
         ? browserOrderKey(proof.orderId)
         : null,
     dates,
+    total: proof.total,
   };
 }
 
@@ -216,4 +220,48 @@ export function supportsOrderFinding(
   return (
     detail || (proof === "history_or_detail" && paired && !finding.orderDate)
   );
+}
+
+// A returned order can still show the original charge. Keep the evidence
+// available for review without treating the charge as another purchase.
+function showsPositivePayment(text: string) {
+  for (const match of text.matchAll(
+    /(?:\bpaid\s*:?\s*(?:USD\s*)?[$€£]\s*([\d,]+\.\d{2})\b|[$€£]\s*([\d,]+\.\d{2})(?=[ \t]*(?:USD|EUR|GBP|CAD|AUD)?[ \t]*paid))/giu,
+  )) {
+    if (/[1-9]/u.test(match[1] ?? match[2] ?? "")) return true;
+  }
+  return false;
+}
+
+export function reviewOrderPayments(
+  findings: BrowserRepairProposalPayload["findings"],
+  pages: readonly BrowserCommandObservation[],
+): BrowserRepairProposalPayload["findings"] {
+  return findings.map((finding) => {
+    const { missingOrder, ...review } = finding;
+    if (!missingOrder || !finding.sourceUrl) return finding;
+    const conflict = pages.some((page) => {
+      if (
+        page.kind !== "order" ||
+        page.challenge.detected ||
+        page.finalUrl !== finding.sourceUrl ||
+        !showsPositivePayment(page.text)
+      )
+        return false;
+      const evidence = documentOrder(page);
+      return (
+        evidence?.total === 0 &&
+        evidence.key === browserOrderKey(missingOrder.orderId)
+      );
+    });
+    if (!conflict) return finding;
+    return {
+      ...review,
+      severity: "warning",
+      detail: (
+        `Check order #${missingOrder.orderId} before importing. The page shows a zero total and a positive payment. ` +
+        review.detail
+      ).slice(0, 2000),
+    };
+  });
 }
