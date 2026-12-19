@@ -55,6 +55,52 @@ function IngredientNetworkRead() {
   );
 }
 
+export const MAX_CANVAS_EDGES = 120;
+
+export function buildIngredientNetworkView(
+  nodes: readonly IngredientNode[],
+  edges: readonly IngredientEdge[],
+  maxCanvasEdges = MAX_CANVAS_EDGES,
+) {
+  const nodeNameById = new Map(nodes.map((node) => [node.id, node.name]));
+  const sortedEdges = [...edges].sort(
+    (a, b) =>
+      b.weight - a.weight ||
+      a.source.localeCompare(b.source) ||
+      a.target.localeCompare(b.target),
+  );
+  const capped = sortedEdges.length > maxCanvasEdges;
+  const canvasEdges = capped
+    ? sortedEdges.slice(0, maxCanvasEdges)
+    : sortedEdges;
+  const connectedIds = capped
+    ? new Set(canvasEdges.flatMap((edge) => [edge.source, edge.target]))
+    : null;
+  const canvasNodes = connectedIds
+    ? nodes.filter((node) => connectedIds.has(node.id))
+    : nodes;
+
+  const data = {
+    nodes: canvasNodes.map((node) => ({
+      id: node.id,
+      label: node.name,
+      color: "var(--chart-3)",
+      size: 12 + Math.min(32, Math.sqrt(node.recipeCount) * 4),
+    })),
+    links: canvasEdges.map((edge) => ({
+      source: edge.source,
+      target: edge.target,
+      weight: edge.weight,
+    })),
+  };
+
+  const summary = capped
+    ? `Showing top ${canvasEdges.length} of ${sortedEdges.length} strongest co-occurrence connections across ${canvasNodes.length} ingredients (all pairs listed below). Node size shows recipe count; line thickness shows shared recipes.`
+    : `${canvasNodes.length} ingredients, ${canvasEdges.length} co-occurrence connections. Node size shows recipe count; line thickness shows shared recipes.`;
+
+  return { data, summary, sortedEdges, nodeNameById, capped };
+}
+
 function NetworkGraph({
   nodes,
   edges,
@@ -62,28 +108,13 @@ function NetworkGraph({
   nodes: IngredientNode[];
   edges: IngredientEdge[];
 }) {
-  const data = useMemo(
-    () => ({
-      nodes: nodes.map((node) => ({
-        id: node.id,
-        label: node.name,
-        color: "var(--chart-3)",
-        size: 12 + Math.min(32, Math.sqrt(node.recipeCount) * 4),
-      })),
-      links: edges.map((edge) => ({
-        source: edge.source,
-        target: edge.target,
-        weight: edge.weight,
-      })),
-    }),
+  const { data, summary, sortedEdges, nodeNameById } = useMemo(
+    () => buildIngredientNetworkView(nodes, edges),
     [nodes, edges],
   );
   return (
     <div>
-      <NetworkChart
-        data={data}
-        summary={`${nodes.length} ingredients, ${edges.length} co-occurrence connections. Node size shows recipe count; line thickness shows shared recipes.`}
-      />
+      <NetworkChart data={data} summary={summary} />
       <Disclosure
         summary="Ingredients and shared recipes"
         className="border-t border-border p-2"
@@ -103,11 +134,11 @@ function NetworkGraph({
           ))}
         </nav>
         <ul className="max-h-64 space-y-2 overflow-auto">
-          {edges.map((edge) => (
+          {sortedEdges.map((edge) => (
             <li key={`${edge.source}-${edge.target}`}>
               <span className="font-medium">
-                {nodes.find((node) => node.id === edge.source)?.name} +{" "}
-                {nodes.find((node) => node.id === edge.target)?.name}
+                {nodeNameById.get(edge.source)} +{" "}
+                {nodeNameById.get(edge.target)}
               </span>
               {": "}
               {countLabel(edge.weight, "recipe")}

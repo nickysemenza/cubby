@@ -40,10 +40,15 @@ export function MeasurementChart({
     refetchInterval: active ? 15000 : false,
   });
   const rawUnit = result.data?.unit ?? null;
-  const points = (result.data?.points ?? []).map((p) => ({
-    ...p,
-    value: displayValue(p.value, rawUnit),
-  }));
+  const rawPoints = result.data?.points;
+  const points = useMemo(
+    () =>
+      (rawPoints ?? []).map((p) => ({
+        ...p,
+        value: displayValue(p.value, rawUnit),
+      })),
+    [rawPoints, rawUnit],
+  );
   const latest = points.at(-1);
   const unit = displayUnit(type, rawUnit);
   const format = useCallback(
@@ -51,15 +56,37 @@ export function MeasurementChart({
     [unit],
   );
   const today = householdLocalDate();
-  const byDay = new Map(points.map((p) => [p.day, p.value]));
-  const data = Array.from({ length: days }, (_, i) => {
-    const x = shiftPlainDate(today, i - days + 1);
-    return { x, y: byDay.get(x) ?? null };
-  });
-  const values = points.map((p) => p.value);
-  const low = values.length ? Math.min(...values) : 0;
-  const high = values.length ? Math.max(...values) : 1;
-  const pad = (high - low) * 0.12 || Math.abs(low) * 0.02 || 1;
+  const { data, periods, low, high, pad } = useMemo(() => {
+    const byDay = new Map(points.map((p) => [p.day, p.value]));
+    const rows = Array.from({ length: days }, (_, i) => {
+      const x = shiftPlainDate(today, i - days + 1);
+      return { x, y: byDay.get(x) ?? null };
+    });
+    const values = points.map((p) => p.value);
+    const minVal = values.length ? Math.min(...values) : 0;
+    const maxVal = values.length ? Math.max(...values) : 1;
+    const padding = (maxVal - minVal) * 0.12 || Math.abs(minVal) * 0.02 || 1;
+    return {
+      data: rows,
+      periods: rows.map((row) => row.x),
+      low: minVal,
+      high: maxVal,
+      pad: padding,
+    };
+  }, [points, days, today]);
+  const rows = useMemo(
+    () =>
+      points.map((p) => ({
+        key: p.day,
+        label: formatCalendarDay(p.day, "dateShort"),
+        value: p.value,
+        color: "var(--chart-1)",
+      })),
+    [points],
+  );
+  const chartLabel = result.data?.label
+    ? `${result.data.label} daily measurements`
+    : "Daily measurements";
 
   const option = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
@@ -165,13 +192,8 @@ export function MeasurementChart({
           ))}
         </Row>
       }
-      rows={points.map((p) => ({
-        key: p.day,
-        label: formatCalendarDay(p.day, "dateShort"),
-        value: p.value,
-        color: "var(--chart-1)",
-      }))}
-      rowsLabel="Daily measurements"
+      rows={rows}
+      rowsLabel={chartLabel}
       formatValue={format}
       total={null}
     >
@@ -189,9 +211,9 @@ export function MeasurementChart({
           <PeriodChart
             key={JSON.stringify([type, member, days])}
             option={option}
-            ariaLabel="Daily measurements"
+            ariaLabel={chartLabel}
             initial={latest.day}
-            periods={data.map((row) => row.x)}
+            periods={periods}
             describe={(i) => {
               const value = data[i]?.y;
               return value == null ? "No reading" : format(value);
