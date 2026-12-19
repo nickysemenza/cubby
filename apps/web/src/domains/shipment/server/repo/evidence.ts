@@ -209,10 +209,7 @@ function missingShipmentLockKeys(error: unknown): string[] | null {
   const pg = findPgError(error);
   if (pg?.code !== "P0001" || pg.constraint !== "Shipment_lock_set_incomplete")
     return null;
-  return (pg.detail ?? "")
-    .split("\n")
-    .map((key) => key.trim())
-    .filter((key) => key.length > 0);
+  return (pg.detail ?? "").split("\n").filter((key) => key.length > 0);
 }
 
 async function writeShipmentEvidence(

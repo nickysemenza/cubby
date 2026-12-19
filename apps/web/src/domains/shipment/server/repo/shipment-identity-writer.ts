@@ -586,10 +586,7 @@ async function acquireAndBumpShipmentIdentityLocks(
 
   if (lockState.lockMode === "per_key") {
     const heldSet = new Set(
-      lockState.heldKeys
-        .split("\n")
-        .map((key) => key.trim())
-        .filter((key) => key.length > 0),
+      lockState.heldKeys.split("\n").filter((key) => key.length > 0),
     );
     const missing = sortedKeys.filter((key) => !heldSet.has(key));
     if (missing.length > 0) {
@@ -1102,7 +1099,7 @@ export async function prepareShipmentRowsWriteGuard(
     if (deletedChanged || !sameSortedKeys(row.oldKeys, row.newKeys)) {
       syncIds.push(row.id);
     }
-    if (nextDeletedAt === null && row.newKeys.length > 0) {
+    if (nextDeletedAt === null) {
       validateIds.push(row.id);
     }
 
@@ -1315,10 +1312,10 @@ export async function insertShipmentWithIdentity(
       withId,
     );
     const isLive = (withId.deletedAt ?? null) === null;
-    if (isLive && prepared.keyedIds.length > 0) {
+    if (isLive) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: [created.id],
-        syncTrackingKeys: true,
+        syncTrackingKeys: prepared.keyedIds.length > 0,
         validate: true,
       });
     }
@@ -1483,11 +1480,11 @@ export async function assignShipmentCarriersWhereNullWithIdentity(
     if (lockedRows.length === 0) return [];
 
     const capturedIds = lockedRows.map((row) => row.id);
-    const keyedIds = new Set<string>();
+    const liveIds = new Set<string>();
     const lockKeys = computeShipmentRowLockKeys(
       lockedRows.map((row) => {
-        if (row.deletedAt === null && row.oldKeys.length > 0) {
-          keyedIds.add(row.id);
+        if (row.deletedAt === null) {
+          liveIds.add(row.id);
         }
         return {
           id: row.id,
@@ -1517,7 +1514,7 @@ export async function assignShipmentCarriersWhereNullWithIdentity(
     );
     const validateIds = written
       .map((row) => row.id)
-      .filter((id) => keyedIds.has(id));
+      .filter((id) => liveIds.has(id));
     if (validateIds.length > 0) {
       await deferShipmentIdentityCheck(tx, validateIds);
     }

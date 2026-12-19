@@ -2011,4 +2011,130 @@ describe.each([
       });
     });
   });
+
+  it("compares per_key held keys verbatim without trimming Unicode whitespace (AB123\\u00A0 vs AB123 and AB123\\uFEFF vs AB123)", async () => {
+    await setupMode();
+    const cap = await seedPlainCapture(ctx.db, ctx.actor.userId, "exact-key");
+
+    // Holding "AB123\u00A0" or "AB123\uFEFF" MUST NOT satisfy lock key "AB123".
+    for (const heldKey of ["AB123\u00A0", "AB123\uFEFF"]) {
+      const err = await withTransaction(ctx.db, async (tx) => {
+        await tx.execute(
+          sql`SELECT set_config('cubby.ship_lock_mode', 'per_key', true),
+                     set_config('cubby.ship_locked_keys', ${heldKey}, true)`,
+        );
+        await insertShipmentWithIdentity(tx, {
+          shortcode: "SHIP-EK01",
+          name: "Exact held key mismatch",
+          trackingNumber: "AB123",
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+        });
+      }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(findPgError(err)).toMatchObject({
+        code: "P0001",
+        constraint: SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
+        detail: "AB123",
+      });
+    }
+
+    // Conversely, holding "AB123" MUST NOT satisfy lock key "AB123\uFEFF",
+    // and the missing key detail MUST preserve trailing "\uFEFF" untrimmed.
+    const bomKey = "AB123\uFEFF";
+    const missingBomErr = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('cubby.ship_lock_mode', 'per_key', true),
+                   set_config('cubby.ship_locked_keys', 'AB123', true)`,
+      );
+      await insertShipmentWithIdentity(tx, {
+        shortcode: "SHIP-EK02",
+        name: "Exact BOM missing key",
+        trackingNumber: bomKey,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+      });
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(findPgError(missingBomErr)).toMatchObject({
+      code: "P0001",
+      constraint: SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
+      detail: bomKey,
+    });
+
+    // Holding the exact verbatim key "AB123\uFEFF" succeeds cleanly.
+    await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('cubby.ship_lock_mode', 'per_key', true),
+                   set_config('cubby.ship_locked_keys', ${bomKey}, true)`,
+      );
+      const created = await insertShipmentWithIdentity(tx, {
+        shortcode: "SHIP-EK03",
+        name: "Exact BOM held key",
+        trackingNumber: bomKey,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+      });
+      const [pkg] = await tx
+        .insert(shipmentSourcePackage)
+        .values({
+          shipmentId: created.id,
+          sourceKey: cap.sourceKey,
+          packageKey: "pkg-ek-3",
+        })
+        .returning();
+      await insertShipmentObservationWithIdentity(
+        tx,
+        makeObservationInsert({
+          shipmentId: created.id,
+          captureId: cap.id,
+          sourceKey: cap.sourceKey,
+          packageId: pkg!.id,
+          key: "ek-3",
+          date: "2026-03-10",
+        }),
+      );
+    });
+  });
+
+  it("enrolls live trackingless restores in deferred validation so malformed extraTrackingNumbers ({} or null) raise 22023 identically to legacy DDL", async () => {
+    await setupMode();
+    const q = getDb(ctx.db);
+
+    for (const [idx, badExtras] of (["{}", "null"] as const).entries()) {
+      const shipId = parseEntityId(
+        "shipment",
+        `80000000-0000-4000-8000-00000000000${idx + 1}`,
+      );
+      await insertShipmentWithIdentity(ctx.db, {
+        id: shipId,
+        shortcode: `SHIP-MF0${idx + 1}`,
+        name: `Malformed restore ${idx + 1}`,
+        trackingNumber: null,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+        deletedAt: new Date("2026-03-01T00:00:00Z"),
+      });
+
+      // Corrupt extraTrackingNumbers on the already-soft-deleted row directly so
+      // restoring it exercises deferred validation on a trackingless live row.
+      await q.execute(sql`
+        UPDATE "Shipment"
+        SET "extraTrackingNumbers" = ${badExtras}::jsonb
+        WHERE id = ${shipId}::uuid
+      `);
+
+      const restoreErr = await restoreShipmentsWithIdentity(ctx.db, [
+        shipId,
+      ]).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(findPgError(restoreErr)?.code).toBe("22023");
+    }
+  });
 });
