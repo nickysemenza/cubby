@@ -90,20 +90,24 @@ export function summarizeSpendingTakeaway({
   positiveDenominator,
   compare,
   parentLabel,
+  attributionLabel,
 }: {
   totalSeries: PlotSeriesOut | null;
   categorySeries: readonly PlotSeriesOut[];
   positiveDenominator: number;
   compare: PlotCompareMode;
   parentLabel?: string;
+  attributionLabel?: string;
 }): string {
   const netCents = totalSeries?.total ?? null;
   const count = totalSeries?.count ?? 0;
-  const scopePrefix = parentLabel ? `${parentLabel}: ` : "";
+  const scopeParts = [parentLabel, attributionLabel].filter(Boolean);
+  const scopePrefix =
+    scopeParts.length > 0 ? `${scopeParts.join(" · ")}: ` : "";
 
   if (netCents === null) {
-    return parentLabel
-      ? `No settled spending recorded in ${parentLabel} for this window`
+    return scopeParts.length > 0
+      ? `No settled spending recorded for ${scopeParts.join(" · ")} in this window`
       : "No settled spending recorded for this window";
   }
 

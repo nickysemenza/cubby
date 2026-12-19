@@ -129,6 +129,8 @@ export const plotGroupBySchema = z.enum([
   "project",
   "costType",
   "trade",
+  "beneficiary",
+  "funder",
   "carrier",
   "shipmentStatus",
   "sleepStage",
@@ -149,6 +151,9 @@ export const plotFilterKeySchema = z.enum([
   "costType",
   "lineKind",
   "includeFuture",
+  "beneficiaries",
+  "funders",
+  "effectiveHouseholdSplit",
   "member",
   ...entityDimensionKeys,
 ]);

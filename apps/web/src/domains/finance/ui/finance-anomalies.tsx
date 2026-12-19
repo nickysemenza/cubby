@@ -1,5 +1,11 @@
-import type { FinanceAnomalies as Anomalies } from "@cubby/schemas/observability";
-import type { PlotSparklinesOutput } from "@cubby/schemas/plot";
+import type {
+  FinanceAnomalies as Anomalies,
+  FinanceAnomaliesInput,
+} from "@cubby/schemas/observability";
+import type {
+  PlotSeriesRequest,
+  PlotSparklinesOutput,
+} from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -24,8 +30,8 @@ import {
   useSparklines,
 } from "./spending-sparks";
 
-const financeAnomaliesQueryOptions = () =>
-  observability.financeAnomalies.queryOptions({});
+const financeAnomaliesQueryOptions = (input?: FinanceAnomaliesInput) =>
+  observability.financeAnomalies.queryOptions(input ?? {});
 
 /**
  * Rows each group draws before "Show more". A household with years of
@@ -112,19 +118,27 @@ function RowTrend({
   );
 }
 
-function AnomalyGroups({ data }: { data: Anomalies }) {
+function AnomalyGroups({
+  data,
+  sparkFilters,
+}: {
+  data: Anomalies;
+  sparkFilters?: PlotSeriesRequest["filters"];
+}) {
   const window = trailingYear(householdLocalDate());
   const categorySparks = useSparklines({
     metric: "expense.spending_net",
     dimension: "spendingCategory",
     categoryMode: "exact",
     ids: data.categorySpikes.map((spike) => spike.categoryShortcode),
+    filters: sparkFilters,
     ...window,
   }).data;
   const vendorSparks = useSparklines({
     metric: "expense.spending_net",
     dimension: "vendor",
     ids: data.missingRecurringBills.map((bill) => bill.vendorShortcode),
+    filters: sparkFilters,
     ...window,
   }).data;
   const total =
@@ -278,13 +292,34 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
  * did not arrive, category spikes, and purchases and bank charges that never
  * met. Empty groups are left out; a clean ledger says so in one line.
  */
-export function FinanceAnomalies() {
-  const read = useQuery(financeAnomaliesQueryOptions());
+export function FinanceAnomalies({
+  attribution,
+  scopeLabel,
+}: {
+  attribution?: FinanceAnomaliesInput;
+  scopeLabel?: string;
+} = {}) {
+  const read = useQuery(financeAnomaliesQueryOptions(attribution));
+  const sparkFilters: PlotSeriesRequest["filters"] =
+    attribution?.attributionParties && attribution.attributionParties.length > 0
+      ? {
+          ...(attribution.attributionRole === "funder"
+            ? { funders: attribution.attributionParties }
+            : { beneficiaries: attribution.attributionParties }),
+          ...(attribution.effectiveHouseholdSplit
+            ? { effectiveHouseholdSplit: true }
+            : {}),
+        }
+      : undefined;
   return (
     <Section
       headingAs="h2"
       title="Anomalies"
-      caption="Checks that read only household records."
+      caption={
+        scopeLabel
+          ? `Scoped to ${scopeLabel} · unmatched bank settlements stay household-wide.`
+          : "Checks that read only household records."
+      }
     >
       {read.isPending ? (
         <RecordList aria-label="Anomalies" state={{ status: "pending" }} />
@@ -295,7 +330,7 @@ export function FinanceAnomalies() {
           onRetry={() => void read.refetch()}
         />
       ) : (
-        <AnomalyGroups data={read.data} />
+        <AnomalyGroups data={read.data} sparkFilters={sparkFilters} />
       )}
     </Section>
   );

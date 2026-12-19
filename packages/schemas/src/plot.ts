@@ -203,6 +203,9 @@ const plotSeriesFiltersSchema = z
     costType: z.string().min(1).optional(),
     lineKind: z.string().min(1).optional(),
     includeFuture: z.boolean().optional(),
+    beneficiaries: z.array(z.string().min(1)).min(1).max(32).optional(),
+    funders: z.array(z.string().min(1)).min(1).max(32).optional(),
+    effectiveHouseholdSplit: z.boolean().optional(),
     member: ledgerPartyShortcode.optional(),
     purpose: z.string().min(1).optional(),
     trigger: z.string().min(1).optional(),
@@ -385,8 +388,20 @@ export const plotBucketSchema = z.object({
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
 
 const plotSparklineMetrics = {
-  "expense.spending_net": ["spendingCategory", "vendor", "project"],
-  "expense.spending_gross": ["spendingCategory", "vendor", "project"],
+  "expense.spending_net": [
+    "spendingCategory",
+    "vendor",
+    "project",
+    "beneficiary",
+    "funder",
+  ],
+  "expense.spending_gross": [
+    "spendingCategory",
+    "vendor",
+    "project",
+    "beneficiary",
+    "funder",
+  ],
   "purchase.count": ["vendor"],
   "financialTransaction.count": ["accountId"],
   "run.count": ["purpose"],
@@ -409,6 +424,8 @@ export const plotSparklinesInputSchema = z
       "accountId",
       "purpose",
       "project",
+      "beneficiary",
+      "funder",
     ]),
     /** Match the directly recorded category and net spend used by Finance anomalies. */
     categoryMode: z.literal("exact").optional(),
@@ -428,17 +445,25 @@ export const plotSparklinesInputSchema = z
         message: "Dimension is unavailable for this metric.",
       });
     }
+    const exactCategoryAllowedFilters = new Set([
+      "beneficiaries",
+      "funders",
+      "effectiveHouseholdSplit",
+    ]);
     if (
       input.categoryMode === "exact" &&
       (input.metric !== "expense.spending_net" ||
         input.dimension !== "spendingCategory" ||
-        Object.values(input.filters ?? {}).some((value) => value !== undefined))
+        Object.entries(input.filters ?? {}).some(
+          ([key, value]) =>
+            value !== undefined && !exactCategoryAllowedFilters.has(key),
+        ))
     ) {
       ctx.addIssue({
         code: "custom",
         path: ["categoryMode"],
         message:
-          "Exact categories require unfiltered net spend by spending category.",
+          "Exact categories require net spend by spending category (optionally scoped by attribution).",
       });
     }
   });
@@ -625,6 +650,9 @@ const FINANCE_FILTERS: PlotFilterKey[] = [
   "costType",
   "lineKind",
   "includeFuture",
+  "beneficiaries",
+  "funders",
+  "effectiveHouseholdSplit",
 ];
 const MEMBER_FILTERS: PlotFilterKey[] = ["member"];
 const SHIPMENT_FILTERS: PlotFilterKey[] = ["carrier"];
@@ -686,6 +714,8 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       "project",
       "costType",
       "trade",
+      "beneficiary",
+      "funder",
     ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
@@ -712,6 +742,8 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       "project",
       "costType",
       "trade",
+      "beneficiary",
+      "funder",
     ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
@@ -738,6 +770,8 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       "project",
       "costType",
       "trade",
+      "beneficiary",
+      "funder",
     ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
@@ -759,7 +793,7 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
+    supportedGroupBys: ["beneficiary", "funder"],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -785,6 +819,8 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       "project",
       "costType",
       "trade",
+      "beneficiary",
+      "funder",
     ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,

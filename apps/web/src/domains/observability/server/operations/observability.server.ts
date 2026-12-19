@@ -87,7 +87,8 @@ export const observabilityHandlers = implementOperationDomain(
     householdPulse: (ctx, input): Promise<HouseholdPulse> =>
       memberPulse(ctx, input?.forceRefresh),
     markActivitySeen: (ctx) => markActivitySeen(ctx.db, ctx.auth.userId),
-    financeAnomalies: (ctx) => readFinanceAnomalies(ctx.db),
+    financeAnomalies: (ctx, input) =>
+      readFinanceAnomalies(ctx.db, new Date(), input),
     recordTrace: async (ctx, input) =>
       readRecordTrace(ctx.db, input.id, (await ctx.currentParty())?.id ?? null),
     sourcesOverview: (ctx, input) =>

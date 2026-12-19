@@ -30,6 +30,8 @@ const dimensionEntities = {
   vendor: "vendor",
   accountId: "financialAccount",
   project: "project",
+  beneficiary: "ledgerParty",
+  funder: "ledgerParty",
 } as const;
 const uuid = z.uuid();
 

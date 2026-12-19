@@ -2,6 +2,7 @@ import {
   householdPulse,
   activitySeen,
   financeAnomalies,
+  financeAnomaliesInput,
   recordTrace,
   traceInput,
   overviewInput,
@@ -43,7 +44,7 @@ export const observabilityContract = defineContract(
     financeAnomalies: query({
       exposure: "view",
       readPolicy: "strong",
-      input: z.strictObject({}),
+      input: financeAnomaliesInput,
       output: financeAnomalies,
       description:
         "Recurring bills, spending spikes and unmatched settlements from household records.",

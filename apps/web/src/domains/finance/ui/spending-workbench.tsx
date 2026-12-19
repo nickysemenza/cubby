@@ -1,17 +1,19 @@
 import type { SpendingCategoryShortcode } from "@cubby/schemas/identifiers";
+import type { ContributionRole } from "@cubby/schemas/ledger-party";
 import type {
   PlotBucket,
   PlotCompareMode,
   PlotGranularity,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotSeriesRequest,
   PlotSparklinesOutput,
 } from "@cubby/schemas/plot";
-import type { ExpenseFilters } from "@cubby/schemas/project";
+import type { ExpenseFlowSankeyInput } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { MoneyFlowSankey } from "~/domains/expense/ui/charts/money-flow-sankey";
 import { FinanceAnomalies } from "~/domains/finance/ui/finance-anomalies";
@@ -51,6 +53,7 @@ import {
   useAnalyticsWindow,
   type AnalyticsWindow,
 } from "~/domains/plot/ui/use-analytics-window";
+import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -97,11 +100,23 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  buildSpendingParties,
+  describeAttributionScope,
+  SpendingAttributionBar,
+  SpendingAttributionRibbon,
+  type SpendingPartySummary,
+} from "./spending-attribution-bar";
+import { SpendingAttributionMatrix } from "./spending-attribution-matrix";
+import {
   summarizeDailyExtremes,
   summarizeSpendingTakeaway,
 } from "./spending-insights";
-import type { SpendingSearch } from "./spending-search";
-import { SparkRange, SparkTrend, useSparklines } from "./spending-sparks";
+import {
+  parsePartySearch,
+  serializePartySearch,
+  type SpendingSearch,
+} from "./spending-search";
+import { SparkTrend, useSparklines } from "./spending-sparks";
 
 /** The category breakdown request; its rollup carries the window totals. */
 const CATEGORY_REQUEST = "cat";
@@ -114,6 +129,7 @@ function SpendingControlBar({
   compare,
   parentCode,
   onClearParent,
+  attributionFilters,
 }: {
   search: SpendingSearch;
   onSearchChange: (next: SpendingSearch) => void;
@@ -122,29 +138,50 @@ function SpendingControlBar({
   compare: PlotCompareMode;
   parentCode: SpendingCategoryShortcode | undefined;
   onClearParent: () => void;
+  attributionFilters: PlotSeriesRequest["filters"];
 }) {
   const { storedFrom, dateTo, isAllTime } = analyticsWindow;
+  const hasCustomFilters = Boolean(parentCode || attributionFilters);
   const exploreSearch = useMemo(
     () =>
       buildExploreSearch({
-        preset: parentCode ? undefined : "finance-spending-by-category",
+        preset: hasCustomFilters ? undefined : "finance-spending-by-category",
         from: storedFrom,
         to: isAllTime ? undefined : dateTo,
         granularity,
         compare,
-        layout: parentCode ? "breakdown" : undefined,
-        series: parentCode
+        layout: hasCustomFilters ? "breakdown" : undefined,
+        series: hasCustomFilters
           ? [
               {
                 metric: "expense.spending_net",
-                groupBy: "spendingCategory",
+                groupBy:
+                  search.split === "party"
+                    ? search.role === "funder"
+                      ? "funder"
+                      : "beneficiary"
+                    : "spendingCategory",
                 topN: 7,
-                filters: { spendingCategoryParent: parentCode },
+                filters: {
+                  ...attributionFilters,
+                  ...(parentCode ? { spendingCategoryParent: parentCode } : {}),
+                },
               },
             ]
           : undefined,
       }),
-    [compare, dateTo, granularity, isAllTime, parentCode, storedFrom],
+    [
+      attributionFilters,
+      compare,
+      dateTo,
+      granularity,
+      hasCustomFilters,
+      isAllTime,
+      parentCode,
+      search.role,
+      search.split,
+      storedFrom,
+    ],
   );
 
   return (
@@ -244,7 +281,7 @@ function buildSpendingKpis({
   totalSeries: PlotSeriesOut | null;
   buckets: readonly PlotBucket[];
   compare: PlotCompareMode;
-  onReviewUnpriced: () => void;
+  onReviewUnpriced?: () => void;
   onInspectGross: () => void;
   onInspectCredits: () => void;
 }): KeyNumber[] {
@@ -355,13 +392,19 @@ function buildSpendingKpis({
       tone: unpricedCount > 0 ? "warning" : undefined,
       context:
         unpricedCount > 0 ? (
-          <button
-            type="button"
-            onClick={onReviewUnpriced}
-            className="text-left font-medium text-destructive hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {formatCount(unpricedCount)} unpriced · Review ›
-          </button>
+          onReviewUnpriced ? (
+            <button
+              type="button"
+              onClick={onReviewUnpriced}
+              className="text-left font-medium text-destructive hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {formatCount(unpricedCount)} unpriced · Review ›
+            </button>
+          ) : (
+            <span className="font-medium text-destructive">
+              {formatCount(unpricedCount)} unpriced
+            </span>
+          )
         ) : (
           "All lines priced"
         ),
@@ -441,42 +484,101 @@ function SpendingSummaryHeader({
   );
 }
 
-export function SpendingWorkbench({
-  search,
-  onSearchChange,
-}: {
-  search: SpendingSearch;
-  onSearchChange: (next: SpendingSearch) => void;
+function buildSpendingScopeFilters(params: {
+  role: ContributionRole;
+  selectedParties: readonly string[];
+  effectiveHouseholdSplit: boolean;
+  parentCode: SpendingCategoryShortcode | undefined;
 }) {
-  const navigate = useNavigate();
-  const [breakdownMode, setBreakdownMode] =
-    useState<BreakdownDisplayMode>("amount");
-  const evidence = usePlotEvidence();
+  const { role, selectedParties, effectiveHouseholdSplit, parentCode } = params;
+  const attribution: NonNullable<PlotSeriesRequest["filters"]> = {};
+  if (selectedParties.length > 0) {
+    if (role === "funder") attribution.funders = [...selectedParties];
+    else attribution.beneficiaries = [...selectedParties];
+  }
+  if (effectiveHouseholdSplit) attribution.effectiveHouseholdSplit = true;
+  const attributionFilters =
+    Object.keys(attribution).length > 0 ? attribution : undefined;
 
-  const analyticsWindow = useAnalyticsWindow({
-    value: { from: search.from, to: search.to },
-    onChange: (next) =>
-      onSearchChange({
-        ...search,
-        from: next.from,
-        to: next.to,
-        compare: next.from === ALL_TIME_SEARCH_VALUE ? "none" : search.compare,
-      }),
-    defaultRange: "1y",
-  });
-  const { isAllTime, dateFrom, dateTo, today } = analyticsWindow;
-  const granularity: PlotGranularity = search.granularity ?? "month";
-  const compare: PlotCompareMode = isAllTime
-    ? "none"
-    : (search.compare ?? "previous_period");
-  const activeTab = search.tab ?? "categories";
-  const parentCode = search.parent as SpendingCategoryShortcode | undefined;
-  const categoryFilters = parentCode
-    ? { spendingCategoryParent: parentCode }
-    : undefined;
-  const scopeFilters = parentCode
-    ? { spendingCategory: parentCode }
-    : undefined;
+  const categoryFilters: PlotSeriesRequest["filters"] =
+    parentCode || attributionFilters
+      ? {
+          ...attributionFilters,
+          ...(parentCode ? { spendingCategoryParent: parentCode } : {}),
+        }
+      : undefined;
+
+  const scopeFilters: PlotSeriesRequest["filters"] =
+    parentCode || attributionFilters
+      ? {
+          ...attributionFilters,
+          ...(parentCode ? { spendingCategory: parentCode } : {}),
+        }
+      : undefined;
+
+  const roster: NonNullable<PlotSeriesRequest["filters"]> = {};
+  if (parentCode) roster.spendingCategory = parentCode;
+  if (effectiveHouseholdSplit) roster.effectiveHouseholdSplit = true;
+  const rosterScopeFilters =
+    Object.keys(roster).length > 0 ? roster : undefined;
+
+  const anomaliesInput =
+    selectedParties.length > 0 || effectiveHouseholdSplit || role === "funder"
+      ? {
+          attributionRole: role,
+          ...(selectedParties.length > 0
+            ? { attributionParties: [...selectedParties] }
+            : {}),
+          ...(effectiveHouseholdSplit ? { effectiveHouseholdSplit: true } : {}),
+        }
+      : undefined;
+
+  return {
+    attributionFilters,
+    categoryFilters,
+    scopeFilters,
+    rosterScopeFilters,
+    anomaliesInput,
+  };
+}
+
+interface SpendingWorkbenchQueryArgs {
+  dateFrom: string;
+  dateTo: string;
+  today: string;
+  granularity: PlotGranularity;
+  compare: PlotCompareMode;
+  isAllTime: boolean;
+  activeTab: NonNullable<SpendingSearch["tab"]>;
+  splitMode: "dimension" | "party";
+  categoryTableLens: "matrix" | "trend";
+  partyDimension: "beneficiary" | "funder";
+  categoryFilters: PlotSeriesRequest["filters"];
+  scopeFilters: PlotSeriesRequest["filters"];
+  rosterScopeFilters: PlotSeriesRequest["filters"];
+}
+
+function useSpendingWorkbenchQueries({
+  dateFrom,
+  dateTo,
+  today,
+  granularity,
+  compare,
+  isAllTime,
+  activeTab,
+  splitMode,
+  categoryTableLens,
+  partyDimension,
+  categoryFilters,
+  scopeFilters,
+  rosterScopeFilters,
+}: SpendingWorkbenchQueryArgs) {
+  const trimLeadingEmpty = isAllTime || undefined;
+  const partySplitEnabled =
+    splitMode === "party" &&
+    (activeTab === "categories" ||
+      activeTab === "vendors" ||
+      activeTab === "projects");
 
   // One grouped request: its breakdown draws the chart, its `rollup` carries
   // net/gross/credits/unpriced totals and the prior-period baseline.
@@ -486,7 +588,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare,
-      trimLeadingEmpty: isAllTime || undefined,
+      trimLeadingEmpty,
       series: [
         {
           seriesKey: CATEGORY_REQUEST,
@@ -500,6 +602,73 @@ export function SpendingWorkbench({
     placeholderData: (prev) => prev,
   });
 
+  // Unfiltered-by-party breakdown powers party pill totals, the summary ribbon,
+  // authoritative matrix column totals (including collapsed Other rows), and
+  // the Distribution attribution donut.
+  const partyTotalsQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare: "none",
+      trimLeadingEmpty,
+      exactPivot: true,
+      series: [
+        {
+          seriesKey: "party_all",
+          metric: "expense.spending_net",
+          groupBy: partyDimension,
+          filters: rosterScopeFilters,
+        },
+      ],
+    }),
+    placeholderData: (prev) => prev,
+  });
+
+  // Filtered-by-party time series when "Split by Person" is active on charts.
+  const partySplitQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare,
+      trimLeadingEmpty,
+      series: [
+        {
+          seriesKey: "party_split",
+          metric: "expense.spending_net",
+          groupBy: partyDimension,
+          topN: 10,
+          filters: scopeFilters,
+        },
+      ],
+    }),
+    enabled: partySplitEnabled,
+    placeholderData: (prev) => prev,
+  });
+
+  // 2D Category × Attribution matrix for the Categories tab.
+  const categoryMatrixQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare: "none",
+      trimLeadingEmpty,
+      series: [
+        {
+          seriesKey: "cat_matrix",
+          metric: "expense.spending_net",
+          dimensions: ["spendingCategory", partyDimension],
+          topN: 10,
+          filters: categoryFilters,
+        },
+      ],
+    }),
+    enabled: activeTab === "categories" && categoryTableLens === "matrix",
+    placeholderData: (prev) => prev,
+  });
+
   // Vendors tab: topN=12 powers both the ranked table and Top-7 over time.
   const vendorsQuery = useQuery({
     ...plot.query.queryOptions({
@@ -507,13 +676,34 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare,
-      trimLeadingEmpty: isAllTime || undefined,
+      trimLeadingEmpty,
       series: [
         {
           seriesKey: "ven",
           metric: "expense.spending_net",
           groupBy: "vendor",
           topN: 12,
+          filters: scopeFilters,
+        },
+      ],
+    }),
+    enabled: activeTab === "vendors",
+    placeholderData: (prev) => prev,
+  });
+
+  const vendorMatrixQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare: "none",
+      trimLeadingEmpty,
+      series: [
+        {
+          seriesKey: "ven_matrix",
+          metric: "expense.spending_net",
+          dimensions: ["vendor", partyDimension],
+          topN: 10,
           filters: scopeFilters,
         },
       ],
@@ -529,7 +719,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare,
-      trimLeadingEmpty: isAllTime || undefined,
+      trimLeadingEmpty,
       series: [
         {
           seriesKey: "prj",
@@ -544,16 +734,40 @@ export function SpendingWorkbench({
     placeholderData: (prev) => prev,
   });
 
+  const projectMatrixQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare: "none",
+      trimLeadingEmpty,
+      series: [
+        {
+          seriesKey: "prj_matrix",
+          metric: "expense.spending_net",
+          dimensions: ["project", partyDimension],
+          topN: 10,
+          filters: scopeFilters,
+        },
+      ],
+    }),
+    enabled: activeTab === "projects",
+    placeholderData: (prev) => prev,
+  });
+
   const ytdQuery = useQuery({
     ...plot.query.queryOptions({
       dateFrom: `${today.slice(0, 4)}-01-01`,
       dateTo: today,
       granularity: "month",
-      compare: "prior_year",
+      compare: splitMode === "party" ? "none" : "prior_year",
       series: [
         {
           seriesKey: "cum",
           metric: "expense.spending_cumulative",
+          ...(splitMode === "party"
+            ? { groupBy: partyDimension, topN: 6 }
+            : {}),
           filters: scopeFilters,
         },
       ],
@@ -568,7 +782,7 @@ export function SpendingWorkbench({
       dateTo,
       granularity,
       compare: "none",
-      trimLeadingEmpty: isAllTime || undefined,
+      trimLeadingEmpty,
       series: [
         {
           seriesKey: "ct",
@@ -612,6 +826,111 @@ export function SpendingWorkbench({
     placeholderData: (prev) => prev,
   });
 
+  return {
+    heroQuery,
+    partyTotalsQuery,
+    partySplitQuery,
+    categoryMatrixQuery,
+    vendorsQuery,
+    vendorMatrixQuery,
+    projectsQuery,
+    projectMatrixQuery,
+    ytdQuery,
+    costTypeQuery,
+    importedThrough,
+    dailyQuery,
+  };
+}
+
+export function SpendingWorkbench({
+  search,
+  onSearchChange,
+}: {
+  search: SpendingSearch;
+  onSearchChange: (next: SpendingSearch) => void;
+}) {
+  const navigate = useNavigate();
+  const [breakdownMode, setBreakdownMode] =
+    useState<BreakdownDisplayMode>("amount");
+  const [categoryTableLens, setCategoryTableLens] = useState<
+    "matrix" | "trend"
+  >("matrix");
+  const evidence = usePlotEvidence();
+  const partyRoster = useEntityOptions("ledgerParty", { include: ["kind"] });
+
+  const analyticsWindow = useAnalyticsWindow({
+    value: { from: search.from, to: search.to },
+    onChange: (next) =>
+      onSearchChange({
+        ...search,
+        from: next.from,
+        to: next.to,
+        compare: next.from === ALL_TIME_SEARCH_VALUE ? "none" : search.compare,
+      }),
+    defaultRange: "1y",
+  });
+  const { isAllTime, dateFrom, dateTo, today } = analyticsWindow;
+  const granularity: PlotGranularity = search.granularity ?? "month";
+  const compare: PlotCompareMode = isAllTime
+    ? "none"
+    : (search.compare ?? "previous_period");
+  const activeTab = search.tab ?? "categories";
+  const parentCode = search.parent as SpendingCategoryShortcode | undefined;
+  const role: ContributionRole = search.role ?? "beneficiary";
+  const partyDimension = role === "funder" ? "funder" : "beneficiary";
+  const selectedParties = useMemo(
+    () => parsePartySearch(search.parties),
+    [search.parties],
+  );
+  const effectiveHouseholdSplit = Boolean(search.effective);
+  const splitMode = search.split ?? "dimension";
+
+  const {
+    attributionFilters,
+    categoryFilters,
+    scopeFilters,
+    rosterScopeFilters,
+    anomaliesInput,
+  } = useMemo(
+    () =>
+      buildSpendingScopeFilters({
+        role,
+        selectedParties,
+        effectiveHouseholdSplit,
+        parentCode,
+      }),
+    [effectiveHouseholdSplit, parentCode, role, selectedParties],
+  );
+
+  const {
+    heroQuery,
+    partyTotalsQuery,
+    partySplitQuery,
+    categoryMatrixQuery,
+    vendorsQuery,
+    vendorMatrixQuery,
+    projectsQuery,
+    projectMatrixQuery,
+    ytdQuery,
+    costTypeQuery,
+    importedThrough,
+    dailyQuery,
+  } = useSpendingWorkbenchQueries({
+    dateFrom,
+    dateTo,
+    today,
+    granularity,
+    compare,
+    isAllTime,
+    activeTab,
+    splitMode,
+    categoryTableLens,
+    partyDimension,
+    categoryFilters,
+    scopeFilters,
+    rosterScopeFilters,
+  });
+
   const { categorySeries, totalSeries } = useMemo(() => {
     const { plotted, rollups } = splitRollupSeries(
       heroQuery.data?.series ?? [],
@@ -625,6 +944,41 @@ export function SpendingWorkbench({
     };
   }, [heroQuery.data]);
 
+  const parties = useMemo(
+    () =>
+      buildSpendingParties({
+        roster: partyRoster.items,
+        partySeries: splitRollupSeries(partyTotalsQuery.data?.series ?? [])
+          .plotted,
+        effectiveHouseholdSplit,
+      }),
+    [effectiveHouseholdSplit, partyRoster.items, partyTotalsQuery.data],
+  );
+
+  // Authoritative per-party window totals across all categories/vendors/projects
+  // (including collapsed `Other` rows) so matrix column footers match grand totals.
+  const authoritativePartyTotals = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const s of splitRollupSeries(partyTotalsQuery.data?.series ?? [])
+      .plotted) {
+      if (s.breakdownKey && s.role !== "other") {
+        totals.set(s.breakdownKey, s.total ?? 0);
+      }
+    }
+    return totals.size > 0 ? totals : undefined;
+  }, [partyTotalsQuery.data]);
+
+  const attributionLabel = useMemo(
+    () =>
+      describeAttributionScope({
+        role,
+        selectedKeys: selectedParties,
+        parties,
+        effectiveHouseholdSplit,
+      }),
+    [effectiveHouseholdSplit, parties, role, selectedParties],
+  );
+
   const displayedDateFrom = heroQuery.data?.dateFrom ?? dateFrom;
   const displayedDateTo = heroQuery.data?.dateTo ?? dateTo;
   const categorySparks = useSparklines({
@@ -637,7 +991,7 @@ export function SpendingWorkbench({
     dateTo: displayedDateTo,
     granularity,
     filters: categoryFilters,
-    enabled: activeTab === "categories",
+    enabled: activeTab === "categories" && categoryTableLens === "trend",
   });
   const heroPeriods = useMemo(
     () => (heroQuery.data?.buckets ?? []).map((b) => b.key),
@@ -650,16 +1004,56 @@ export function SpendingWorkbench({
     [categorySeries, totalSeries],
   );
 
-  /** Expense ledger deep link for Sankey nodes and the unpriced review. */
+  const updateSelectedParties = (
+    nextKeys: string[],
+    nextEffective?: boolean,
+  ) => {
+    evidence.close();
+    onSearchChange({
+      ...search,
+      parties: serializePartySearch(nextKeys),
+      ...(nextEffective !== undefined
+        ? { effective: nextEffective || undefined }
+        : {}),
+    });
+  };
+
+  const handleRibbonPartyClick = (
+    party: SpendingPartySummary,
+    solo: boolean,
+  ) => {
+    if (solo || selectedParties.length === 0) {
+      updateSelectedParties([party.key]);
+      return;
+    }
+    const next = new Set(selectedParties);
+    if (next.has(party.key)) next.delete(party.key);
+    else next.add(party.key);
+    updateSelectedParties([...next]);
+  };
+
+  const soloPartyKey = (key: string) => {
+    if (selectedParties.length === 1 && selectedParties[0] === key) {
+      updateSelectedParties([]);
+    } else {
+      updateSelectedParties([key]);
+    }
+  };
+
+  const hasAttributionScope =
+    selectedParties.length > 0 || effectiveHouseholdSplit;
+
+  /** Expense ledger deep link (only used when no derived attribution scope is active). */
   const openLedger = (filter: Record<string, string>) => {
-    const scoped =
-      parentCode && !filter.spendingCategory
+    const scoped: Record<string, string> = {
+      ...filter,
+      ...(parentCode && !filter.spendingCategory
         ? {
-            ...filter,
             spendingCategory: parentCode,
             includeSubSpendingCategories: "true",
           }
-        : filter;
+        : {}),
+    };
     void navigate({
       to: "/finance/expenses",
       search: {
@@ -672,16 +1066,30 @@ export function SpendingWorkbench({
   };
 
   const inspectIn =
-    (data: PlotQueryOutput | undefined) => (target: PlotInspectTarget) => {
+    (
+      data: PlotQueryOutput | undefined,
+      overrideFilters?: PlotSeriesRequest["filters"],
+    ) =>
+    (target: PlotInspectTarget) => {
       if (data)
         evidence.inspect(target, data, {
           requestFilters:
-            data === heroQuery.data ? categoryFilters : scopeFilters,
+            overrideFilters ??
+            (data === heroQuery.data || data === categoryMatrixQuery.data
+              ? categoryFilters
+              : scopeFilters),
         });
     };
   const inspectHero = inspectIn(heroQuery.data);
-  const inspectSeries = (s: PlotSeriesOut, data = heroQuery.data) =>
-    inspectIn(data)({
+  const inspectSeries = (
+    s: PlotSeriesOut,
+    data = heroQuery.data,
+    overrideFilters?: PlotSeriesRequest["filters"],
+  ) =>
+    inspectIn(
+      data,
+      overrideFilters,
+    )({
       series: s,
       bucketIndex: null,
       bucket: null,
@@ -689,42 +1097,115 @@ export function SpendingWorkbench({
       buckets: data?.buckets ?? [],
     });
 
-  const canDrillIntoSubcategories = (s: PlotSeriesOut): boolean =>
-    !parentCode &&
-    s.requestId === CATEGORY_REQUEST &&
-    s.role === "named" &&
-    s.breakdownKey !== null;
+  const canDrillIntoSubcategories = (s: PlotSeriesOut): boolean => {
+    if (parentCode) return false;
+    const catSegment =
+      s.path?.find((seg) => seg.dimension === "spendingCategory") ?? null;
+    if (catSegment) {
+      // Depth-1 matrix rows arrive as `role: "rollup"` prefix rollups while 1D
+      // rows and depth-2 matrix cells arrive as `role: "named"`.
+      return (
+        (s.role === "named" || (s.role === "rollup" && s.path?.length === 1)) &&
+        !catSegment.key.startsWith("__")
+      );
+    }
+    if (s.role !== "named") return false;
+    return s.requestId === CATEGORY_REQUEST && s.breakdownKey !== null;
+  };
 
   const drillIntoCategory = (s: PlotSeriesOut) => {
-    if (!canDrillIntoSubcategories(s) || !s.breakdownKey) return;
+    if (!canDrillIntoSubcategories(s)) return;
+    const catSegment = s.path?.find(
+      (seg) => seg.dimension === "spendingCategory",
+    );
+    const key = catSegment?.key ?? s.breakdownKey;
+    if (!key) return;
     evidence.close();
     onSearchChange({
       ...search,
-      parent: s.breakdownKey,
-      parentLabel: seriesDisplayLabel(s),
+      parent: key,
+      parentLabel: catSegment?.label ?? seriesDisplayLabel(s),
     });
   };
 
-  const sankeyFilters: ExpenseFilters = useMemo(
+  const sankeyFilters: ExpenseFlowSankeyInput = useMemo(
     () => ({
       dateFrom: displayedDateFrom,
       dateTo: displayedDateTo,
       future: false,
+      attributionRole: role,
+      ...(selectedParties.length > 0
+        ? { attributionParties: selectedParties }
+        : {}),
+      ...(effectiveHouseholdSplit ? { effectiveHouseholdSplit: true } : {}),
       ...(parentCode
         ? { spendingCategoryId: parentCode, includeSubSpendingCategories: true }
         : {}),
     }),
-    [displayedDateFrom, displayedDateTo, parentCode],
+    [
+      displayedDateFrom,
+      displayedDateTo,
+      effectiveHouseholdSplit,
+      parentCode,
+      role,
+      selectedParties,
+    ],
   );
+
+  const inspectDailyDate = (date: string, sign?: "credits") => {
+    const data = dailyQuery.data;
+    const baseSeries = data?.series[0];
+    if (!data || !baseSeries) return;
+    const bucketIndex = data.buckets.findIndex((b) => b.key === date);
+    if (bucketIndex < 0) return;
+    const series: PlotSeriesOut =
+      sign === "credits"
+        ? {
+            ...baseSeries,
+            metric: "expense.spending_credits",
+            label: "Credits & refunds",
+            drill: null,
+          }
+        : baseSeries;
+    inspectIn(
+      data,
+      scopeFilters,
+    )({
+      series,
+      bucketIndex,
+      bucket: data.buckets[bucketIndex] ?? null,
+      value: series.values[bucketIndex] ?? null,
+      buckets: data.buckets,
+    });
+  };
 
   const kpiItems = buildSpendingKpis({
     totalSeries,
     buckets: heroQuery.data?.buckets ?? [],
     compare,
-    onReviewUnpriced: () => openLedger({ cost: "none", future: "false" }),
-    onInspectGross: () => openLedger({ costSign: "positive", future: "false" }),
+    onReviewUnpriced: hasAttributionScope
+      ? undefined
+      : () => openLedger({ cost: "none", future: "false" }),
+    onInspectGross: () =>
+      hasAttributionScope && totalSeries
+        ? inspectSeries({
+            ...totalSeries,
+            metric: "expense.spending_gross",
+            label: "Gross spend",
+            total: totalSeries.meta?.grossCents ?? totalSeries.total,
+            drill: null,
+          })
+        : openLedger({ costSign: "positive", future: "false" }),
     onInspectCredits: () =>
-      openLedger({ costSign: "negative", future: "false" }),
+      hasAttributionScope && totalSeries
+        ? inspectSeries({
+            ...totalSeries,
+            metric: "expense.spending_credits",
+            label: "Credits & refunds",
+            total: -(totalSeries.meta?.creditsCents ?? 0),
+            drill: null,
+          })
+        : openLedger({ costSign: "negative", future: "false" }),
   });
 
   const compareLabel = heroQuery.data?.compareRange
@@ -744,8 +1225,10 @@ export function SpendingWorkbench({
         parentLabel: parentCode
           ? (search.parentLabel ?? "Category")
           : undefined,
+        attributionLabel,
       }),
     [
+      attributionLabel,
       categorySeries,
       compare,
       parentCode,
@@ -769,11 +1252,49 @@ export function SpendingWorkbench({
     </Stack>
   );
 
+  const splitToggleControl = (dimensionLabel: string) => (
+    <Picker
+      mode="segmented"
+      compact
+      label="Chart breakdown axis"
+      value={splitMode}
+      onValueChange={(val) => {
+        if (val === "dimension" || val === "party") {
+          onSearchChange({
+            ...search,
+            split: val === "dimension" ? undefined : val,
+          });
+        }
+      }}
+      options={[
+        { value: "dimension", label: dimensionLabel },
+        { value: "party", label: "Split by Person" },
+      ]}
+    />
+  );
+
+  const heroChartData =
+    splitMode === "party"
+      ? (partySplitQuery.data ?? heroQuery.data)
+      : heroQuery.data;
+  const heroChartError =
+    splitMode === "party"
+      ? (partySplitQuery.error ?? heroQuery.error)
+      : heroQuery.error;
+  const heroChartLoading =
+    splitMode === "party"
+      ? partySplitQuery.isLoading && !partySplitQuery.data
+      : heroQuery.isLoading && !heroQuery.data;
+
+  const inspectorScopeLabel = [search.parentLabel, attributionLabel]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <PlotEvidenceInspector
       selection={evidence.selection}
       onClose={evidence.close}
-      scopeLabel={search.parentLabel}
+      scopeLabel={inspectorScopeLabel || undefined}
       actions={evidenceActions}
     >
       <SeriesCursorProvider periods={heroPeriods}>
@@ -785,12 +1306,45 @@ export function SpendingWorkbench({
             granularity={granularity}
             compare={compare}
             parentCode={parentCode}
+            attributionFilters={attributionFilters}
             onClearParent={() => {
               evidence.close();
               onSearchChange({
                 ...search,
                 parent: undefined,
                 parentLabel: undefined,
+              });
+            }}
+          />
+
+          <SpendingAttributionBar
+            role={role}
+            onRoleChange={(nextRole) => {
+              evidence.close();
+              onSearchChange({
+                ...search,
+                role: nextRole === "beneficiary" ? undefined : nextRole,
+                parties: undefined,
+              });
+            }}
+            parties={parties}
+            selectedKeys={selectedParties}
+            onSelectedKeysChange={updateSelectedParties}
+            effectiveHouseholdSplit={effectiveHouseholdSplit}
+            onEffectiveChange={(nextEffective) => {
+              evidence.close();
+              // Drop Household from explicit party selection when enabling 50/50 split.
+              const householdKey = parties.find(
+                (p) => p.kind === "household",
+              )?.key;
+              const nextParties =
+                nextEffective && householdKey
+                  ? selectedParties.filter((k) => k !== householdKey)
+                  : selectedParties;
+              onSearchChange({
+                ...search,
+                effective: nextEffective || undefined,
+                parties: serializePartySearch(nextParties),
               });
             }}
           />
@@ -803,6 +1357,13 @@ export function SpendingWorkbench({
             importedThrough={importedThrough}
             hasPartialBucket={hasPartialBucket}
             unpricedCount={totalSeries?.meta?.unpricedCount ?? 0}
+          />
+
+          <SpendingAttributionRibbon
+            parties={parties}
+            selectedKeys={selectedParties}
+            effectiveHouseholdSplit={effectiveHouseholdSplit}
+            onSelectParty={handleRibbonPartyClick}
           />
 
           <KeyNumbers
@@ -845,176 +1406,184 @@ export function SpendingWorkbench({
             </div>
 
             <TabsContent value="categories" className="mt-4">
-              <Stack gap="md">
-                {heroQuery.error ? (
-                  <QueryErrorSheet
-                    label="spending breakdown"
-                    error={heroQuery.error}
-                  />
-                ) : heroQuery.isLoading && !heroQuery.data ? (
-                  <Skeleton className="h-[380px] w-full rounded-sheet" />
-                ) : heroQuery.data ? (
-                  <PlotCanvas
-                    data={heroQuery.data}
-                    layout="breakdown"
-                    title={
-                      parentCode
-                        ? `${search.parentLabel ?? "Category"} subcategories over time`
-                        : "Spending by category over time"
-                    }
-                    subtitle={`Click any bar to inspect underlying expenses${
-                      compareLabel ? ` · vs ${compareLabel}` : ""
-                    }`}
-                    height={300}
-                    breakdownMode={breakdownMode}
-                    onBreakdownModeChange={setBreakdownMode}
-                    showNetLine
-                    sideBreakdown
-                    importHorizonDate={importedThrough}
-                    deltaPolarity="up-bad"
-                    onInspect={inspectHero}
-                    csvFilename={`cubby-spending-categories-${dateFrom}-${dateTo}.csv`}
-                  />
-                ) : null}
-
-                {categorySeries.length > 0 ? (
-                  <SpendingCategoryTable
-                    series={categorySeries}
-                    buckets={heroQuery.data?.buckets ?? []}
-                    sparks={categorySparks.data}
-                    compare={compare}
-                    positiveDenominator={positiveDenominator}
-                    isSubcategoryView={Boolean(parentCode)}
-                    canDrill={canDrillIntoSubcategories}
-                    onDrill={drillIntoCategory}
-                    onInspect={(s) => inspectSeries(s)}
-                  />
-                ) : null}
-
-                {dailyQuery.data ? (
-                  <DailySpendCalendar
-                    data={dailyQuery.data}
-                    onSelectDay={(date) =>
-                      openLedger({
-                        dateFrom: date,
-                        dateTo: date,
-                        future: "false",
-                      })
-                    }
-                    onSelectCreditDay={(date) =>
-                      openLedger({
-                        dateFrom: date,
-                        dateTo: date,
-                        costSign: "negative",
-                        future: "false",
-                      })
-                    }
-                  />
-                ) : null}
-              </Stack>
+              <SpendingCategoriesTab
+                heroChartData={heroChartData}
+                heroChartError={heroChartError}
+                heroChartLoading={heroChartLoading}
+                splitMode={splitMode}
+                role={role}
+                effectiveHouseholdSplit={effectiveHouseholdSplit}
+                parentCode={parentCode}
+                parentLabel={search.parentLabel}
+                compareLabel={compareLabel}
+                breakdownMode={breakdownMode}
+                onBreakdownModeChange={setBreakdownMode}
+                splitToggle={splitToggleControl("By Category")}
+                importedThrough={importedThrough}
+                dateFrom={dateFrom}
+                dateTo={dateTo}
+                categoryTableLens={categoryTableLens}
+                onCategoryTableLensChange={setCategoryTableLens}
+                categoryMatrixData={categoryMatrixQuery.data}
+                categoryMatrixLoading={categoryMatrixQuery.isLoading}
+                categorySeries={categorySeries}
+                heroBuckets={heroQuery.data?.buckets ?? []}
+                categorySparks={categorySparks.data}
+                compare={compare}
+                positiveDenominator={positiveDenominator}
+                parties={parties}
+                selectedParties={selectedParties}
+                authoritativePartyTotals={authoritativePartyTotals}
+                dailyData={dailyQuery.data}
+                hasAttributionScope={hasAttributionScope}
+                canDrill={canDrillIntoSubcategories}
+                onDrill={drillIntoCategory}
+                onInspectHeroChart={inspectIn(
+                  heroChartData,
+                  splitMode === "party" ? scopeFilters : categoryFilters,
+                )}
+                onInspectMatrix={(s, queryData) =>
+                  inspectSeries(s, queryData, categoryFilters)
+                }
+                onInspectCategory={(s) => inspectSeries(s)}
+                onInspectDay={inspectDailyDate}
+                onSoloParty={soloPartyKey}
+                onOpenLedger={openLedger}
+              />
             </TabsContent>
 
             <TabsContent value="vendors" className="mt-4">
-              <SpendingVendorsTab
-                error={vendorsQuery.error}
-                isLoading={vendorsQuery.isLoading}
-                data={vendorsQuery.data}
-                csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
-                onInspect={inspectIn(vendorsQuery.data)}
-                onInspectSeries={(s) => inspectSeries(s, vendorsQuery.data)}
-              />
+              <Stack gap="md">
+                <SpendingVendorsTab
+                  error={vendorsQuery.error}
+                  isLoading={vendorsQuery.isLoading}
+                  data={vendorsQuery.data}
+                  partyData={
+                    splitMode === "party" ? partySplitQuery.data : undefined
+                  }
+                  headerControls={splitToggleControl("Top Vendors")}
+                  csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
+                  onInspect={inspectIn(
+                    splitMode === "party"
+                      ? (partySplitQuery.data ?? vendorsQuery.data)
+                      : vendorsQuery.data,
+                    scopeFilters,
+                  )}
+                  onInspectSeries={(s) =>
+                    inspectSeries(s, vendorsQuery.data, scopeFilters)
+                  }
+                />
+                <SpendingAttributionMatrix
+                  title={`Vendor × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
+                  subtitle="Top vendors broken down by party · click any cell to inspect exact expenses"
+                  rowLabel="Vendor"
+                  data={vendorMatrixQuery.data}
+                  isLoading={vendorMatrixQuery.isLoading}
+                  parties={parties}
+                  selectedParties={selectedParties}
+                  effectiveHouseholdSplit={effectiveHouseholdSplit}
+                  authoritativePartyTotals={authoritativePartyTotals}
+                  onInspectSeries={(s, queryData) =>
+                    inspectSeries(s, queryData, scopeFilters)
+                  }
+                  onSoloParty={soloPartyKey}
+                />
+              </Stack>
             </TabsContent>
 
             <TabsContent value="projects" className="mt-4">
-              <SpendingProjectsTab
-                error={projectsQuery.error}
-                isLoading={projectsQuery.isLoading}
-                data={projectsQuery.data}
-                csvFilename={`cubby-spending-projects-${dateFrom}-${dateTo}.csv`}
-                onInspect={inspectIn(projectsQuery.data)}
-                onInspectSeries={(s) => inspectSeries(s, projectsQuery.data)}
-              />
+              <Stack gap="md">
+                <SpendingProjectsTab
+                  error={projectsQuery.error}
+                  isLoading={projectsQuery.isLoading}
+                  data={projectsQuery.data}
+                  partyData={
+                    splitMode === "party" ? partySplitQuery.data : undefined
+                  }
+                  headerControls={splitToggleControl("Top Projects")}
+                  csvFilename={`cubby-spending-projects-${dateFrom}-${dateTo}.csv`}
+                  onInspect={inspectIn(
+                    splitMode === "party"
+                      ? (partySplitQuery.data ?? projectsQuery.data)
+                      : projectsQuery.data,
+                    scopeFilters,
+                  )}
+                  onInspectSeries={(s) =>
+                    inspectSeries(s, projectsQuery.data, scopeFilters)
+                  }
+                />
+                <SpendingAttributionMatrix
+                  title={`Project × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
+                  subtitle="Allocated project spend broken down by party · click any cell to inspect"
+                  rowLabel="Project"
+                  data={projectMatrixQuery.data}
+                  isLoading={projectMatrixQuery.isLoading}
+                  parties={parties}
+                  selectedParties={selectedParties}
+                  effectiveHouseholdSplit={effectiveHouseholdSplit}
+                  authoritativePartyTotals={authoritativePartyTotals}
+                  onInspectSeries={(s, queryData) =>
+                    inspectSeries(s, queryData, scopeFilters)
+                  }
+                  onSoloParty={soloPartyKey}
+                />
+              </Stack>
             </TabsContent>
 
             <TabsContent value="ytd" className="mt-4">
-              {ytdQuery.error ? (
-                <QueryErrorSheet label="YTD pace" error={ytdQuery.error} />
-              ) : ytdQuery.isLoading && !ytdQuery.data ? (
-                <Skeleton className="h-[360px] w-full rounded-sheet" />
-              ) : ytdQuery.data ? (
-                <PlotCanvas
-                  data={ytdQuery.data}
-                  layout="overlay"
-                  deltaPolarity="up-bad"
-                  title={`${today.slice(0, 4)} cumulative net spending vs prior year`}
-                  subtitle="Running YTD pace overlaid against the prior calendar year"
-                  height={360}
-                  onInspect={inspectIn(ytdQuery.data)}
-                  csvFilename={`cubby-spending-ytd-${today.slice(0, 4)}.csv`}
-                />
-              ) : null}
+              <SpendingYtdTab
+                error={ytdQuery.error}
+                isLoading={ytdQuery.isLoading}
+                data={ytdQuery.data}
+                splitMode={splitMode}
+                role={role}
+                today={today}
+                headerControls={splitToggleControl("vs Prior Year")}
+                onInspect={inspectIn(ytdQuery.data, scopeFilters)}
+              />
             </TabsContent>
 
             <TabsContent value="distribution" className="mt-4">
-              <div className="grid gap-4 lg:grid-cols-2">
-                {heroQuery.error ? (
-                  <QueryErrorSheet
-                    label="category distribution"
-                    error={heroQuery.error}
-                  />
-                ) : heroQuery.data ? (
-                  <PlotCanvas
-                    data={heroQuery.data}
-                    layout="donut"
-                    title="Category share"
-                    subtitle="Share of positive net spend · click a segment to inspect"
-                    donutCenterLabel="Positive spend"
-                    height={340}
-                    onInspect={inspectHero}
-                  />
-                ) : (
-                  <Skeleton className="h-[340px] w-full rounded-sheet" />
-                )}
-                {costTypeQuery.error ? (
-                  <QueryErrorSheet
-                    label="cost type distribution"
-                    error={costTypeQuery.error}
-                  />
-                ) : costTypeQuery.data ? (
-                  <PlotCanvas
-                    data={costTypeQuery.data}
-                    layout="donut"
-                    title="Cost type share"
-                    subtitle="Materials, tools, and services · click a segment to inspect"
-                    donutCenterLabel="Positive spend"
-                    height={340}
-                    onInspect={inspectIn(costTypeQuery.data)}
-                  />
-                ) : (
-                  <Skeleton className="h-[340px] w-full rounded-sheet" />
-                )}
-              </div>
-              <CategoryMovers
-                series={categorySeries}
+              <SpendingDistributionTab
+                role={role}
+                effectiveHouseholdSplit={effectiveHouseholdSplit}
+                partyError={partyTotalsQuery.error}
+                partyData={partyTotalsQuery.data}
+                heroError={heroQuery.error}
+                heroData={heroQuery.data}
+                costTypeError={costTypeQuery.error}
+                costTypeData={costTypeQuery.data}
+                categorySeries={categorySeries}
                 compare={compare}
-                currentLabel={formatHumanDateRange(
-                  displayedDateFrom,
-                  displayedDateTo,
+                displayedDateFrom={displayedDateFrom}
+                displayedDateTo={displayedDateTo}
+                compareLabel={compareLabel}
+                onInspectParty={inspectIn(
+                  partyTotalsQuery.data,
+                  rosterScopeFilters,
                 )}
-                priorLabel={compareLabel}
-                onSelect={(s) => inspectSeries(s)}
+                onInspectHero={inspectHero}
+                onInspectCostType={inspectIn(costTypeQuery.data, scopeFilters)}
+                onSelectCategory={(s) => inspectSeries(s)}
               />
             </TabsContent>
 
             <TabsContent value="flow" className="mt-4">
               <MoneyFlowSankey
                 filters={sankeyFilters}
-                onOpenLedger={openLedger}
+                onOpenLedger={
+                  hasAttributionScope || role === "beneficiary"
+                    ? undefined
+                    : openLedger
+                }
               />
             </TabsContent>
 
             <TabsContent value="anomalies" className="mt-4">
-              <FinanceAnomalies />
+              <FinanceAnomalies
+                attribution={anomaliesInput}
+                scopeLabel={attributionLabel}
+              />
             </TabsContent>
           </Tabs>
         </Stack>
@@ -1023,11 +1592,371 @@ export function SpendingWorkbench({
   );
 }
 
+function SpendingCategoriesTab({
+  heroChartData,
+  heroChartError,
+  heroChartLoading,
+  splitMode,
+  role,
+  effectiveHouseholdSplit,
+  parentCode,
+  parentLabel,
+  compareLabel,
+  breakdownMode,
+  onBreakdownModeChange,
+  splitToggle,
+  importedThrough,
+  dateFrom,
+  dateTo,
+  categoryTableLens,
+  onCategoryTableLensChange,
+  categoryMatrixData,
+  categoryMatrixLoading,
+  categorySeries,
+  heroBuckets,
+  categorySparks,
+  compare,
+  positiveDenominator,
+  parties,
+  selectedParties,
+  authoritativePartyTotals,
+  dailyData,
+  hasAttributionScope,
+  canDrill,
+  onDrill,
+  onInspectHeroChart,
+  onInspectMatrix,
+  onInspectCategory,
+  onInspectDay,
+  onSoloParty,
+  onOpenLedger,
+}: {
+  heroChartData: PlotQueryOutput | undefined;
+  heroChartError: unknown;
+  heroChartLoading: boolean;
+  splitMode: "dimension" | "party";
+  role: ContributionRole;
+  effectiveHouseholdSplit: boolean;
+  parentCode: SpendingCategoryShortcode | undefined;
+  parentLabel: string | undefined;
+  compareLabel: string | null;
+  breakdownMode: BreakdownDisplayMode;
+  onBreakdownModeChange: (mode: BreakdownDisplayMode) => void;
+  splitToggle: ReactNode;
+  importedThrough: string | null | undefined;
+  dateFrom: string;
+  dateTo: string;
+  categoryTableLens: "matrix" | "trend";
+  onCategoryTableLensChange: (lens: "matrix" | "trend") => void;
+  categoryMatrixData: PlotQueryOutput | undefined;
+  categoryMatrixLoading: boolean;
+  categorySeries: readonly PlotSeriesOut[];
+  heroBuckets: readonly PlotBucket[];
+  categorySparks: PlotSparklinesOutput | undefined;
+  compare: PlotCompareMode;
+  positiveDenominator: number;
+  parties: readonly SpendingPartySummary[];
+  selectedParties: readonly string[];
+  authoritativePartyTotals?: ReadonlyMap<string, number>;
+  dailyData: PlotQueryOutput | undefined;
+  hasAttributionScope: boolean;
+  canDrill: (s: PlotSeriesOut) => boolean;
+  onDrill: (s: PlotSeriesOut) => void;
+  onInspectHeroChart: (target: PlotInspectTarget) => void;
+  onInspectMatrix: (series: PlotSeriesOut, queryData: PlotQueryOutput) => void;
+  onInspectCategory: (series: PlotSeriesOut) => void;
+  onInspectDay: (date: string, sign?: "credits") => void;
+  onSoloParty: (partyKey: string) => void;
+  onOpenLedger: (filter: Record<string, string>) => void;
+}) {
+  const memberCount = parties.filter((p) => p.kind === "member").length;
+  const splitPhrase = memberCount === 2 ? "50/50" : "evenly";
+  const heroTitle =
+    splitMode === "party"
+      ? role === "funder"
+        ? "Spending over time by funder"
+        : effectiveHouseholdSplit && memberCount > 0
+          ? `Effective personal spend over time (Household split ${splitPhrase})`
+          : "Spending over time by person & household"
+      : parentCode
+        ? `${parentLabel ?? "Category"} subcategories over time`
+        : "Spending by category over time";
+
+  const lensControl = (
+    <Picker
+      mode="segmented"
+      compact
+      label="Category breakdown lens"
+      value={categoryTableLens}
+      onValueChange={(val) => {
+        if (val === "matrix" || val === "trend") {
+          onCategoryTableLensChange(val);
+        }
+      }}
+      options={[
+        { value: "matrix", label: "Attribution" },
+        { value: "trend", label: "Period & trend" },
+      ]}
+    />
+  );
+
+  return (
+    <Stack gap="md">
+      {heroChartError ? (
+        <QueryErrorSheet label="spending breakdown" error={heroChartError} />
+      ) : heroChartLoading ? (
+        <Skeleton className="h-[360px] w-full rounded-sheet" />
+      ) : heroChartData ? (
+        <PlotCanvas
+          data={heroChartData}
+          layout="breakdown"
+          title={heroTitle}
+          subtitle={`Click any bar to inspect underlying expenses${
+            compareLabel ? ` · vs ${compareLabel}` : ""
+          }`}
+          height={300}
+          breakdownMode={breakdownMode}
+          onBreakdownModeChange={onBreakdownModeChange}
+          headerControls={splitToggle}
+          showNetLine
+          importHorizonDate={importedThrough}
+          deltaPolarity="up-bad"
+          onInspect={onInspectHeroChart}
+          csvFilename={`cubby-spending-categories-${dateFrom}-${dateTo}.csv`}
+        />
+      ) : null}
+
+      {categoryTableLens === "matrix" ? (
+        <SpendingAttributionMatrix
+          title={
+            parentCode
+              ? `${parentLabel ?? "Subcategory"} × ${role === "funder" ? "Funder" : "Attribution"} matrix`
+              : `Category × ${role === "funder" ? "Funder" : "Attribution"} matrix`
+          }
+          subtitle={
+            effectiveHouseholdSplit
+              ? "Household shares split evenly across members · click any cell to inspect expenses"
+              : "Click any party cell to inspect expenses · click a category to drill into subcategories"
+          }
+          rowLabel={parentCode ? "Subcategory" : "Category"}
+          data={categoryMatrixData}
+          isLoading={categoryMatrixLoading}
+          parties={parties}
+          selectedParties={selectedParties}
+          effectiveHouseholdSplit={effectiveHouseholdSplit}
+          authoritativePartyTotals={authoritativePartyTotals}
+          headerExtra={lensControl}
+          canDrillRow={canDrill}
+          onDrillRow={onDrill}
+          onInspectSeries={onInspectMatrix}
+          onSoloParty={onSoloParty}
+        />
+      ) : categorySeries.length > 0 ? (
+        <SpendingCategoryTable
+          series={categorySeries}
+          buckets={heroBuckets}
+          sparks={categorySparks}
+          compare={compare}
+          positiveDenominator={positiveDenominator}
+          isSubcategoryView={Boolean(parentCode)}
+          canDrill={canDrill}
+          onDrill={onDrill}
+          onInspect={onInspectCategory}
+          lensControl={lensControl}
+        />
+      ) : null}
+
+      {dailyData ? (
+        <DailySpendCalendar
+          data={dailyData}
+          onSelectDay={(date) =>
+            hasAttributionScope
+              ? onInspectDay(date)
+              : onOpenLedger({
+                  dateFrom: date,
+                  dateTo: date,
+                  future: "false",
+                })
+          }
+          onSelectCreditDay={(date) =>
+            hasAttributionScope
+              ? onInspectDay(date, "credits")
+              : onOpenLedger({
+                  dateFrom: date,
+                  dateTo: date,
+                  costSign: "negative",
+                  future: "false",
+                })
+          }
+        />
+      ) : null}
+    </Stack>
+  );
+}
+
+function SpendingYtdTab({
+  error,
+  isLoading,
+  data,
+  splitMode,
+  role,
+  today,
+  headerControls,
+  onInspect,
+}: {
+  error: unknown;
+  isLoading: boolean;
+  data: PlotQueryOutput | undefined;
+  splitMode: "dimension" | "party";
+  role: ContributionRole;
+  today: string;
+  headerControls: ReactNode;
+  onInspect: (target: PlotInspectTarget) => void;
+}) {
+  if (error) return <QueryErrorSheet label="YTD pace" error={error} />;
+  if (isLoading && !data) {
+    return <Skeleton className="h-[360px] w-full rounded-sheet" />;
+  }
+  if (!data) return null;
+  return (
+    <PlotCanvas
+      data={data}
+      layout="overlay"
+      deltaPolarity="up-bad"
+      headerControls={headerControls}
+      title={
+        splitMode === "party"
+          ? `${today.slice(0, 4)} cumulative YTD spend by ${role === "funder" ? "funder" : "person & household"}`
+          : `${today.slice(0, 4)} cumulative net spending vs prior year`
+      }
+      subtitle={
+        splitMode === "party"
+          ? "Side-by-side cumulative pace across selected parties"
+          : "Running YTD pace overlaid against the prior calendar year"
+      }
+      height={360}
+      onInspect={onInspect}
+      csvFilename={`cubby-spending-ytd-${today.slice(0, 4)}.csv`}
+    />
+  );
+}
+
+function SpendingDistributionTab({
+  role,
+  effectiveHouseholdSplit,
+  partyError,
+  partyData,
+  heroError,
+  heroData,
+  costTypeError,
+  costTypeData,
+  categorySeries,
+  compare,
+  displayedDateFrom,
+  displayedDateTo,
+  compareLabel,
+  onInspectParty,
+  onInspectHero,
+  onInspectCostType,
+  onSelectCategory,
+}: {
+  role: ContributionRole;
+  effectiveHouseholdSplit: boolean;
+  partyError: unknown;
+  partyData: PlotQueryOutput | undefined;
+  heroError: unknown;
+  heroData: PlotQueryOutput | undefined;
+  costTypeError: unknown;
+  costTypeData: PlotQueryOutput | undefined;
+  categorySeries: readonly PlotSeriesOut[];
+  compare: PlotCompareMode;
+  displayedDateFrom: string;
+  displayedDateTo: string;
+  compareLabel: string | null;
+  onInspectParty: (target: PlotInspectTarget) => void;
+  onInspectHero: (target: PlotInspectTarget) => void;
+  onInspectCostType: (target: PlotInspectTarget) => void;
+  onSelectCategory: (series: PlotSeriesOut) => void;
+}) {
+  return (
+    <Stack gap="md">
+      <div className="grid gap-4 lg:grid-cols-3">
+        {partyError ? (
+          <QueryErrorSheet
+            label="attribution distribution"
+            error={partyError}
+          />
+        ) : partyData ? (
+          <PlotCanvas
+            data={partyData}
+            layout="donut"
+            title={
+              role === "funder"
+                ? "Funder share"
+                : effectiveHouseholdSplit
+                  ? "Effective personal share"
+                  : "Attribution share"
+            }
+            subtitle="Share of positive net spend · click a segment to inspect"
+            donutCenterLabel="Positive spend"
+            height={320}
+            onInspect={onInspectParty}
+          />
+        ) : (
+          <Skeleton className="h-[320px] w-full rounded-sheet" />
+        )}
+        {heroError ? (
+          <QueryErrorSheet label="category distribution" error={heroError} />
+        ) : heroData ? (
+          <PlotCanvas
+            data={heroData}
+            layout="donut"
+            title="Category share"
+            subtitle="Share of positive net spend · click a segment to inspect"
+            donutCenterLabel="Positive spend"
+            height={320}
+            onInspect={onInspectHero}
+          />
+        ) : (
+          <Skeleton className="h-[320px] w-full rounded-sheet" />
+        )}
+        {costTypeError ? (
+          <QueryErrorSheet
+            label="cost type distribution"
+            error={costTypeError}
+          />
+        ) : costTypeData ? (
+          <PlotCanvas
+            data={costTypeData}
+            layout="donut"
+            title="Cost type share"
+            subtitle="Materials, tools, and services · click a segment to inspect"
+            donutCenterLabel="Positive spend"
+            height={320}
+            onInspect={onInspectCostType}
+          />
+        ) : (
+          <Skeleton className="h-[320px] w-full rounded-sheet" />
+        )}
+      </div>
+      <CategoryMovers
+        series={categorySeries}
+        compare={compare}
+        currentLabel={formatHumanDateRange(displayedDateFrom, displayedDateTo)}
+        priorLabel={compareLabel}
+        onSelect={onSelectCategory}
+      />
+    </Stack>
+  );
+}
+
 /** Two-column Vendors tab: ranked Top-12 bars on the left + Top-7 over time on the right. */
 function SpendingVendorsTab({
   error,
   isLoading,
   data,
+  partyData,
+  headerControls,
   csvFilename,
   onInspect,
   onInspectSeries,
@@ -1035,6 +1964,8 @@ function SpendingVendorsTab({
   error: unknown;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
+  partyData?: PlotQueryOutput;
+  headerControls?: ReactNode;
   csvFilename: string;
   onInspect: (target: PlotInspectTarget) => void;
   onInspectSeries: (series: PlotSeriesOut) => void;
@@ -1160,16 +2091,21 @@ function SpendingVendorsTab({
       </ChartCard>
 
       <PlotCanvas
-        data={vendorView.timePlotData}
+        data={partyData ?? vendorView.timePlotData}
         layout="breakdown"
-        title={`Top ${Math.max(1, vendorView.topSevenCount)} vendors over time`}
+        title={
+          partyData
+            ? "Vendor spend over time by person & household"
+            : `Top ${Math.max(1, vendorView.topSevenCount)} vendors over time`
+        }
         subtitle="Click any bar to inspect matching expenses"
         height={360}
-        hideRemainder
+        headerControls={headerControls}
+        hideRemainder={!partyData}
         showNetLine
         deltaPolarity="up-bad"
         footnote={
-          vendorView.remainingVendorCount > 0
+          !partyData && vendorView.remainingVendorCount > 0
             ? `Top ${vendorView.topSevenCount} named vendors shown; ${formatCount(vendorView.remainingVendorCount)} other vendors (${formatPlotValue(vendorView.remainingTotal, "currency_cents", true)}) omitted from stacked bars`
             : undefined
         }
@@ -1185,6 +2121,8 @@ function SpendingProjectsTab({
   error,
   isLoading,
   data,
+  partyData,
+  headerControls,
   csvFilename,
   onInspect,
   onInspectSeries,
@@ -1192,6 +2130,8 @@ function SpendingProjectsTab({
   error: unknown;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
+  partyData?: PlotQueryOutput;
+  headerControls?: ReactNode;
   csvFilename: string;
   onInspect: (target: PlotInspectTarget) => void;
   onInspectSeries: (series: PlotSeriesOut) => void;
@@ -1295,12 +2235,17 @@ function SpendingProjectsTab({
       </ChartCard>
 
       <PlotCanvas
-        data={projectView.timePlotData}
+        data={partyData ?? projectView.timePlotData}
         layout="breakdown"
-        title={`Top ${Math.max(1, projectView.topSevenCount)} projects over time`}
+        title={
+          partyData
+            ? "Project spend over time by person & household"
+            : `Top ${Math.max(1, projectView.topSevenCount)} projects over time`
+        }
         subtitle="Click any bar to inspect allocated project expenses"
         height={360}
-        hideRemainder
+        headerControls={headerControls}
+        hideRemainder={!partyData}
         showNetLine
         deltaPolarity="up-bad"
         onInspect={onInspect}
@@ -1477,6 +2422,7 @@ function SpendingCategoryTable({
   canDrill,
   onDrill,
   onInspect,
+  lensControl,
 }: {
   series: readonly PlotSeriesOut[];
   buckets: readonly PlotBucket[];
@@ -1487,6 +2433,7 @@ function SpendingCategoryTable({
   canDrill: (s: PlotSeriesOut) => boolean;
   onDrill: (s: PlotSeriesOut) => void;
   onInspect: (s: PlotSeriesOut) => void;
+  lensControl?: ReactNode;
 }) {
   const tokens = useChartTokens();
   const periods = useMemo(() => buckets.map((b) => b.key), [buckets]);
@@ -1494,13 +2441,14 @@ function SpendingCategoryTable({
   const active = cursorIndex(selection, periods);
   const at = active >= 0 ? active : buckets.length - 1;
   const bucket = buckets[at];
-  const previous = at > 0 ? buckets[at - 1] : undefined;
   const deltaClass = (direction: "up" | "down" | "flat") =>
     direction === "up"
       ? "text-destructive"
       : direction === "down"
         ? "text-positive"
         : "text-muted-foreground";
+  const formatAlignedCents = (cents: number | null) =>
+    cents === null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
   return (
     <Panel tone="default" flush className="overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline px-4 py-3">
@@ -1510,19 +2458,22 @@ function SpendingCategoryTable({
           </h3>
           <p className="text-xs text-muted-foreground">
             Ranked by magnitude across the window · scrub the chart or a trend
-            to move the period column · unresolved gaps stay separate from Other
+            to move the period column
           </p>
         </div>
-        {bucket ? (
-          <Badge
-            variant="secondary"
-            radius="full"
-            className="shrink-0 font-mono tabular-nums"
-          >
-            {bucket.label}
-            {bucket.isPartial ? " · partial" : ""}
-          </Badge>
-        ) : null}
+        <Row gap="xs" align="center" className="flex-wrap">
+          {lensControl}
+          {bucket ? (
+            <Badge
+              variant="secondary"
+              radius="full"
+              className="shrink-0 font-mono tabular-nums"
+            >
+              {bucket.label}
+              {bucket.isPartial ? " · partial" : ""}
+            </Badge>
+          ) : null}
+        </Row>
       </div>
       <div className="overflow-x-auto">
         <Table>
@@ -1537,17 +2488,13 @@ function SpendingCategoryTable({
                   ? bucket.label + (bucket.isPartial ? " · partial" : "")
                   : "Period"}
               </TableHead>
-              <TableHead className="text-right">
-                {previous ? `vs ${previous.label}` : "Δ"}
-              </TableHead>
               {compare !== "none" ? (
                 <TableHead className="text-right">
-                  vs {compare === "prior_year" ? "prior year" : "prior period"}
+                  vs {compare === "prior_year" ? "prior yr" : "prior"}
                 </TableHead>
               ) : null}
               <TableHead className="text-right">Share</TableHead>
               <TableHead>Trend</TableHead>
-              <TableHead>Range</TableHead>
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -1560,14 +2507,6 @@ function SpendingCategoryTable({
                 "currency_cents",
               );
               const value = bucket ? (s.values[at] ?? null) : null;
-              const step =
-                previous && value != null
-                  ? formatPlotDelta(
-                      value,
-                      s.values[at - 1] ?? null,
-                      "currency_cents",
-                    )
-                  : null;
               const share =
                 positiveDenominator > 0 && (s.total ?? 0) > 0
                   ? (s.total ?? 0) / positiveDenominator
@@ -1579,6 +2518,9 @@ function SpendingCategoryTable({
                   ? sparks?.seriesById[s.breakdownKey]
                   : undefined;
               const name = seriesDisplayLabel(s);
+              const showRoleBadge =
+                s.role === "unresolved" ||
+                (s.role === "other" && !name.toLowerCase().startsWith("other"));
               return (
                 <TableRow
                   key={s.id}
@@ -1596,23 +2538,16 @@ function SpendingCategoryTable({
                       <span className="font-medium text-foreground-strong">
                         {name}
                       </span>
-                      <PlotSeriesRoleBadge series={s} />
+                      {showRoleBadge ? (
+                        <PlotSeriesRoleBadge series={s} />
+                      ) : null}
                     </Row>
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatPlotValue(s.total, "currency_cents")}
+                    {formatAlignedCents(s.total)}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatPlotValue(value, "currency_cents")}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {step ? (
-                      <span className={deltaClass(step.direction)}>
-                        {step.text}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
+                    {formatAlignedCents(value)}
                   </TableCell>
                   {compare !== "none" ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
@@ -1631,7 +2566,7 @@ function SpendingCategoryTable({
                       <span className="inline-flex items-center justify-end gap-2">
                         <span
                           aria-hidden="true"
-                          className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-well sm:block"
+                          className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-well sm:block"
                         >
                           <span
                             className="block h-full rounded-full"
@@ -1654,13 +2589,6 @@ function SpendingCategoryTable({
                       entry={spark}
                       data={sparks}
                       label={`${name} net spend by period`}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <SparkRange
-                      entry={spark}
-                      unit={sparks?.unit}
-                      label={`${name} per period`}
                     />
                   </TableCell>
                   <TableCell className="text-right">

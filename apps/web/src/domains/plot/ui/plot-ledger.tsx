@@ -83,6 +83,8 @@ const DEFAULT_FLIPPED_COLUMN_PAGE_SIZE = 12;
 const DIMENSION_LABELS: Partial<Record<PlotGroupBy, string>> = {
   spendingCategory: "Category",
   accountId: "Account",
+  beneficiary: "For",
+  funder: "Paid by",
 };
 
 function dimensionLabel(dim: PlotGroupBy): string {

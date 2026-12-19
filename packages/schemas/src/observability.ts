@@ -13,6 +13,7 @@ import {
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { contributionRole } from "./ledger-party-fields";
 import { messageIntakeTimeline } from "./message-intake";
 import { parcelTimeline } from "./parcel";
 import { providerGateState } from "./provider-gate";
@@ -533,6 +534,15 @@ export const householdPulse = z.object({
   meta,
   data: householdPulseData.nullable(),
 });
+export const financeAnomaliesInput = z
+  .strictObject({
+    attributionRole: contributionRole.optional(),
+    attributionParties: z.array(z.string().min(1)).min(1).max(32).optional(),
+    effectiveHouseholdSplit: z.boolean().optional(),
+  })
+  .optional();
+export type FinanceAnomaliesInput = z.infer<typeof financeAnomaliesInput>;
+
 export const financeAnomalies = z.object({
   missingRecurringBills: z.array(
     z.object({

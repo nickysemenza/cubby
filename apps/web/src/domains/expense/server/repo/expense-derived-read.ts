@@ -417,6 +417,7 @@ const derivedBatchRead = (
     sql`${sql.identifier(`expense_derived_cost_${group}`)} derived_cost`,
   ),
   allocations: sql`${sql.identifier(`expense_derived_share_${group}`)} allocation`,
+  unscopedAllocations: sql`expense_derived_allocation allocation`,
 });
 
 export type ExpenseDerivedBatchRead = ReturnType<typeof derivedBatchRead>;

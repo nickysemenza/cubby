@@ -27,6 +27,7 @@ import {
 } from "./generated/entity-field-envelope-fields.project.gen";
 import { withFieldEnvelopes } from "./field-envelope";
 import { storedDateRangeSchema } from "./date-range";
+import { contributionRole } from "./ledger-party-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { valueListFilterFields } from "./filter-sentinel-fields";
 import { z } from "zod";
@@ -687,6 +688,13 @@ const expenseFlowSankeyPath = z.object({
  * every node's inflow equals its outflow, and `totals.linked +
  * totals.nonPositive = totals.net`, the filtered net.
  */
+export const expenseFlowSankeyInput = expenseFiltersSchema.extend({
+  attributionRole: contributionRole.optional(),
+  attributionParties: z.array(z.string().min(1)).min(1).max(32).optional(),
+  effectiveHouseholdSplit: z.boolean().optional(),
+});
+export type ExpenseFlowSankeyInput = z.infer<typeof expenseFlowSankeyInput>;
+
 export const expenseFlowSankeyOut = z.object({
   nodes: z.array(expenseFlowSankeyNode),
   links: z.array(expenseFlowSankeyLink),

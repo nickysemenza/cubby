@@ -1,6 +1,7 @@
 import { PLOT_METRIC_BY_ID } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
+import { apportionSharesAcrossParties } from "~/domains/expense/server/repo/flow-sankey";
 import {
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
@@ -169,6 +170,8 @@ function share(
   project: [string, string],
   costType: [string, string] = ["opex", "opex"],
   trade: [string, string] = ["__unallocated__", "Unallocated"],
+  beneficiary: [string, string] = ["LPY-HH", "Household"],
+  funder: [string, string] = ["LPY-M1", "Alex"],
 ): SyntheticShare {
   return {
     expenseId,
@@ -180,6 +183,8 @@ function share(
       project: { key: project[0], label: project[1] },
       costType: { key: costType[0], label: costType[1] },
       trade: { key: trade[0], label: trade[1] },
+      beneficiary: { key: beneficiary[0], label: beneficiary[1] },
+      funder: { key: funder[0], label: funder[1] },
     },
   };
 }
@@ -1200,6 +1205,98 @@ describe("expense pivot engine", () => {
       "partial", // carries forward
       "partial",
       "projected",
+    ]);
+  });
+
+  it("accumulates running cumulative values for grouped expense.spending_cumulative series", () => {
+    const cumSpine = buildTimeSpine("2025-01-01", "2025-03-31", "month");
+    const makePartyShare = (
+      expenseId: string,
+      bucketKey: string,
+      attributedCents: number,
+      partyKey: string,
+      partyLabel: string,
+    ): SyntheticShare =>
+      share(
+        expenseId,
+        bucketKey,
+        attributedCents,
+        ["CAT-1", "Food"],
+        ["VND-1", "Market"],
+        ["PRJ-1", "Home"],
+        ["opex", "opex"],
+        ["__unallocated__", "Unallocated"],
+        [partyKey, partyLabel],
+        [partyKey, partyLabel],
+      );
+    const shares: SyntheticShare[] = [
+      makePartyShare("E1", "2025-01", 100, "LPY-A", "Alex"),
+      makePartyShare("E2", "2025-02", 200, "LPY-A", "Alex"),
+      makePartyShare("E3", "2025-01", 50, "LPY-B", "Blair"),
+      makePartyShare("E4", "2025-03", 75, "LPY-B", "Blair"),
+      makePartyShare("E5", "2025-01", 20, "LPY-C", "Casey"),
+      makePartyShare("E6", "2025-02", 30, "LPY-C", "Casey"),
+    ];
+
+    const dimensions: ExpensePlotDimension[] = ["beneficiary"];
+    const plan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_cumulative",
+      topN: 1,
+      spine: cumSpine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(shares, dimensions),
+      previousRows: null,
+    });
+    const series = materializeExpensePivotSeries({
+      plan,
+      ctx: makeCtx({
+        metric: "expense.spending_cumulative",
+        dimensions,
+        spine: cumSpine,
+        topN: 1,
+      }),
+      today: "2025-06-01",
+    });
+
+    const alex = series.find((s) => s.breakdownKey === "LPY-A")!;
+    const other = series.find((s) => s.role === "other")!;
+
+    expect(alex.values).toEqual([100, 300, 300]);
+    expect(alex.total).toBe(300);
+    // Blair (50, 0, 75) + Casey (20, 30, 0) -> monthly [70, 30, 75] -> cumulative [70, 100, 175]
+    expect(other.values).toEqual([70, 100, 175]);
+    expect(other.total).toBe(175);
+  });
+
+  it("apportions multi-share expenses across parties with sign preservation and exact marginals", () => {
+    // Alabama-paradox counterexample: 3¢ + 1¢ with weights [3, 3, 1].
+    // Whole-expense largest-remainder is [2, 2, 0]; no share may manufacture negative cents.
+    const pos = apportionSharesAcrossParties([3n, 1n], [3n, 3n, 1n]);
+    expect(pos).toEqual([
+      [2n, 1n, 0n],
+      [0n, 1n, 0n],
+    ]);
+    expect(pos.flat().every((c) => c >= 0n)).toBe(true);
+
+    // Negative credit mirror: -3¢ + -1¢ never manufactures positive cents.
+    const neg = apportionSharesAcrossParties([-3n, -1n], [3n, 3n, 1n]);
+    expect(neg).toEqual([
+      [-2n, -1n, 0n],
+      [0n, -1n, 0n],
+    ]);
+    expect(neg.flat().every((c) => c <= 0n)).toBe(true);
+
+    // Two 1¢ shares with weights [1, 2]: exact party totals [1, 1] and share totals [1, 1].
+    expect(apportionSharesAcrossParties([1n, 1n], [1n, 2n])).toEqual([
+      [1n, 0n],
+      [0n, 1n],
+    ]);
+
+    // Zero-cent share alongside positive share stays 0.
+    expect(apportionSharesAcrossParties([5n, 0n], [1n, 1n])).toEqual([
+      [3n, 2n],
+      [0n, 0n],
     ]);
   });
 });
