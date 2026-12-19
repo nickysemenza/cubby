@@ -422,7 +422,7 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
   };
   const faux = fauxProvider();
   const ports: StructuredRunPorts = {
-    callTarget: (_model, call) => ({
+    callTarget: (_model, call, funded) => ({
       model: faux.getModel(),
       complete: async () => {
         call.onResponse?.(
@@ -434,7 +434,12 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
           },
         );
         call.onErrorResponse?.(refusal);
-        call.onRecoveredErrorResponse?.(refusal);
+        if (!funded?.onRefusedAttempt)
+          throw new Error("Missing funding ladder");
+        await funded.onRefusedAttempt(
+          { ...respondWith({}), stopReason: "error" },
+          { local: false },
+        );
         throw budgetError;
       },
     }),

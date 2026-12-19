@@ -50,13 +50,14 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { z } from "zod";
 
-import { classifyFundingRefusal } from "./funding-refusal";
+import { classifyFundingRefusal, type FundingFailure } from "./funding-refusal";
 import {
   creditFundingFor,
   gatewayBaseURL,
   gatewayResponseInfo,
   type InferenceFunding,
   isCreditFunding,
+  observeStreamFailure,
 } from "./gateway-request";
 
 /**
@@ -585,24 +586,24 @@ export function fundedCubbyPiProviders(
         if (!attempts.length)
           throw new Error(`No eligible funding source for ${requested}`);
         for (const [index, attempt] of attempts.entries()) {
-          let refused = false;
-          let local = false;
+          let wireFailure: Omit<FundingFailure, "funding"> | undefined;
           const providers = cubbyPiProviders((route, unbilled) => {
             const fetch = fetchFor(route, unbilled, attempt.funding);
             return async (input, init) => {
               const response = await fetch(input, init);
               if (!response.ok) {
-                const body = await response.clone().text();
-                const refusal = classifyFundingRefusal({
+                wireFailure = {
                   status: response.status,
-                  text: body,
-                  funding: attempt.funding,
-                });
-                refused = refusal !== null;
-                local = refusal?.local ?? false;
+                  text: await response.clone().text(),
+                };
+                return response;
               }
-              if (response.ok && isCreditFunding(attempt.funding)) unbilled?.();
-              return response;
+              if (isCreditFunding(attempt.funding)) unbilled?.();
+              if (attempt.funding !== "subscription") return response;
+              // Pi can lose the error code from a named plan SSE event.
+              return observeStreamFailure(response, ({ body }) => {
+                wireFailure = { text: body };
+              });
             };
           });
           const route = getChatModelConfig(attempt.model).gatewayProvider;
@@ -627,24 +628,24 @@ export function fundedCubbyPiProviders(
           for await (const event of stream) events.push(event);
           const result = await stream.result();
           const failed = result.stopReason === "error";
-          // pi exposes a late SSE quota refusal on its terminal error message.
-          const quota =
-            refused ||
+          // An HTTP error's status is authoritative. Only use the SDK's error
+          // text when the transport did not observe a wire error.
+          const refusal =
+            failed &&
             classifyFundingRefusal({
-              text: result.errorMessage ?? "",
               funding: attempt.funding,
-            }) !== null;
+              ...(wireFailure ?? { text: result.errorMessage ?? "" }),
+            });
           if (isCreditFunding(attempt.funding)) creditMessages.add(result);
           if (
-            failed &&
-            quota &&
+            refusal &&
             !options?.signal?.aborted &&
             index < attempts.length - 1
           ) {
-            await onRefusedAttempt?.(result, { local });
+            await onRefusedAttempt?.(result, { local: refusal.local });
             continue;
           }
-          if (failed && quota) exhaustedMessages.add(result);
+          if (refusal) exhaustedMessages.add(result);
           // Gemini may emit parallel calls. The coordinator needs a new turn
           // after its first call so a terminating tool can park immediately.
           let end = Infinity;

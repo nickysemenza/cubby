@@ -48,8 +48,9 @@ Anthropic routes.
 Retained bank history classification uses the fast tier and admits only the
 ChatGPT plan and paid rungs.
 
-A step advances only on a funding refusal. A paid fallback therefore buys the
-tier's model — Terra or Luna where that is the tier — never Sol by default.
+Each transport receives one funding attempt. The ladder chooses the next
+source after a refusal. Paid fallback uses the model declared for the call's
+tier.
 The provider credits renew monthly, so their order decides which work each credit buys. OpenAI answers first: its tier models list
 at or below Claude's, they tokenize the coordinator's tools into fewer than
 half Haiku's tokens, and its credit serves the half-price flex tier for feature calls. Measured

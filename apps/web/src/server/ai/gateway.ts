@@ -52,7 +52,6 @@ export interface GatewayCallOptions
     Pick<
       GatewayFetchRoutes,
       | "subscriptionRequired"
-      | "subscriptionFallback"
       | "beforePaidRequest"
       | "beforePlanRequest"
       | "funding"
@@ -175,7 +174,6 @@ export function gatewayFetch(
     funding: opts.funding,
     onResponse: opts.onResponse,
     onErrorResponse: opts.onErrorResponse,
-    onRecoveredErrorResponse: opts.onRecoveredErrorResponse,
     onTransport: opts.onTransport,
     requestTimeoutMs: opts.requestTimeoutMs,
     chatGpt: (body, options) =>
@@ -189,7 +187,6 @@ export function gatewayFetch(
         options,
       ),
     subscriptionRequired: opts.subscriptionRequired,
-    subscriptionFallback: opts.subscriptionFallback,
     flex: opts.flex,
     beforePaidRequest: (request) =>
       admission(async () => {

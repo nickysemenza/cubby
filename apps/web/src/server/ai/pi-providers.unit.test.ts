@@ -530,6 +530,35 @@ it.each(["error", "response.failed", "named_error"])(
   },
 );
 
+it.each([
+  { status: 400, body: { error: { code: "invalid_value" } } },
+  {
+    status: 401,
+    body: { error: { code: "subscription_sharing_usage_limit_exceeded" } },
+  },
+  { status: 429, body: { error: { message: "Synthetic transport throttle" } } },
+])(
+  "does not advance from a $status plan error without an eligible refusal",
+  async ({ status, body }) => {
+    const attempts: string[] = [];
+    const models = createModels();
+    for (const provider of fundedCubbyPiProviders(
+      (_route, _unbilled, funding) => async () => {
+        attempts.push(String(funding));
+        return Response.json(body, { status });
+      },
+      undefined,
+      { paid: true, planAndPaidOnly: true },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel("openai", "gpt-6-luna");
+    if (!model) throw new Error("Missing Luna");
+    const result = await models.completeSimple(model, syntheticContext);
+    expect(result.stopReason).toBe("error");
+    expect(attempts).toEqual(["subscription"]);
+  },
+);
+
 // A request the plan cannot carry is a funding refusal, not a model error.
 it.each([
   [

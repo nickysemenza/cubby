@@ -185,8 +185,8 @@ export function failedGatewaySend(error: UnparsedError): never {
 /**
  * Record a connected ChatGPT plan call in the produce ledger. Its response
  * classifies as a gateway response does, so a plan's definite rejection is
- * proven unbilled; a plan refusal the transport may recover from elsewhere
- * records nothing. A call that fails or yields no response after the plan
+ * proven unbilled; a definitive plan refusal leaves the funding ladder free
+ * to try another source. A call that fails or yields no response after the plan
  * was selected may have left.
  */
 export async function recordedPlanInference(

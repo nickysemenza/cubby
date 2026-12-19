@@ -204,7 +204,6 @@ const COORDINATOR_CALL = {
 type AgentTransportPolicy = Pick<
   GatewayFetchRoutes,
   | "subscriptionRequired"
-  | "subscriptionFallback"
   | "beforePaidRequest"
   | "beforeHostedSearchRequest"
   | "beforePlanRequest"
@@ -307,7 +306,6 @@ export function createCubbyGatewayFetch(
     if (rejection) return rejection;
     const policy = {
       subscriptionRequired: options.subscriptionRequired,
-      subscriptionFallback: options.subscriptionFallback,
       beforePaidRequest: options.beforePaidRequest,
       beforeHostedSearchRequest: options.beforeHostedSearchRequest,
       beforePlanRequest: options.beforePlanRequest,

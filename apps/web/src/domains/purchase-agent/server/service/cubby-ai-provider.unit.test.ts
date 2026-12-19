@@ -319,39 +319,6 @@ describe("createCubbyGatewayFetch", () => {
     expect(headers.get("cf-aig-no-wholesale")).toBe("true");
     expect(headers.has("x-api-key")).toBe(false);
   });
-  // The agent adapter must forward both opt-in and admission; otherwise a
-  // disconnected research Run waits despite its existing paid allowance.
-  it("forwards durable admission for budgeted disconnected research", async () => {
-    const events: string[] = [];
-    const send = createCubbyGatewayFetch("openai", {
-      gateway: () =>
-        gateway(async () => {
-          events.push("transmit");
-          return completedResponse();
-        }),
-      subscriptionRequired: true,
-      subscriptionFallback: "budgeted",
-      subscription: async () => null,
-      beforePaidRequest: async (request) => {
-        expect(await request.query()).toEqual({
-          model: "gpt-6.1-sol",
-          input: [],
-        });
-        events.push("admitted");
-      },
-      onTransport: (transport) => events.push(transport),
-    });
-    expect(
-      (
-        await send("https://ai-gateway.invalid/openai/responses", {
-          method: "POST",
-          body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
-        })
-      ).ok,
-    ).toBe(true);
-    expect(events).toEqual(["admitted", "gateway", "transmit"]);
-  });
-
   // Regression: a household AI budget stop threw inside fetch, so the provider
   // SDK reported "Connection error." and pi retried it as a network fault.
   it("reports an admission refusal's own reason to the coordinator", async () => {
@@ -361,8 +328,6 @@ describe("createCubbyGatewayFetch", () => {
       gateway: () => gateway(run),
       recorder: createContextRecorder(),
       subscription: async () => null,
-      subscriptionRequired: true,
-      subscriptionFallback: "budgeted",
       beforePaidRequest: async () => {
         throw new Error("AI budget reached: synthetic window");
       },
@@ -389,8 +354,6 @@ describe("createCubbyGatewayFetch", () => {
     const response = await createCubbyGatewayFetch("openai", {
       gateway: () => gateway(run),
       subscription: async () => null,
-      subscriptionRequired: true,
-      subscriptionFallback: "budgeted",
       beforePaidRequest: async () => {
         throw new AdmissionDatabaseFault("Failed query: select 1", {
           cause: new Error("timeout"),
@@ -475,15 +438,36 @@ describe("createCubbyGatewayFetch", () => {
     async (protocol) => {
       const transports: string[] = [];
       const admitted = vi.fn(async () => {});
-      const run = vi.fn(async () =>
+      const paid = vi.fn(() =>
         completedResponse({ "cf-aig-log-id": "synthetic-paid-log" }),
       );
+      const run: AgentGateway["run"] = async ({ provider, headers }) => {
+        if (headers["cf-aig-byok-alias"] !== "subscriber-credit") return paid();
+        if (provider === "openai")
+          return Response.json(
+            { error: { code: "credit_balance_exhausted" } },
+            { status: 429 },
+          );
+        if (provider === "anthropic")
+          return Response.json(
+            { error: { message: "Your credit balance is too low" } },
+            { status: 400 },
+          );
+        return Response.json(
+          {
+            error: {
+              code: 402,
+              message: "Your prepayment credits are depleted.",
+            },
+          },
+          { status: 402 },
+        );
+      };
       const models = createModels();
       for (const provider of cubbyAgentProviders({
         gateway: () => gateway(run),
         recorder: createContextRecorder(),
-        subscriptionRequired: true,
-        subscriptionFallback: "budgeted",
+        fundingFallback: true,
         beforePaidRequest: admitted,
         subscription: async (_body, options) => {
           options?.onSelected?.();
@@ -530,16 +514,28 @@ describe("createCubbyGatewayFetch", () => {
         models.setProvider(provider);
       const model = models.getModel("openai", "gpt-6.1-sol");
       if (!model) throw new Error("Missing test model");
-      const stream = models.stream(model, { messages: [] });
+      const stream = models.stream(model, {
+        messages: [
+          { role: "user", content: "Synthetic request", timestamp: 0 },
+        ],
+      });
       let terminalCost: number | undefined;
       for await (const event of stream)
         if (event.type === "done")
           terminalCost = event.message.usage.cost.total;
+      const result = await stream.result();
+      expect(result.errorMessage).toBeUndefined();
       expect(terminalCost).toBeGreaterThan(0);
-      expect((await stream.result()).usage.cost.total).toBeGreaterThan(0);
-      expect(transports).toEqual(["chatgpt", "gateway"]);
+      expect(result.usage.cost.total).toBeGreaterThan(0);
+      expect(transports).toEqual([
+        "gateway",
+        "gateway",
+        "chatgpt",
+        "gateway",
+        "gateway",
+      ]);
       expect(admitted).toHaveBeenCalledOnce();
-      expect(run).toHaveBeenCalledOnce();
+      expect(paid).toHaveBeenCalledOnce();
     },
   );
   // A gateway cache HIT is not billed, but it still rode the gateway and its
