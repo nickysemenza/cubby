@@ -942,13 +942,14 @@ export function compactPageBundle(limits: {
       ? URL.parse(limits.sharedHistory)
       : null;
     const requestedPath = requested?.pathname.replace(/\/$/u, "") ?? "";
-    const atHistory = historyIndex.test(historyPath);
-    const scopedHistory =
-      atHistory &&
-      limits.sharedHistory === location.href &&
-      location.href === location.origin + location.pathname;
     const indexPath = (path: string) => path.replace(/\/page\/[1-9]\d*$/u, "");
     const index = indexPath(historyPath);
+    const scopedHistory =
+      historyIndex.test(index) &&
+      limits.sharedHistory === location.href &&
+      location.href === location.origin + location.pathname + location.search &&
+      (!location.search ||
+        (historyPath === index && /^\?page=[1-9]\d*$/u.test(location.search)));
     const directChild = (url: URL) => {
       const path = url.pathname.replace(/\/$/u, "");
       return (
@@ -962,14 +963,14 @@ export function compactPageBundle(limits: {
     const isIndex = (path: string) =>
       /\/(?:account\/)?orders$/iu.test(indexPath(path));
     const accountPath = (path: string) =>
-      /^\/[\w-]+\/account(?=\/|$)/u.exec(path)?.[0];
+      /^\/([\w-]+)\/account(?=\/|$)/u.exec(path)?.[1];
     const outsideHistory = (url: URL) => {
       if (!requested) return false;
       const account = accountPath(url.pathname);
       if (
         account &&
-        (account !== accountPath(requestedPath) ||
-          account !== accountPath(historyPath))
+        (account !== requestedPath.split("/")[1] ||
+          account !== historyPath.split("/")[1])
       )
         return true;
       if (!isIndex(historyPath) && !isIndex(requestedPath)) return false;
@@ -996,10 +997,10 @@ export function compactPageBundle(limits: {
       detailHref(anchor) === url.href &&
       !url.search &&
       pairedDetails.has(url.href)
-        ? /\/orders\/([a-f0-9]{32})$/iu.exec(url.pathname)?.[1]
+        ? /\/orders\/([a-f0-9]{32})\/?$/iu.exec(url.pathname)?.[1]
         : undefined;
     let index = !url.search;
-    const segments = url.pathname.split("/");
+    const segments = url.pathname.replace(/\/$/u, "").split("/");
     for (const [i, segment] of segments.entries()) {
       const name = decodeStrict(segment)?.at(-1);
       if (
@@ -1111,7 +1112,7 @@ export function compactPageBundle(limits: {
       links.size >= 50 &&
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
-      !pairedDetails.has(detailHref(anchor));
+      !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
     const navigationCandidate = (anchor: HTMLAnchorElement) => {
       if (!navigationVisible(anchor)) return "hidden";
       if (
@@ -1191,7 +1192,9 @@ export function compactPageBundle(limits: {
         continue;
       if (counts) counts.anchors++;
       const next =
-        anchor.relList.contains("next") || anchor.relList.contains("prev");
+        anchor.relList.contains("next") ||
+        anchor.relList.contains("prev") ||
+        /\/page\/[1-9]\d*\/?$/u.test(anchor.pathname);
       // Some storefronts render account shortcuts directly in the content.
       // Give those plain index links one slot per round alongside menus.
       const menu = anchor.closest(
@@ -3041,7 +3044,7 @@ export function compactPageBundle(limits: {
     }
     if (
       historyChild(url) &&
-      /\/orders\/(?:[a-f0-9]{32}|\d{3,19})$/iu.test(url.pathname) &&
+      /\/orders\/(?:[a-f0-9]{32}|\d{3,19})\/?$/iu.test(url.pathname) &&
       /^\?region_country=[A-Za-z]{2}$/u.test(url.search) &&
       anchor.href === url.href
     ) {
@@ -3060,8 +3063,9 @@ export function compactPageBundle(limits: {
       if (cleanHref && !lostNonTrackingQueryParam(url.href, cleanHref)) {
         const cleanUrl = new URL(cleanHref);
         if (
+          detailPathOrderId(cleanUrl) ||
           [...cleanUrl.searchParams.keys()].some((key) =>
-            /^order_?(?:id|number)$/iu.test(key),
+            /^(?:id|order_?(?:id|number))$/iu.test(key),
           )
         ) {
           normalizedDetails.set(anchor, cleanHref);

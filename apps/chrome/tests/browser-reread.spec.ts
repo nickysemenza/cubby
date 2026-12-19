@@ -1737,6 +1737,8 @@ test("paired detail survives full navigation with tracking parameters", async ({
       body: `<h1>Order history</h1>
   ${Array.from({ length: 10 }, (_, i) => `<a href="/orders?page=${i + 1}">Page ${i + 1}</a>`).join("")}
   ${Array.from({ length: 55 }, (_, i) => `<a href="/products/item-${i}">Item ${i}</a>`).join("")}
+  <article>Order #SYN-1007 <a href="/orders/SYN-1007?ref_=history">View order details</a></article>
+  <article>Order #SYN-1008 <a href="/orders/SYN-1008#details">View order details</a></article>
   <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a></article>`,
     }),
   );
@@ -1747,8 +1749,12 @@ test("paired detail survives full navigation with tracking parameters", async ({
     recipeHtml: 0,
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
-  expect(bundle.links?.map((l) => l.href)).toContain(
-    "https://store.example/order-details?orderId=SYN-1006",
+  expect(bundle.links.map((l) => l.href)).toEqual(
+    expect.arrayContaining([
+      "https://store.example/orders/SYN-1007",
+      "https://store.example/orders/SYN-1008",
+      "https://store.example/order-details?orderId=SYN-1006",
+    ]),
   );
 });
 
@@ -1778,4 +1784,41 @@ test("a shared account redirect cannot supply another store’s order links", as
   const redirected = await read(account.replace("store-a", "store-b"));
   expect(redirected.links).toEqual([]);
   expect(redirected.orderRows).toEqual([]);
+});
+
+test("shared account entry and numeric pagination survive crowded histories", async ({
+  page,
+}) => {
+  const store = "https://platform.example/store-a";
+  const history = store + "/account/orders";
+  await page.route("**/*", (r) =>
+    r.fulfill({ contentType: "text/html", body: "<main></main>" }),
+  );
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
+      sharedHistory,
+      mode: "evidence" as const,
+      text: 4000,
+      recipeHtml: 0,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  await page.goto(store);
+  await page.setContent(
+    `<main><a href="${history}">My orders</a><a href="/store-b/account/orders">Other orders</a></main>`,
+  );
+  expect.soft((await read(store)).links.map((l) => l.href)).toEqual([history]);
+  await page.goto(history);
+  await page.setContent(
+    `<h1>Order history</h1>${Array.from({ length: 55 }, (_, i) => `<a href="${history}/item-${i}">Item ${i}</a>`).join("")}<a href="${history}/page/2">2</a>`,
+  );
+  expect.soft((await read(history)).links[0]?.href).toBe(history + "/page/2");
+  const index = "https://platform.example/123456/account/orders";
+  const detail = index + "/" + "a".repeat(32) + "/";
+  for (const url of [index + "/page/2", index + "?page=2"]) {
+    await page.goto(url);
+    await page.setContent(
+      `<main><h1>Order history</h1><article><a href="${detail}?region_country=CA">Order #65001</a></article></main>`,
+    );
+    expect.soft((await read(url)).links.map((l) => l.href)).toEqual([detail]);
+  }
 });
