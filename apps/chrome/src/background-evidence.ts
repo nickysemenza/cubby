@@ -115,11 +115,12 @@ export async function readEvidenceDocument(
     const current = expected.pathname
       .replace(/\/$/u, "")
       .replace(/\/page\/[1-9]\d*$/u, "");
-    return (
-      index.origin === expected.origin &&
-      current === path &&
-      /^\/[\w-]+\/account\/orders$/u.test(path)
-    );
+    if (index.origin !== expected.origin || current !== path) return false;
+    // A language or region prefix alone can still be a platform-wide list.
+    const store = /^\/([\w-]+)\/account\/orders$/u.exec(path)?.[1];
+    const locale =
+      /^[a-z]{2}(?:[-_][a-z]{4})?(?:[-_](?:[a-z]{2}|[0-9]{3}))?$/iu;
+    return !!store && !locale.test(store);
   }
   function refusal(): DomRead | undefined {
     const issue = accessIssue();

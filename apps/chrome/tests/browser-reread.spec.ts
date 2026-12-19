@@ -1501,6 +1501,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
   const paired = url + "/" + key("1234");
   const regional = url + "/" + key("1240");
   const numeric = url + "/5000000000004";
+  const plain = url + "/5000000000005";
   const otherTenant =
     "https://" + host + "/654321/account/orders/" + key("1235");
   const unscopedDetail = "https://" + host + "/orders/" + key("1236");
@@ -1519,6 +1520,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
    <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
    <tr><td><h2 id="order">Order #65004</h2><a href="${numeric}?region_country=US" aria-labelledby="order"></a></td><td>Delivered $10.00</td></tr>
+   <tr><td><a href="${plain}">Order #65005</a></td><td>Paid Fulfilled $11.00</td></tr>
    <tr><td><a href="/654321/account/orders/5000000000002">#SYN-1241</a></td><td>Paid Fulfilled $15.00</td></tr>
    <tr><td><a href="/654321/account/orders/5000000000003">View order details</a></td><td>Paid Fulfilled $17.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
@@ -1553,11 +1555,13 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       paired,
       regional,
       numeric,
+      plain,
     ]);
     expect(result.observation.visibleOrders).toEqual([
       { orderId: "SYN-1234", linkRef: "l1" },
       { orderId: "SYN-1240", linkRef: "l2" },
       { orderId: "65004", linkRef: "l3" },
+      { orderId: "65005", linkRef: "l4" },
     ]);
     const unscopedResult = mock.results[1];
     if (unscopedResult?.outcome !== "completed")
@@ -1596,9 +1600,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     await visit(harness, tagged);
     await attach(url, tagged);
     const attached = mock.investigations[2]?.initialObservation;
-    expect(attached?.links.some((link) => link.href.includes("/654321/"))).toBe(
-      false,
-    );
+    expect(attached?.links.map((link) => link.href)).toEqual([plain]);
   } finally {
     await harness.cleanup();
   }
@@ -1714,19 +1716,33 @@ test("shared storefront navigation keeps scoped pagination and trailing slashes"
     <a rel="next" href="${history}/page/2">Next</a></main>`,
     }),
   );
-  for (const url of [history, history + "/page/2"]) {
-    await page.goto(url);
-    const bundle = await page.evaluate(compactPageBundle, {
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
       mode: "evidence" as const,
       text: 4000,
       recipeHtml: 0,
-      sharedHistory: url,
+      sharedHistory,
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
+  for (const [url, requested] of [
+    [history, history],
+    [history + "/page/2", history + "/page/2"],
+    [history + "/page/1", history],
+    [history, history + "/page/1"],
+  ] as const) {
+    await page.goto(url);
+    const bundle = await read(requested);
     expect(bundle.links?.map((l) => l.href).sort()).toEqual([
       history + "/5000000000001/",
-      ...(url === history ? [history + "/page/2"] : []),
+      ...(url !== history + "/page/2" ? [history + "/page/2"] : []),
     ]);
+  }
+  await page.goto(history + "/page/1");
+  for (const requested of [
+    history + "/page/2",
+    history.replace("store-a", "store-b"),
+  ]) {
+    expect((await read(requested)).links).toEqual([]);
   }
 });
 
@@ -1739,6 +1755,7 @@ test("paired detail survives full navigation with tracking parameters", async ({
       body: `<h1>Order history</h1>
   ${Array.from({ length: 10 }, (_, i) => `<a href="/orders?page=${i + 1}">Page ${i + 1}</a>`).join("")}
   ${Array.from({ length: 55 }, (_, i) => `<a href="/products/item-${i}">Item ${i}</a>`).join("")}
+  <article>Order #SYN-1009 <a href="/order-details?id=SYN-1009&amp;ref_=history">View order details</a></article>
   <article>Order #SYN-1007 <a href="/orders/SYN-1007?ref_=history">View order details</a></article>
   <article>Order #SYN-1008 <a href="/orders/SYN-1008#details">View order details</a></article>
   <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a></article>`,
@@ -1753,6 +1770,7 @@ test("paired detail survives full navigation with tracking parameters", async ({
   });
   expect(bundle.links.map((l) => l.href)).toEqual(
     expect.arrayContaining([
+      "https://store.example/order-details?id=SYN-1009",
       "https://store.example/orders/SYN-1007",
       "https://store.example/orders/SYN-1008",
       "https://store.example/order-details?orderId=SYN-1006",

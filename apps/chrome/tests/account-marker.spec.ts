@@ -645,34 +645,44 @@ test("an unscoped shared order index cannot enroll or prove a hit or miss", asyn
   page,
 }) => {
   const origin = "https://platform.example";
-  const url = origin + "/account/orders";
-  await page.route(url, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body:
-        nav +
-        '<main><h1>Orders</h1><a href="/account/orders/detail?orderId=SO-4567">View order details</a></main>',
-    }),
-  );
-  await page.goto(url);
-  for (const target of [
-    { kind: "enroll_order" },
-    ...["SO-4567", "SO-9999"].map((orderNumber) => ({
-      kind: "missing_order",
-      orderNumber,
-      page: 1,
-      vendorAccount: "VACCT-2ABC",
-    })),
+  for (const prefix of [
+    "",
+    "/en",
+    "/en-US",
+    "/es-419",
+    "/zh_Hant_TW",
+    "/my",
+    "/us",
   ]) {
-    const request = {
-      ...target,
-      accountIdentityDigest: await digest(origin),
-      history: { origin, key: await sha256Hex(url) },
-    };
-    expect(
-      await page.evaluate(
-        `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(request)},false,false,undefined,false,${JSON.stringify(url)})`,
-      ),
-    ).toEqual({ kind: "refused", reason: "unavailable" });
+    const url = origin + prefix + "/account/orders";
+    await page.route(url, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          nav +
+          `<main><h1>Orders</h1><a href="${url}/detail?orderId=SO-4567">View order details</a></main>`,
+      }),
+    );
+    await page.goto(url);
+    for (const target of [
+      { kind: "enroll_order" },
+      ...["SO-4567", "SO-9999"].map((orderNumber) => ({
+        kind: "missing_order",
+        orderNumber,
+        page: 1,
+        vendorAccount: "VACCT-2ABC",
+      })),
+    ]) {
+      const request = {
+        ...target,
+        accountIdentityDigest: await digest(origin),
+        history: { origin, key: await sha256Hex(url) },
+      };
+      expect(
+        await page.evaluate(
+          `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(request)},false,false,undefined,false,${JSON.stringify(url)})`,
+        ),
+      ).toEqual({ kind: "refused", reason: "unavailable" });
+    }
   }
 });
