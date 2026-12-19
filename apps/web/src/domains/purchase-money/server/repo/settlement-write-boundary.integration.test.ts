@@ -29,7 +29,10 @@ import { householdContributionLedger } from "~/domains/household-contribution/se
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { executePlotExpenseRows } from "~/domains/plot/server/expense-rows";
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
-import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import {
+  deletePurchases,
+  readPurchaseById,
+} from "~/domains/purchase/server/repo/purchase";
 import { recordSessionOperation } from "~/domains/run/server/repo/session-operation";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -1157,9 +1160,11 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       ),
     ).rejects.toMatchObject({ reason: "RUN_OPERATION_REPLAY_CONFLICT" });
 
-    // Full booking reversal via commitFinancialBookingCorrection (convert_to_transfer):
-    // retires the booking Expense, removes the settlement allocation, and restores
-    // Spending & Contributions readback to $0.00 (and refuses when dependent Expense changed).
+    // Booking reversal via commitFinancialBookingCorrection (convert_to_transfer):
+    // retires the booking Expense, clears the settlement allocation, converts the
+    // transaction to account_transfer, leaves the Purchase container intact with
+    // $0 expenses and 0 live allocations (financial-booking-correction.ts does not
+    // auto-delete Purchases), and restores Spending & Contributions readback to $0.00.
     const transfer = await createLedgerTransfer(
       ctx.db,
       buildEntity("ledgerTransfer", {
@@ -1179,7 +1184,21 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       correctionPreview,
       ctx.actor,
     );
-    expect(reversed.retiredExpenseIds).toEqual([first.expenseId]);
+    expect(reversed).toEqual({
+      transactionId: tx1.shortcode,
+      purchaseId: null,
+      transferId: transfer.output.id,
+      retiredExpenseIds: [first.expenseId],
+    });
+    // Replaying the identical correction returns the saved bookingCorrectionReceipt idempotently.
+    expect(
+      await commitFinancialBookingCorrection(
+        ctx.db,
+        correctionPreview,
+        ctx.actor,
+      ),
+    ).toEqual(reversed);
+
     const [retiredExpense] = await db
       .select()
       .from(expense)
@@ -1201,6 +1220,46 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
           ),
         ),
     ).toHaveLength(0);
+
+    // Explicitly read back the generated Purchase (`first.purchaseId`):
+    // contract leaves the Purchase row live with $0 expenses and 0 live allocations.
+    const [reversedPurchaseRow] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.shortcode, first.purchaseId));
+    expect(reversedPurchaseRow!.deletedAt).toBeNull();
+    const [livePurchaseExpenses, livePurchaseAllocs, reversedPurchaseRead] =
+      await Promise.all([
+        db
+          .select()
+          .from(expense)
+          .where(
+            and(
+              eq(expense.purchaseId, reversedPurchaseRow!.id),
+              notDeleted(expense),
+            ),
+          ),
+        db
+          .select()
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(
+                financialTransactionAllocation.purchaseId,
+                reversedPurchaseRow!.id,
+              ),
+              notDeleted(financialTransactionAllocation),
+            ),
+          ),
+        readPurchaseById(ctx.db, reversedPurchaseRow!.id),
+      ]);
+    expect(livePurchaseExpenses).toHaveLength(0);
+    expect(livePurchaseAllocs).toHaveLength(0);
+    expect(reversedPurchaseRead).toMatchObject({
+      id: first.purchaseId,
+      expenseTotal: 0,
+    });
+
     const ledgerAfterReversal = await householdContributionLedger(ctx.db, {
       since: "2026-09-01",
       asOf: "2026-09-30",
