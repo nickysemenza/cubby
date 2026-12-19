@@ -60,9 +60,12 @@ import {
   isNamedCarrierKey,
   isOtherCarrierKey,
   isUnknownCarrierKey,
+  OTHER_ACTIVITY_CARRIER_KEY,
   OTHER_CARRIER_KEY,
+  resolveHighlightedOtherFilter,
   resolveOtherComplementState,
   resolveOtherExcludeCarriers,
+  resolveVolumeOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEW_ORDER,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
@@ -920,8 +923,11 @@ function mergeHighlightIntoSearch(params: {
     if (clamped) {
       next.deliveryFrom = clamped.start;
       next.deliveryTo = clamped.end;
-      // Delivery range changed: prior carrier exclusions are stale for the new cohort.
-      next.excludeCarriers = undefined;
+      // Delivery range changed: prior delivery exclusions are stale for the new
+      // cohort, but preserve fresh activity-cohort exclusions just applied.
+      if (params.highlightedCarrier !== OTHER_ACTIVITY_CARRIER_KEY) {
+        next.excludeCarriers = undefined;
+      }
     }
   } else if (params.highlightedBucket?.dateBasis === "activity") {
     const clamped = clampDateRangeToBounds(
@@ -1266,22 +1272,27 @@ export function ShipmentsInsights({
       }),
     [carrierVolumeQuery.data, timingSummary.byCarrier, tokens],
   );
+  const timingSettled = Boolean(
+    matchedTimingData && !timingQuery.isPlaceholderData,
+  );
+  const volumeSettled = Boolean(
+    carrierVolumeQuery.data && !carrierVolumeQuery.isPlaceholderData,
+  );
   const otherExcludeCarriers = useMemo(
-    () =>
-      resolveOtherExcludeCarriers(timingSummary.byCarrier, rankedCarriers.rows),
-    [timingSummary.byCarrier, rankedCarriers.rows],
+    () => resolveOtherExcludeCarriers(timingSummary.byCarrier),
+    [timingSummary.byCarrier],
+  );
+  const volumeOtherExcludeCarriers = useMemo(
+    () => resolveVolumeOtherExcludeCarriers(carrierVolumeQuery.data),
+    [carrierVolumeQuery.data],
   );
   const otherComplement = resolveOtherComplementState({
     appliedCarrier,
     excludeCarriers: otherExcludeCarriers,
     explicitExcludeCarriers,
-    timingSettled: Boolean(matchedTimingData && !timingQuery.isPlaceholderData),
-    volumeSettled: Boolean(
-      carrierVolumeQuery.data && !carrierVolumeQuery.isPlaceholderData,
-    ),
+    timingSettled,
     timingHasOther: timingSummary.byCarrier.has(OTHER_CARRIER_KEY),
     timingError: timingQuery.error,
-    volumeError: carrierVolumeQuery.error,
   });
 
   const rowsInput = buildShipmentRowsQueryInput({
@@ -1400,14 +1411,15 @@ export function ShipmentsInsights({
     hasActivityFilter: Boolean(clampedAppliedActivityRange),
   });
 
-  const timingHasOther = timingSummary.byCarrier.has(OTHER_CARRIER_KEY);
-  const canApplyHighlightedOther =
-    !isOtherCarrierKey(highlightedCarrier) ||
-    (timingHasOther
-      ? otherExcludeCarriers.length > 0 && otherExcludeCarriers.length <= 20
-      : Boolean(matchedTimingData && !timingQuery.isPlaceholderData));
+  const highlightedOther = resolveHighlightedOtherFilter({
+    highlightedCarrier,
+    timingByCarrier: timingSummary.byCarrier,
+    timingSettled,
+    volumeExcludeCarriers: volumeOtherExcludeCarriers,
+    volumeSettled,
+  });
   const canApplyHighlightedFilter =
-    canApplyHighlightedOther || Boolean(highlightedBucket);
+    highlightedOther.canApply || Boolean(highlightedBucket);
 
   const applyHighlightedFilters = () => {
     if (!canApplyHighlightedFilter) return;
@@ -1415,10 +1427,8 @@ export function ShipmentsInsights({
       mergeHighlightIntoSearch({
         prev,
         highlightedCarrier,
-        canApplyOtherCarrier: canApplyHighlightedOther,
-        highlightedOtherExcludeCarriers: timingHasOther
-          ? otherExcludeCarriers
-          : [],
+        canApplyOtherCarrier: highlightedOther.canApply,
+        highlightedOtherExcludeCarriers: highlightedOther.applyExcludeCarriers,
         highlightedBucket,
         deliveryBounds: {
           from: displayedDeliveryFrom,
@@ -1799,7 +1809,9 @@ export function ShipmentsInsights({
               )
             }
             highlightedCarrier={highlightedCarrier}
-            highlightedExcludeCarriers={otherExcludeCarriers}
+            highlightedExcludeCarriers={
+              highlightedOther.highlightExcludeCarriers
+            }
             highlightedDeliveryRange={
               highlightedBucket?.dateBasis === "delivery"
                 ? {
