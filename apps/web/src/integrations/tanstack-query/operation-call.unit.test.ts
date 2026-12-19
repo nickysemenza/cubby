@@ -762,4 +762,132 @@ describe("operation call", () => {
     ).resolves.toEqual({ ok: true });
     expect(netFetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("rejects with RUN_OPERATION_ACTOR_MISMATCH and zero dispatch if the actor changes while queued on Web Locks", async () => {
+    const storage = createMemoryStorage();
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const mockLocks = {
+      async request<T>(
+        _name: string,
+        callback: () => Promise<T> | T,
+      ): Promise<T> {
+        await lockGate;
+        return await callback();
+      },
+    };
+    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("navigator", { locks: mockLocks });
+    setMutationAttemptActorScope("user-alpha");
+
+    const dispatch = vi.fn(async () => ok({ ok: true }));
+    restore = overrideOperationDispatch(dispatch);
+
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "Queued during user switch" },
+    };
+    const mutation = operationCall<typeof payload, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    const pendingCall = mutation.call(payload, { uncertainAckRetryDelayMs: 0 });
+    // Actor switches from user-alpha to user-beta while acquire() is queued on the lock.
+    setMutationAttemptActorScope("user-beta");
+    releaseLock();
+
+    await expect(pendingCall).rejects.toMatchObject({
+      name: "OperationError",
+      data: {
+        code: "FORBIDDEN",
+        reason: "RUN_OPERATION_ACTOR_MISMATCH",
+      },
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(storage.length).toBe(0);
+  });
+
+  it("preserves shared attemptId when one concurrent submission loses both acks and its sibling receives 401", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "Concurrent uncertainty" },
+    };
+    const seenKeys: (string | null)[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let dispatchCount = 0;
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      dispatchCount += 1;
+      const callIndex = dispatchCount;
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      if (callIndex === 1) {
+        // Handle #1 waits until Handle #2 finishes failing uncertainly, then receives 401.
+        await firstGate;
+        return {
+          ok: false,
+          error: { code: "UNAUTHORIZED", message: "Session expired" },
+        };
+      }
+      if (callIndex === 2 || callIndex === 3) {
+        // Handle #2's initial dispatch and its automatic replay both lose acks.
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      // Post-reauth manual retry succeeds.
+      return ok({ id: "TSK-SHARED" });
+    });
+
+    const mutation = operationCall<typeof payload, { id: string }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ id: z.string() }).parse(result),
+    });
+
+    const handle1 = mutation.call(payload, { uncertainAckRetryDelayMs: 0 });
+    // Let handle1 persist attemptId K and enter dispatch #1 before starting handle2.
+    await vi.waitFor(() => expect(dispatchCount).toBe(1));
+
+    const handle2 = mutation.call(payload, { uncertainAckRetryDelayMs: 0 });
+    await expect(handle2).rejects.toMatchObject({
+      data: { code: "NETWORK_ERROR" },
+    });
+    expect(dispatchCount).toBe(3);
+
+    // Now handle1 returns 401 — MUST NOT clear K because handle2 marked K uncertain.
+    releaseFirst();
+    await expect(handle1).rejects.toMatchObject({
+      data: { code: "UNAUTHORIZED" },
+    });
+
+    const originalKey = seenKeys[0];
+    expect(originalKey).toBeTruthy();
+    expect(seenKeys[1]).toBe(originalKey);
+    expect(seenKeys[2]).toBe(originalKey);
+    expect(getMutationAttempt("entity.mutate", payload)).toMatchObject({
+      attemptId: originalKey,
+      status: "uncertain",
+    });
+
+    // Subsequent manual retry still reuses K and clears on ok: true.
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ id: "TSK-SHARED" });
+    expect(seenKeys[3]).toBe(originalKey);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+  });
 });

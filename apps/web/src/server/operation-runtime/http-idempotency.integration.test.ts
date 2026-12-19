@@ -591,7 +591,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       firstAttempt.attemptId,
     );
     expect(committed.response.status).toBe(200);
-    firstAttempt.markUncertain();
+    await firstAttempt.markUncertain();
 
     // Session 2 (post-restart): brand-new store over the same persisted localStorage reuses
     // the exact attemptId and replays the committed PG receipt with zero duplicate mutations.
@@ -611,7 +611,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     );
     expect(replayed.response.status).toBe(200);
     expect(replayed.json).toEqual(committed.json);
-    resumedAttempt.confirm();
+    await resumedAttempt.confirm();
 
     expect(session2Store.get("entity.mutate", updateInput)).toBeNull();
     expect(await receiptRowsFor(firstAttempt.attemptId)).toHaveLength(1);

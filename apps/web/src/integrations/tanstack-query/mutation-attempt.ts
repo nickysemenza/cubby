@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { OperationError } from "~/lib/operation-error";
 import {
   type OperationWireValue,
   operationWireValueSchema,
@@ -33,20 +34,27 @@ type MutationAttemptHandle = {
   readonly actorScope: string;
   readonly reused: boolean;
   /**
-   * True when this handle resumed an existing persisted record (either `"pending"`
-   * left behind by a crash/concurrent dispatch or `"uncertain"` from a prior lost ack).
+   * True when this handle resumed an existing unresolved record (either `"pending"`
+   * left behind by a crash or `"uncertain"` from a prior lost ack).
    */
   readonly wasUncertain: boolean;
   /** Persist `"uncertain"` while this call remains in flight awaiting automatic replay. */
-  pauseForRetry(): void;
+  pauseForRetry(): Promise<void>;
   /** Bump dispatch metadata before an automatic uncertain-ack replay. */
-  noteRetry(): void;
+  noteRetry(): Promise<void>;
   /** Keep the attempt persisted as uncertain so a later retry reuses the same key. */
-  markUncertain(): void;
-  /** Clear the persisted attempt after confirmed success. */
-  confirm(): void;
-  /** Clear the persisted attempt after a confirmed deterministic refusal. */
-  clear(): void;
+  markUncertain(): Promise<void>;
+  /**
+   * Clear the persisted attempt after a server-proven terminal outcome
+   * (`ok: true` or `RUN_OPERATION_REPLAY_CONFLICT`).
+   */
+  confirm(): Promise<void>;
+  /**
+   * Clear the persisted attempt after a non-proving refusal ONLY when neither
+   * this handle, any concurrent sibling sharing the same `attemptId`, nor
+   * storage has marked the attempt uncertain; otherwise preserve `"uncertain"`.
+   */
+  clear(): Promise<void>;
   /** Release the in-flight claim without mutating storage (finally safety net). */
   release(): void;
 };
@@ -412,10 +420,15 @@ export function isKnownActorScope(scope: string): boolean {
 }
 
 interface MutationAttemptStore {
-  begin(operation: string, input: OperationWireValue): MutationAttemptHandle;
+  begin(
+    operation: string,
+    input: OperationWireValue,
+    expectedActorScope?: string,
+  ): MutationAttemptHandle;
   acquire(
     operation: string,
     input: OperationWireValue,
+    expectedActorScope?: string,
   ): Promise<MutationAttemptHandle>;
   get(
     operation: string,
@@ -424,6 +437,12 @@ interface MutationAttemptStore {
   clear(operation: string, input: OperationWireValue): void;
   reset(): void;
 }
+
+type SharedAttemptState = {
+  count: number;
+  settled: boolean;
+  uncertain: boolean;
+};
 
 export function createMutationAttemptStore(
   options: MutationAttemptStoreOptions = {},
@@ -436,8 +455,7 @@ export function createMutationAttemptStore(
   const settleAfterWrite =
     options.settleAfterWrite ?? (() => Promise.resolve());
   const memoryFallback = createMemoryStorage();
-  const inFlightCounts = new Map<string, number>();
-  const settledIds = new Set<string>();
+  const activeAttempts = new Map<string, SharedAttemptState>();
 
   const candidateStorages = (): MutationAttemptStorage[] => {
     if (options.storage) return [options.storage, memoryFallback];
@@ -448,6 +466,27 @@ export function createMutationAttemptStore(
     if (session && session !== local) storages.push(session);
     storages.push(memoryFallback);
     return storages;
+  };
+
+  const withStorageLock = async <T>(
+    storageKey: string,
+    fn: () => Promise<T> | T,
+  ): Promise<T> => {
+    const locks =
+      options.locks !== undefined ? options.locks : getNavigatorLocks();
+    if (!locks) return await fn();
+    return await locks.request(`cubby:mutation-attempt:${storageKey}`, fn);
+  };
+
+  const assertActorScope = (expectedActorScope: string): void => {
+    if (getActorScope() !== expectedActorScope) {
+      throw new OperationError({
+        code: "FORBIDDEN",
+        reason: "RUN_OPERATION_ACTOR_MISMATCH",
+        message:
+          "The active signed-in member changed before this mutation attempt could start.",
+      });
+    }
   };
 
   const isExpired = (record: MutationAttemptRecord, timestamp: number) =>
@@ -610,31 +649,36 @@ export function createMutationAttemptStore(
   };
 
   const decrementInFlight = (attemptId: string): number => {
-    const remaining = Math.max(0, (inFlightCounts.get(attemptId) ?? 1) - 1);
-    if (remaining === 0) {
-      inFlightCounts.delete(attemptId);
-      settledIds.delete(attemptId);
-    } else {
-      inFlightCounts.set(attemptId, remaining);
+    const shared = activeAttempts.get(attemptId);
+    if (!shared) return 0;
+    shared.count = Math.max(0, shared.count - 1);
+    if (shared.count === 0) {
+      activeAttempts.delete(attemptId);
     }
-    return remaining;
+    return shared.count;
   };
 
   const beginSynchronized = (
     operation: string,
     input: OperationWireValue,
+    expectedActorScope?: string,
   ): MutationAttemptHandle => {
+    const actorScope = expectedActorScope ?? getActorScope();
+    if (expectedActorScope !== undefined) {
+      assertActorScope(expectedActorScope);
+    }
     const payloadHash = mutationPayloadHash(operation, input);
-    const actorScope = getActorScope();
     const storageKey = storageKeyFor(actorScope, operation, payloadHash);
     const timestamp = now();
     const existingEntry = findRecordWithStorage(storageKey, timestamp);
     const existing = existingEntry?.record ?? null;
     const reused = existing !== null;
-    // Any resumed record — including `"pending"` left behind by a browser crash
-    // after server commit — has an unresolved prior dispatch and must not be
-    // cleared on a non-proving refusal like 401/403/5xx.
-    const wasUncertain = existing !== null;
+    // Any record resumed from a prior session/tab (including `"pending"` left
+    // behind by a crash) or already marked `"uncertain"` is unresolved.
+    const resumedFromOutsideTab =
+      existing !== null && !activeAttempts.has(existing.attemptId);
+    const initiallyUnresolved =
+      existing?.status === "uncertain" || resumedFromOutsideTab;
     let current: MutationAttemptRecord = existing
       ? {
           ...existing,
@@ -653,24 +697,20 @@ export function createMutationAttemptStore(
         };
 
     writeRecord(storageKey, current, timestamp, existingEntry?.storage);
-    inFlightCounts.set(
-      current.attemptId,
-      (inFlightCounts.get(current.attemptId) ?? 0) + 1,
-    );
+    let shared = activeAttempts.get(current.attemptId);
+    if (!shared) {
+      shared = { count: 0, settled: false, uncertain: initiallyUnresolved };
+      activeAttempts.set(current.attemptId, shared);
+    } else if (initiallyUnresolved) {
+      shared.uncertain = true;
+    }
+    shared.count += 1;
+    const sharedState = shared;
 
     let released = false;
-    const finishSettled = () => {
-      if (released) return;
-      released = true;
-      removeIfAttemptMatches(storageKey, current.attemptId);
-      const remaining = decrementInFlight(current.attemptId);
-      if (remaining > 0) {
-        settledIds.add(current.attemptId);
-      }
-    };
 
-    const persistUncertain = () => {
-      if (settledIds.has(current.attemptId)) return;
+    const persistUncertainLocked = () => {
+      if (sharedState.settled) return;
       const uncertainTime = now();
       const next: MutationAttemptRecord = {
         ...current,
@@ -689,47 +729,77 @@ export function createMutationAttemptStore(
       payloadHash,
       actorScope,
       reused,
-      wasUncertain,
-      pauseForRetry() {
+      wasUncertain: sharedState.uncertain,
+      async pauseForRetry() {
         if (released) return;
-        persistUncertain();
+        sharedState.uncertain = true;
+        await withStorageLock(storageKey, () => {
+          persistUncertainLocked();
+        });
       },
-      noteRetry() {
-        if (released || settledIds.has(current.attemptId)) return;
-        const retryTime = now();
-        const next: MutationAttemptRecord = {
-          ...current,
-          status: "pending",
-          updatedAt: retryTime,
-          dispatchCount: current.dispatchCount + 1,
-        };
-        if (updateOwnedRecord(storageKey, current.attemptId, next, retryTime)) {
-          current = next;
-        }
+      async noteRetry() {
+        if (released || sharedState.settled) return;
+        await withStorageLock(storageKey, () => {
+          if (sharedState.settled) return;
+          const retryTime = now();
+          const next: MutationAttemptRecord = {
+            ...current,
+            status: "pending",
+            updatedAt: retryTime,
+            dispatchCount: current.dispatchCount + 1,
+          };
+          if (
+            updateOwnedRecord(storageKey, current.attemptId, next, retryTime)
+          ) {
+            current = next;
+          }
+        });
       },
-      markUncertain() {
+      async markUncertain() {
         if (released) return;
         released = true;
-        const alreadySettled = settledIds.has(current.attemptId);
-        decrementInFlight(current.attemptId);
-        if (alreadySettled) return;
-        const uncertainTime = now();
-        const next: MutationAttemptRecord = {
-          ...current,
-          status: "uncertain",
-          updatedAt: uncertainTime,
-        };
-        if (
-          updateOwnedRecord(storageKey, current.attemptId, next, uncertainTime)
-        ) {
-          current = next;
+        sharedState.uncertain = true;
+        try {
+          await withStorageLock(storageKey, () => {
+            persistUncertainLocked();
+          });
+        } finally {
+          decrementInFlight(current.attemptId);
         }
       },
-      confirm() {
-        finishSettled();
+      async confirm() {
+        if (released) return;
+        released = true;
+        sharedState.settled = true;
+        try {
+          await withStorageLock(storageKey, () => {
+            removeIfAttemptMatches(storageKey, current.attemptId);
+          });
+        } finally {
+          decrementInFlight(current.attemptId);
+        }
       },
-      clear() {
-        finishSettled();
+      async clear() {
+        if (released) return;
+        released = true;
+        try {
+          await withStorageLock(storageKey, () => {
+            if (sharedState.settled) return;
+            const live = findRecord(storageKey, now());
+            const storedUncertain =
+              live?.attemptId === current.attemptId &&
+              live.status === "uncertain";
+            if (sharedState.uncertain || storedUncertain) {
+              sharedState.uncertain = true;
+              persistUncertainLocked();
+              return;
+            }
+            sharedState.settled = true;
+            removeIfAttemptMatches(storageKey, current.attemptId);
+          });
+        } finally {
+          decrementInFlight(current.attemptId);
+        }
       },
       release() {
         if (released) return;
@@ -740,29 +810,40 @@ export function createMutationAttemptStore(
   };
 
   return {
-    begin(operation, input) {
-      return beginSynchronized(operation, input);
+    begin(operation, input, expectedActorScope) {
+      return beginSynchronized(operation, input, expectedActorScope);
     },
 
-    async acquire(operation, input) {
+    async acquire(operation, input, expectedActorScope) {
+      const boundActorScope = expectedActorScope ?? getActorScope();
       const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
+      const storageKey = storageKeyFor(boundActorScope, operation, payloadHash);
       const locks =
         options.locks !== undefined ? options.locks : getNavigatorLocks();
       if (locks) {
-        return await locks.request(`cubby:mutation-attempt:${storageKey}`, () =>
-          beginSynchronized(operation, input),
+        return await locks.request(
+          `cubby:mutation-attempt:${storageKey}`,
+          () => {
+            assertActorScope(boundActorScope);
+            return beginSynchronized(operation, input, boundActorScope);
+          },
         );
       }
       // Lockless fallback: write our record, yield to let a concurrent writer
       // settle, then re-read and adopt the winning attemptId if another tab won.
-      const handle = beginSynchronized(operation, input);
+      assertActorScope(boundActorScope);
+      const handle = beginSynchronized(operation, input, boundActorScope);
       if (!handle.reused) {
         await settleAfterWrite();
+        if (getActorScope() !== boundActorScope) {
+          await handle.clear();
+          assertActorScope(boundActorScope);
+        }
         const winner = findRecord(storageKey, now());
         if (winner && winner.attemptId !== handle.attemptId) {
           handle.release();
-          return beginSynchronized(operation, input);
+          assertActorScope(boundActorScope);
+          return beginSynchronized(operation, input, boundActorScope);
         }
       }
       return handle;
@@ -789,8 +870,7 @@ export function createMutationAttemptStore(
     },
 
     reset() {
-      inFlightCounts.clear();
-      settledIds.clear();
+      activeAttempts.clear();
       for (const storage of candidateStorages()) {
         try {
           for (const key of listPrefixedKeys(storage)) {
@@ -810,7 +890,8 @@ const defaultStore = createMutationAttemptStore();
 export const acquireMutationAttempt = (
   operation: string,
   input: OperationWireValue,
-) => defaultStore.acquire(operation, input);
+  expectedActorScope?: string,
+) => defaultStore.acquire(operation, input, expectedActorScope);
 
 export const getMutationAttempt = (
   operation: string,

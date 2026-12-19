@@ -159,51 +159,50 @@ async function dispatchWithUncertainAckRecovery(options: {
 }): Promise<OperationWireValue> {
   const { dispatchOnce, attempt, canRetry, isSameActor, retryDelayMs, signal } =
     options;
-  const previouslyUncertain = attempt?.wasUncertain ?? false;
   try {
     const value = await dispatchOnce();
-    attempt?.confirm();
+    await attempt?.confirm();
     return value;
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) {
-      attempt?.markUncertain();
+      await attempt?.markUncertain();
       throw error;
     }
     if (!isUncertainOperationError(error)) {
-      if (previouslyUncertain && !isReplayConflictError(error)) {
-        attempt?.markUncertain();
+      if (isReplayConflictError(error)) {
+        await attempt?.confirm();
       } else {
-        attempt?.clear();
+        await attempt?.clear();
       }
       throw error;
     }
     if (!canRetry || !isSameActor()) {
-      attempt?.markUncertain();
+      await attempt?.markUncertain();
       throw error;
     }
-    attempt?.pauseForRetry();
+    await attempt?.pauseForRetry();
     try {
       await sleepAbortable(retryDelayMs, signal);
     } catch (abortError) {
-      attempt?.markUncertain();
+      await attempt?.markUncertain();
       throw abortError;
     }
     if (!isSameActor()) {
-      attempt?.markUncertain();
+      await attempt?.markUncertain();
       throw error;
     }
-    attempt?.noteRetry();
+    await attempt?.noteRetry();
     try {
       const replayed = await dispatchOnce();
-      attempt?.confirm();
+      await attempt?.confirm();
       return replayed;
     } catch (replayError) {
       // Once the first dispatch's outcome is uncertain, only RUN_OPERATION_REPLAY_CONFLICT
       // proves the key cannot replay this request; retain "uncertain" on 401/403/426/5xx/network.
       if (isReplayConflictError(replayError)) {
-        attempt?.clear();
+        await attempt?.confirm();
       } else {
-        attempt?.markUncertain();
+        await attempt?.markUncertain();
       }
       throw replayError;
     }
@@ -362,7 +361,7 @@ export function operationCall<Input, Output>(config: {
             const embeddedKey = receiptSupported
               ? embeddedInputIdempotencyKey(config.operation, dispatchInput)
               : undefined;
-            const initialActorScope = getMutationAttemptActorScope();
+            const boundActorScope = getMutationAttemptActorScope();
             const shouldPersistAttempt =
               receiptSupported &&
               isClientDispatch &&
@@ -371,9 +370,12 @@ export function operationCall<Input, Output>(config: {
               !options?.signal?.aborted;
 
             const attempt = shouldPersistAttempt
-              ? await acquireMutationAttempt(config.operation, dispatchInput)
+              ? await acquireMutationAttempt(
+                  config.operation,
+                  dispatchInput,
+                  boundActorScope,
+                )
               : undefined;
-            const boundActorScope = attempt?.actorScope ?? initialActorScope;
             const idempotencyKey =
               isMutation && !isDryRun && !config.dispatch
                 ? (explicitKey ??

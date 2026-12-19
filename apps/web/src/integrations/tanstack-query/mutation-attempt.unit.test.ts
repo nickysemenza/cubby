@@ -80,7 +80,7 @@ describe("mutation-attempt", () => {
     );
   });
 
-  it("persists before dispatch, survives reload/restart on uncertain outcome, and mints new ID on edit or after confirm", () => {
+  it("persists before dispatch, survives reload/restart on uncertain outcome, and mints new ID on edit or after confirm", async () => {
     const persistentLocalStorage = createMemoryStorage();
     let seq = 0;
     const mintAttemptId = () => `attempt-${++seq}`;
@@ -110,7 +110,7 @@ describe("mutation-attempt", () => {
     });
 
     clock += 500;
-    attempt1.markUncertain();
+    await attempt1.markUncertain();
     expect(store1.get("entity.mutate", payload)).toMatchObject({
       attemptId: "attempt-1",
       status: "uncertain",
@@ -143,20 +143,20 @@ describe("mutation-attempt", () => {
     expect(store2.get("entity.mutate", payload)?.attemptId).toBe("attempt-1");
 
     // Confirming the retry clears it so a subsequent intentional submit mints a NEW attemptId.
-    retryAfterRestart.confirm();
+    await retryAfterRestart.confirm();
     expect(store2.get("entity.mutate", payload)).toBeNull();
     const intentionalSecondSubmit = store2.begin("entity.mutate", payload);
     expect(intentionalSecondSubmit.attemptId).toBe("attempt-3");
     expect(intentionalSecondSubmit.reused).toBe(false);
 
     // Deterministic refusal clears it as well.
-    intentionalSecondSubmit.clear();
+    await intentionalSecondSubmit.clear();
     expect(store2.get("entity.mutate", payload)).toBeNull();
-    editedAttempt.confirm();
+    await editedAttempt.confirm();
     expect(store2.get("entity.mutate", editedPayload)).toBeNull();
   });
 
-  it("falls back cleanly from localStorage to sessionStorage to in-memory Map", () => {
+  it("falls back cleanly from localStorage to sessionStorage to in-memory Map", async () => {
     const throwingStorage = {
       get length() {
         throw new Error("SecurityError");
@@ -183,7 +183,7 @@ describe("mutation-attempt", () => {
       mintAttemptId: () => `sess-${++seq}`,
     });
     const first = storeWithSession.begin("entity.mutate", { id: "A" });
-    first.markUncertain();
+    await first.markUncertain();
     expect(session.length).toBe(1);
     expect(storeWithSession.get("entity.mutate", { id: "A" })?.attemptId).toBe(
       "sess-1",
@@ -195,15 +195,15 @@ describe("mutation-attempt", () => {
       mintAttemptId: () => `mem-${++seq}`,
     });
     const mem1 = storeInMemory.begin("entity.mutate", { id: "B" });
-    mem1.markUncertain();
+    await mem1.markUncertain();
     const memRetry = storeInMemory.begin("entity.mutate", { id: "B" });
     expect(memRetry.attemptId).toBe(mem1.attemptId);
     expect(memRetry.reused).toBe(true);
-    memRetry.confirm();
+    await memRetry.confirm();
     expect(storeInMemory.get("entity.mutate", { id: "B" })).toBeNull();
   });
 
-  it("falls back to sessionStorage when localStorage throws QuotaExceededError only on setItem", () => {
+  it("falls back to sessionStorage when localStorage throws QuotaExceededError only on setItem", async () => {
     const readOnlyLocal = createMemoryStorage();
     readOnlyLocal.setItem = () => {
       throw new Error("QuotaExceededError");
@@ -216,7 +216,7 @@ describe("mutation-attempt", () => {
       mintAttemptId: () => "quota-fallback-1",
     });
     const attempt = store.begin("entity.mutate", { id: "Q1" });
-    attempt.markUncertain();
+    await attempt.markUncertain();
 
     expect(store.get("entity.mutate", { id: "Q1" })).toMatchObject({
       attemptId: "quota-fallback-1",
@@ -225,10 +225,10 @@ describe("mutation-attempt", () => {
     const retry = store.begin("entity.mutate", { id: "Q1" });
     expect(retry.attemptId).toBe("quota-fallback-1");
     expect(retry.reused).toBe(true);
-    retry.confirm();
+    await retry.confirm();
   });
 
-  it("prunes expired TTL and corrupt records, and spills rather than evicting live attempts at the entry cap", () => {
+  it("prunes expired TTL and corrupt records, and spills rather than evicting live attempts at the entry cap", async () => {
     const local = createMemoryStorage();
     const session = createMemoryStorage();
     vi.stubGlobal("localStorage", local);
@@ -249,11 +249,11 @@ describe("mutation-attempt", () => {
 
     // Fill localStorage with 64 live unresolved attempts within their TTL.
     const first = store.begin("entity.mutate", { idx: 1 });
-    first.markUncertain();
+    await first.markUncertain();
     for (let idx = 2; idx <= 64; idx += 1) {
       clock += 1;
       const attempt = store.begin("entity.mutate", { idx });
-      attempt.markUncertain();
+      await attempt.markUncertain();
     }
     // Corrupt entry was pruned and all 64 live attempts sit in localStorage.
     expect(local.length).toBe(64);
@@ -262,7 +262,7 @@ describe("mutation-attempt", () => {
     // Creating the 65th attempt must NOT evict the 1st live unresolved attempt; it spills to sessionStorage.
     clock += 1;
     const sixtyFifth = store.begin("entity.mutate", { idx: 65 });
-    sixtyFifth.markUncertain();
+    await sixtyFifth.markUncertain();
 
     expect(local.length).toBe(64);
     expect(session.length).toBe(1);
@@ -280,10 +280,10 @@ describe("mutation-attempt", () => {
     expect(fresh.attemptId).not.toBe(sixtyFifth.attemptId);
     expect(fresh.reused).toBe(false);
     expect(local.length).toBe(1);
-    fresh.confirm();
+    await fresh.confirm();
   });
 
-  it("handles concurrent identical in-flight mutations without clobbering or resurrecting", () => {
+  it("handles concurrent identical in-flight mutations without clobbering or resurrecting", async () => {
     const storage = createMemoryStorage();
     let seq = 0;
     const store = createMutationAttemptStore({
@@ -298,7 +298,7 @@ describe("mutation-attempt", () => {
     expect(call2.reused).toBe(true);
 
     // Call 1 confirms first -> storage cleared.
-    call1.confirm();
+    await call1.confirm();
     expect(store.get("entity.mutate", input)).toBeNull();
 
     // A new intentional submit starts while Call 2 is still trailing -> mints a new ID.
@@ -307,9 +307,9 @@ describe("mutation-attempt", () => {
     expect(call3.reused).toBe(false);
 
     // Trailing Call 2 fails uncertainly -> must NOT resurrect conc-1 or clobber conc-2.
-    call2.markUncertain();
+    await call2.markUncertain();
     expect(store.get("entity.mutate", input)?.attemptId).toBe("conc-2");
-    call3.confirm();
+    await call3.confirm();
     expect(store.get("entity.mutate", input)).toBeNull();
   });
 
@@ -337,7 +337,7 @@ describe("mutation-attempt", () => {
     ).toBeUndefined();
   });
 
-  it("preserves unresolved attempts of other operations on QuotaExceededError and spills to sessionStorage", () => {
+  it("preserves unresolved attempts of other operations on QuotaExceededError and spills to sessionStorage", async () => {
     const local = createMemoryStorage();
     const session = createMemoryStorage();
     let failWrites = false;
@@ -355,14 +355,14 @@ describe("mutation-attempt", () => {
     });
 
     const uncertainOther = store.begin("entity.mutate", { id: "OTHER-1" });
-    uncertainOther.markUncertain();
+    await uncertainOther.markUncertain();
     const pendingOther = store.begin("entity.mutate", { id: "OTHER-2" });
     expect(local.length).toBe(2);
 
     // Local storage is now full; writing a third attempt must NOT wipe OTHER-1 or OTHER-2.
     failWrites = true;
     const spilled = store.begin("entity.mutate", { id: "NEW-3" });
-    spilled.markUncertain();
+    await spilled.markUncertain();
 
     expect(local.length).toBe(2);
     expect(session.length).toBe(1);
@@ -378,7 +378,7 @@ describe("mutation-attempt", () => {
     pendingOther.release();
   });
 
-  it("enforces cross-tab CAS ownership so a stale tab never resurrects or overwrites another tab's attempt", () => {
+  it("enforces cross-tab CAS ownership so a stale tab never resurrects or overwrites another tab's attempt", async () => {
     const sharedLocal = createMemoryStorage();
     let seq = 0;
     const mintAttemptId = () => `tab-${++seq}`;
@@ -396,10 +396,10 @@ describe("mutation-attempt", () => {
     const a1 = tabA.begin("entity.mutate", input);
     const b1 = tabB.begin("entity.mutate", input);
     expect(b1.attemptId).toBe("tab-1");
-    a1.confirm();
+    await a1.confirm();
     expect(tabA.get("entity.mutate", input)).toBeNull();
 
-    b1.markUncertain();
+    await b1.markUncertain();
     // CAS sees tab-1 is already gone and refuses to resurrect it.
     expect(tabA.get("entity.mutate", input)).toBeNull();
 
@@ -408,21 +408,21 @@ describe("mutation-attempt", () => {
     const b2 = tabB.begin("entity.mutate", input);
     expect(a2.attemptId).toBe("tab-2");
     expect(b2.attemptId).toBe("tab-2");
-    a2.confirm();
+    await a2.confirm();
 
     const a3 = tabA.begin("entity.mutate", input);
     expect(a3.attemptId).toBe("tab-3");
-    b2.markUncertain();
-    b2.confirm();
+    await b2.markUncertain();
+    await b2.confirm();
     // Neither markUncertain nor confirm from stale tab-2 touches tab-3.
     expect(tabA.get("entity.mutate", input)).toMatchObject({
       attemptId: "tab-3",
       status: "pending",
     });
-    a3.confirm();
+    await a3.confirm();
   });
 
-  it("scopes persisted attempts by actor identity so switching users never shares attemptIds", () => {
+  it("scopes persisted attempts by actor identity so switching users never shares attemptIds", async () => {
     const sharedLocal = createMemoryStorage();
     let currentUser = "user-alpha";
     let seq = 0;
@@ -439,7 +439,7 @@ describe("mutation-attempt", () => {
     };
 
     const userA = store.begin("entity.mutate", input);
-    userA.markUncertain();
+    await userA.markUncertain();
     expect(userA.attemptId).toBe("actor-1");
 
     // Switching to another user in the same browser never sees or reuses user A's attemptId.
@@ -448,7 +448,7 @@ describe("mutation-attempt", () => {
     const userB = store.begin("entity.mutate", input);
     expect(userB.attemptId).toBe("actor-2");
     expect(userB.reused).toBe(false);
-    userB.confirm();
+    await userB.confirm();
 
     // Returning to user A preserves user A's uncertain attempt untouched.
     currentUser = "user-alpha";
@@ -471,7 +471,7 @@ describe("mutation-attempt", () => {
     expect(Object.isFrozen(frozen)).toBe(true);
   });
 
-  it("treats resumed pending attempts (e.g. after browser crash) as unresolved", () => {
+  it("treats resumed pending attempts (e.g. after browser crash) as unresolved", async () => {
     const sharedLocal = createMemoryStorage();
     const crashedTab = createMutationAttemptStore({
       storage: sharedLocal,
@@ -496,7 +496,7 @@ describe("mutation-attempt", () => {
     expect(resumed.attemptId).toBe("crashed-pending-1");
     expect(resumed.reused).toBe(true);
     expect(resumed.wasUncertain).toBe(true);
-    resumed.confirm();
+    await resumed.confirm();
   });
 
   it("converges two racing tabs on an absent key to one attemptId with Web Locks and with lockless settle fallback", async () => {
@@ -551,7 +551,7 @@ describe("mutation-attempt", () => {
     expect(hB.reused).toBe(true);
     expect(lockNames).toHaveLength(2);
     expect(lockNames[0]).toBe(lockNames[1]);
-    hA.confirm();
+    await hA.confirm();
     hB.release();
 
     // 2. Lockless fallback: simulate Tab B overwriting Tab A's fresh write before settle finishes.
@@ -585,7 +585,79 @@ describe("mutation-attempt", () => {
     expect(tabAMinted).toBe(true);
     expect(settledA.attemptId).toBe("winner-tab-b");
     expect(settledB.attemptId).toBe("winner-tab-b");
-    settledA.confirm();
+    await settledA.confirm();
     settledB.release();
+  });
+
+  it("serializes state transitions under the same Web Lock so a stale handle cannot clobber a newer tab's re-acquired key", async () => {
+    const sharedLocal = createMemoryStorage();
+    const queues = new Map<string, Promise<unknown>>();
+    const lockCalls: string[] = [];
+    const mockLocks = {
+      async request<T>(
+        name: string,
+        callback: () => Promise<T> | T,
+      ): Promise<T> {
+        lockCalls.push(name);
+        const previous = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        queues.set(
+          name,
+          previous.then(() => gate),
+        );
+        await previous;
+        try {
+          await Promise.resolve();
+          return await callback();
+        } finally {
+          release();
+        }
+      },
+    };
+
+    let seq = 0;
+    const mintAttemptId = () => `ser-${++seq}`;
+    const tabA = createMutationAttemptStore({
+      storage: sharedLocal,
+      locks: mockLocks,
+      mintAttemptId,
+    });
+    const tabB = createMutationAttemptStore({
+      storage: sharedLocal,
+      locks: mockLocks,
+      mintAttemptId,
+    });
+    const input = { action: "create", entity: "task", data: { title: "Lock" } };
+
+    const a1 = await tabA.acquire("entity.mutate", input);
+    const b1 = await tabB.acquire("entity.mutate", input);
+    const b1Twin = await tabB.acquire("entity.mutate", input);
+    expect(a1.attemptId).toBe("ser-1");
+    expect(b1.attemptId).toBe("ser-1");
+    expect(b1Twin.attemptId).toBe("ser-1");
+
+    // Tab A confirms ser-1 and re-acquires ser-2 while stale Tab B handles concurrently
+    // run markUncertain() and clear() against the exact same Web Lock.
+    const a2Promise = a1
+      .confirm()
+      .then(() => tabA.acquire("entity.mutate", input));
+    const [a2] = await Promise.all([
+      a2Promise,
+      b1.markUncertain(),
+      b1Twin.clear(),
+    ]);
+
+    expect(a2.attemptId).toBe("ser-2");
+    expect(tabA.get("entity.mutate", input)).toMatchObject({
+      attemptId: "ser-2",
+      status: "pending",
+    });
+    // Every acquire/confirm/markUncertain/clear serialized through the same lock name.
+    expect(lockCalls.length).toBeGreaterThanOrEqual(7);
+    expect(new Set(lockCalls).size).toBe(1);
+    await a2.confirm();
   });
 });
