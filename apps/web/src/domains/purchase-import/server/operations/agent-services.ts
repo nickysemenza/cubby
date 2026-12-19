@@ -484,6 +484,116 @@ export function runServicesFor(
       }
     },
   });
+  // Both transports recheck the live grant, owner and dispatch on the same connection.
+  function delegate<T>(
+    model: string,
+    call:
+      | { kind: "repair"; args: unknown }
+      | { kind: "http"; body: ArrayBuffer | undefined; headers: Headers },
+    refused: () => Promise<T>,
+    invoke: (
+      principal: import("~/server/http/authenticate").Principal,
+    ) => Promise<T>,
+  ) {
+    return withDatabase(async (db, service) => {
+      const auth = await service.loadAgentMcpAuth(
+        db,
+        runId,
+        PURCHASE_AGENT_OAUTH_CLIENT_ID,
+      );
+      if (!agentImportRunPurpose.safeParse(auth.purpose).success)
+        throw new Error(
+          "This host service is available only to Mail import and photo inventory Runs",
+        );
+      const scope =
+        auth.purpose === "purchase_repair" ? "purchase_repair" : undefined;
+      if (
+        call.kind === "repair"
+          ? !scope || !auth.privatePurchaseRepair
+          : scope !== undefined
+      )
+        return refused();
+      if (!auth.grantId) {
+        await service.pauseRunForAuthorization(db, runId);
+        throw new Error("Purchase Agent authorization is required");
+      }
+      const passToken = claimToken?.();
+      const generation =
+        call.kind === "repair"
+          ? callGeneration(call.args, auth.dispatchEventId)
+          : stampedGeneration(call.body, auth.dispatchEventId);
+      const { delegatedMcpPrincipal, delegatedRunHolds } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
+        await import("~/server/http/authenticate");
+      const ownsRun = scope
+        ? service.ownsPrivatePurchaseRepair(auth, auth.actorUserId)
+        : delegatedRunHolds(
+            {
+              actorUserId: auth.actorUserId,
+              ledgerPartyId: auth.ledgerPartyId,
+              public: { purpose: auth.purpose },
+            },
+            auth.actorUserId,
+            auth.party,
+          );
+      if (
+        auth.status !== "running" ||
+        auth.deletedAt !== null ||
+        auth.retiredAt !== null ||
+        !generation ||
+        !ownsRun
+      )
+        return refused();
+      if (!fence) {
+        try {
+          await fenceDispatchOnDb(
+            db,
+            runId,
+            passToken ?? generation,
+            generation,
+          );
+        } catch (error) {
+          if (error instanceof ClaimLapsedError) return refused();
+          throw error;
+        }
+      }
+      const grantId = auth.grantId;
+      const contextHeaders = new Headers(
+        call.kind === "http" ? call.headers : undefined,
+      );
+      contextHeaders.set("origin", new URL(MCP_URL).origin);
+      const { createRequestContext, requireActor } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
+        await import("~/server/http/request-context");
+      return withRequestMemo(async () => {
+        await memoizeInRequest(`currentParty:strong:${auth.actorUserId}`, () =>
+          Promise.resolve(auth.party),
+        );
+        const context = requireActor(
+          await createRequestContext({
+            headers: contextHeaders,
+            actor: {
+              userId: auth.actorUserId,
+              sessionId: null,
+              channel: "mcp",
+              oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+              runId,
+              agentId: `pi:${runId}:${model}`,
+              generation,
+            },
+          }),
+        );
+        const principal = delegatedMcpPrincipal(context, contextHeaders, {
+          runId,
+          grantId,
+          passToken,
+          generation,
+          scope,
+        });
+        return invoke(principal);
+      });
+    });
+  }
   return {
     productResearch: {
       reserve: productResearch.reserve,
@@ -558,111 +668,37 @@ export function runServicesFor(
         throw new Error("Purchase Agent authorization is required");
       }),
 
+    readRepair: (args, model, signal) =>
+      delegate(
+        model,
+        { kind: "repair", args },
+        async () => {
+          throw new Error("Unauthorized repair read");
+        },
+        async (principal) => {
+          const { readRepair } =
+            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only private repair Runs need the scoped MCP binding.
+            await import("~/server/mcp/private-repair-read");
+          return readRepair(principal, args, signal);
+        },
+      ),
     mcpFetch: async (request, model) => {
       // Read the agent's request before entering the database scope, so no
       // agent-supplied code runs inside it.
       const target = new URL(MCP_URL);
       target.search = new URL(request.url).search;
       const headers = new Headers(request.headers);
-      const contextHeaders = new Headers(request.headers);
-      contextHeaders.set("origin", target.origin);
       const body =
         request.method === "GET" || request.method === "HEAD"
           ? undefined
           : await request.arrayBuffer();
-      return withHostDatabase(env, ctx, async (db, service) => {
-        if (fence) await fence(db);
-        const auth = await service.loadAgentMcpAuth(
-          db,
-          runId,
-          PURCHASE_AGENT_OAUTH_CLIENT_ID,
-        );
-        if (!agentImportRunPurpose.safeParse(auth.purpose).success)
-          throw new Error(
-            "This host service is available only to Mail import and photo inventory Runs",
-          );
-        const scope =
-          auth.purpose === "purchase_repair" ? "purchase_repair" : undefined;
-        if (scope && !auth.privatePurchaseRepair)
-          return (await loadMcpIngress()).unauthorizedResponse();
-        if (!auth.grantId) {
-          await service.pauseRunForAuthorization(db, runId);
-          throw new Error("Purchase Agent authorization is required");
-        }
-        const passToken = claimToken?.();
-        // The Run protocol admits one message at a time. An array cannot
-        // inherit this Run's credentials, even if its first call is allowed.
-        if (scope && body && !singleMcpMessage(body))
-          return (await loadMcpIngress()).unauthorizedResponse();
-        const generation = stampedGeneration(body, auth.dispatchEventId);
-        const { delegatedMcpPrincipal, delegatedRunHolds } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
-          await import("~/server/http/authenticate");
-        const ownsRun = scope
-          ? service.ownsPrivatePurchaseRepair(auth, auth.actorUserId)
-          : delegatedRunHolds(
-              {
-                actorUserId: auth.actorUserId,
-                ledgerPartyId: auth.ledgerPartyId,
-                public: { purpose: auth.purpose },
-              },
-              auth.actorUserId,
-              auth.party,
-            );
-        if (
-          auth.status !== "running" ||
-          auth.deletedAt !== null ||
-          auth.retiredAt !== null ||
-          !generation ||
-          !ownsRun
-        )
-          return (await loadMcpIngress()).unauthorizedResponse();
-        if (!fence) {
-          try {
-            await fenceDispatchOnDb(
-              db,
-              runId,
-              passToken ?? generation,
-              generation,
-            );
-          } catch (error) {
-            if (error instanceof ClaimLapsedError)
-              return (await loadMcpIngress()).unauthorizedResponse();
-            throw error;
-          }
-        }
-        const grantId = auth.grantId;
-        const { handleMcpHttpRequest, serveMcpWithPrincipal } =
-          await loadMcpIngress();
-        const { createRequestContext, requireActor } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
-          await import("~/server/http/request-context");
-        return withRequestMemo(async () => {
-          await memoizeInRequest(
-            `currentParty:strong:${auth.actorUserId}`,
-            () => Promise.resolve(auth.party),
-          );
-          const context = requireActor(
-            await createRequestContext({
-              headers: contextHeaders,
-              actor: {
-                userId: auth.actorUserId,
-                sessionId: null,
-                channel: "mcp",
-                oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-                runId,
-                agentId: `pi:${runId}:${model}`,
-                generation,
-              },
-            }),
-          );
-          const principal = delegatedMcpPrincipal(context, contextHeaders, {
-            runId,
-            grantId,
-            passToken,
-            generation,
-            scope,
-          });
+      return delegate(
+        model,
+        { kind: "http", headers, body },
+        async () => (await loadMcpIngress()).unauthorizedResponse(),
+        async (principal) => {
+          const { handleMcpHttpRequest, serveMcpWithPrincipal } =
+            await loadMcpIngress();
           return handleMcpHttpRequest(
             new Request(target, { method: request.method, headers, body }),
             (req, progress) => {
@@ -670,8 +706,8 @@ export function runServicesFor(
               return serveMcpWithPrincipal(req, progress, principal);
             },
           );
-        });
-      });
+        },
+      );
     },
 
     mailAttempt: (input) => {
@@ -887,16 +923,6 @@ export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
   return purchaseAgentToolCatalog(purpose);
 }
 
-function singleMcpMessage(body: ArrayBuffer): boolean {
-  try {
-    return z
-      .object({ method: z.string() })
-      .safeParse(JSON.parse(new TextDecoder().decode(body))).success;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The coordinator generation the agent host stamped on a `tools/call`
  * envelope (`cubby-mcp`), signed into that request's delegation so the MCP
@@ -910,21 +936,24 @@ function stampedGeneration(
   const decoded: unknown = JSON.parse(new TextDecoder().decode(body));
   if (z.object({ method: z.string() }).parse(decoded).method !== "tools/call")
     return liveGeneration ?? undefined;
+  return callGeneration(
+    z.object({ params: z.object({ arguments: z.unknown() }) }).parse(decoded)
+      .params.arguments,
+    liveGeneration,
+  );
+}
+
+function callGeneration(args: unknown, liveGeneration: string | null) {
   const call = z
-    .object({
-      params: z.object({
-        arguments: z.looseObject({
-          action: z.string(),
-          _runExecution: z
-            .looseObject({ generation: z.string().min(1) })
-            .optional(),
-        }),
-      }),
+    .looseObject({
+      action: z.string(),
+      _runExecution: z
+        .looseObject({ generation: z.string().min(1) })
+        .optional(),
     })
-    .parse(decoded);
-  if (call.params.arguments.action === "describe")
-    return liveGeneration ?? undefined;
-  const generation = call.params.arguments._runExecution?.generation;
+    .parse(args);
+  if (call.action === "describe") return liveGeneration ?? undefined;
+  const generation = call._runExecution?.generation;
   if (!generation || generation !== liveGeneration)
     throw new Error("Tool call has no live originating request generation.");
   return generation;

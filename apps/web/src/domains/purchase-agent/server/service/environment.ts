@@ -143,6 +143,11 @@ export interface RunServices {
     >
   >;
   claimNextWork(input: OperationRef): Promise<RunServiceResult>;
+  readRepair(
+    args: unknown,
+    model: string,
+    signal: AbortSignal,
+  ): Promise<unknown>;
   /**
    * One request to Cubby's MCP server, in process. The host mints a fresh
    * run-bound delegation bearer for it; the agent never holds the token.

@@ -181,139 +181,161 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
     const callName = toolName
       ? observedCallName(server, toolName, request)
       : undefined;
-    const spanName = TraceNames.mcp(callName ?? "unknown");
-    const traceCtx = parseMcpTraceContext(extra.mcpReq._meta);
+    return observeToolCall(
+      {
+        toolName,
+        callName,
+        traceCtx: parseMcpTraceContext(extra.mcpReq._meta),
+        registeredAtCall: toolName
+          ? getRegisteredTool(server, toolName) !== undefined
+          : false,
+        telemetry: extra.http?.authInfo?.extra?.telemetry,
+        entities: () =>
+          toolName ? toolCallEntities(server, toolName, request) : [],
+      },
+      () => dispatch(request, extra),
+    );
+  });
+}
 
-    if (traceCtx) {
-      setLogContext({
-        mcpTraceId: traceCtx.traceId,
-        mcpParentSpanId: traceCtx.spanId,
-      });
-    }
+export function observeToolCall(
+  {
+    toolName,
+    callName,
+    traceCtx,
+    registeredAtCall,
+    telemetry: rawTelemetry,
+    entities,
+  }: {
+    toolName: string | undefined;
+    callName: string | undefined;
+    traceCtx?: ReturnType<typeof parseMcpTraceContext>;
+    registeredAtCall: boolean;
+    telemetry: unknown;
+    entities: () => readonly Entity[];
+  },
+  dispatch: () => Promise<Result>,
+) {
+  const spanName = TraceNames.mcp(callName ?? "unknown");
 
-    const executeObserved = () =>
-      withTrace(spanName, async (span) =>
-        withDatabaseOperationMetrics(async (dbMetrics) => {
-          const startedAt = performance.now();
-          const telemetry = telemetryExtraSchema.safeParse(
-            extra.http?.authInfo?.extra?.telemetry,
-          );
-          const registeredAtCall = toolName
-            ? getRegisteredTool(server, toolName) !== undefined
-            : false;
+  if (traceCtx) {
+    setLogContext({
+      mcpTraceId: traceCtx.traceId,
+      mcpParentSpanId: traceCtx.spanId,
+    });
+  }
 
-          if (traceCtx) {
-            span.addLink?.({
-              traceId: traceCtx.traceId,
-              spanId: traceCtx.spanId,
-              traceFlags: traceCtx.traceFlags,
-            });
-          }
-
-          span.setAttributes({
-            "rpc.system": "mcp",
-            "rpc.method": "tools/call",
-            "mcp.tool.name": callName ?? "unknown",
-            "mcp.tool.registered": registeredAtCall,
-            ...(traceCtx
-              ? {
-                  "mcp.trace.parent_trace_id": traceCtx.traceId,
-                  "mcp.trace.parent_span_id": traceCtx.spanId,
-                  "mcp.trace.sampled": traceCtx.sampled,
-                }
-              : {}),
-            ...(telemetry.success && telemetry.data.identity.forwardedClient
-              ? {
-                  "mcp.client.forwarded":
-                    telemetry.data.identity.forwardedClient,
-                }
-              : {}),
+  const executeObserved = () =>
+    withTrace(spanName, async (span) =>
+      withDatabaseOperationMetrics(async (dbMetrics) => {
+        const startedAt = performance.now();
+        const telemetry = telemetryExtraSchema.safeParse(rawTelemetry);
+        if (traceCtx) {
+          span.addLink?.({
+            traceId: traceCtx.traceId,
+            spanId: traceCtx.spanId,
+            traceFlags: traceCtx.traceFlags,
           });
+        }
 
-          let outcome: "success" | "error" = "error";
-          // A dispatch that throws never produced a result to classify.
-          let errorKind: McpToolErrorKind | undefined = "failure";
-          let errorReason: string | undefined;
-          let resultBytes = 0;
-          try {
-            const result = await dispatch(request, extra);
-            const callResult = asCallToolResult(result);
-            outcome = callResult?.isError === true ? "error" : "success";
-            const error =
-              callResult?.isError === true ? toolError(callResult) : null;
-            errorKind = error?.kind;
-            errorReason = error?.reason;
-            const resultAttrs = toolCallResultTraceAttributes(result);
-            resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
-            if (span.isRecording) {
-              span.setAttributes(resultAttrs);
-            }
-            if (outcome === "error") {
-              span.setError("MCP tool returned an error");
-            }
-            return result;
-          } catch (error) {
-            span.setError("MCP tool dispatch failed");
-            throw error;
-          } finally {
-            const durationMs = Math.max(
-              0,
-              Math.round(performance.now() - startedAt),
-            );
-            span.setAttribute("mcp.tool.duration_ms", durationMs);
-            if (toolName && telemetry.success) {
-              try {
-                const call = {
-                  release: getSourceRelease().commit,
-                  toolName,
-                  outcome,
-                  registeredAtCall,
-                  ...(callName && callName !== toolName
-                    ? { action: callName.slice(toolName.length + 1) }
-                    : {}),
-                  ...(errorKind ? { errorKind } : {}),
-                  ...(errorReason ? { errorReason } : {}),
-                  ...telemetry.data.identity,
-                };
-                const [entity, ...others] = toolCallEntities(
-                  server,
-                  toolName,
-                  request,
-                );
+        span.setAttributes({
+          "rpc.system": "mcp",
+          "rpc.method": "tools/call",
+          "mcp.tool.name": callName ?? "unknown",
+          "mcp.tool.registered": registeredAtCall,
+          ...(traceCtx
+            ? {
+                "mcp.trace.parent_trace_id": traceCtx.traceId,
+                "mcp.trace.parent_span_id": traceCtx.spanId,
+                "mcp.trace.sampled": traceCtx.sampled,
+              }
+            : {}),
+          ...(telemetry.success && telemetry.data.identity.forwardedClient
+            ? {
+                "mcp.client.forwarded": telemetry.data.identity.forwardedClient,
+              }
+            : {}),
+        });
+
+        let outcome: "success" | "error" = "error";
+        // A dispatch that throws never produced a result to classify.
+        let errorKind: McpToolErrorKind | undefined = "failure";
+        let errorReason: string | undefined;
+        let resultBytes = 0;
+        try {
+          const result = await dispatch();
+          const callResult = asCallToolResult(result);
+          outcome = callResult?.isError === true ? "error" : "success";
+          const error =
+            callResult?.isError === true ? toolError(callResult) : null;
+          errorKind = error?.kind;
+          errorReason = error?.reason;
+          const resultAttrs = toolCallResultTraceAttributes(result);
+          resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
+          if (span.isRecording) {
+            span.setAttributes(resultAttrs);
+          }
+          if (outcome === "error") {
+            span.setError("MCP tool returned an error");
+          }
+          return result;
+        } catch (error) {
+          span.setError("MCP tool dispatch failed");
+          throw error;
+        } finally {
+          const durationMs = Math.max(
+            0,
+            Math.round(performance.now() - startedAt),
+          );
+          span.setAttribute("mcp.tool.duration_ms", durationMs);
+          if (toolName && telemetry.success) {
+            try {
+              const call = {
+                release: getSourceRelease().commit,
+                toolName,
+                outcome,
+                registeredAtCall,
+                ...(callName && callName !== toolName
+                  ? { action: callName.slice(toolName.length + 1) }
+                  : {}),
+                ...(errorKind ? { errorKind } : {}),
+                ...(errorReason ? { errorReason } : {}),
+                ...telemetry.data.identity,
+              };
+              const [entity, ...others] = entities();
+              telemetry.data.emit({
+                ...call,
+                eventId: crypto.randomUUID(),
+                entity,
+                durationMs,
+                resultBytes,
+                sqlStatements: dbMetrics.queryCount,
+              });
+              // One attribution-only row per further entity: the entity
+              // breakdown counts it, call totals do not.
+              for (const other of others)
                 telemetry.data.emit({
                   ...call,
                   eventId: crypto.randomUUID(),
-                  entity,
-                  durationMs,
-                  resultBytes,
-                  sqlStatements: dbMetrics.queryCount,
+                  entity: other,
+                  attributionOnly: true,
                 });
-                // One attribution-only row per further entity: the entity
-                // breakdown counts it, call totals do not.
-                for (const other of others)
-                  telemetry.data.emit({
-                    ...call,
-                    eventId: crypto.randomUUID(),
-                    entity: other,
-                    attributionOnly: true,
-                  });
-              } catch (error) {
-                log.error("failed to record tool call", {
-                  toolName: callName,
-                  error,
-                });
-              }
+            } catch (error) {
+              log.error("failed to record tool call", {
+                toolName: callName,
+                error,
+              });
             }
           }
-        }),
-      );
+        }
+      }),
+    );
 
-    if (traceCtx) {
-      return Sentry.continueTrace(
-        { sentryTrace: traceCtx.sentryTrace, baggage: traceCtx.baggage },
-        executeObserved,
-      );
-    }
-    return executeObserved();
-  });
+  if (traceCtx) {
+    return Sentry.continueTrace(
+      { sentryTrace: traceCtx.sentryTrace, baggage: traceCtx.baggage },
+      executeObserved,
+    );
+  }
+  return executeObserved();
 }

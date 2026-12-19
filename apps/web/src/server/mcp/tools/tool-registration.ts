@@ -1395,9 +1395,60 @@ function registerCompiledTool(
   });
   declareToolListing(server, tool.name, tool);
 
+  const registeredCallback = toolHandler(tool, runtime, sibling);
+  // The description and schemas `tools/list` publishes come from the
+  // declared listing, so registering a tool compiles nothing.
+  server.registerTool(
+    tool.name,
+    {
+      title: formatToolTitle(tool.name),
+      inputSchema: registeredInput,
+      outputSchema: registeredOutput,
+      annotations: tool.annotations,
+      ...(tool.meta ? { _meta: tool.meta } : {}),
+    },
+    // SAFETY: the SDK's conditional ToolCallback type does not reduce for a
+    // loose object. This callback accepts that argument bag, parses each
+    // action's own schema, preserves ToolExtra, and returns a CallToolResult
+    // in every branch.
+    registeredCallback as ToolCallback<typeof registeredInput>,
+  );
+}
+
+function handoffTask(
+  extra: ToolExtra | undefined,
+  actionName: string,
+  value: unknown,
+) {
+  // SEP-2663 Tasks: when a direct member starts a background Run with the
+  // tasks extension declared, return a durable task handle backed by the Run.
+  if (
+    TASK_HANDOFF_ACTIONS.has(actionName) &&
+    extra &&
+    declaresTasksExtension(extra)
+  ) {
+    const startedRunId = z.object({ runId: z.string().min(1) }).safeParse(value)
+      .data?.runId;
+    if (startedRunId) {
+      return cubbyTasksExtension.create(extra, {
+        context: { runId: startedRunId },
+        pollIntervalMs: 5_000,
+      });
+    }
+  }
+  return undefined;
+}
+
+type LocalRepair = { principal: Principal; signal: AbortSignal };
+
+function toolHandler(
+  tool: CompiledTool,
+  runtime: McpToolRegistrationRuntime,
+  sibling?: CompiledTool,
+) {
   const callback = async (
     params: ToolArguments,
-    extra: ToolExtra,
+    caller: ToolExtra | LocalRepair,
   ): Promise<CallToolResult | InputRequiredResult> =>
     withErrorReporting(async () => {
       const startedAt = performance.now();
@@ -1436,7 +1487,9 @@ function registerCompiledTool(
         const { action } = parsed;
         operationName = action.name;
         mutation = action.kind === "mutation";
-        const principal = principalFromExtra(extra);
+        const extra = "mcpReq" in caller ? caller : undefined;
+        const principal =
+          "mcpReq" in caller ? principalFromExtra(caller) : caller.principal;
         const { delegation } = principal;
         let execution = purchaseImportRunExecution
           .optional()
@@ -1534,7 +1587,7 @@ function registerCompiledTool(
         stage = "run";
         // Capability-gated SEP-2322 MRTR Form Elicitation on destructive
         // `entity.delete` calls for interactive member sessions.
-        if (!delegation && action.name === "entity.delete") {
+        if (extra && !delegation && action.name === "entity.delete") {
           const deleteTarget = z
             .object({
               entity: z.string().min(1),
@@ -1564,7 +1617,7 @@ function registerCompiledTool(
         const call: ActionCall = {
           principal,
           headers: errorReportingHeaders(),
-          signal: extra.mcpReq.signal,
+          signal: "mcpReq" in caller ? caller.mcpReq.signal : caller.signal,
           runtime,
         };
         // A delegated write the writer does not govern runs in one
@@ -1640,23 +1693,9 @@ function registerCompiledTool(
               };
         if (!outcome.ok) return answer(outcome.error);
         stage = "output";
-        // SEP-2663 Tasks: when a direct member starts a background Run with the
-        // tasks extension declared, return a durable task handle backed by the Run.
-        if (
-          !delegation &&
-          TASK_HANDOFF_ACTIONS.has(action.name) &&
-          declaresTasksExtension(extra)
-        ) {
-          const startedRunId = z
-            .object({ runId: z.string().min(1) })
-            .safeParse(outcome.value).data?.runId;
-          if (startedRunId) {
-            return await cubbyTasksExtension.create(extra, {
-              context: { runId: startedRunId },
-              pollIntervalMs: 5_000,
-            });
-          }
-        }
+        const task =
+          !delegation && handoffTask(extra, action.name, outcome.value);
+        if (task) return await task;
         return structuredSuccess(
           outcome.value,
           action.parsesOutput ? undefined : action.output,
@@ -1675,25 +1714,21 @@ function registerCompiledTool(
       }
     });
 
-  const registeredCallback = (params: ToolArguments, extra: ToolExtra) =>
+  return (params: ToolArguments, extra: ToolExtra | LocalRepair) =>
     withDatabaseWriteOutcome(() => callback(params, extra));
-  // The description and schemas `tools/list` publishes come from the
-  // declared listing, so registering a tool compiles nothing.
-  server.registerTool(
-    tool.name,
-    {
-      title: formatToolTitle(tool.name),
-      inputSchema: registeredInput,
-      outputSchema: registeredOutput,
-      annotations: tool.annotations,
-      ...(tool.meta ? { _meta: tool.meta } : {}),
-    },
-    // SAFETY: the SDK's conditional ToolCallback type does not reduce for a
-    // loose object. This callback accepts that argument bag, parses each
-    // action's own schema, preserves ToolExtra, and returns a CallToolResult
-    // in every branch.
-    registeredCallback as ToolCallback<typeof registeredInput>,
-  );
+}
+
+export function invokeRepairRead(
+  tool: CompiledTool,
+  args: unknown,
+  caller: LocalRepair,
+) {
+  if (
+    caller.principal.delegation?.scope !== "purchase_repair" ||
+    tool.name !== "run_read"
+  )
+    throw new Error("Expected private repair delegation");
+  return toolHandler(tool, {})(registeredInput.parse(args), caller);
 }
 
 /** The registered household actions with their generated schemas. */

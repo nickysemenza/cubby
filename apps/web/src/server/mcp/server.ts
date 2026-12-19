@@ -1,5 +1,4 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
-import { PURCHASE_REPAIR_READ_ACTIONS } from "@cubby/schemas/import-run-agent";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -33,7 +32,6 @@ const MCP_APP_TOOL_SOURCES = Object.fromEntries(
   ),
 );
 
-import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
 import { verifyCubbyRequestState } from "./elicitation";
 import { createCubbyEventsExtension } from "./events";
 import { cubbySkillsExtension } from "./playbooks";
@@ -64,18 +62,6 @@ const CATALOG_CACHE_HINTS = {
   "resources/list": STATIC_CATALOG_CACHE_HINT,
   "resources/templates/list": STATIC_CATALOG_CACHE_HINT,
 } as const;
-
-const repairReadSource = MCP_TOOL_SOURCES.run_read!;
-const purchaseRepairSources = {
-  run_read: {
-    ...repairReadSource,
-    actionNames: repairReadSource.actionNames.filter((name) =>
-      PURCHASE_REPAIR_READ_ACTIONS.has(name),
-    ),
-    load: async () =>
-      purchaseRepairReadBinding(await repairReadSource.load(), "transport"),
-  },
-};
 
 /**
  * MCP Server for Cubby inventory and product management.
@@ -234,11 +220,11 @@ function registerEntityPreviewResource(server: McpServer) {
   );
 }
 
-export type McpServerSurface = "full" | "apps" | "purchase_repair";
+export type McpServerSurface = "full" | "apps";
 
 export function createMcpServer(surface: McpServerSurface = "full") {
   const appsOnly = surface === "apps";
-  const privateRepair = surface === "purchase_repair";
+
   const fullSurface = surface === "full";
   const server = new McpServer(
     {
@@ -250,13 +236,9 @@ export function createMcpServer(surface: McpServerSurface = "full") {
       icons: mcpServerIcons(),
     },
     {
-      instructions: privateRepair
-        ? "Read saved evidence scoped to this private repair Run."
-        : appsOnly
-          ? MCP_APPS_INSTRUCTIONS
-          : MCP_SERVER_INSTRUCTIONS,
+      instructions: appsOnly ? MCP_APPS_INSTRUCTIONS : MCP_SERVER_INSTRUCTIONS,
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
-      ...(!privateRepair ? { cacheHints: CATALOG_CACHE_HINTS } : {}),
+      cacheHints: CATALOG_CACHE_HINTS,
       ...(fullSurface
         ? {
             extensions: [
@@ -271,12 +253,7 @@ export function createMcpServer(surface: McpServerSurface = "full") {
         : {}),
     },
   );
-  if (privateRepair) {
-    registerMcpTools(server, purchaseRepairSources, MCP_TOOL_DECLARATIONS);
-    installToolCallTelemetryHandler(server);
-    installMockStrippedListToolsHandler(server, { usePackedCatalog: false });
-    return server;
-  }
+
   registerMcpTools(
     server,
     appsOnly ? MCP_APP_TOOL_SOURCES : MCP_TOOL_SOURCES,
@@ -338,11 +315,6 @@ const appsHttpHandler = createMcpHandler(() => createMcpServer("apps"), {
   responseMode: "json",
 });
 
-const purchaseRepairHttpHandler = createMcpHandler(
-  () => createMcpServer("purchase_repair"),
-  { legacy: "reject", responseMode: "json" },
-);
-
 /**
  * Each request gets a fresh server with the authenticated caller context.
  * `parsedBody` is the JSON-RPC message the ingress already read under the
@@ -357,12 +329,12 @@ export function handleMcpRequest(
   // `?surface=apps` serves only MCP App UI tools + resources on the same
   // OAuth-protected `/api/mcp` resource so clients can pair it with a
   // Code-Mode portal without duplicating 46 operational tools in context.
+  if (scope === "purchase_repair")
+    return Promise.resolve(new Response(null, { status: 401 }));
   const handler =
-    scope === "purchase_repair"
-      ? purchaseRepairHttpHandler
-      : new URL(request.url).searchParams.get("surface") === "apps"
-        ? appsHttpHandler
-        : httpHandler;
+    new URL(request.url).searchParams.get("surface") === "apps"
+      ? appsHttpHandler
+      : httpHandler;
   // An undefined `parsedBody` makes the SDK read the body itself.
   const principal: unknown = authInfo.extra?.principal;
   const dispatch = () => handler.fetch(request, { authInfo, parsedBody });

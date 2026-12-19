@@ -1,4 +1,5 @@
 import {
+  type AgentImportRunPurpose,
   EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
@@ -159,7 +160,23 @@ const callResult = z.object({
 const TOOL_CALL_TIMEOUT_MS = 180_000;
 
 /** One MCP client and validated invocation path per coordinator. */
-export function runMcpClient(services: () => RunServices, model: () => string) {
+export function runMcpClient(
+  services: () => RunServices,
+  model: () => string,
+  purpose?: AgentImportRunPurpose,
+) {
+  if (purpose === "purchase_repair") {
+    return async (name: string, args: JsonObject, signal?: AbortSignal) => {
+      if (name !== PURCHASE_REPAIR_READ_TOOL)
+        throw new Error("Unknown private repair tool");
+      const timeout = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
+      const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      scope.throwIfAborted();
+      return callResult.parse(
+        await services().readRepair(args, model(), scope),
+      );
+    };
+  }
   let client: Promise<Client> | undefined;
   const connected = () => {
     client ??= connectCubbyMcp(services, model).catch((error) => {
