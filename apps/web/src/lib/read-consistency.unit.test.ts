@@ -144,7 +144,15 @@ describe("shell badge read-consistency snapshots", () => {
     // Simulate a full page reload (fresh module memory, preserved sessionStorage).
     vi.resetModules();
     const afterReload = await import("./read-consistency");
+    const preWriteBarrier = beforeReload.badgeFreshReadAfter();
+    expect(afterReload.badgeFreshReadAfter()).toBe(0);
+
+    // Binding the same actor restores the unexpired persisted barrier into
+    // `freshReadAfter`, so `badgeMayBeStale()` stays true for scheduled catch-up.
+    const syntheticQuery = {};
     afterReload.setShellBadgeActorScope("user-a");
+    expect(afterReload.badgeFreshReadAfter()).toBe(preWriteBarrier);
+    expect(afterReload.badgeMayBeStale(syntheticQuery)).toBe(true);
 
     // A fetch started before the persisted barrier expires still cannot persist.
     const duringBarrier = afterReload.beginShellBadgeSnapshot(
@@ -157,7 +165,14 @@ describe("shell badge read-consistency snapshots", () => {
       afterReload.readShellBadgeSnapshot("dashboard.counts", sampleSchema),
     ).toBeUndefined();
 
-    // Once time passes the persisted write barrier (75s cache window), a fresh fetch persists cleanly.
+    // Switching to another actor clears `freshReadAfter` for the new session.
+    expect(afterReload.setShellBadgeActorScope("user-b")).toBe(true);
+    expect(afterReload.badgeFreshReadAfter()).toBe(0);
+    expect(afterReload.badgeMayBeStale(syntheticQuery)).toBe(false);
+
+    // Re-bind user-a after advancing past the persisted write barrier (75s window)
+    // and verify fresh fetches persist cleanly.
+    afterReload.setShellBadgeActorScope("user-a");
     vi.advanceTimersByTime(80_000);
     const postBarrier = afterReload.beginShellBadgeSnapshot(
       "dashboard.counts",
@@ -171,27 +186,40 @@ describe("shell badge read-consistency snapshots", () => {
     ).toEqual({ count: 12 });
   });
 
-  it("treats shell machinery.backgroundWork summary reads as shell badge reads but excludes drill-downs", async () => {
+  it("keeps machinery.backgroundWork out of server isShellBadgeRead while enabling client snapshot eligibility for shell summaries", async () => {
     const mod = await import("./read-consistency");
-    expect(mod.isShellBadgeRead("machinery.backgroundWork", {})).toBe(true);
+    expect(mod.isShellBadgeRead("machinery.backgroundWork", {})).toBe(false);
     expect(
       mod.isShellBadgeRead("machinery.backgroundWork", { limit: 50 }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       mod.isShellBadgeKey([
         "operation",
         "machinery.backgroundWork",
         { input: { limit: 50 } },
       ]),
+    ).toBe(false);
+    expect(mod.isShellBadgeSnapshotRead("machinery.backgroundWork", {})).toBe(
+      true,
+    );
+    expect(
+      mod.isShellBadgeSnapshotRead("machinery.backgroundWork", { limit: 50 }),
     ).toBe(true);
     expect(
-      mod.isShellBadgeRead("machinery.backgroundWork", {
+      mod.isShellBadgeSnapshotKey([
+        "operation",
+        "machinery.backgroundWork",
+        { input: { limit: 50 } },
+      ]),
+    ).toBe(true);
+    expect(
+      mod.isShellBadgeSnapshotRead("machinery.backgroundWork", {
         groupKey: "0123456789abcdef0123456789abcdef",
         limit: 50,
       }),
     ).toBe(false);
     expect(
-      mod.isShellBadgeRead("machinery.backgroundWork", {
+      mod.isShellBadgeSnapshotRead("machinery.backgroundWork", {
         itemId: "0123456789abcdef0123456789abcdef",
         limit: 50,
       }),

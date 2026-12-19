@@ -6,6 +6,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { subscribeDatabaseChanges } from "~/integrations/tanstack-query/database-changes";
+import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import {
@@ -239,5 +240,58 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     } finally {
       stopDoorbell();
     }
+  });
+
+  it("evicts retained QueryClient shell badge queries across A -> signed out -> B transitions", async () => {
+    const retainedClient = new QueryClient({
+      defaultOptions: QUERY_CLIENT_DEFAULT_OPTIONS,
+    });
+    let currentUser: "user-a" | "user-b" = "user-a";
+    let countsCalls = 0;
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "dashboard.counts") {
+        countsCalls += 1;
+        return {
+          ok: true,
+          data: makeDashboardCounts(currentUser === "user-a" ? 41 : 9),
+        };
+      }
+      return { ok: true, data: {} };
+    });
+
+    // Session A loads counts into the retained QueryClient and sessionStorage.
+    setShellBadgeActorScope("user-a");
+    const viewA = render(
+      <QueryClientProvider client={retainedClient}>
+        <PurchaseCountObserver label="session-a" />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("session-a")).toHaveTextContent("41"),
+    );
+    expect(countsCalls).toBe(1);
+    viewA.unmount();
+
+    // Sign out unbinds actor scope and evicts retained in-memory badge queries.
+    if (setShellBadgeActorScope(null)) {
+      evictShellBadgeQueries(retainedClient);
+    }
+
+    // Session B mounts against the exact same retained QueryClient: must NOT
+    // render A's count (41) and must issue a fresh fetch returning B's count (9).
+    currentUser = "user-b";
+    setShellBadgeActorScope("user-b");
+    const viewB = render(
+      <QueryClientProvider client={retainedClient}>
+        <PurchaseCountObserver label="session-b" />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByLabelText("session-b")).toHaveTextContent("loading");
+    await waitFor(() =>
+      expect(screen.getByLabelText("session-b")).toHaveTextContent("9"),
+    );
+    expect(countsCalls).toBe(2);
+    viewB.unmount();
+    retainedClient.clear();
   });
 });

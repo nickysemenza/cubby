@@ -420,3 +420,98 @@ it("skips stale null seeds when an existing displayImages query for that ref is 
     client.clear();
   }
 });
+
+it("reconciles a mid-flight seeded cover update for an in-flight mixed displayImages batch", async () => {
+  const productRef = { entityKind: "product", entityId: "PRD-MIXED" } as const;
+  const locationRef = {
+    entityKind: "location",
+    entityId: "LOC-MIXED",
+  } as const;
+  const productKey = entityDisplayImageKey(productRef);
+  const locationKey = entityDisplayImageKey(locationRef);
+  const mixedRefs = [productRef, locationRef];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  let resolveLocationRpc:
+    | ((value: { ok: true; data: EntityDisplayImageMap }) => void)
+    | undefined;
+  const dispatched: unknown[] = [];
+  const restore = overrideOperationDispatch(
+    (operation, input) =>
+      new Promise((resolve) => {
+        dispatched.push({ operation, input });
+        resolveLocationRpc = resolve as typeof resolveLocationRpc;
+      }),
+  );
+
+  function Harness({ seeded }: { seeded: EntityDisplayImageMap }) {
+    return (
+      <QueryClientProvider client={client}>
+        <EntityDisplayImagesProvider refs={emptyRefs} seeded={seeded}>
+          <span />
+        </EntityDisplayImagesProvider>
+        <EntityDisplayImagesProvider refs={mixedRefs}>
+          <output aria-label="mixed-product">
+            <Thumbnail record={productRef} />
+          </output>
+          <output aria-label="mixed-location">
+            <Thumbnail record={locationRef} />
+          </output>
+        </EntityDisplayImagesProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  try {
+    // Mixed batch mounts: `productRef` hits the `null` seed while `locationRef`
+    // dispatches an RPC that remains in flight.
+    const view = render(<Harness seeded={{ [productKey]: null }} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatched).toEqual([
+      {
+        operation: "entityMedia.displayImages",
+        input: { refs: [locationRef] },
+      },
+    ]);
+    expect(resolveLocationRpc).toBeDefined();
+
+    // While the location RPC is still in flight, the provider's product seed
+    // updates from `null` to the newly uploaded cover.
+    view.rerender(
+      <Harness
+        seeded={{
+          [productKey]: { url: "https://images.example/mid-flight-cover.jpg" },
+        }}
+      />,
+    );
+
+    // Now the in-flight location RPC finishes: the mixed batch must resolve
+    // with the product's updated cover instead of the pre-await `null` seed.
+    await act(async () => {
+      resolveLocationRpc?.({
+        ok: true,
+        data: {
+          [locationKey]: { url: "https://images.example/loc-mixed.jpg" },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      await screen.findByText("https://images.example/mid-flight-cover.jpg"),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText("https://images.example/loc-mixed.jpg"),
+    ).toBeTruthy();
+    expect(dispatched).toHaveLength(1);
+    view.unmount();
+  } finally {
+    restore();
+    client.clear();
+  }
+});

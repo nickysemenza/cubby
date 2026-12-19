@@ -171,6 +171,25 @@ function queryRefKeys(queryKey: readonly unknown[]): string[] {
   return keys;
 }
 
+function readRegisteredSeed(
+  client: QueryClient,
+  key: string,
+): { found: true; value: ImageUrlSummary | null } | { found: false } {
+  const seededMaps = activeSeededByClient.get(client);
+  if (!seededMaps) return { found: false };
+  let found = false;
+  let value: ImageUrlSummary | null = null;
+  for (const map of seededMaps) {
+    if (!Object.hasOwn(map, key)) continue;
+    const candidate = map[key] ?? null;
+    if (!found || (value === null && candidate !== null)) {
+      value = candidate;
+      found = true;
+    }
+  }
+  return found ? { found: true, value } : { found: false };
+}
+
 function syncSeededImagesToQueryCache(
   client: QueryClient,
   previous: EntityDisplayImageMap,
@@ -359,9 +378,14 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         }
       }
       const own: EntityDisplayImageMap = {};
+      const preAwaitSeeds = new Map<string, ImageUrlSummary | null>();
       const missing: EntityRef[] = [];
       for (const ref of input.refs) {
         const key = entityDisplayImageKey(ref);
+        if (!strong) {
+          const preSeed = readRegisteredSeed(client, key);
+          if (preSeed.found) preAwaitSeeds.set(key, preSeed.value);
+        }
         if (!entitySupportsDisplayImage(ref.entityKind)) {
           own[key] = null;
         } else if (Object.hasOwn(known, key)) {
@@ -385,7 +409,25 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
           }
         },
       );
-      return Object.assign(own, fetched);
+      const result: EntityDisplayImageMap = Object.assign(own, fetched);
+      // Reconcile against live provider seeds after awaiting the network fetch:
+      // a ref seeded `null` (or old cover) before the await may have received
+      // an updated cover while the missing refs were in flight.
+      if (!strong) {
+        for (const ref of input.refs) {
+          if (!entitySupportsDisplayImage(ref.entityKind)) continue;
+          const key = entityDisplayImageKey(ref);
+          const liveSeed = readRegisteredSeed(client, key);
+          if (!liveSeed.found) continue;
+          if (
+            !preAwaitSeeds.has(key) ||
+            !sameImageSummary(preAwaitSeeds.get(key), liveSeed.value)
+          ) {
+            result[key] = liveSeed.value;
+          }
+        }
+      }
+      return result;
     },
   };
 };

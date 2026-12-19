@@ -20,8 +20,6 @@ export function isShellBadgeRead(operation: string, input: unknown) {
   return (
     operation === "dashboard.counts" ||
     operation === "workQueue.status" ||
-    (operation === "machinery.backgroundWork" &&
-      isShellBackgroundWorkInput(input)) ||
     (operation === "machinery.needsYou" &&
       input !== null &&
       typeof input === "object" &&
@@ -46,15 +44,38 @@ function shellBadgeSnapshotKey(
   return null;
 }
 
-export function isShellBadgeKey(key: readonly unknown[]) {
+/**
+ * Client-only predicate for shell badge reads that participate in
+ * `sessionStorage` snapshot reuse and doorbell catch-up without altering
+ * server bounded-stale routing (`isShellBadgeRead`).
+ */
+export function isShellBadgeSnapshotRead(operation: string, input: unknown) {
+  return shellBadgeSnapshotKey(operation, input) !== null;
+}
+
+function parseOperationKey(
+  key: readonly unknown[],
+): { operation: string; input: unknown } | null {
   const [kind, operation, payload] = key;
   if (kind !== "operation" || key.length !== 3 || typeof operation !== "string")
-    return false;
+    return null;
   const input =
     payload && typeof payload === "object" && "input" in payload
       ? payload.input
       : undefined;
-  return isShellBadgeRead(operation, input);
+  return { operation, input };
+}
+
+export function isShellBadgeKey(key: readonly unknown[]) {
+  const parsed = parseOperationKey(key);
+  return parsed ? isShellBadgeRead(parsed.operation, parsed.input) : false;
+}
+
+export function isShellBadgeSnapshotKey(key: readonly unknown[]) {
+  const parsed = parseOperationKey(key);
+  return parsed
+    ? isShellBadgeSnapshotRead(parsed.operation, parsed.input)
+    : false;
 }
 
 /** Invalidation refetches bypass Hyperdrive without changing other members' policy. */
@@ -164,10 +185,14 @@ function effectiveWriteBarrier(actorScope: string): number {
 
 /**
  * Scope shell badge persistence to the authenticated user identity. Fails
- * closed (`null`) until authenticated and clears cross-actor storage on
- * sign-out or account switches in the same tab.
+ * closed (`null`) until authenticated, clears cross-actor storage on sign-out
+ * or account switches, and restores any unexpired persisted write barrier into
+ * `freshReadAfter`. Returns `true` when an existing actor was unbound or
+ * switched so callers can evict retained in-memory badge queries.
  */
-export function setShellBadgeActorScope(actorScope: string | null | undefined) {
+export function setShellBadgeActorScope(
+  actorScope: string | null | undefined,
+): boolean {
   const next =
     actorScope && actorScope.trim().length > 0 ? actorScope.trim() : null;
   if (next === null) {
@@ -177,8 +202,9 @@ export function setShellBadgeActorScope(actorScope: string | null | undefined) {
     if (changed) {
       freshReadAfter = 0;
       observedWriteCookie = undefined;
+      for (const listener of listeners) listener();
     }
-    return;
+    return changed;
   }
   const switchingActors =
     currentActorScope !== null && currentActorScope !== next;
@@ -188,9 +214,17 @@ export function setShellBadgeActorScope(actorScope: string | null | undefined) {
   if (switchingActors) {
     freshReadAfter = 0;
     observedWriteCookie = undefined;
+  }
+  const persistedBarrier = readPersistedWriteBarrier(next);
+  if (persistedBarrier > Date.now() && persistedBarrier > freshReadAfter) {
+    freshReadAfter = persistedBarrier;
+    for (const listener of listeners) listener();
   } else if (freshReadAfter > 0) {
     persistWriteBarrier(next, freshReadAfter);
+  } else if (switchingActors) {
+    for (const listener of listeners) listener();
   }
+  return switchingActors;
 }
 
 const storedShellBadgeEnvelopeSchema = z.object({

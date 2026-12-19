@@ -7,7 +7,10 @@ import type { Query, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import type { DatabaseChanges } from "~/lib/doorbell";
-import { isShellBadgeKey } from "~/lib/read-consistency";
+import {
+  isShellBadgeKey,
+  isShellBadgeSnapshotKey,
+} from "~/lib/read-consistency";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,
@@ -51,11 +54,25 @@ export async function invalidateOperationTags(
   if (options?.removeInactive)
     queryClient.removeQueries({
       predicate: (query) =>
-        predicate(query) && !isShellBadgeKey(query.queryKey),
+        predicate(query) &&
+        !isShellBadgeKey(query.queryKey) &&
+        !isShellBadgeSnapshotKey(query.queryKey),
       type: "inactive",
     });
   // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
   await queryClient.invalidateQueries({ predicate });
+}
+
+/**
+ * Cancel and evict all cached shell badge queries from a retained QueryClient
+ * on auth sign-out or account switch so the next account never reads cached
+ * counts or background work from the prior session.
+ */
+export function evictShellBadgeQueries(queryClient: QueryClient) {
+  const predicate = (query: Query) =>
+    isShellBadgeKey(query.queryKey) || isShellBadgeSnapshotKey(query.queryKey);
+  void queryClient.cancelQueries({ predicate });
+  queryClient.removeQueries({ predicate });
 }
 
 export const cancelQueriesByTags = (
