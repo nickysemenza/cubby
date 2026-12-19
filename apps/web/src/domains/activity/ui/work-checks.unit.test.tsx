@@ -31,6 +31,7 @@ afterEach(() => {
 function renderCheck(
   group: Cause | Cause[],
   items: WorkCauseQueueOutput["items"],
+  detailPartial = false,
 ) {
   harness = createBrowserTestHarness();
   restore = overrideOperationDispatch(async (operation, input) => {
@@ -41,6 +42,9 @@ function renderCheck(
       ok: true,
       data: {
         coverage: {},
+        ...(detail && detailPartial
+          ? { partialReason: "incomplete_sources" as const }
+          : {}),
         causes: detail ? [] : Array.isArray(group) ? group : [group],
         items: detail ? items : [],
         nextCursor: null,
@@ -112,6 +116,19 @@ it.each([
       expect(screen.getByText(text)).toBeVisible();
   },
 );
+
+it("warns when coverage becomes incomplete after the summary loads", async () => {
+  renderCheck(cause, [], true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /receipt check/i }),
+  );
+  expect(
+    await screen.findByText("Some records could not be checked."),
+  ).toBeVisible();
+  expect(
+    screen.queryByText("No open records returned for this check."),
+  ).toBeNull();
+});
 
 it("shows incomplete coverage when a group with an unknown count returns no rows", async () => {
   renderCheck(

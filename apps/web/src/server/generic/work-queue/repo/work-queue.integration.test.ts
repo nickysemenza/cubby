@@ -598,6 +598,39 @@ describe("composed Work queue engine", () => {
       { input, memberPartyId, memberOnly },
     );
 
+  it("distinguishes an unavailable diagnostic from an empty cause without exposing it to record readers", async () => {
+    const key = "dependencyCycles" as const;
+    const issue = {
+      key,
+      state: "unavailable" as const,
+      pending: false,
+      error: null,
+      computedAt: null,
+    };
+    const source = { ...fakeSource(key, []), candidates: async () => null };
+    const page = (recordsOnly: boolean) =>
+      readWorkCausesWith(
+        ctx.db,
+        {
+          sources: [source],
+          deferrals: [],
+          incompleteDiagnosticSources: async () => [issue],
+        },
+        {
+          input: { cause: `${key}///member_hold` },
+          memberPartyId: null,
+          memberOnly: recordsOnly,
+          recordsOnly,
+        },
+      );
+    expect(await page(false)).toMatchObject({
+      items: [],
+      partialReason: "incomplete_sources",
+      coverage: { incompleteDiagnosticSources: [issue] },
+    });
+    expect((await page(true)).coverage).toEqual({});
+  });
+
   it("evaluates live diagnostic counts directly without ProjectReadSnapshot caching", async () => {
     const empty = await readDiagnostics({ reason: "dependencyCycles" });
     expect(empty.items).toEqual([]);

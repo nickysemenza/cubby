@@ -78,8 +78,6 @@ export interface WorkCandidates {
   readonly missingInputs?: SQLWrapper;
   /** Known and missing-input candidates in a single relation with input_incomplete. */
   readonly queryWithMissingInputs?: SQLWrapper;
-  /** Global non-count coverage warnings; the relation returns a message column. */
-  readonly inputCoverage?: SQLWrapper;
   readonly ctes?: readonly WorkCte[];
 }
 

@@ -727,7 +727,6 @@ const causeStats = z.object({
     }),
   ),
   missingGroups: z.array(missingCauseCount),
-  messages: z.array(z.string()),
 });
 
 function countSourceCauses(prepared: PreparedCause, filters: CauseFilters) {
@@ -755,12 +754,7 @@ function countSourceCauses(prepared: PreparedCause, filters: CauseFilters) {
     )
     SELECT jsonb_build_object(
       'groups', coalesce((SELECT jsonb_agg(to_jsonb(groups)) FROM groups), '[]'::jsonb),
-      'missingGroups', coalesce((SELECT jsonb_agg(to_jsonb(missing_groups)) FROM missing_groups), '[]'::jsonb),
-      'messages', ${
-        prepared.candidate.inputCoverage
-          ? sql`coalesce((SELECT jsonb_agg(message) FROM (${prepared.candidate.inputCoverage}) issues), '[]'::jsonb)`
-          : sql`'[]'::jsonb`
-      }
+      'missingGroups', coalesce((SELECT jsonb_agg(to_jsonb(missing_groups)) FROM missing_groups), '[]'::jsonb)
     )
   )`;
 }
@@ -946,20 +940,13 @@ async function acceptSourceCauses(
       count: null,
     });
   }
-  if (result.messages.length > 0) {
-    for (const descriptor of await sourceCauses(db, source, input, read)) {
-      if (!descriptorsByKey.has(descriptor.key)) {
-        descriptorsByKey.set(descriptor.key, descriptor);
-      }
-    }
-  }
   const descriptors = [...descriptorsByKey.values()].sort((a, b) =>
     a.key.localeCompare(b.key),
   );
   for (const descriptor of descriptors) {
     const group = groupByKey.get(descriptor.key);
     const missingCount = missingByKey.get(descriptor.key)?.count ?? 0;
-    const missing = missingCount > 0 || result.messages.length > 0;
+    const missing = missingCount > 0;
     if (group || missing)
       causes.push({
         ...descriptor,
@@ -976,13 +963,6 @@ async function acceptSourceCauses(
         label: descriptor.label,
         count: missingCount,
         message: MISSING_INPUTS_MESSAGE,
-      });
-    for (const message of result.messages)
-      incomplete.push({
-        source: source.id,
-        label: descriptor.label,
-        count: null,
-        message,
       });
   }
 }
@@ -1187,7 +1167,8 @@ async function selectCausePage(
   const result = await getDb(db).execute(
     sql`
     WITH ${membersCte}, records AS ${recordsMode} (
-      SELECT *, ${pageKey} AS page_key FROM (${causeRelation(prepared, filters)}) candidates
+      SELECT key,entity,id,name,family,executor,reason,reason_keys,shared,amount,date,cause,
+        owner_codes,input_incomplete,${pageKey} AS page_key FROM (${causeRelation(prepared, filters)}) candidates
       WHERE cause_key = ${input.cause}
     ),
     page AS MATERIALIZED (
@@ -1200,7 +1181,12 @@ async function selectCausePage(
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
         ORDER BY member.name, member.shortcode)
         FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners
-    FROM (SELECT count(DISTINCT key)::int AS missing FROM records WHERE input_incomplete) coverage
+    FROM (${
+      prepared.candidate.queryWithMissingInputs ||
+      prepared.candidate.missingInputs
+        ? sql`SELECT count(DISTINCT key)::int AS missing FROM records WHERE input_incomplete`
+        : sql`SELECT 0::int AS missing`
+    }) coverage
     LEFT JOIN page ON true ORDER BY ${order}`,
     "objects",
   );
@@ -1359,7 +1345,17 @@ export async function readWorkCausesWith(
     const [matched] = matching;
     if (!matched) return emptyCauseRead();
     const source = await prepareCause(db, matched, scope);
-    if (!source) return emptyCauseRead();
+    if (!source) {
+      const result = emptyCauseRead();
+      const issues = (
+        await composition.incompleteDiagnosticSources?.()
+      )?.filter((issue) => issue.key === matched.id);
+      if (issues?.length) {
+        result.partialReason = "incomplete_sources";
+        result.coverage.incompleteDiagnosticSources = issues;
+      }
+      return result;
+    }
     const page = await selectCausePage(db, source, filters, input, read);
     const result = emptyCauseRead();
     if (page.missing) {
@@ -1369,8 +1365,8 @@ export async function readWorkCausesWith(
           source: matched.id,
           label: causeLabel(
             matched,
-            scope.cause?.reconciler ?? null,
-            scope.cause?.gapKind ?? null,
+            scope.cause?.reconciler || null,
+            scope.cause?.gapKind || null,
           ),
           count: page.missing,
           message: MISSING_INPUTS_MESSAGE,

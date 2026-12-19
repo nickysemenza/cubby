@@ -11,7 +11,7 @@ import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { shipment, shipmentItem } from "~/server/db/schema";
+import { qualitySnapshot, shipment, shipmentItem } from "~/server/db/schema";
 import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -318,6 +318,22 @@ describe("Work causes MCP", () => {
       output.parse((await read(page, other)).structuredContent).items,
     ).toEqual([]);
     expect((await read(continuation, other)).isError).toBe(true);
+    for (const account of accounts)
+      await getDb(ctx.db)
+        .update(qualitySnapshot)
+        .set({ rulesVersion: 0 })
+        .where(eq(qualitySnapshot.entityId, account.id));
+    const stale = output.parse((await read(page)).structuredContent);
+    expect(stale).toMatchObject({
+      items: [],
+      nextCursor: null,
+      partialReason: "incomplete_sources",
+      coverage: { incompleteSources: [{ count: 2 }] },
+    });
+    const hidden = output.parse((await read(page, other)).structuredContent);
+    expect(hidden.items).toEqual([]);
+    expect(hidden.coverage).toEqual({});
+    expect(hidden.partialReason).toBeUndefined();
     const agent = buildActorContext(ctx.actor.userId, "mcp", {
       agentId: "member-pi:synthetic-work-session",
     });
