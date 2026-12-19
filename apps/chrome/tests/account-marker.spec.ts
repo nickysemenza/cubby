@@ -591,3 +591,45 @@ for (const host of ["www.amazon.com", "www.ebay.com", "atelier.example"]) {
     },
   );
 }
+
+test("an enrolled shared history cannot confirm another storefront's order", async ({
+  page,
+}) => {
+  const origin = "https://platform.example";
+  const history = origin + "/store-a/account/orders";
+  const url = history + "/page/2";
+  await page.route(url, (route) =>
+    route.fulfill({ contentType: "text/html", body: nav }),
+  );
+  await page.goto(url);
+  const target = {
+    kind: "missing_order",
+    orderNumber: "SO-4567",
+    accountIdentityDigest: await digest(origin),
+    page: 2,
+    history: { origin, key: await sha256Hex(history) },
+    vendorAccount: "VACCT-2ABC",
+  };
+  const read = async (store: string, structured: boolean) => {
+    const index = "/" + store + "/account/orders";
+    await page.setContent(
+      nav +
+        (structured
+          ? `<main itemscope itemtype="https://schema.org/ItemList"><article itemprop="itemListElement" itemscope itemtype="https://schema.org/Order"><a itemprop="url" href="${index}/SO-4567"><span itemprop="orderNumber">SO-4567</span></a></article></main>`
+          : `<main><h1>Orders</h1><a href="${index}/detail?orderId=SO-4567">View order details</a></main>`),
+    );
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,false,undefined,false,${JSON.stringify(history)})`,
+    );
+  };
+  for (const structured of [false, true]) {
+    expect(await read("store-a", structured)).toMatchObject({
+      kind: "order",
+      orderFound: true,
+    });
+    expect(await read("store-b", structured)).toEqual({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
+});
