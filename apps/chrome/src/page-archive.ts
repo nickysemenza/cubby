@@ -50,21 +50,60 @@ export async function archiveChunk({ id, offset }: Record<string, unknown>) {
 
 // Runs only in the temporary inspection tab. Use the browser's own URL
 // selection (picture/srcset) and request policy, including for CDN images.
-async function settleImages(expectedUrl: string) {
+async function settleImages(expectedUrl: string, reveal: boolean) {
   if (location.href !== expectedUrl) return null;
   const images = Array.from(document.images);
   for (const image of images)
     if (image.loading === "lazy") image.loading = "eager";
-  await Promise.race([
-    Promise.allSettled(images.map((image) => image.decode())),
-    new Promise((resolve) => setTimeout(resolve, 4000)),
-  ]);
+  const deadline = performance.now() + 4000;
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
+  const decode = () =>
+    Promise.race([
+      Promise.allSettled(images.map((image) => image.decode())),
+      timeout,
+    ]);
+  await decode();
+  // Some pages replace a tiny placeholder only when its row enters the
+  // viewport. Visit the original rows only. Never follow infinite scroll.
+  const placeholder = (image: HTMLImageElement) => {
+    if (!image.isConnected || image.naturalWidth > 2 || image.naturalHeight > 2)
+      return false;
+    const rect = image.getBoundingClientRect();
+    return (
+      rect.width >= 32 &&
+      rect.height >= 32 &&
+      image.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    );
+  };
+  const start = { left: scrollX, top: scrollY, behavior: "instant" as const };
+  let moved = false;
+  try {
+    for (const image of reveal ? images : []) {
+      if (location.href !== expectedUrl) return null;
+      if (performance.now() >= deadline) break;
+      if (!placeholder(image)) continue;
+      const rect = image.getBoundingClientRect();
+      if (rect.top < innerHeight && rect.bottom > 0) continue;
+      window.scrollBy({ top: rect.top - 16, behavior: "instant" });
+      moved = true;
+      await Promise.race([
+        new Promise((resolve) => setTimeout(resolve, 80)),
+        timeout,
+      ]);
+    }
+    if (moved && location.href === expectedUrl) await decode();
+  } finally {
+    if (moved && location.href === expectedUrl) window.scrollTo(start);
+  }
   if (location.href !== expectedUrl) return null;
   const all = Array.from(document.images);
   return {
     total: all.length,
-    loaded: all.filter((image) => image.complete && image.naturalWidth > 0)
-      .length,
+    loaded: all.filter(
+      (image) =>
+        image.complete && image.naturalWidth > 0 && !placeholder(image),
+    ).length,
+    placeholders: all.filter(placeholder).length,
   };
 }
 
@@ -81,7 +120,7 @@ export async function savePageArchive(
     const [status] = await chrome.scripting.executeScript({
       target: { tabId, documentIds: [documentId] },
       func: settleImages,
-      args: [href],
+      args: [href, attempt === 0],
     });
     if (status?.documentId !== documentId || !status.result) return null;
     try {

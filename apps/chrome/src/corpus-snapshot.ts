@@ -131,7 +131,13 @@ export function readCorpusHtml(
     return url.origin + url.pathname;
   }
   function writeImage(image: HTMLImageElement): boolean {
-    const src = safeImageSrc(image);
+    // Keep the row label, but never use a decoded spacer as a product photo.
+    const spacer =
+      image.naturalWidth > 0 &&
+      image.naturalWidth <= 2 &&
+      image.naturalHeight > 0 &&
+      image.naturalHeight <= 2;
+    const src = spacer ? null : safeImageSrc(image);
     let attrs = ` alt="${escape(safeLabel(image.getAttribute("alt")))}"`;
     if (src) attrs += ` src="${escape(src)}"`;
     for (const [name, natural] of [
