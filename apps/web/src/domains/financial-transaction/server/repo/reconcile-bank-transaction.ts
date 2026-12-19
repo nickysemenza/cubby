@@ -93,6 +93,7 @@ import {
 } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
+import { repointTransactionAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
@@ -3866,19 +3867,17 @@ export async function mergeTwinFinancialTransactions(
     const now = new Date();
 
     // 1. Re-point live FinancialTransactionAllocation rows loser -> keeper.
-    const movedAllocs =
+    const { movedAllocationIds } =
       loserAllocs.length > 0
-        ? await q
-            .update(financialTransactionAllocation)
-            .set({ transactionId: keepEntityId, updatedAt: now })
-            .where(
-              and(
-                eq(financialTransactionAllocation.transactionId, loserEntityId),
-                notDeleted(financialTransactionAllocation),
-              ),
-            )
-            .returning({ id: financialTransactionAllocation.id })
-        : [];
+        ? await repointTransactionAllocations(
+            tx,
+            {
+              fromTransactionId: loserEntityId,
+              toTransactionId: keepEntityId,
+            },
+            actor,
+          )
+        : { movedAllocationIds: [] };
 
     // 2. Re-point Expense.bookingTransactionCode loser.shortcode -> keeper.shortcode.
     const movedExpenses = await q
@@ -3962,7 +3961,7 @@ export async function mergeTwinFinancialTransactions(
         changes: {
           ...keeperEnrichChanges,
           mergedFrom: { from: null, to: loserEntityId },
-          repointedAllocations: { from: 0, to: movedAllocs.length },
+          repointedAllocations: { from: 0, to: movedAllocationIds.length },
           repointedSourceRecords: { from: 0, to: movedSources.length },
         },
       }),
@@ -4016,7 +4015,7 @@ export async function mergeTwinFinancialTransactions(
       keepShortcode: keeper.shortcode,
       loserId: loserEntityId,
       loserShortcode: loser.shortcode,
-      repointedAllocations: movedAllocs.length,
+      repointedAllocations: movedAllocationIds.length,
       repointedSourceRecords: movedSources.length,
       repointedExpenses: movedExpenses.length,
       promotedToPosted,

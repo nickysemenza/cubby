@@ -16,10 +16,7 @@ import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { validateTwinTransactionMerge } from "~/domains/financial-transaction/server/policy/bank-identity";
-import {
-  applyAllocationChanges,
-  readAllocations,
-} from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import { commitSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
   mergeTwinFinancialTransactions,
   runDownstreamConvergence,
@@ -31,7 +28,6 @@ import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -382,44 +378,35 @@ async function dedupeDuplicateAllocationsOnKeeper(
   keeperAllocs: readonly AllocationDbRow[],
   loserAllocs: readonly AllocationDbRow[],
   actor: ActorContext,
-  now: Date,
 ): Promise<void> {
-  await withTransaction(tx, async (innerTx) => {
-    const before = await readAllocations(innerTx, [keepId, loserId]);
-
-    const keeperByPurchase = new Map(
-      keeperAllocs.map((row) => [row.purchaseId, row]),
-    );
-    for (const loserAlloc of loserAllocs) {
-      const keeperAlloc = keeperByPurchase.get(loserAlloc.purchaseId);
-      if (
-        keeperAlloc &&
-        loserAlloc.confirmsMerchant &&
-        !keeperAlloc.confirmsMerchant
-      ) {
-        await innerTx
-          .update(financialTransactionAllocation)
-          .set({ confirmsMerchant: true, updatedAt: now })
-          .where(eq(financialTransactionAllocation.id, keeperAlloc.id));
-      }
-    }
-
-    await innerTx
-      .update(financialTransactionAllocation)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, loserId),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-
-    await applyAllocationChanges(innerTx, {
-      transactionIds: [keepId, loserId],
-      before,
-      actor,
-    });
-  });
+  const loserByPurchase = new Map(
+    loserAllocs.map((row) => [row.purchaseId, row]),
+  );
+  await commitSettlementAllocations(
+    tx,
+    [
+      {
+        transactionId: keepId,
+        next: keeperAllocs.map((keeperAlloc) => ({
+          purchaseId: keeperAlloc.purchaseId,
+          amountMinor: keeperAlloc.amountMinor,
+          confirmsMerchant:
+            keeperAlloc.confirmsMerchant ||
+            (loserByPurchase.get(keeperAlloc.purchaseId)?.confirmsMerchant ??
+              false),
+        })),
+      },
+      {
+        transactionId: loserId,
+        next: [],
+      },
+    ],
+    actor,
+    {
+      merchantConfirmation: "explicit",
+      acknowledgeSettlementConflicts: true,
+    },
+  );
 }
 
 /**
@@ -555,7 +542,6 @@ export async function mergeFinancialTransactionsCore(
             keeperAllocs,
             loserAllocs,
             actor,
-            now,
           );
         } else if (plan.kind === "fold_purchases") {
           const { survivingPurchase, foldedPurchase } = plan;
@@ -617,7 +603,6 @@ export async function mergeFinancialTransactionsCore(
             postFoldAllocs.filter((a) => a.transactionId === keepId),
             postFoldAllocs.filter((a) => a.transactionId === loserId),
             actor,
-            now,
           );
         }
       }

@@ -119,8 +119,8 @@ import {
   vendorExpenseTotal,
 } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import {
-  applyAllocationChanges,
-  readAllocations,
+  clearTransactionSettlementAllocations,
+  foldPurchaseSettlementAllocations,
   transactionIdsAllocatedTo,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
@@ -3307,79 +3307,11 @@ const moveChargeAllocations = async (
   survivorId: PurchaseId,
   actor: ActorContext,
 ) => {
-  const movingAllocations = await tx
-    .select({
-      id: financialTransactionAllocation.id,
-      transactionId: financialTransactionAllocation.transactionId,
-      amountMinor: financialTransactionAllocation.amountMinor,
-      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-    })
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, deadId),
-        notDeleted(financialTransactionAllocation),
-      ),
-    );
-  const survivorAllocations = await tx
-    .select({
-      id: financialTransactionAllocation.id,
-      transactionId: financialTransactionAllocation.transactionId,
-      amountMinor: financialTransactionAllocation.amountMinor,
-      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-    })
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, survivorId),
-        notDeleted(financialTransactionAllocation),
-      ),
-    );
-  const survivorByTransaction = new Map(
-    survivorAllocations.map((row) => [row.transactionId, row]),
+  await foldPurchaseSettlementAllocations(
+    tx,
+    { fromPurchaseId: deadId, toPurchaseId: survivorId },
+    actor,
   );
-  const transactionIds = uniq(
-    movingAllocations.map((row) => row.transactionId),
-  );
-  const before = await readAllocations(tx, transactionIds);
-  for (const moving of movingAllocations) {
-    const collision = survivorByTransaction.get(moving.transactionId);
-    if (collision) {
-      const amountMinor = collision.amountMinor + moving.amountMinor;
-      // A net income payout can have two slices that cancel when folded.
-      await rejectPurchaseEventWhere(
-        tx,
-        "FinancialTransactionAllocation",
-        inArray(
-          financialTransactionAllocation.id,
-          amountMinor === 0n ? [moving.id, collision.id] : [moving.id],
-        ),
-        actor,
-      );
-      if (amountMinor !== 0n)
-        await updatePurchaseEventWhere(
-          tx,
-          "FinancialTransactionAllocation",
-          {
-            amountMinor,
-            confirmsMerchant:
-              collision.confirmsMerchant || moving.confirmsMerchant,
-            updatedAt: new Date(),
-          },
-          eq(financialTransactionAllocation.id, collision.id),
-          actor,
-        );
-    } else {
-      await updatePurchaseEventWhere(
-        tx,
-        "FinancialTransactionAllocation",
-        { purchaseId: survivorId, updatedAt: new Date() },
-        eq(financialTransactionAllocation.id, moving.id),
-        actor,
-      );
-    }
-  }
-  await applyAllocationChanges(tx, { transactionIds, before, actor });
 };
 
 const moveChargeImages = async (
@@ -3765,28 +3697,11 @@ export const purchaseDeleteEdgeHandlers = (
         .where(inArray(importSourceOrder.purchaseId, ids));
     },
     removeWholeAllocationSets: async (inner: DrizzleTransaction) => {
-      if (affectedTransactionIds.length === 0) return;
-      const allocationsBefore = await readAllocations(
+      await clearTransactionSettlementAllocations(
         inner,
         affectedTransactionIds,
-      );
-      await inner
-        .update(financialTransactionAllocation)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            inArray(
-              financialTransactionAllocation.transactionId,
-              affectedTransactionIds,
-            ),
-            notDeleted(financialTransactionAllocation),
-          ),
-        );
-      await applyAllocationChanges(inner, {
-        transactionIds: affectedTransactionIds,
-        before: allocationsBefore,
         actor,
-      });
+      );
     },
   };
 };
