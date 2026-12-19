@@ -944,6 +944,12 @@ export function compactPageBundle(limits: {
     scopedHistory &&
     url.origin === location.origin &&
     url.pathname.slice(0, url.pathname.lastIndexOf("/")) === historyPath;
+  // A shared history belongs to one storefront even when its neighbors
+  // use short routing keys that pass the generic URL checks.
+  const outsideHistory = (url: URL) =>
+    scopedHistory &&
+    !historyChild(url) &&
+    url.pathname.replace(/\/$/u, "") !== historyPath;
   // Keep row pairing and navigation on the same query-free child. No
   // additional parameters, encoded values or fragments can be discarded.
   const regionalDetails = new WeakMap<HTMLAnchorElement, string>();
@@ -1085,6 +1091,7 @@ export function compactPageBundle(limits: {
       const href = safeUrl(rawHref);
       if (!href || href.length > 2000) return "unsafeUrl";
       const parsed = new URL(href);
+      if (outsideHistory(parsed)) return "unsafeUrl";
       if (parsed.origin !== location.origin && !pairedDetails.has(href))
         return "otherOrigin";
       if (
@@ -2914,7 +2921,7 @@ export function compactPageBundle(limits: {
       // reference. Keep the row for list classification and conflict checks.
       let explicit = false;
       for (const [name, value] of new URL(detailUrl).searchParams) {
-        if (!/^order_?(?:id|number)$/iu.test(name)) continue;
+        if (!/^(?:order_?(?:id|number)|receipt_id)$/iu.test(name)) continue;
         if (explicit || value.toUpperCase() !== key) conflicts.add(key);
         explicit = true;
       }
@@ -2966,6 +2973,7 @@ export function compactPageBundle(limits: {
     } catch {
       return null;
     }
+    if (outsideHistory(url)) return null;
     url.hash = "";
     const sibling = url.origin !== location.origin;
     if (sibling) {
@@ -3006,6 +3014,25 @@ export function compactPageBundle(limits: {
     ) {
       url.search = "";
       regionalDetails.set(anchor, url.href);
+    }
+    // Use the same destination as readLinks when only tracking tags
+    // disappear. Never turn a discarded routing parameter into a match.
+    if (
+      mode === "evidence" &&
+      !sibling &&
+      url.search &&
+      [...url.searchParams.keys()].some((key) => TRACKING_PARAM.test(key))
+    ) {
+      const cleanHref = safeUrl(url.href);
+      if (cleanHref && !lostNonTrackingQueryParam(url.href, cleanHref)) {
+        const cleanUrl = new URL(cleanHref);
+        if (
+          [...cleanUrl.searchParams.keys()].some((key) =>
+            /^order_?(?:id|number)$/iu.test(key),
+          )
+        )
+          return { url: cleanUrl, sibling, label };
+      }
     }
     if (sibling) pairingStops?.set(anchor, "noLabel");
     return { url, sibling, label };

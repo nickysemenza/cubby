@@ -427,7 +427,9 @@ test("a printed order must agree with the detail link’s explicit order key", a
       <article>Order #SYN-1001 <a href="/order-details?orderId=SYN-1002">View order details</a></article>
       <article>Order #SYN-1003 <a href="/details?order_number=SYN-10030">Details</a></article>
       <article>Order #SYN-1004 <a href="/order-details?orderID=SYN-1004&amp;order_id=SYN-1005">View order details</a></article>
-      <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006">View order details</a>
+      <article>Order #SYN-1009 <a href="/order-details?orderId=SYN-1009&amp;ref_=history&amp;route=extra">View details</a></article>
+      <article>Order #SYN-1007 <a href="/details?receipt_id=SYN-1008">Details</a></article>
+      <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a>
         <a href="/summary/print.html?orderId=SYN-1006">View invoice</a></article>
     </main>`,
     }),
@@ -439,7 +441,15 @@ test("a printed order must agree with the detail link’s explicit order key", a
     recipeHtml: 0,
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
+  expect(read.links.map((link) => link.href)).not.toContain(
+    "https://store.example/order-details?orderId=SYN-1009",
+  );
   expect(read.orderRows.filter((row) => !row.conflictingDetail)).toEqual([
+    {
+      orderId: "SYN-1009",
+      detailUrl:
+        "https://store.example/order-details?orderId=SYN-1009&ref_=history&route=extra",
+    },
     {
       orderId: "SYN-1006",
       detailUrl: "https://store.example/order-details?orderId=SYN-1006",
@@ -1507,6 +1517,8 @@ test("commanded shared commerce history scopes opaque detail keys to the request
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
    <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
    <tr><td><h2 id="order">Order #65004</h2><a href="${numeric}?region_country=US" aria-labelledby="order"></a></td><td>Delivered $10.00</td></tr>
+   <tr><td><a href="/654321/account/orders/5000000000002">#SYN-1241</a></td><td>Paid Fulfilled $15.00</td></tr>
+   <tr><td><a href="/654321/account/orders/5000000000003">View order details</a></td><td>Paid Fulfilled $17.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
    <tr><td><a href="${unscopedDetail}">#SYN-1236</a></td><td>Paid Fulfilled $16.00</td></tr>
    <tr><td><a href="${withQuery}">#SYN-1237</a></td><td>Paid Fulfilled $18.00</td></tr>
