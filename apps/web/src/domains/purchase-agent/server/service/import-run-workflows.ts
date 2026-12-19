@@ -75,7 +75,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    orderId and emailShortcode pair instead of purchaseShortcode. Compare
    lines and payment before reporting a duplicate. Never assume a link.
    Leave gaps open if evidence is incomplete.
-   Product gaps here describe missing catalog facts in scope, not household
+   For product_package_conflict, report the Expense and Product shortcodes
+   and both printed sizes for review. Leave that Product and link unchanged.
+   Other Product gaps describe missing catalog facts in scope, not household
    quality or permission to override decisions. Check identifiers by issuer
    and kind before choosing a variant. A model family alone is insufficient.
    Use each shipment’s items for that parcel only. A missing quantity is

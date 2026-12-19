@@ -1705,6 +1705,47 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("surfaces conflicting package sizes only on the affected linked Product", async () => {
+    const { blue, green, db, load } = await parcelFixture(
+      "https://store.example/orders/TEST-495",
+    );
+    const gap = "product_package_conflict";
+    await db
+      .update(product)
+      .set({ name: "Blue clay 1 kg" })
+      .where(eq(product.shortcode, blue.productId));
+    const line = eq(expense.shortcode, blue.expenseId);
+    await db
+      .update(expense)
+      .set({ name: "Blue clay 500 g", lineBasis: "item_line" })
+      .where(line);
+    const snapshot = (await load()).purchase!;
+    expect(snapshot.gaps).toContain(gap);
+    expect(
+      snapshot.products.find((p) => p.shortcode === blue.productId)?.gaps,
+    ).toContain(gap);
+    expect(
+      snapshot.products.find((p) => p.shortcode === green.productId)?.gaps,
+    ).not.toContain(gap);
+    expect(
+      snapshot.expenses.find((e) => e.shortcode === blue.expenseId)
+        ?.productShortcode,
+    ).toBe(blue.productId);
+    for (const name of ["Clay, blue 1000 g", "Blue clay"]) {
+      await db.update(expense).set({ name }).where(line);
+      const refreshed = (await load()).purchase!;
+      expect(refreshed.gaps).not.toContain(gap);
+      expect(
+        refreshed.products.find((p) => p.shortcode === blue.productId)?.gaps,
+      ).not.toContain(gap);
+    }
+    await db
+      .update(expense)
+      .set({ name: "Blue clay 500 g", productId: null, productQuantity: null })
+      .where(line);
+    expect((await load()).purchase?.gaps).not.toContain(gap);
+  });
+
   async function reviewedParcelFixture(reference: "primary" | "alternate") {
     const url = "https://store.example/orders/TEST-495";
     const {

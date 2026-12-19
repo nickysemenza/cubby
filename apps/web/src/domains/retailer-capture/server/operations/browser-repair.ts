@@ -1047,6 +1047,7 @@ function purchaseRepairAssessment(snapshot: {
     productShortcode: string | null;
     productExpected: boolean;
     productHasImage: boolean;
+    packageConflict: boolean;
   }>;
   verifiedSettlement: boolean;
   financialAggregate: PurchaseFinancialAggregate;
@@ -1088,6 +1089,8 @@ function purchaseRepairAssessment(snapshot: {
   ) {
     gaps.push("missing_product_image");
   }
+  if (snapshot.expenses.some((e) => e.packageConflict))
+    gaps.push("product_package_conflict");
   let settleableExpenseTotal = 0;
   let settleableUnpricedExpenseCount = 0;
   for (const exp of snapshot.expenses) {
