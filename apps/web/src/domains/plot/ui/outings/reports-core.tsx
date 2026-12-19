@@ -10,7 +10,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { useChartTokens } from "~/lib/chart-theme";
+import { tooltipRowsHtml, useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
@@ -1110,7 +1110,14 @@ export function WorthItView({
         }) => {
           const d = params.data;
           if (!d?.value) return "";
-          return `${d.name ?? ""}<br/>Ticket: ${formatCurrency(d.value[0])}<br/>Rating: ${d.value[1].toFixed(1)}/10`;
+          return tooltipRowsHtml(
+            d.name ?? null,
+            [
+              { label: "Ticket", value: formatCurrency(d.value[0]) },
+              { label: "Rating", value: d.value[1].toFixed(1) + "/10" },
+            ],
+            tokens,
+          );
         },
       },
       xAxis: {

@@ -3,7 +3,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { useChartTokens } from "~/lib/chart-theme";
+import { tooltipRowsHtml, useChartTokens } from "~/lib/chart-theme";
 import { formatCount } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
@@ -84,7 +84,18 @@ export function VenueMapChart({
         }) => {
           const d = params.data;
           if (!d) return "";
-          return `${d.name ?? ""}<br/>${formatCount(d.visits ?? 0)} visits · ${formatCount(d.sets ?? 0)} sets<br/>${formatCoords(d.lat ?? 0, d.lng ?? 0, 3)}`;
+          return tooltipRowsHtml(
+            d.name ?? null,
+            [
+              { label: "Visits", value: formatCount(d.visits ?? 0) },
+              { label: "Sets", value: formatCount(d.sets ?? 0) },
+              {
+                label: "Coordinates",
+                value: formatCoords(d.lat ?? 0, d.lng ?? 0, 3),
+              },
+            ],
+            tokens,
+          );
         },
       },
       xAxis: {
