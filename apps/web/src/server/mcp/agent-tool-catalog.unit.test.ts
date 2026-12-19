@@ -73,6 +73,17 @@ describe("agent tool catalog", () => {
     }
   });
 
+  it("asks for payment coverage once per purchase in account reconciliation", () => {
+    for (const includedOnly of [true, false]) {
+      const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
+        includedOnly,
+      });
+      expect(instructions).toContain("settlementStatus");
+      expect(instructions).toContain("each Purchase once");
+      expect(instructions).toContain("unknown");
+    }
+  });
+
   it("asks for cover checks only when the verifier is available", () => {
     const repair = (options: {
       includedOnly?: boolean;

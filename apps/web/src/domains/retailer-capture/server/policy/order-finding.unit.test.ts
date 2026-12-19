@@ -1,6 +1,8 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
-import { it, expect } from "vite-plus/test";
+import { it, expect, vi } from "vite-plus/test";
+
+import { captureWasm } from "~/server/wasm-capture";
 
 import {
   observedParcelOrders,
@@ -411,4 +413,23 @@ it("accepts overlapping pages and unrelated siblings without swapping their dest
     ],
   });
   expect(supportsOrderFinding([mixed], alternate, siblingOrder)).toBe(true);
+});
+
+it("inspects each order once per parcel scan and rechecks changed evidence", () => {
+  const pages = Array.from({ length: 6 }, (_, index) => ({
+    ...detail,
+    url: source + index,
+    finalUrl: source + index,
+    text: "Order #SYN-1234" + index,
+  }));
+  const inspect = vi.spyOn(captureWasm, "inspect_page_bundle");
+  try {
+    expect(observedParcelOrders(pages)).toHaveLength(6);
+    expect(inspect).toHaveBeenCalledTimes(6);
+    pages[0]!.text = pages[1]!.text;
+    expect(observedParcelOrders(pages)).toHaveLength(4);
+    expect(inspect).toHaveBeenCalledTimes(12);
+  } finally {
+    inspect.mockRestore();
+  }
 });
