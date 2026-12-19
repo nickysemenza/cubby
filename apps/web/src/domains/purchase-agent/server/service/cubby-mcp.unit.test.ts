@@ -1321,7 +1321,6 @@ it("parks on the shared browser command and its original deadline", async () => 
     commandId,
     url,
     expiresAt: expiresAt.toISOString(),
-    hasConnectedBrowser: true,
   });
   const tool = browserRepairExtension({
     services: () => fromPartial({ enqueueBrowserCommand }),
@@ -1604,7 +1603,6 @@ it("retains verified links and disambiguating context in compact browser preview
       commandId: followCommandId,
       url: viewOrderUrl,
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
-      hasConnectedBrowser: true,
     });
   const tools = browserRepairExtension({
     services: () => fromPartial({ enqueueBrowserCommand }),

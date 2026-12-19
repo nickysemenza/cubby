@@ -510,6 +510,25 @@ export async function deliverPurchaseRepairSignal(input: {
   return last;
 }
 
+async function boundBrowserGrant(
+  db: Database,
+  runId: RunId,
+  generation: string,
+) {
+  const [bound] = await repositoryQueries(db)
+    .select({ grantId: browserAgentCommand.targetGrantId })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        isNotNull(browserAgentCommand.targetGrantId),
+      ),
+    )
+    .limit(1);
+  return bound?.grantId ?? null;
+}
+
 async function lockMemberCommands(db: Database, ledgerPartyId: LedgerPartyId) {
   await repositoryQueries(db).execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${"browser-agent-cmd:" + ledgerPartyId}::text, 0))`,
@@ -717,18 +736,6 @@ export async function enqueueBrowserCommand(
       databaseForTransaction(tx),
       loaded.member.ledgerPartyId,
     );
-    const [bound] = await tx
-      .select({ grantId: browserAgentCommand.targetGrantId })
-      .from(browserAgentCommand)
-      .where(
-        and(
-          eq(browserAgentCommand.runId, runId),
-          eq(browserAgentCommand.generation, input.generation),
-          isNotNull(browserAgentCommand.targetGrantId),
-        ),
-      )
-      .limit(1);
-    const targetGrantId = loaded.input.targetGrantId ?? bound?.grantId ?? null;
     const [receipt] = memberRequest
       ? []
       : await tx
@@ -801,13 +808,16 @@ export async function enqueueBrowserCommand(
         commandId: existing.id,
         url: existing.url,
         expiresAt: existing.expiresAt.toISOString(),
-        hasConnectedBrowser: await hasConnectedBrowserGrant(
-          databaseForTransaction(tx),
-          loaded.member,
-        ),
       };
     }
 
+    const targetGrantId =
+      loaded.input.targetGrantId ??
+      (await boundBrowserGrant(
+        databaseForTransaction(tx),
+        runId,
+        input.generation,
+      ));
     // Recheck authority above even for cache hits. Never reach past a newer
     // failure, challenge or pending reread to return an older successful page.
     if (input.kind !== "reread") {
@@ -854,10 +864,6 @@ export async function enqueueBrowserCommand(
           commandId: latest.id,
           url: latest.url,
           expiresAt: latest.expiresAt.toISOString(),
-          hasConnectedBrowser: await hasConnectedBrowserGrant(
-            databaseForTransaction(tx),
-            loaded.member,
-          ),
         };
       }
       const hit = reusableObservation(
@@ -924,10 +930,6 @@ export async function enqueueBrowserCommand(
       commandId: input.commandId,
       url: parsedUrl.toString(),
       expiresAt: expiresAt.toISOString(),
-      hasConnectedBrowser: await hasConnectedBrowserGrant(
-        databaseForTransaction(tx),
-        loaded.member,
-      ),
     };
   });
 }
