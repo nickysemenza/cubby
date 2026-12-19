@@ -3,7 +3,7 @@ import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
 
-import { EChart } from "./echarts";
+import { EChart, type EChartsCoreOption } from "./echarts";
 import {
   cursorIndex,
   seriesControls,
@@ -23,6 +23,18 @@ type Size = number | string;
 
 function box(width: Size, height: Size): CSSProperties {
   return { width, height };
+}
+
+/**
+ * Suppress ECharts' auto-generated chart description ("This is a chart...")
+ * so micro-charts keep the caller's label on the ECharts host without
+ * duplicating the outer scrub button or sr-only MicroFigure text.
+ */
+function withDisabledAutoAria(option: EChartsCoreOption): EChartsCoreOption {
+  return {
+    ...option,
+    aria: { enabled: false },
+  };
 }
 
 function partialAt(
@@ -185,16 +197,18 @@ export function EChartSparkLine({
   const scrubbable = Boolean(periods);
   const option = useMemo(
     () =>
-      sparkLineOption({
-        values,
-        tokens,
-        color,
-        area,
-        partialIndex: partial,
-        reference,
-        polarity,
-        scrubbable,
-      }),
+      withDisabledAutoAria(
+        sparkLineOption({
+          values,
+          tokens,
+          color,
+          area,
+          partialIndex: partial,
+          reference,
+          polarity,
+          scrubbable,
+        }),
+      ),
     [values, tokens, color, area, partial, reference, polarity, scrubbable],
   );
   return (
@@ -210,7 +224,12 @@ export function EChartSparkLine({
       style={box(width, height)}
       className={className}
     >
-      <EChart renderer="svg" option={option} activeBucketIndex={active} />
+      <EChart
+        renderer="svg"
+        option={option}
+        ariaLabel={label}
+        activeBucketIndex={active}
+      />
     </ScrubFrame>
   );
 }
@@ -250,14 +269,16 @@ export function EChartSparkBars({
   const { selection, active } = useSparkCursor(periods);
   const option = useMemo(
     () =>
-      sparkBarsOption({
-        values,
-        tokens,
-        polarity,
-        partialIndex: partial,
-        p50,
-        color,
-      }),
+      withDisabledAutoAria(
+        sparkBarsOption({
+          values,
+          tokens,
+          polarity,
+          partialIndex: partial,
+          p50,
+          color,
+        }),
+      ),
     [values, tokens, polarity, partial, p50, color],
   );
   return (
@@ -276,6 +297,7 @@ export function EChartSparkBars({
       <EChart
         renderer="svg"
         option={option}
+        ariaLabel={label}
         activeBucketIndex={active ?? values.length - 1}
       />
     </ScrubFrame>
@@ -341,7 +363,17 @@ export function EChartBulletBar({
   const tokens = useChartTokens();
   const option = useMemo(
     () =>
-      bulletBarOption({ actual, committed, pace, target, max, tokens, color }),
+      withDisabledAutoAria(
+        bulletBarOption({
+          actual,
+          committed,
+          pace,
+          target,
+          max,
+          tokens,
+          color,
+        }),
+      ),
     [actual, committed, pace, target, max, tokens, color],
   );
   return (
@@ -351,7 +383,7 @@ export function EChartBulletBar({
       style={box(width, height)}
       className={cn("block", className)}
     >
-      <EChart renderer="svg" option={option} />
+      <EChart renderer="svg" option={option} ariaLabel={label} />
     </MicroFigure>
   );
 }
@@ -388,7 +420,10 @@ export function EChartRangePill({
 }: EChartRangePillProps) {
   const tokens = useChartTokens();
   const option = useMemo(
-    () => rangePillOption({ min, max, low, high, p50, value, tokens, color }),
+    () =>
+      withDisabledAutoAria(
+        rangePillOption({ min, max, low, high, p50, value, tokens, color }),
+      ),
     [min, max, low, high, p50, value, tokens, color],
   );
   return (
@@ -402,7 +437,7 @@ export function EChartRangePill({
         className="block size-full"
         data-outside={outsideBand(value, low, high) ? "" : undefined}
       >
-        <EChart renderer="svg" option={option} />
+        <EChart renderer="svg" option={option} ariaLabel={label} />
       </span>
     </MicroFigure>
   );
