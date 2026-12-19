@@ -1270,6 +1270,15 @@ export const commitPurchaseImportOut = z.object({
         "conflict",
       ]),
       purchaseId: purchaseShortcode.nullable(),
+      totalMismatch: z
+        .object({
+          printedMinor: z.string().regex(/^-?\d+$/),
+          linesMinor: z.string().regex(/^-?\d+$/),
+        })
+        .describe(
+          "USD cents for this blocked order. Seek itemized evidence. Never infer tax, discounts or fees from the difference.",
+        )
+        .optional(),
       findingCount: z.number().int().nonnegative(),
     }),
   ),

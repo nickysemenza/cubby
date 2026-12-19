@@ -198,7 +198,10 @@ recovery when Code Mode is unavailable.
 
      If printed line amounts disagree with the grand total, preserve both.
      Use `needs_review` with reason `sum_mismatch` and detail the difference.
-     Never infer tax, fees or payments to balance the order.
+     A conflict with `totalMismatch` gives the printed total and line sum in
+     USD cents for that order. Seek a receipt with the breakdown. If missing,
+     name the order and the missing breakdown in the evidence wait.
+     Never infer tax, discounts, fees or payments to balance the order.
 
      Copy a line's optional `productUrl` verbatim from the claimed
      `read.content.links[].href` or omit it. Never reconstruct it from a

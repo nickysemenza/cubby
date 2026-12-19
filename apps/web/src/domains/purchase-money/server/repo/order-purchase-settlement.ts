@@ -498,6 +498,27 @@ export async function readOrderSettlement(
           row.status === "waiting" &&
           row.gaps.some((gap) => gap.kind === "evidence"),
       );
+    // A payment or sibling observation may share the scope. Only the
+    // original order's own conservation check proves this discrepancy.
+    const own = relatedOutcomes.find(
+      (row) =>
+        row.observationId === observation.id &&
+        row.scope.kind === "purchaseEvent" &&
+        row.status === "failed",
+    )?.result;
+    const totalMismatch =
+      !saved &&
+      own?.kind === "conservation_mismatch" &&
+      (own.reason === "extracted_lines_sum_mismatch" ||
+        own.reason === "lines_sum_differs_from_order_total") &&
+      own.expectedMinor !== null &&
+      own.actualMinor !== null &&
+      own.expectedMinor !== own.actualMinor
+        ? {
+            printedMinor: own.expectedMinor.toString(),
+            linesMinor: own.actualMinor.toString(),
+          }
+        : null;
     return {
       stableOrderId: prepared.stableOrderId,
       outcome: acceptedReplay
@@ -514,6 +535,7 @@ export async function readOrderSettlement(
             ? "waiting"
             : "conflict",
       purchaseId: saved?.shortcode ?? null,
+      ...(totalMismatch ? { totalMismatch } : {}),
       findingCount: gapCount,
     };
   });

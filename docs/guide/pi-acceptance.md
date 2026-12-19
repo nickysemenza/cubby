@@ -575,6 +575,16 @@ settled in 11.05 s using one extraction call. The earlier sample took
 comparison cannot establish a speedup from deferred decisions. Measure
 receipt reuse on a naturally deferred order before claiming a live gain.
 
+### Order totals on a blocked commit
+
+A synthetic confirmation with two orders produced two conflicts without
+explaining the differences. The PostgreSQL test in `prepare-commit.integration.test.ts`
+checks that each receipt pairs its own printed total with its line sum, that
+replay returns the same receipt and that no Purchase appears. The Pi tool
+test checks that a conflict with zero findings keeps the Email claimed.
+A live follow-up still needs to show that Pi seeks the missing breakdown
+without guessing an adjustment or repeating a completed commit.
+
 ### Queue and coordinator memory
 
 J1, J14 · Separate the Worker that calls Pi from the Durable Object that
