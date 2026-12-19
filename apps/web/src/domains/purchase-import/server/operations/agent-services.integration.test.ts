@@ -5433,6 +5433,16 @@ describe("non-agent host service authority", () => {
       );
     const target = purchases[0]!;
     const singleOwner = purchases[1]!;
+    const settled = purchases[2]!;
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: settled.id,
+      name: "Paid order",
+      lineKind: "principal",
+      cost: 1200n,
+      date: "2026-10-01",
+      costType: "materials",
+      trade: "other",
+    });
     const linked = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic installment",
     });
@@ -5575,6 +5585,24 @@ describe("non-agent host service authority", () => {
         amountMinor: moneyToMinor(10),
       });
       if (owner.id === party.id) {
+        const paid = await seedBankTransaction(ctx.db, {
+          accountId: bank.id,
+          kind: "purchase",
+          status: "posted",
+          amount: 1200n,
+          postedDate: "2026-10-01",
+          transactionDate: null,
+          merchant: "Paid order",
+        });
+        await insertPurchaseEventRows(
+          ctx.db,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: paid.id,
+            purchaseId: settled.id,
+            amountMinor: 1200n,
+          },
+        );
         const visible = await seedBankTransaction(ctx.db, {
           accountId: bank.id,
           kind: "purchase",
@@ -5595,6 +5623,16 @@ describe("non-agent host service authority", () => {
         );
       }
     }
+    expect(
+      (await savedOrder(settled.shortcode)).structuredContent,
+    ).toMatchObject({
+      purchase: { settlementStatus: "match" },
+    });
+    expect(
+      (await savedOrder(target.shortcode)).structuredContent,
+    ).toMatchObject({
+      purchase: { settlementStatus: "unknown" },
+    });
     const foreign = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
       displayLabel: "Other account",
@@ -5678,6 +5716,7 @@ describe("non-agent host service authority", () => {
         purchases: z.array(
           z.object({
             shortcode: z.string(),
+            settlementStatus: z.string(),
             gaps: z.array(z.string()),
             products: z.array(
               z.object({
@@ -5848,6 +5887,18 @@ describe("non-agent host service authority", () => {
     expect(
       traversed.find((row) => row.shortcode === singleOwner.shortcode)?.gaps,
     ).toContain("settlement_mismatch");
+    expect(
+      traversed.find((row) => row.shortcode === settled.shortcode)
+        ?.settlementStatus,
+    ).toBe("match");
+    expect(
+      traversed.find((row) => row.shortcode === target.shortcode)
+        ?.settlementStatus,
+    ).toBe("unknown");
+    expect(
+      traversed.find((row) => row.shortcode === singleOwner.shortcode)
+        ?.settlementStatus,
+    ).toBe("mismatch");
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
     expect(traversed.map((p) => p.shortcode).sort()).toEqual(
