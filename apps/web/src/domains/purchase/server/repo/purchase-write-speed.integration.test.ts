@@ -113,7 +113,7 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
         productId: product.id,
       }),
     );
-    return { req, vendor, project, outing, categoryId, purA, purB };
+    return { req, vendor, project, outing, categoryId, product, purA, purB };
   };
 
   const probeEntityUpdate = async (
@@ -136,12 +136,11 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
       return "updated" as const;
     }).catch((error: unknown) => findPgError(error)?.code ?? String(error));
 
-  it("allows concurrent safe edits on different Purchases in parallel across every scoped field", async () => {
-    const { req, project, outing, categoryId, purA, purB } =
-      await createFixturePurchases();
+  it("allows concurrent safe edits on different Purchases in parallel across every Purchase-local scoped field", async () => {
+    const { req, outing, purA, purB } = await createFixturePurchases();
 
-    // Hold a record-scoped lock on Purchase A; safe updates on Purchase B must
-    // proceed immediately without blocking or raising MoneyLockUpgradeError.
+    // Hold a record-scoped lock on Purchase A; safe Purchase-local updates on
+    // Purchase B must proceed immediately without blocking or raising MoneyLockUpgradeError.
     await withMoneyScope(ctx.db, [`purchase:${purA.entityId}`], async () => {
       const updated = await executeEntityAs(req, "update", {
         entity: "purchase",
@@ -149,10 +148,7 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
         data: {
           notes: "Synthetic parallel note",
           displayLabel: "Synthetic parallel label",
-          defaultProjectId: project.id,
           defaultOutingId: parseShortcodeFor("outing", outing.id),
-          defaultTrade: "electrical",
-          spendingCategoryId: categoryId,
           itemizationExpectation: "required",
         },
       });
@@ -194,10 +190,7 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
       expect.arrayContaining([
         "notes",
         "displayLabel",
-        "defaultProjectId",
         "defaultOutingId",
-        "defaultTrade",
-        "spendingCategoryId",
         "itemizationExpectation",
       ]),
     );
@@ -227,7 +220,8 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
   });
 
   it("serializes same-Purchase safe edits and safe-vs-exclusive money locks cleanly without deadlock", async () => {
-    const { req, purA, purB } = await createFixturePurchases();
+    const { req, project, categoryId, product, purA, purB } =
+      await createFixturePurchases();
 
     // 1. Holding purchase:A blocks another safe edit on purchase:A, blocks an
     //    exclusive edit on purchase:B, and admits a safe edit on purchase:B.
@@ -252,12 +246,48 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
       otherExclusive: "55P03",
     });
 
-    // Once released, both blocked writes succeed immediately.
+    // 1b. Inherited-policy fields (spendingCategoryId, defaultProjectId,
+    //     defaultTrade) must acquire exclusive cubby:money so they serialize
+    //     against concurrent Product category updates holding a disjoint
+    //     product:<id> money scope (preventing cross-record validation races).
+    const whileHoldingProduct = await withMoneyScope(
+      ctx.db,
+      [`product:${product.id}`],
+      async () => ({
+        safeNotes: await probeEntityUpdate(purB.output.id, {
+          notes: "Admitted while product held",
+        }),
+        spendingCategoryId: await probeEntityUpdate(purB.output.id, {
+          spendingCategoryId: categoryId,
+        }),
+        defaultProjectId: await probeEntityUpdate(purB.output.id, {
+          defaultProjectId: project.id,
+        }),
+        defaultTrade: await probeEntityUpdate(purB.output.id, {
+          defaultTrade: "electrical",
+        }),
+      }),
+    );
+    expect(whileHoldingProduct).toEqual({
+      safeNotes: "updated",
+      spendingCategoryId: "55P03",
+      defaultProjectId: "55P03",
+      defaultTrade: "55P03",
+    });
+
+    // Once released, blocked writes succeed immediately.
     expect(
       await probeEntityUpdate(purA.output.id, { notes: "After A released" }),
     ).toBe("updated");
     expect(
       await probeEntityUpdate(purB.output.id, { orderId: "SYN-EXCL-B" }),
+    ).toBe("updated");
+    expect(
+      await probeEntityUpdate(purB.output.id, {
+        spendingCategoryId: categoryId,
+        defaultProjectId: project.id,
+        defaultTrade: "electrical",
+      }),
     ).toBe("updated");
 
     // 2. Holding exclusive cubby:money blocks a safe edit on purchase:A.

@@ -1926,18 +1926,17 @@ const reviewedPurchaseCategoryOrigin = (
 
 /**
  * Single-record fields safe under shared `cubby:money` + exclusive
- * `purchase:<id>`. Every downstream read/write for these fields stays scoped to
- * this Purchase and never acquires exclusive `cubby:money`. Identity,
- * financial, FX, account, purchaser, lifecycle, document, and cross-record
- * edits keep exclusive `cubby:money`.
+ * `purchase:<id>`. Every downstream read/write for these fields stays strictly
+ * local to this Purchase and never acquires exclusive `cubby:money`. Identity,
+ * financial, FX, account, purchaser, lifecycle, document, and inherited-policy
+ * edits (`spendingCategoryId`, `defaultProjectId`, `defaultTrade`, which
+ * validate cross-record Expense invariants alongside concurrent Product
+ * category updates) retain exclusive `cubby:money`.
  */
 const SCOPED_PURCHASE_UPDATE_FIELDS = new Set<string>([
   "notes",
   "displayLabel",
-  "defaultProjectId",
   "defaultOutingId",
-  "defaultTrade",
-  "spendingCategoryId",
   "itemizationExpectation",
 ]);
 

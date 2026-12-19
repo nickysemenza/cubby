@@ -10,27 +10,19 @@ const PURCHASE_ID = parseEntityId(
 );
 
 describe("purchaseUpdateMoneyScopes", () => {
-  it("returns record-scoped purchase lock for safe single-record fields", () => {
+  it("returns record-scoped purchase lock for Purchase-local fields", () => {
     const safePayloads: PurchaseUpdateData[] = [
       {},
       { notes: "Synthetic note" },
       { displayLabel: "Synthetic label" },
-      { defaultProjectId: parseShortcodeFor("project", "PRJ-AAAAA") },
-      { defaultProjectId: null },
       { defaultOutingId: parseShortcodeFor("outing", "OUT-AAAAA") },
       { defaultOutingId: null },
-      { defaultTrade: "building" },
-      { defaultTrade: null },
-      {
-        spendingCategoryId: parseShortcodeFor("spendingCategory", "SPC-AAAAA"),
-      },
-      { spendingCategoryId: null },
       { itemizationExpectation: "required" },
       { itemizationExpectation: null },
       {
         notes: "Combined safe edit",
         displayLabel: "Combined label",
-        defaultTrade: "electrical",
+        defaultOutingId: null,
         itemizationExpectation: "not_expected",
         vendorId: undefined,
         orderId: undefined,
@@ -44,7 +36,7 @@ describe("purchaseUpdateMoneyScopes", () => {
     }
   });
 
-  it("retains exclusive cubby:money for identity, financial, FX, account, purchaser, lifecycle, and document edits", () => {
+  it("retains exclusive cubby:money for identity, financial, FX, account, purchaser, inherited-policy, lifecycle, and document edits", () => {
     const exclusivePayloads: PurchaseUpdateData[] = [
       { vendorId: parseShortcodeFor("vendor", "VEN-AAAAA") },
       { orderId: "ORD-1001" },
@@ -53,6 +45,14 @@ describe("purchaseUpdateMoneyScopes", () => {
       { vendorAccountId: null },
       { purchaserOverrideId: parseShortcodeFor("ledgerParty", "LPY-AAAAA") },
       { purchaserOverrideId: null },
+      {
+        spendingCategoryId: parseShortcodeFor("spendingCategory", "SPC-AAAAA"),
+      },
+      { spendingCategoryId: null },
+      { defaultProjectId: parseShortcodeFor("project", "PRJ-AAAAA") },
+      { defaultProjectId: null },
+      { defaultTrade: "building" },
+      { defaultTrade: null },
       { date: "2026-04-01" },
       { statedTotal: 42.5 },
       { statedTotal: null },
@@ -77,6 +77,15 @@ describe("purchaseUpdateMoneyScopes", () => {
       // Mixing a safe field with an exclusive field still requires exclusive lock.
       { notes: "Safe note", orderId: "ORD-2002" },
       { notes: "Safe note", statedTotal: 19.99 },
+      {
+        notes: "Safe note",
+        spendingCategoryId: parseShortcodeFor("spendingCategory", "SPC-AAAAA"),
+      },
+      {
+        notes: "Safe note",
+        defaultProjectId: parseShortcodeFor("project", "PRJ-AAAAA"),
+      },
+      { notes: "Safe note", defaultTrade: "electrical" },
     ];
 
     for (const payload of exclusivePayloads) {
