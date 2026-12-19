@@ -43,6 +43,10 @@ extension HouseholdPulseSnapshot.Delivery {
                 }
             },
             receivableCount: item.receivable.count)
+        if let number = item.trackingNumber.valueIfPresent ?? nil {
+            let characters = number.filter { $0.isLetter || $0.isNumber }
+            if characters.count > 4 { trackingSuffix = String(characters.suffix(4)) }
+        }
     }
 }
 

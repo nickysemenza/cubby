@@ -66,6 +66,7 @@ targetTemplates:
     type: application
     sources:
       - path: App/Shared
+      - path: App/LiveActivity/Shared
       - path: App/${plat}
         excludes: ["Cubby.entitlements", "Info.plist"]
       - path: App/Assets.xcassets
@@ -210,10 +211,6 @@ targets:
     templateAttributes:
       plat: iOS
     platform: iOS
-    # The Live Activity attributes the app and its widget extension both compile.
-    # Appended to the template's sources.
-    sources:
-      - path: App/LiveActivity/Shared
     # Home-screen Quick Actions. `AppDelegate`/`SceneDelegate` (App/iOS/AppDelegate.swift) map
     # `shortcutItem.type` back through `CubbyLink`, so each type here must be a valid `cubby://`
     # link. iOS-only: merged (deep-merge, not replaced) with the shared template's `info.properties`.

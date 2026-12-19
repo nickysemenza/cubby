@@ -5,12 +5,17 @@ import SwiftUI
 
 /// The leading mark of a record reference: its emoji, its cover, or its entity glyph, at the
 /// size of the text beside it.
-struct RecordMark: View {
+package struct RecordMark: View {
     let ref: RecordReference
-    var size: CGFloat = 16
+    let size: CGFloat
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     @Environment(AppModel.self) private var appModel: AppModel?
+
+    package init(ref: RecordReference, size: CGFloat = 16) {
+        self.ref = ref
+        self.size = size
+    }
 
     // A breadcrumb may supply the name without the record's own emoji.
     private var needsEmoji: Bool {
@@ -18,7 +23,7 @@ struct RecordMark: View {
             && EntityCatalog[ref.entity].recordEmojiField != nil
     }
 
-    var body: some View {
+    package var body: some View {
         let emoji =
             needsEmoji
             ? appModel?.referenceTitles.title(for: ref.entity, id: ref.targetID)?.emoji : ref.emoji

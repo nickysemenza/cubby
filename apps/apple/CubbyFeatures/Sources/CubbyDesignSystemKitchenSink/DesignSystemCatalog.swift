@@ -3,7 +3,7 @@ import CubbyKitCore
 import Foundation
 import SwiftUI
 
-/// The six architectural layers under `CubbyFeatures/Sources/CubbyDesignSystem/`.
+/// Six design system layers plus app and extension content supplied by the host.
 nonisolated package enum DesignSystemLayer: String, CaseIterable, Identifiable, Sendable, Hashable {
     case tokens
     case primitives
@@ -11,6 +11,8 @@ nonisolated package enum DesignSystemLayer: String, CaseIterable, Identifiable, 
     case dataInk
     case machinery
     case domain
+    case entityChrome
+    case widgets
 
     package var id: Self { self }
 
@@ -22,6 +24,8 @@ nonisolated package enum DesignSystemLayer: String, CaseIterable, Identifiable, 
         case .dataInk: "DataInk"
         case .machinery: "Machinery"
         case .domain: "Domain"
+        case .entityChrome: "Entity Chrome"
+        case .widgets: "Widgets"
         }
     }
 
@@ -33,6 +37,8 @@ nonisolated package enum DesignSystemLayer: String, CaseIterable, Identifiable, 
         case .dataInk: .breakdown
         case .machinery: .settings
         case .domain: .house
+        case .entityChrome: .link
+        case .widgets: .layout
         }
     }
 }
@@ -47,6 +53,7 @@ nonisolated package enum KitchenSinkFilter: String, CaseIterable, Identifiable, 
     case machinery
     case domain
     case entityChrome
+    case widgets
     case audit
 
     package var id: Self { self }
@@ -61,6 +68,7 @@ nonisolated package enum KitchenSinkFilter: String, CaseIterable, Identifiable, 
         case .machinery: "Machinery"
         case .domain: "Domain"
         case .entityChrome: "Entity Chrome"
+        case .widgets: "Widgets"
         case .audit: "Audit"
         }
     }
@@ -73,7 +81,9 @@ nonisolated package enum KitchenSinkFilter: String, CaseIterable, Identifiable, 
         case .dataInk: .dataInk
         case .machinery: .machinery
         case .domain: .domain
-        case .all, .entityChrome, .audit: nil
+        case .entityChrome: .entityChrome
+        case .widgets: .widgets
+        case .all, .audit: nil
         }
     }
 
@@ -94,6 +104,7 @@ nonisolated package enum KitchenSinkFilter: String, CaseIterable, Identifiable, 
         case "machinery": return .machinery
         case "domain": return .domain
         case "entitychrome", "chrome", "entity": return .entityChrome
+        case "widgets", "widget", "activities": return .widgets
         case "audit", "completeness": return .audit
         default: return .all
         }
@@ -105,14 +116,14 @@ nonisolated package enum KitchenSinkFilter: String, CaseIterable, Identifiable, 
 /// with a live `render` closure or an explicit `nonVisualReason`.
 package struct DesignSystemCatalogEntry: Identifiable, Sendable {
     package let id: String
-    package let layer: DesignSystemLayer?
+    package let layer: DesignSystemLayer
     package let title: String
     package let summary: String
     package let files: [String]
     package let nonVisualReason: String?
     private let renderClosure: (@MainActor @Sendable (KitchenSinkConfig) -> AnyView)?
 
-    nonisolated package var categoryTitle: String { layer?.title ?? "Entity Chrome" }
+    nonisolated package var categoryTitle: String { layer.title }
 
     package var isRendered: Bool { renderClosure != nil }
 
@@ -133,24 +144,6 @@ package struct DesignSystemCatalogEntry: Identifiable, Sendable {
         Self(
             id: id,
             layer: layer,
-            title: title,
-            summary: summary,
-            files: files,
-            nonVisualReason: nil,
-            renderClosure: { AnyView(content($0)) }
-        )
-    }
-
-    nonisolated package static func entityChrome<V: View>(
-        _ id: String,
-        title: String,
-        files: [String],
-        summary: String,
-        @ViewBuilder content: @escaping @MainActor @Sendable (KitchenSinkConfig) -> V
-    ) -> Self {
-        Self(
-            id: "entityChrome.\(id)",
-            layer: nil,
             title: title,
             summary: summary,
             files: files,

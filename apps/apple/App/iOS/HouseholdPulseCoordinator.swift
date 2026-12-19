@@ -373,8 +373,13 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
     init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: [String: String], now: Date) {
         self.init(
             items: summary.items.map { item in
-                DeliveryActivityAttributes.Item(
+                var row = DeliveryActivityAttributes.Item(
                     item, thumbnailKey: thumbnailKeys[item.shipmentShortcode], now: now)
+                if summary.items.contains(where: { $0.id != item.id && $0.displayTitle == item.displayTitle })
+                {
+                    row.trackingSuffix = item.trackingSuffix
+                }
+                return row
             },
             totalCount: summary.totalCount,
             outForDeliveryCount: summary.outForDeliveryCount,

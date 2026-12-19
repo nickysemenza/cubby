@@ -3,11 +3,11 @@ import CubbyKitCore
 import SwiftUI
 
 /// Exhaustive, production-available Sunroom Hybrid design system kitchen sink for macOS, iOS, and
-/// iPadOS. Accepts optional `entityChromeEntries` so the app target can inject previews of
+/// iPadOS. Accepts optional `appEntries` so the app target can inject previews of
 /// higher-module controls (`EntityRefPill`, `OpenOnWebButton`) without breaking module layering.
 package struct DesignSystemKitchenSinkView: View {
     private let initialLayer: String?
-    private let entityChromeEntries: [DesignSystemCatalogEntry]
+    private let appEntries: [DesignSystemCatalogEntry]
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
     @FocusState private var searchIsFocused: Bool
@@ -24,10 +24,10 @@ package struct DesignSystemKitchenSinkView: View {
 
     package init(
         initialLayer: String? = nil,
-        entityChromeEntries: [DesignSystemCatalogEntry] = []
+        appEntries: [DesignSystemCatalogEntry] = []
     ) {
         self.initialLayer = initialLayer
-        self.entityChromeEntries = entityChromeEntries
+        self.appEntries = appEntries
         _filter = State(initialValue: KitchenSinkFilter.from(queryValue: initialLayer))
     }
 
@@ -63,20 +63,11 @@ package struct DesignSystemKitchenSinkView: View {
         switch filter {
         case .all:
             DesignSystemLayer.allCases
-        case .entityChrome, .audit:
+        case .audit:
             []
         default:
             filter.layer.map { [$0] } ?? []
         }
-    }
-
-    private var matchingEntityChrome: [DesignSystemCatalogEntry] {
-        guard filter == .all || filter == .entityChrome else { return [] }
-        return entityChromeEntries.filter { $0.matches(query: trimmedSearch) }
-    }
-
-    private var showsEntityChromePlaceholder: Bool {
-        filter == .entityChrome && entityChromeEntries.isEmpty
     }
 
     private var showsAuditTable: Bool {
@@ -296,35 +287,8 @@ package struct DesignSystemKitchenSinkView: View {
                 }
             }
 
-            if !matchingEntityChrome.isEmpty || showsEntityChromePlaceholder {
-                VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
-                    KitchenSinkLayerHeader(
-                        title: "Entity Chrome",
-                        symbol: .link,
-                        count: matchingEntityChrome.count,
-                        subtitle:
-                            "Curated controls from CubbyRecords & CubbyAppCore injected by the app target."
-                    )
-                    if matchingEntityChrome.isEmpty {
-                        SheetCard {
-                            Text("No entity chrome injected in this preview host.")
-                                .font(.subheadline)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        }
-                    } else {
-                        ForEach(matchingEntityChrome) { entry in
-                            KitchenSinkSpecimenCard(entry: entry) {
-                                entry.makeBody(config)
-                            }
-                        }
-                    }
-                }
-            }
-
             let hasVisibleAudit = showsAuditTable && !auditMatches.isEmpty
             if matchingRenderedCount == 0
-                && matchingEntityChrome.isEmpty
-                && !showsEntityChromePlaceholder
                 && !hasVisibleAudit
             {
                 ContentUnavailableView(
@@ -341,7 +305,9 @@ package struct DesignSystemKitchenSinkView: View {
     }
 
     private func renderedEntries(in layer: DesignSystemLayer) -> [DesignSystemCatalogEntry] {
-        DesignSystemCatalog.entries(in: layer).filter { $0.isRendered && $0.matches(query: trimmedSearch) }
+        (DesignSystemCatalog.entries(in: layer) + appEntries.filter { $0.layer == layer }).filter {
+            $0.isRendered && $0.matches(query: trimmedSearch)
+        }
     }
 
     // MARK: Completeness Audit Table
@@ -355,7 +321,7 @@ package struct DesignSystemKitchenSinkView: View {
 
         return VStack(alignment: .leading, spacing: CubbyOrchardStyle.cardGap) {
             KitchenSinkLayerHeader(
-                title: "Completeness Audit",
+                title: "Design system file audit",
                 symbol: .task,
                 count: totalFiles,
                 subtitle:
