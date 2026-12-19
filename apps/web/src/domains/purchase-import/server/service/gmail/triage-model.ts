@@ -94,8 +94,6 @@ export const productionMailRelevance =
         runId: runEntityId.parse(runId),
         operation: "mailbox-relevance",
         entity: emailEntity(emailId),
-        subscriptionRequired: true,
-        subscriptionFallback: "budgeted",
         beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
         onAnswered: (model) => {
           answeredModel = model;

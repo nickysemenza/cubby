@@ -266,7 +266,6 @@ describe("inference funding", () => {
     const send = gatewayFetchThrough({
       provider: "openai",
       funding: "subscription",
-      subscriptionFallback: "budgeted",
       beforePaidRequest: async () => {
         calls.push("admit");
       },
@@ -351,7 +350,6 @@ describe("inference funding", () => {
       gatewayFetchThrough({
         provider: "openai",
         funding,
-        subscriptionFallback: funding ? undefined : "budgeted",
         beforePaidRequest: async () => undefined,
         beforePlanRequest: async () =>
           "ChatGPT plan budget reached: $2 of $2 standard cost",

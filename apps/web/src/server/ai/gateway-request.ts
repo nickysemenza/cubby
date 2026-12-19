@@ -230,8 +230,6 @@ export interface GatewayResponseObservers {
   onResponse?: (info: GatewayResponseInfo, wire?: GatewayResponseWire) => void;
   /** Preserve HTTP or bounded SSE error diagnostics before the SDK replaces them. */
   onErrorResponse?: (failure: GatewayResponseFailure) => void;
-  /** An observed refusal is being recovered; it is no longer the terminal failure. */
-  onRecoveredErrorResponse?: (failure: GatewayResponseFailure) => void;
 }
 
 /**
@@ -341,9 +339,9 @@ function priorStreamEvents() {
 
 /**
  * Observe only the bounded prefix the SDK itself reads. Never clone/tee a live
- * stream, pull ahead, retain model output, or make stream errors replayable.
+ * stream, pull ahead, or retain model output.
  */
-function observeStreamFailure(
+export function observeStreamFailure(
   response: Response,
   onErrorResponse: NonNullable<GatewayResponseObservers["onErrorResponse"]>,
 ): Response {
@@ -545,7 +543,7 @@ const subscriptionRefusal = z.union([
   }),
 ]);
 
-/** A complete HTTP plan refusal; streams use {@link admitSubscriptionStream}. */
+/** A complete HTTP plan refusal; used by the produce ledger. */
 export async function isSubscriptionRefusal(
   response: Response,
 ): Promise<boolean> {
@@ -577,327 +575,6 @@ export async function isSubscriptionRefusal(
   }
 }
 
-/**
- * Stream lifecycle metadata that carries no model output: the only events a
- * recoverable quota refusal may follow.
- */
-// This admission schema is intentionally narrower than diagnostic parsing.
-// New provider fields replay unchanged until their pre-output semantics are known.
-const preOutputMetadata = z.strictObject({
-  type: z.enum(["response.created", "response.in_progress"]),
-  sequence_number: z.number().int().nonnegative().optional(),
-  response: z.strictObject({
-    id: z.string().optional(),
-    object: z.literal("response").optional(),
-    created_at: z.number().optional(),
-    status: z.enum(["queued", "in_progress"]).optional(),
-    output: z.tuple([]).optional(),
-    output_text: z.literal("").optional(),
-    error: z.null().optional(),
-    completed_at: z.null().optional(),
-    incomplete_details: z.null().optional(),
-    usage: z.null().optional(),
-    model: z.string().optional(),
-    instructions: z.string().nullable().optional(),
-    metadata: z.record(z.string(), z.string()).nullable().optional(),
-    parallel_tool_calls: z.boolean().optional(),
-    background: z.boolean().nullable().optional(),
-    store: z.boolean().optional(),
-    max_output_tokens: z.number().nullable().optional(),
-    max_tool_calls: z.number().nullable().optional(),
-    previous_response_id: z.string().nullable().optional(),
-    prompt_cache_key: z.string().nullable().optional(),
-    prompt_cache_retention: z.enum(["in_memory", "24h"]).nullable().optional(),
-    safety_identifier: z.string().nullable().optional(),
-    service_tier: z.string().nullable().optional(),
-    temperature: z.number().nullable().optional(),
-    top_p: z.number().nullable().optional(),
-    top_logprobs: z.number().nullable().optional(),
-    truncation: z.enum(["auto", "disabled"]).nullable().optional(),
-    user: z.string().nullable().optional(),
-    access_programs: z
-      .strictObject({
-        cyber: z.enum(["standard", "daybreak_blue", "daybreak_red"]),
-      })
-      .nullable()
-      .optional(),
-    frequency_penalty: z.number().nullable().optional(),
-    presence_penalty: z.number().nullable().optional(),
-    moderation: z.null().optional(),
-    reasoning: z
-      .strictObject({
-        effort: z.string().nullable().optional(),
-        summary: z.string().nullable().optional(),
-        context: z
-          .enum(["auto", "current_turn", "all_turns"])
-          .nullable()
-          .optional(),
-        mode: z.string().nullable().optional(),
-      })
-      .nullable()
-      .optional(),
-    text: z
-      .strictObject({
-        format: z.json().optional(),
-        verbosity: z.string().optional(),
-      })
-      .optional(),
-    tool_choice: z.json().optional(),
-    tools: z.array(z.json()).optional(),
-  }),
-});
-
-const streamQuotaError = z.strictObject({
-  type: z.enum(["error", "invalid_request_error"]).optional(),
-  code: subscriptionQuotaCode.shape.code,
-  message: z.string().optional(),
-  param: z.string().nullable().optional(),
-  sequence_number: z.number().int().nonnegative().optional(),
-});
-const streamQuotaEnvelope = z.union([
-  streamQuotaError,
-  z.strictObject({
-    type: z.literal("error").optional(),
-    error: streamQuotaError,
-    sequence_number: z.number().int().nonnegative().optional(),
-  }),
-]);
-
-/** Bounds on a held subscription stream prefix before it is handed back. */
-const STREAM_ADMISSION_BYTES = 65_536;
-const STREAM_ADMISSION_MS = 30_000;
-
-/** Union branches contain structural errors too; never project input values. */
-function streamAdmissionIssues(
-  issues: z.core.$ZodIssue[],
-  depth = 0,
-): z.core.$ZodIssue[] {
-  return issues
-    .slice(0, 16)
-    .flatMap((issue) =>
-      issue.code === "invalid_union" && depth < 2
-        ? streamAdmissionIssues(
-            issue.errors.slice(0, 2).flatMap((branch) => branch.slice(0, 8)),
-            depth + 1,
-          )
-        : [issue],
-    )
-    .slice(0, 16);
-}
-
-function streamAdmissionDecision(
-  reason: string,
-  event?: string,
-  issues?: z.core.$ZodIssue[],
-) {
-  return {
-    reason,
-    event: event?.slice(0, 80),
-    issues: issues
-      ? streamAdmissionIssues(issues)
-          .sort((left, right) => right.path.length - left.path.length)
-          .slice(0, 4)
-          .map((issue) => ({
-            code: issue.code,
-            path: issue.path
-              .slice(0, 4)
-              .map((part) => String(part).slice(0, 40)),
-            keys:
-              issue.code === "unrecognized_keys"
-                ? issue.keys.slice(0, 4).map((key) => key.slice(0, 40))
-                : undefined,
-          }))
-      : undefined,
-  };
-}
-
-function streamAdmissionDiagnostic(
-  decision: ReturnType<typeof streamAdmissionDecision>,
-  started: number,
-  heldBytes: number,
-) {
-  const description = {
-    reason: decision.reason,
-    event: decision.event,
-    streamRequested: true,
-    elapsedMs: Date.now() - started,
-    inspectedBytes: heldBytes,
-    issues: decision.issues,
-  };
-  const serialize = () =>
-    `Subscription stream admission: ${JSON.stringify(description)}`;
-  let diagnostic = serialize();
-  // Keep required evidence and valid JSON; escaped structural keys consume
-  // bytes too. The separator belongs to the same 2 KiB allowance.
-  while (
-    new TextEncoder().encode(diagnostic).byteLength > 2_047 &&
-    description.issues?.length
-  ) {
-    description.issues.pop();
-    diagnostic = serialize();
-  }
-  return diagnostic;
-}
-
-/**
- * Holds a requested subscription stream until its first event that is not
- * pre-output metadata. Only a complete exact quota `error` there is
- * recoverable. Anything else — output, tools, reasoning, unknown or malformed
- * events, other errors, EOF, a read failure, or the byte/time bound — hands
- * back the held bytes unchanged ahead of the unread remainder, so a later
- * error stays the SDK's and is never replayed through a paid route.
- */
-async function admitSubscriptionStream(
-  response: Response,
-  signal: AbortSignal | undefined,
-): Promise<
-  { quota: GatewayResponseFailure } | { response: Response; diagnostic: string }
-> {
-  if (!response.body)
-    return {
-      response,
-      diagnostic: 'Subscription stream admission: {"reason":"no_body"}',
-    };
-  const started = Date.now();
-  let decision = streamAdmissionDecision("eof");
-  const reject = (
-    reason: string,
-    event?: string,
-    issues?: z.core.$ZodIssue[],
-  ) => {
-    if (replay) return;
-    replay = true;
-    decision = streamAdmissionDecision(reason, event, issues);
-  };
-  const reader = response.body.getReader();
-  const held: Uint8Array[] = [];
-  const prior = priorStreamEvents();
-  let heldBytes = 0;
-  let quota: GatewayResponseFailure | undefined;
-  let replay = false;
-  const feed = sseEventFeed(
-    (event) => {
-      if (replay || quota) return;
-      let metadata: unknown;
-      try {
-        metadata = JSON.parse(event.data);
-      } catch {
-        // SILENT: non-JSON SSE data passes through to the SDK.
-        metadata = undefined;
-      }
-      if (event.event === "error") {
-        const refusal = streamQuotaEnvelope.safeParse(metadata);
-        if (refusal.success) {
-          const error =
-            "error" in refusal.data ? refusal.data.error : refusal.data;
-          quota = prior.failure(response, "error", error);
-        } else reject("quota_schema", event.event, refusal.error.issues);
-        return;
-      }
-      const parsed = preOutputMetadata.safeParse(metadata);
-      if (parsed.success && event.event === parsed.data.type)
-        prior.record(parsed.data.type);
-      else
-        reject(
-          parsed.success ? "event_mismatch" : "metadata_schema",
-          event.event,
-          parsed.success ? undefined : parsed.error.issues,
-        );
-    },
-    () => {
-      reject("frame_overflow");
-    },
-  );
-  let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
-  let stop: (reason: "expired" | "aborted") => void = () => {};
-  const stopped = new Promise<"expired" | "aborted">((resolve) => {
-    stop = resolve;
-  });
-  const timer = setTimeout(() => stop("expired"), STREAM_ADMISSION_MS);
-  const onAbort = () => stop("aborted");
-  signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    signal?.throwIfAborted();
-    const decided = () => replay || quota !== undefined;
-    while (!decided() && heldBytes < STREAM_ADMISSION_BYTES) {
-      pending ??= reader.read();
-      const part = await Promise.race([pending, stopped]);
-      if (part === "aborted") {
-        signal?.throwIfAborted();
-        break;
-      }
-      if (part === "expired") {
-        reject("timeout");
-        break;
-      }
-      pending = undefined;
-      if (part.done) break;
-      held.push(part.value);
-      const inspect = part.value.subarray(
-        0,
-        STREAM_ADMISSION_BYTES - heldBytes,
-      );
-      heldBytes += inspect.byteLength;
-      feed(inspect);
-    }
-  } catch (error) {
-    if (signal?.aborted) {
-      await reader.cancel(signal.reason).catch(() => {
-        // SILENT: the caller's abort is the failure that matters.
-      });
-      throw error;
-    }
-    reject("read_failure");
-    // SILENT: a failed read reaches the SDK from the original reader below.
-    pending = undefined;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-  if (!quota && !replay && heldBytes >= STREAM_ADMISSION_BYTES)
-    reject("byte_limit");
-  if (quota && !replay) {
-    void reader.cancel().catch(() => {
-      // SILENT: cleanup cannot replace the recovered quota diagnostics.
-    });
-    return { quota };
-  }
-  const body = new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        const chunk = held.shift();
-        if (chunk) {
-          controller.enqueue(chunk);
-          return;
-        }
-        const part = await (pending ?? reader.read());
-        pending = undefined;
-        if (part.done) {
-          reader.releaseLock();
-          controller.close();
-        } else controller.enqueue(part.value);
-      },
-      async cancel(reason) {
-        await reader.cancel(reason);
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  return {
-    diagnostic: streamAdmissionDiagnostic(decision, started, heldBytes),
-    response: new Response(body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    }),
-  };
-}
-
-/**
- * The household's ChatGPT plan: null only when no plan is connected. A
- * connected plan calls `onSelected` before inference. Transport failures throw;
- * HTTP refusals retain their upstream status and body for routing and diagnostics.
- */
 export type ChatGptInference = (
   body: GatewayQuery,
   options?: {
@@ -934,8 +611,6 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
   chatGpt?: ChatGptInference;
   /** A disconnected subscription must wait instead of using a paid chat route. */
   subscriptionRequired?: boolean;
-  /** Explicit research fallback, allowed only with durable paid admission. */
-  subscriptionFallback?: "budgeted";
   /** Hosted tools can incur fees on a credit or plan route. */
   beforeHostedSearchRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /** Admission completes before each actual paid or synthetic-peer transmission. */
@@ -969,76 +644,8 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
   gateway: (request: GatewayFetchRequest) => Promise<Response>;
 }
 
-async function routeSubscriptionResponse(
-  subscription: Response,
-  routes: GatewayFetchRoutes,
-  request: GatewayFetchRequest,
-  budgetedFallback: boolean,
-  streamRequested: boolean,
-): Promise<Response | null> {
-  if (budgetedFallback && subscription.ok && streamRequested) {
-    const admitted = await admitSubscriptionStream(
-      subscription,
-      request.signal,
-    );
-    if ("response" in admitted)
-      return observeGatewayResponse(
-        admitted.response,
-        {
-          ...routes,
-          onErrorResponse: routes.onErrorResponse
-            ? (failure) =>
-                routes.onErrorResponse?.({
-                  ...failure,
-                  body: `${failure.body}\n${admitted.diagnostic}`,
-                })
-            : undefined,
-        },
-        true,
-      );
-    reportResponse(subscription, routes);
-    routes.onErrorResponse?.(admitted.quota);
-    routes.onRecoveredErrorResponse?.(admitted.quota);
-  } else {
-    const recover =
-      budgetedFallback && (await isSubscriptionRefusal(subscription));
-    const observedSubscription = await observeGatewayResponse(
-      subscription,
-      {
-        ...routes,
-        onErrorResponse: (failure) => {
-          routes.onErrorResponse?.(failure);
-          if (recover) routes.onRecoveredErrorResponse?.(failure);
-        },
-      },
-      streamRequested,
-    );
-    if (!recover) return observedSubscription;
-    await subscription.body?.cancel();
-  }
-  return null;
-}
-
-/**
- * A `fetch` any provider SDK can be handed: the test peer when the harness
- * supplies one, else the connected ChatGPT plan for Responses calls, else the
- * gateway. Explicit budgeted fallback may replay a definitive plan refusal —
- * a complete HTTP quota 429 or unsupported-capability 400, or a requested
- * stream's quota `error` before any output ({@link admitSubscriptionStream}) —
- * only after durable paid admission. Every received
- * response is reported to observers. Streaming bytes pass through unchanged;
- * passive error observation never authorizes replay.
- */
+/** Routes one funding attempt and reports its response to the model owner. */
 export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
-  const budgetedFallback =
-    routes.funding === undefined &&
-    routes.subscriptionFallback === "budgeted" &&
-    routes.beforePaidRequest !== undefined;
-  const requireSubscription = routes.funding
-    ? routes.funding === "subscription"
-    : (routes.subscriptionRequired ||
-        routes.subscriptionFallback === "budgeted") &&
-      !budgetedFallback;
   return async (input, init) => {
     if (input instanceof Request) {
       const source = new Request(input, init);
@@ -1141,16 +748,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         requestTimeoutMs: routes.requestTimeoutMs,
         onSelected: () => routes.onTransport?.("chatgpt"),
       });
-      if (subscription) {
-        const result = await routeSubscriptionResponse(
-          subscription,
-          routes,
-          request,
-          budgetedFallback,
-          await streamRequested(),
-        );
-        if (result) return result;
-      }
+      if (subscription) return observe(subscription);
     }
     if (routes.funding === "subscription") {
       routes.onTransport?.("chatgpt");
@@ -1167,7 +765,8 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         ),
       );
     }
-    if (requireSubscription) throw new SubscriptionRequiredError();
+    if (!routes.funding && routes.subscriptionRequired)
+      throw new SubscriptionRequiredError();
     request.signal?.throwIfAborted();
     if (!isCreditFunding(routes.funding))
       await routes.beforePaidRequest?.(request);

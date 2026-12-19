@@ -165,8 +165,7 @@ export function planStructuredRun<T = unknown>(
       funded: {
         ...(ctx.planAndPaidOnly && { planAndPaidOnly: true }),
         funding: ctx.funding,
-        paid:
-          !ctx.subscriptionRequired || ctx.subscriptionFallback === "budgeted",
+        paid: !ctx.subscriptionRequired,
       },
     }),
     call: {
@@ -178,7 +177,6 @@ export function planStructuredRun<T = unknown>(
       flex: !ctx.interactive,
       requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
       subscriptionRequired: ctx.subscriptionRequired,
-      subscriptionFallback: ctx.subscriptionFallback,
       beforePaidRequest: ctx.beforePaidRequest,
       beforePlanRequest: withPlanAvailability(
         ctx.db,
@@ -866,11 +864,6 @@ async function structuredFeature<T>(
       ...plan.call,
       onErrorResponse: (failure) => {
         responseFailure = failure;
-      },
-      onRecoveredErrorResponse: (failure) => {
-        recoveredFailures.push(failure);
-        responseFailure = undefined;
-        responseWire = undefined;
       },
       onResponse: (info, wire) => {
         gateway = info;
