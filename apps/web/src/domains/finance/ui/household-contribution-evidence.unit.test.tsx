@@ -223,7 +223,7 @@ describe("ContributionTermEvidenceTable", () => {
     expect(onLoadMore).toHaveBeenCalledTimes(1);
   });
 
-  it("renders transfer evidence with counterparty links and one-sided warning", () => {
+  it("renders transfer evidence with counterparty links and single-leg badge", () => {
     harness = createBrowserTestHarness();
 
     render(

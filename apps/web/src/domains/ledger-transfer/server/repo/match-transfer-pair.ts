@@ -6,7 +6,10 @@ import {
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
-import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
+import {
+  isTransferPairKind,
+  TRANSFER_WINDOW_DAYS,
+} from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
@@ -33,8 +36,6 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-
-const TRANSFER_WINDOW_DAYS = 5;
 
 /** Automated proof tiers a matched opposite leg firms up to `proven`. */
 const PROMOTABLE_PROOF_TIERS = ["inferred", "assumed"] as const;

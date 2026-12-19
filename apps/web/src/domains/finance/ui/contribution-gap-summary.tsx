@@ -1,6 +1,7 @@
-import type {
-  HouseholdContributionGapCode,
-  HouseholdContributionGapOut,
+import {
+  type HouseholdContributionGapCode,
+  type HouseholdContributionGapOut,
+  isInformationalContributionGapCode,
 } from "@cubby/schemas/household-contribution";
 import { contributionGapLabels } from "@cubby/schemas/household-contribution-labels";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -21,11 +22,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { ContributionGapsTable } from "./household-contribution-format";
 
-const INFORMATIONAL_GAP_CODES = new Set<HouseholdContributionGapCode>([
-  "beneficiary_assumed_household",
-  "funder_not_yet_paid",
-]);
-
 const GAP_GUIDANCE: Record<HouseholdContributionGapCode, string> = {
   missing_beneficiaries: "Assign who benefited from these expenses.",
   missing_funders: "Record which party or account originally paid.",
@@ -33,7 +29,9 @@ const GAP_GUIDANCE: Record<HouseholdContributionGapCode, string> = {
   partial_funders: "Complete the remaining original funding split.",
   unpriced_expense: "Add a cost so these expenses count in totals.",
   transfer_evidence_one_sided:
-    "Link the matching bank transaction on the other side of the transfer.",
+    "Matching unlinked bank transaction found — link it to complete the transfer.",
+  transfer_evidence_single_account:
+    "Recorded from one tracked account with no matching leg in Cubby (for example, direct payroll deposits or external brokerages).",
   beneficiary_assumed_household:
     "Defaulted to household because no explicit beneficiary was recorded.",
   funder_account_unowned:
@@ -89,7 +87,7 @@ export function groupContributionGaps(
 
   const groups: ContributionGapGroup[] = [];
   for (const [code, bucket] of byCode) {
-    const actionable = !INFORMATIONAL_GAP_CODES.has(code);
+    const actionable = !isInformationalContributionGapCode(code);
     groups.push({
       code,
       label: contributionGapLabels[code],
@@ -193,7 +191,10 @@ function ContributionGapSummary({
         const visibleItems = group.items.slice(0, limit);
         const remaining = group.items.length - visibleItems.length;
         const recordNoun =
-          group.code === "transfer_evidence_one_sided" ? "transfer" : "expense";
+          group.code === "transfer_evidence_one_sided" ||
+          group.code === "transfer_evidence_single_account"
+            ? "transfer"
+            : "expense";
 
         return (
           <div key={group.code} className="min-w-0">
@@ -288,6 +289,18 @@ function ContributionGapSummary({
                     className="text-xs font-medium text-link hover:underline"
                   >
                     Open expenses ›
+                  </Link>
+                ) : group.code === "transfer_evidence_single_account" ? (
+                  <Link
+                    to="/ledger-transfers"
+                    search={{
+                      ...(since ? { dateFrom: since } : {}),
+                      ...(asOf ? { dateTo: asOf } : {}),
+                      view: "table",
+                    }}
+                    className="text-xs font-medium text-link hover:underline"
+                  >
+                    Open all transfers ›
                   </Link>
                 ) : null}
               </div>

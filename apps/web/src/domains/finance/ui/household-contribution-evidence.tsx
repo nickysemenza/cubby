@@ -311,7 +311,7 @@ export function ContributionTermEvidenceTable({
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {row.evidenceCount === 1 ? (
-                      <Badge variant="warning" size="xs">
+                      <Badge variant="secondary" size="xs">
                         1 leg
                       </Badge>
                     ) : (

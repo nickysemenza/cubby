@@ -15,7 +15,7 @@ export const householdContributionContract = defineContract(
     ledger: query({
       readPolicy: "strong",
       description:
-        "The household-wide contribution ledger as of a date (today when omitted). Positions include Expenses and Ledger Transfers dated through that day; evidence-gap counts describe currently attached Financial Transaction evidence. Never records attribution, transfers, or evidence.",
+        "The household-wide contribution ledger as of a date (today when omitted). Positions include Expenses and Ledger Transfers dated through that day; transfer_evidence_one_sided names one-legged transfers with an eligible unlinked counterpart in Cubby, while transfer_evidence_single_account aggregates single-account transfers with no tracked counterpart. Never records attribution, transfers, or evidence.",
       input: householdContributionLedgerInput,
       output: householdContributionLedgerOut,
     }),

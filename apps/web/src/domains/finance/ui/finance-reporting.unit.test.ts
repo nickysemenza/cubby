@@ -135,6 +135,41 @@ describe("contributions reporting helpers", () => {
       hasExpandableRecords: false,
     });
   });
+
+  it("keeps linkable one-sided transfers actionable while aggregating single-account transfers as status", () => {
+    const groups = groupContributionGaps([
+      {
+        code: "transfer_evidence_single_account",
+        amount: 600,
+        count: 3,
+        targetIds: [],
+      },
+      {
+        code: "transfer_evidence_one_sided",
+        amount: 250,
+        targetIds: [testShortcode("ledgerTransfer", "LTR-2A3B")],
+        date: "2030-03-10",
+      },
+    ]);
+    expect(groups.map((g) => g.code)).toEqual([
+      "transfer_evidence_one_sided",
+      "transfer_evidence_single_account",
+    ]);
+    expect(groups[0]).toMatchObject({
+      code: "transfer_evidence_one_sided",
+      actionable: true,
+      recordCount: 1,
+      totalAmount: 250,
+      hasExpandableRecords: true,
+    });
+    expect(groups[1]).toMatchObject({
+      code: "transfer_evidence_single_account",
+      actionable: false,
+      recordCount: 3,
+      totalAmount: 600,
+      hasExpandableRecords: false,
+    });
+  });
 });
 
 describe("spending reporting helpers", () => {

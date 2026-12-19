@@ -162,6 +162,18 @@ describe("ledger contracts", () => {
         ],
       }).success,
     ).toBe(false);
+    expect(
+      projectContributionOut.safeParse({
+        ...report,
+        gaps: [
+          {
+            code: "transfer_evidence_single_account",
+            count: 2,
+            targetIds: [],
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });
 

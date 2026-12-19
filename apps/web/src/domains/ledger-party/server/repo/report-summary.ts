@@ -1,4 +1,5 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
+import { isInformationalContributionGapCode } from "@cubby/schemas/household-contribution";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
@@ -53,7 +54,9 @@ export async function partyContributionSummary(
       kind: "note",
       text: "Advisory contribution context, not a debt or a request to settle.",
     },
-    ...(ledger.gaps.length || ledger.gapsTruncated
+    ...(ledger.gaps.some(
+      (gap) => !isInformationalContributionGapCode(gap.code),
+    ) || ledger.gapsTruncated
       ? [
           {
             kind: "note" as const,
