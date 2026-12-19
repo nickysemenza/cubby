@@ -16,6 +16,12 @@ export interface CategoryCellMetric {
   netCents: number;
   count: number;
   unpricedCount: number;
+  /** Expenses whose leaf ProductCategory's configured SPC matches the booked column. */
+  matchedCount: number;
+  /** Expenses whose leaf ProductCategory has a configured SPC that differs from the booked column. */
+  divergedCount: number;
+  /** Expenses whose leaf ProductCategory has no configured SPC (unmapped/blocked). */
+  unmappedCount: number;
 }
 
 function addMetric(
@@ -28,6 +34,9 @@ function addMetric(
     existing.netCents += delta.netCents;
     existing.count += delta.count;
     existing.unpricedCount += delta.unpricedCount;
+    existing.matchedCount += delta.matchedCount;
+    existing.divergedCount += delta.divergedCount;
+    existing.unmappedCount += delta.unmappedCount;
   } else {
     target.set(key, { ...delta });
   }
@@ -45,6 +54,169 @@ function addNestedMetric(
     outer.set(outerKey, inner);
   }
   addMetric(inner, innerKey, delta);
+}
+
+interface AnalyzeCellLike {
+  rowKey: string;
+  columnKey?: string | null;
+  current: {
+    net: number;
+    count: number;
+    unpricedCount: number;
+  };
+}
+
+interface RollupProductNode {
+  id: string;
+  parentId?: string | null;
+  effectiveSpendingCategoryId: string | null;
+}
+
+interface RollupSpendingNode {
+  id: string;
+  parentId?: string | null;
+}
+
+export function rollupCategoryMatrixCells(input: {
+  products: ReadonlyMap<string, RollupProductNode>;
+  spendings: ReadonlyMap<string, RollupSpendingNode>;
+  cells: readonly AnalyzeCellLike[];
+  isSpendingDescendant: (
+    id: string | null | undefined,
+    ancestorId: string,
+  ) => boolean;
+  spendingRootOf: (id: string) => string;
+}) {
+  const { products, spendings, cells, isSpendingDescendant, spendingRootOf } =
+    input;
+  const productSubtreeMetrics = new Map<string, CategoryCellMetric>();
+  const splitsByProduct = new Map<string, Map<string, CategoryCellMetric>>();
+  const rootSplitsByProduct = new Map<
+    string,
+    Map<string, CategoryCellMetric>
+  >();
+  const spendingColumnTotals = new Map<string, CategoryCellMetric>();
+  const spendingRootTotals = new Map<string, CategoryCellMetric>();
+
+  for (const cell of cells) {
+    if (cell.rowKey.startsWith("__") || !products.has(cell.rowKey)) continue;
+    const rawCol = cell.columnKey;
+    const isLiveSpc = Boolean(rawCol && spendings.has(rawCol));
+    const colKey = isLiveSpc ? (rawCol as string) : UNCATEGORIZED_SPENDING_KEY;
+    const rootKey = isLiveSpc
+      ? spendingRootOf(rawCol as string)
+      : UNCATEGORIZED_SPENDING_KEY;
+    const leafEffSpcId =
+      products.get(cell.rowKey)?.effectiveSpendingCategoryId ?? null;
+    const isLeafMatch = Boolean(
+      isLiveSpc &&
+      leafEffSpcId &&
+      (isSpendingDescendant(colKey, leafEffSpcId) ||
+        isSpendingDescendant(leafEffSpcId, colKey)),
+    );
+
+    const delta: CategoryCellMetric = {
+      netCents: Math.round(cell.current.net * 100),
+      count: cell.current.count,
+      unpricedCount: cell.current.unpricedCount,
+      matchedCount: isLeafMatch ? cell.current.count : 0,
+      divergedCount: !isLeafMatch && leafEffSpcId ? cell.current.count : 0,
+      unmappedCount: !leafEffSpcId ? cell.current.count : 0,
+    };
+
+    addMetric(spendingColumnTotals, colKey, delta);
+    addMetric(spendingRootTotals, rootKey, delta);
+
+    const seenCat = new Set<string>();
+    let catCursor: string | null | undefined = cell.rowKey;
+    while (catCursor && !seenCat.has(catCursor)) {
+      seenCat.add(catCursor);
+      addMetric(productSubtreeMetrics, catCursor, delta);
+      addNestedMetric(splitsByProduct, catCursor, colKey, delta);
+      addNestedMetric(rootSplitsByProduct, catCursor, rootKey, delta);
+      if (isLiveSpc) {
+        const seenSpc = new Set<string>([colKey]);
+        let spcParent = spendings.get(colKey)?.parentId;
+        while (spcParent && !seenSpc.has(spcParent)) {
+          seenSpc.add(spcParent);
+          addNestedMetric(splitsByProduct, catCursor, spcParent, delta);
+          spcParent = spendings.get(spcParent)?.parentId;
+        }
+      }
+      catCursor = products.get(catCursor)?.parentId;
+    }
+  }
+
+  return {
+    productSubtreeMetrics,
+    splitsByProduct,
+    rootSplitsByProduct,
+    spendingColumnTotals,
+    spendingRootTotals,
+  };
+}
+
+function rollupSpendingSubtreeMetrics(
+  spendingById: ReadonlyMap<string, SpendingCategoryRow>,
+  cells: readonly AnalyzeCellLike[],
+) {
+  const spendingSubtreeMetrics = new Map<string, CategoryCellMetric>();
+  for (const cell of cells) {
+    if (!spendingById.has(cell.rowKey)) continue;
+    const delta: CategoryCellMetric = {
+      netCents: Math.round(cell.current.net * 100),
+      count: cell.current.count,
+      unpricedCount: cell.current.unpricedCount,
+      matchedCount: 0,
+      divergedCount: 0,
+      unmappedCount: 0,
+    };
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = cell.rowKey;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      addMetric(spendingSubtreeMetrics, cursor, delta);
+      cursor = spendingById.get(cursor)?.parentId;
+    }
+  }
+  return spendingSubtreeMetrics;
+}
+
+function computeMappedProductsBySpending(
+  spendingRows: readonly SpendingCategoryRow[],
+  productRows: readonly ProductCategoryRow[],
+  productById: ReadonlyMap<string, ProductCategoryRow>,
+  isSpendingDescendant: (
+    id: string | null | undefined,
+    ancestorId: string,
+  ) => boolean,
+) {
+  const mappedCatRootsBySpending = new Map<
+    string,
+    ProductCategoryShortcode[]
+  >();
+  const productCountBySpending = new Map<string, number>();
+
+  for (const spc of spendingRows) {
+    const roots: ProductCategoryShortcode[] = [];
+    let totalProducts = 0;
+    for (const cat of productRows) {
+      const effSpcId = cat.spendingCategoryMapping?.category?.id;
+      if (!effSpcId || !isSpendingDescendant(effSpcId, spc.id)) continue;
+      const parentEffSpcId = cat.parentId
+        ? productById.get(cat.parentId)?.spendingCategoryMapping?.category?.id
+        : null;
+      if (parentEffSpcId && isSpendingDescendant(parentEffSpcId, spc.id)) {
+        continue;
+      }
+      roots.push(cat.id);
+      totalProducts += fieldValueOf(cat.fields.productCount) ?? 0;
+    }
+    mappedCatRootsBySpending.set(spc.id, roots);
+    productCountBySpending.set(spc.id, totalProducts);
+  }
+
+  return { mappedCatRootsBySpending, productCountBySpending };
 }
 
 /**
@@ -132,126 +304,54 @@ export function useCategoryWorkspaceData() {
       .filter((row) => !row.parentId || !spendingById.has(row.parentId))
       .toSorted((a, b) => a.name.localeCompare(b.name));
 
-    const productSubtreeMetrics = new Map<string, CategoryCellMetric>();
-    const spendingSubtreeMetrics = new Map<string, CategoryCellMetric>();
-    /** Subtree-rolled `CAT- -> (SPC- -> metric)` allocation map. */
-    const splitsByProduct = new Map<string, Map<string, CategoryCellMetric>>();
-    /** Subtree-rolled `CAT- -> (root SPC- -> metric)` allocation map. */
-    const rootSplitsByProduct = new Map<
-      string,
-      Map<string, CategoryCellMetric>
-    >();
-    const spendingColumnTotals = new Map<string, CategoryCellMetric>();
-    const spendingRootTotals = new Map<string, CategoryCellMetric>();
+    const spendingSubtreeMetrics =
+      spendingRollupQuery.data?.status === "ready"
+        ? rollupSpendingSubtreeMetrics(
+            spendingById,
+            spendingRollupQuery.data.cells,
+          )
+        : new Map<string, CategoryCellMetric>();
 
-    if (spendingRollupQuery.data?.status === "ready") {
-      for (const cell of spendingRollupQuery.data.cells) {
-        if (!spendingById.has(cell.rowKey)) continue;
-        const delta: CategoryCellMetric = {
-          netCents: Math.round(cell.current.net * 100),
-          count: cell.current.count,
-          unpricedCount: cell.current.unpricedCount,
-        };
-        const seen = new Set<string>();
-        let cursor: string | null | undefined = cell.rowKey;
-        while (cursor && !seen.has(cursor)) {
-          seen.add(cursor);
-          addMetric(spendingSubtreeMetrics, cursor, delta);
-          cursor = spendingById.get(cursor)?.parentId;
-        }
-      }
-    }
+    const rollupProducts = new Map<string, RollupProductNode>(
+      productRows.map((row) => [
+        row.id,
+        {
+          id: row.id,
+          parentId: row.parentId ?? null,
+          effectiveSpendingCategoryId:
+            row.spendingCategoryMapping?.category?.id ?? null,
+        },
+      ]),
+    );
 
-    if (matrixQuery.data?.status === "ready") {
-      for (const cell of matrixQuery.data.cells) {
-        if (cell.rowKey.startsWith("__") || !productById.has(cell.rowKey))
-          continue;
-        const rawCol = cell.columnKey;
-        const isLiveSpc = Boolean(rawCol && spendingById.has(rawCol));
-        const colKey = isLiveSpc
-          ? (rawCol as string)
-          : UNCATEGORIZED_SPENDING_KEY;
-        const rootKey = isLiveSpc
-          ? spendingRootOf(rawCol as string)
-          : UNCATEGORIZED_SPENDING_KEY;
+    const {
+      productSubtreeMetrics,
+      splitsByProduct,
+      rootSplitsByProduct,
+      spendingColumnTotals,
+      spendingRootTotals,
+    } = rollupCategoryMatrixCells({
+      products: rollupProducts,
+      spendings: spendingById,
+      cells: matrixQuery.data?.status === "ready" ? matrixQuery.data.cells : [],
+      isSpendingDescendant,
+      spendingRootOf,
+    });
 
-        const delta: CategoryCellMetric = {
-          netCents: Math.round(cell.current.net * 100),
-          count: cell.current.count,
-          unpricedCount: cell.current.unpricedCount,
-        };
+    const { mappedCatRootsBySpending, productCountBySpending } =
+      computeMappedProductsBySpending(
+        spendingRows,
+        productRows,
+        productById,
+        isSpendingDescendant,
+      );
 
-        addMetric(spendingColumnTotals, colKey, delta);
-        addMetric(spendingRootTotals, rootKey, delta);
-
-        // Roll up each leaf CAT- allocation through its CAT- ancestors.
-        const seenCat = new Set<string>();
-        let catCursor: string | null | undefined = cell.rowKey;
-        while (catCursor && !seenCat.has(catCursor)) {
-          seenCat.add(catCursor);
-          addMetric(productSubtreeMetrics, catCursor, delta);
-          addNestedMetric(splitsByProduct, catCursor, colKey, delta);
-          addNestedMetric(rootSplitsByProduct, catCursor, rootKey, delta);
-          // Also roll into intermediate SPC ancestors for `splitsByProduct`.
-          if (isLiveSpc) {
-            const seenSpc = new Set<string>([colKey]);
-            let spcParent = spendingById.get(colKey)?.parentId;
-            while (spcParent && !seenSpc.has(spcParent)) {
-              seenSpc.add(spcParent);
-              addNestedMetric(splitsByProduct, catCursor, spcParent, delta);
-              spcParent = spendingById.get(spcParent)?.parentId;
-            }
-          }
-          catCursor = productById.get(catCursor)?.parentId;
-        }
-      }
-    }
-
-    // For each SPC-, find the top-most mapped CAT- branches whose effective
-    // spending category lands inside that SPC- subtree (for product counts & drill).
-    const mappedCatRootsBySpending = new Map<
-      string,
-      ProductCategoryShortcode[]
-    >();
-    const productCountBySpending = new Map<string, number>();
-
-    for (const spc of spendingRows) {
-      const roots: ProductCategoryShortcode[] = [];
-      let totalProducts = 0;
-      for (const cat of productRows) {
-        const effSpcId = cat.spendingCategoryMapping?.category?.id;
-        if (!effSpcId || !isSpendingDescendant(effSpcId, spc.id)) continue;
-        const parentEffSpcId = cat.parentId
-          ? productById.get(cat.parentId)?.spendingCategoryMapping?.category?.id
-          : null;
-        if (parentEffSpcId && isSpendingDescendant(parentEffSpcId, spc.id)) {
-          continue;
-        }
-        roots.push(cat.id);
-        totalProducts += fieldValueOf(cat.fields.productCount) ?? 0;
-      }
-      mappedCatRootsBySpending.set(spc.id, roots);
-      productCountBySpending.set(spc.id, totalProducts);
-    }
-
-    /** Direct or inherited effective SPC differs from where actual spend landed. */
+    /** Direct or descendant spend landed in a different SPC than its configured mapping. */
     const hasSpendDivergence = (catId: string): boolean => {
-      const cat = productById.get(catId);
-      const effSpcId = cat?.spendingCategoryMapping?.category?.id ?? null;
       const splits = splitsByProduct.get(catId);
       if (!splits) return false;
-      for (const [colKey, metric] of splits.entries()) {
-        if (metric.netCents === 0 && metric.count === 0) continue;
-        if (colKey === UNCATEGORIZED_SPENDING_KEY) {
-          if (effSpcId) return true;
-          continue;
-        }
-        // Check leaf/booked columns only (skip rolled-up ancestors of the mapped SPC).
-        if (!effSpcId) continue;
-        const matches =
-          isSpendingDescendant(colKey, effSpcId) ||
-          isSpendingDescendant(effSpcId, colKey);
-        if (!matches) return true;
+      for (const metric of splits.values()) {
+        if (metric.divergedCount > 0) return true;
       }
       return false;
     };

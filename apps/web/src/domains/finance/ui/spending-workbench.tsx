@@ -13,7 +13,7 @@ import type { ExpenseFlowSankeyInput } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
 import { MoneyFlowSankey } from "~/domains/expense/ui/charts/money-flow-sankey";
 import { FinanceAnomalies } from "~/domains/finance/ui/finance-anomalies";
@@ -1479,9 +1479,12 @@ export function SpendingWorkbench({
                     inspectSeries(s, vendorsQuery.data, scopeFilters)
                   }
                 />
-                <SpendingAttributionMatrix
+                <AttributionMatrixWithSlice
+                  scopeKey={`vendor:${dateFrom}:${dateTo}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
+                  requestFilters={scopeFilters}
+                  scopeLabel={attributionLabel}
                   title={`Vendor × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
-                  subtitle="Top vendors broken down by party · click any cell to inspect exact expenses"
+                  subtitle="Top vendors broken down by party · click any cell to inspect expenses below"
                   rowLabel="Vendor"
                   data={vendorMatrixQuery.data}
                   isLoading={vendorMatrixQuery.isLoading}
@@ -1489,7 +1492,7 @@ export function SpendingWorkbench({
                   selectedParties={selectedParties}
                   effectiveHouseholdSplit={effectiveHouseholdSplit}
                   authoritativePartyTotals={authoritativePartyTotals}
-                  onInspectSeries={(s, queryData) =>
+                  onInspectInDrawer={(s, queryData) =>
                     inspectSeries(s, queryData, scopeFilters)
                   }
                   onSoloParty={soloPartyKey}
@@ -1518,9 +1521,12 @@ export function SpendingWorkbench({
                     inspectSeries(s, projectsQuery.data, scopeFilters)
                   }
                 />
-                <SpendingAttributionMatrix
+                <AttributionMatrixWithSlice
+                  scopeKey={`project:${dateFrom}:${dateTo}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
+                  requestFilters={scopeFilters}
+                  scopeLabel={attributionLabel}
                   title={`Project × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
-                  subtitle="Allocated project spend broken down by party · click any cell to inspect"
+                  subtitle="Allocated project spend broken down by party · click any cell to inspect expenses below"
                   rowLabel="Project"
                   data={projectMatrixQuery.data}
                   isLoading={projectMatrixQuery.isLoading}
@@ -1528,7 +1534,7 @@ export function SpendingWorkbench({
                   selectedParties={selectedParties}
                   effectiveHouseholdSplit={effectiveHouseholdSplit}
                   authoritativePartyTotals={authoritativePartyTotals}
-                  onInspectSeries={(s, queryData) =>
+                  onInspectInDrawer={(s, queryData) =>
                     inspectSeries(s, queryData, scopeFilters)
                   }
                   onSoloParty={soloPartyKey}
@@ -1595,6 +1601,89 @@ export function SpendingWorkbench({
         </Stack>
       </SeriesCursorProvider>
     </PlotEvidenceInspector>
+  );
+}
+
+function AttributionMatrixWithSlice({
+  scopeKey,
+  requestFilters,
+  scopeLabel,
+  onInspectInDrawer,
+  ...matrixProps
+}: Omit<
+  ComponentProps<typeof SpendingAttributionMatrix>,
+  "onInspectSeries" | "selectedSeriesKey"
+> & {
+  scopeKey: string;
+  requestFilters: PlotSeriesRequest["filters"];
+  scopeLabel?: string;
+  onInspectInDrawer: (
+    series: PlotSeriesOut,
+    queryData: PlotQueryOutput,
+  ) => void;
+}) {
+  const [slice, setSlice] = useState<{
+    scopeKey: string;
+    selection: PlotEvidenceSelection;
+  } | null>(null);
+  const activeSelection = slice?.scopeKey === scopeKey ? slice.selection : null;
+
+  const handleSelect = (series: PlotSeriesOut, queryData: PlotQueryOutput) => {
+    setSlice((current) => {
+      if (
+        current?.scopeKey === scopeKey &&
+        current.selection.series.id === series.id
+      ) {
+        return null;
+      }
+      return {
+        scopeKey,
+        selection: {
+          series,
+          bucket: null,
+          value: series.total,
+          range: { start: queryData.dateFrom, end: queryData.dateTo },
+          windowRange: { start: queryData.dateFrom, end: queryData.dateTo },
+          granularity: queryData.granularity,
+          siblingSeries: queryData.series,
+          requestFilters,
+        },
+      };
+    });
+  };
+
+  const queryData = matrixProps.data;
+
+  return (
+    <Stack gap="sm">
+      <SpendingAttributionMatrix
+        {...matrixProps}
+        onInspectSeries={handleSelect}
+        selectedSeriesKey={activeSelection?.series.id ?? null}
+      />
+      {activeSelection ? (
+        <PlotEvidenceSlice
+          key={activeSelection.series.id}
+          selection={activeSelection}
+          scopeLabel={scopeLabel}
+          onClose={() => setSlice(null)}
+          actions={
+            queryData ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  onInspectInDrawer(activeSelection.series, queryData)
+                }
+              >
+                Open in side inspector
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+    </Stack>
   );
 }
 
@@ -1680,40 +1769,7 @@ function SpendingCategoriesTab({
   onOpenLedger: (filter: Record<string, string>) => void;
 }) {
   const memberCount = parties.filter((p) => p.kind === "member").length;
-  const [matrixSlice, setMatrixSlice] = useState<{
-    scopeKey: string;
-    selection: PlotEvidenceSelection;
-  } | null>(null);
-  const matrixScopeKey = `${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`;
-  const activeMatrixSelection =
-    matrixSlice?.scopeKey === matrixScopeKey ? matrixSlice.selection : null;
-
-  const handleMatrixSelect = (
-    series: PlotSeriesOut,
-    queryData: PlotQueryOutput,
-  ) => {
-    setMatrixSlice((current) => {
-      if (
-        current?.scopeKey === matrixScopeKey &&
-        current.selection.series.id === series.id
-      ) {
-        return null;
-      }
-      return {
-        scopeKey: matrixScopeKey,
-        selection: {
-          series,
-          bucket: null,
-          value: series.total,
-          range: { start: queryData.dateFrom, end: queryData.dateTo },
-          windowRange: { start: queryData.dateFrom, end: queryData.dateTo },
-          granularity: queryData.granularity,
-          siblingSeries: queryData.series,
-          requestFilters: categoryFilters,
-        },
-      };
-    });
-  };
+  const matrixScopeKey = `category:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`;
   const splitPhrase = memberCount === 2 ? "50/50" : "evenly";
   const heroTitle =
     splitMode === "party"
@@ -1771,58 +1827,33 @@ function SpendingCategoriesTab({
       ) : null}
 
       {categoryTableLens === "matrix" ? (
-        <Stack gap="sm">
-          <SpendingAttributionMatrix
-            title={
-              parentCode
-                ? `${parentLabel ?? "Subcategory"} × ${role === "funder" ? "Funder" : "Attribution"} matrix`
-                : `Category × ${role === "funder" ? "Funder" : "Attribution"} matrix`
-            }
-            subtitle={
-              effectiveHouseholdSplit
-                ? "Household shares split evenly across members · click any cell to inspect expenses below"
-                : "Click any party cell to inspect expenses below · click a category to drill into subcategories"
-            }
-            rowLabel={parentCode ? "Subcategory" : "Category"}
-            data={categoryMatrixData}
-            isLoading={categoryMatrixLoading}
-            parties={parties}
-            selectedParties={selectedParties}
-            effectiveHouseholdSplit={effectiveHouseholdSplit}
-            authoritativePartyTotals={authoritativePartyTotals}
-            headerExtra={lensControl}
-            canDrillRow={canDrill}
-            onDrillRow={onDrill}
-            onInspectSeries={handleMatrixSelect}
-            onSoloParty={onSoloParty}
-            selectedSeriesKey={activeMatrixSelection?.series.id ?? null}
-          />
-          {activeMatrixSelection ? (
-            <PlotEvidenceSlice
-              key={activeMatrixSelection.series.id}
-              selection={activeMatrixSelection}
-              scopeLabel={scopeLabel}
-              onClose={() => setMatrixSlice(null)}
-              actions={
-                categoryMatrixData ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      onInspectMatrix(
-                        activeMatrixSelection.series,
-                        categoryMatrixData,
-                      )
-                    }
-                  >
-                    Open in side inspector
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : null}
-        </Stack>
+        <AttributionMatrixWithSlice
+          scopeKey={matrixScopeKey}
+          requestFilters={categoryFilters}
+          scopeLabel={scopeLabel}
+          title={
+            parentCode
+              ? `${parentLabel ?? "Subcategory"} × ${role === "funder" ? "Funder" : "Attribution"} matrix`
+              : `Category × ${role === "funder" ? "Funder" : "Attribution"} matrix`
+          }
+          subtitle={
+            effectiveHouseholdSplit
+              ? "Household shares split evenly across members · click any cell to inspect expenses below"
+              : "Click any party cell to inspect expenses below · click a category to drill into subcategories"
+          }
+          rowLabel={parentCode ? "Subcategory" : "Category"}
+          data={categoryMatrixData}
+          isLoading={categoryMatrixLoading}
+          parties={parties}
+          selectedParties={selectedParties}
+          effectiveHouseholdSplit={effectiveHouseholdSplit}
+          authoritativePartyTotals={authoritativePartyTotals}
+          headerExtra={lensControl}
+          canDrillRow={canDrill}
+          onDrillRow={onDrill}
+          onInspectInDrawer={onInspectMatrix}
+          onSoloParty={onSoloParty}
+        />
       ) : categorySeries.length > 0 ? (
         <SpendingCategoryTable
           series={categorySeries}
