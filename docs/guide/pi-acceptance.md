@@ -901,6 +901,13 @@ in 31.9 seconds. With guidance to search across line breaks and retain
 adjacent values, two trials passed in 15.3 and 15.6 seconds. Each used
 one script and read each receipt once.
 
+A plain text receipt can repeat the HTML stylesheet before the first item.
+A script that prints the start of each receipt can exhaust its output
+budget before showing any payments. For the copied stylesheet fixture,
+check that direct and delegated repair reads keep the order, payment and
+refund together. Keep paginated reads byte-for-byte recoverable. Measure
+repeat reads separately from the reduction in text size.
+
 ### Mail links on a claimed original
 
 Check `known.linkablePurchaseIds` before proposing a link. An empty list
