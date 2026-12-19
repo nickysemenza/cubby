@@ -5,6 +5,7 @@ import {
   gatewayBaseURL,
   gatewayFetchThrough,
   isSubscriptionRefusal,
+  runProviderGateway,
 } from "./gateway-request";
 
 it("returns bounded error diagnostics without waiting for an open upstream body to end", async () => {
@@ -780,5 +781,91 @@ describe("flex service tier", () => {
     const { tiers, response } = send(first);
     expect(await (await response).text()).toBe(expected);
     expect(tiers).toEqual(["flex"]);
+  });
+});
+
+describe("runProviderGateway paid chat routing", () => {
+  const dispatch = (
+    provider: string,
+    endpoint: string,
+    model: string,
+    headers = new Headers(),
+  ) =>
+    runProviderGateway({
+      accountId: "example",
+      gatewayId: "cubby",
+      token: "example-token",
+      provider,
+      request: {
+        endpoint,
+        headers,
+        input: new URL(`${gatewayBaseURL(provider)}/${endpoint}`),
+        init: { method: "POST" },
+        signal: undefined,
+        query: async () => ({ model, messages: [] }),
+      },
+      controls: {
+        metadata: {
+          environment: "development",
+          feature: "synthetic",
+          operation: "route-test",
+        },
+      },
+      fetcher: async (input, init) => {
+        const sent = new Request(input, init);
+        return Response.json({
+          url: sent.url,
+          auth: sent.headers.get("authorization"),
+          gatewayAuth: sent.headers.get("cf-aig-authorization"),
+          body: await sent.json(),
+        });
+      },
+    });
+
+  it.each([
+    ["openai", "responses", "gpt-6.1-sol", "responses", "gpt-6.1-sol"],
+    [
+      "anthropic",
+      "v1/messages?beta=true",
+      "claude-sonnet-5-5",
+      "messages?beta=true",
+      "claude-sonnet-5.5",
+    ],
+  ])(
+    "translates %s %s to its registered paid path",
+    async (provider, endpoint, model, path, alias) => {
+      expect(await (await dispatch(provider, endpoint, model)).json()).toEqual({
+        url: `https://api.cloudflare.com/client/v4/accounts/example/ai/v1/${path}`,
+        auth: "Bearer example-token",
+        gatewayAuth: null,
+        body: { model: `${provider}/${alias}`, messages: [] },
+      });
+    },
+  );
+
+  it.each([
+    ["cf-aig-byok-alias", "custom"],
+    ["cf-aig-no-wholesale", "true"],
+  ])("keeps %s on the native gateway route", async (header, value) => {
+    const response = await dispatch(
+      "openai",
+      "responses",
+      "gpt-6.1-sol",
+      new Headers({ [header]: value }),
+    );
+    expect(await response.json()).toEqual({
+      url: "https://gateway.ai.cloudflare.com/v1/example/cubby/openai/responses",
+      auth: null,
+      gatewayAuth: "Bearer example-token",
+      body: { model: "gpt-6.1-sol", messages: [] },
+    });
+  });
+
+  it("rejects a paid route whose model belongs to another provider", async () => {
+    await expect(
+      dispatch("openai", "responses", "claude-sonnet-5-5"),
+    ).rejects.toThrow(
+      "Paid gateway model does not match its declared provider",
+    );
   });
 });

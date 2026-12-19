@@ -441,6 +441,45 @@ describe("inference funding", () => {
   it("recognizes subscription exhaustion without retrying the paid stage", () => {
     const body = '{"error":{"code":"usage_limit_reached"}}';
     expect(fundingRefused(429, body, "subscription")).toBe(true);
+    expect(fundingRefused(402, body, "subscription")).toBe(false);
     expect(fundingRefused(429, body, "paid")).toBe(false);
+  });
+
+  it.each([
+    [
+      "subscriber_credit",
+      400,
+      "Your credit balance is too low to access the Anthropic API.",
+    ],
+    ["openai_credit", 429, '{"error":{"code":"credit_balance_exhausted"}}'],
+    [
+      "google_credit",
+      402,
+      '{"error":{"message":"Your prepayment credits are depleted."}}',
+    ],
+  ] as const)(
+    "scopes %s refusals to their funding source",
+    (source, status, text) => {
+      for (const candidate of [
+        "subscriber_credit",
+        "openai_credit",
+        "google_credit",
+      ] as const) {
+        expect(fundingRefused(status, text, candidate)).toBe(
+          source === candidate,
+        );
+        expect(terminalRefused(text, candidate)).toBe(source === candidate);
+      }
+    },
+  );
+
+  it("preserves the local subscription refusal marker without a separate code", () => {
+    expect(
+      classifyFundingRefusal({
+        status: 429,
+        text: '{"error":{"type":"cubby_subscription_unavailable"}}',
+        funding: "subscription",
+      }),
+    ).toMatchObject({ kind: "plan_unsupported", local: true });
   });
 });

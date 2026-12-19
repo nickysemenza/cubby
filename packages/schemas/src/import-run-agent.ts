@@ -74,7 +74,7 @@ export type ImportRunAgentToolName =
 
 export type ImportRunAgentConfig = {
   /**
-   * Primary model, named by its tier (`CHAT_TIER_MODELS`): the funding ladder
+   * Primary model, named by its tier (`CHAT_PROVIDERS`): the funding ladder
    * answers with each source's model of that tier.
    */
   model: SupportedChatModel;

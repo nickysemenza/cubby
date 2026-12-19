@@ -65,7 +65,7 @@ type AiTier = ChatTier | "decision" | "extraction" | "embedding" | "reranker";
 /**
  * The model id each tier's features are stamped with. Chat tiers name their
  * OpenAI model; the funding ladder substitutes each route's model
- * (`CHAT_TIER_MODELS`).
+ * (`CHAT_PROVIDERS`).
  */
 export const MODEL_FOR_TIER = {
   fast: FAST_MODEL,
