@@ -17,6 +17,41 @@ export type EChartSpecialistKey =
   | "treemap"
   | "visualMap";
 
+const ALL_SPECIALIST_KEYS = [
+  "boxplot",
+  "calendar",
+  "custom",
+  "graphic",
+  "heatmap",
+  "labelLayout",
+  "legend",
+  "pie",
+  "sankey",
+  "sunburst",
+  "svg",
+  "tree",
+  "treemap",
+  "visualMap",
+] as const satisfies readonly EChartSpecialistKey[];
+
+/**
+ * Snapshot which specialist keys are already registered in `loader`.
+ * ECharts snapshots `dataProcessorFuncs` and `visualFuncs` inside `new Scheduler`
+ * at `echarts.init()` time, so an instance can only safely render specialist
+ * options whose modules were already registered before that instance was created.
+ */
+export function snapshotLoadedSpecialists(
+  loader: EChartSpecialistLoader,
+): ReadonlySet<EChartSpecialistKey> {
+  const loaded = new Set<EChartSpecialistKey>();
+  for (const key of ALL_SPECIALIST_KEYS) {
+    if (loader.hasLoaded([key])) {
+      loaded.add(key);
+    }
+  }
+  return loaded;
+}
+
 export type EChartsExtension = Parameters<typeof echarts.use>[0];
 
 export interface EChartSpecialistLoader {

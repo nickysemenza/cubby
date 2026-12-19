@@ -34,6 +34,8 @@ import { ChartRange } from "./chart-range";
 import {
   defaultEChartSpecialistLoader,
   detectEChartSpecialists,
+  snapshotLoadedSpecialists,
+  type EChartSpecialistKey,
   type EChartSpecialistLoader,
 } from "./echarts-specialists";
 import {
@@ -371,12 +373,15 @@ export default function EChartClient({
   const shouldObserve = deferOffscreen && supportsIO;
   const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(!shouldObserve);
-  const [chartReadySeq, setChartReadySeq] = useState(0);
   const [specialistError, setSpecialistError] = useState(false);
   const isActive = hasEnteredViewport && isIntersecting && !documentHidden;
 
   const containerRef = useRef<HTMLSpanElement>(null);
   const instanceRef = useRef<EChartsType | null>(null);
+  const instanceSpecialistsRef = useRef<ReadonlySet<EChartSpecialistKey>>(
+    new Set(),
+  );
+  const cleanupChartRef = useRef<(() => void) | null>(null);
   const previousOption = useRef<EChartsCoreOption | null>(null);
   const appliedInputsRef = useRef<AppliedStructuralInputs | null>(null);
   const appliedCursorLockedRef = useRef<boolean | null>(null);
@@ -435,20 +440,57 @@ export default function EChartClient({
     return () => observer.disconnect();
   }, [shouldObserve]);
 
+  // Dispose the active ECharts instance on unmount or when mount-scoped
+  // renderer/initializer inputs change.
   useEffect(() => {
-    if (!hasEnteredViewport) return;
+    return () => {
+      cleanupChartRef.current?.();
+      cleanupChartRef.current = null;
+    };
+  }, [renderer, dirtyRect, sync, initChart, specialistLoader]);
+
+  // Structural option updates and on-demand specialist mounting:
+  // - Keeps common Canvas charts synchronous on mount with zero reinit.
+  // - Loads required specialists BEFORE `initChart()` so ECharts' `Scheduler`
+  //   snapshots every specialist's layout/visual/processor handler at init time.
+  // - Recreates an existing instance only when switching to a specialist that
+  //   was not yet registered when that instance was initialized.
+  // - Never re-runs on cursor/pin/highlight changes and defers while offscreen
+  //   or hidden.
+  useEffect(() => {
+    if (!isActive) return;
     const el = containerRef.current;
     if (!el) return;
 
-    let cancelled = false;
-    let cleanupChart: (() => void) | null = null;
+    const flushResize = (chart: EChartsType, targetEl: HTMLSpanElement) => {
+      const pending = pendingResizeRef.current;
+      pendingResizeRef.current = null;
+      if (pending && pending.width > 0 && pending.height > 0) {
+        chart.resize(pending);
+      } else if (
+        targetEl.clientWidth > 0 &&
+        targetEl.clientHeight > 0 &&
+        (chart.getWidth() !== targetEl.clientWidth ||
+          chart.getHeight() !== targetEl.clientHeight)
+      ) {
+        chart.resize({
+          width: targetEl.clientWidth,
+          height: targetEl.clientHeight,
+        });
+      }
+    };
 
-    const mountChart = (targetEl: HTMLSpanElement) => {
+    const mountChart = (targetEl: HTMLSpanElement): EChartsType => {
+      cleanupChartRef.current?.();
+      cleanupChartRef.current = null;
+
+      const loadedAtInit = snapshotLoadedSpecialists(specialistLoader);
       const chart = initChart(targetEl, undefined, {
         renderer,
         useDirtyRect: dirtyRect,
       });
       instanceRef.current = chart;
+      instanceSpecialistsRef.current = loadedAtInit;
 
       const handleClick = (params: ECElementEvent) => {
         onClickRef.current?.(params);
@@ -486,7 +528,9 @@ export default function EChartClient({
         const range = brushRange(event);
         if (range) brushRef.current?.(range[0], range[1]);
         // The URL window owns the selection; drop the drawn rectangle.
-        chart.dispatchAction({ type: "brush", areas: [] });
+        if (!chart.isDisposed()) {
+          chart.dispatchAction({ type: "brush", areas: [] });
+        }
       };
 
       chart.on("updateAxisPointer", handleAxisPointer);
@@ -513,16 +557,21 @@ export default function EChartClient({
               if (rafId) cancelAnimationFrame(rafId);
               rafId = requestAnimationFrame(() => {
                 rafId = 0;
-                if (!chart.isDisposed()) {
-                  chart.resize({ width, height });
+                if (instanceRef.current !== chart || chart.isDisposed()) {
+                  return;
                 }
+                if (!isActiveRef.current || !appliedInputsRef.current) {
+                  pendingResizeRef.current = { width, height };
+                  return;
+                }
+                chart.resize({ width, height });
               });
             })
           : null;
 
       resizeObserver?.observe(targetEl);
 
-      return () => {
+      cleanupChartRef.current = () => {
         if (rafId) cancelAnimationFrame(rafId);
         resizeObserver?.disconnect();
         chart.off("updateAxisPointer", handleAxisPointer);
@@ -535,62 +584,27 @@ export default function EChartClient({
         if (!chart.isDisposed()) {
           chart.dispose();
         }
-        instanceRef.current = null;
-        previousOption.current = null;
-        appliedInputsRef.current = null;
-        appliedCursorLockedRef.current = null;
-        appliedHighlightRef.current = [];
-        pendingResizeRef.current = null;
-        sync.reset();
+        if (instanceRef.current === chart) {
+          instanceRef.current = null;
+          instanceSpecialistsRef.current = new Set();
+          previousOption.current = null;
+          appliedInputsRef.current = null;
+          appliedCursorLockedRef.current = null;
+          appliedHighlightRef.current = [];
+          pendingResizeRef.current = null;
+          sync.reset();
+        }
       };
+
+      return chart;
     };
-
-    const needsSvgSpecialist =
-      renderer === "svg" && !specialistLoader.hasLoaded(["svg"]);
-
-    if (!needsSvgSpecialist) {
-      setSpecialistError(false);
-      cleanupChart = mountChart(el);
-    } else {
-      setSpecialistError(false);
-      void specialistLoader.load(["svg"]).then(
-        () => {
-          if (cancelled) return;
-          cleanupChart = mountChart(el);
-          setChartReadySeq((n) => n + 1);
-        },
-        () => {
-          if (cancelled) return;
-          setSpecialistError(true);
-        },
-      );
-    }
-
-    return () => {
-      cancelled = true;
-      cleanupChart?.();
-      cleanupChart = null;
-    };
-  }, [
-    renderer,
-    dirtyRect,
-    sync,
-    hasEnteredViewport,
-    initChart,
-    specialistLoader,
-  ]);
-
-  // Structural option updates: never re-runs on cursor/pin changes, defers
-  // while offscreen or hidden, and loads specialist modules on demand before
-  // setOption while keeping common charts synchronous.
-  useEffect(() => {
-    if (!isActive) return;
-    const chart = instanceRef.current;
-    if (!chart || chart.isDisposed()) return;
 
     const enableAutoAriaLabel = !ariaLabel;
+    const existingChart = instanceRef.current;
+    const hasLiveChart = existingChart !== null && !existingChart.isDisposed();
     const prevApplied = appliedInputsRef.current;
     const structuralChanged =
+      !hasLiveChart ||
       !prevApplied ||
       prevApplied.option !== option ||
       prevApplied.brushSelect !== brushSelect ||
@@ -599,38 +613,42 @@ export default function EChartClient({
       prevApplied.decal !== decal ||
       prevApplied.enableAutoAriaLabel !== enableAutoAriaLabel;
 
-    const el = containerRef.current;
     if (!structuralChanged) {
       // Invalidate any superseded specialist load and clear error fallback if
       // we returned to an already-applied option reference.
       optionLoadSeqRef.current += 1;
       setSpecialistError(false);
       // Reactivated with no structural change: flush any deferred resize only.
-      const pending = pendingResizeRef.current;
-      pendingResizeRef.current = null;
-      if (pending) {
-        chart.resize(pending);
-      } else if (
-        el &&
-        el.clientWidth > 0 &&
-        el.clientHeight > 0 &&
-        (chart.getWidth() !== el.clientWidth ||
-          chart.getHeight() !== el.clientHeight)
-      ) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
-      }
+      flushResize(existingChart, el);
       return;
     }
 
-    const next = withMotionBrushAndAria(option, tokens, {
-      reducedMotion,
-      brush: brushSelect,
-      cursorLocked: cursorLockedRef.current,
-      decal,
-      enableAutoAriaLabel,
-    });
+    const requiredSpecialists = detectEChartSpecialists(option, { renderer });
+    const seq = ++optionLoadSeqRef.current;
 
     const applyOption = (): Animation | undefined => {
+      const currentEl = containerRef.current;
+      if (!currentEl) return undefined;
+
+      const current = instanceRef.current;
+      const chart =
+        !current ||
+        current.isDisposed() ||
+        requiredSpecialists.some(
+          (key) => !instanceSpecialistsRef.current.has(key),
+        )
+          ? mountChart(currentEl)
+          : current;
+
+      const currentCursorLocked = cursorLockedRef.current;
+      const next = withMotionBrushAndAria(option, tokens, {
+        reducedMotion,
+        brush: brushSelect,
+        cursorLocked: currentCursorLocked,
+        decal,
+        enableAutoAriaLabel,
+      });
+
       chart.setOption(
         next,
         // A lazy replacement leaves the previous marks mounted while their data
@@ -645,25 +663,13 @@ export default function EChartClient({
         decal,
         enableAutoAriaLabel,
       };
-      appliedCursorLockedRef.current = cursorLockedRef.current;
+      appliedCursorLockedRef.current = currentCursorLocked;
       // A fresh option drops the previous tip; restore immediately if pinned/active.
       sync.reset();
       if (brushSelect) chart.dispatchAction(BRUSH_CURSOR);
       // If the container just became visible after initial mount (e.g. tab switch),
       // ensure dimensions match before painting.
-      const pending = pendingResizeRef.current;
-      pendingResizeRef.current = null;
-      if (pending) {
-        chart.resize(pending);
-      } else if (
-        el &&
-        el.clientWidth > 0 &&
-        el.clientHeight > 0 &&
-        (chart.getWidth() !== el.clientWidth ||
-          chart.getHeight() !== el.clientHeight)
-      ) {
-        chart.resize({ width: el.clientWidth, height: el.clientHeight });
-      }
+      flushResize(chart, currentEl);
       if (activeBucketRef.current !== undefined) {
         sync.apply(chart, normalizeBucket(activeBucketRef.current));
       }
@@ -678,23 +684,19 @@ export default function EChartClient({
       const previous = previousOption.current;
       previousOption.current = option;
       if (
-        !el ||
         !previous ||
         renderer === "svg" ||
         previous.series === option.series ||
         reducedMotion ||
-        !el.animate
+        !currentEl.animate
       ) {
         return undefined;
       }
-      return el.animate([{ opacity: 0.72 }, { opacity: 1 }], {
+      return currentEl.animate([{ opacity: 0.72 }, { opacity: 1 }], {
         duration: 150,
         easing: "ease-out",
       });
     };
-
-    const requiredSpecialists = detectEChartSpecialists(next);
-    const seq = ++optionLoadSeqRef.current;
 
     if (
       requiredSpecialists.length === 0 ||
@@ -713,7 +715,6 @@ export default function EChartClient({
       () => {
         if (cancelled || seq !== optionLoadSeqRef.current) return;
         if (!isActiveRef.current) return;
-        if (instanceRef.current !== chart || chart.isDisposed()) return;
         activeTransition = applyOption();
       },
       () => {
@@ -730,14 +731,14 @@ export default function EChartClient({
     option,
     brushSelect,
     renderer,
+    dirtyRect,
     sync,
     tokens,
     reducedMotion,
     decal,
     ariaLabel,
-    hasEnteredViewport,
     isActive,
-    chartReadySeq,
+    initChart,
     specialistLoader,
   ]);
 
@@ -757,25 +758,27 @@ export default function EChartClient({
       },
     });
     appliedCursorLockedRef.current = cursorLocked;
-  }, [cursorLocked, isActive, hasEnteredViewport, chartReadySeq]);
+  }, [cursorLocked, isActive]);
 
   // Sync programmatic bucket selection without touching the chart option.
   useEffect(() => {
     if (!isActive || activeBucketIndex === undefined) return;
     const chart = instanceRef.current;
-    if (!chart) return;
+    if (!chart || chart.isDisposed()) return;
+    if (!appliedInputsRef.current) return;
     const normalized = normalizeBucket(activeBucketIndex);
     sync.apply(chart, normalized);
     if (normalized === null && appliedHighlightRef.current.length > 0) {
       dispatchHighlightTargets(chart, "highlight", appliedHighlightRef.current);
     }
-  }, [activeBucketIndex, isActive, hasEnteredViewport, chartReadySeq, sync]);
+  }, [activeBucketIndex, isActive, sync]);
 
   // Apply or clear linked-highlight targets via dispatchAction without option replacement.
   useEffect(() => {
     if (!isActive) return;
     const chart = instanceRef.current;
     if (!chart || chart.isDisposed()) return;
+    if (!appliedInputsRef.current) return;
     if (highlightTargetsKey(appliedHighlightRef.current) === highlightKey) {
       return;
     }
@@ -789,7 +792,7 @@ export default function EChartClient({
     } else {
       appliedHighlightRef.current = [];
     }
-  }, [highlightKey, isActive, hasEnteredViewport, chartReadySeq]);
+  }, [highlightKey, isActive]);
 
   const normalizedActive = normalizeBucket(activeBucketIndex);
   const keyboardBucketCount = keyboardNavigation?.bucketCount ?? 0;
