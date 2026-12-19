@@ -11,6 +11,7 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
+import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import {
   availableSpendingMinor,
   capacityRefundPairs,
@@ -73,11 +74,148 @@ export type BankPurchaseMatchCandidate = {
   previouslySettledSameDirectionMinor: bigint;
 };
 
+function hasEligibleUnsettledRefundLineInWindow(
+  candidate: BankPurchaseMatchCandidate,
+  txInput: BankTxMatchInput,
+  windowDays: number,
+): boolean {
+  if (txInput.amountMinor >= 0n && txInput.kind !== "refund") return false;
+  const refundPairs = capacityRefundPairs(candidate.capacity);
+  const liveBookingKind = new Map<string, string>();
+  const reimbursementCodes = new Set(
+    candidate.capacity.lines
+      .filter((line) => line.economicRole === "reimbursement")
+      .map((line) => line.bookingTransactionCode),
+  );
+  const liveRefundSettlements = candidate.capacity.settlements.filter(
+    (entry) =>
+      entry.transactionId !== txInput.id &&
+      !entry.deleted &&
+      !entry.accountDeleted &&
+      entry.status !== "void" &&
+      entry.kind !== "income" &&
+      !reimbursementCodes.has(entry.transactionCode) &&
+      entry.amountMinor < 0n,
+  );
+  for (const entry of candidate.capacity.settlements) {
+    if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
+      liveBookingKind.set(entry.transactionCode, entry.kind);
+    }
+  }
+  const actualVendorLines = candidate.capacity.lines.filter(
+    (line) => !line.future && line.economicRole === "vendor",
+  );
+  const adapted = actualVendorLines.map((line) => ({
+    line,
+    economicRole: line.economicRole,
+    lineKind: line.lineKind,
+    date: line.date ?? null,
+    costMinor: line.costMinor,
+    sourceCurrency: line.sourceCurrency ?? null,
+    sourceCostMinor: line.sourceCostMinor ?? null,
+    bookingTransactionCode: line.bookingTransactionCode,
+    bookingTransactionKind:
+      line.bookingTransactionKind ??
+      (line.bookingTransactionCode
+        ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+        : null),
+    claimDates: line.claimDates,
+  }));
+  const sides = classifyPurchaseExpenseSides({
+    purchase: {
+      date: candidate.capacity.purchaseDate ?? candidate.date,
+      statedTotalMinor:
+        candidate.capacity.statedTotalMinor ?? candidate.statedTotal,
+      sourceCurrency: candidate.capacity.sourceCurrency ?? null,
+      sourceStatedTotalMinor: candidate.capacity.sourceStatedTotalMinor ?? null,
+    },
+    expenses: adapted,
+    allocations: candidate.capacity.settlements.map((entry) => ({
+      transactionCode: entry.transactionCode,
+      transactionKind: entry.kind,
+      amountMinor: entry.amountMinor,
+      live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+    })),
+  });
+  const refundLines = adapted
+    .filter(
+      (entry) =>
+        sides.get(entry) === "refund" &&
+        entry.line.costMinor !== null &&
+        entry.line.costMinor < 0n,
+    )
+    .map((entry) => entry.line);
+  if (refundLines.length === 0) return false;
+
+  // Exclude refund lines explicitly paired to live refund allocations first.
+  const consumedSettlementIds = new Set<string>();
+  const remainingUnbookedLines: typeof refundLines = [];
+  for (const line of refundLines) {
+    if (isRefundPairedLine(line, refundPairs)) {
+      const pairedSettlement = liveRefundSettlements.find(
+        (entry) =>
+          !consumedSettlementIds.has(entry.transactionId) &&
+          entry.transactionCode === line.bookingTransactionCode,
+      );
+      if (pairedSettlement) {
+        consumedSettlementIds.add(pairedSettlement.transactionId);
+      }
+      continue;
+    }
+    remainingUnbookedLines.push(line);
+  }
+  if (remainingUnbookedLines.length === 0) return false;
+
+  // Consume dated live unbooked refund settlements against closest matching-amount
+  // unbooked refund lines inside their posting window.
+  const remainingSettlements = liveRefundSettlements.filter(
+    (entry) => !consumedSettlementIds.has(entry.transactionId),
+  );
+  const settledLineIndexes = new Set<number>();
+  let unattributedSettledMinor = 0n;
+  for (const entry of remainingSettlements) {
+    if (entry.date) {
+      let bestIndex = -1;
+      let bestDays = Number.POSITIVE_INFINITY;
+      for (const [index, line] of remainingUnbookedLines.entries()) {
+        if (settledLineIndexes.has(index)) continue;
+        if (line.costMinor !== entry.amountMinor || line.date == null) continue;
+        const days = Math.abs(plainDateDaysBetween(line.date, entry.date));
+        if (days <= windowDays && days < bestDays) {
+          bestDays = days;
+          bestIndex = index;
+        }
+      }
+      if (bestIndex !== -1) {
+        settledLineIndexes.add(bestIndex);
+        continue;
+      }
+    }
+    unattributedSettledMinor += entry.amountMinor;
+  }
+
+  const inWindowMinor = remainingUnbookedLines.reduce((sum, line, index) => {
+    if (settledLineIndexes.has(index)) return sum;
+    if (
+      line.date != null &&
+      Math.abs(plainDateDaysBetween(line.date, txInput.date)) <= windowDays
+    ) {
+      return sum + (line.costMinor ?? 0n);
+    }
+    return sum;
+  }, 0n);
+
+  return inWindowMinor < unattributedSettledMinor;
+}
+
 /**
  * Pure bank-first matcher: finds un-settled order Purchases matching a bank
  * transaction by `(vendorId, date ± window, exact amountMinor)` and compatible
  * purchaser while respecting direction, `availableSpendingMinor`, `bookingAction`,
- * and `allocationSetViolation`.
+ * and `allocationSetViolation`. For negative refund credits, competing
+ * Purchases whose outstanding refund capacity can plausibly absorb the credit
+ * (`available <= txInput.amountMinor`) hold the match ambiguous rather than
+ * letting an exact-amount candidate win alone.
  */
 export function matchBankTransactionToPurchases(
   txInput: BankTxMatchInput,
@@ -87,34 +225,32 @@ export function matchBankTransactionToPurchases(
   | { kind: "unique"; purchase: BankPurchaseMatchCandidate }
   | { kind: "ambiguous"; purchases: BankPurchaseMatchCandidate[] }
   | { kind: "none" } {
-  const eligible = candidates.filter((candidate) => {
-    if (txInput.distinctPurchaseIds.has(candidate.id)) return false;
-    if (candidate.vendorId !== txInput.vendorId) return false;
-    if (candidate.lifecycleDisposition === "cancelled") return false;
-    if (!candidate.date) return false;
+  const isNegative = txInput.amountMinor < 0n;
+  const plausible: Array<{
+    candidate: BankPurchaseMatchCandidate;
+    available: bigint;
+  }> = [];
+
+  for (const candidate of candidates) {
+    if (txInput.distinctPurchaseIds.has(candidate.id)) continue;
+    if (candidate.vendorId !== txInput.vendorId) continue;
+    if (candidate.lifecycleDisposition === "cancelled") continue;
+    if (!candidate.date) continue;
     const withinOrderWindow =
       Math.abs(plainDateDaysBetween(candidate.date, txInput.date)) <=
       windowDays;
     const withinNegativeExpenseWindow =
-      (txInput.amountMinor < 0n || txInput.kind === "refund") &&
-      candidate.capacity.lines.some(
-        (line) =>
-          !line.future &&
-          line.economicRole === "vendor" &&
-          line.costMinor !== null &&
-          line.costMinor < 0n &&
-          line.date != null &&
-          Math.abs(plainDateDaysBetween(line.date, txInput.date)) <= windowDays,
-      );
+      !withinOrderWindow &&
+      hasEligibleUnsettledRefundLineInWindow(candidate, txInput, windowDays);
     if (
       !withinOrderWindow &&
       !withinNegativeExpenseWindow &&
       !txInput.provedAnchorPurchaseIds?.has(candidate.id)
     ) {
-      return false;
+      continue;
     }
     if (!arePurchasersCompatible(txInput.purchaserId, candidate.purchaserId)) {
-      return false;
+      continue;
     }
     if (
       opposesSettlementDirection(candidate.direction, {
@@ -122,7 +258,7 @@ export function matchBankTransactionToPurchases(
         kind: txInput.kind,
       })
     ) {
-      return false;
+      continue;
     }
     if (
       allocationSetViolation({
@@ -131,14 +267,18 @@ export function matchBankTransactionToPurchases(
         next: [{ purchaseId: candidate.id, amountMinor: txInput.amountMinor }],
       }) !== null
     ) {
-      return false;
+      continue;
     }
     const available = availableSpendingMinor(
       candidate.capacity,
       txInput.amountMinor,
       txInput.id,
     );
-    if (available !== txInput.amountMinor) return false;
+    if (available === null) continue;
+    const capacityEligible = isNegative
+      ? available <= txInput.amountMinor
+      : available === txInput.amountMinor;
+    if (!capacityEligible) continue;
     const refundPairs = capacityRefundPairs(candidate.capacity);
     const liveBookingKind = new Map<string, string>();
     for (const entry of candidate.capacity.settlements) {
@@ -184,16 +324,27 @@ export function matchBankTransactionToPurchases(
       })),
       previouslySettledMinor: candidate.previouslySettledSameDirectionMinor,
     });
-    return action.kind === "ready" && action.action === "link_existing";
-  });
-
-  if (eligible.length === 1) {
-    return { kind: "unique", purchase: eligible[0]! };
+    if (action.kind === "ready" && action.action === "link_existing") {
+      plausible.push({ candidate, available });
+    }
   }
-  if (eligible.length > 1) {
-    const proved = eligible.find((row) => row.id === txInput.provedPaymentId);
-    if (proved) return { kind: "unique", purchase: proved };
-    return { kind: "ambiguous", purchases: eligible };
+
+  if (plausible.length === 1) {
+    const sole = plausible[0]!;
+    if (sole.available === txInput.amountMinor) {
+      return { kind: "unique", purchase: sole.candidate };
+    }
+    return { kind: "none" };
+  }
+  if (plausible.length > 1) {
+    const proved = plausible.find(
+      (entry) => entry.candidate.id === txInput.provedPaymentId,
+    );
+    if (proved) return { kind: "unique", purchase: proved.candidate };
+    return {
+      kind: "ambiguous",
+      purchases: plausible.map((entry) => entry.candidate),
+    };
   }
   return { kind: "none" };
 }

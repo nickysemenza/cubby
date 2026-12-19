@@ -31,6 +31,7 @@ export type CapacityRead = {
     status: string;
     ledgerTransferId: string | null;
     kind: string;
+    date?: string | null;
   }[];
 };
 /** The capacity graph's allocations as refund-pair evidence. */

@@ -171,6 +171,8 @@ export const expenseAllocationSeedsSql = (
         ${expense.date} AS expense_date,
         ${expense.future} AS future,
         ${expense.bookingTransactionCode} AS "bookingTransactionCode",
+        ${expense.lineKind} AS "lineKind",
+        ${expense.economicRole} AS "economicRole",
         ${scope.projectIds ? sql`derived_cost."costCents"` : sql`${expense.cost}`} AS cost_cents
       FROM ${expense}
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
@@ -368,7 +370,36 @@ export const expenseAllocationSeedsSql = (
               AND e.cost_cents < 0
               AND e."bookingTransactionCode" IS NOT NULL
               AND ft.shortcode = e."bookingTransactionCode"
-          ), 0)::bigint AS booked_refund_inflow_cents
+          ), 0)::bigint AS booked_refund_inflow_cents,
+        coalesce(sum(-fta."amountMinor")
+          FILTER (
+            WHERE fta."amountMinor" < 0
+              AND e.cost_cents < 0
+              AND e."bookingTransactionCode" IS NULL
+              AND e."economicRole" = ${econVendor}
+              AND e."lineKind" <> ${lineDiscount}
+              AND fta."amountMinor" = e.cost_cents
+              AND NOT EXISTS (
+                SELECT 1 FROM ${expense} ce
+                WHERE ce."purchaseId" = e."purchaseId"
+                  AND ${notDeleted("ce")}
+                  AND ce."bookingTransactionCode" = ft.shortcode
+              )
+          ), 0)::bigint AS exact_unclaimed_refund_cents,
+        coalesce(sum(-fta."amountMinor")
+          FILTER (
+            WHERE fta."amountMinor" < 0
+              AND e.cost_cents < 0
+              AND e."bookingTransactionCode" IS NULL
+              AND e."economicRole" = ${econVendor}
+              AND e."lineKind" <> ${lineDiscount}
+              AND NOT EXISTS (
+                SELECT 1 FROM ${expense} ce
+                WHERE ce."purchaseId" = e."purchaseId"
+                  AND ${notDeleted("ce")}
+                  AND ce."bookingTransactionCode" = ft.shortcode
+              )
+          ), 0)::bigint AS unclaimed_refund_cents
       FROM scoped_expense e
       JOIN ${financialTransactionAllocation} fta
         ON fta."purchaseId" = e."purchaseId" AND ${notDeleted("fta")}
@@ -395,6 +426,17 @@ export const expenseAllocationSeedsSql = (
           WHEN f.role = ${roleFunder}
             AND bool_or(f.booked_refund_inflow_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
             THEN f.booked_refund_inflow_cents
+          WHEN f.role = ${roleFunder}
+            AND bool_or(f.unclaimed_refund_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
+            THEN CASE
+              WHEN sum(CASE WHEN f.exact_unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) = 1
+                THEN f.exact_unclaimed_refund_cents
+              WHEN sum(CASE WHEN f.exact_unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) > 1
+                THEN 0::bigint
+              WHEN sum(CASE WHEN f.unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) = 1
+                THEN f.unclaimed_refund_cents
+              ELSE 0::bigint
+            END
           WHEN bool_or(f.gross_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
             THEN f.gross_cents
           ELSE f.inflow_cents

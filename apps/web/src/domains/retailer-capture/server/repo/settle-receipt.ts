@@ -10,7 +10,7 @@ import type {
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
@@ -44,6 +44,7 @@ import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  ledgerSourceClaim,
   purchase,
   sourceOrderObservation,
   vendor,
@@ -179,6 +180,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         id: expense.id,
         cost: expense.cost,
         date: expense.date,
+        lineBasis: expense.lineBasis,
         booking: expense.bookingTransactionCode,
         bookingTransactionKind: financialTransaction.kind,
         bookingPostedDate: financialTransaction.postedDate,
@@ -271,6 +273,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
       id: ExpenseId;
       date: string | null;
       cost: bigint | null;
+      lineBasis: string;
       postedDate: string | null;
       transactionDate: string | null;
     }>
@@ -282,6 +285,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
       id: line.id,
       date: line.date,
       cost: line.cost,
+      lineBasis: line.lineBasis,
       postedDate: line.bookingPostedDate,
       transactionDate: line.bookingTransactionDate,
     });
@@ -311,12 +315,12 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
   };
 }
 
-async function hasMemberExpenseDateOverride(
+async function hasProtectedRefundExpenseDate(
   db: Database,
   expenseId: ExpenseId,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
-  const [auditRows, decisionRows] = await Promise.all([
+  const [auditRows, decisionRows, claimRows] = await Promise.all([
     q
       .select({ changes: auditLog.changes })
       .from(auditLog)
@@ -325,8 +329,6 @@ async function hasMemberExpenseDateOverride(
           eq(auditLog.entityKind, "expense"),
           eq(auditLog.entityId, expenseId),
           eq(auditLog.action, "update"),
-          ne(auditLog.channel, "system"),
-          isNull(auditLog.provenance),
         ),
       ),
     q
@@ -344,8 +346,18 @@ async function hasMemberExpenseDateOverride(
         ),
       )
       .limit(1),
+    q
+      .select({ id: ledgerSourceClaim.id })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          eq(ledgerSourceClaim.expenseId, expenseId),
+          notDeleted(ledgerSourceClaim),
+        ),
+      )
+      .limit(1),
   ]);
-  if (decisionRows.length > 0) return true;
+  if (decisionRows.length > 0 || claimRows.length > 0) return true;
   return auditRows.some((row) => {
     if (
       !row.changes ||
@@ -798,13 +810,17 @@ async function settleGiftCardRefund(
       books.bookedExpensesByCode.get(outcome.transactionShortcode) ?? []
     ).filter((line) => line.cost === -amountMinor);
     const target = matching.length === 1 ? matching[0] : undefined;
+    const bankFallbackDate = target
+      ? (target.transactionDate ?? target.postedDate)
+      : null;
     if (
       target &&
+      target.lineBasis === "allocation" &&
       target.date !== creditedOn &&
       (target.date === null ||
-        target.date === target.postedDate ||
-        target.date === target.transactionDate) &&
-      !(await hasMemberExpenseDateOverride(db, target.id))
+        target.date === bankFallbackDate ||
+        target.date === target.postedDate) &&
+      !(await hasProtectedRefundExpenseDate(db, target.id))
     ) {
       await repositoryQueries(db)
         .update(expense)
