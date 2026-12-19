@@ -36,6 +36,28 @@ const RAW_SQL_MUTATION_RE = new RegExp(
 
 const DRIZZLE_MUTATION_METHODS = new Set(["insert", "update", "delete"]);
 const MAX_ALIAS_DEPTH = 12;
+const MAX_STRING_VALUES = 16;
+const MAX_SQL_CANDIDATES = 16;
+
+const BLOCK_SCOPE_TYPES = new Set([
+  "Program",
+  "BlockStatement",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "CatchClause",
+  "SwitchStatement",
+]);
+
+const FUNCTION_SCOPE_TYPES = new Set([
+  "Program",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
 
 type AstNode = Record<string, unknown> & {
   type?: string;
@@ -54,20 +76,46 @@ type AliasValue = {
   isTable: boolean;
   isHelper: boolean;
   isSqlToken: boolean;
-  stringValue?: string;
+  stringValues: Set<string>;
   props: Map<string, AliasValue>;
 };
 
-function createAliasValue(
-  init?: Partial<Omit<AliasValue, "props">>,
-): AliasValue {
+const EMPTY_ALIAS_VALUE: AliasValue = {
+  isTable: false,
+  isHelper: false,
+  isSqlToken: false,
+  stringValues: new Set<string>(),
+  props: new Map<string, AliasValue>(),
+};
+
+function isNonEmptyAliasValue(value: AliasValue): boolean {
+  return (
+    value.isTable ||
+    value.isHelper ||
+    value.isSqlToken ||
+    value.stringValues.size > 0 ||
+    value.props.size > 0
+  );
+}
+
+function createAliasValue(init?: {
+  isTable?: boolean;
+  isHelper?: boolean;
+  isSqlToken?: boolean;
+  stringValues?: Iterable<string>;
+}): AliasValue {
+  const stringValues = new Set<string>();
+  if (init?.stringValues) {
+    for (const s of init.stringValues) {
+      if (stringValues.size >= MAX_STRING_VALUES) break;
+      stringValues.add(s);
+    }
+  }
   return {
     isTable: init?.isTable ?? false,
     isHelper: init?.isHelper ?? false,
     isSqlToken: init?.isSqlToken ?? false,
-    ...(init?.stringValue !== undefined
-      ? { stringValue: init.stringValue }
-      : {}),
+    stringValues,
     props: new Map<string, AliasValue>(),
   };
 }
@@ -77,7 +125,7 @@ function mergeAliasValue(
   incoming: AliasValue,
   depth = 0,
 ): boolean {
-  if (depth > MAX_ALIAS_DEPTH) return false;
+  if (depth > MAX_ALIAS_DEPTH || !isNonEmptyAliasValue(incoming)) return false;
   let updated = false;
   if (incoming.isTable && !target.isTable) {
     target.isTable = true;
@@ -91,11 +139,15 @@ function mergeAliasValue(
     target.isSqlToken = true;
     updated = true;
   }
-  if (incoming.stringValue !== undefined && target.stringValue === undefined) {
-    target.stringValue = incoming.stringValue;
-    updated = true;
+  for (const s of incoming.stringValues) {
+    if (target.stringValues.size >= MAX_STRING_VALUES) break;
+    if (!target.stringValues.has(s)) {
+      target.stringValues.add(s);
+      updated = true;
+    }
   }
   for (const [key, propVal] of incoming.props) {
+    if (!isNonEmptyAliasValue(propVal)) continue;
     let existing = target.props.get(key);
     if (!existing) {
       existing = createAliasValue();
@@ -206,6 +258,63 @@ function flattenConcatParts(node: AstNode): AstNode[] {
   return parts;
 }
 
+function collectPatternNames(pattern: AstNode | null, out: Set<string>): void {
+  if (!pattern) return;
+  if (pattern.type === "Identifier" && typeof pattern.name === "string") {
+    out.add(pattern.name);
+    return;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    collectPatternNames(isAstNode(pattern.left) ? pattern.left : null, out);
+    return;
+  }
+  if (pattern.type === "RestElement") {
+    collectPatternNames(
+      isAstNode(pattern.argument) ? pattern.argument : null,
+      out,
+    );
+    return;
+  }
+  if (pattern.type === "ObjectPattern" && Array.isArray(pattern.properties)) {
+    for (const prop of pattern.properties) {
+      if (!isAstNode(prop)) continue;
+      if (prop.type === "RestElement") {
+        collectPatternNames(
+          isAstNode(prop.argument) ? prop.argument : null,
+          out,
+        );
+      } else if (prop.type === "Property") {
+        collectPatternNames(isAstNode(prop.value) ? prop.value : null, out);
+      }
+    }
+    return;
+  }
+  if (pattern.type === "ArrayPattern" && Array.isArray(pattern.elements)) {
+    for (const el of pattern.elements) {
+      if (isAstNode(el)) collectPatternNames(el, out);
+    }
+  }
+}
+
+function combineStringSets(
+  left: readonly string[],
+  right: readonly string[],
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const a of left) {
+    for (const b of right) {
+      const joined = a + b;
+      if (!seen.has(joined)) {
+        seen.add(joined);
+        result.push(joined);
+        if (result.length >= MAX_SQL_CANDIDATES) return result;
+      }
+    }
+  }
+  return result;
+}
+
 function findDirectTransactionImportRecordMutationViolations(
   relPath: string,
   source: string,
@@ -222,111 +331,279 @@ function findDirectTransactionImportRecordMutationViolations(
   }
 
   const { program } = parseSync(relPath, source);
-  const env = new Map<string, AliasValue>();
-  env.set(
-    "transactionImportRecord",
-    createAliasValue({ isTable: true, isSqlToken: true }),
-  );
-  for (const helper of TABLE_MUTATING_HELPER_NAMES) {
-    env.set(helper, createAliasValue({ isHelper: true }));
-  }
+  const programNode = program as unknown as AstNode;
+  const parentMap = new WeakMap<AstNode, AstNode | null>();
 
-  const ensureEnv = (name: string): AliasValue => {
-    let value = env.get(name);
+  const enclosingScope = (
+    node: AstNode | null,
+    kind: "block" | "function" = "block",
+  ): AstNode => {
+    const scopeTypes =
+      kind === "function" ? FUNCTION_SCOPE_TYPES : BLOCK_SCOPE_TYPES;
+    let current = node;
+    while (current) {
+      if (current.type && scopeTypes.has(current.type)) return current;
+      current = parentMap.get(current) ?? null;
+    }
+    return programNode;
+  };
+
+  const scopes = new WeakMap<AstNode, Map<string, AliasValue>>();
+  const declaredNames = new WeakMap<AstNode, Set<string>>();
+  const getScopeMap = (scope: AstNode): Map<string, AliasValue> => {
+    let map = scopes.get(scope);
+    if (!map) {
+      map = new Map<string, AliasValue>();
+      scopes.set(scope, map);
+    }
+    return map;
+  };
+  const markDeclared = (scope: AstNode, name: string): void => {
+    let names = declaredNames.get(scope);
+    if (!names) {
+      names = new Set<string>();
+      declaredNames.set(scope, names);
+    }
+    names.add(name);
+  };
+
+  const ensureLocal = (scope: AstNode, name: string): AliasValue => {
+    markDeclared(scope, name);
+    const map = getScopeMap(scope);
+    let value = map.get(name);
     if (!value) {
       value = createAliasValue();
-      env.set(name, value);
+      map.set(name, value);
     }
     return value;
   };
 
-  const staticStringValue = (raw: unknown, depth = 0): string | null => {
-    if (depth > MAX_ALIAS_DEPTH) return null;
+  const lookupEnv = (scope: AstNode, name: string): AliasValue | undefined => {
+    let current: AstNode | null = scope;
+    while (current) {
+      if (current.type && BLOCK_SCOPE_TYPES.has(current.type)) {
+        const hit = scopes.get(current)?.get(name);
+        if (hit) return hit;
+        if (declaredNames.get(current)?.has(name)) return undefined;
+      }
+      current = parentMap.get(current) ?? null;
+    }
+    return undefined;
+  };
+
+  const resolveAssignmentScope = (scope: AstNode, name: string): AstNode => {
+    let current: AstNode | null = scope;
+    while (current) {
+      if (
+        current.type &&
+        BLOCK_SCOPE_TYPES.has(current.type) &&
+        declaredNames.get(current)?.has(name)
+      ) {
+        return current;
+      }
+      current = parentMap.get(current) ?? null;
+    }
+    return programNode;
+  };
+
+  // Seed program scope with canonical table symbol & table-mutating helpers.
+  mergeAliasValue(
+    ensureLocal(programNode, "transactionImportRecord"),
+    createAliasValue({ isTable: true, isSqlToken: true }),
+  );
+  for (const helper of TABLE_MUTATING_HELPER_NAMES) {
+    mergeAliasValue(
+      ensureLocal(programNode, helper),
+      createAliasValue({ isHelper: true }),
+    );
+  }
+
+  // Pass 1: collect import aliases and pre-declare lexical bindings in their own
+  // scopes so unrelated bindings in sibling scopes never shadow or cross-taint.
+  const bindNodes: Array<{ node: AstNode; parent: AstNode | null }> = [];
+  walkAst(programNode, (node, parent) => {
+    parentMap.set(node, parent);
+    if (node.type === "ImportDeclaration") {
+      const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
+      for (const spec of specifiers) {
+        if (!isAstNode(spec) || spec.type !== "ImportSpecifier") continue;
+        const imported = isAstNode(spec.imported)
+          ? typeof spec.imported.name === "string"
+            ? spec.imported.name
+            : typeof spec.imported.value === "string"
+              ? spec.imported.value
+              : null
+          : null;
+        const local =
+          isAstNode(spec.local) && typeof spec.local.name === "string"
+            ? spec.local.name
+            : null;
+        if (!imported || !local) continue;
+        if (imported === "transactionImportRecord") {
+          mergeAliasValue(
+            ensureLocal(programNode, local),
+            createAliasValue({ isTable: true, isSqlToken: true }),
+          );
+        }
+        if (TABLE_MUTATING_HELPER_NAMES.has(imported)) {
+          mergeAliasValue(
+            ensureLocal(programNode, local),
+            createAliasValue({ isHelper: true }),
+          );
+        }
+      }
+      return;
+    }
+
+    if (node.type === "VariableDeclarator") {
+      const declScope =
+        parent?.type === "VariableDeclaration" && parent.kind === "var"
+          ? enclosingScope(parent, "function")
+          : enclosingScope(parent ?? node, "block");
+      const names = new Set<string>();
+      collectPatternNames(isAstNode(node.id) ? node.id : null, names);
+      for (const name of names) {
+        markDeclared(declScope, name);
+      }
+      if (node.init) bindNodes.push({ node, parent });
+      return;
+    }
+
+    if (node.type === "AssignmentExpression") {
+      bindNodes.push({ node, parent });
+      return;
+    }
+
+    if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression"
+    ) {
+      const params = Array.isArray(node.params) ? node.params : [];
+      const names = new Set<string>();
+      for (const param of params) {
+        if (isAstNode(param)) collectPatternNames(param, names);
+      }
+      for (const name of names) {
+        markDeclared(node, name);
+      }
+    }
+  });
+
+  const staticStringValues = (
+    raw: unknown,
+    scope: AstNode,
+    depth = 0,
+  ): string[] => {
+    if (depth > MAX_ALIAS_DEPTH) return [];
     const expr = unwrapExpression(raw);
-    if (!expr) return null;
+    if (!expr) return [];
     if (expr.type === "Literal" && typeof expr.value === "string") {
-      return expr.value;
+      return [expr.value];
     }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
-      return env.get(expr.name)?.stringValue ?? null;
+      return [...(lookupEnv(scope, expr.name)?.stringValues ?? [])];
     }
     if (expr.type === "TemplateLiteral") {
       const quasis = Array.isArray(expr.quasis) ? expr.quasis : [];
       const expressions = Array.isArray(expr.expressions)
         ? expr.expressions
         : [];
-      let combined = "";
+      let combined = [""];
       for (let i = 0; i < quasis.length; i += 1) {
         const quasi = quasis[i] as AstNode | undefined;
         const val = quasi?.value as
           | { cooked?: string; raw?: string }
           | undefined;
-        combined += val?.cooked ?? val?.raw ?? "";
+        const part = val?.cooked ?? val?.raw ?? "";
+        combined = combined.map((s) => s + part);
         if (i < expressions.length) {
-          const part = staticStringValue(expressions[i], depth + 1);
-          if (part === null) return null;
-          combined += part;
+          const exprVals = staticStringValues(expressions[i], scope, depth + 1);
+          if (exprVals.length === 0) return [];
+          combined = combineStringSets(combined, exprVals);
         }
       }
       return combined;
     }
     if (isStringConcatBinary(expr)) {
-      const left = staticStringValue(expr.left, depth + 1);
-      const right = staticStringValue(expr.right, depth + 1);
-      if (left !== null && right !== null) return left + right;
-      return null;
+      const left = staticStringValues(expr.left, scope, depth + 1);
+      const right = staticStringValues(expr.right, scope, depth + 1);
+      if (left.length === 0 || right.length === 0) return [];
+      return combineStringSets(left, right);
     }
-    return null;
+    return [];
   };
 
-  const staticPropertyName = (
+  const staticPropertyNames = (
     node: unknown,
     computed: boolean,
-  ): string | null => {
+    scope: AstNode,
+  ): string[] => {
     const expr = unwrapExpression(node);
-    if (!expr) return null;
+    if (!expr) return [];
     if (
       !computed &&
       expr.type === "Identifier" &&
       typeof expr.name === "string"
     ) {
-      return expr.name;
+      return [expr.name];
     }
-    return staticStringValue(expr);
+    return staticStringValues(expr, scope);
   };
 
-  const evalExpr = (raw: unknown, depth = 0): AliasValue => {
-    if (depth > MAX_ALIAS_DEPTH) return createAliasValue();
+  const evalExpr = (raw: unknown, scope: AstNode, depth = 0): AliasValue => {
+    if (depth > MAX_ALIAS_DEPTH) return EMPTY_ALIAS_VALUE;
     const expr = unwrapExpression(raw);
-    if (!expr) return createAliasValue();
+    if (!expr) return EMPTY_ALIAS_VALUE;
 
     if (expr.type === "Identifier" && typeof expr.name === "string") {
-      return env.get(expr.name) ?? createAliasValue();
+      return lookupEnv(scope, expr.name) ?? EMPTY_ALIAS_VALUE;
     }
 
     if (expr.type === "MemberExpression") {
-      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
-      if (prop === "transactionImportRecord") {
-        return createAliasValue({ isTable: true, isSqlToken: true });
-      }
-      const objVal = evalExpr(expr.object, depth + 1);
-      if (prop !== null) {
+      const propNames = staticPropertyNames(
+        expr.property,
+        Boolean(expr.computed),
+        scope,
+      );
+      if (propNames.length === 0) return EMPTY_ALIAS_VALUE;
+      let result: AliasValue | null = null;
+      const objVal = evalExpr(expr.object, scope, depth + 1);
+      for (const prop of propNames) {
+        if (prop === "transactionImportRecord") {
+          result ??= createAliasValue();
+          mergeAliasValue(
+            result,
+            createAliasValue({ isTable: true, isSqlToken: true }),
+            depth + 1,
+          );
+        }
         const nested = objVal.props.get(prop);
-        if (nested) return nested;
+        if (nested && isNonEmptyAliasValue(nested)) {
+          result ??= createAliasValue();
+          mergeAliasValue(result, nested, depth + 1);
+        }
         if (TABLE_MUTATING_HELPER_NAMES.has(prop)) {
-          return createAliasValue({ isHelper: true });
+          result ??= createAliasValue();
+          mergeAliasValue(
+            result,
+            createAliasValue({ isHelper: true }),
+            depth + 1,
+          );
         }
       }
-      return createAliasValue();
+      return result ?? EMPTY_ALIAS_VALUE;
     }
 
     if (expr.type === "ObjectExpression" && Array.isArray(expr.properties)) {
-      const objVal = createAliasValue();
+      let objVal: AliasValue | null = null;
       for (const prop of expr.properties) {
         if (!isAstNode(prop)) continue;
         if (prop.type === "SpreadElement") {
-          const spreadVal = evalExpr(prop.argument, depth + 1);
+          const spreadVal = evalExpr(prop.argument, scope, depth + 1);
           for (const [key, val] of spreadVal.props) {
+            if (!isNonEmptyAliasValue(val)) continue;
+            objVal ??= createAliasValue();
             const target = objVal.props.get(key) ?? createAliasValue();
             mergeAliasValue(target, val, depth + 1);
             objVal.props.set(key, target);
@@ -334,34 +611,44 @@ function findDirectTransactionImportRecordMutationViolations(
           continue;
         }
         if (prop.type !== "Property") continue;
-        const propName = staticPropertyName(prop.key, Boolean(prop.computed));
-        if (!propName) continue;
-        const propVal = evalExpr(prop.value, depth + 1);
-        const existing = objVal.props.get(propName) ?? createAliasValue();
-        mergeAliasValue(existing, propVal, depth + 1);
-        objVal.props.set(propName, existing);
+        const propVal = evalExpr(prop.value, scope, depth + 1);
+        if (!isNonEmptyAliasValue(propVal)) continue;
+        const propNames = staticPropertyNames(
+          prop.key,
+          Boolean(prop.computed),
+          scope,
+        );
+        if (propNames.length === 0) continue;
+        objVal ??= createAliasValue();
+        for (const propName of propNames) {
+          const existing = objVal.props.get(propName) ?? createAliasValue();
+          mergeAliasValue(existing, propVal, depth + 1);
+          objVal.props.set(propName, existing);
+        }
       }
-      return objVal;
+      return objVal ?? EMPTY_ALIAS_VALUE;
     }
 
-    const strVal = staticStringValue(expr, depth + 1);
-    if (strVal !== null) {
+    const strVals = staticStringValues(expr, scope, depth + 1);
+    if (strVals.length > 0) {
       return createAliasValue({
-        stringValue: strVal,
-        isSqlToken: isTransactionImportRecordSqlIdentifierText(strVal),
+        stringValues: strVals,
+        isSqlToken: strVals.some((s) =>
+          isTransactionImportRecordSqlIdentifierText(s),
+        ),
       });
     }
 
     if (expr.type === "CallExpression") {
       const args = Array.isArray(expr.arguments) ? expr.arguments : [];
-      if (args.some((arg) => evalExpr(arg, depth + 1).isSqlToken)) {
+      if (args.some((arg) => evalExpr(arg, scope, depth + 1).isSqlToken)) {
         return createAliasValue({ isSqlToken: true });
       }
-      return createAliasValue();
+      return EMPTY_ALIAS_VALUE;
     }
 
     if (expr.type === "TaggedTemplateExpression") {
-      return evalExpr(expr.quasi, depth + 1);
+      return evalExpr(expr.quasi, scope, depth + 1);
     }
 
     if (expr.type === "TemplateLiteral") {
@@ -378,43 +665,54 @@ function findDirectTransactionImportRecordMutationViolations(
       });
       if (
         hasRawName ||
-        expressions.some((subExpr) => evalExpr(subExpr, depth + 1).isSqlToken)
+        expressions.some(
+          (subExpr) => evalExpr(subExpr, scope, depth + 1).isSqlToken,
+        )
       ) {
         return createAliasValue({ isSqlToken: true });
       }
-      return createAliasValue();
+      return EMPTY_ALIAS_VALUE;
     }
 
     if (isStringConcatBinary(expr)) {
       const parts = flattenConcatParts(expr);
-      if (parts.some((part) => evalExpr(part, depth + 1).isSqlToken)) {
+      if (parts.some((part) => evalExpr(part, scope, depth + 1).isSqlToken)) {
         return createAliasValue({ isSqlToken: true });
       }
-      return createAliasValue();
+      return EMPTY_ALIAS_VALUE;
     }
 
-    return createAliasValue();
+    return EMPTY_ALIAS_VALUE;
   };
 
-  const isTransactionImportRecordTableExpr = (raw: unknown): boolean =>
-    evalExpr(raw).isTable;
+  const isTransactionImportRecordTableExpr = (
+    raw: unknown,
+    scope: AstNode,
+  ): boolean => evalExpr(raw, scope).isTable;
 
-  const isTableMutatingHelperExpr = (raw: unknown): boolean =>
-    evalExpr(raw).isHelper;
+  const isTableMutatingHelperExpr = (raw: unknown, scope: AstNode): boolean =>
+    evalExpr(raw, scope).isHelper;
 
-  const containsTransactionImportRecordTableArg = (raw: unknown): boolean => {
-    const evaluated = evalExpr(raw);
+  const containsTransactionImportRecordTableArg = (
+    raw: unknown,
+    scope: AstNode,
+  ): boolean => {
+    const evaluated = evalExpr(raw, scope);
     if (evaluated.isTable) return true;
     return evaluated.props.get("table")?.isTable ?? false;
   };
 
-  const renderSqlExpr = (raw: unknown, depth = 0): string => {
-    if (depth > MAX_ALIAS_DEPTH) return "__EXPR__";
+  const renderSqlCandidates = (
+    raw: unknown,
+    scope: AstNode,
+    depth = 0,
+  ): string[] => {
+    if (depth > MAX_ALIAS_DEPTH) return ["__EXPR__"];
     const expr = unwrapExpression(raw);
-    if (!expr) return "__EXPR__";
+    if (!expr) return ["__EXPR__"];
 
     if (expr.type === "Literal" && typeof expr.value === "string") {
-      return expr.value;
+      return [expr.value];
     }
 
     if (expr.type === "TemplateLiteral") {
@@ -422,13 +720,14 @@ function findDirectTransactionImportRecordMutationViolations(
       const expressions = Array.isArray(expr.expressions)
         ? expr.expressions
         : [];
-      let rendered = "";
+      let rendered = [""];
       for (let i = 0; i < quasis.length; i += 1) {
         const quasi = quasis[i] as AstNode | undefined;
         const val = quasi?.value as
           | { cooked?: string; raw?: string }
           | undefined;
-        rendered += val?.cooked ?? val?.raw ?? "";
+        const quasiPart = val?.cooked ?? val?.raw ?? "";
+        rendered = rendered.map((s) => s + quasiPart);
         if (i < expressions.length) {
           const subExpr = expressions[i];
           const nextQuasi = quasis[i + 1] as AstNode | undefined;
@@ -436,17 +735,26 @@ function findDirectTransactionImportRecordMutationViolations(
             | { cooked?: string; raw?: string }
             | undefined;
           const nextPart = nextVal?.cooked ?? nextVal?.raw ?? "";
-          const subVal = evalExpr(subExpr);
-          if (subVal.stringValue !== undefined) {
-            rendered += subVal.stringValue;
-          } else if (subVal.isSqlToken) {
-            const alreadyQuoted =
-              rendered.endsWith('"') && nextPart.startsWith('"');
-            rendered += alreadyQuoted
-              ? "TransactionImportRecord"
-              : '"TransactionImportRecord"';
+          const subVal = evalExpr(subExpr, scope);
+          if (subVal.isSqlToken) {
+            // Never allow an unrelated string binding to shadow a recognized
+            // TransactionImportRecord SQL token.
+            rendered = rendered.map((s) => {
+              const alreadyQuoted = s.endsWith('"') && nextPart.startsWith('"');
+              return (
+                s +
+                (alreadyQuoted
+                  ? "TransactionImportRecord"
+                  : '"TransactionImportRecord"')
+              );
+            });
+          } else if (subVal.stringValues.size > 0) {
+            rendered = combineStringSets(rendered, [...subVal.stringValues]);
           } else {
-            rendered += renderSqlExpr(subExpr, depth + 1);
+            rendered = combineStringSets(
+              rendered,
+              renderSqlCandidates(subExpr, scope, depth + 1),
+            );
           }
         }
       }
@@ -454,88 +762,79 @@ function findDirectTransactionImportRecordMutationViolations(
     }
 
     if (expr.type === "TaggedTemplateExpression") {
-      return renderSqlExpr(expr.quasi, depth + 1);
+      return renderSqlCandidates(expr.quasi, scope, depth + 1);
     }
 
     if (isStringConcatBinary(expr)) {
       const parts = flattenConcatParts(expr);
       const renderedParts = parts.map((part) => {
-        const val = evalExpr(part);
-        if (val.stringValue !== undefined) {
-          return { text: val.stringValue, isToken: false };
-        }
+        const val = evalExpr(part, scope);
         if (val.isSqlToken) {
-          return { text: null, isToken: true };
+          return { texts: null as string[] | null, isToken: true };
         }
-        return { text: renderSqlExpr(part, depth + 1), isToken: false };
+        if (val.stringValues.size > 0) {
+          return { texts: [...val.stringValues], isToken: false };
+        }
+        return {
+          texts: renderSqlCandidates(part, scope, depth + 1),
+          isToken: false,
+        };
       });
-      let rendered = "";
+      let rendered = [""];
       for (let i = 0; i < renderedParts.length; i += 1) {
         const current = renderedParts[i]!;
         if (current.isToken) {
-          const nextText = renderedParts[i + 1]?.text ?? "";
-          const alreadyQuoted =
-            rendered.endsWith('"') && nextText.startsWith('"');
-          rendered += alreadyQuoted
-            ? "TransactionImportRecord"
-            : '"TransactionImportRecord"';
+          const nextTexts = renderedParts[i + 1]?.texts ?? [""];
+          const nextStartsQuote = nextTexts.some((t) => t.startsWith('"'));
+          rendered = rendered.map((s) => {
+            const alreadyQuoted = s.endsWith('"') && nextStartsQuote;
+            return (
+              s +
+              (alreadyQuoted
+                ? "TransactionImportRecord"
+                : '"TransactionImportRecord"')
+            );
+          });
         } else {
-          rendered += current.text ?? "__EXPR__";
+          rendered = combineStringSets(rendered, current.texts ?? ["__EXPR__"]);
         }
       }
       return rendered;
     }
 
-    const val = evalExpr(expr);
-    if (val.stringValue !== undefined) return val.stringValue;
-    if (val.isSqlToken) return '"TransactionImportRecord"';
-    return "__EXPR__";
+    const val = evalExpr(expr, scope);
+    if (val.isSqlToken) return ['"TransactionImportRecord"'];
+    if (val.stringValues.size > 0) return [...val.stringValues];
+    return ["__EXPR__"];
   };
-
-  // Pass 1: collect import aliases (e.g. `transactionImportRecord as tir`, `removeRows as delRows`).
-  walkAst(program, (node) => {
-    if (node.type !== "ImportDeclaration") return;
-    const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
-    for (const spec of specifiers) {
-      if (!isAstNode(spec) || spec.type !== "ImportSpecifier") continue;
-      const imported = isAstNode(spec.imported)
-        ? typeof spec.imported.name === "string"
-          ? spec.imported.name
-          : typeof spec.imported.value === "string"
-            ? spec.imported.value
-            : null
-        : null;
-      const local =
-        isAstNode(spec.local) && typeof spec.local.name === "string"
-          ? spec.local.name
-          : null;
-      if (!imported || !local) continue;
-      if (imported === "transactionImportRecord") {
-        mergeAliasValue(
-          ensureEnv(local),
-          createAliasValue({ isTable: true, isSqlToken: true }),
-        );
-      }
-      if (TABLE_MUTATING_HELPER_NAMES.has(imported)) {
-        mergeAliasValue(ensureEnv(local), createAliasValue({ isHelper: true }));
-      }
-    }
-  });
 
   const bindPattern = (
     pattern: AstNode | null,
     value: AliasValue,
+    scope: AstNode,
+    mode: "declare" | "assign",
     depth = 0,
   ): boolean => {
     if (!pattern || depth > MAX_ALIAS_DEPTH) return false;
     if (pattern.type === "Identifier" && typeof pattern.name === "string") {
-      return mergeAliasValue(ensureEnv(pattern.name), value);
+      if (!isNonEmptyAliasValue(value)) return false;
+      const targetScope =
+        mode === "declare"
+          ? scope
+          : resolveAssignmentScope(scope, pattern.name);
+      return mergeAliasValue(ensureLocal(targetScope, pattern.name), value);
     }
     if (pattern.type === "AssignmentPattern") {
       const left = isAstNode(pattern.left) ? pattern.left : null;
-      let updated = bindPattern(left, value, depth + 1);
+      let updated = bindPattern(left, value, scope, mode, depth + 1);
       if (pattern.right) {
-        updated ||= bindPattern(left, evalExpr(pattern.right), depth + 1);
+        updated ||= bindPattern(
+          left,
+          evalExpr(pattern.right, scope),
+          scope,
+          mode,
+          depth + 1,
+        );
       }
       return updated;
     }
@@ -543,90 +842,126 @@ function findDirectTransactionImportRecordMutationViolations(
       let updated = false;
       for (const prop of pattern.properties) {
         if (!isAstNode(prop) || prop.type !== "Property") continue;
-        const keyName = staticPropertyName(prop.key, Boolean(prop.computed));
+        const keyNames = staticPropertyNames(
+          prop.key,
+          Boolean(prop.computed),
+          scope,
+        );
         const targetPattern = isAstNode(prop.value) ? prop.value : null;
-        if (!keyName || !targetPattern) continue;
-        const propVal = createAliasValue();
-        const fromSource = value.props.get(keyName);
-        if (fromSource) mergeAliasValue(propVal, fromSource, depth + 1);
-        if (keyName === "transactionImportRecord") {
-          mergeAliasValue(
+        if (keyNames.length === 0 || !targetPattern) continue;
+        let propVal: AliasValue | null = null;
+        for (const keyName of keyNames) {
+          const fromSource = value.props.get(keyName);
+          if (fromSource && isNonEmptyAliasValue(fromSource)) {
+            propVal ??= createAliasValue();
+            mergeAliasValue(propVal, fromSource, depth + 1);
+          }
+          if (keyName === "transactionImportRecord") {
+            propVal ??= createAliasValue();
+            mergeAliasValue(
+              propVal,
+              createAliasValue({ isTable: true, isSqlToken: true }),
+              depth + 1,
+            );
+          } else if (TABLE_MUTATING_HELPER_NAMES.has(keyName)) {
+            propVal ??= createAliasValue();
+            mergeAliasValue(
+              propVal,
+              createAliasValue({ isHelper: true }),
+              depth + 1,
+            );
+          }
+        }
+        if (propVal) {
+          updated ||= bindPattern(
+            targetPattern,
             propVal,
-            createAliasValue({ isTable: true, isSqlToken: true }),
-            depth + 1,
-          );
-        } else if (TABLE_MUTATING_HELPER_NAMES.has(keyName)) {
-          mergeAliasValue(
-            propVal,
-            createAliasValue({ isHelper: true }),
+            scope,
+            mode,
             depth + 1,
           );
         }
-        updated ||= bindPattern(targetPattern, propVal, depth + 1);
       }
       return updated;
     }
     return false;
   };
 
-  const assignMemberChain = (member: AstNode, rhsVal: AliasValue): boolean => {
-    const chain: string[] = [];
+  const assignMemberChain = (
+    member: AstNode,
+    rhsVal: AliasValue,
+    scope: AstNode,
+  ): boolean => {
+    if (!isNonEmptyAliasValue(rhsVal)) return false;
+    const chain: string[][] = [];
     let current: AstNode | null = member;
     while (current?.type === "MemberExpression") {
-      const prop = staticPropertyName(
+      const props = staticPropertyNames(
         current.property,
         Boolean(current.computed),
+        scope,
       );
-      if (!prop) return false;
-      chain.unshift(prop);
+      if (props.length === 0) return false;
+      chain.unshift(props);
       current = unwrapExpression(current.object);
     }
     if (current?.type !== "Identifier" || typeof current.name !== "string") {
       return false;
     }
-    let container = ensureEnv(current.name);
+    const rootScope = resolveAssignmentScope(scope, current.name);
+    const root = ensureLocal(rootScope, current.name);
     let updated = false;
-    for (let i = 0; i < chain.length - 1; i += 1) {
-      const seg = chain[i]!;
-      let next = container.props.get(seg);
-      if (!next) {
-        next = createAliasValue();
-        container.props.set(seg, next);
-        updated = true;
+    const applyAt = (container: AliasValue, idx: number): void => {
+      const keys = chain[idx]!;
+      for (const key of keys) {
+        let next = container.props.get(key);
+        if (!next) {
+          next = createAliasValue();
+          container.props.set(key, next);
+          updated = true;
+        }
+        if (idx === chain.length - 1) {
+          updated ||= mergeAliasValue(next, rhsVal);
+        } else {
+          applyAt(next, idx + 1);
+        }
       }
-      container = next;
-    }
-    const leaf = chain.at(-1)!;
-    let target = container.props.get(leaf);
-    if (!target) {
-      target = createAliasValue();
-      container.props.set(leaf, target);
-      updated = true;
-    }
-    updated ||= mergeAliasValue(target, rhsVal);
+    };
+    applyAt(root, 0);
     return updated;
   };
 
-  // Pass 2: propagate local variable / destructuring / nested object / string aliases to a fixed point.
+  // Pass 2: propagate scoped variable / destructuring / nested object / string aliases to a fixed point.
   let changed = true;
   while (changed) {
     changed = false;
-    walkAst(program, (node) => {
+    for (const { node, parent } of bindNodes) {
       if (node.type === "VariableDeclarator") {
         const id = isAstNode(node.id) ? node.id : null;
-        if (!id || !node.init) return;
-        changed ||= bindPattern(id, evalExpr(node.init));
+        if (!id || !node.init) continue;
+        const evalScope = enclosingScope(parent ?? node, "block");
+        const declScope =
+          parent?.type === "VariableDeclaration" && parent.kind === "var"
+            ? enclosingScope(parent, "function")
+            : evalScope;
+        changed ||= bindPattern(
+          id,
+          evalExpr(node.init, evalScope),
+          declScope,
+          "declare",
+        );
       } else if (node.type === "AssignmentExpression") {
         const left = isAstNode(node.left) ? node.left : null;
-        if (!left) return;
-        const rhsVal = evalExpr(node.right);
+        if (!left) continue;
+        const scope = enclosingScope(node, "block");
+        const rhsVal = evalExpr(node.right, scope);
         if (left.type === "MemberExpression") {
-          changed ||= assignMemberChain(left, rhsVal);
+          changed ||= assignMemberChain(left, rhsVal, scope);
         } else {
-          changed ||= bindPattern(left, rhsVal);
+          changed ||= bindPattern(left, rhsVal, scope, "assign");
         }
       }
-    });
+    }
   }
 
   // Pass 3: detect direct Drizzle mutations, table-mutating helpers, and raw/interpolated/concatenated SQL DML.
@@ -639,46 +974,57 @@ function findDirectTransactionImportRecordMutationViolations(
           .trim()
       : "";
 
-  const checkRenderedSql = (node: AstNode, rendered: string): void => {
-    const cleaned = stripSqlComments(rendered);
-    const match = RAW_SQL_MUTATION_RE.exec(cleaned);
-    if (match) {
-      violations.push({
-        file: relPath,
-        line: lineNumberAt(source, node.start ?? 0),
-        kind: "raw_sql_mutation",
-        excerpt: match[0].replaceAll(/\s+/gu, " ").trim(),
-      });
+  const checkRenderedSqlCandidates = (
+    node: AstNode,
+    candidates: readonly string[],
+  ): void => {
+    for (const rendered of candidates) {
+      const cleaned = stripSqlComments(rendered);
+      const match = RAW_SQL_MUTATION_RE.exec(cleaned);
+      if (match) {
+        violations.push({
+          file: relPath,
+          line: lineNumberAt(source, node.start ?? 0),
+          kind: "raw_sql_mutation",
+          excerpt: match[0].replaceAll(/\s+/gu, " ").trim(),
+        });
+        return;
+      }
     }
   };
 
-  walkAst(program, (node, parent) => {
+  walkAst(programNode, (node, parent) => {
+    const scope = enclosingScope(node, "block");
+
     if (node.type === "CallExpression") {
       const callee = unwrapExpression(node.callee);
       const args = Array.isArray(node.arguments) ? node.arguments : [];
       if (callee?.type === "MemberExpression") {
-        const method = staticPropertyName(
+        const methods = staticPropertyNames(
           callee.property,
           Boolean(callee.computed),
+          scope,
+        );
+        const mutationMethod = methods.find((m) =>
+          DRIZZLE_MUTATION_METHODS.has(m),
         );
         if (
-          method !== null &&
-          DRIZZLE_MUTATION_METHODS.has(method) &&
+          mutationMethod !== undefined &&
           args.length >= 1 &&
-          isTransactionImportRecordTableExpr(args[0])
+          isTransactionImportRecordTableExpr(args[0], scope)
         ) {
           violations.push({
             file: relPath,
             line: lineNumberAt(source, node.start ?? 0),
             kind: "drizzle_mutation",
-            excerpt: `.${method}(${excerptFor(args[0] as AstNode)})`,
+            excerpt: `.${mutationMethod}(${excerptFor(args[0] as AstNode)})`,
           });
         }
       }
       if (
         callee &&
-        isTableMutatingHelperExpr(callee) &&
-        args.some((arg) => containsTransactionImportRecordTableArg(arg))
+        isTableMutatingHelperExpr(callee, scope) &&
+        args.some((arg) => containsTransactionImportRecordTableArg(arg, scope))
       ) {
         violations.push({
           file: relPath,
@@ -692,19 +1038,19 @@ function findDirectTransactionImportRecordMutationViolations(
 
     if (isStringConcatBinary(node)) {
       if (isStringConcatBinary(parent)) return;
-      checkRenderedSql(node, renderSqlExpr(node));
+      checkRenderedSqlCandidates(node, renderSqlCandidates(node, scope));
       return;
     }
 
     if (node.type === "TemplateLiteral") {
       if (isStringConcatBinary(parent)) return;
-      checkRenderedSql(node, renderSqlExpr(node));
+      checkRenderedSqlCandidates(node, renderSqlCandidates(node, scope));
       return;
     }
 
     if (node.type === "Literal" && typeof node.value === "string") {
       if (isStringConcatBinary(parent)) return;
-      checkRenderedSql(node, node.value);
+      checkRenderedSqlCandidates(node, [node.value]);
     }
   });
 
@@ -744,7 +1090,7 @@ describe('TransactionImportRecord ("TransactionImportRecord" / transactionImport
     ).toEqual([]);
   });
 
-  it("catches direct, aliased, computed, nested, concatenated, commented, and space-aliased bypasses", () => {
+  it("catches direct, aliased, computed, nested, cross-scope, concatenated, commented, and space-aliased bypasses", () => {
     const bypassSamples = [
       // Direct Drizzle table mutations
       `await tx.insert(transactionImportRecord).values({ importId, statementRowId });`,
@@ -759,6 +1105,11 @@ describe('TransactionImportRecord ("TransactionImportRecord" / transactionImport
       `const key = "transactionImportRecord" as const;\nawait tx.delete(schema[key]);`,
       `const key = "table" as const;\nconst obj = { table: transactionImportRecord };\nawait tx.delete(obj[key]);`,
       `const method = "delete" as const;\nawait tx[method](transactionImportRecord);`,
+      // Cross-scope variable name reuse & intra-scope reassignment collisions
+      `async function read() {\n  const table = "TransactionImport";\n  return tx.execute(sql\`SELECT * FROM \${sql.identifier(table)}\`);\n}\nasync function erase() {\n  const table = transactionImportRecord;\n  return tx.execute(sql\`DELETE FROM \${table} WHERE "importId" = \${importId}\`);\n}`,
+      `async function read() {\n  const key = "transactionImport" as const;\n  return tx.select().from(schema[key]);\n}\nasync function erase() {\n  const key = "transactionImportRecord" as const;\n  return tx.delete(schema[key]);\n}`,
+      `let table: unknown = "TransactionImport";\ntable = transactionImportRecord;\nawait tx.execute(sql\`DELETE FROM \${table} WHERE "importId" = \${importId}\`);`,
+      `let key: "transactionImport" | "transactionImportRecord" = "transactionImport";\nkey = "transactionImportRecord";\nawait tx.delete(schema[key]);`,
       // Inline object destructuring & deeply nested object/destructuring aliases
       `const { t: tir } = { t: transactionImportRecord };\nawait tx.delete(tir);`,
       `const nested = { db: { target: transactionImportRecord } };\nawait tx.delete(nested.db.target);`,
@@ -829,6 +1180,7 @@ describe('TransactionImportRecord ("TransactionImportRecord" / transactionImport
       `await tx.execute(sql\`UPDATE "TransactionImport" /* TransactionImportRecord */ SET "completedAt" = now() WHERE id = \${importId}\`);`,
       `await tx.execute(sql\`INSERT INTO "SourceTransactionRecord" (id) VALUES (\${rowId})\`);`,
       `const key = "transactionImport" as const;\nawait tx.delete(schema[key]);`,
+      `async function readMemberships() {\n  const table = transactionImportRecord;\n  return tx.select().from(table);\n}\nasync function completeImport() {\n  const table = transactionImport;\n  return tx.update(table).set({ completedAt: new Date() });\n}`,
       `const msg = "Failed to update TransactionImportRecord metadata";`,
       `// Never call tx.insert(transactionImportRecord) outside transaction-import-record-writer.ts.`,
     ];
