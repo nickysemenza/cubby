@@ -325,6 +325,7 @@ const SPECIMEN_SPECS = {
           "ui/data-ink/echarts.tsx",
           "ui/data-ink/echarts-client.tsx",
           "ui/data-ink/period-chart.tsx",
+          "ui/data-ink/chart-range.tsx",
           "ui/data-ink/chart-skeleton.tsx",
         ],
       },
