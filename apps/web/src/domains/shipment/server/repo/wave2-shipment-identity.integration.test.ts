@@ -46,8 +46,6 @@ import {
   insertShipmentObservationWithIdentity,
   insertShipmentWithIdentity,
   restoreShipmentsWithIdentity,
-  SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
-  SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
   softDeleteShipmentsWithIdentity,
   syncShipmentTrackingKeys,
   updateShipmentObservationRowWithIdentity,
@@ -599,7 +597,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     ).rejects.toMatchObject({
       cause: {
         code: "23505",
-        constraint: SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
+        constraint: "Shipment_tracking_period_unique",
       },
     });
 
@@ -881,46 +879,55 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         });
       });
 
-      const blockerPid = await blockerPidPromise;
-      await blockerLockedPromise;
+      let waiterPromise: Promise<unknown> | undefined;
+      try {
+        const blockerPid = await blockerPidPromise;
+        await blockerLockedPromise;
 
-      // Waiter calls TypeScript lockShipmentWrites requesting ONLY M-KEY (before A-KEY is a sibling)
-      // and blocks on M-KEY.
-      let resolveWaiterPid!: (pid: number) => void;
-      const waiterPidPromise = new Promise<number>((resolve) => {
-        resolveWaiterPid = resolve;
-      });
-      const waiterPromise = withTransactionDatabase(ctx.db, async (txDb) => {
-        const pidRes = await getDb(txDb).execute<{ pid: number }>(
-          sql`SELECT pg_backend_pid()::int AS pid`,
+        // Waiter calls TypeScript lockShipmentWrites requesting ONLY M-KEY (before A-KEY is a sibling)
+        // and blocks on M-KEY.
+        let resolveWaiterPid!: (pid: number) => void;
+        const waiterPidPromise = new Promise<number>((resolve) => {
+          resolveWaiterPid = resolve;
+        });
+        const pendingWaiter = withTransactionDatabase(ctx.db, async (txDb) => {
+          const pidRes = await getDb(txDb).execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`,
+          );
+          resolveWaiterPid(pidRes.rows[0]!.pid);
+          await lockShipmentWrites(txDb, ["M-KEY"]);
+        }).then(
+          () => ({ ok: true as const }),
+          (err: unknown) => ({
+            ok: false as const,
+            isLockSetChanged: err instanceof ShipmentLockSetChangedError,
+            missingKeys:
+              err instanceof ShipmentLockSetChangedError
+                ? [...err.missingKeys]
+                : [],
+          }),
         );
-        resolveWaiterPid(pidRes.rows[0]!.pid);
-        await lockShipmentWrites(txDb, ["M-KEY"]);
-      }).then(
-        () => ({ ok: true as const }),
-        (err: unknown) => ({
-          ok: false as const,
-          isLockSetChanged: err instanceof ShipmentLockSetChangedError,
-          missingKeys:
-            err instanceof ShipmentLockSetChangedError
-              ? [...err.missingKeys]
-              : [],
-        }),
-      );
+        waiterPromise = pendingWaiter;
 
-      const waiterPid = await waiterPidPromise;
-      await waitForBlocked(observer, blockerPid, waiterPid);
-      releaseBlocker();
-      await blockerPromise;
+        const waiterPid = await waiterPidPromise;
+        await waitForBlocked(observer, blockerPid, waiterPid);
+        releaseBlocker();
+        await blockerPromise;
 
-      // Waiter wakes up, revalidates closure in TypeScript, sees A-KEY appeared,
-      // and aborts cleanly with ShipmentLockSetChangedError (NOT a late lock or 40P01 deadlock!).
-      const outcome = await waiterPromise;
-      expect(outcome).toEqual({
-        ok: false,
-        isLockSetChanged: true,
-        missingKeys: ["A-KEY"],
-      });
+        // Waiter wakes up, revalidates closure in TypeScript, sees A-KEY appeared,
+        // and aborts cleanly with ShipmentLockSetChangedError (NOT a late lock or 40P01 deadlock!).
+        const outcome = await pendingWaiter;
+        expect(outcome).toEqual({
+          ok: false,
+          isLockSetChanged: true,
+          missingKeys: ["A-KEY"],
+        });
+      } finally {
+        releaseBlocker();
+        await Promise.allSettled(
+          waiterPromise ? [blockerPromise, waiterPromise] : [blockerPromise],
+        );
+      }
     });
 
     // Now verify the full public recordShipmentEvidence() entry point retries cleanly
@@ -977,51 +984,60 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         });
       });
 
-      const blockerPid = await blockerPidPromise;
-      await blockerLockedPromise;
+      let intakePromise: Promise<unknown> | undefined;
+      try {
+        const blockerPid = await blockerPidPromise;
+        await blockerLockedPromise;
 
-      const intakePromise = recordShipmentEvidence(
-        ctx.db,
-        makeCapture("retry-m2", [
-          makePacket("M2-KEY", {
-            observations: [
-              {
-                sourceEventKey: "scan-retry-2",
-                kind: "in_transit",
-                timeBasis: "stated_event",
-                time: { kind: "date", value: "2026-02-02" },
-                rawStatus: "In transit",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Carrier Alpha",
-                trackingNumber: "M2-KEY",
-              },
-            ],
-          }),
-        ]),
-        ctx.actor,
-      );
-      // Wait until recordShipmentEvidence's backend is blocked behind blocker.
-      const deadline = Date.now() + 5_000;
-      let blocked = false;
-      while (Date.now() < deadline) {
-        const res = await observer.query<{ cnt: number }>(
-          `SELECT count(*)::int AS cnt FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`,
-          [blockerPid],
+        const pendingIntake = recordShipmentEvidence(
+          ctx.db,
+          makeCapture("retry-m2", [
+            makePacket("M2-KEY", {
+              observations: [
+                {
+                  sourceEventKey: "scan-retry-2",
+                  kind: "in_transit",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: "2026-02-02" },
+                  rawStatus: "In transit",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Carrier Alpha",
+                  trackingNumber: "M2-KEY",
+                },
+              ],
+            }),
+          ]),
+          ctx.actor,
         );
-        if ((res.rows[0]?.cnt ?? 0) > 0) {
-          blocked = true;
-          break;
+        intakePromise = pendingIntake;
+        // Wait until recordShipmentEvidence's backend is blocked behind blocker.
+        const deadline = Date.now() + 5_000;
+        let blocked = false;
+        while (Date.now() < deadline) {
+          const res = await observer.query<{ cnt: number }>(
+            `SELECT count(*)::int AS cnt FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`,
+            [blockerPid],
+          );
+          if ((res.rows[0]?.cnt ?? 0) > 0) {
+            blocked = true;
+            break;
+          }
+          await delay(20);
         }
-        await delay(20);
-      }
-      expect(blocked).toBe(true);
-      releaseBlocker();
-      await blockerPromise;
+        expect(blocked).toBe(true);
+        releaseBlocker();
+        await blockerPromise;
 
-      const retried = await intakePromise;
-      expect(retried.shipmentIds).toEqual(seeded2.shipmentIds);
-      expect(retried.insertedObservations).toBe(1);
+        const retried = await pendingIntake;
+        expect(retried.shipmentIds).toEqual(seeded2.shipmentIds);
+        expect(retried.insertedObservations).toBe(1);
+      } finally {
+        releaseBlocker();
+        await Promise.allSettled(
+          intakePromise ? [blockerPromise, intakePromise] : [blockerPromise],
+        );
+      }
     });
   });
 
@@ -1103,25 +1119,38 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         const moverPidPromise = new Promise<number>((resolve) => {
           resolveMoverPid = resolve;
         });
-        const movePromise = withTransaction(ctx.db, async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveMoverPid(pidRes.rows[0]!.pid);
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0))`,
-          );
-          await updateShipmentObservationRowWithIdentity(tx, scanMoveObs.id, {
-            shipmentId: row2.id,
+        let movePromise: Promise<unknown> | undefined;
+        let rolledBack = false;
+        try {
+          const pendingMove = withTransaction(ctx.db, async (tx) => {
+            const pidRes = await tx.execute<{ pid: number }>(
+              sql`SELECT pg_backend_pid()::int AS pid`,
+            );
+            resolveMoverPid(pidRes.rows[0]!.pid);
+            await tx.execute(
+              sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0))`,
+            );
+            await updateShipmentObservationRowWithIdentity(tx, scanMoveObs.id, {
+              shipmentId: row2.id,
+            });
           });
-        });
+          movePromise = pendingMove;
 
-        const moverPid = await moverPidPromise;
-        await waitForBlocked(observer, holderPid, moverPid);
+          const moverPid = await moverPidPromise;
+          await waitForBlocked(observer, holderPid, moverPid);
 
-        // Releasing MOVE-OLD-KEY lets the move complete cleanly.
-        await holder.query("ROLLBACK");
-        await movePromise;
+          // Releasing MOVE-OLD-KEY lets the move complete cleanly.
+          await holder.query("ROLLBACK");
+          rolledBack = true;
+          await pendingMove;
+        } finally {
+          if (!rolledBack) {
+            await holder.query("ROLLBACK").catch(() => {});
+          }
+          if (movePromise) {
+            await Promise.allSettled([movePromise]);
+          }
+        }
 
         const [moved] = await q
           .select({ shipmentId: shipmentObservation.shipmentId })
@@ -1156,7 +1185,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         expect(missingOld).toEqual({
           ok: false,
           code: "P0001",
-          constraint: SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
+          constraint: "Shipment_lock_set_incomplete",
           detail: "MOVE-OLD-KEY",
         });
       }),
@@ -1213,30 +1242,39 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         });
       });
 
-      const perKeyPid = await perKeyPidP;
-      await perKeyLockedP;
+      let directUpdate: Promise<unknown> | undefined;
+      try {
+        const perKeyPid = await perKeyPidP;
+        await perKeyLockedP;
 
-      // Guarded soft-delete starts BEFORE perKeyTx touches the Shipment row.
-      // Because prepareShipmentRowsWriteGuard takes the exclusive coarse lock
-      // BEFORE FOR NO KEY UPDATE, directTx waits BEFORE taking any row lock!
-      let resolveDirectPid!: (pid: number) => void;
-      const directPidP = new Promise<number>((resolve) => {
-        resolveDirectPid = resolve;
-      });
-      const directUpdate = withTransaction(ctx.db, async (tx) => {
-        const pidRes = await tx.execute<{ pid: number }>(
-          sql`SELECT pg_backend_pid()::int AS pid`,
+        // Guarded soft-delete starts BEFORE perKeyTx touches the Shipment row.
+        // Because prepareShipmentRowsWriteGuard takes the exclusive coarse lock
+        // BEFORE FOR NO KEY UPDATE, directTx waits BEFORE taking any row lock!
+        let resolveDirectPid!: (pid: number) => void;
+        const directPidP = new Promise<number>((resolve) => {
+          resolveDirectPid = resolve;
+        });
+        const pendingDirect = withTransaction(ctx.db, async (tx) => {
+          const pidRes = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`,
+          );
+          resolveDirectPid(pidRes.rows[0]!.pid);
+          await softDeleteShipmentsWithIdentity(tx, [shipRow.id], new Date());
+        });
+        directUpdate = pendingDirect;
+
+        const directPid = await directPidP;
+        await waitForBlocked(observer, perKeyPid, directPid);
+        releasePerKey();
+
+        await perKeyPromise;
+        await pendingDirect;
+      } finally {
+        releasePerKey();
+        await Promise.allSettled(
+          directUpdate ? [perKeyPromise, directUpdate] : [perKeyPromise],
         );
-        resolveDirectPid(pidRes.rows[0]!.pid);
-        await softDeleteShipmentsWithIdentity(tx, [shipRow.id], new Date());
-      });
-
-      const directPid = await directPidP;
-      await waitForBlocked(observer, perKeyPid, directPid);
-      releasePerKey();
-
-      await perKeyPromise;
-      await directUpdate;
+      }
     });
 
     // 2. Soft-deleted Shipment restore vs ShipmentObservation update under
@@ -1328,12 +1366,20 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         }),
       );
 
-      const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-      await waitForBlocked(observer, tx1Pid, tx2Pid);
-      releaseTx1();
+      try {
+        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
+        await waitForBlocked(observer, tx1Pid, tx2Pid);
+        releaseTx1();
 
-      await tx1Promise;
-      expect(await restorePromise).toEqual({ ok: false, code: "40001" });
+        await tx1Promise;
+        expect(await restorePromise).toEqual({ ok: false, code: "40001" });
+      } finally {
+        markTx1Snap();
+        markTx2Snap();
+        markTx1Written();
+        releaseTx1();
+        await Promise.allSettled([tx1Promise, restorePromise]);
+      }
     });
 
     // 3. Trackingless Shipment transition to tracked vs ShipmentObservation update
@@ -1477,12 +1523,20 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         }),
       );
 
-      const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-      await waitForBlocked(observer, tx1Pid, tx2Pid);
-      releaseTx1();
+      try {
+        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
+        await waitForBlocked(observer, tx1Pid, tx2Pid);
+        releaseTx1();
 
-      await tx1Promise;
-      expect(await assignKeyPromise).toEqual({ ok: false, code: "40001" });
+        await tx1Promise;
+        expect(await assignKeyPromise).toEqual({ ok: false, code: "40001" });
+      } finally {
+        markTx1Snap();
+        markTx2Snap();
+        markTx1Written();
+        releaseTx1();
+        await Promise.allSettled([tx1Promise, assignKeyPromise]);
+      }
     });
   });
 
@@ -1520,30 +1574,41 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       markOld2Held = resolve;
     });
 
-    await Promise.all([
-      withTransaction(ctx.db, async (tx) => {
+    const old1Promise = withTransaction(ctx.db, async (tx) => {
+      try {
         await tx.execute(sql`
           SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
                  pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:OLD-WORKER-A', 0))
         `);
+      } finally {
         markOld1Held();
-        await old2HeldP;
-        await updateShipmentRowWithIdentity(tx, rowA.id, {
-          trackingNumber: "old-worker-a",
-        });
-      }),
-      withTransaction(ctx.db, async (tx) => {
+      }
+      await old2HeldP;
+      await updateShipmentRowWithIdentity(tx, rowA.id, {
+        trackingNumber: "old-worker-a",
+      });
+    });
+    const old2Promise = withTransaction(ctx.db, async (tx) => {
+      try {
         await tx.execute(sql`
           SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
                  pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:OLD-WORKER-B', 0))
         `);
+      } finally {
         markOld2Held();
-        await old1HeldP;
-        await updateShipmentRowWithIdentity(tx, rowB.id, {
-          trackingNumber: "old-worker-b",
-        });
-      }),
-    ]);
+      }
+      await old1HeldP;
+      await updateShipmentRowWithIdentity(tx, rowB.id, {
+        trackingNumber: "old-worker-b",
+      });
+    });
+    try {
+      await Promise.all([old1Promise, old2Promise]);
+    } finally {
+      markOld1Held();
+      markOld2Held();
+      await Promise.allSettled([old1Promise, old2Promise]);
+    }
 
     // 2. Guarded ShipmentObservation insert waiting behind a concurrent
     //    tracking-key change must wait at statement start so it never locks the
@@ -1677,17 +1742,23 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         },
       );
 
-      const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-      await waitForBlocked(observer, tx1Pid, tx2Pid);
-      releaseTx1();
+      try {
+        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
+        await waitForBlocked(observer, tx1Pid, tx2Pid);
+        releaseTx1();
 
-      await tx1Promise;
-      const outcome = await insertPromise;
-      expect(outcome).toEqual({
-        ok: false,
-        code: "23505",
-        constraint: SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
-      });
+        await tx1Promise;
+        const outcome = await insertPromise;
+        expect(outcome).toEqual({
+          ok: false,
+          code: "23505",
+          constraint: "Shipment_tracking_period_unique",
+        });
+      } finally {
+        markTx1Updated();
+        releaseTx1();
+        await Promise.allSettled([tx1Promise, insertPromise]);
+      }
     });
   });
 
@@ -1835,13 +1906,21 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         }),
       );
 
-      const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-      await waitForBlocked(observer, tx1Pid, tx2Pid);
-      releaseTx1();
+      try {
+        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
+        await waitForBlocked(observer, tx1Pid, tx2Pid);
+        releaseTx1();
 
-      await tx1Promise;
-      const tx2Outcome = await tx2Insert;
-      expect(tx2Outcome).toEqual({ ok: false, code: "40001" });
+        await tx1Promise;
+        const tx2Outcome = await tx2Insert;
+        expect(tx2Outcome).toEqual({ ok: false, code: "40001" });
+      } finally {
+        markTx1Snap();
+        markTx2Snap();
+        markTx1Written();
+        releaseTx1();
+        await Promise.allSettled([tx1Promise, tx2Insert]);
+      }
     });
   });
 
