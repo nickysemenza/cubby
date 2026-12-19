@@ -3,11 +3,16 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
+import type {
+  FinancialTransactionId,
+  ShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -22,6 +27,9 @@ import { canonicalUuids } from "~/server/db/helpers/query";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 
+import { purchaseOwnerMatchesPartySql } from "./fulfillment-owner-sql";
+import { matchingOrderIdSql } from "./order-identity-sql";
+
 export const PAYMENT_REVIEW_QUESTIONS = {
   chargeChoice: "which bank charge pays this order",
   ownerChoice: "which order owns this payment",
@@ -33,7 +41,7 @@ const orderProofRow = z.object({
   id: z.string(),
   head: z.boolean(),
   purchaser: z.string().nullable(),
-  purchases: z.array(z.object({ orderId: z.string(), event: z.string() })),
+  purchases: z.array(z.object({ orderId: z.string(), shortcode: z.string() })),
   posting: z
     .object({
       amountMinor: z.string().transform(BigInt),
@@ -55,15 +63,17 @@ const orderProofRow = z.object({
  */
 export async function orderProofDependencies(
   q: Pick<RepositoryQueryClient, "execute" | "select">,
-  corrections: readonly { fact: { kind: string; id: string }; to: string }[],
+  corrections: readonly {
+    sourceOrderId: string;
+    purchaseId: ShortcodeFor<"purchase">;
+    postingId: FinancialTransactionId;
+  }[],
 ): Promise<Map<string, OrderProofDependency[]>> {
   const result = new Map<string, OrderProofDependency[]>(
-    corrections.map(({ fact }) => [fact.id, ["source"]]),
+    corrections.map(({ sourceOrderId }) => [sourceOrderId, ["source"]]),
   );
   const destinations = new Map(
-    corrections.flatMap(({ fact, to }) =>
-      fact.kind === "orderObservation" ? [[fact.id, to] as const] : [],
-    ),
+    corrections.map((row) => [row.sourceOrderId, row]),
   );
   const orders = destinations.size
     ? await q
@@ -81,7 +91,8 @@ export async function orderProofDependencies(
     const candidate = order.extraction.candidate;
     return {
       id: order.id,
-      destination: destinations.get(order.id)!,
+      destination: destinations.get(order.id)!.postingId,
+      target: destinations.get(order.id)!.purchaseId,
       event: orderEventKey(order),
       printed: candidate?.orderId ?? "",
       ordered: candidate?.orderedAt?.slice(0, 10) ?? null,
@@ -99,17 +110,11 @@ export async function orderProofDependencies(
   );
   const date = (value: ReturnType<typeof sql>) =>
     sql`CASE WHEN ${value} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(${value}, 10)::date END`;
-  const destinationPurchase = (purchaseId: ReturnType<typeof sql>) =>
-    sql`EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" alloc
-      WHERE alloc."purchaseId" = ${purchaseId}
-        AND alloc."transactionId" = CASE WHEN c.destination ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-          THEN c.destination::uuid END
-        AND ${notDeleted("alloc")})`;
   const namesAnotherPurchase = sql`d.kind = ${"set"} AND NOT EXISTS (
     SELECT 1 FROM "Purchase" p
     WHERE (p.id::text = lower(coalesce(d.value->>'purchaseId', d.value #>> '{}'))
-      OR p.shortcode = upper(d.value #>> '{}'))
-      AND ${notDeleted("p")} AND ${destinationPurchase(sql`p.id`)})`;
+      OR p.shortcode = upper(coalesce(d.value->>'purchaseId', d.value #>> '{}')))
+      AND ${notDeleted("p")} AND p.id = target.id)`;
   const rows = await q.execute<z.input<typeof orderProofRow>>(sql`
     SELECT c.id,
       NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" r
@@ -127,10 +132,10 @@ export async function orderProofDependencies(
         JOIN "VendorAccount" account ON account.id::text = lower(choice.value #>> '{}')
           AND ${notDeleted("account")}
         WHERE choice.kind = ${"set"}), o."ledgerPartyId") AS purchaser,
-      (SELECT coalesce(jsonb_agg(jsonb_build_object('orderId', p."orderId", 'event', 'purchase:' || p.id::text)), '[]'::jsonb)
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('orderId', p."orderId", 'shortcode', p.shortcode)), '[]'::jsonb)
         FROM "Purchase" p
         WHERE ${notDeleted("p")} AND p."vendorId" = o."vendorId"
-          AND strpos(upper(c.printed), upper(btrim(p."orderId", ' #'))) > 0) AS purchases,
+          AND ${matchingOrderIdSql(sql`p."orderId"`, sql`c.printed`)}) AS purchases,
       CASE WHEN t.id IS NOT NULL THEN jsonb_build_object(
         'amountMinor', t."amountMinor"::text,
         'posted', t.status = ${financialTransactionStatus.enum.posted},
@@ -148,7 +153,7 @@ export async function orderProofDependencies(
                 = lower(regexp_replace(btrim(t.merchant), '\\s+', ' ', 'g')))),
         'allocatedElsewhere', EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" allocation
           WHERE allocation."transactionId" = t.id AND ${notDeleted("allocation")}
-            AND NOT ${destinationPurchase(sql`allocation."purchaseId"`)}),
+            AND (allocation."purchaseId" <> target.id OR allocation."amountMinor" <> t."amountMinor")),
         'rivalPostings', (SELECT count(*)::int FROM "FinancialTransaction" r
           WHERE r."amountMinor" = t."amountMinor" AND r.id <> t.id AND ${notDeleted("r")}
             AND r.kind IN (${charge}) AND r.status IN (${recorded})
@@ -175,19 +180,21 @@ export async function orderProofDependencies(
           WHEN c.posting IN (d.subject, d.other) THEN d.kind = ${"distinct"}
           ELSE d.kind = ${"same"} AND (d.subject LIKE 'financialTransaction:%'
             OR d.other LIKE 'financialTransaction:%') END)
-      OR EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.channel = ${"assignment"} AND d.field LIKE 'link:%'
-          AND d.subject = 'email:' || o."emailId"
-          AND d."actorKind" <> ${"system"}
-          AND d.kind=${"set"} AND d.value->>'decision'=${"linked"}
-          AND ${namesAnotherPurchase}
-          AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject
-            AND newer.channel=d.channel AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))) AS overridden
-    FROM (SELECT f.id, f.destination, f.event, f.printed, f.ordered::date AS ordered,
+      OR EXISTS (SELECT 1 FROM ${emailLinkDecisionsForEmailSql(sql`mail.id`)} link
+        WHERE link.active AND link."emailId" = mail.id
+          AND ((link."purchaseId" = target.id AND link.decision <> ${"linked"})
+            OR (link."purchaseId" <> target.id AND link.decision = ${"linked"} AND link.authority = ${"member"}))) AS overridden
+    FROM (SELECT f.id, f.target, f.destination, f.event, f.printed, f.ordered::date AS ordered,
         'financialTransaction:' || f.destination AS posting
       FROM jsonb_to_recordset(${JSON.stringify(facts)}::jsonb)
-        AS f(id text, destination text, event text, printed text, ordered text)) c
+        AS f(id text, target text, destination text, event text, printed text, ordered text)) c
     JOIN "SourceOrderObservation" o ON o.id = c.id::uuid
+    JOIN "Purchase" target ON target.shortcode = c.target AND ${notDeleted("target")} AND target."lifecycleDisposition" = ${"active"}
+    LEFT JOIN "VendorAccount" va ON va.id = target."vendorAccountId" AND ${notDeleted("va")}
+    JOIN "Email" mail ON mail.id = o."emailId" AND ${notDeleted("mail")}
+      AND mail.checksum = o.checksum AND mail."ledgerPartyId" = o."ledgerPartyId"
+      AND (target."vendorAccountId" IS NULL OR va."vendorId" = target."vendorId")
+      AND ${purchaseOwnerMatchesPartySql({ purchaserOverrideId: sql`target."purchaserOverrideId"`, accountPartyId: sql`va."ledgerPartyId"`, partyId: sql`mail."ledgerPartyId"`, mode: "requireKnownOwner" })}
     LEFT JOIN LATERAL (
       SELECT t.id, t."amountMinor", t.status, t.merchant,
         coalesce(t."transactionDate", t."postedDate") AS date,
@@ -230,13 +237,13 @@ export async function orderProofDependencies(
           refund: candidate?.sourceEvent === "refunded",
           orderedOn: candidate?.orderedAt?.slice(0, 10) ?? null,
           vendorId: order.vendorId,
-          refEvents: read.purchases.flatMap((purchase) =>
+          matchingPurchases: read.purchases.flatMap((purchase) =>
             orderRef && normalizeOrderKey(purchase.orderId) === orderRef
-              ? [purchase.event]
+              ? [purchase.shortcode]
               : [],
           ),
         },
-        destinations.get(order.id)!,
+        destinations.get(order.id)!.purchaseId,
       ),
     );
   }

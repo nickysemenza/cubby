@@ -1,3 +1,4 @@
+import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PaymentTender } from "@cubby/schemas/purchase-import";
 
 import {
@@ -271,9 +272,9 @@ export type OrderProofRead = {
   vendorId: string;
   /** The source's member, or the member its Vendor Account names. */
   purchaser: string | null;
-  /** Live Purchases at the Vendor retaining that reference, by owning event. */
-  refEvents: readonly string[];
-  /** The destination event's own bank charge. */
+  /** Live Purchases at the Vendor retaining that reference, by shortcode. */
+  matchingPurchases: readonly string[];
+  /** The independently selected bank charge. */
   posting: {
     amountMinor: bigint;
     posted: boolean;
@@ -299,7 +300,7 @@ export type OrderProofRead = {
  */
 export function orderProofGaps(
   read: OrderProofRead,
-  destination: string,
+  purchase: ShortcodeFor<"purchase">,
 ): OrderProofDependency[] {
   const gaps = new Set<OrderProofDependency>();
   const { posting } = read;
@@ -313,8 +314,8 @@ export function orderProofGaps(
   )
     gaps.add("source");
   if (
-    read.refEvents.length !== 1 ||
-    read.refEvents.some((event) => event !== destination)
+    read.matchingPurchases.length !== 1 ||
+    read.matchingPurchases[0] !== purchase
   )
     gaps.add("orderRef");
   if (read.overridden) gaps.add("decision");

@@ -96,10 +96,6 @@ export async function appendEmailIdentity(
   return { row, created: inserted };
 }
 
-export const orderEvidence = {
-  kind: "orderObservation" as const,
-};
-
 export const orderClaimPurchaseKey = (claim: string, purchase: string) =>
   `order-claim-purchase:${claim}:${purchase}`;
 

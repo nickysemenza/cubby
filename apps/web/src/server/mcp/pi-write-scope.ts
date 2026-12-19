@@ -819,7 +819,8 @@ async function checkSettlement(
       );
     throw noProof();
   }
-  await unchanged([txId, source.id]);
+  const target = await resolveOrThrow(db, "purchase", proven.purchaseId);
+  await unchanged([txId, source.id, target]);
   if (action === "finance.allocate_settlement") {
     const input = financialSettlementAllocationInput.parse(args);
     const [allocation] = input.allocations;
@@ -840,7 +841,26 @@ async function checkSettlement(
     requireProof(
       !args.advice && (!args.emailId || args.emailId === source.shortcode),
     );
-  return;
+  // The matcher chooses independently. Its actual allocation must still
+  // belong to this claimed order when the money transaction commits.
+  return async (
+    records: string[],
+    _children?: string[],
+    writeDb?: Database,
+  ) => {
+    if (
+      !writeDb ||
+      records.length !== 2 ||
+      records[0] !== txId ||
+      records[1] !== target
+    )
+      throw noProof();
+    const current = await provenEmailSettlement(writeDb, source.id, txId);
+    requireProof(
+      current?.sourceOrderId === proven.sourceOrderId &&
+        current.purchaseId === proven.purchaseId,
+    );
+  };
 }
 
 async function checkPreparedSource(

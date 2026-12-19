@@ -19,6 +19,8 @@ import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle
 import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
@@ -145,11 +147,28 @@ export async function convergeFinancialEvidence(
       await settleOrderEvidence(db, observations, { actor });
     }
   }
-  const outcome = await reconcilePurchaseOrder(
-    db,
-    { kind: "transaction", transactionId: id },
-    { actor },
-  );
+  const match = (tx: Database) =>
+    reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: id },
+      { actor },
+    );
+  const check = actor.agentId?.startsWith("pi:")
+    ? piPublicationCheck()
+    : undefined;
+  const outcome = check
+    ? await withMoneyLock(db, async (tx) => {
+        const result = await match(tx);
+        await check(
+          result.kind === "allocated_existing" && !result.settlementFoldId
+            ? [result.transactionId, result.purchaseId]
+            : [],
+          [],
+          tx,
+        );
+        return result;
+      })
+    : await match(db);
   const saved = await readSettlementBooking(db, id);
   const fallbackReason =
     outcome.kind === "conservation_mismatch"

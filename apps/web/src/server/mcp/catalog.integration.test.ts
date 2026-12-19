@@ -20,7 +20,11 @@ import { recordSourceTransactionRecords } from "~/domains/transaction-import/ser
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { email } from "~/server/db/schema";
+import {
+  email,
+  sourceOrderObservation,
+  financialTransactionAllocation,
+} from "~/server/db/schema";
 import { aiAnalysis, photoRunImage, run as runTable } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -417,7 +421,7 @@ describe("MCP catalog", () => {
     });
   });
 
-  it("fences member controls, hard removal and unproved targets under a live Pi claim", async () => {
+  async function liveMailClaim() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic member",
       kind: "member",
@@ -432,8 +436,28 @@ describe("MCP catalog", () => {
       accountId: account.id,
       kind: "purchase",
       status: "posted",
+      merchant: "Synthetic claims shop",
       amount: 400n,
       postedDate: "2026-09-02",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic claims shop",
+    });
+    const orderId = "SYN-4091";
+    const target = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId,
+      date: "2026-09-02",
+      statedTotal: 400n,
+      purchaserOverrideId: party.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: target.id,
+      name: "Synthetic item",
+      costType: "materials",
+      date: "2026-09-02",
+      lineKind: "principal",
+      cost: 400n,
     });
     const mailboxId = "synthetic-claims";
     const source = {
@@ -445,7 +469,10 @@ describe("MCP catalog", () => {
       mailboxId,
       ledgerPartyId: party.id,
     });
-    await retainedMailFixture(ctx.db, { ...source, ledgerPartyId: party.id });
+    const retained = await retainedMailFixture(ctx.db, {
+      ...source,
+      ledgerPartyId: party.id,
+    });
     await getDb(ctx.db)
       .update(email)
       .set({ runId, status: "researching" })
@@ -456,6 +483,10 @@ describe("MCP catalog", () => {
     await getDb(ctx.db)
       .update(runTable)
       .set({
+        input: {
+          kind: "mail_research",
+          sources: [{ orderMailId: retained.id, checksum: source.checksum }],
+        },
         dispatchEventId: generation,
         status: "running",
         ledgerPartyId: party.id,
@@ -521,6 +552,11 @@ describe("MCP catalog", () => {
         principal,
         extra,
       );
+    return { call, source, posting, party, vendor, target, orderId };
+  }
+
+  it("fences member controls, hard removal and unproved targets under a live Pi claim", async () => {
+    const { call, source, posting } = await liveMailClaim();
     const advisory = await call("purchase_import", "mail_resolve", {
       ...source,
       disposition: {
@@ -583,6 +619,80 @@ describe("MCP catalog", () => {
       });
     }
   });
+
+  it.each(["allocate_settlement", "converge"])(
+    "links an exact posting through delegated finance.%s",
+    async (action) => {
+      const { call, source, posting, party, vendor, target, orderId } =
+        await liveMailClaim();
+      // A claimed receipt can settle only its own unique, independently matched posting.
+      const [receipt] = await getDb(ctx.db)
+        .select({ id: email.id })
+        .from(email)
+        .where(eq(email.messageId, source.messageId));
+      await getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          id: crypto.randomUUID(),
+          vendorId: vendor.id,
+          orderKey: orderId,
+          purchaseId: target.id,
+          sourceKind: "mail_message",
+          sourceExternalKey: source.messageId,
+          ledgerPartyId: party.id,
+          emailId: receipt!.id,
+          checksum: source.checksum,
+          contentFingerprint: source.checksum,
+          productBindings: [],
+          factKeys: [],
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              merchant: vendor.name,
+              orderedAt: "2026-09-02",
+              currency: "USD",
+              printedGrandTotal: 4,
+              lines: [
+                { title: "Synthetic item", amount: 4, lineKind: "principal" },
+              ],
+              payments: [],
+            },
+          },
+        });
+      const rejected = await call("finance", "allocate_settlement", {
+        transactionId: posting.shortcode,
+        priorAllocations: [],
+        allocations: [
+          { purchaseId: target.shortcode, amount: 4, confirmsMerchant: true },
+        ],
+      });
+      expect(rejected._meta?.["cubby/error"]).toMatchObject({
+        reason: "MACHINERY_DECISION_NOT_OFFERED",
+      });
+      const allocation = { purchaseId: target.shortcode, amount: 4 };
+      const result = await call("finance", action, {
+        transactionId: posting.shortcode,
+        ...(action === "converge"
+          ? {}
+          : {
+              priorAllocations: [],
+              allocations: [{ ...allocation, confirmsMerchant: false }],
+            }),
+      });
+      expect(result.structuredContent).toMatchObject(
+        action === "converge"
+          ? { status: "applied", purchaseId: target.shortcode }
+          : { transactionId: posting.shortcode, allocations: [allocation] },
+      );
+      expect(
+        await getDb(ctx.db)
+          .select({ id: financialTransactionAllocation.purchaseId })
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.transactionId, posting.id)),
+      ).toEqual([{ id: target.id }]);
+    },
+  );
 
   it("publishes the same catalog to a member and a delegated coordinator", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
