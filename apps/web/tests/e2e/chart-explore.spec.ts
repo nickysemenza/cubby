@@ -16,13 +16,12 @@ test("Explore starter switches presets, shows provenance, and resets cleanly", a
 }, testInfo) => {
   const dataset = await seedChartJourneyDataset(page, testInfo);
 
+  const watchlist = page.getByRole("region", { name: "Watchlist measures" });
   await gotoAuthenticatedPage(
     page,
     `/explore?preset=finance-spending-by-category&from=${dataset.dateFrom}&to=${dataset.dateTo}&granularity=month`,
+    watchlist,
   );
-
-  const watchlist = page.getByRole("region", { name: "Watchlist measures" });
-  await expect(watchlist).toBeVisible();
   await expect(watchlist).toContainText("Watchlist");
 
   const inspector = page.getByRole("region", {

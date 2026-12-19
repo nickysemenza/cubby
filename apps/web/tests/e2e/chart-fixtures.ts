@@ -1,3 +1,4 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -155,7 +156,7 @@ export async function seedChartJourneyDataset(
         capturedAt: "2024-01-15T12:00:00Z",
         content: `Synthetic carrier tracking capture ${trackFast}`,
       },
-      purchaseId: graph.purchaseJan.id,
+      purchaseId: parseShortcodeFor("purchase", graph.purchaseJan.id),
       shipments: [
         {
           shipmentId: null,
@@ -217,7 +218,7 @@ export async function seedChartJourneyDataset(
         capturedAt: "2024-02-15T12:00:00Z",
         content: `Synthetic carrier tracking capture ${trackSlow}`,
       },
-      purchaseId: graph.purchaseFeb.id,
+      purchaseId: parseShortcodeFor("purchase", graph.purchaseFeb.id),
       shipments: [
         {
           shipmentId: null,
