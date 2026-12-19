@@ -24,6 +24,7 @@ import {
   isDerivedSink,
 } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
+import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
   DERIVED_SOURCE_LOCK_PREFIX,
   readCapturedWrites,
@@ -1438,6 +1439,79 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
         phase: "recipe_totals",
         afterRecipeId: null,
         processed: 5,
+        restarts: 1,
+      }),
+    );
+
+    // 3. Nonempty final search page routes through the same terminal check (restarts once),
+    //    while persistently stale rows terminate cleanly once restarts reaches MAX_CATCH_UP_RESTARTS.
+    const searchDecls = rebuildDeclarations().filter(
+      (entry) => entry.rebuildPhase === "search",
+    );
+    const lastSearchIndex = searchDecls.length - 1;
+    const lastSearchKind = searchDecls[lastSearchIndex]!.entity;
+    const finalEntity = await insertFieldsFixture(
+      ctx.db,
+      lastSearchKind as "shipment",
+      {
+        name: "Synthetic Final Search Page",
+        purpose: "incoming",
+      },
+    );
+    await drainAll();
+    await unwrapDb(ctx.db).execute(
+      sql`DELETE FROM "SearchDocument" WHERE "entityId" = ${finalEntity.id}::uuid`,
+    );
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Recipe" SET "totalsComputedAt" = NULL, totals = NULL WHERE id = ${recipe.id}::uuid`,
+    );
+
+    const nonemptyFinal = await catchUpDerivedPage(
+      ctx.db,
+      testComputes,
+      {
+        phase: "search",
+        afterRecipeId: null,
+        afterMealRecipeId: null,
+        kindIndex: lastSearchIndex,
+        skippedIds: [],
+        dirtySearchRefs: [],
+        processed: 5,
+        restarts: 0,
+      },
+      claim,
+    );
+    expect(nonemptyFinal.done).toBe(false);
+    expect(nonemptyFinal.cursor).toEqual(
+      expect.objectContaining({
+        phase: "recipe_totals",
+        afterRecipeId: null,
+        restarts: 1,
+      }),
+    );
+    await nonemptyFinal.publish?.(ctx.db);
+
+    // With restarts already at 1, persistently stale recipe totals MUST terminate (done: true).
+    const terminated = await catchUpDerivedPage(
+      ctx.db,
+      testComputes,
+      {
+        phase: "search",
+        afterRecipeId: null,
+        afterMealRecipeId: null,
+        kindIndex: lastSearchIndex,
+        skippedIds: [],
+        dirtySearchRefs: [],
+        processed: 6,
+        restarts: 1,
+      },
+      claim,
+    );
+    expect(terminated.done).toBe(true);
+    expect(terminated.cursor).toEqual(
+      expect.objectContaining({
+        phase: "search",
+        restarts: 1,
       }),
     );
   });

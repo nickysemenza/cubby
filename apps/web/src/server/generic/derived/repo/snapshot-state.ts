@@ -95,6 +95,8 @@ const catchUpCursorSchema = z.object({
   skippedIds: z.array(z.uuid()).default([]),
   dirtySearchRefs: z.array(dirtySearchRefSchema).default([]),
   processed: z.int().nonnegative().default(0),
+  /** Bounded number of end-of-search restarts to pick up late-arriving stale rows without looping infinitely. */
+  restarts: z.int().nonnegative().default(0),
 });
 export type DerivedCatchUpCursor = z.infer<typeof catchUpCursorSchema>;
 

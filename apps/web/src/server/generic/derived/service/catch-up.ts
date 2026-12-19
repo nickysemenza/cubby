@@ -54,6 +54,7 @@ const RECIPE_TOTALS_BATCH_SIZE = 20;
 const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 const CATCH_UP_FENCE_YIELD_MS = 2_000;
+const MAX_CATCH_UP_RESTARTS = 1;
 
 function recipeTotalsTables(): string[] {
   const declaration = rebuildDeclarations().find(
@@ -94,6 +95,56 @@ function searchTablesForEntities(
     }
   }
   return [...tables].sort();
+}
+
+/**
+ * Shared terminal check for both nonempty final search pages and empty search
+ * completion: re-checks earlier phases at most `MAX_CATCH_UP_RESTARTS` times
+ * so late-arriving stale recipe/meal rows are caught while persistently
+ * uncomputable rows cannot loop infinitely.
+ */
+async function finishSearchPhase(
+  db: Database,
+  cursor: DerivedCatchUpCursor,
+  searchDeclarationCount: number,
+  processed: number,
+): Promise<{ cursor: DerivedCatchUpCursor; done: boolean }> {
+  if (cursor.restarts < MAX_CATCH_UP_RESTARTS) {
+    const { enumerateStaleMealRecipeDecisionTotals } =
+      await loadDerivedCatchUpDomainHooks();
+    const [staleRecipes, staleMeals] = await Promise.all([
+      enumerateStaleRecipeTotals(db, null, 1),
+      enumerateStaleMealRecipeDecisionTotals(db, null, 1),
+    ]);
+    if (staleRecipes.length > 0 || staleMeals.length > 0) {
+      return {
+        cursor: {
+          phase: "recipe_totals",
+          afterRecipeId: null,
+          afterMealRecipeId: null,
+          kindIndex: 0,
+          skippedIds: [],
+          dirtySearchRefs: [],
+          processed,
+          restarts: cursor.restarts + 1,
+        },
+        done: false,
+      };
+    }
+  }
+  return {
+    cursor: {
+      phase: "search",
+      afterRecipeId: null,
+      afterMealRecipeId: null,
+      kindIndex: searchDeclarationCount,
+      skippedIds: [],
+      dirtySearchRefs: [],
+      processed,
+      restarts: cursor.restarts,
+    },
+    done: true,
+  };
 }
 
 /** This sweep owns only the missing and outdated check publications. */
@@ -394,20 +445,31 @@ export async function catchUpDerivedPage(
       ids.length === SEARCH_CATCH_UP_BATCH_SIZE && prepared.entries.length > 0;
     const nextKindIndex = moreInKind ? kindIndex : kindIndex + 1;
     const searchDone = nextKindIndex >= searchDeclarations.length;
-    const nextCursor: DerivedCatchUpCursor = {
-      ...cursor,
-      phase: "search",
-      afterRecipeId: null,
-      afterMealRecipeId: null,
-      kindIndex: nextKindIndex,
-      skippedIds: moreInKind ? nextSkipped : [],
-      dirtySearchRefs: [],
-      processed: cursor.processed + prepared.entries.length,
-    };
+    const nextProcessed = cursor.processed + prepared.entries.length;
+    const terminal = searchDone
+      ? await finishSearchPhase(
+          db,
+          cursor,
+          searchDeclarations.length,
+          nextProcessed,
+        )
+      : null;
+    const nextCursor: DerivedCatchUpCursor = terminal
+      ? terminal.cursor
+      : {
+          ...cursor,
+          phase: "search",
+          afterRecipeId: null,
+          afterMealRecipeId: null,
+          kindIndex: nextKindIndex,
+          skippedIds: moreInKind ? nextSkipped : [],
+          dirtySearchRefs: [],
+          processed: nextProcessed,
+        };
 
     const pageResult: DirectPageResult = {
       cursor: nextCursor,
-      done: searchDone,
+      done: terminal ? terminal.done : false,
       async publish(tx) {
         try {
           await publishSnapshotPage(tx, async (publishTx) => {
@@ -452,41 +514,10 @@ export async function catchUpDerivedPage(
     return pageResult;
   }
 
-  // Before marking catch-up idle, re-check earlier phases so stale recipe or
-  // meal decision totals that arrived after this chain passed them are never stranded.
-  if (cursor.phase === "search") {
-    const { enumerateStaleMealRecipeDecisionTotals } =
-      await loadDerivedCatchUpDomainHooks();
-    const [staleRecipes, staleMeals] = await Promise.all([
-      enumerateStaleRecipeTotals(db, null, 1),
-      enumerateStaleMealRecipeDecisionTotals(db, null, 1),
-    ]);
-    if (staleRecipes.length > 0 || staleMeals.length > 0) {
-      return {
-        cursor: {
-          phase: "recipe_totals",
-          afterRecipeId: null,
-          afterMealRecipeId: null,
-          kindIndex: 0,
-          skippedIds: [],
-          dirtySearchRefs: [],
-          processed: cursor.processed,
-        },
-        done: false,
-      };
-    }
-  }
-
-  return {
-    cursor: {
-      phase: "search",
-      afterRecipeId: null,
-      afterMealRecipeId: null,
-      kindIndex: searchDeclarations.length,
-      skippedIds: [],
-      dirtySearchRefs: [],
-      processed: cursor.processed,
-    },
-    done: true,
-  };
+  return finishSearchPhase(
+    db,
+    cursor,
+    searchDeclarations.length,
+    cursor.processed,
+  );
 }
