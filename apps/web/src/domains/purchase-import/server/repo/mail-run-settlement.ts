@@ -10,7 +10,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
+import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   readMailRunSources,
   readMailSourceTransfers,
@@ -190,9 +190,10 @@ export async function finishEmptyMailRun(
         auditedAt: now,
       })
       .where(eq(runTable.id, runId));
-    await emitEmailRunAssignment(
+    await reconcileReleasedMail(
       tx,
-      (await releaseUnsettledMailRunSources(tx, runId)).map(({ id }) => id),
+      runId,
+      await releaseUnsettledMailRunSources(tx, runId),
     );
     await recordChange(tx, { kind: "source", categories: ["run", "email"] });
   });
@@ -260,9 +261,10 @@ export async function completeSettledMailRun(
       updatedAt: now,
     })
     .where(eq(runTable.id, runId));
-  await emitEmailRunAssignment(
+  await reconcileReleasedMail(
     tx,
-    (await releaseRetryableMailRunWaits(tx, runId)).map(({ id }) => id),
+    runId,
+    await releaseRetryableMailRunWaits(tx, runId),
   );
   await recordChange(tx, { kind: "source", categories: ["email", "run"] });
 }

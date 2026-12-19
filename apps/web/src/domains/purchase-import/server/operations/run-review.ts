@@ -30,7 +30,7 @@ import {
   hasPublicResearchResult,
   publicResearchProductId,
 } from "~/domains/product/server/repo/public-product-research";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
+import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import {
   loadRunScope,
@@ -150,11 +150,10 @@ async function reconcileSettledRunOnce(
         current.generation === input.generation &&
         current.input !== null
       )
-        await emitEmailRunAssignment(
+        await reconcileReleasedMail(
           tx,
-          (await releaseUnsettledMailRunSources(tx, scope.public.runId)).map(
-            (row) => row.id,
-          ),
+          scope.public.runId,
+          await releaseUnsettledMailRunSources(tx, scope.public.runId),
         );
     });
   }
@@ -690,9 +689,10 @@ async function stopRunForReviewOnce(
     // A Run without a roster (erased, or a legacy/manual Mail import) has no
     // Email to return, and stopping it for review must never fail on parsing one.
     if (current.purpose === "mail_import" && current.input !== null)
-      await emitEmailRunAssignment(
+      await reconcileReleasedMail(
         tx,
-        (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
+        runId,
+        await releaseUnsettledMailRunSources(tx, runId),
       );
     return { stopped: !!stopped };
   });

@@ -8,7 +8,10 @@ import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { eq, inArray } from "drizzle-orm";
 
 import { waitForMailImportPermission } from "~/domains/purchase-import/server/repo/controlled-mail-import";
-import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
+import {
+  emitEmailRunAssignment,
+  reconcileReleasedMail,
+} from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   holdCancelledMailRunSources,
   MAIL_TRANSIENT_RETRIES_PER_REVISION,
@@ -261,9 +264,10 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
   // with this Run as `unsettled` for its retry or restart.
   cancelled: async (tx, { runId, input }) => {
     if (input !== null)
-      await emitEmailRunAssignment(
+      await reconcileReleasedMail(
         tx,
-        (await holdCancelledMailRunSources(tx, runId)).map(({ id }) => id),
+        runId,
+        await holdCancelledMailRunSources(tx, runId),
       );
   },
   /**
@@ -281,16 +285,18 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
     )
       await retryTransientMailImport(tx, runId);
     // Changed sources the retry could not carry return through release.
-    await emitEmailRunAssignment(
+    await reconcileReleasedMail(
       tx,
-      (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
+      runId,
+      await releaseUnsettledMailRunSources(tx, runId),
     );
   },
   // Its coordinator never started, so nothing else would ever admit these Emails.
   dispatchFailed: async (tx, runId) => {
-    await emitEmailRunAssignment(
+    await reconcileReleasedMail(
       tx,
-      (await releaseUnsettledMailRunSources(tx, runId)).map((row) => row.id),
+      runId,
+      await releaseUnsettledMailRunSources(tx, runId),
     );
   },
   beforeCoordinatorAdmission: async (db, runId, eventId) => {

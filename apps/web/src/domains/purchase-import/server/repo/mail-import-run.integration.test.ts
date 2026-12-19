@@ -2161,9 +2161,25 @@ describe("mail research admission", () => {
         email: { mailboxId: mail.mailboxId, messageId: mail.messageId },
       },
     });
+    const projected = async () =>
+      (
+        await getDb(ctx.db)
+          .select({
+            outcome: emailTable.latestOutcome,
+            detail: emailTable.latestOutcomeDetail,
+          })
+          .from(emailTable)
+          .where(eq(emailTable.id, mail.emailId))
+      )[0];
+    await reconcileEmail(ctx.db, mail.emailId);
+    expect(await projected()).toMatchObject({ outcome: "importing" });
     await markRunFailed(ctx.db, {
       runId: againId,
       failureCode: "agent_failed",
+    });
+    expect(await projected()).toMatchObject({
+      outcome: "failed",
+      detail: { outcome: "failed" },
     });
     // A claimed Email stays with the Run, and no longer claims research
     // nothing is doing; only new evidence readmits it.
