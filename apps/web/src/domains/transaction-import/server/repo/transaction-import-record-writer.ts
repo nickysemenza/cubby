@@ -14,7 +14,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { DERIVED_SOURCE_LOCK_PREFIX } from "~/server/generic/derived/repo/write-capture";
 
-/** Past this many distinct statementRowIds one statement records broadly instead of by ID. */
+/** Past this many distinct (importId, statementRowId) pairs per insert/update phase, record broadly. */
 const DERIVED_CAPTURE_MAX_IDS = 1000;
 const TRANSACTION_IMPORT_RECORD_TABLE = "TransactionImportRecord";
 const TRANSACTION_IMPORT_RECORD_COMPUTE = tableDirtyCompute(
@@ -51,9 +51,11 @@ export type UpsertedTransactionImportRecordRef = {
  * matching `derived_membership_{insert,update}()` semantics so C2f-2 can drop
  * the SQL membership triggers with zero drift.
  *
- * Uses `jsonb_to_recordset` so arbitrarily large batches (>1,000 distinct
- * `statementRowId`s) execute in one statement, never hit Postgres bind limits,
- * and coalesce cleanly onto `DERIVED_BROAD_ENTITY_ID`.
+ * Uses `jsonb_to_recordset` so arbitrarily large batches execute in one
+ * statement without hitting Postgres bind limits, evaluates the >1,000 distinct
+ * `(importId, statementRowId)` broad threshold independently for inserted vs
+ * updated rows (mirroring the separate INSERT and UPDATE statement triggers),
+ * and coalesces overlapping targets before the single `ORDER BY 2` upsert.
  */
 export async function upsertTransactionImportRecords(
   tx: TransactionImportRecordWriteClient,
@@ -99,10 +101,10 @@ export async function upsertTransactionImportRecords(
         "rowPosition" = COALESCE("TransactionImportRecord"."rowPosition", EXCLUDED."rowPosition")
       WHERE "TransactionImportRecord"."rowPosition" IS NULL
         AND EXCLUDED."rowPosition" IS NOT NULL
-      RETURNING "statementRowId", "importId"
+      RETURNING "statementRowId", "importId", (xmax = 0) AS is_insert
     ),
     affected AS MATERIALIZED (
-      SELECT DISTINCT u."statementRowId", u."importId"
+      SELECT DISTINCT u."statementRowId", u."importId", u.is_insert
       FROM upserted u
       CROSS JOIN capture_state cs
       WHERE cs.enabled
@@ -113,11 +115,52 @@ export async function upsertTransactionImportRecords(
       ) AS locked
       FROM (SELECT 1 FROM affected LIMIT 1) _has_rows
     ),
-    bounded AS (
+    bounds AS MATERIALIZED (
       SELECT
-        count(DISTINCT "statementRowId") AS distinct_rows,
-        count(DISTINCT "statementRowId") <= ${DERIVED_CAPTURE_MAX_IDS} AS narrow
+        count(*) FILTER (WHERE is_insert) AS insert_pairs,
+        count(*) FILTER (WHERE NOT is_insert) AS update_pairs
       FROM affected
+    ),
+    raw_targets AS (
+      SELECT
+        a."statementRowId" AS entity_id,
+        a."importId" AS import_id
+      FROM affected a
+      CROSS JOIN bounds b
+      WHERE a.is_insert
+        AND b.insert_pairs > 0
+        AND b.insert_pairs <= ${DERIVED_CAPTURE_MAX_IDS}
+      UNION ALL
+      SELECT
+        ${DERIVED_BROAD_ENTITY_ID}::uuid AS entity_id,
+        NULL::uuid AS import_id
+      FROM bounds b
+      WHERE b.insert_pairs > ${DERIVED_CAPTURE_MAX_IDS}
+      UNION ALL
+      SELECT
+        a."statementRowId" AS entity_id,
+        a."importId" AS import_id
+      FROM affected a
+      CROSS JOIN bounds b
+      WHERE NOT a.is_insert
+        AND b.update_pairs > 0
+        AND b.update_pairs <= ${DERIVED_CAPTURE_MAX_IDS}
+      UNION ALL
+      SELECT
+        ${DERIVED_BROAD_ENTITY_ID}::uuid AS entity_id,
+        NULL::uuid AS import_id
+      FROM bounds b
+      WHERE b.update_pairs > ${DERIVED_CAPTURE_MAX_IDS}
+    ),
+    coalesced_targets AS (
+      SELECT
+        entity_id,
+        CASE
+          WHEN entity_id = ${DERIVED_BROAD_ENTITY_ID}::uuid THEN NULL::jsonb
+          ELSE jsonb_build_object('importId', jsonb_agg(DISTINCT import_id))
+        END AS previous
+      FROM raw_targets
+      GROUP BY entity_id
     ),
     dirty AS (
       INSERT INTO "DerivedDirtyTarget" (
@@ -130,27 +173,13 @@ export async function upsertTransactionImportRecords(
       )
       SELECT
         ${TRANSACTION_IMPORT_RECORD_COMPUTE}::text,
-        a."statementRowId",
+        c.entity_id,
         ${INSERT_OP},
         NULL::text[],
-        jsonb_build_object('importId', jsonb_agg(DISTINCT a."importId")),
+        c.previous,
         clock_timestamp()
-      FROM affected a
-      CROSS JOIN bounded b
+      FROM coalesced_targets c
       CROSS JOIN fence
-      WHERE b.distinct_rows > 0 AND b.narrow
-      GROUP BY a."statementRowId"
-      UNION ALL
-      SELECT
-        ${TRANSACTION_IMPORT_RECORD_COMPUTE}::text,
-        ${DERIVED_BROAD_ENTITY_ID}::uuid,
-        ${INSERT_OP},
-        NULL::text[],
-        NULL::jsonb,
-        clock_timestamp()
-      FROM bounded b
-      CROSS JOIN fence
-      WHERE b.distinct_rows > 0 AND NOT b.narrow
       ORDER BY 2
       ON CONFLICT (compute, "entityId") DO UPDATE SET
         op = ${INSERT_OP},

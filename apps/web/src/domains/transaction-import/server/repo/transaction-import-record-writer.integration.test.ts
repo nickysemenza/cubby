@@ -34,7 +34,10 @@ import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
-import { upsertTransactionImportRecords } from "./transaction-import-record-writer";
+import {
+  type TransactionImportRecordUpsertRow,
+  upsertTransactionImportRecords,
+} from "./transaction-import-record-writer";
 
 const COMPUTE = tableDirtyCompute("TransactionImportRecord");
 const LOCK_KEY = `${DERIVED_SOURCE_LOCK_PREFIX}TransactionImportRecord`;
@@ -119,6 +122,183 @@ async function clearMembershipDirtyTargets(db: Database): Promise<void> {
   await getDb(db).execute(
     sql`DELETE FROM "DerivedDirtyTarget" WHERE compute = ${COMPUTE}`,
   );
+}
+
+async function rawTriggerOnlyUpsert(
+  db: Database,
+  memberships: readonly TransactionImportRecordUpsertRow[],
+): Promise<{ statementRowId: string; importId: string }[]> {
+  if (memberships.length === 0) return [];
+  const payload = memberships.map((row) => ({
+    importId: row.importId,
+    statementRowId: row.statementRowId,
+    rowPosition: row.rowPosition ?? null,
+    requestFingerprint: row.requestFingerprint ?? null,
+  }));
+  const res = await getDb(db).execute<{
+    statementRowId: string;
+    importId: string;
+  }>(sql`
+    INSERT INTO "TransactionImportRecord" (
+      "importId",
+      "statementRowId",
+      "rowPosition",
+      "requestFingerprint"
+    )
+    SELECT
+      v."importId",
+      v."statementRowId",
+      v."rowPosition",
+      v."requestFingerprint"
+    FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)
+      AS v(
+        "importId" uuid,
+        "statementRowId" uuid,
+        "rowPosition" integer,
+        "requestFingerprint" text
+      )
+    ON CONFLICT ("importId", "statementRowId") DO UPDATE SET
+      "rowPosition" = COALESCE("TransactionImportRecord"."rowPosition", EXCLUDED."rowPosition")
+    WHERE "TransactionImportRecord"."rowPosition" IS NULL
+      AND EXCLUDED."rowPosition" IS NOT NULL
+    RETURNING "statementRowId", "importId"
+  `);
+  return res.rows;
+}
+
+async function runThresholdCounterexamples(
+  db: Database,
+  executeUpsert: (
+    rows: readonly TransactionImportRecordUpsertRow[],
+  ) => Promise<unknown[]>,
+  importIds: readonly EntityId<"transactionImport">[],
+  observationIds: readonly EntityId<"sourceTransactionRecord">[],
+): Promise<{
+  broadEntityIds: string[];
+  mixedCount: number;
+  mixedHasBroad: boolean;
+  overlappingImportIds: string[];
+}> {
+  const [import1, import2] = importIds as [
+    EntityId<"transactionImport">,
+    EntityId<"transactionImport">,
+  ];
+
+  // Counterexample 1: 1,001 inserted (importId, statementRowId) pairs covering
+  // only 1,000 distinct observations must escalate to DERIVED_BROAD_ENTITY_ID.
+  await getDb(db).delete(transactionImportRecord);
+  await clearMembershipDirtyTargets(db);
+  const pairs1001Across1000Obs: TransactionImportRecordUpsertRow[] = [
+    ...observationIds.slice(0, 1000).map((statementRowId, index) => ({
+      importId: import1,
+      statementRowId,
+      rowPosition: index + 1,
+    })),
+    {
+      importId: import2,
+      statementRowId: observationIds[0]!,
+      rowPosition: 1,
+    },
+  ];
+  const broadResult = await executeUpsert(pairs1001Across1000Obs);
+  expect(broadResult).toHaveLength(1001);
+  const broadDirty = await readMembershipDirtyTargets(db);
+  expect(broadDirty).toEqual([
+    expect.objectContaining({
+      entityId: DERIVED_BROAD_ENTITY_ID,
+      op: "insert",
+      columns: null,
+      previous: null,
+    }),
+  ]);
+
+  // Counterexample 2: 1,000 inserted pairs + 1 position-fill update on another
+  // observation (1,001 distinct observations total) must stay narrow (1,001
+  // per-observation targets, NOT DERIVED_BROAD_ENTITY_ID) because insert and
+  // update thresholds are evaluated independently.
+  await getDb(db).delete(transactionImportRecord);
+  await executeUpsert([
+    {
+      importId: import1,
+      statementRowId: observationIds[1000]!,
+      rowPosition: null,
+    },
+  ]);
+  await clearMembershipDirtyTargets(db);
+
+  const mixed1000Ins1Upd: TransactionImportRecordUpsertRow[] = [
+    ...observationIds.slice(0, 1000).map((statementRowId, index) => ({
+      importId: import1,
+      statementRowId,
+      rowPosition: index + 1,
+    })),
+    {
+      importId: import1,
+      statementRowId: observationIds[1000]!,
+      rowPosition: 1001,
+    },
+  ];
+  const mixedResult = await executeUpsert(mixed1000Ins1Upd);
+  expect(mixedResult).toHaveLength(1001);
+  const mixedDirty = await readMembershipDirtyTargets(db);
+  expect(mixedDirty).toHaveLength(1001);
+  expect(mixedDirty.some((r) => r.entityId === DERIVED_BROAD_ENTITY_ID)).toBe(
+    false,
+  );
+  expect(mixedDirty.map((r) => r.entityId)).toEqual(observationIds.toSorted());
+  expect(
+    mixedDirty.every(
+      (r) =>
+        r.op === "insert" &&
+        r.columns === null &&
+        r.previous?.importId?.length === 1 &&
+        r.previous.importId[0] === import1,
+    ),
+  ).toBe(true);
+
+  // Overlapping insert + position-fill update on the same statementRowId in one
+  // statement must coalesce both importIds cleanly into one dirty target row.
+  await getDb(db).delete(transactionImportRecord);
+  await executeUpsert([
+    {
+      importId: import1,
+      statementRowId: observationIds[0]!,
+      rowPosition: null,
+    },
+  ]);
+  await clearMembershipDirtyTargets(db);
+  const overlapping = await executeUpsert([
+    {
+      importId: import1,
+      statementRowId: observationIds[0]!,
+      rowPosition: 1,
+    },
+    {
+      importId: import2,
+      statementRowId: observationIds[0]!,
+      rowPosition: 1,
+    },
+  ]);
+  expect(overlapping).toHaveLength(2);
+  const overlappingDirty = await readMembershipDirtyTargets(db);
+  expect(overlappingDirty).toHaveLength(1);
+  expect(overlappingDirty[0]).toMatchObject({
+    entityId: observationIds[0]!,
+    op: "insert",
+    columns: null,
+  });
+  const overlappingImportIds =
+    overlappingDirty[0]!.previous?.importId?.toSorted() ?? [];
+  expect(overlappingImportIds).toEqual([import1, import2].toSorted());
+
+  return {
+    broadEntityIds: broadDirty.map((r) => r.entityId),
+    mixedCount: mixedDirty.length,
+    mixedHasBroad: mixedDirty.some(
+      (r) => r.entityId === DERIVED_BROAD_ENTITY_ID,
+    ),
+    overlappingImportIds,
+  };
 }
 
 async function listMembershipTriggersAndFunctions(db: Database) {
@@ -402,6 +582,32 @@ describe("TransactionImportRecord writer — C2f-1 online handoff (triggers stil
     );
     expect(obs1AfterSecondImport?.dirtyAt).toEqual(backdatedObs1.dirtyAt);
   });
+
+  it("matches broad threshold counterexamples identically in triggers-only and both-active rollout states", async () => {
+    const { importIds, observationIds } = await seedImportsAndObservations(
+      ctx.db,
+      ctx.actor,
+      { imports: 2, observations: 1001 },
+    );
+
+    // State 1: triggers only (legacy direct SQL upsert with active SQL triggers)
+    const triggersOnly = await runThresholdCounterexamples(
+      ctx.db,
+      (rows) => rawTriggerOnlyUpsert(ctx.db, rows),
+      importIds,
+      observationIds,
+    );
+
+    // State 2: both active (C2f-1 online handoff: app-owned CTE + active SQL triggers)
+    const bothActive = await runThresholdCounterexamples(
+      ctx.db,
+      (rows) => upsertTransactionImportRecords(ctx.db, rows),
+      importIds,
+      observationIds,
+    );
+
+    expect(bothActive).toEqual(triggersOnly);
+  });
 });
 
 describe("TransactionImportRecord writer — C2f-2 simulation (triggers & functions dropped)", () => {
@@ -550,53 +756,63 @@ describe("TransactionImportRecord writer — C2f-2 simulation (triggers & functi
     );
   });
 
-  it("uses narrow per-row targets at <=1000 distinct statementRowIds and DERIVED_BROAD_ENTITY_ID at >1000", async () => {
+  it("matches broad threshold counterexamples in writer-only state (including same-tx update xmax parity)", async () => {
     const { importIds, observationIds } = await seedImportsAndObservations(
       ctx.db,
       ctx.actor,
       { imports: 2, observations: 1001 },
     );
-    const [import1, import2] = importIds as [
-      EntityId<"transactionImport">,
-      EntityId<"transactionImport">,
-    ];
+    const [import1] = importIds as [EntityId<"transactionImport">];
 
-    // Exactly 1,000 distinct statementRowIds stays narrow.
-    const narrowResult = await upsertTransactionImportRecords(
+    // State 3: writer only (C2f-2 after trigger & function drop)
+    const writerOnly = await runThresholdCounterexamples(
       ctx.db,
-      observationIds.slice(0, 1000).map((statementRowId, index) => ({
-        importId: import1,
-        statementRowId,
-        rowPosition: index + 1,
-      })),
+      (rows) => upsertTransactionImportRecords(ctx.db, rows),
+      importIds,
+      observationIds,
     );
-    expect(narrowResult).toHaveLength(1000);
-    const narrowDirty = await readMembershipDirtyTargets(ctx.db);
-    expect(narrowDirty).toHaveLength(1000);
-    expect(
-      narrowDirty.some((r) => r.entityId === DERIVED_BROAD_ENTITY_ID),
-    ).toBe(false);
+    expect(writerOnly).toEqual({
+      broadEntityIds: [DERIVED_BROAD_ENTITY_ID],
+      mixedCount: 1001,
+      mixedHasBroad: false,
+      overlappingImportIds: importIds.toSorted(),
+    });
 
-    // 1,001 distinct statementRowIds in one statement falls back to DERIVED_BROAD_ENTITY_ID.
+    // Also verify (xmax = 0) distinguishes a position-fill update on a row
+    // inserted earlier in the SAME uncommitted transaction (1,000 inserts + 1
+    // same-tx update must still stay 1,001 narrow targets, not broad).
+    await getDb(ctx.db).delete(transactionImportRecord);
     await clearMembershipDirtyTargets(ctx.db);
-    const broadResult = await upsertTransactionImportRecords(
-      ctx.db,
-      observationIds.map((statementRowId, index) => ({
-        importId: import2,
-        statementRowId,
-        rowPosition: index + 1,
-      })),
-    );
-    expect(broadResult).toHaveLength(1001);
-    const broadDirty = await readMembershipDirtyTargets(ctx.db);
-    expect(broadDirty).toEqual([
-      expect.objectContaining({
-        entityId: DERIVED_BROAD_ENTITY_ID,
-        op: "insert",
-        columns: null,
-        previous: null,
-      }),
-    ]);
+    await withTransaction(ctx.db, async (tx) => {
+      await upsertTransactionImportRecords(tx, [
+        {
+          importId: import1,
+          statementRowId: observationIds[1000]!,
+          rowPosition: null,
+        },
+      ]);
+      await tx.execute(
+        sql`DELETE FROM "DerivedDirtyTarget" WHERE compute = ${COMPUTE}`,
+      );
+      const mixedSameTx = await upsertTransactionImportRecords(tx, [
+        ...observationIds.slice(0, 1000).map((statementRowId, index) => ({
+          importId: import1,
+          statementRowId,
+          rowPosition: index + 1,
+        })),
+        {
+          importId: import1,
+          statementRowId: observationIds[1000]!,
+          rowPosition: 1001,
+        },
+      ]);
+      expect(mixedSameTx).toHaveLength(1001);
+    });
+    const sameTxDirty = await readMembershipDirtyTargets(ctx.db);
+    expect(sameTxDirty).toHaveLength(1001);
+    expect(
+      sameTxDirty.some((r) => r.entityId === DERIVED_BROAD_ENTITY_ID),
+    ).toBe(false);
   });
 
   it("suppresses DerivedDirtyTarget writes and advisory fence when cubby.derived_capture = 'off'", async () => {
@@ -806,6 +1022,108 @@ describe("TransactionImportRecord writer — C2f-2 simulation (triggers & functi
     });
     expect(await publishedChecks(obs.id)).toMatchObject({
       source_record_import: "pass",
+    });
+  });
+
+  it("incrementally refreshes published projections from a pure membership-only transaction with triggers dropped", async () => {
+    const may = coverage("2026-05-01", "2026-05-31");
+    const publishedChecks = async (id: string) =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(qualitySnapshot)
+          .where(eq(qualitySnapshot.entityId, id))
+      )[0]?.checks;
+
+    // Seed an incomplete original import and a completed retry import sharing
+    // one observation, then strip their memberships and drain/publish a clean
+    // gap baseline so NO TransactionImport or SourceTransactionRecord writes
+    // remain dirty.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      importBatch("c2f2-pure-may-attempt", [statementRow("c2f2-pure-a")], {
+        coverage: may,
+      }),
+      ctx.actor,
+    );
+    await recordSourceTransactionRecords(
+      ctx.db,
+      importBatch("c2f2-pure-may-retry", [statementRow("c2f2-pure-a")], {
+        coverage: may,
+        complete: true,
+      }),
+      ctx.actor,
+    );
+    const [priorImport] = await getDb(ctx.db)
+      .select()
+      .from(transactionImport)
+      .where(eq(transactionImport.fingerprint, "c2f2-pure-may-attempt"));
+    const [retryImport] = await getDb(ctx.db)
+      .select()
+      .from(transactionImport)
+      .where(eq(transactionImport.fingerprint, "c2f2-pure-may-retry"));
+    const [obs] = await getDb(ctx.db).select().from(sourceTransactionRecord);
+    if (!priorImport || !retryImport || !obs) {
+      throw new Error("Expected seeded imports and observation");
+    }
+
+    await getDb(ctx.db).delete(transactionImportRecord);
+    await drainFixtureDerivedWrites(ctx.db);
+    await publishQualityFixtures(ctx.db, "sourceTransactionRecord");
+    await publishQualityFixtures(ctx.db, "transactionImport");
+
+    const dirtyBefore = await getDb(ctx.db).execute<{
+      compute: string;
+      entityId: string;
+    }>(sql`SELECT compute, "entityId" FROM "DerivedDirtyTarget"`);
+    expect(dirtyBefore.rows).toEqual([]);
+    expect(await publishedChecks(obs.id)).toMatchObject({
+      source_record_import: "gap",
+    });
+    expect(await publishedChecks(priorImport.id)).toMatchObject({
+      transaction_import_coverage: "gap",
+    });
+
+    // Pure membership-only transaction: zero writes to TransactionImport or
+    // SourceTransactionRecord, with all 3 membership triggers dropped.
+    queue.messages.length = 0;
+    await withTransaction(ctx.db, async (tx) => {
+      await upsertTransactionImportRecords(tx, [
+        { importId: priorImport.id, statementRowId: obs.id, rowPosition: 1 },
+        { importId: retryImport.id, statementRowId: obs.id, rowPosition: 1 },
+      ]);
+    });
+
+    expect(
+      queue.messages.some(
+        (msg) => "kind" in msg && msg.kind === "derived_drain",
+      ),
+    ).toBe(true);
+
+    // Only table:TransactionImportRecord is dirty across the entire queue.
+    const allDirty = await getDb(ctx.db).execute<{
+      compute: string;
+      entityId: string;
+      previous: Record<string, string[]> | null;
+    }>(sql`SELECT compute, "entityId", previous FROM "DerivedDirtyTarget"`);
+    expect(allDirty.rows).toHaveLength(1);
+    expect(allDirty.rows[0]).toMatchObject({
+      compute: COMPUTE,
+      entityId: obs.id,
+    });
+    expect(allDirty.rows[0]!.previous?.importId?.toSorted()).toEqual(
+      [priorImport.id, retryImport.id].toSorted(),
+    );
+
+    // Incremental drain refreshes BOTH projections solely from the app-owned
+    // TransactionImportRecord dirty target.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await readMembershipDirtyTargets(ctx.db)).toEqual([]);
+    expect(await publishedChecks(obs.id)).toMatchObject({
+      source_record_import: "pass",
+    });
+    expect(await publishedChecks(priorImport.id)).toMatchObject({
+      transaction_import_coverage: "pass",
     });
   });
 });
