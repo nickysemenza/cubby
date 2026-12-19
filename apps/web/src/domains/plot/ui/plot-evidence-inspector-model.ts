@@ -18,6 +18,7 @@ import {
   type PlotSeriesRequest,
   type PlotShipmentRowsInput,
 } from "@cubby/schemas/plot";
+import { shortcodeSchema } from "@cubby/schemas/values/shortcode";
 import { humanize } from "@cubby/schemas/values/text-case";
 
 import { kgToLb } from "~/lib/body-weight";
@@ -1276,36 +1277,23 @@ export function describeActiveScopeChips(
               ? `Other (excludes ${count} ${count === 1 ? "group" : "groups"})`
               : "Other",
         });
-      } else if (
-        seg.dimension === "spendingCategory" &&
-        !seg.key.startsWith("__")
-      ) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "spendingCategory", id: seg.key },
-        });
-      } else if (seg.dimension === "vendor" && !seg.key.startsWith("__")) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "vendor", id: seg.key },
-        });
-      } else if (seg.dimension === "project" && !seg.key.startsWith("__")) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "project", id: seg.key },
-        });
       } else {
-        chips.push({
+        const chip: EvidenceScopeChip = {
           key: `path:${seg.dimension}:${seg.key}`,
           label,
           value: seg.label,
-        });
+        };
+        const entity = seg.dimension;
+        if (
+          entity === "spendingCategory" ||
+          entity === "vendor" ||
+          entity === "project"
+        ) {
+          // Group keys can also be synthetic labels such as "unclassified".
+          const id = shortcodeSchema(entity).safeParse(seg.key);
+          if (id.success) chip.entityRef = { entity, id: id.data };
+        }
+        chips.push(chip);
       }
     }
   } else if (plan.kind === "shipment_rows") {

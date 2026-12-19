@@ -221,6 +221,33 @@ describe("plot-evidence-inspector-model", () => {
     expect(stepEvidenceRowIndex(0, 1, 0)).toBeNull();
   });
 
+  it.each([
+    ["spendingCategory", "unclassified", CAT_A],
+    ["spendingCategory", "uncategorized", CAT_B],
+    ["vendor", "unattributed", VND_A],
+    ["project", "__unassigned__", PRJ_A],
+    ["project", VND_B, PRJ_A],
+  ] as const)(
+    "links only real %s identifiers, not %s",
+    (dimension, synthetic, real) => {
+      for (const key of [synthetic, real]) {
+        const series = makeSeries({
+          path: [{ dimension, key, label: "Group" }],
+        });
+        const plan = resolvePlotEvidencePlan({
+          series,
+          bucket: null,
+          range: { start: "2030-01-01", end: "2030-03-31" },
+        });
+        const [chip] = describeActiveScopeChips(series, plan);
+        expect(chip?.value).toBe("Group");
+        expect(chip?.entityRef).toEqual(
+          key === real ? { entity: dimension, id: real } : undefined,
+        );
+      }
+    },
+  );
+
   it("plans expense bucket drills with server bucketKey and granularity", () => {
     const s = makeSeries({
       metric: "expense.spending_credits",
