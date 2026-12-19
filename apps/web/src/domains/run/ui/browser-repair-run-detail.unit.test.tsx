@@ -80,6 +80,20 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
               ],
               actions: [
                 {
+                  kind: "record_browser_evidence",
+                  id: "links",
+                  label: "Check listing",
+                  rationale: "Check the variant",
+                  detailUrl: "https://store.example/orders/123",
+                  productEvidence: [
+                    {
+                      productShortcode: "PRD-23456",
+                      sku: "BLUE-42",
+                      url: "https://store.example/items/blue",
+                    },
+                  ],
+                },
+                {
                   kind: "update_purchase_metadata",
                   id: "number",
                   purchaseShortcode: "PUR-TEST2",
@@ -98,6 +112,10 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
   expect(
     screen.getByRole("checkbox", { name: "Fill missing order number" }),
   ).toBeTruthy();
+  expect(screen.getByText("https://store.example/orders/123")).toBeTruthy();
+  expect(screen.getByText("product PRD-23456")).toBeTruthy();
+  expect(screen.getByText("SKU: BLUE-42")).toBeTruthy();
+  expect(screen.getByText("https://store.example/items/blue")).toBeTruthy();
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
   fireEvent.click(screen.getByText(/Evidence · .*1 finding/));

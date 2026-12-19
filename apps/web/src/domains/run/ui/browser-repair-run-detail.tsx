@@ -34,7 +34,7 @@ const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   attach_product_cover: "Cover photo",
   update_product_metadata: "Product details",
   update_purchase_metadata: "Order metadata",
-  record_browser_evidence: "Order URL",
+  record_browser_evidence: "Browser evidence",
   attach_parcel_line: "Parcel contents",
   note_financial_discrepancy: "Discrepancy note",
 };
@@ -161,6 +161,7 @@ function proposedChange(action: BrowserRepairAction): string | null {
           ? `Brand: ${action.createProduct.brand}`
           : null,
         action.createProduct.sku ? `SKU: ${action.createProduct.sku}` : null,
+        action.createProduct.productUrl,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -169,9 +170,6 @@ function proposedChange(action: BrowserRepairAction): string | null {
   }
   if (action.kind === "record_browser_evidence") {
     if (action.detailUrl) return action.detailUrl;
-    if (action.productEvidence?.length) {
-      return action.productEvidence.map((e) => e.url).join(" · ");
-    }
   }
   if (action.kind === "update_purchase_metadata") {
     return [
@@ -246,6 +244,9 @@ function actionEntityIds(
   ) {
     ids.add(action.productShortcode);
   }
+  if (action.kind === "record_browser_evidence")
+    for (const entry of action.productEvidence ?? [])
+      ids.add(entry.productShortcode);
   return ids;
 }
 
@@ -384,6 +385,13 @@ function ChangeRowItem({
             {new URL(action.sourceUrl).hostname} · “{action.evidenceQuote}”
           </p>
         ) : null}
+        {action.kind === "record_browser_evidence" &&
+          action.productEvidence?.map((entry) => (
+            <div key={JSON.stringify(entry)} className="mt-0.5 wrap-anywhere">
+              <EntityRefLink entity="product" id={entry.productShortcode} />
+              {entry.sku && <span> SKU: {entry.sku}</span>} {entry.url}
+            </div>
+          ))}
         {change && change !== action.rationale ? (
           <p className="mt-0.5 wrap-anywhere whitespace-pre-wrap">{change}</p>
         ) : null}

@@ -1788,6 +1788,110 @@ describe("non-agent host service authority", () => {
   }
 
   it.each([
+    "exact",
+    "changed after save",
+    "other variant",
+    "unvisited",
+    "wrong code",
+    "truncated",
+  ])(
+    "binds automatic Product locators to their observed variant (%s)",
+    async (scenario) => {
+      const url = "https://store.example/products/blend";
+      const { owned, db, blue, member, generation, order } =
+        await parcelFixture(url, "repair");
+      const name = "Synthetic blend half cup bag";
+      await db
+        .update(product)
+        .set({ name })
+        .where(eq(product.shortcode, blue.productId));
+      const title =
+        scenario === "other variant" ? "Synthetic blend half cup jar" : name;
+      const sku = "BAG-A1";
+      await db.insert(browserAgentCommand).values({
+        runId: owned.id,
+        ledgerPartyId: member.id,
+        userId: ctx.actor.userId,
+        generation,
+        piTaskId: "listing",
+        kind: "read",
+        url,
+        expectedHost: "store.example",
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60000),
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: new URL(url).origin,
+          title,
+          kind: "product",
+          headings: [],
+          text: title + " SKU: " + sku,
+          tables: [],
+          identifiers: {},
+          links: [],
+          images: [],
+          challenge: { detected: false },
+          truncated: scenario === "truncated",
+          observedAt: new Date().toISOString(),
+        },
+      });
+      const proposalId = crypto.randomUUID();
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "save",
+        proposal: {
+          summary: "Verify product evidence",
+          findings: [],
+          actions: [
+            {
+              kind: "record_browser_evidence",
+              id: "listing",
+              label: "Save listing",
+              rationale: "Observed listing",
+              purchaseShortcode: order.shortcode,
+              productEvidence: [
+                {
+                  productShortcode: blue.productId,
+                  url: scenario === "unvisited" ? url + "-other" : url,
+                  sku: scenario === "wrong code" ? "JAR-A1" : sku,
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const drift = scenario === "changed after save";
+      const exact = scenario === "exact" || drift;
+      expect(result.pendingReviewActionIds).toEqual(exact ? [] : ["listing"]);
+      expect(await db.select().from(browserProductEvidence)).toHaveLength(
+        exact ? 1 : 0,
+      );
+      if (!exact) return;
+      if (drift)
+        await db
+          .update(browserProductEvidence)
+          .set({ sku: "NEW-1" })
+          .where(eq(browserProductEvidence.url, url));
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undo.undoneCount).toBe(drift ? 0 : 1);
+      expect(
+        await db
+          .select({ sku: browserProductEvidence.sku })
+          .from(browserProductEvidence),
+      ).toEqual(drift ? [{ sku: "NEW-1" }] : []);
+    },
+  );
+
+  it.each([
     "selected",
     "accessory listing",
     "accessory link",
