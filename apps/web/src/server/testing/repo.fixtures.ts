@@ -64,7 +64,6 @@ import {
   product,
   productCategory,
   purchase,
-  user,
   vendor,
 } from "~/server/db/schema";
 import {
@@ -636,26 +635,6 @@ export const insertEntityAttachments = async (
       }),
     )
     .returning();
-};
-
-/**
- * The reserved system user exists in production; crons and Automatic rule
- * applications write as it. `seedBaseWorld` seeds it everywhere; this seeds
- * it earlier for dev and corpus setup that drains Jobs before the base world.
- * Idempotent.
- */
-export const createSystemUserFixture = async (db: Database): Promise<void> => {
-  await getDb(db)
-    .insert(user)
-    .values({
-      id: systemActor().userId,
-      name: "System",
-      email: "system@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .onConflictDoNothing();
 };
 
 type ProductReadRequest = Parameters<typeof productScaffold.read>[1];
