@@ -31,11 +31,12 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  countFailedDerivedJobs,
   DRAIN_LAG_ERROR_MS,
-  DRAIN_LAG_WARNING_MS,
+  evaluateFreshnessHealth,
+  evaluateSweepFreshnessHealth,
   formatWait,
-  SWEEP_ERROR_MS,
-  SWEEP_WARNING_MS,
+  pendingTableFreshnessLane,
 } from "~/server/generic/derived/repo/recompute-thresholds";
 import { readDerivedQueue } from "~/server/generic/derived/repo/write-capture";
 import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
@@ -45,6 +46,7 @@ import {
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+import { readExecutionMetrics } from "~/server/observability/execution-metrics";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -249,16 +251,11 @@ const worseRecomputeHealth = (
   b: WorkDiagnosticsRecompute["health"],
 ): WorkDiagnosticsRecompute["health"] =>
   RECOMPUTE_SEVERITY[a] >= RECOMPUTE_SEVERITY[b] ? a : b;
-const ageRecomputeHealth = (
-  ms: number,
-  warning: number,
-  error: number,
-): WorkDiagnosticsRecompute["health"] =>
-  ms >= error ? "error" : ms >= warning ? "warning" : "ok";
 
-function summarizeDerivedRecompute(
+export function summarizeDerivedRecompute(
   queue: Awaited<ReturnType<typeof readDerivedQueue>> | null,
   gate: CronGateStatus | null,
+  knownFailures = 0,
 ): WorkDiagnosticsRecompute {
   if (!queue) {
     return {
@@ -301,16 +298,30 @@ function summarizeDerivedRecompute(
   let health: WorkDiagnosticsRecompute["health"] = "ok";
   const parts: string[] = [];
   if (pendingWrites > 0) {
-    health = worseRecomputeHealth(
-      health,
-      ageRecomputeHealth(
-        oldestPendingAgeMs,
-        DRAIN_LAG_WARNING_MS,
-        DRAIN_LAG_ERROR_MS,
-      ),
-    );
+    for (const row of queue.pending) {
+      health = worseRecomputeHealth(
+        health,
+        evaluateFreshnessHealth({
+          oldestAgeMs: row.oldestAgeMs,
+          lane: pendingTableFreshnessLane(row.table),
+          errorMs: DRAIN_LAG_ERROR_MS,
+        }),
+      );
+    }
     parts.push(
       `${pendingWrites} captured ${pendingWrites === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestPendingAgeMs)}`,
+    );
+  }
+  for (const sweep of queue.sweeps) {
+    const running =
+      sweepsKnown && activeSweeps.has(`derived_target:${sweep.target}`);
+    health = worseRecomputeHealth(
+      health,
+      evaluateSweepFreshnessHealth({
+        target: sweep.target,
+        oldestAgeMs: sweep.oldestAgeMs,
+        running,
+      }),
     );
   }
   if (!sweepsKnown && queuedSweeps > 0) {
@@ -324,18 +335,23 @@ function summarizeDerivedRecompute(
       );
     }
     if (waitingSweepTargets.length > 0) {
-      health = worseRecomputeHealth(
-        health,
-        ageRecomputeHealth(
-          oldestWaitingSweepAgeMs,
-          SWEEP_WARNING_MS,
-          SWEEP_ERROR_MS,
-        ),
-      );
       parts.push(
         `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
       );
     }
+  }
+  const failedDerivedJobs = countFailedDerivedJobs(gate?.jobs);
+  if (failedDerivedJobs > 0) {
+    health = worseRecomputeHealth(health, "warning");
+    parts.push(
+      `${failedDerivedJobs} derived ${failedDerivedJobs === 1 ? "job" : "jobs"} failed`,
+    );
+  }
+  if (knownFailures > 0) {
+    health = worseRecomputeHealth(health, "warning");
+    parts.push(
+      `${knownFailures} drain ${knownFailures === 1 ? "failure" : "failures"} recorded`,
+    );
   }
   if (!parts.length) parts.push("Caught up");
 
@@ -364,6 +380,20 @@ function summarizeDerivedRecompute(
   };
 }
 
+/** Read known derived drain / sweep / rebuild failures from telemetry when bound. */
+async function readKnownDerivedFailures(now?: Date): Promise<number> {
+  try {
+    const metrics = await readExecutionMetrics(now);
+    const drainFailures = metrics.derivedDrains?.failures ?? 0;
+    const passFailures = metrics.passes
+      .filter((pass) => pass.name.startsWith("derived."))
+      .reduce((sum, pass) => sum + pass.errors, 0);
+    return drainFailures + passFailures;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Lightweight, strictly read-only derived projection freshness snapshot for
  * Quality Lineage. Checks quiet hours BEFORE touching Neon or CronGate.
@@ -381,15 +411,16 @@ export async function readProjectionFreshness(
       recompute: null,
     });
   }
-  const [queue, gate] = await Promise.all([
+  const [queue, gate, knownFailures] = await Promise.all([
     tryRunRead(db, (source) => readDerivedQueue(source)),
     readCronGate(),
+    readKnownDerivedFailures(now),
   ]);
   return projectionFreshness.parse({
     observedAt: now.toISOString(),
     skippedQuietHours: false,
     quietHoursUntil: null,
-    recompute: summarizeDerivedRecompute(queue, gate),
+    recompute: summarizeDerivedRecompute(queue, gate, knownFailures),
   });
 }
 
@@ -449,6 +480,7 @@ export async function readKernelDiagnostics(
   const nowMs = now.getTime();
   const quietUntil = quietHoursEnd(now);
   const gateRead = readCronGate();
+  const knownDerivedFailuresRead = readKnownDerivedFailures(now);
   const runRead = tryRunRead(db, async (source) => {
     const result = await repositoryQueries(source).execute<{
       groups: RunGroup[];
@@ -498,12 +530,14 @@ export async function readKernelDiagnostics(
   if (boundTransaction(db)) await runRead;
   const derivedRead = tryRunRead(db, (source) => readDerivedQueue(source));
   if (boundTransaction(db)) await derivedRead;
-  const [runs, gate, integrity, derivedQueue] = await Promise.all([
-    runRead,
-    gateRead,
-    readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
-    derivedRead,
-  ]);
+  const [runs, gate, integrity, derivedQueue, knownDerivedFailures] =
+    await Promise.all([
+      runRead,
+      gateRead,
+      readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
+      derivedRead,
+      knownDerivedFailuresRead,
+    ]);
 
   const runFailures = (runs?.failures ?? []).map((row): Failure => {
     const reason = runFailureReason(row.status, row.failureCode);
@@ -569,7 +603,11 @@ export async function readKernelDiagnostics(
       providersAvailable: gate !== null,
       unavailableIntegrityChecks: integrity.unavailable,
     },
-    derivedRecompute: summarizeDerivedRecompute(derivedQueue, gate),
+    derivedRecompute: summarizeDerivedRecompute(
+      derivedQueue,
+      gate,
+      knownDerivedFailures,
+    ),
     otherMemberStuckWork: runs?.otherMemberStuckWork ?? false,
     groups: [
       ...stuckGroupsOf(runs?.groups ?? [], gate, nowMs),

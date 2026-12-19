@@ -11,6 +11,7 @@ import {
 } from "~/server/generic/derived/repo/compute";
 import {
   carrySnapshotHistoryIntoRestart,
+  contributingCaptureTables,
   recordSnapshotCursor,
   publishSnapshotPage,
   enumerateEditedResearch,
@@ -25,6 +26,12 @@ import {
   workInputPublishers,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
+import {
+  assertSourceRevisionCommitFence,
+  captureSourceRevisionFence,
+  isSourceRevisionFresh,
+  StaleSourceRevision,
+} from "~/server/generic/derived/repo/write-capture";
 import type {
   DirectPageClaim,
   DirectPageResult,
@@ -191,9 +198,24 @@ export async function rebuildSnapshotPage(
     )
       problem = `Rebuild skipped one record after repeated database budget failures or interrupted claims: ${declaration.target}`;
     else if (isDerivedSink(compute)) {
+      const revisionFence = ids.length
+        ? await captureSourceRevisionFence(
+            db,
+            contributingCaptureTables(declaration),
+            [],
+            undefined,
+            { trackDrainXmin: true },
+          )
+        : null;
       const prepared = ids.length ? await compute.prepare(db, ids) : undefined;
       if (prepared !== undefined)
-        publish = (tx) => {
+        publish = async (tx) => {
+          if (
+            revisionFence &&
+            !(await isSourceRevisionFresh(tx, revisionFence))
+          ) {
+            throw new StaleSourceRevision();
+          }
           const apply = (selected: readonly string[]) =>
             compute.publish(
               tx,
@@ -201,13 +223,40 @@ export async function rebuildSnapshotPage(
               prepared,
               Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
             );
-          return revisions
-            ? publishEditedResearch(tx, declaration, revisions, apply)
-            : apply(ids);
+          const started = revisions
+            ? await publishEditedResearch(tx, declaration, revisions, apply)
+            : await apply(ids);
+          if (revisionFence) {
+            await assertSourceRevisionCommitFence(tx, revisionFence);
+          }
+          return started;
         };
     } else {
+      const revisionFence = ids.length
+        ? await captureSourceRevisionFence(
+            db,
+            contributingCaptureTables(declaration),
+            [],
+            undefined,
+            { trackDrainXmin: true },
+          )
+        : null;
       const values = ids.length ? await compute(db, ids) : new Map();
-      publish = (tx) => publishRebuiltValues(tx, declaration, ids, values);
+      publish = async (tx) => {
+        if (
+          revisionFence &&
+          !(await isSourceRevisionFresh(tx, revisionFence))
+        ) {
+          throw new StaleSourceRevision();
+        }
+        await publishRebuiltValues(
+          tx,
+          declaration,
+          ids,
+          values,
+          revisionFence ? { sourceRevisionFence: revisionFence } : undefined,
+        );
+      };
     }
   } catch (error) {
     if (isTransientWorkFailure(error)) {
@@ -222,7 +271,7 @@ export async function rebuildSnapshotPage(
     problem = diagnostic(error);
   }
   const output = advanced(problem);
-  return {
+  const pageResult: DirectPageResult = {
     cursor: output,
     done: next === null,
     onPublicationRetry: recordPageRetry,
@@ -233,6 +282,23 @@ export async function rebuildSnapshotPage(
           const started = await publishSnapshotPage(tx, publish);
           output.followUps += started ?? 0;
         } catch (error) {
+          if (error instanceof StaleSourceRevision) {
+            // Restore the complete pre-advance cursor state (including counters,
+            // history, and cleanAt) and yield briefly so the next page re-reads
+            // fresh state without dropping siblings or spin-looping.
+            Object.assign(output, {
+              ...cursor,
+              target: normal.target,
+              afterId: attempted.afterId,
+              startedAt: attempted.startedAt,
+              finishedAt: null,
+              cursorAttempts: 0,
+              ...(catchUp ? { workInputCatchUp: catchUp } : {}),
+            });
+            pageResult.done = false;
+            pageResult.availableAt = new Date(Date.now() + 2_000);
+            return;
+          }
           if (isTransientWorkFailure(error)) throw error;
           Object.assign(output, advanced(diagnostic(error)));
         }
@@ -240,4 +306,5 @@ export async function rebuildSnapshotPage(
       if (!next) await carrySnapshotHistoryIntoRestart(tx, output);
     },
   };
+  return pageResult;
 }

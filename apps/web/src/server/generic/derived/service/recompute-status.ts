@@ -5,12 +5,13 @@ import type {
 
 import type { Database } from "~/server/db/database";
 import {
+  countFailedDerivedJobs,
   DRAIN_LAG_ERROR_MS,
-  DRAIN_LAG_WARNING_MS,
+  evaluateFreshnessHealth,
+  evaluateSweepFreshnessHealth,
   formatWait,
-  SWEEP_ERROR_MS,
+  pendingTableFreshnessLane,
   SWEEP_RECOVERY_MS,
-  SWEEP_WARNING_MS,
 } from "~/server/generic/derived/repo/recompute-thresholds";
 import {
   overdueSweepTargets,
@@ -26,8 +27,6 @@ import {
 const log = createLogger("derived-recompute");
 
 type Health = DerivedRecomputeStatus["health"];
-const ageHealth = (ms: number, warning: number, error: number): Health =>
-  ms >= error ? "error" : ms >= warning ? "warning" : "ok";
 const SEVERITY: Record<Health, number> = { ok: 0, warning: 1, error: 2 };
 const worse = (a: Health, b: Health): Health =>
   SEVERITY[b] > SEVERITY[a] ? b : a;
@@ -78,26 +77,43 @@ export async function readDerivedRecomputeStatus(
   let health: Health = "ok";
   const lines: string[] = [];
   if (writes) {
-    const writeHealth = ageHealth(
-      oldestWrite,
-      DRAIN_LAG_WARNING_MS,
-      DRAIN_LAG_ERROR_MS,
-    );
-    health = worse(health, writeHealth);
+    for (const row of queue.pending) {
+      health = worse(
+        health,
+        evaluateFreshnessHealth({
+          oldestAgeMs: row.oldestAgeMs,
+          lane: pendingTableFreshnessLane(row.table),
+          errorMs: DRAIN_LAG_ERROR_MS,
+        }),
+      );
+    }
     lines.push(
       `${writes} captured ${writes === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestWrite)}`,
     );
   }
   const running = sweeps.length - idle.length;
+  for (const sweep of sweeps) {
+    health = worse(
+      health,
+      evaluateSweepFreshnessHealth({
+        target: sweep.target,
+        oldestAgeMs: sweep.oldestAgeMs,
+        running: sweep.chain !== null,
+      }),
+    );
+  }
   if (running)
     lines.push(`${running} ${running === 1 ? "sweep" : "sweeps"} running`);
   if (idle.length) {
-    health = worse(
-      health,
-      ageHealth(oldestSweep, SWEEP_WARNING_MS, SWEEP_ERROR_MS),
-    );
     lines.push(
       `${idle.length} ${idle.length === 1 ? "sweep" : "sweeps"} waiting to start, oldest ${formatWait(oldestSweep)}`,
+    );
+  }
+  const failedDerivedJobs = countFailedDerivedJobs(gate?.jobs);
+  if (failedDerivedJobs > 0) {
+    health = worse(health, "warning");
+    lines.push(
+      `${failedDerivedJobs} derived ${failedDerivedJobs === 1 ? "job" : "jobs"} failed`,
     );
   }
   if (drains?.failures) {

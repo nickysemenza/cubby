@@ -76,6 +76,7 @@ BEGIN
   IF written IS NULL THEN
     RETURN NULL;
   END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:' || TG_TABLE_NAME));
   IF TG_OP <> 'INSERT' AND cardinality(matched) > 0 THEN
     SELECT jsonb_object_agg(seen.key, seen.values) INTO prior FROM (
       SELECT m.key, jsonb_agg(DISTINCT v.value #>> '{}') AS values
@@ -103,7 +104,7 @@ BEGIN
       END,
       previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
       version = DEFAULT,
-      "dirtyAt" = clock_timestamp();
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");
   ELSE
     INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, previous, "dirtyAt")
     SELECT
@@ -122,7 +123,7 @@ BEGIN
       END,
       previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
       version = DEFAULT,
-      "dirtyAt" = clock_timestamp();
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");
   END IF;
   RAISE NOTICE 'cubby.derived_write';
   RETURN NULL;
@@ -184,8 +185,11 @@ BEGIN
   ON CONFLICT (compute, "entityId") DO UPDATE SET
     op = 'insert', columns = NULL, version = DEFAULT,
     previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
-    "dirtyAt" = clock_timestamp();
-  IF FOUND THEN RAISE NOTICE 'cubby.derived_write'; END IF;
+    "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");
+  IF FOUND THEN
+    PERFORM pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:' || TG_TABLE_NAME));
+    RAISE NOTICE 'cubby.derived_write';
+  END IF;
   RETURN NULL;
 END $$;
 CREATE OR REPLACE TRIGGER "${table}_derived_capture_${suffix}" AFTER ${event} ON "${table}" REFERENCING ${refs} FOR EACH STATEMENT EXECUTE FUNCTION derived_membership_${suffix}();`,

@@ -59,10 +59,10 @@ describe("assignment and stored projection precedence", () => {
     )
       .get(first.entityId)
       ?.get("price");
-    // The edit during recomputation is still captured, so the stored value
-    // reads stale until the drain repairs it.
+    // The edit during recomputation fenced the obsolete 15 publication and stays
+    // captured, so the stored value stays at 13 and reads stale until the drain repairs it.
     expect(stored).toMatchObject({
-      value: 15,
+      value: 13,
       stale: true,
       decision: { provenance: { kind: "own" } },
     });
