@@ -2086,7 +2086,33 @@ const { definition, readSchemas } = defineEntityModel({
         {
           table: "SpendingCategory",
           match: { id: "spendingCategoryId" },
-          columns: ["deletedAt", "itemizationExpectation"],
+          columns: [
+            "deletedAt",
+            "itemizationExpectation",
+            "productExpectation",
+          ],
+        },
+        {
+          table: "SpendingCategory",
+          match: { id: "id" },
+          columns: ["deletedAt", "productExpectation"],
+          paths: [
+            [
+              {
+                table: "Expense",
+                from: "spendingCategoryId",
+                to: "purchaseId",
+              },
+            ],
+            [
+              {
+                table: "Vendor",
+                from: "defaultSpendingCategoryId",
+                to: "id",
+              },
+              { table: "Purchase", from: "vendorId", to: "id" },
+            ],
+          ],
         },
         { table: "VendorAccount", match: { id: "vendorAccountId" } },
         {

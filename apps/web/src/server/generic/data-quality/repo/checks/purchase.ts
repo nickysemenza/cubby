@@ -59,17 +59,19 @@ const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
 
 /**
  * Purchase quality reads `Decision` only through:
- * - `emailLinkDecisionsForPurchasesSql` (`channel = 'assignment'`, `field LIKE 'link:%'`, or `value ? 'purchaseId'`)
+ * - `emailLinkDecisionsForPurchasesSql` (`channel = 'assignment'`, `field LIKE 'link:%'` / `slot LIKE 'link:%'`, or `value ? 'purchaseId'`)
  * - `acceptedOrdersBoundToSql` (`channel = 'assignment'`, `field = 'reimport-purchase'`)
  * - `acceptedOrderLineBindings` inside `purchaseHasReceiptItemsSql` (`channel = 'assignment'`, `slot LIKE 'line-record:%'`)
  * Field-assignment decisions (e.g. `notes`, `displayLabel`, `defaultOutingId`) do not affect Purchase quality.
- * Non-insert ops (`delete`/`update`), broad markers, and missing rows conservatively invalidate.
+ * Non-insert ops (`delete`/`update`), coalesced `INSERT`+`UPDATE` rows (`previous IS NOT NULL`),
+ * broad markers, and missing rows conservatively invalidate.
  */
 const purchaseDecisionDirtyPredicate = (alias: string): SQL => {
   const w = sql.identifier(alias);
   return sql`(
     ${w}.op <> ${sqlEnumConstant(derivedWriteOpSchema, derivedWriteOpSchema.enum.insert)}
     OR ${w}."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
+    OR ${w}.previous IS NOT NULL
     OR NOT EXISTS (SELECT 1 FROM "Decision" dq_dec WHERE dq_dec.id = ${w}."entityId")
     OR EXISTS (
       SELECT 1 FROM "Decision" dq_dec
@@ -78,6 +80,7 @@ const purchaseDecisionDirtyPredicate = (alias: string): SQL => {
         AND (
           (jsonb_typeof(dq_dec.value) = 'object' AND dq_dec.value ? 'purchaseId')
           OR dq_dec.field LIKE 'link:%'
+          OR dq_dec.slot LIKE 'link:%'
           OR dq_dec.field = 'reimport-purchase'
           OR dq_dec.slot LIKE 'line-record:%'
         )

@@ -135,7 +135,6 @@ export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
   const tables = new Map<
     string,
     {
-      rootOpen: boolean;
       transitiveRead: boolean;
       transitiveOpen: boolean;
       narrowColumns: Set<string>;
@@ -152,7 +151,6 @@ export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
     for (const input of decl.inputs) {
       if (input.capture === false) continue;
       const state = tables.get(input.table) ?? {
-        rootOpen: false,
         transitiveRead: false,
         transitiveOpen: false,
         narrowColumns: new Set<string>(),
@@ -160,8 +158,7 @@ export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
       if (!isRoot) state.transitiveRead = true;
       const cols = readColumns(input);
       if (cols === null) {
-        if (isRoot) state.rootOpen = true;
-        else state.transitiveOpen = true;
+        if (!isRoot) state.transitiveOpen = true;
       } else {
         for (const col of cols) state.narrowColumns.add(col);
       }
@@ -193,12 +190,10 @@ export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
       predicateScopedTables.push({ compute, table, predicate });
       continue;
     }
+    // Only narrow tables explicitly audited in `entry.watchedColumns`; leave
+    // all other tables unconditional so latent manifest omissions stay safe.
     const declaredWatched = entry.watchedColumns?.[table];
-    if (state.transitiveOpen) {
-      unconditionalComputes.add(compute);
-      continue;
-    }
-    if (declaredWatched) {
+    if (declaredWatched && !state.transitiveOpen) {
       const merged = new Set<string>([
         ...declaredWatched,
         ...state.narrowColumns,
@@ -207,14 +202,6 @@ export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
         compute,
         table,
         columns: [...merged].sort(),
-      });
-      continue;
-    }
-    if (!state.rootOpen) {
-      columnScopedTables.push({
-        compute,
-        table,
-        columns: [...state.narrowColumns].sort(),
       });
       continue;
     }

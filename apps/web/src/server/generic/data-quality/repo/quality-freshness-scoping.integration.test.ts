@@ -15,6 +15,7 @@ import {
   derivedDirtyTarget,
 } from "~/server/db/derived-write-schema";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { withDecisionScopeRekey } from "~/server/db/owned-columns";
 import { purchase, vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
@@ -22,9 +23,13 @@ import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { drainStoredDerived } from "~/server/testing/background-queue";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
+  createInventoryFixture,
+  createLocationFixture,
   createProductFixture,
   makeExpenseInput,
+  makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -116,6 +121,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
         purchaseId: pur.output.id,
         projectId: projectA.id,
         productId: productOutput.id,
+        productQuantity: 1,
       }),
     );
 
@@ -134,7 +140,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     };
   };
 
-  it("declares only real physical SQL column names in watched column lists", () => {
+  it("declares only real physical SQL column names and narrows only explicitly audited tables", () => {
     const purchaseSqlCols = new Set(
       Object.values(getTableColumns(purchase)).map((col) => col.name),
     );
@@ -142,22 +148,32 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       Object.values(getTableColumns(vendor)).map((col) => col.name),
     );
 
-    const purchaseEntry = qualityDirtyChecks(
-      "purchase",
-    ).columnScopedTables.find((entry) => entry.table === "Purchase");
-    expect(purchaseEntry).toBeDefined();
-    expect(purchaseEntry!.columns).toContain("statedTotalMinor");
-    expect(purchaseEntry!.columns).not.toContain("notes");
-    expect(purchaseEntry!.columns).not.toContain("displayLabel");
-    for (const col of purchaseEntry!.columns) {
+    const purchaseChecksConfig = qualityDirtyChecks("purchase");
+    expect(
+      purchaseChecksConfig.columnScopedTables.map((entry) => entry.table),
+    ).toEqual(["Purchase"]);
+    expect(
+      purchaseChecksConfig.predicateScopedTables.map((entry) => entry.table),
+    ).toEqual(["Decision"]);
+    expect(purchaseChecksConfig.unconditionalComputes).toContain(
+      "table:SpendingCategory",
+    );
+    const purchaseEntry = purchaseChecksConfig.columnScopedTables[0]!;
+    expect(purchaseEntry.columns).toContain("statedTotalMinor");
+    expect(purchaseEntry.columns).not.toContain("notes");
+    expect(purchaseEntry.columns).not.toContain("displayLabel");
+    for (const col of purchaseEntry.columns) {
       expect(purchaseSqlCols.has(col)).toBe(true);
     }
 
-    const expensePurchaseEntry = qualityDirtyChecks(
-      "expense",
-    ).columnScopedTables.find((entry) => entry.table === "Purchase");
-    expect(expensePurchaseEntry).toBeDefined();
-    expect(expensePurchaseEntry!.columns).toEqual(
+    const expenseChecksConfig = qualityDirtyChecks("expense");
+    expect(
+      expenseChecksConfig.columnScopedTables.map((entry) => entry.table),
+    ).toEqual(["Purchase", "Vendor"]);
+    const expensePurchaseEntry = expenseChecksConfig.columnScopedTables.find(
+      (entry) => entry.table === "Purchase",
+    )!;
+    expect(expensePurchaseEntry.columns).toEqual(
       expect.arrayContaining([
         "deletedAt",
         "vendorId",
@@ -167,23 +183,38 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
         "defaultTrade",
       ]),
     );
-    for (const col of expensePurchaseEntry!.columns) {
+    for (const col of expensePurchaseEntry.columns) {
       expect(purchaseSqlCols.has(col)).toBe(true);
     }
 
-    const expenseVendorEntry = qualityDirtyChecks(
-      "expense",
-    ).columnScopedTables.find((entry) => entry.table === "Vendor");
-    expect(expenseVendorEntry).toBeDefined();
-    for (const col of expenseVendorEntry!.columns) {
+    const expenseVendorEntry = expenseChecksConfig.columnScopedTables.find(
+      (entry) => entry.table === "Vendor",
+    )!;
+    expect(expenseVendorEntry.columns).toEqual(
+      expect.arrayContaining([
+        "deletedAt",
+        "name",
+        "spendingProfile",
+        "defaultSpendingCategoryId",
+      ]),
+    );
+    for (const col of expenseVendorEntry.columns) {
       expect(vendorSqlCols.has(col)).toBe(true);
     }
 
-    const productPurchaseEntry = qualityDirtyChecks(
-      "product",
-    ).columnScopedTables.find((entry) => entry.table === "Purchase");
-    expect(productPurchaseEntry).toBeDefined();
-    expect(productPurchaseEntry!.columns).toEqual(["deletedAt", "vendorId"]);
+    const productChecksConfig = qualityDirtyChecks("product");
+    expect(
+      productChecksConfig.columnScopedTables.map((entry) => entry.table),
+    ).toEqual(["Purchase"]);
+    const productPurchaseEntry = productChecksConfig.columnScopedTables[0]!;
+    expect(productPurchaseEntry.columns).toEqual([
+      "deletedAt",
+      "lifecycleDisposition",
+      "vendorId",
+    ]);
+    for (const col of productPurchaseEntry.columns) {
+      expect(purchaseSqlCols.has(col)).toBe(true);
+    }
   });
 
   it("keeps purchase, expense, and product snapshots clean on non-quality Purchase edits and hits 1-SQL fast path", async () => {
@@ -401,7 +432,60 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     });
     expect(await isDirty("purchase")).toBe(true);
 
-    // 4. Inserting a `line-record:*` binding Decision immediately marks STALE.
+    // 4. Releasing a link slot with field = NULL and value = NULL immediately marks STALE.
+    await drainStoredDerived(ctx.db);
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: `email:${crypto.randomUUID()}`,
+      slot: `link:${pur.entityId}:${crypto.randomUUID()}`,
+      field: null,
+      kind: "release",
+      value: null,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    expect(await isDirty("purchase")).toBe(true);
+
+    // 5. Coalesced INSERT + UPDATE on a Decision row clearing purchaseId before drain
+    //    retains op = 'insert' while populating `previous`; predicate still marks STALE.
+    await drainStoredDerived(ctx.db);
+    const [coalescedDec] = await db
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `email:${crypto.randomUUID()}`,
+        slot: `link:${pur.entityId}:${crypto.randomUUID()}`,
+        field: `link:${pur.entityId}:${crypto.randomUUID()}`,
+        kind: "set",
+        value: { purchaseId: pur.entityId, decision: "linked" },
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      })
+      .returning({ id: decision.id });
+    // Update via `withDecisionScopeRekey` (the real Vendor-merge rekey path) to
+    // exercise PG's derived_capture() INSERT+UPDATE coalescing trigger directly.
+    await withDecisionScopeRekey(async () => {
+      await db
+        .update(decision)
+        .set({
+          slot: "notes",
+          field: "notes",
+          value: "cleared",
+        })
+        .where(eq(decision.id, coalescedDec!.id));
+    });
+    const [coalescedDirty] = await unwrapDb(ctx.db).execute<{
+      op: string;
+      previous: Record<string, unknown> | null;
+    }>(
+      sql`SELECT op, previous FROM "DerivedDirtyTarget" WHERE compute = 'table:Decision' AND "entityId" = ${coalescedDec!.id}`,
+      "objects",
+    );
+    expect(coalescedDirty?.op).toBe("insert");
+    expect(coalescedDirty?.previous).not.toBeNull();
+    expect(await isDirty("purchase")).toBe(true);
+
+    // 6. Inserting a `line-record:*` binding Decision immediately marks STALE.
     await drainStoredDerived(ctx.db);
     await db.insert(decision).values({
       channel: "assignment",
@@ -415,12 +499,12 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     });
     expect(await isDirty("purchase")).toBe(true);
 
-    // 5. Deleting a Decision row (`op = 'delete'`) immediately marks STALE.
+    // 7. Deleting a Decision row (`op = 'delete'`) immediately marks STALE.
     await drainStoredDerived(ctx.db);
     await db.delete(decision).where(eq(decision.id, notesDec!.id));
     expect(await isDirty("purchase")).toBe(true);
 
-    // 6. Broad Decision dirty marker (`DERIVED_BROAD_ENTITY_ID`) immediately marks STALE.
+    // 8. Broad Decision dirty marker (`DERIVED_BROAD_ENTITY_ID`) immediately marks STALE.
     await drainStoredDerived(ctx.db);
     await db.insert(derivedDirtyTarget).values({
       compute: "table:Decision",
@@ -429,5 +513,171 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       columns: null,
     });
     expect(await isDirty("purchase")).toBe(true);
+  });
+
+  it("refreshes purchase_itemization before and after drain when SpendingCategory.productExpectation changes", async () => {
+    const { req, vendorA, projectA } = await createFixture();
+    const catCreated = await executeEntity(
+      req,
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "spendingCategory",
+        data: {
+          name: "Synthetic Product Policy Category",
+          itemizationExpectation: "required",
+          productExpectation: "required",
+        },
+      }),
+    );
+    if (catCreated.action !== "create")
+      throw new Error("Expected spendingCategory create");
+    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
+
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorA.id,
+      defaultProjectId: projectA.id,
+      spendingCategoryId: catCode,
+      itemizationExpectation: "required",
+      date: "2026-03-05",
+      orderId: "SYN-POLICY-1",
+      statedTotal: 25,
+    });
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Unlinked Principal",
+        date: "2026-03-05",
+        cost: 25,
+        purchaseId: pur.output.id,
+        projectId: projectA.id,
+        productId: null,
+      }),
+    );
+    await drainStoredDerived(ctx.db);
+
+    const beforeLive = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "live")
+    ).get(pur.entityId);
+    const beforeStored = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "stored")
+    ).get(pur.entityId);
+    expect(
+      beforeLive?.gaps.some((g) => g.check === "purchase_itemization"),
+    ).toBe(true);
+    expect(
+      beforeStored?.gaps.some((g) => g.check === "purchase_itemization"),
+    ).toBe(true);
+
+    await executeEntityAs(req, "update", {
+      entity: "spendingCategory",
+      id: catCode,
+      data: { productExpectation: "not_expected" },
+    });
+
+    // Before drain: purchase quality is immediately marked stale and live read clears the gap.
+    expect(await isDirty("purchase")).toBe(true);
+    const preDrainLive = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "live")
+    ).get(pur.entityId);
+    expect(
+      preDrainLive?.gaps.some((g) => g.check === "purchase_itemization"),
+    ).toBe(false);
+
+    // After incremental drain: stored QualitySnapshot converges and clears the gap too.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
+    const postDrainStored = (
+      await loadDataQualities(ctx.db, "purchase", [pur.entityId], "stored")
+    ).get(pur.entityId);
+    expect(
+      postDrainStored?.gaps.some((g) => g.check === "purchase_itemization"),
+    ).toBe(false);
+  });
+
+  it("refreshes stocked Product pricing quality before and after drain on Purchase.lifecycleDisposition cancel and restore", async () => {
+    const { product, pur } = await createFixture();
+    const db = getDb(ctx.db);
+
+    // Stock the Product without a manual price so its sole price comes from `pur`.
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic Lifecycle Shelf" }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: product.output.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+    await drainStoredDerived(ctx.db);
+
+    const initialLive = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "live")
+    ).get(product.entityId);
+    const initialStored = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "stored")
+    ).get(product.entityId);
+    expect(initialLive?.gaps.some((g) => g.check === "product_price")).toBe(
+      false,
+    );
+    expect(initialStored?.gaps.some((g) => g.check === "product_price")).toBe(
+      false,
+    );
+
+    // Cancel the Purchase (isolating `lifecycleDisposition` update on Purchase).
+    await db
+      .update(purchase)
+      .set({ lifecycleDisposition: "cancelled" })
+      .where(eq(purchase.id, pur.entityId));
+
+    // Before drain: product quality is immediately stale and surfaces product_price gap live.
+    expect(await isDirty("product")).toBe(true);
+    const cancelledLive = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "live")
+    ).get(product.entityId);
+    expect(cancelledLive?.gaps.some((g) => g.check === "product_price")).toBe(
+      true,
+    );
+
+    // After incremental drain: stored QualitySnapshot converges with product_price gap.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("product")).toBe(false);
+    const cancelledStored = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "stored")
+    ).get(product.entityId);
+    expect(cancelledStored?.gaps.some((g) => g.check === "product_price")).toBe(
+      true,
+    );
+
+    // Restore the Purchase to active.
+    await db
+      .update(purchase)
+      .set({ lifecycleDisposition: "active" })
+      .where(eq(purchase.id, pur.entityId));
+
+    // Before drain: product quality is immediately stale and clears product_price gap live.
+    expect(await isDirty("product")).toBe(true);
+    const restoredLive = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "live")
+    ).get(product.entityId);
+    expect(restoredLive?.gaps.some((g) => g.check === "product_price")).toBe(
+      false,
+    );
+
+    // After incremental drain: stored QualitySnapshot converges and clears product_price gap.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("product")).toBe(false);
+    const restoredStored = (
+      await loadDataQualities(ctx.db, "product", [product.entityId], "stored")
+    ).get(product.entityId);
+    expect(restoredStored?.gaps.some((g) => g.check === "product_price")).toBe(
+      false,
+    );
   });
 });

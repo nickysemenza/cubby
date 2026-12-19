@@ -2881,19 +2881,34 @@ Rules:
           {
             table: "Purchase",
             match: { id: "id" },
-            columns: ["vendorId", "deletedAt"],
+            columns: ["vendorId", "deletedAt", "lifecycleDisposition"],
             path: [{ table: "Expense", from: "purchaseId", to: "productId" }],
           },
           {
             table: "Purchase",
             match: { id: "id" },
-            columns: ["vendorId", "deletedAt"],
+            columns: ["vendorId", "deletedAt", "lifecycleDisposition"],
             path: [
               {
                 table: "EntityLink",
                 from: "fromEntityId",
                 to: "toEntityId",
                 where: { kind: "purchaseProduct" },
+              },
+            ],
+          },
+          // A kit Purchase's cancellation/restoration changes its components' effective pricing.
+          {
+            table: "Purchase",
+            match: { id: "id" },
+            columns: ["deletedAt", "lifecycleDisposition"],
+            path: [
+              { table: "Expense", from: "purchaseId", to: "productId" },
+              {
+                table: "EntityLink",
+                from: "fromEntityId",
+                to: "toEntityId",
+                where: { kind: "productComponent" },
               },
             ],
           },
