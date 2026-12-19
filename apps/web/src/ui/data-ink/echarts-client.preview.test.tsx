@@ -1,7 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { getInstanceByDom } from "echarts/core";
 import type { EChartsCoreOption } from "echarts/core";
-import { useState } from "react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import EChartClient from "./echarts-client";
@@ -51,10 +50,10 @@ describe("EChartClient real ECharts browser lifecycle", () => {
     });
   });
 
-  it("renders a cold pie specialist chart and handles resize without undefined r0 errors", async () => {
-    const tracker = captureWindowErrors();
-    try {
-      const option: EChartsCoreOption = {
+  it.each([
+    {
+      name: "pie",
+      option: {
         animation: false,
         series: [
           {
@@ -67,54 +66,11 @@ describe("EChartClient real ECharts browser lifecycle", () => {
             ],
           },
         ],
-      };
-
-      function Harness() {
-        const [width, setWidth] = useState(360);
-        return (
-          <>
-            <button type="button" onClick={() => setWidth(440)}>
-              Widen
-            </button>
-            <div style={{ width, height: 220 }}>
-              <EChartClient
-                option={option}
-                ariaLabel="Synthetic share donut"
-                deferOffscreen={false}
-              />
-            </div>
-          </>
-        );
-      }
-
-      render(<Harness />);
-      const plot = await screen.findByRole("img", {
-        name: "Synthetic share donut",
-      });
-
-      await waitFor(() => {
-        const canvas = plot.querySelector("canvas");
-        expect(canvas).toBeTruthy();
-        expect(hasPaintedPixels(canvas!)).toBe(true);
-      });
-
-      const chart = getInstanceByDom(plot);
-      expect(chart).toBeTruthy();
-
-      screen.getByRole("button", { name: "Widen" }).click();
-      await waitFor(() => expect(chart?.getWidth()).toBe(440));
-      await nextFrames(3);
-
-      expect(tracker.errors).toEqual([]);
-    } finally {
-      tracker.cleanup();
-    }
-  });
-
-  it("renders a cold boxplot specialist chart and handles resize without undefined ends errors", async () => {
-    const tracker = captureWindowErrors();
-    try {
-      const option: EChartsCoreOption = {
+      },
+    },
+    {
+      name: "boxplot",
+      option: {
         animation: false,
         grid: { top: 16, right: 16, bottom: 24, left: 36 },
         xAxis: { type: "category", data: ["2024", "2025", "2026"] },
@@ -129,54 +85,11 @@ describe("EChartClient real ECharts browser lifecycle", () => {
             ],
           },
         ],
-      };
-
-      function Harness() {
-        const [width, setWidth] = useState(380);
-        return (
-          <>
-            <button type="button" onClick={() => setWidth(460)}>
-              Resize boxplot
-            </button>
-            <div style={{ width, height: 220 }}>
-              <EChartClient
-                option={option}
-                ariaLabel="Synthetic boxplot"
-                deferOffscreen={false}
-              />
-            </div>
-          </>
-        );
-      }
-
-      render(<Harness />);
-      const plot = await screen.findByRole("img", {
-        name: "Synthetic boxplot",
-      });
-
-      await waitFor(() => {
-        const canvas = plot.querySelector("canvas");
-        expect(canvas).toBeTruthy();
-        expect(hasPaintedPixels(canvas!)).toBe(true);
-      });
-
-      const chart = getInstanceByDom(plot);
-      expect(chart).toBeTruthy();
-
-      screen.getByRole("button", { name: "Resize boxplot" }).click();
-      await waitFor(() => expect(chart?.getWidth()).toBe(460));
-      await nextFrames(3);
-
-      expect(tracker.errors).toEqual([]);
-    } finally {
-      tracker.cleanup();
-    }
-  });
-
-  it("renders a cold sankey specialist chart and handles resize without undefined width errors", async () => {
-    const tracker = captureWindowErrors();
-    try {
-      const option: EChartsCoreOption = {
+      },
+    },
+    {
+      name: "sankey",
+      option: {
         animation: false,
         series: [
           {
@@ -196,47 +109,40 @@ describe("EChartClient real ECharts browser lifecycle", () => {
             ],
           },
         ],
-      };
-
-      function Harness() {
-        const [width, setWidth] = useState(400);
-        return (
-          <>
-            <button type="button" onClick={() => setWidth(480)}>
-              Resize sankey
-            </button>
-            <div style={{ width, height: 240 }}>
-              <EChartClient
-                option={option}
-                ariaLabel="Synthetic flow"
-                deferOffscreen={false}
-              />
-            </div>
-          </>
+      },
+    },
+  ])(
+    "paints a cold $name chart and resizes without layout errors",
+    async ({ name, option }) => {
+      const tracker = captureWindowErrors();
+      try {
+        const view = (width: number) => (
+          <div style={{ width, height: 240 }}>
+            <EChartClient
+              option={option}
+              ariaLabel={name}
+              deferOffscreen={false}
+            />
+          </div>
         );
+        const { rerender } = render(view(360));
+        const plot = await screen.findByRole("img", { name });
+        const assertPainted = () => {
+          const canvas = plot.querySelector("canvas");
+          expect(canvas && hasPaintedPixels(canvas)).toBe(true);
+        };
+        await waitFor(assertPainted);
+        const chart = getInstanceByDom(plot);
+        rerender(view(480));
+        await waitFor(() => expect(chart?.getWidth()).toBe(480));
+        await nextFrames();
+        assertPainted();
+        expect(tracker.errors).toEqual([]);
+      } finally {
+        tracker.cleanup();
       }
-
-      render(<Harness />);
-      const plot = await screen.findByRole("img", { name: "Synthetic flow" });
-
-      await waitFor(() => {
-        const canvas = plot.querySelector("canvas");
-        expect(canvas).toBeTruthy();
-        expect(hasPaintedPixels(canvas!)).toBe(true);
-      });
-
-      const chart = getInstanceByDom(plot);
-      expect(chart).toBeTruthy();
-
-      screen.getByRole("button", { name: "Resize sankey" }).click();
-      await waitFor(() => expect(chart?.getWidth()).toBe(480));
-      await nextFrames(3);
-
-      expect(tracker.errors).toEqual([]);
-    } finally {
-      tracker.cleanup();
-    }
-  });
+    },
+  );
 
   it("safely upgrades a pre-existing line instance when switching to a newly registered specialist", async () => {
     const tracker = captureWindowErrors();

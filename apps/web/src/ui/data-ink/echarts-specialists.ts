@@ -1,22 +1,6 @@
 import * as echarts from "echarts/core";
 import type { EChartsCoreOption } from "echarts/core";
 
-export type EChartSpecialistKey =
-  | "boxplot"
-  | "calendar"
-  | "custom"
-  | "graphic"
-  | "heatmap"
-  | "labelLayout"
-  | "legend"
-  | "pie"
-  | "sankey"
-  | "sunburst"
-  | "svg"
-  | "tree"
-  | "treemap"
-  | "visualMap";
-
 const ALL_SPECIALIST_KEYS = [
   "boxplot",
   "calendar",
@@ -32,7 +16,8 @@ const ALL_SPECIALIST_KEYS = [
   "tree",
   "treemap",
   "visualMap",
-] as const satisfies readonly EChartSpecialistKey[];
+] as const;
+export type EChartSpecialistKey = (typeof ALL_SPECIALIST_KEYS)[number];
 
 /**
  * Snapshot which specialist keys are already registered in `loader`.
