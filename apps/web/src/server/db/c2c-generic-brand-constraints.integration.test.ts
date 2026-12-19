@@ -152,6 +152,11 @@ describe("Wave C2c declarative generic-brand role constraints", () => {
         VALUES (${vaId}::uuid, ${vaShortcode}, ${ordinary.id}::uuid, ${party!.id}::uuid)
       `,
     );
+    await expect(
+      unwrapDb(ctx.db).execute(
+        sql`UPDATE "VendorAccount" SET "vendorIsOrdinary" = false WHERE id = ${vaId}::uuid`,
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgCodeOf(err) === "23514");
 
     // 3. ExternalSource rejects Generic / Unbranded with 23503, allows NULL (MATCH SIMPLE) & ordinary vendor
     await expect(
@@ -175,8 +180,17 @@ describe("Wave C2c declarative generic-brand role constraints", () => {
         VALUES ('synthetic-c2c-ord', 'Synthetic C2c Ordinary', ${ordinary.id}::uuid)
       `,
     );
+    await expect(
+      unwrapDb(ctx.db).execute(
+        sql`UPDATE "ExternalSource" SET "vendorIsOrdinary" = false WHERE slug = 'synthetic-c2c-ord'`,
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgCodeOf(err) === "23514");
 
-    // 4. Vendor_protect_generic_brand still enforces immutability & delete protection on Vendor
+    // 4. Vendor_protect_generic_brand allows true no-op updates (despite PG17 setting NEW.isOrdinary = NULL in BEFORE UPDATE)
+    //    while still enforcing immutability & delete protection on Vendor.
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Vendor" SET name = name WHERE id = ${genericId}::uuid`,
+    );
     await expect(
       unwrapDb(ctx.db).execute(
         sql`UPDATE "Vendor" SET name = 'Mutated' WHERE id = ${genericId}::uuid`,

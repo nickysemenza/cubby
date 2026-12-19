@@ -43,7 +43,7 @@ DROP TRIGGER IF EXISTS "VendorAccount_reject_generic_seller" ON "VendorAccount";
 DROP TRIGGER IF EXISTS "ExternalSource_reject_generic_issuer" ON "ExternalSource";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION cubby_guard_generic_brand() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF OLD."systemKey" IS NOT NULL AND (TG_OP = 'DELETE' OR NEW IS DISTINCT FROM OLD) THEN
+  IF OLD."systemKey" IS NOT NULL AND (TG_OP = 'DELETE' OR (to_jsonb(NEW) - 'isOrdinary') IS DISTINCT FROM (to_jsonb(OLD) - 'isOrdinary')) THEN
     RAISE EXCEPTION 'System Generic / Unbranded Brand cannot be changed, deleted or merged';
   END IF;
   IF TG_OP = 'UPDATE' AND NEW."systemKey" IS DISTINCT FROM OLD."systemKey" THEN
