@@ -425,8 +425,14 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
       EntityId<"sourceTransactionRecord">,
     ];
 
+    const exactCreatedAt = "2026-05-01 12:34:56.123456";
     await upsertTransactionImportRecords(ctx.db, [
-      { importId: import1, statementRowId: obs1, rowPosition: 1 },
+      {
+        importId: import1,
+        statementRowId: obs1,
+        rowPosition: 1,
+        createdAt: exactCreatedAt,
+      },
       { importId: import2, statementRowId: obs1, rowPosition: 2 },
       { importId: import1, statementRowId: obs2, rowPosition: 3 },
     ]);
@@ -436,6 +442,8 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
       importId: import1,
     });
     expect(deleted).toHaveLength(2);
+    const deletedObs1 = deleted.find((r) => r.statementRowId === obs1);
+    expect(deletedObs1?.createdAt).toBe(exactCreatedAt);
     const afterDelete = await readMembershipDirtyTargets(ctx.db);
     expect(afterDelete).toHaveLength(2);
     expect(afterDelete.map((r) => r.entityId)).toEqual([obs1, obs2].toSorted());
@@ -448,6 +456,18 @@ describe("TransactionImportRecord writer — C2f-2 migrated catalog (triggers & 
           r.previous.importId[0] === import1,
       ),
     ).toBe(true);
+
+    // Restoring deleted rows preserves the exact UTC timestamp wall time and microseconds.
+    await upsertTransactionImportRecords(ctx.db, deleted);
+    const restoredTimestamp = await getDb(ctx.db).execute<{
+      createdAt: string;
+    }>(sql`
+      SELECT "createdAt"::text AS "createdAt"
+      FROM "TransactionImportRecord"
+      WHERE "importId" = ${import1}::uuid AND "statementRowId" = ${obs1}::uuid
+    `);
+    expect(restoredTimestamp.rows[0]?.createdAt).toBe(exactCreatedAt);
+    await deleteTransactionImportRecords(ctx.db, { importId: import1 });
 
     // Deleting a non-matching filter is a no-op with zero dirty writes.
     await clearMembershipDirtyTargets(ctx.db);

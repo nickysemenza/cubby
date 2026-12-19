@@ -36,7 +36,7 @@ export type TransactionImportRecordUpsertRow = {
   statementRowId: EntityId<"sourceTransactionRecord">;
   rowPosition?: number | null;
   requestFingerprint?: string | null;
-  createdAt?: Date;
+  createdAt?: Date | string;
 };
 
 export type UpsertedTransactionImportRecordRef = {
@@ -201,7 +201,7 @@ export type DeletedTransactionImportRecordRow = {
   statementRowId: EntityId<"sourceTransactionRecord">;
   rowPosition: number | null;
   requestFingerprint: string | null;
-  createdAt: Date;
+  createdAt: Date | string;
 };
 
 /**
@@ -222,11 +222,7 @@ export async function deleteTransactionImportRecords(
       ? sql`"statementRowId" = ${filter.statementRowId}::uuid`
       : sql`"importId" = ${filter.importId}::uuid`;
 
-  const res = await client.execute<
-    Omit<DeletedTransactionImportRecordRow, "createdAt"> & {
-      createdAt: Date | string;
-    }
-  >(sql`
+  const res = await client.execute<DeletedTransactionImportRecordRow>(sql`
     WITH capture_state AS (
       SELECT coalesce(current_setting(${DERIVED_CAPTURE_SETTING}, true), '') <> ${DERIVED_CAPTURE_OFF} AS enabled
     ),
@@ -295,9 +291,5 @@ export async function deleteTransactionImportRecords(
     SELECT "importId", "statementRowId", "rowPosition", "requestFingerprint", "createdAt"
     FROM deleted
   `);
-  return res.rows.map((row) => ({
-    ...row,
-    createdAt:
-      row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
-  }));
+  return res.rows;
 }
