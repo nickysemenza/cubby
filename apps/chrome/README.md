@@ -414,6 +414,19 @@ This local archive may contain private data, embedded frames and signed URLs.
 Keep it private and out of the corpus viewer. Use the simplified HTML and
 reviewed thumbnails for shared development cases. Safari lacks this export.
 
+To check one or more saved photo pages against the current source, pass
+their paths from the repo root. No extension build or signed-in profile is needed.
+
+```sh
+pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
+```
+
+Chromium opens the archive offline with page scripts disabled. The command
+prints one JSON line per file and exits with a nonzero status if a visible photo slot still contains a
+placeholder or the snapshot kept no HTTPS image URLs. It cannot recover
+missing bytes or confirm that a photo depicts the ordered variant.
+Recapture the live page to test lazy loading.
+
 In Run detail, expand **Evidence → Capture exchange** for a command. The
 request shows the saved command fields. The report includes the observation
 after Cubby checks the permitted links, or a recorded error. Grant IDs and

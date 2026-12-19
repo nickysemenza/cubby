@@ -18,6 +18,16 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
  setTimeout(()=>{
  document.querySelector("main").innerHTML='<table style="margin-top:20000px"><tr><td>ORDER-LIVE-104</td><td><img loading="lazy" src="https://cdn.shop.example/item.png" alt="Synthetic cup"></td></tr></table><img width="160" height="160" src="/pixel.svg" alt="Second item"><img width="160" height="160" src="/pixel.svg" alt="Still waiting">';
  observer.observe(document.querySelector('img[alt="Second item"]'));
+ // The link reserves the photo area. The image itself stays at its intrinsic
+ // pixel size until the page sees it, even in an inactive tab.
+ for (let i=0; i<16; i++) {
+   const link = document.createElement("a");
+   link.href = "/items/"+i;
+   link.style.cssText = "display:block;width:180px;height:210px;margin-top:150px";
+   link.innerHTML = '<div><img src="/pixel.svg" alt="Linked item '+i+'"></div>';
+   document.querySelector("main").append(link);
+   if(i<15) observer.observe(link.querySelector("img"));
+ }
  },20);
  </script>`,
     );
@@ -76,7 +86,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       data: {
         archive: {
           size: expect.any(Number),
-          images: { total: 3, loaded: 2, placeholders: 1 },
+          images: { total: 19, loaded: 17, placeholders: 2 },
         },
       },
     });
@@ -84,6 +94,16 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       "https://cdn.shop.example/revealed.png",
     );
     expect(reply.data.snapshot.html).toContain("Still waiting");
+    const linked =
+      reply.data.snapshot.html.match(/<img alt="Linked item \d+"[^>]*>/gu) ??
+      [];
+    expect(linked).toHaveLength(16);
+    expect(
+      linked.filter((tag) =>
+        tag.includes('src="https://cdn.shop.example/revealed.png"'),
+      ),
+    ).toHaveLength(15);
+    expect(linked[15]).not.toContain("src=");
     expect(reply.data.snapshot.html).not.toContain("pixel.svg");
     const { id, size } = reply.data.archive;
     let offset = 0;

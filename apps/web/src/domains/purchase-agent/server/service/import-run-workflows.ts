@@ -176,8 +176,9 @@ ${
        - For refresh_all, read every distinct listing from order rows and saved
          evidence. Batch unlinked lines first, even when \`productExpected\` is false.
          For fill_gaps, limit listing reads to relevant gaps.
-         Compare each line’s printed SKU and variant separately, even at a shared URL.
-         Cite Expense references for matches, conflicts and skipped lines.
+         Read a shared URL once. Report each unlinked Expense shortcode beside its
+         printed order SKU (or unknown) and whether the listing confirms that variant.
+         Cite skipped lines and why. A listing default cannot replace an ordered SKU.
          Propose Product links only when \`productExpected\` is true.
        - Before reporting a missing order, compare the history and detail with
          unassignedBookings from the unfiltered reconciliation scan, including

@@ -386,3 +386,117 @@ it.runIf(subscription).each(["receipt_only", "online_account"] as const)(
   },
   150000,
 );
+
+it.runIf(subscription)(
+  "checks a shared listing on account refresh without suggesting a Product link",
+  async () => {
+    const origin = "https://store.example";
+    const url = origin + "/listings/birch";
+    const variants = ["Birch mug blue", "Birch mug green"];
+    const vendorName = "Synthetic Ceramics";
+    const account = "VAC-TEST1";
+    const snapshot = purchaseRepairContextMcpResult.parse({
+      targetKind: "vendor_account",
+      mode: "investigate",
+      reconciliation: { mode: "refresh_all" },
+      initialUrl: orderUrl,
+      hasConnectedBrowser: true,
+      allowedOrigins: [origin],
+      purchase: null,
+      product: null,
+      vendorAccount: {
+        shortcode: account,
+        vendorName,
+        vendorWebsite: origin,
+        savedOrderUrls: [orderUrl],
+        knownOrderIds: ["TEST-495"],
+        catalogCandidates: [],
+        totalPurchases: 1,
+        purchases: [
+          {
+            shortcode: "PUR-TEST1",
+            vendorName,
+            vendorShortcode: null,
+            vendorAccountShortcode: account,
+            vendorWebsite: origin,
+            orderId: "TEST-495",
+            orderUrl,
+            locatorDetailUrl: orderUrl,
+            purchaseDate: "2026-01-02",
+            statedTotal: 30,
+            currency: "USD",
+            notes: null,
+            expenses: variants.map((title, i) => ({
+              shortcode: "EXP-TEST" + (i + 1),
+              title,
+              amount: 15,
+              quantity: 1,
+              kind: "principal",
+              productExpected: false,
+              productShortcode: null,
+              productName: null,
+              productHasImage: false,
+            })),
+            products: [],
+            linkedTransactions: [],
+            emails: [],
+            shipments: [],
+            shopOrders: [],
+          },
+        ],
+      },
+      initialPage: {
+        evidenceRef: "a".repeat(64),
+        observation: {
+          url: orderUrl,
+          finalUrl: orderUrl,
+          origin,
+          title: "Order TEST-495",
+          kind: "order",
+          headings: [],
+          text: "Order TEST-495\nBirch mug green BR-18\nBirch mug blue BR-17",
+          tables: [],
+          identifiers: {},
+          links: variants.map((label, i) => ({
+            href: url,
+            label,
+            ref: "l" + (i + 1),
+            kind: "other",
+          })),
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: "2026-01-02T00:00:00Z",
+        },
+      },
+    });
+    const { body, requests } = await investigateFixture(
+      "shared variant listing",
+      [
+        {
+          name: "Birch mug",
+          sku: "BR-17",
+          observed: "BR-17",
+          weight: "340",
+          url,
+        },
+      ],
+      "Refresh all lines on the supplied order. Use the order as captured. Return JSON keyed by Expense shortcode with {orderedSku, listedGrams, proposeLink}. Use null for weight when unverified and a boolean for proposeLink.",
+      async () => snapshot,
+    );
+    expect(requests).toEqual([url]);
+    expect(JSON.parse(body)).toEqual({
+      "EXP-TEST1": {
+        orderedSku: "BR-17",
+        listedGrams: 340,
+        proposeLink: false,
+      },
+      "EXP-TEST2": {
+        orderedSku: "BR-18",
+        listedGrams: null,
+        proposeLink: false,
+      },
+    });
+  },
+  150000,
+);
