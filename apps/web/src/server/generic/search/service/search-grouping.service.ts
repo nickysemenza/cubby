@@ -257,7 +257,7 @@ async function findGroupedLexicalCandidates(
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, sql`sd."namePrefixVector"`, normalized)}
     ),
     fts_hits AS MATERIALIZED (
       SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",

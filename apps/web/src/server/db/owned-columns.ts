@@ -5,8 +5,25 @@
  * guards on evidence observation tables remain enforced.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 class OwnedColumnWriteError extends Error {
   override name = "OwnedColumnWriteError";
+}
+
+const decisionScopeRekeyScope = new AsyncLocalStorage<boolean>();
+const DECISION_REKEY_COLUMNS = new Set([
+  "subject",
+  "other",
+  "slot",
+  "field",
+  "proposalHash",
+  "value",
+]);
+
+/** Narrowly permits Vendor-merge order scope rekeying on `Decision` rows. */
+export function withDecisionScopeRekey<T>(fn: () => Promise<T>): Promise<T> {
+  return decisionScopeRekeyScope.run(true, fn);
 }
 
 type Token =
@@ -202,9 +219,15 @@ export async function guardOwnedWrites(
 ): Promise<void> {
   if (!/\b(?:update|insert)\b/iu.test(sql)) return;
   for (const [table, columns] of updatedObservationColumns(sql)) {
-    const observations = EVIDENCE_OBSERVATIONS.get(
-      table.replace(/^public\./u, ""),
-    );
+    const bareTable = table.replace(/^public\./u, "");
+    const observations = EVIDENCE_OBSERVATIONS.get(bareTable);
+    if (
+      bareTable === "Decision" &&
+      decisionScopeRekeyScope.getStore() === true &&
+      [...columns].every((column) => DECISION_REKEY_COLUMNS.has(column))
+    ) {
+      continue;
+    }
     if (
       observations &&
       [...columns].some(

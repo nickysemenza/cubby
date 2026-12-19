@@ -282,7 +282,7 @@ export async function findLexicalSearchCandidates(
       FROM "SearchDocument" sd
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, sql`sd."namePrefixVector"`, normalized)}
     ),
     fts_hits AS MATERIALIZED (
       SELECT sd.id

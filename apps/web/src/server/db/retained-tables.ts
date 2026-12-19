@@ -247,6 +247,8 @@ export const searchDocument = pgTable(
     imageText: text("imageText").notNull().default(""),
     normalizedText: text("normalizedText").notNull(),
     searchVector: pgTsVector("searchVector").notNull(),
+    /** Stored prefix tsvector of `aliases || keywords` (NULL on >1,024 distinct prefixes overflow or before backfill). */
+    namePrefixVector: pgTsVector("namePrefixVector"),
     /** Owning Product id for product-family grouping, projected at write time. */
     groupProductId: uuid("groupProductId"),
     /** Product-family role ("anchor" or "activity"), projected at write time. */
@@ -288,6 +290,14 @@ export const searchDocument = pgTable(
     index("SearchDocument_vector_gin_idx")
       .using("gin", table.searchVector)
       .where(sql`${table.deletedAt} IS NULL`),
+    index("SearchDocument_name_prefix_gin_idx")
+      .using("gin", table.namePrefixVector)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index("SearchDocument_name_prefix_overflow_idx")
+      .on(table.id)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.namePrefixVector} IS NULL`,
+      ),
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
       .where(

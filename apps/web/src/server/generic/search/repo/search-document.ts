@@ -911,7 +911,8 @@ async function upsertSearchDocumentBatch(
         d.aliases, d.keywords, d.body, d."imageText", d."normalizedText",
         d."groupProductId", d."groupRole", d.emoji, d."coverImageKey",
         d.facts, d."fieldFacts", d."placementSummary",
-        d."sourceHash", d."embeddingTextHash", d."searchVector"
+        d."sourceHash", d."embeddingTextHash", d."searchVector",
+        d."namePrefixVector"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -923,7 +924,7 @@ async function upsertSearchDocumentBatch(
       aliases, keywords, body, "imageText", "normalizedText",
       "groupProductId", "groupRole", emoji, "coverImageKey",
       facts, "fieldFacts", "placementSummary",
-      "searchVector", "sourceHash", "embeddingTextHash"
+      "searchVector", "namePrefixVector", "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
       input.subtitle, input."typeHint", input.aliases, input.keywords,
@@ -934,11 +935,23 @@ async function upsertSearchDocumentBatch(
         ${weightedSearchVector(sql`input.title`, "A")} ||
         ${weightedSearchVector(sql`concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' '))`, "B")} ||
         ${weightedSearchVector(sql`input.body`, "C")} ||
-        ${weightedSearchVector(sql`input."imageText"`, "D")}), input."sourceHash",
+        ${weightedSearchVector(sql`input."imageText"`, "D")}),
+      input."namePrefixVector",
+      input."sourceHash",
       input."embeddingTextHash"
     -- Stream the live-row check and each conflict in the same lock order.
     FROM (
-      SELECT i.*, NULL::tsvector AS "searchVector", false AS missing
+      SELECT i.*, NULL::tsvector AS "searchVector", (
+        WITH prefixes AS (
+          SELECT DISTINCT left(lower(value), 200) AS value
+          FROM unnest(i.aliases || i.keywords) AS n(value)
+          WHERE value IS NOT NULL AND value <> ''
+          LIMIT 1025
+        )
+        SELECT CASE WHEN count(*) > 1024 THEN NULL
+          ELSE array_to_tsvector(coalesce(array_agg(value), ARRAY[]::text[])) END
+        FROM prefixes
+      ) AS "namePrefixVector", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text, "imageText" text,
         "normalizedText" text, "groupProductId" uuid, "groupRole" text, emoji text, "coverImageKey" text,
@@ -965,6 +978,7 @@ async function upsertSearchDocumentBatch(
         AND current_document."fieldFacts" IS NOT DISTINCT FROM input."fieldFacts"
         AND current_document."placementSummary" IS NOT DISTINCT FROM input."placementSummary"
         AND current_document."embeddingTextHash" IS NOT DISTINCT FROM input."embeddingTextHash"
+        AND current_document."namePrefixVector" IS NOT DISTINCT FROM input."namePrefixVector"
       FOR NO KEY UPDATE
     )
     ON CONFLICT ("entityKind", "entityId") WHERE ${liveColumnSql()} DO UPDATE SET
@@ -981,6 +995,7 @@ async function upsertSearchDocumentBatch(
       "fieldFacts" = EXCLUDED."fieldFacts",
       "placementSummary" = EXCLUDED."placementSummary",
       "searchVector" = EXCLUDED."searchVector",
+      "namePrefixVector" = EXCLUDED."namePrefixVector",
       "sourceHash" = EXCLUDED."sourceHash",
       "embeddingTextHash" = EXCLUDED."embeddingTextHash",
       "updatedAt" = now(),
@@ -997,7 +1012,8 @@ async function upsertSearchDocumentBatch(
       OR "SearchDocument".facts IS DISTINCT FROM EXCLUDED.facts
       OR "SearchDocument"."fieldFacts" IS DISTINCT FROM EXCLUDED."fieldFacts"
       OR "SearchDocument"."placementSummary" IS DISTINCT FROM EXCLUDED."placementSummary"
-      OR "SearchDocument"."embeddingTextHash" IS DISTINCT FROM EXCLUDED."embeddingTextHash")
+      OR "SearchDocument"."embeddingTextHash" IS DISTINCT FROM EXCLUDED."embeddingTextHash"
+      OR "SearchDocument"."namePrefixVector" IS DISTINCT FROM EXCLUDED."namePrefixVector")
     RETURNING "entityKind", "entityId"
     ) SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('entityKind', "entityKind", 'entityId', "entityId")) FROM written), '[]'::jsonb) AS changed,
       coalesce((SELECT jsonb_agg(jsonb_build_object('entityKind', "entityKind", 'entityId', "entityId"))
