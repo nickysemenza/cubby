@@ -1214,21 +1214,28 @@ async function loadRelevantCatalogCandidates(
   }));
 }
 
-// Item numbers are catalog clues only in the seller's own namespace.
+// A printed seller code can use any of these listing identifiers. A barcode or
+// manufacturer part with the same characters is not a seller code.
+const sellerCodeKinds = [
+  "retailer_sku",
+  "item_number",
+  "internet_number",
+  "catalog_number",
+  "asin",
+] as const;
+
 // Legacy name slugs can still flag SKU collisions but cannot establish an issuer.
 async function candidateIdentifierKeys(
   db: Database,
   vendorId: VendorId | null | undefined,
   fallbackSlug: string | null,
 ) {
-  const keys: { source: string; kind: "retailer_sku" | "item_number" }[] = [];
+  const keys: { source: string; kind: (typeof sellerCodeKinds)[number] }[] = [];
   if (vendorId) {
     const [lookup] = await lookupProductIdentifierSources(db, [{ vendorId }]);
     if (lookup?.source) {
-      keys.push(
-        { source: lookup.source, kind: "retailer_sku" },
-        { source: lookup.source, kind: "item_number" },
-      );
+      for (const kind of sellerCodeKinds)
+        keys.push({ source: lookup.source, kind });
     }
   }
   if (fallbackSlug && !keys.some((key) => key.source === fallbackSlug))

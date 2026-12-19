@@ -997,49 +997,61 @@ describe("non-agent host service authority", () => {
     const numbered = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic saucer",
     });
-    const number = "FIXTURE-ITEM-42";
-    const lookup = async () =>
+    const kinds = [
+      "asin",
+      "catalog_number",
+      "internet_number",
+      "item_number",
+    ] as const;
+    const number = "B000000042";
+    const lookup = async (sku = number) =>
       (
         await memberClient()("run_read", {
           action: "repair_products",
           input: {
             runId: owned.shortcode,
-            items: [{ name: "Different title", sku: number }],
+            items: [{ name: "Different title", sku }],
           },
         })
       ).structuredContent;
     const bindNumber = (
-      kind: "item_number" | "retailer_sku",
+      kind: (typeof kinds)[number] | "retailer_sku" | "manufacturer_part",
       entityId: typeof item.id,
+      externalId = number,
     ) =>
       db.insert(entityExternalId).values({
         entityKind: "product",
         entityId,
         source,
         kind,
-        externalId: number,
+        externalId,
         isPrimary: false,
       });
-    await bindNumber("item_number", numbered.id);
-    expect(await lookup()).toMatchObject({
-      entries: [
-        {
-          candidates: [
-            expect.objectContaining({
-              shortcode: numbered.shortcode,
-              matchReason: "external_id",
-            }),
-          ],
-          skuCollision: {
-            productShortcode: numbered.shortcode,
-            externalId: number,
-          },
-        },
-      ],
-    });
     const rival = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic bowl",
     });
+    await bindNumber("manufacturer_part", rival.id);
+    expect(await lookup()).toMatchObject({ entries: [{ skuCollision: null }] });
+    for (const [index, kind] of kinds.entries()) {
+      const externalId = kind === "item_number" ? number : "B00000000" + index;
+      await bindNumber(kind, numbered.id, externalId);
+      expect(await lookup(externalId)).toMatchObject({
+        entries: [
+          {
+            candidates: [
+              expect.objectContaining({
+                shortcode: numbered.shortcode,
+                matchReason: "external_id",
+              }),
+            ],
+            skuCollision: {
+              productShortcode: numbered.shortcode,
+              externalId,
+            },
+          },
+        ],
+      });
+    }
     await bindNumber("retailer_sku", rival.id);
     expect(await lookup()).toMatchObject({
       entries: [
