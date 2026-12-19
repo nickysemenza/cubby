@@ -494,6 +494,15 @@ const purchaseRepairContextResult = z.object({
       vendorWebsite: z.string().nullable(),
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
+      unassignedBookings: z
+        .array(
+          z.object({
+            purchaseShortcode,
+            purchaseDate: z.iso.date(),
+            postedUsd: z.number(),
+          }),
+        )
+        .optional(),
       filteredOrderNumbers: historyOrderNumbers.optional(),
       totalPurchases: z.int().nonnegative().optional(),
       purchaseOffset: z.int().nonnegative().optional(),
@@ -562,7 +571,7 @@ export const repairContextSelection = z.strictObject({
   orderNumbers: historyOrderNumbers
     .optional()
     .describe(
-      "Vendor Account only. Match one history page’s printed order numbers within the Run window. Keep this filter for all cursors. Omit it for the full account scan. No match does not prove absence.",
+      "Vendor Account only. Match one history page’s printed order numbers within the Run window. Keep this filter for all cursors. Omit it for the full account scan. No match does not prove absence. Check unassignedBookings on the unfiltered reconciliation scan before proposing an import. These are possible matches only, outside the account and its write targets.",
     ),
   afterPurchase: purchaseShortcode.optional(),
   accountRevision: z.hash("sha256").optional(),

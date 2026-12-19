@@ -1452,6 +1452,60 @@ async function loadProductRepairContextBranch(
   };
 }
 
+// A posted charge can predate its receipt. Keep these leads separate from
+// account membership, progress, order identity and authorized repair targets.
+async function unassignedBookings(
+  db: Database,
+  member: CaptureMember,
+  vendorId: VendorId,
+  window: AccountReconciliationRequest,
+) {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      date: purchase.date,
+    })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.vendorId, vendorId),
+        memberOwnsPurchase(member),
+        isNull(purchase.vendorAccountId),
+        isNull(purchase.orderId),
+        isNotNull(purchase.date),
+        eq(purchase.lifecycleDisposition, "active"),
+        purchaseWindow(window),
+        notDeleted(purchase),
+      ),
+    )
+    .orderBy(desc(purchase.date), asc(purchase.shortcode));
+  const amounts = await loadPurchaseFinancialAggregates(
+    db,
+    rows.map((row) => row.id),
+    { tenderOwner: member.ledgerPartyId },
+  );
+  return rows.flatMap((row) => {
+    const amount = amounts.get(row.id);
+    if (
+      !row.date ||
+      !amount ||
+      amount.brokenAllocation ||
+      !amount.postedTransactionCount ||
+      !amount.verifiedPostedTotal ||
+      amount.verifiedPostedTotal < 0
+    )
+      return [];
+    return [
+      {
+        purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
+        purchaseDate: String(row.date),
+        postedUsd: amount.verifiedPostedTotal,
+      },
+    ];
+  });
+}
+
 const ACCOUNT_CONTEXT_PAGE_SIZE = 25;
 type AccountSelection = z.infer<typeof repairContextSelection>;
 
@@ -1597,28 +1651,34 @@ async function loadAccountRepairContextBranch(
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const { orderNumbers } = selection;
-  const [[vendorRow], { rows: accountPage, anchor, digest, ...progress }] =
-    await Promise.all([
-      q
-        .select({
-          shortcode: vendor.shortcode,
-          name: vendor.name,
-          orderEvidence: vendor.orderEvidence,
-          ...accountSiteColumns,
-        })
-        .from(vendor)
-        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-        .limit(1),
-      loadVendorAccountContextPurchases(
-        db,
-        member,
-        vendorAccountId,
-        vendorId,
-        selection,
-        input.focusPurchaseShortcodes,
-        input.reconciliation,
-      ),
-    ]);
+  const [
+    [vendorRow],
+    { rows: accountPage, anchor, digest, ...progress },
+    bookings,
+  ] = await Promise.all([
+    q
+      .select({
+        shortcode: vendor.shortcode,
+        name: vendor.name,
+        orderEvidence: vendor.orderEvidence,
+        ...accountSiteColumns,
+      })
+      .from(vendor)
+      .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+      .limit(1),
+    loadVendorAccountContextPurchases(
+      db,
+      member,
+      vendorAccountId,
+      vendorId,
+      selection,
+      input.focusPurchaseShortcodes,
+      input.reconciliation,
+    ),
+    input.reconciliation && !orderNumbers && !selection.afterPurchase
+      ? unassignedBookings(db, member, vendorId, input.reconciliation)
+      : [],
+  ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
   const vendorWebsite =
     parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
@@ -1726,6 +1786,7 @@ async function loadAccountRepairContextBranch(
       ...progress,
       accountRevision,
       knownOrderIds: index.knownOrderIds,
+      ...(bookings.length > 0 && { unassignedBookings: bookings }),
       ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,
       remainingPurchases: index.remainingPurchases,

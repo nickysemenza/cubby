@@ -3575,6 +3575,126 @@ describe("non-agent host service authority", () => {
     150000,
   );
 
+  it("keeps unassigned bookings out of account counts and filters by purchaser, tender and date", async () => {
+    const { party, vendor, account, owned } = await paperAccount();
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Different buyer",
+    });
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "vendor_account",
+          mode: "investigate",
+          vendorAccountId: account.id,
+          vendorAccountShortcode: account.shortcode,
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          reconciliation: {
+            mode: "refresh_all",
+            from: "2026-10-01",
+            to: "2026-10-31",
+          },
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const add = async (
+      scenario:
+        | "match"
+        | "other"
+        | "hidden"
+        | "outside"
+        | "pending"
+        | "numbered",
+    ) => {
+      const row = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        purchaserOverrideId: scenario === "other" ? other.id : party.id,
+        date: scenario === "outside" ? "2026-09-30" : "2026-10-01",
+        orderId: scenario === "numbered" ? "PAPER-91" : null,
+      });
+      const bank = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic " + scenario,
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: scenario === "hidden" ? other.id : party.id,
+      });
+      const tx = await seedBankTransaction(ctx.db, {
+        accountId: bank.id,
+        kind: "purchase",
+        status: scenario === "pending" ? "pending" : "posted",
+        amount: moneyToMinor(13),
+        transactionDate: "2026-10-01",
+        postedDate: scenario === "pending" ? null : "2026-10-02",
+        merchant: "Synthetic " + scenario,
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: tx.id,
+        purchaseId: row.id,
+        amountMinor: moneyToMinor(13),
+      });
+      return row;
+    };
+    const first = await add("match");
+    const second = await add("match");
+    for (const scenario of [
+      "other",
+      "hidden",
+      "outside",
+      "pending",
+      "numbered",
+    ] as const)
+      await add(scenario);
+    const read = async (filter = {}) => {
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode, ...filter },
+      });
+      expect(result.isError).not.toBe(true);
+      return z
+        .object({
+          vendorAccount: z.object({
+            totalPurchases: z.number(),
+            purchases: z.array(z.unknown()),
+            unassignedBookings: z.array(z.unknown()).optional(),
+          }),
+        })
+        .parse(result.structuredContent).vendorAccount;
+    };
+    expect(await read()).toEqual({
+      totalPurchases: 0,
+      purchases: [],
+      unassignedBookings: [first.shortcode, second.shortcode]
+        .sort()
+        .map((purchaseShortcode) => ({
+          purchaseShortcode,
+          purchaseDate: "2026-10-01",
+          postedUsd: 13,
+        })),
+    });
+    expect(
+      (await read({ orderNumbers: ["PAPER-99"] })).unassignedBookings,
+    ).toBeUndefined();
+    await db
+      .update(purchase)
+      .set({ purchaserOverrideId: other.id })
+      .where(eq(purchase.id, first.id));
+    expect((await read()).unassignedBookings).toEqual([
+      {
+        purchaseShortcode: second.shortcode,
+        purchaseDate: "2026-10-01",
+        postedUsd: 13,
+      },
+    ]);
+  });
+
   it("restarts account scans when an earlier order would be skipped", async () => {
     const { vendor, account, start } = await paperAccount();
     const add = (i: number) =>
