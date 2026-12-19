@@ -18,10 +18,10 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-describe("Wave C2b-1 SQL function retirement and SearchDocument prefix vector writer", () => {
+describe("Wave C2b SQL function retirement and SearchDocument prefix vector cutover", () => {
   const ctx = withTestDb();
 
-  it("retires cubby_move_order_scope_keys while keeping search_name_prefixes live until C2b-2 cutover", async () => {
+  it("retires cubby_move_order_scope_keys and search_name_prefixes and installs column-backed prefix indexes", async () => {
     const procs = await unwrapDb(ctx.db).execute<{ proname: string }>(
       sql`
         SELECT p.proname
@@ -33,7 +33,35 @@ describe("Wave C2b-1 SQL function retirement and SearchDocument prefix vector wr
       `,
       "objects",
     );
-    expect(procs).toEqual([{ proname: "search_name_prefixes" }]);
+    expect(procs).toEqual([]);
+
+    const indexes = await unwrapDb(ctx.db).execute<{
+      indexname: string;
+      indisvalid: boolean;
+      indexdef: string;
+    }>(
+      sql`
+        SELECT i.indexname, x.indisvalid, i.indexdef
+        FROM pg_indexes i
+        JOIN pg_class c ON c.relname = i.indexname
+        JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
+        JOIN pg_index x ON x.indexrelid = c.oid
+        WHERE i.schemaname = 'public'
+          AND i.tablename = 'SearchDocument'
+          AND i.indexname IN (
+            'SearchDocument_name_prefix_gin_idx',
+            'SearchDocument_name_prefix_overflow_idx'
+          )
+        ORDER BY i.indexname
+      `,
+      "objects",
+    );
+    expect(indexes).toHaveLength(2);
+    for (const idx of indexes) {
+      expect(idx.indisvalid).toBe(true);
+      expect(idx.indexdef).toContain('"namePrefixVector"');
+      expect(idx.indexdef).not.toContain("search_name_prefixes");
+    }
   });
 
   it("maintains SearchDocument.namePrefixVector on writes and heals null/stale rows even when sourceHash is unchanged", async () => {
@@ -54,7 +82,17 @@ describe("Wave C2b-1 SQL function retirement and SearchDocument prefix vector wr
         hasVector: boolean;
       }>(
         sql`
-          SELECT "namePrefixVector" IS NOT DISTINCT FROM search_name_prefixes(aliases || keywords) AS matches,
+          SELECT "namePrefixVector" IS NOT DISTINCT FROM (
+            WITH prefixes AS MATERIALIZED (
+              SELECT DISTINCT left(lower(value), 200) AS value
+              FROM unnest(aliases || keywords) AS n(value)
+              WHERE value IS NOT NULL AND value <> ''
+              LIMIT 1025
+            )
+            SELECT CASE WHEN count(*) > 1024 THEN NULL
+              ELSE array_to_tsvector(coalesce(array_agg(value), ARRAY[]::text[])) END
+            FROM prefixes
+          ) AS matches,
                  "namePrefixVector" IS NOT NULL AS "hasVector"
           FROM "SearchDocument"
           WHERE "entityKind" = ${entityKind} AND "entityId" = ${product.entityId}::uuid

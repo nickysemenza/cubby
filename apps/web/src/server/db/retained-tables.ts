@@ -290,6 +290,14 @@ export const searchDocument = pgTable(
     index("SearchDocument_vector_gin_idx")
       .using("gin", table.searchVector)
       .where(sql`${table.deletedAt} IS NULL`),
+    index("SearchDocument_name_prefix_gin_idx")
+      .using("gin", table.namePrefixVector)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index("SearchDocument_name_prefix_overflow_idx")
+      .on(table.id)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.namePrefixVector} IS NULL`,
+      ),
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
       .where(

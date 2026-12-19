@@ -107,7 +107,7 @@ describe("search source selection", () => {
     const overflowQuery = "overflow.example";
     const overflowState = await unwrapDb(ctx.db).execute(
       sql`
-      SELECT search_name_prefixes(aliases || keywords) IS NULL AS overflow,
+      SELECT "namePrefixVector" IS NULL AS overflow,
         "searchVector" @@ to_tsquery('simple', ${buildPrefixTsQuery(overflowQuery)}) AS "fullTextMatch"
       FROM "SearchDocument" WHERE "entityId" = ${overflow.entityId}::uuid`,
       "objects",

@@ -92,7 +92,11 @@ export const buildAnyPrefixTsQuery = (query: string): string =>
     .join(" | ");
 
 /** Indexed admission is a superset; the shared matcher still decides eligibility. */
-export function indexedSearchArrayMatch(values: SQL, normalized: string): SQL {
+export function indexedSearchArrayMatch(
+  values: SQL,
+  prefixVector: SQL,
+  normalized: string,
+): SQL {
   const match = textArrayMatchSql({
     values,
     query: normalized,
@@ -100,9 +104,8 @@ export function indexedSearchArrayMatch(values: SQL, normalized: string): SQL {
   });
   // Preserve LIKE's existing wildcard/escape behavior and uncapped internal calls.
   if (normalized.length > 200 || /[%_\\]/u.test(normalized)) return match;
-  const prefix = sql`search_name_prefixes(${values})`;
   const query = `'${normalized.replaceAll("'", "''")}':*`;
-  return sql`((${prefix} @@ ${query}::tsquery OR ${prefix} IS NULL) AND ${match})`;
+  return sql`((${prefixVector} @@ ${query}::tsquery OR ${prefixVector} IS NULL) AND ${match})`;
 }
 
 /**

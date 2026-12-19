@@ -2,6 +2,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { setOwnedWriteGuard } from "~/server/db/db-pg-tracing";
+import { guardOwnedWrites } from "~/server/db/owned-columns";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { requireActor } from "~/server/http/request-context";
 import {
@@ -61,7 +62,7 @@ describe("inventoryScaffold read hydration", () => {
         })
       ).item;
     } finally {
-      setOwnedWriteGuard(null);
+      setOwnedWriteGuard(guardOwnedWrites);
     }
 
     expect(detailItem?.id).toBe(entry.id);
