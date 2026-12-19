@@ -1210,28 +1210,26 @@ async function loadRelevantCatalogCandidates(
   }));
 }
 
-/**
- * Resolves all candidate `retailer_sku` issuer sources for a Vendor so catalog
- * lookup, collision checks, and Tier 2 auto-approve read the exact same
- * registered issuer namespace used by `resolveProductIdentifierSource` on
- * Product creation (plus legacy name-derived fallback slug when present).
- */
-async function resolveCandidateSkuSources(
+// Item numbers are catalog clues only in the seller's own namespace.
+// Legacy name slugs can still flag SKU collisions but cannot establish an issuer.
+async function candidateIdentifierKeys(
   db: Database,
   vendorId: VendorId | null | undefined,
   fallbackSlug: string | null,
-): Promise<string[]> {
-  const sources = new Set<string>();
+) {
+  const keys: { source: string; kind: "retailer_sku" | "item_number" }[] = [];
   if (vendorId) {
-    try {
-      const [lookup] = await lookupProductIdentifierSources(db, [{ vendorId }]);
-      if (lookup?.source) sources.add(lookup.source);
-    } catch {
-      // SILENT: best-effort read-only issuer lookup; fallback slug still checked below.
+    const [lookup] = await lookupProductIdentifierSources(db, [{ vendorId }]);
+    if (lookup?.source) {
+      keys.push(
+        { source: lookup.source, kind: "retailer_sku" },
+        { source: lookup.source, kind: "item_number" },
+      );
     }
   }
-  if (fallbackSlug) sources.add(fallbackSlug);
-  return [...sources];
+  if (fallbackSlug && !keys.some((key) => key.source === fallbackSlug))
+    keys.push({ source: fallbackSlug, kind: "retailer_sku" });
+  return keys;
 }
 
 export async function searchRepairProductCandidates(
@@ -1279,56 +1277,20 @@ export async function searchRepairProductCandidates(
     }
   }
 
-  const skuSources = await resolveCandidateSkuSources(db, vendorId, vendorSlug);
-
-  const bulkItems = input.items.map((item) => ({
-    name: item.name,
-    ...(item.brand ? { brandName: item.brand } : {}),
-    ...(item.sku && skuSources.length > 0
-      ? {
-          externalIds: skuSources.map((source) => ({
-            source,
-            kind: "retailer_sku" as const,
-            externalId: item.sku!,
-          })),
-        }
+  const keys = input.items.some((item) => item.sku)
+    ? await candidateIdentifierKeys(db, vendorId, vendorSlug)
+    : [];
+  const bulkItems = input.items.map(({ name, brand, sku }) => ({
+    name,
+    ...(brand ? { brandName: brand } : {}),
+    ...(sku && keys.length
+      ? { externalIds: keys.map((key) => ({ ...key, externalId: sku })) }
       : {}),
   }));
   const bulk = await lookupBulkProductCandidates(db, {
     items: bulkItems,
     maxCandidatesPerItem: 8,
   });
-
-  const skuChecks =
-    skuSources.length > 0
-      ? input.items.flatMap((item) =>
-          item.sku
-            ? skuSources.map((source) => ({
-                source,
-                kind: "retailer_sku" as const,
-                externalId: item.sku!,
-              }))
-            : [],
-        )
-      : [];
-  const collisions =
-    skuChecks.length > 0
-      ? await findProductExternalIdCollisions(db, { identifiers: skuChecks })
-      : { results: [] };
-  const collisionBySku = new Map<
-    string,
-    { productShortcode: string; productName: string; externalId: string }
-  >();
-  for (const r of collisions.results) {
-    const owner = r.products[0];
-    if (owner) {
-      collisionBySku.set(r.externalId, {
-        productShortcode: owner.id,
-        productName: owner.name,
-        externalId: r.externalId,
-      });
-    }
-  }
 
   const flatByIndex = new Map<number, FlattenedBulkCandidate[]>();
   const allShortcodeSet = new Set<string>();
@@ -1359,7 +1321,9 @@ export async function searchRepairProductCandidates(
   return {
     entries: input.items.map((item, idx) => {
       const flat = flatByIndex.get(idx) ?? [];
-      const col = item.sku ? collisionBySku.get(item.sku) : undefined;
+      // A code with competing owners has no single collision to recommend.
+      const owners = flat.filter((c) => c.matchReason === "external_id");
+      const owner = owners.length === 1 ? owners[0] : undefined;
       return {
         query: item.name,
         candidates: flat.slice(0, 8).map((c) => ({
@@ -1369,7 +1333,14 @@ export async function searchRepairProductCandidates(
           matchReason: c.matchReason,
           hasImage: hasImageMap.get(c.shortcode) ?? false,
         })),
-        skuCollision: col ?? null,
+        skuCollision:
+          owner && item.sku
+            ? {
+                productShortcode: owner.shortcode,
+                productName: owner.name,
+                externalId: item.sku,
+              }
+            : null,
       };
     }),
   };
@@ -3158,22 +3129,16 @@ async function classifyCreateProductTier(
     return 3;
   }
   const sku = createProduct.sku?.trim();
-  const skuSources = sku
-    ? await resolveCandidateSkuSources(db, vendorId, vendorSlug)
+  const keys = sku
+    ? await candidateIdentifierKeys(db, vendorId, vendorSlug)
     : [];
   const bulk = await lookupBulkProductCandidates(db, {
     items: [
       {
         name: createProduct.name,
         ...(createProduct.brand ? { brandName: createProduct.brand } : {}),
-        ...(sku && skuSources.length > 0
-          ? {
-              externalIds: skuSources.map((source) => ({
-                source,
-                kind: "retailer_sku" as const,
-                externalId: sku,
-              })),
-            }
+        ...(sku && keys.length
+          ? { externalIds: keys.map((key) => ({ ...key, externalId: sku })) }
           : {}),
       },
     ],
@@ -3183,18 +3148,7 @@ async function classifyCreateProductTier(
   const hasStrongCatalogMatch = candidates.some(
     (c) => c.matchReason === "external_id" || c.matchReason === "exact_name",
   );
-  let hasSkuCollision = false;
-  if (sku && skuSources.length > 0) {
-    const cols = await findProductExternalIdCollisions(db, {
-      identifiers: skuSources.map((source) => ({
-        source,
-        kind: "retailer_sku" as const,
-        externalId: sku,
-      })),
-    });
-    hasSkuCollision = cols.results.some((r) => r.products.length > 0);
-  }
-  return !hasStrongCatalogMatch && !hasSkuCollision ? 2 : 3;
+  return hasStrongCatalogMatch ? 3 : 2;
 }
 
 // A URL in a page's links proves neither the destination nor which
@@ -5236,14 +5190,12 @@ async function createProductForLinkAction(
             : `Could not verify SKU "${sku}" issuer namespace; refusing Product creation.`,
       };
     }
-    const skuSources = await resolveCandidateSkuSources(
-      ctx.db,
-      ctx.vendorId,
-      ctx.vendorSlug,
-    );
-    if (!skuSources.includes(issuerSource)) skuSources.unshift(issuerSource);
+    // The writer already resolved the issuer. Check its SKU slot and the
+    // legacy slug without reading the entire issuer registry again.
+    const skuSources = new Set([issuerSource]);
+    if (ctx.vendorSlug) skuSources.add(ctx.vendorSlug);
     const cols = await findProductExternalIdCollisions(ctx.db, {
-      identifiers: skuSources.map((source) => ({
+      identifiers: [...skuSources].map((source) => ({
         source,
         kind: "retailer_sku" as const,
         externalId: sku,
