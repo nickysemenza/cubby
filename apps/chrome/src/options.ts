@@ -555,7 +555,7 @@ async function loadPage(
     await render();
     return;
   }
-  const skipAutoContext = Boolean(detected.challenge || detected.multiRecord);
+  const skipAutoContext = skipPageContext(detected);
   if (skipAutoContext) info.context = null;
   info.contextState = skipAutoContext ? "unmatched" : "loading";
   await render();
@@ -563,6 +563,14 @@ async function loadPage(
     await loadContext(info, rev);
     if (rev === pageRevision) await render();
   }
+}
+
+function skipPageContext(detected: Detected) {
+  return Boolean(
+    detected.challenge ||
+    (detected.multiRecord &&
+      !(detected.kind === "order_list" && detected.visibleOrderIds?.length)),
+  );
 }
 
 /** Asks Cubby what it knows about the detected page (exact + Jev fuzzy + pantry + order-list diff). */
@@ -581,8 +589,7 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
     connection.signedOut ||
     (info.connKey !== null && liveConnKey !== info.connKey) ||
     !info.detected ||
-    info.detected.challenge ||
-    info.detected.multiRecord ||
+    skipPageContext(info.detected) ||
     !isHttpsUrl(info.detected.pageUrl) ||
     isDenied(info.detected.pageUrl, state)
   ) {
@@ -4027,7 +4034,7 @@ function renderOrderListMemory(
     }),
   );
   top.append(badges);
-  if (vendorAcct) {
+  if (vendorAcct && !info.context?.vendor) {
     top.append(
       element("strong", {
         className: "memory-code",
@@ -4718,6 +4725,26 @@ function renderMemory(origin: string, info: PageInfo) {
     memory.append(outcome);
   };
 
+  if (info.detected?.kind === "order_list" && context?.vendor) {
+    const { vendor, vendorAccount } = context;
+    const identity = element("div", { className: "entity-links" });
+    identity.append(
+      link(
+        new URL("/" + vendor.vendorId, origin).href,
+        vendor.vendorName + " · " + vendor.vendorId,
+        "entity-link",
+      ),
+    );
+    if (vendorAccount)
+      identity.append(
+        link(
+          new URL("/" + vendorAccount.shortcode, origin).href,
+          vendorAccount.shortcode,
+          "entity-link",
+        ),
+      );
+    memory.append(identity);
+  }
   if (context?.purchase) {
     renderPurchaseMemory(memory, origin, info, context.purchase);
     appendOutcome();
@@ -5298,7 +5325,7 @@ function renderCurrent(state: ExtensionState) {
   }
   const status = info.detected?.challenge
     ? "Sign-in or verification required on this site."
-    : info.detected?.multiRecord
+    : info.detected?.multiRecord && skipPageContext(info.detected)
       ? "This page lists several records."
       : info.contextState === "loading" || info.contextState === "idle"
         ? hint?.known

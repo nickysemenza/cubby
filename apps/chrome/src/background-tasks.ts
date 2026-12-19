@@ -27,6 +27,8 @@ import {
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
   type BrowserHistoryProfile,
+  type BrowserCaptureMs,
+  browserCaptureMs,
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
@@ -791,6 +793,8 @@ type GuardedTabOutcome =
       ok: true;
       tabId: number;
       expectedHost: string;
+      loadMs: number;
+      settleMs: number;
       settledTab: chrome.tabs.Tab;
       documentId?: string;
       settledParsed: URL;
@@ -915,6 +919,7 @@ async function openGuardedBackgroundTab(options: {
 
   let tabId: number | undefined;
   let runnerRejected = false;
+  const loadStart = performance.now();
   const previous = options.evidenceTab
     ? undefined
     : await takeRunPage(options.command, options.grantId ?? undefined);
@@ -960,6 +965,7 @@ async function openGuardedBackgroundTab(options: {
   tabId = opened.tabId;
 
   let loaded = await opened.loaded;
+  const loadMs = Math.round(performance.now() - loadStart);
   // A slow subresource need not block a committed tracking document.
   // Keep every URL, permission, document and parcel check below.
   if (!loaded && options.allowLoadingParcel) {
@@ -975,6 +981,7 @@ async function openGuardedBackgroundTab(options: {
     previous && options.command?.kind === "reread"
       ? previous.documentId
       : undefined;
+  const settleStart = performance.now();
   if (!options.exactUrl)
     await chrome.scripting
       .executeScript({
@@ -989,6 +996,7 @@ async function openGuardedBackgroundTab(options: {
       })
       .catch(() => []);
 
+  const settleMs = Math.round(performance.now() - settleStart);
   const settled = await chrome.tabs.get(tabId).catch(() => null);
   if (!settled?.url) return { ok: false, tabId, kind: "tab_closed" };
   const settledCheck = await checkUrl(settled.url, tabId);
@@ -1010,6 +1018,8 @@ async function openGuardedBackgroundTab(options: {
     ok: true,
     tabId,
     expectedHost,
+    loadMs,
+    settleMs,
     settledTab: settled,
     ...(documentId && { documentId }),
     settledParsed: settledCheck.parsed,
@@ -1468,6 +1478,7 @@ async function reportAgentCommandResult(
   payload:
     | {
         outcome: "completed";
+        captureMs?: BrowserCaptureMs;
         claimToken: string;
         observation: {
           url: string;
@@ -1928,6 +1939,7 @@ async function observeAgentPage(
       );
     const observed =
       BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
+    const readStart = performance.now();
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
@@ -1935,6 +1947,7 @@ async function observeAgentPage(
       guarded.documentId ?? observed?.documentId,
       orderLinkDomain(command.url),
     );
+    const readMs = Math.round(performance.now() - readStart);
     if (!bundle) {
       return await reportAgentCommandResult(
         connection,
@@ -2018,6 +2031,7 @@ async function observeAgentPage(
       return false;
     }
 
+    const imageStart = performance.now();
     // Stage up to 4 candidate hero images so Pi / Clef-flash can pick the
     // cleanest product photo without server-side URL fetches.
     const rawImages = (bundle.candidateImageUrls ?? []).slice(0, 12);
@@ -2037,6 +2051,12 @@ async function observeAgentPage(
             initiatingGrantId,
           ).catch(() => [])
         : [];
+    const captureMs = browserCaptureMs.safeParse({
+      load: guarded.loadMs,
+      settle: guarded.settleMs,
+      read: readMs,
+      images: rawImages.length ? Math.round(performance.now() - imageStart) : 0,
+    });
 
     if (
       !(await agentBindingStillValid(
@@ -2096,6 +2116,8 @@ async function observeAgentPage(
       {
         outcome: "completed",
         claimToken,
+        // A suspended device can outlive the timing budget. Keep the observation.
+        ...(captureMs.success && { captureMs: captureMs.data }),
         observation: {
           url: verifiedPageUrl(command.url) ?? bundle.pageUrl,
           finalUrl: bundle.pageUrl,

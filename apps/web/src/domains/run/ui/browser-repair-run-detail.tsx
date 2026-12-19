@@ -457,17 +457,27 @@ function EvidenceDrawer({
               key={command.pageRef}
               className="text-xs text-muted-foreground"
             >
-              {command.source} · {command.kind} · {command.host} ·{" "}
-              {command.status}
-              {command.deviceLabel ? " · " + command.deviceLabel : ""}
-              {command.elapsedMs !== undefined &&
-                (command.pickupMs === undefined
-                  ? " · " + formatDuration(command.elapsedMs) + " total"
-                  : " · " +
-                    formatDuration(command.pickupMs) +
-                    " to claim · " +
-                    formatDuration(command.elapsedMs - command.pickupMs) +
-                    " to report")}
+              <div>
+                {command.source} · {command.kind} · {command.host} ·{" "}
+                {command.status}
+                {command.deviceLabel ? " · " + command.deviceLabel : ""}
+                {command.elapsedMs !== undefined &&
+                  (command.pickupMs === undefined
+                    ? " · " + formatDuration(command.elapsedMs) + " total"
+                    : " · " +
+                      formatDuration(command.pickupMs) +
+                      " to claim · " +
+                      formatDuration(command.elapsedMs - command.pickupMs) +
+                      " to report")}
+              </div>
+              {command.captureMs ? (
+                <div className="mt-0.5 tabular-nums">
+                  On device · {formatDuration(command.captureMs.load)} loading ·{" "}
+                  {formatDuration(command.captureMs.settle)} settling ·{" "}
+                  {formatDuration(command.captureMs.read)} reading ·{" "}
+                  {formatDuration(command.captureMs.images)} staging images
+                </div>
+              ) : null}
             </div>
           ))}
           {browserState.visitedPages.length > 0 ? (

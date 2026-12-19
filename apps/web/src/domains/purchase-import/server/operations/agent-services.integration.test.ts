@@ -1142,6 +1142,7 @@ describe("non-agent host service authority", () => {
     expect(joined).toEqual({ ...firstVisit, hasConnectedBrowser: true });
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
+    const captureMs = { load: 222, settle: 350, read: 75, images: 0 };
     const reported = await reportBrowserCommandResult(
       ctx.db,
       one,
@@ -1149,6 +1150,7 @@ describe("non-agent host service authority", () => {
       {
         outcome: "completed",
         claimToken: command.claimToken,
+        captureMs,
         observation: {
           url,
           finalUrl: url,
@@ -1177,6 +1179,7 @@ describe("non-agent host service authority", () => {
       overlay,
     );
     const timing = timed.browserCommands?.[0];
+    expect(timing?.captureMs).toEqual(captureMs);
     expect(timing?.elapsedMs).toBe((timing?.pickupMs ?? NaN) + 1234);
     expect((await page()).structuredContent).toMatchObject({
       status: "completed",
