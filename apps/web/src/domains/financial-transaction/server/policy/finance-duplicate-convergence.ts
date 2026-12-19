@@ -1,3 +1,4 @@
+import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 import {
@@ -278,6 +279,7 @@ export type PurchaseDuplicateCandidate = {
   orderId: string | null;
   vendorId: string | null;
   vendorName: string | null;
+  purchaserOverrideId: string | null;
   allocationCount: number;
   expenseCount: number;
   /** True when the Purchase is a single un-edited, un-projected `allocation` bank lump. */
@@ -385,6 +387,10 @@ export function findDuplicatePurchaseCandidates(input: {
           candidate.statedTotalMinor === unallocated.statedTotalMinor &&
           Math.abs(plainDateDaysBetween(candidate.date!, unallocated.date!)) <=
             PURCHASE_WINDOW_DAYS &&
+          arePurchasersCompatible(
+            candidate.purchaserOverrideId,
+            unallocated.purchaserOverrideId,
+          ) &&
           !input.distinctPairs.has(
             identityPairKey("purchase", candidate.id, unallocated.id),
           ),

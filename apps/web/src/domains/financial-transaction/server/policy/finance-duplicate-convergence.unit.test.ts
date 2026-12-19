@@ -263,6 +263,7 @@ const order = (
     orderId: null,
     vendorId: null,
     vendorName: "Northstar Supply",
+    purchaserOverrideId: null,
     allocationCount: 0,
     expenseCount: 1,
     isReplaceableBankLump: false,
@@ -548,6 +549,130 @@ describe("findDuplicatePurchaseCandidates", () => {
         distinctPairs: none,
       }),
     ).toEqual([]);
+  });
+
+  it("skips pairs with distinct stored purchaser overrides while keeping same or unset overrides eligible", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      statedTotalMinor: 74_000n,
+      purchaserOverrideId: "party-1",
+    });
+    const otherMember = order("other-member", {
+      vendorId: "vendor-1",
+      date: "2026-06-09",
+      statedTotalMinor: 74_000n,
+      purchaserOverrideId: "party-2",
+    });
+    const sameMember = order("same-member", {
+      vendorId: "vendor-1",
+      date: "2026-06-09",
+      statedTotalMinor: 74_000n,
+      purchaserOverrideId: "party-1",
+    });
+    const unpinned = order("unpinned", {
+      vendorId: "vendor-1",
+      date: "2026-06-09",
+      statedTotalMinor: 74_000n,
+      purchaserOverrideId: null,
+    });
+
+    // Different stored overrides never pair (even for alerts or provable auto-merges).
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [
+          { ...settled, orderId: "ORD-SPLIT" },
+          { ...otherMember, orderId: "ORD-SPLIT" },
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
+
+    // Same stored override still pairs.
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, sameMember],
+        distinctPairs: none,
+      }),
+    ).toMatchObject([
+      {
+        kind: "open_question",
+        settled: { id: "settled" },
+        unallocated: { id: "same-member" },
+        urgency: "alert",
+      },
+    ]);
+
+    // One known override + one unset override still pairs.
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, unpinned],
+        distinctPairs: none,
+      }),
+    ).toMatchObject([
+      {
+        kind: "open_question",
+        settled: { id: "settled" },
+        unallocated: { id: "unpinned" },
+        urgency: "alert",
+      },
+    ]);
+  });
+
+  it("excludes distinct-purchaser candidates from uniqueness competition while keeping unset overrides competing", () => {
+    const bankLump = order("lump", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      isReplaceableBankLump: true,
+      purchaserOverrideId: "party-1",
+    });
+    const matchingItemized = order("itemized-same", {
+      vendorId: "vendor-1",
+      orderId: "ORD-SAME",
+      hasItemizedLines: true,
+      expenseCount: 2,
+      purchaserOverrideId: "party-1",
+    });
+    const otherMemberItemized = order("itemized-other", {
+      vendorId: "vendor-1",
+      orderId: "ORD-OTHER",
+      hasItemizedLines: true,
+      expenseCount: 2,
+      purchaserOverrideId: "party-2",
+    });
+    const unpinnedItemized = order("itemized-unpinned", {
+      vendorId: "vendor-1",
+      orderId: "ORD-UNPINNED",
+      hasItemizedLines: true,
+      expenseCount: 2,
+      purchaserOverrideId: null,
+    });
+
+    // Excluding party-2 leaves a unique same-purchaser bank-lump auto-merge.
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [bankLump, matchingItemized, otherMemberItemized],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: matchingItemized,
+        settled: bankLump,
+        reason: "unique_bank_lump",
+        urgency: "missing_fact",
+      },
+    ]);
+
+    // An unpinned candidate still competes with party-1, keeping both manual.
+    const competingWithUnpinned = findDuplicatePurchaseCandidates({
+      purchases: [bankLump, matchingItemized, unpinnedItemized],
+      distinctPairs: none,
+    });
+    expect(competingWithUnpinned).toHaveLength(2);
+    expect(
+      competingWithUnpinned.every((action) => action.kind === "open_question"),
+    ).toBe(true);
   });
 });
 

@@ -42,6 +42,7 @@ import {
   type UpsertNeedsYouQuestionInput,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
+import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   dismissStaleGroupedDuplicateSettlementReviews,
@@ -173,6 +174,9 @@ function purchaseQuestion({
   };
 }
 
+/** Thrown under the money lock when a pair's purchaser overrides now disagree. */
+class IncompatibleDuplicatePurchaseError extends Error {}
+
 /**
  * Re-validates a provable duplicate Purchase pair under the money lock and
  * merges it through `sameOrder: true` booking-fold conservation. Throws if
@@ -194,6 +198,7 @@ async function autoMergeDuplicatePurchasePair(
         shortcode: purchase.shortcode,
         vendorId: purchase.vendorId,
         orderId: purchase.orderId,
+        purchaserOverrideId: purchase.purchaserOverrideId,
       })
       .from(purchase)
       .where(
@@ -211,6 +216,16 @@ async function autoMergeDuplicatePurchasePair(
       primary.vendorId !== secondary.vendorId
     ) {
       throw new Error("Duplicate purchase pair is no longer eligible.");
+    }
+    if (
+      !arePurchasersCompatible(
+        primary.purchaserOverrideId,
+        secondary.purchaserOverrideId,
+      )
+    ) {
+      throw new IncompatibleDuplicatePurchaseError(
+        "Duplicate purchase pair has conflicting purchaser overrides.",
+      );
     }
 
     const liveAllocs = await q
@@ -498,6 +513,7 @@ export async function convergeFinanceDuplicatesPage(
         return true;
       } catch (error) {
         if (
+          !(error instanceof IncompatibleDuplicatePurchaseError) &&
           action.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR
         )
           questions.push(purchaseQuestion(action));
