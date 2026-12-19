@@ -191,21 +191,99 @@ private struct MealMatrixLens: View {
     }
 
     private func loadPlans() async {
-        let ids = Set(facts.recipes.map(\.recipeID)).subtracting(plans.keys)
+        let ids = MealRecipePlanLoader.missingRecipeIDs(recipes: facts.recipes, existing: plans)
         guard !ids.isEmpty else { return }
         let client = appModel.client
-        let descriptor = EntityCatalog[.recipe]
         do {
-            for id in ids {
-                let row = try await client.row(descriptor, id: id)
-                try Task.checkCancellation()
-                if let row, let plan = RecipeCookPlan(recipe: row.raw) { plans[id] = plan }
+            let loaded = try await MealRecipePlanLoader.load(ids: ids, client: client)
+            try Task.checkCancellation()
+            for (id, plan) in loaded {
+                plans[id] = plan
             }
             failure = nil
         } catch {
             guard !Task.isCancelled else { return }
             Diagnostics.report(error, context: "meal.summary.recipes")
             failure = error.userMessage
+        }
+    }
+}
+
+/// Fetches recipe detail rows concurrently for `MealMatrixLens`, preserving the exact deterministic
+/// order of `ids` while bounding fan-out on unusually large meals.
+enum MealRecipePlanLoader {
+    /// Typical meals have 1–6 recipes and finish in one parallel wave; larger meals bound fan-out.
+    static let maxConcurrentRequests = 8
+
+    /// Distinct recipe IDs in `recipes` declaration order that are not already loaded in `existing`.
+    static func missingRecipeIDs(
+        recipes: [MealSummaryFacts.Recipe],
+        existing: [String: RecipeCookPlan]
+    ) -> [String] {
+        var seen: Set<String> = []
+        return recipes.compactMap { recipe in
+            let id = recipe.recipeID
+            guard existing[id] == nil, seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
+
+    /// Loads `RecipeCookPlan`s from `client.row` concurrently and returns pairs in `ids` order.
+    static func load(
+        ids: [String],
+        client: CubbyClient,
+        maxConcurrent: Int = maxConcurrentRequests
+    ) async throws -> [(id: String, plan: RecipeCookPlan)] {
+        let descriptor = EntityCatalog[.recipe]
+        return try await load(ids: ids, maxConcurrent: maxConcurrent) { id in
+            guard let row = try await client.row(descriptor, id: id) else { return nil }
+            return RecipeCookPlan(recipe: row.raw)
+        }
+    }
+
+    static func load(
+        ids: [String],
+        maxConcurrent: Int = maxConcurrentRequests,
+        fetch: @escaping @Sendable (String) async throws -> RecipeCookPlan?
+    ) async throws -> [(id: String, plan: RecipeCookPlan)] {
+        guard !ids.isEmpty else { return [] }
+        let limit = max(1, min(maxConcurrent, ids.count))
+        let byIndex = try await withThrowingTaskGroup(
+            of: (Int, RecipeCookPlan?).self,
+            returning: [Int: RecipeCookPlan].self
+        ) { group in
+            var nextIndex = 0
+            while nextIndex < limit {
+                let index = nextIndex
+                let id = ids[index]
+                nextIndex += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    let plan = try await fetch(id)
+                    try Task.checkCancellation()
+                    return (index, plan)
+                }
+            }
+
+            var loaded: [Int: RecipeCookPlan] = [:]
+            while let (index, plan) = try await group.next() {
+                if let plan { loaded[index] = plan }
+                if nextIndex < ids.count {
+                    let queuedIndex = nextIndex
+                    let id = ids[queuedIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let plan = try await fetch(id)
+                        try Task.checkCancellation()
+                        return (queuedIndex, plan)
+                    }
+                }
+            }
+            return loaded
+        }
+        return ids.enumerated().compactMap { index, id in
+            byIndex[index].map { (id: id, plan: $0) }
         }
     }
 }

@@ -237,6 +237,17 @@ let package = Package(
             ],
             swiftSettings: appSettings
         ),
+        .testTarget(
+            name: "CubbyRecordsTests",
+            dependencies: [
+                "CubbyRecords",
+                "CubbyRecordUI",
+                "CubbyDesignSystem",
+                "CubbyAppCore",
+                .product(name: "CubbyKit", package: "CubbyKit"),
+            ],
+            swiftSettings: appSettings
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
