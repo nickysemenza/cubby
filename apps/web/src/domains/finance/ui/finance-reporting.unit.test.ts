@@ -10,9 +10,14 @@ import {
   formatSignedPosition,
 } from "./household-contribution-ledger";
 import {
+  buildSpendingParties,
+  describeAttributionScope,
+} from "./spending-attribution-bar";
+import {
   summarizeDailyExtremes,
   summarizeSpendingTakeaway,
 } from "./spending-insights";
+import { parsePartySearch, serializePartySearch } from "./spending-search";
 
 const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
   since: "2030-01-01",
@@ -104,6 +109,37 @@ describe("contributions reporting helpers", () => {
     expect(buildContributionTakeaway(balanced)).toContain(
       "all positions are settled at $0",
     );
+    const sharedPot: HouseholdContributionLedgerOut = {
+      ...SYNTHETIC_LEDGER,
+      parties: [
+        {
+          ...SYNTHETIC_LEDGER.parties[0]!,
+          position: 600,
+        },
+        {
+          ...SYNTHETIC_LEDGER.parties[1]!,
+          position: 400,
+        },
+        {
+          party: {
+            id: testShortcode("ledgerParty", "LPY-H234"),
+            kind: "household",
+            name: "Household",
+          },
+          consumed: 700,
+          initiallyOutlaid: 100,
+          transfersSent: 0,
+          transfersReceived: 400,
+          internalMoves: { count: 0, amount: 0 },
+          netContribution: -300,
+          position: -1000,
+        },
+      ],
+    };
+    const sharedLine = buildContributionTakeaway(sharedPot);
+    expect(sharedLine).toContain("Alex 60% · Blair 40% of shared funding");
+    expect(sharedLine).toContain("$200 apart");
+    expect(sharedLine).not.toContain("Household is");
   });
 
   it("groups reconciliation gaps by reason, sums exact cents, and orders actionable first", () => {
@@ -307,5 +343,55 @@ describe("spending reporting helpers", () => {
     expect(line).toContain("12 expenses");
     expect(line).toContain("vs prior period");
     expect(line).toContain("led by Groceries (60%)");
+  });
+
+  it("orders household then members, drops $0 guests, and formats attribution scopes", () => {
+    const parties = buildSpendingParties({
+      roster: [
+        { id: "LPY-B234", label: "Blair", kind: "member" },
+        { id: "LPY-H234", label: "Household", kind: "household" },
+        { id: "LPY-A234", label: "Alex", kind: "member" },
+        { id: "LPY-G234", label: "Guest", kind: "guest" },
+      ],
+      partySeries: [
+        {
+          id: "party:LPY-H234",
+          requestId: "party",
+          metric: "expense.spending_net",
+          label: "Household",
+          unit: "currency_cents",
+          aggregation: "sum",
+          role: "named",
+          missingPolicy: "zero",
+          rank: 0,
+          additive: true,
+          countNoun: ["expense", "expenses"],
+          semanticTone: null,
+          breakdownLabel: "Household",
+          emoji: null,
+          breakdownKey: "LPY-H234",
+          values: [50000],
+          total: 50000,
+          compareValues: null,
+          compareTotal: null,
+          count: 5,
+          drill: null,
+          meta: {},
+        },
+      ],
+      effectiveHouseholdSplit: false,
+    });
+    expect(parties.map((p) => p.label)).toEqual(["Household", "Alex", "Blair"]);
+    expect(
+      describeAttributionScope({
+        role: "beneficiary",
+        selectedKeys: ["LPY-A234"],
+        parties,
+        effectiveHouseholdSplit: true,
+      }),
+    ).toBe("For Alex (incl. ½ Household)");
+    expect(
+      parsePartySearch(serializePartySearch(["LPY-A234", "LPY-H234"])),
+    ).toEqual(["LPY-A234", "LPY-H234"]);
   });
 });

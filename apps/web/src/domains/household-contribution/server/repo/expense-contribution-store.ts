@@ -1,6 +1,15 @@
 import { decisionChannel } from "@cubby/schemas/field-provenance";
-import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
-import { and, gte, isNotNull, lte, sql, type SQL } from "drizzle-orm";
+import {
+  parseEntityId,
+  type ExpenseId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
+import {
+  contributionRole,
+  ledgerPartyKind,
+  type ContributionRole,
+} from "@cubby/schemas/ledger-party";
+import { and, gte, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
 import {
@@ -17,7 +26,7 @@ import {
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
-import { expense } from "~/server/db/schema";
+import { expense, expenseAttribution } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
 
@@ -218,9 +227,122 @@ export async function loadStoredOrLiveExpenseAllocations(
     return [];
 
   const q = unwrapDb(db);
+  const { isBroad, dirtyIds } = await checkDirtyExpenseContributions(db, scope);
+  if (isBroad) {
+    return loadLive(db, scope);
+  }
   const condition = storedScopeCondition(scope);
+  const excludeDirty = dirtyIds.length
+    ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirtyIds)})`
+    : sql``;
 
-  // 1. Check whether any broad input table is dirty or which scoped expenses are dirty/missing.
+  const storedPromise = scope.projectIds
+    ? q.execute<RawStoredAllocationRow>(sql`
+        WITH derived_cost AS (
+          ${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}
+        ), stored AS (
+          SELECT
+            ec."expenseId",
+            ${expense.shortcode} AS "expenseShortcode",
+            dc."projectId",
+            ec.role,
+            ec."ledgerPartyId",
+            ec."allocationKey",
+            ec."partyDeleted",
+            ec.basis,
+            ec.weight,
+            dc."costCents" AS cost_cents
+          FROM "ExpenseContribution" ec
+          JOIN ${expense} ON ${expense.id} = ec."expenseId"
+          JOIN derived_cost dc ON dc."expenseId" = ec."expenseId"
+          WHERE ${condition} ${excludeDirty}
+        ), weighted AS (
+          SELECT
+            stored.*,
+            sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+          FROM stored
+        ), based AS (
+          SELECT
+            weighted.*,
+            floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+            mod(
+              abs(cost_cents)::numeric * weight::numeric,
+              total_weight::numeric
+            ) AS fractional_remainder
+          FROM weighted
+        ), ranked AS (
+          SELECT
+            based.*,
+            sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+            row_number() OVER (
+              PARTITION BY "expenseId", role
+              ORDER BY fractional_remainder DESC, "allocationKey" ASC
+            ) AS remainder_rank
+          FROM based
+        )
+        SELECT
+          "expenseId",
+          "expenseShortcode",
+          "projectId",
+          role,
+          "ledgerPartyId",
+          "allocationKey",
+          "partyDeleted",
+          basis,
+          (
+            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+            * (base_cents + CASE
+                WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
+                ELSE 0
+              END)
+          )::text AS cents
+        FROM ranked
+        ORDER BY "expenseId", role, "allocationKey"
+      `)
+    : q.execute<RawStoredAllocationRow>(sql`
+        SELECT
+          ec."expenseId",
+          ${expense.shortcode} AS "expenseShortcode",
+          ec."projectId",
+          ec.role,
+          ec."ledgerPartyId",
+          ec."allocationKey",
+          ec."partyDeleted",
+          ec.basis,
+          ec."amountCents"::text AS cents
+        FROM "ExpenseContribution" ec
+        JOIN ${expense} ON ${expense.id} = ec."expenseId"
+        WHERE ${condition} ${excludeDirty}
+        ORDER BY ec."expenseId", ec.role, ec."allocationKey"
+      `);
+
+  const [storedResult, liveRows] = await Promise.all([
+    storedPromise,
+    dirtyIds.length > 0
+      ? loadLive(db, { ...scope, expenseIds: dirtyIds })
+      : Promise.resolve<ExpenseAllocationRow[]>([]),
+  ]);
+
+  const storedRows: ExpenseAllocationRow[] = storedResult.rows.map((row) => ({
+    ...row,
+    cents: BigInt(row.cents),
+  }));
+
+  if (liveRows.length === 0) return storedRows;
+  return [...storedRows, ...liveRows].sort(
+    (a, b) =>
+      a.expenseId.localeCompare(b.expenseId) ||
+      a.role.localeCompare(b.role) ||
+      a.allocationKey.localeCompare(b.allocationKey),
+  );
+}
+
+export async function checkDirtyExpenseContributions(
+  db: Database | DrizzleTransaction,
+  scope: ExpenseAllocationScope,
+): Promise<{ isBroad: boolean; dirtyIds: ExpenseId[] }> {
+  const q = unwrapDb(db);
+  const condition = storedScopeCondition(scope);
   const dirtyCheck = await q.execute<{
     isBroad: boolean;
     dirtyIds: string[] | null;
@@ -359,115 +481,221 @@ export async function loadStoredOrLiveExpenseAllocations(
   `);
 
   const check = dirtyCheck.rows[0];
-  if (check?.isBroad) {
-    return loadLive(db, scope);
-  }
-  const dirtyIds = (check?.dirtyIds ?? []).map((id) =>
-    parseEntityId("expense", id),
-  );
-  const excludeDirty = dirtyIds.length
-    ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirtyIds)})`
-    : sql``;
+  return {
+    isBroad: Boolean(check?.isBroad),
+    dirtyIds: (check?.dirtyIds ?? []).map((id) => parseEntityId("expense", id)),
+  };
+}
 
-  const storedPromise = scope.projectIds
-    ? q.execute<RawStoredAllocationRow>(sql`
-        WITH derived_cost AS (
-          ${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}
-        ), stored AS (
+/**
+ * Stored-or-live SQL subquery yielding `(expenseId, partyKey, partyLabel, weight)`
+ * for one contribution role (`beneficiary` or `funder`).
+ *
+ * When `effectiveHouseholdSplit` is true, any row attributed to a `household`
+ * party is redistributed evenly across all live `member` parties using exact
+ * integer weights (no floating point) before downstream largest-remainder cent
+ * allocation.
+ */
+export function buildExpenseContributionWeightsSql(params: {
+  role: ContributionRole;
+  scope: ExpenseAllocationScope;
+  dirty: { isBroad: boolean; dirtyIds: readonly ExpenseId[] };
+  unattributedKey: string;
+  unattributedLabel: string;
+  effectiveHouseholdSplit?: boolean;
+}): SQL {
+  const {
+    role,
+    scope,
+    dirty,
+    unattributedKey,
+    unattributedLabel,
+    effectiveHouseholdSplit = false,
+  } = params;
+  const roleSql = sqlEnumConstant(contributionRole, role);
+  const memberKindSql = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.member,
+  );
+  const householdKindSql = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.household,
+  );
+  const condition = storedScopeCondition(scope);
+
+  const unpricedCondition =
+    and(
+      notDeleted(expense),
+      scope.expenseIds
+        ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+        : undefined,
+      scope.since ? gte(expense.date, scope.since) : undefined,
+      scope.asOf ? lte(expense.date, scope.asOf) : undefined,
+      scope.includeFuture ? undefined : actualExpense(),
+      isNull(expense.cost),
+    ) ?? sql`true`;
+
+  const unpricedExplicitSource = sql`
+    SELECT
+      ea."expenseId",
+      ea."ledgerPartyId",
+      (ea."ledgerPartyId" IS NOT NULL AND lp_check.id IS NULL) AS "partyDeleted",
+      ea.weight::bigint AS weight
+    FROM ${expenseAttribution} ea
+    JOIN ${expense} ON ${expense.id} = ea."expenseId"
+    LEFT JOIN "LedgerParty" lp_check
+      ON lp_check.id = ea."ledgerPartyId"
+     AND ${notDeleted("lp_check")}
+    WHERE ea.role = ${roleSql}
+      AND ${notDeleted("ea")}
+      AND ${unpricedCondition}
+  `;
+
+  const rawSource: SQL = dirty.isBroad
+    ? sql`
+        ${expenseAllocationSeedsSql({
+          since: scope.since,
+          asOf: scope.asOf,
+          includeFuture: scope.includeFuture,
+          expenseIds: scope.expenseIds,
+          expandPurchaseSiblings: scope.expandPurchaseSiblings,
+        })}
+        SELECT
+          seeded."expenseId",
+          seeded."ledgerPartyId",
+          seeded."partyDeleted",
+          seeded.weight
+        FROM seeded
+        WHERE seeded.role = ${roleSql}
+        UNION ALL
+        ${unpricedExplicitSource}
+      `
+    : dirty.dirtyIds.length === 0
+      ? sql`
           SELECT
             ec."expenseId",
-            ${expense.shortcode} AS "expenseShortcode",
-            dc."projectId",
-            ec.role,
             ec."ledgerPartyId",
-            ec."allocationKey",
             ec."partyDeleted",
-            ec.basis,
-            ec.weight,
-            dc."costCents" AS cost_cents
+            ec.weight
           FROM "ExpenseContribution" ec
           JOIN ${expense} ON ${expense.id} = ec."expenseId"
-          JOIN derived_cost dc ON dc."expenseId" = ec."expenseId"
-          WHERE ${condition} ${excludeDirty}
-        ), weighted AS (
+          WHERE ec.role = ${roleSql}
+            AND ${condition}
+          UNION ALL
+          ${unpricedExplicitSource}
+        `
+      : sql`
           SELECT
-            stored.*,
-            sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
-          FROM stored
-        ), based AS (
+            ec."expenseId",
+            ec."ledgerPartyId",
+            ec."partyDeleted",
+            ec.weight
+          FROM "ExpenseContribution" ec
+          JOIN ${expense} ON ${expense.id} = ec."expenseId"
+          WHERE ec.role = ${roleSql}
+            AND ${condition}
+            AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})
+          UNION ALL
           SELECT
-            weighted.*,
-            floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
-            mod(
-              abs(cost_cents)::numeric * weight::numeric,
-              total_weight::numeric
-            ) AS fractional_remainder
-          FROM weighted
-        ), ranked AS (
-          SELECT
-            based.*,
-            sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
-            row_number() OVER (
-              PARTITION BY "expenseId", role
-              ORDER BY fractional_remainder DESC, "allocationKey" ASC
-            ) AS remainder_rank
-          FROM based
-        )
-        SELECT
-          "expenseId",
-          "expenseShortcode",
-          "projectId",
-          role,
-          "ledgerPartyId",
-          "allocationKey",
-          "partyDeleted",
-          basis,
-          (
-            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-            * (base_cents + CASE
-                WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
-                ELSE 0
-              END)
-          )::text AS cents
-        FROM ranked
-        ORDER BY "expenseId", role, "allocationKey"
-      `)
-    : q.execute<RawStoredAllocationRow>(sql`
-        SELECT
-          ec."expenseId",
-          ${expense.shortcode} AS "expenseShortcode",
-          ec."projectId",
-          ec.role,
-          ec."ledgerPartyId",
-          ec."allocationKey",
-          ec."partyDeleted",
-          ec.basis,
-          ec."amountCents"::text AS cents
-        FROM "ExpenseContribution" ec
-        JOIN ${expense} ON ${expense.id} = ec."expenseId"
-        WHERE ${condition} ${excludeDirty}
-        ORDER BY ec."expenseId", ec.role, ec."allocationKey"
-      `);
+            live."expenseId",
+            live."ledgerPartyId",
+            live."partyDeleted",
+            live.weight
+          FROM (
+            ${expenseAllocationSeedsSql({
+              expenseIds: dirty.dirtyIds,
+              expandPurchaseSiblings: true,
+              includeFuture: true,
+            })}
+            SELECT
+              seeded."expenseId",
+              seeded."ledgerPartyId",
+              seeded."partyDeleted",
+              seeded.weight
+            FROM seeded
+            WHERE seeded.role = ${roleSql}
+              AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
+          ) live
+          UNION ALL
+          ${unpricedExplicitSource}
+        `;
 
-  const [storedResult, liveRows] = await Promise.all([
-    storedPromise,
-    dirtyIds.length > 0
-      ? loadLive(db, { ...scope, expenseIds: dirtyIds })
-      : Promise.resolve<ExpenseAllocationRow[]>([]),
-  ]);
+  if (!effectiveHouseholdSplit) {
+    return sql`
+      SELECT
+        raw."expenseId",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.shortcode
+          ELSE ${unattributedKey}
+        END AS "partyKey",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.name
+          ELSE ${unattributedLabel}
+        END AS "partyLabel",
+        sum(raw.weight)::bigint AS weight
+      FROM (${rawSource}) raw
+      LEFT JOIN "LedgerParty" lp
+        ON lp.id = raw."ledgerPartyId"
+       AND ${notDeleted("lp")}
+      GROUP BY 1, 2, 3
+    `;
+  }
 
-  const storedRows: ExpenseAllocationRow[] = storedResult.rows.map((row) => ({
-    ...row,
-    cents: BigInt(row.cents),
-  }));
-
-  if (liveRows.length === 0) return storedRows;
-  return [...storedRows, ...liveRows].sort(
-    (a, b) =>
-      a.expenseId.localeCompare(b.expenseId) ||
-      a.role.localeCompare(b.role) ||
-      a.allocationKey.localeCompare(b.allocationKey),
-  );
+  return sql`
+    WITH active_members AS MATERIALIZED (
+      SELECT m.shortcode, m.name
+      FROM "LedgerParty" m
+      WHERE m.kind = ${memberKindSql}
+        AND ${notDeleted("m")}
+    ), member_count AS MATERIALIZED (
+      SELECT count(*)::bigint AS cnt FROM active_members
+    ), resolved AS (
+      SELECT
+        raw."expenseId",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.shortcode
+          ELSE ${unattributedKey}
+        END AS "partyKey",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.name
+          ELSE ${unattributedLabel}
+        END AS "partyLabel",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.kind
+          ELSE NULL
+        END AS "partyKind",
+        raw.weight
+      FROM (${rawSource}) raw
+      LEFT JOIN "LedgerParty" lp
+        ON lp.id = raw."ledgerPartyId"
+       AND ${notDeleted("lp")}
+    ), expanded AS (
+      SELECT
+        r."expenseId",
+        am.shortcode AS "partyKey",
+        am.name AS "partyLabel",
+        r.weight::numeric AS weight
+      FROM resolved r
+      CROSS JOIN active_members am
+      WHERE r."partyKind" = ${householdKindSql}
+      UNION ALL
+      SELECT
+        r."expenseId",
+        r."partyKey",
+        r."partyLabel",
+        (r.weight::numeric * greatest(1, (SELECT cnt FROM member_count))) AS weight
+      FROM resolved r
+      WHERE r."partyKind" IS DISTINCT FROM ${householdKindSql}
+         OR (SELECT cnt FROM member_count) = 0
+    )
+    SELECT
+      "expenseId",
+      "partyKey",
+      "partyLabel",
+      sum(weight)::numeric AS weight
+    FROM expanded
+    GROUP BY 1, 2, 3
+  `;
 }
 
 export const expenseContributionsSink = derivedSink({

@@ -813,13 +813,21 @@ export function planExpensePivotTree(input: {
       const seg = node.path[depth]!;
       registerEmoji(seg);
       const priorNode = previousChildrenByKey.get(seg.key);
-      const priorValues = previous
+      const rawPriorValues = previous
         ? priorNode
           ? denseValues(priorNode, previous.bucketCount)
           : zeroArray(previous.bucketCount)
         : null;
+      const priorValues =
+        rawPriorValues && metric === "expense.spending_cumulative"
+          ? cumulativeValues(rawPriorValues)
+          : rawPriorValues;
       const priorTotal = previous ? (priorNode?.total ?? 0) : null;
-      const nodeValues = denseValues(node, current.bucketCount);
+      const rawNodeValues = denseValues(node, current.bucketCount);
+      const nodeValues =
+        metric === "expense.spending_cumulative"
+          ? cumulativeValues(rawNodeValues)
+          : rawNodeValues;
       const nodeSampleCounts = denseSampleCounts(node, current.bucketCount);
       const nodeUnpricedCounts = denseBucketField(
         node,
@@ -932,14 +940,22 @@ export function planExpensePivotTree(input: {
         current.bucketCount,
         "futureCount",
       );
-      const currentOtherValues = denseFromSparseMap(
+      const rawOtherValues = denseFromSparseMap(
         currentOtherSparseValues,
         current.bucketCount,
       );
-      const previousOtherValues =
+      const currentOtherValues =
+        metric === "expense.spending_cumulative"
+          ? cumulativeValues(rawOtherValues)
+          : rawOtherValues;
+      const rawPreviousOtherValues =
         previousOtherSparseValues && previous
           ? denseFromSparseMap(previousOtherSparseValues, previous.bucketCount)
           : null;
+      const previousOtherValues =
+        rawPreviousOtherValues && metric === "expense.spending_cumulative"
+          ? cumulativeValues(rawPreviousOtherValues)
+          : rawPreviousOtherValues;
 
       entries.push({
         kind: "leaf",
@@ -978,15 +994,24 @@ export function planExpensePivotTree(input: {
   planLevel([], 0);
 
   // Grand total rollup at the end (matching foldSeries convention).
-  const rootPriorValues =
+  const rawRootValues = denseValues(rootCurrent, current.bucketCount);
+  const rootValues =
+    metric === "expense.spending_cumulative"
+      ? cumulativeValues(rawRootValues)
+      : rawRootValues;
+  const rawRootPriorValues =
     rootPrevious && previous
       ? denseValues(rootPrevious, previous.bucketCount)
       : null;
+  const rootPriorValues =
+    rawRootPriorValues && metric === "expense.spending_cumulative"
+      ? cumulativeValues(rawRootPriorValues)
+      : rawRootPriorValues;
   entries.push({
     kind: "grand_total",
     role: "rollup",
     path: null,
-    values: denseValues(rootCurrent, current.bucketCount),
+    values: rootValues,
     total:
       metric === "expense.spending_count"
         ? rootCurrent.count

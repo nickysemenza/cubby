@@ -1,22 +1,25 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
-  type ExpenseFilters,
+  type ExpenseFlowSankeyInput,
   type ExpenseFlowSankeyLink,
   type ExpenseFlowSankeyNode,
   type ExpenseFlowSankeyOut,
   HOUSEHOLD_PROJECT_SHORTCODE,
 } from "@cubby/schemas/project";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedReadSql } from "~/domains/expense/server/repo/expense-derived-read";
 import { expenseAllocationScopeConditionSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import { prepareExpenseDerivedRead } from "~/domains/expense/server/repo/lookup";
-import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
+import {
+  buildExpenseContributionWeightsSql,
+  checkDirtyExpenseContributions,
+} from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, ledgerParty, project } from "~/server/db/schema";
+import { expense, project } from "~/server/db/schema";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 
 import {
@@ -69,33 +72,64 @@ const splitCents = (cents: bigint, weights: readonly bigint[]) => {
 };
 
 /**
- * Split one Expense's complete set of shares across its funders so each share
- * keeps its cents AND each funder keeps its contribution-ledger cents. Each
- * share draws from what the funders have left, so rounding a share never
- * moves a cent between funders; scope filters apply only afterwards.
+ * Split one Expense's complete set of shares across its parties using
+ * Proportional Floor + Residual Interval Overlap — mathematically identical
+ * to `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`:
+ *   - Every share sums to its original `shares[j]` cents.
+ *   - Every party sums to its exact whole-expense largest-remainder total.
+ *   - Every cell preserves the expense sign (never manufactures opposite-sign cents).
  */
-const apportionFunders = (
+export const apportionSharesAcrossParties = (
   shares: readonly bigint[],
   weights: readonly bigint[],
 ): bigint[][] => {
   const total = shares.reduce((sum, cents) => sum + cents, 0n);
   const sign = total < 0n ? -1n : 1n;
-  // The joint allocator gives every share its source Expense's sign; a drawdown
-  // over mixed signs would move cents between funders.
+  // The joint allocator gives every share its source Expense's sign; mixed signs
+  // cannot occur within one Expense.
   if (shares.some((cents) => cents * sign < 0n))
     throw new Error(
       `Expense allocation shares have mixed signs: ${shares.join(", ")}`,
     );
-  const remaining = splitCents(total * sign, weights);
-  return shares.map((cents) => {
-    if (remaining.every((left) => left === 0n))
-      return splitCents(cents, weights);
-    const parts = splitCents(cents * sign, remaining);
-    parts.forEach((part, index) => {
-      remaining[index] = (remaining[index] ?? 0n) - part;
-    });
-    return parts.map((part) => part * sign);
-  });
+  const absTotal = total * sign;
+  if (absTotal === 0n) {
+    return shares.map(() => weights.map(() => 0n));
+  }
+  const absPartyTotals = splitCents(absTotal, weights);
+  const absShares = shares.map((cents) => cents * sign);
+  const bases = absShares.map((s) =>
+    absPartyTotals.map((p) => (s * p) / absTotal),
+  );
+  const rowStarts: bigint[] = [];
+  const rowEnds: bigint[] = [];
+  let rCursor = 0n;
+  for (let j = 0; j < absShares.length; j++) {
+    const rowSum = bases[j]!.reduce((acc, v) => acc + v, 0n);
+    const def = absShares[j]! - rowSum;
+    rowStarts.push(rCursor);
+    rCursor += def;
+    rowEnds.push(rCursor);
+  }
+  const colStarts: bigint[] = [];
+  const colEnds: bigint[] = [];
+  let cCursor = 0n;
+  for (let i = 0; i < absPartyTotals.length; i++) {
+    let colSum = 0n;
+    for (let j = 0; j < absShares.length; j++) colSum += bases[j]![i]!;
+    const def = absPartyTotals[i]! - colSum;
+    colStarts.push(cCursor);
+    cCursor += def;
+    colEnds.push(cCursor);
+  }
+  return absShares.map((_, j) =>
+    absPartyTotals.map((__, i) => {
+      const overlapStart =
+        rowStarts[j]! > colStarts[i]! ? rowStarts[j]! : colStarts[i]!;
+      const overlapEnd = rowEnds[j]! < colEnds[i]! ? rowEnds[j]! : colEnds[i]!;
+      const extra = overlapEnd > overlapStart ? overlapEnd - overlapStart : 0n;
+      return (bases[j]![i]! + extra) * sign;
+    }),
+  );
 };
 
 const dollars = (cents: bigint) => Number(cents) / 100;
@@ -136,8 +170,14 @@ const addTotal = (
  */
 export async function expenseFlowSankey(
   db: Database,
-  filters: ExpenseFilters,
+  input: ExpenseFlowSankeyInput,
 ): Promise<ExpenseFlowSankeyOut> {
+  const {
+    attributionRole = "funder",
+    attributionParties,
+    effectiveHouseholdSplit = false,
+    ...filters
+  } = input;
   const read = await prepareExpenseDerivedRead(db, filters);
   const condition = read.scope
     ? expenseAllocationScopeConditionSql("allocation", read.scope)
@@ -156,7 +196,7 @@ export async function expenseFlowSankey(
       categoryKey: rootSpendingCategoryKeySql,
       categoryLabel: rootSpendingCategoryLabelSql,
       inScope: sql<boolean>`allocation."inScope"`,
-      cents: sql<string>`sum(allocation."attributedCents"::bigint)::text`,
+      cents: sql<string>`allocation."attributedCents"::bigint::text`,
     })
     .from(expense)
     .innerJoin(allocations, sql`allocation."expenseId" = ${expense.id}`)
@@ -170,13 +210,16 @@ export async function expenseFlowSankey(
     .leftJoin(roots.table, roots.on)
     .leftJoin(root.table, root.on)
     .where(and(read.where, sql`allocation."attributedCents" IS NOT NULL`))
-    .groupBy(
+    .orderBy(
       expense.id,
-      shareProject.shortcode,
-      shareProject.name,
-      rootSpendingCategoryKeySql,
-      rootSpendingCategoryLabelSql,
-      sql`allocation."inScope"`,
+      sql`coalesce(allocation."principalExpenseId"::text, '')`,
+      sql`coalesce(allocation."projectId"::text, '')`,
+      sql`coalesce(allocation."spendingCategoryId"::text, '')`,
+      sql`coalesce(allocation."productCategoryId"::text, '')`,
+      sql`coalesce(allocation."productCategoryRemainder", '')`,
+      sql`coalesce(allocation."costType", '')`,
+      sql`coalesce(allocation.trade, '')`,
+      sql`allocation.basis`,
     );
 
   const sharesByExpense = new Map<
@@ -189,85 +232,135 @@ export async function expenseFlowSankey(
       share,
     ]);
   const expenseIds = [...sharesByExpense.keys()];
-  const funderRows =
-    expenseIds.length === 0
-      ? []
-      : (
-          await loadExpenseAllocations(db, {
-            expenseIds,
-            includeFuture: true,
-          })
-        ).filter((row) => row.role === "funder");
-  // A `~` key is a null, unowned, or deleted party: the Unknown funder.
-  const partyCodes = [
-    ...new Set(
-      funderRows
-        .map((row) => row.allocationKey)
-        .filter((key) => !key.startsWith("~")),
-    ),
-  ];
-  const partyNames = new Map(
-    partyCodes.length === 0
-      ? []
-      : (
-          await unwrapDb(db)
-            .select({
-              shortcode: ledgerParty.shortcode,
-              name: ledgerParty.name,
-            })
-            .from(ledgerParty)
-            .where(inArray(ledgerParty.shortcode, partyCodes))
-        ).map((party) => [party.shortcode, party.name]),
-  );
+  const unattributedSentinel =
+    attributionRole === "beneficiary"
+      ? "__unattributed_beneficiary__"
+      : "__unattributed_funder__";
+  const unattributedLabel =
+    attributionRole === "beneficiary" ? "Unattributed" : "Unknown funder";
+
   const fundersByExpense = new Map<string, Funder[]>();
-  for (const row of funderRows) {
-    const known = !row.allocationKey.startsWith("~");
-    const notCharged = row.basis === "not_charged";
-    const key = known
-      ? row.allocationKey
-      : notCharged
-        ? "~not-charged"
-        : UNKNOWN;
-    const list = fundersByExpense.get(row.expenseId) ?? [];
-    const weight = row.cents < 0n ? -row.cents : row.cents;
-    const existing = list.find((funder) => funder.key === key);
-    if (existing) existing.weight += weight;
-    else
-      list.push({
-        key,
-        label: known
-          ? (partyNames.get(row.allocationKey) ?? row.allocationKey)
-          : notCharged
-            ? "Not charged ($0 net)"
-            : "Unknown funder",
-        weight,
-      });
-    fundersByExpense.set(row.expenseId, list);
+  if (expenseIds.length > 0) {
+    const scope = { expenseIds, includeFuture: true };
+    const dirty = await checkDirtyExpenseContributions(db, scope);
+    const weightsSql = buildExpenseContributionWeightsSql({
+      role: attributionRole,
+      scope,
+      dirty,
+      unattributedKey: unattributedSentinel,
+      unattributedLabel,
+      effectiveHouseholdSplit,
+    });
+    const weightRows = await unwrapDb(db).execute<{
+      expenseId: string;
+      partyKey: string;
+      partyLabel: string;
+      weight: string;
+    }>(sql`
+      SELECT
+        w."expenseId"::text AS "expenseId",
+        w."partyKey",
+        w."partyLabel",
+        w.weight::text AS weight
+      FROM (${weightsSql}) w
+      ORDER BY w."expenseId", w."partyKey" ASC
+    `);
+    for (const row of weightRows.rows) {
+      const weight = BigInt(row.weight);
+      if (weight <= 0n) continue;
+      const key =
+        row.partyKey === unattributedSentinel ? UNKNOWN : row.partyKey;
+      const list = fundersByExpense.get(row.expenseId) ?? [];
+      list.push({ key, label: row.partyLabel, weight });
+      fundersByExpense.set(row.expenseId, list);
+    }
   }
   const unknownFunder: Funder = {
     key: UNKNOWN,
-    label: "Unknown funder",
+    label: unattributedLabel,
     weight: 1n,
   };
+  const selectedPartySet =
+    attributionParties && attributionParties.length > 0
+      ? new Set(attributionParties)
+      : null;
+  const partyAllowed = (key: string): boolean => {
+    if (!selectedPartySet) return true;
+    if (selectedPartySet.has(key)) return true;
+    if (
+      key === UNKNOWN &&
+      (selectedPartySet.has("__unattributed_beneficiary__") ||
+        selectedPartySet.has("__unattributed_funder__"))
+    ) {
+      return true;
+    }
+    return false;
+  };
 
+  // Apportion and filter by selected party FIRST so project & category ranking
+  // reflects the selected party permutation rather than unrelated household rows.
+  const rawEntries: Array<{
+    funderKey: string;
+    funderLabel: string;
+    projectKey: string | null;
+    projectLabel: string | null;
+    categoryKey: string;
+    categoryLabel: string;
+    cents: bigint;
+  }> = [];
   const projectTotals = new Map<string, { label: string; cents: bigint }>();
   const categoryTotals = new Map<string, { label: string; cents: bigint }>();
-  for (const share of shares) {
-    if (!share.inScope) continue;
-    const cents = BigInt(share.cents);
-    if (share.projectKey && share.projectKey !== HOUSEHOLD_PROJECT_SHORTCODE)
-      addTotal(
-        projectTotals,
-        share.projectKey,
-        share.projectLabel ?? share.projectKey,
-        cents,
-      );
-    if (
-      share.categoryKey !== UNCATEGORIZED_BUCKET &&
-      share.categoryKey !== UNCLASSIFIED_BUCKET
-    )
-      addTotal(categoryTotals, share.categoryKey, share.categoryLabel, cents);
+  // Shares arrive from SQL in the canonical tuple order matching
+  // `expenseAllocationRelationWithAttribution` so Sankey and Plot pivots agree
+  // on every share's cent assignment.
+  for (const [expenseId, expenseShares] of sharesByExpense) {
+    const funders = (fundersByExpense.get(expenseId) ?? []).filter(
+      (funder) => funder.weight > 0n,
+    );
+    const split = funders.length > 0 ? funders : [unknownFunder];
+    const parts = apportionSharesAcrossParties(
+      expenseShares.map((share) => BigInt(share.cents)),
+      split.map((funder) => funder.weight),
+    );
+    expenseShares.forEach((share, shareIndex) => {
+      if (!share.inScope) return;
+      split.forEach((funderOf, funderIndex) => {
+        if (!partyAllowed(funderOf.key)) return;
+        const part = parts[shareIndex]?.[funderIndex] ?? 0n;
+        if (part === 0n) return;
+        rawEntries.push({
+          funderKey: funderOf.key,
+          funderLabel: funderOf.label,
+          projectKey: share.projectKey,
+          projectLabel: share.projectLabel,
+          categoryKey: share.categoryKey,
+          categoryLabel: share.categoryLabel,
+          cents: part,
+        });
+        if (
+          share.projectKey &&
+          share.projectKey !== HOUSEHOLD_PROJECT_SHORTCODE
+        )
+          addTotal(
+            projectTotals,
+            share.projectKey,
+            share.projectLabel ?? share.projectKey,
+            part,
+          );
+        if (
+          share.categoryKey !== UNCATEGORIZED_BUCKET &&
+          share.categoryKey !== UNCLASSIFIED_BUCKET
+        )
+          addTotal(
+            categoryTotals,
+            share.categoryKey,
+            share.categoryLabel,
+            part,
+          );
+      });
+    });
   }
+
   const keptProjects = rankedKeys(projectTotals, RANKED_BUCKETS);
   const keptCategories = rankedKeys(categoryTotals, RANKED_BUCKETS);
 
@@ -312,47 +405,29 @@ export async function expenseFlowSankey(
     string,
     { funder: string; project: string; category: string; cents: bigint }
   >();
-  const shareOrder = (share: (typeof shares)[number]) =>
-    `${share.projectKey ?? ""}\u0000${share.categoryKey}\u0000${share.inScope ? 1 : 0}`;
-  for (const [expenseId, expenseShares] of sharesByExpense) {
-    expenseShares.sort((a, b) => shareOrder(a).localeCompare(shareOrder(b)));
-    const funders = (fundersByExpense.get(expenseId) ?? []).filter(
-      (funder) => funder.weight > 0n,
-    );
-    const split = funders.length > 0 ? funders : [unknownFunder];
-    const parts = apportionFunders(
-      expenseShares.map((share) => BigInt(share.cents)),
-      split.map((funder) => funder.weight),
-    );
-    expenseShares.forEach((share, shareIndex) => {
-      if (!share.inScope) return;
-      const projectNode = node(
-        "project",
-        projectBucket(share.projectKey, share.projectLabel),
-      );
-      const categoryNode = node(
-        "spendingCategory",
-        categoryBucket(share.categoryKey, share.categoryLabel),
-      );
-      split.forEach((funderOf, funderIndex) => {
-        const part = parts[shareIndex]?.[funderIndex] ?? 0n;
-        if (part === 0n) return;
-        const funder = node("funder", {
-          id: funderOf.key,
-          label: funderOf.label,
-          filter: null,
-        });
-        const key = `${funder}\u0000${projectNode}\u0000${categoryNode}`;
-        const path = paths.get(key) ?? {
-          funder,
-          project: projectNode,
-          category: categoryNode,
-          cents: 0n,
-        };
-        path.cents += part;
-        paths.set(key, path);
-      });
+  for (const entry of rawEntries) {
+    const funder = node("funder", {
+      id: entry.funderKey,
+      label: entry.funderLabel,
+      filter: null,
     });
+    const projectNode = node(
+      "project",
+      projectBucket(entry.projectKey, entry.projectLabel),
+    );
+    const categoryNode = node(
+      "spendingCategory",
+      categoryBucket(entry.categoryKey, entry.categoryLabel),
+    );
+    const key = `${funder}\u0000${projectNode}\u0000${categoryNode}`;
+    const path = paths.get(key) ?? {
+      funder,
+      project: projectNode,
+      category: categoryNode,
+      cents: 0n,
+    };
+    path.cents += entry.cents;
+    paths.set(key, path);
   }
 
   const linkCents = new Map<string, bigint>();

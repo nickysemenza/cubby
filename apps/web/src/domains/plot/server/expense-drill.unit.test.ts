@@ -1,5 +1,8 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import { plotExpenseRowsInputSchema } from "@cubby/schemas/plot";
+import {
+  plotExpenseRowsInputSchema,
+  plotSparklinesInputSchema,
+} from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -103,6 +106,51 @@ describe("expense drill target & filter intersection", () => {
       ],
     });
     expect(otherDrill).toBeNull();
+  });
+
+  it("returns null plain-list drill target when derived attribution or effective split is active", () => {
+    expect(
+      buildExpenseDrillTarget({
+        metric: "expense.spending_net",
+        filters: { beneficiaries: ["LPY-A"] },
+        dimensions: ["spendingCategory"],
+        path: [
+          { dimension: "spendingCategory", key: "CAT-ABCD", label: "Food" },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      buildExpenseDrillTarget({
+        metric: "expense.spending_net",
+        filters: { effectiveHouseholdSplit: true },
+        dimensions: ["spendingCategory"],
+        path: [
+          { dimension: "spendingCategory", key: "CAT-ABCD", label: "Food" },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      buildExpenseDrillTarget({
+        metric: "expense.spending_net",
+        filters: undefined,
+        dimensions: ["spendingCategory", "beneficiary"],
+        path: [
+          { dimension: "spendingCategory", key: "CAT-ABCD", label: "Food" },
+          { dimension: "beneficiary", key: "LPY-A", label: "Alex" },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      buildExpenseDrillTarget({
+        metric: "expense.spending_net",
+        filters: undefined,
+        dimensions: ["funder"],
+        path: [{ dimension: "funder", key: "LPY-B", label: "Blair" }],
+      }),
+    ).toBeNull();
   });
 
   it("preserves direct-parent non-recursive scope and avoids widening narrower spendingCategory filters", () => {
@@ -225,5 +273,31 @@ describe("plotExpenseRowsInputSchema", () => {
       bucketKey: "2025-01",
     });
     expect(missingGranularity.success).toBe(false);
+  });
+
+  it("allows attribution filters on exact-category sparklines while rejecting unrelated filters", () => {
+    expect(
+      plotSparklinesInputSchema.safeParse({
+        metric: "expense.spending_net",
+        dimension: "spendingCategory",
+        categoryMode: "exact",
+        ids: ["CAT-ABCD"],
+        dateFrom: "2025-01-01",
+        dateTo: "2025-01-31",
+        filters: { beneficiaries: ["LPY-A"], effectiveHouseholdSplit: true },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      plotSparklinesInputSchema.safeParse({
+        metric: "expense.spending_net",
+        dimension: "spendingCategory",
+        categoryMode: "exact",
+        ids: ["CAT-ABCD"],
+        dateFrom: "2025-01-01",
+        dateTo: "2025-01-31",
+        filters: { vendor: "VND-1111" },
+      }).success,
+    ).toBe(false);
   });
 });

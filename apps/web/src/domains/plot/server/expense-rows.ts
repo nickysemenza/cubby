@@ -27,9 +27,12 @@ import { OTHER_BUCKET } from "./fold";
 import {
   applyExpenseDimensionJoins,
   buildExpensePlotFilters,
+  expenseAllocationRelationWithAttribution,
   expenseMetricSignCondition,
   expensePathSegmentConditionSql,
+  prepareExpenseAttribution,
   resolveExpenseCategoryScope,
+  type PreparedExpenseAttribution,
 } from "./sources/expense";
 import { buildTimeSpine } from "./spine";
 
@@ -61,13 +64,18 @@ function buildFilteredSharesSubquery(params: {
   input: PlotExpenseRowsInput;
   where: SQL | undefined;
   categoryParent?: string;
+  attribution?: PreparedExpenseAttribution;
 }) {
-  const { db, prepared, input, where, categoryParent } = params;
+  const { db, prepared, input, where, categoryParent, attribution } = params;
   const path = input.path ?? [];
   const pathDimensions: ExpensePlotDimension[] = path.map((s) => s.dimension);
   const signCond = expenseMetricSignCondition(input.metric);
   const pathConds = path.map((segment) =>
     expensePathSegmentConditionSql(segment, { categoryParent }),
+  );
+  const allocations = expenseAllocationRelationWithAttribution(
+    prepared,
+    attribution,
   );
 
   const base = getDb(db)
@@ -120,10 +128,7 @@ function buildFilteredSharesSubquery(params: {
       trade: sql<string | null>`allocation.trade`.as("trade"),
     })
     .from(expense)
-    .innerJoin(
-      prepared.allocations,
-      sql`allocation."expenseId" = ${expense.id}`,
-    )
+    .innerJoin(allocations, sql`allocation."expenseId" = ${expense.id}`)
     .leftJoin(
       rowPurchaseAlias,
       and(
@@ -430,6 +435,17 @@ export async function executePlotExpenseRows(
     ? expenseAllocationScopeConditionSql("allocation", derivedRead.scope)
     : undefined;
 
+  const pathDimensions: ExpensePlotDimension[] = (input.path ?? []).map(
+    (s) => s.dimension,
+  );
+  const attribution = await prepareExpenseAttribution({
+    db,
+    filters: input.filters,
+    dimensions: pathDimensions,
+    dateFrom: window.dateFrom,
+    dateTo: window.dateTo,
+  });
+
   const offset = (input.page - 1) * input.pageSize;
 
   const { shareSummary, expenseSummary, contributionCount, pageRows } =
@@ -440,6 +456,7 @@ export async function executePlotExpenseRows(
         input,
         where: and(derivedRead.where, scopeCond),
         categoryParent,
+        attribution,
       });
       const contributions = buildContributionsSubquery(db, shares);
       const expenses = buildExpensesSubquery(db, shares);
@@ -626,6 +643,8 @@ export async function executePlotExpenseRows(
       contributingRowCount,
       allocatedNetCents,
       receiptTotalCents,
+      hasAttributionScope: Boolean(attribution),
+      effectiveHouseholdSplit: Boolean(attribution?.effectiveHouseholdSplit),
     }),
     rows,
   };

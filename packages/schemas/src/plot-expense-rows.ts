@@ -23,6 +23,8 @@ const expensePlotDimensionSchema = z.enum([
   "project",
   "costType",
   "trade",
+  "beneficiary",
+  "funder",
 ]);
 export type ExpensePlotDimension = z.infer<typeof expensePlotDimensionSchema>;
 
@@ -52,6 +54,9 @@ export const plotExpenseRowsFiltersSchema = z
     costType: z.string().min(1).optional(),
     lineKind: z.string().min(1).optional(),
     includeFuture: z.boolean().optional(),
+    beneficiaries: z.array(z.string().min(1)).min(1).max(32).optional(),
+    funders: z.array(z.string().min(1)).min(1).max(32).optional(),
+    effectiveHouseholdSplit: z.boolean().optional(),
   })
   .optional();
 export type PlotExpenseRowsFilters = z.infer<

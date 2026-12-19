@@ -65,6 +65,8 @@ const EXPENSE_DIMENSIONS = new Set<string>([
   "project",
   "costType",
   "trade",
+  "beneficiary",
+  "funder",
 ]);
 
 type HealthPlotMetricId = Extract<PlotMetricId, `health.${string}`>;
@@ -804,6 +806,16 @@ export function inferExpenseRowsFilters(
     }
     if (explicitFilters.includeFuture !== undefined) {
       candidate.includeFuture = explicitFilters.includeFuture;
+    }
+    if (explicitFilters.beneficiaries !== undefined) {
+      candidate.beneficiaries = explicitFilters.beneficiaries;
+    }
+    if (explicitFilters.funders !== undefined) {
+      candidate.funders = explicitFilters.funders;
+    }
+    if (explicitFilters.effectiveHouseholdSplit !== undefined) {
+      candidate.effectiveHouseholdSplit =
+        explicitFilters.effectiveHouseholdSplit;
     }
     if (Object.keys(candidate).length === 0) return undefined;
     const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);

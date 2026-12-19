@@ -1,5 +1,5 @@
 import type {
-  ExpenseFilters,
+  ExpenseFlowSankeyInput,
   ExpenseFlowSankeyNode,
   ExpenseFlowSankeyOut,
 } from "@cubby/schemas/project";
@@ -68,12 +68,15 @@ export function MoneyFlowSankey({
   filters,
   onOpenLedger,
 }: {
-  filters: ExpenseFilters;
-  onOpenLedger: (filter: Record<string, string>) => void;
+  filters: ExpenseFlowSankeyInput;
+  onOpenLedger?: (filter: Record<string, string>) => void;
 }) {
   const hydrated = useHydrated();
   const isNarrow = useIsNarrowViewport();
   const tokens = useChartTokens();
+  const isBeneficiary = filters.attributionRole === "beneficiary";
+  const partyPlural = isBeneficiary ? "beneficiaries" : "funders";
+  const partyColumnLabel = isBeneficiary ? "Beneficiary" : "Funder";
   const query = useQuery(expense.flowSankey.queryOptions(filters));
   const data = hydrated ? query.data : undefined;
   const visualization = visualizationState({
@@ -222,9 +225,9 @@ export function MoneyFlowSankey({
           link.filter,
         ]),
       ),
-      summary: `Money flow of ${formatCurrency(data.totals.linked)} from funders through projects to spending categories. Largest flows: ${topLinks.join("; ")}`,
+      summary: `Money flow of ${formatCurrency(data.totals.linked)} from ${partyPlural} through projects to spending categories. Largest flows: ${topLinks.join("; ")}`,
     };
-  }, [data, tokens]);
+  }, [data, partyPlural, tokens]);
 
   const labels = view?.labels ?? new Map<string, string>();
 
@@ -266,7 +269,11 @@ export function MoneyFlowSankey({
         <ChartCard
           key={isNarrow ? "sankey-narrow" : "sankey-wide"}
           title="Money flow"
-          meta="Funder → project → spending category · click any node or path to open in Ledger"
+          meta={
+            onOpenLedger
+              ? `${partyColumnLabel} → project → spending category · click any node or path to open in Ledger`
+              : `${partyColumnLabel} → project → spending category · scoped to active attribution filter`
+          }
           initialView={isNarrow ? "rows" : "chart"}
           rows={[...data.links]
             .sort((a, b) => b.value - a.value)
@@ -282,7 +289,8 @@ export function MoneyFlowSankey({
               pattern: GAP_BUCKETS.has(link.target)
                 ? ("hatch" as const)
                 : undefined,
-              onSelect: filter ? () => onOpenLedger(filter) : undefined,
+              onSelect:
+                filter && onOpenLedger ? () => onOpenLedger(filter) : undefined,
             }))}
           rowsLabel="Money flow paths"
           total={null}
@@ -294,8 +302,9 @@ export function MoneyFlowSankey({
               <EChart
                 option={view.option}
                 ariaLabel={view.summary}
-                interactive
+                interactive={Boolean(onOpenLedger)}
                 onClick={(event) => {
+                  if (!onOpenLedger) return;
                   const raw = event.data as
                     | { source?: string; target?: string; name?: string }
                     | undefined;

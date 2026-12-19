@@ -27,7 +27,9 @@ export type ExpensePlotDimension =
   | "vendor"
   | "project"
   | "costType"
-  | "trade";
+  | "trade"
+  | "beneficiary"
+  | "funder";
 
 export interface ExpensePivotPathSegment {
   dimension: ExpensePlotDimension;
@@ -38,6 +40,8 @@ export interface ExpensePivotPathSegment {
 export const UNATTRIBUTED_PROJECT_BUCKET = "__unattributed_project__";
 export const UNSPECIFIED_COST_TYPE_BUCKET = "__unspecified__";
 export const UNALLOCATED_TRADE_BUCKET = "__unallocated__";
+export const UNATTRIBUTED_BENEFICIARY_BUCKET = "__unattributed_beneficiary__";
+export const UNATTRIBUTED_FUNDER_BUCKET = "__unattributed_funder__";
 
 export const EXPENSE_GROUP_FILTER_IDS: Record<ExpensePlotDimension, string> = {
   vendor: "purchaseId",
@@ -45,6 +49,8 @@ export const EXPENSE_GROUP_FILTER_IDS: Record<ExpensePlotDimension, string> = {
   spendingCategory: "spendingCategoryId",
   costType: "costType",
   trade: "trade",
+  beneficiary: "ledgerPartyId",
+  funder: "ledgerPartyId",
 };
 
 const CLASSIFIED_LINE_KINDS = expenseLineKindSchema.options.filter(
@@ -60,6 +66,8 @@ export function isUnresolvedExpenseKey(key: string): boolean {
     key === UNATTRIBUTED_PROJECT_BUCKET ||
     key === UNSPECIFIED_COST_TYPE_BUCKET ||
     key === UNALLOCATED_TRADE_BUCKET ||
+    key === UNATTRIBUTED_BENEFICIARY_BUCKET ||
+    key === UNATTRIBUTED_FUNDER_BUCKET ||
     key.startsWith("__")
   );
 }
@@ -144,6 +152,10 @@ function applyPathSegmentToDrillFilters(
   }
 
   const value = unresolved ? FILTER_NONE : key;
+  if (dimension === "beneficiary" || dimension === "funder") {
+    if (unresolved) return true;
+    return intersect("ledgerPartyId", [value]);
+  }
   if (dimension === "project") {
     set("projectId", [value]);
     set("includeSubProjects", false);
@@ -160,8 +172,21 @@ export function buildExpenseDrillTarget(params: {
 }): PlotDrillTarget | null {
   const { metric, filters: f, dimensions, path = [] } = params;
 
-  // A plain Expense list cannot express an exact Other complement.
-  if (path.some((segment) => segment.key === OTHER_BUCKET)) {
+  // A plain Expense list cannot express an exact Other complement or derived
+  // contribution attribution (payment account ownership, household defaults,
+  // or 50/50 Household splits). PlotEvidenceInspector drills all of these
+  // directly through `plot.expenseRows`.
+  if (
+    path.some(
+      (segment) =>
+        segment.key === OTHER_BUCKET ||
+        segment.dimension === "beneficiary" ||
+        segment.dimension === "funder",
+    ) ||
+    Boolean(f?.beneficiaries && f.beneficiaries.length > 0) ||
+    Boolean(f?.funders && f.funders.length > 0) ||
+    Boolean(f?.effectiveHouseholdSplit)
+  ) {
     return null;
   }
 
@@ -207,7 +232,10 @@ export function buildExpenseDrillTarget(params: {
 
   const singleDim = dimensions.length === 1 ? dimensions[0] : undefined;
   const pivotGroupBy =
-    singleDim && singleDim !== "vendor"
+    singleDim &&
+    singleDim !== "vendor" &&
+    singleDim !== "beneficiary" &&
+    singleDim !== "funder"
       ? EXPENSE_GROUP_FILTER_IDS[singleDim]
       : undefined;
 
@@ -228,12 +256,24 @@ export function explainExpenseContributionDrill(params: {
   contributingRowCount: number;
   allocatedNetCents: number;
   receiptTotalCents: number;
+  hasAttributionScope?: boolean;
+  effectiveHouseholdSplit?: boolean;
 }): string | null {
   const reasons: string[] = [];
 
   if (params.hasOtherSegment) {
     reasons.push(
       `Other is the complement excluding ${params.excludedKeyCount} kept/reserved group${params.excludedKeyCount === 1 ? "" : "s"}, which a plain Expense list filter cannot express.`,
+    );
+  }
+
+  if (params.effectiveHouseholdSplit) {
+    reasons.push(
+      "Effective personal cost mode splits Household shares evenly across active household members.",
+    );
+  } else if (params.hasAttributionScope) {
+    reasons.push(
+      "Allocated cents reflect each party's derived contribution share (explicit overrides, account funding/ownership, purchaser, or Household).",
     );
   }
 

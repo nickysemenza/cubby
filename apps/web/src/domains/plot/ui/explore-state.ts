@@ -73,6 +73,8 @@ export const EXPLORE_GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
   project: "Project",
   costType: "Cost type",
   trade: "Trade",
+  beneficiary: "For",
+  funder: "Paid by",
   carrier: "Carrier",
   shipmentStatus: "Status",
   sleepStage: "Sleep stage",

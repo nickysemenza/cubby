@@ -1,16 +1,22 @@
-import { plotExpenseRowsOutputSchema } from "@cubby/schemas/plot";
+import {
+  plotExpenseRowsOutputSchema,
+  plotSparklinesInputSchema,
+} from "@cubby/schemas/plot";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { expenseFlowSankey } from "~/domains/expense/server/repo/flow-sankey";
+import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery } from "./engine";
 import { executePlotExpenseRows } from "./expense-rows";
-import { OTHER_BUCKET } from "./fold";
+import { OTHER_BUCKET, ROLLUP_BUCKET } from "./fold";
 import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
 import { readExpenseSparklineBuckets } from "./sources/expense";
+import { executePlotSparklines } from "./sparklines";
 import { buildTimeSpine } from "./spine";
 
 describe("executePlotExpenseRows", () => {
@@ -1006,5 +1012,381 @@ describe("executePlotExpenseRows", () => {
       { key: childA.shortcode, day: "2031-03-01", value: 8000 },
     ]);
     expect(sparklineDisjoint).toEqual([]);
+  });
+
+  it("reconciles multi-party attribution pivots, effective household split, Sankey, anomalies, and exact-category sparklines", async () => {
+    const context = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+
+    const [
+      { output: household },
+      { output: alex },
+      { output: blair },
+      catFood,
+      catGear,
+      { output: vendor },
+    ] = await Promise.all([
+      createRepoEntity(ctx, "ledgerParty", {
+        name: "Synthetic Household",
+        kind: "household",
+      }),
+      createRepoEntity(ctx, "ledgerParty", {
+        name: "Synthetic Member A",
+        kind: "member",
+      }),
+      createRepoEntity(ctx, "ledgerParty", {
+        name: "Synthetic Member B",
+        kind: "member",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Attribution Food",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Attribution Gear",
+      }),
+      createRepoEntity(ctx, "vendor", {
+        name: "Synthetic Attribution Store",
+      }),
+    ]);
+
+    // Bundled purchase with two categories + shared 2¢ tax split 50/50 between
+    // Alex & Blair (tests multi-share allocation + category drill invariance).
+    const { output: bundled } = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.id,
+      date: "2032-01-10",
+    });
+    await Promise.all([
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic Food Line",
+        purchaseId: bundled.id,
+        cost: 10,
+        date: "2032-01-10",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catFood.shortcode,
+        future: false,
+        beneficiaries: [{ partyId: household.id, weight: 1 }],
+        funders: [{ partyId: alex.id, weight: 1 }],
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic Gear Line",
+        purchaseId: bundled.id,
+        cost: 10,
+        date: "2032-01-10",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catGear.shortcode,
+        future: false,
+        beneficiaries: [{ partyId: blair.id, weight: 1 }],
+        funders: [{ partyId: blair.id, weight: 1 }],
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic Shared Tax",
+        purchaseId: bundled.id,
+        cost: 0.02,
+        date: "2032-01-10",
+        lineKind: "tax",
+        trade: "other",
+        future: false,
+        beneficiaries: [
+          { partyId: alex.id, weight: 1 },
+          { partyId: blair.id, weight: 1 },
+        ],
+        funders: [
+          { partyId: alex.id, weight: 1 },
+          { partyId: blair.id, weight: 1 },
+        ],
+      }),
+      // February expense for Alex so cumulative series checks Jan -> Feb accumulation.
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic Feb Food",
+        cost: 4,
+        date: "2032-02-05",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catFood.shortcode,
+        future: false,
+        beneficiaries: [{ partyId: alex.id, weight: 1 }],
+        funders: [{ partyId: alex.id, weight: 1 }],
+      }),
+      // Unpriced expense explicitly attributed to Alex (must stay attributed, not Unattributed).
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic Unpriced Alex",
+        date: "2032-01-15",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catFood.shortcode,
+        future: false,
+        beneficiaries: [{ partyId: alex.id, weight: 1 }],
+      }),
+    ]);
+
+    const dateFrom = "2032-01-01";
+    const dateTo = "2032-02-29";
+    const plotDeps = { loadCoachingOverview: vi.fn() };
+
+    const [
+      rawParties,
+      effectiveParties,
+      catPartyMatrix,
+      benFunderMatrix,
+      cumByParty,
+      foodOnly,
+      gearOnly,
+      alexFoodRows,
+      exactSparks,
+      sankey,
+      anomalies,
+    ] = await Promise.all([
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          exactPivot: true,
+          series: [
+            {
+              seriesKey: "raw",
+              metric: "expense.spending_net",
+              groupBy: "beneficiary",
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          exactPivot: true,
+          series: [
+            {
+              seriesKey: "eff",
+              metric: "expense.spending_net",
+              groupBy: "beneficiary",
+              filters: { effectiveHouseholdSplit: true },
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "mat",
+              metric: "expense.spending_net",
+              dimensions: ["spendingCategory", "beneficiary"],
+              filters: { effectiveHouseholdSplit: true },
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "bf",
+              metric: "expense.spending_net",
+              dimensions: ["beneficiary", "funder"],
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "cum",
+              metric: "expense.spending_cumulative",
+              groupBy: "beneficiary",
+              filters: { effectiveHouseholdSplit: true },
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          exactPivot: true,
+          series: [
+            {
+              seriesKey: "food",
+              metric: "expense.spending_net",
+              groupBy: "beneficiary",
+              filters: { spendingCategory: catFood.shortcode },
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          exactPivot: true,
+          series: [
+            {
+              seriesKey: "gear",
+              metric: "expense.spending_net",
+              groupBy: "beneficiary",
+              filters: { spendingCategory: catGear.shortcode },
+            },
+          ],
+        },
+        plotDeps,
+      ),
+      executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        filters: { effectiveHouseholdSplit: true },
+        path: [
+          { dimension: "spendingCategory", key: catFood.shortcode },
+          { dimension: "beneficiary", key: alex.id },
+        ],
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+      executePlotSparklines(
+        context,
+        plotSparklinesInputSchema.parse({
+          metric: "expense.spending_net",
+          dimension: "spendingCategory",
+          categoryMode: "exact",
+          ids: [catFood.shortcode, catGear.shortcode],
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          filters: {
+            beneficiaries: [alex.id],
+            effectiveHouseholdSplit: true,
+          },
+        }),
+      ),
+      expenseFlowSankey(ctx.db, {
+        dateFrom,
+        dateTo,
+        future: false,
+        attributionRole: "beneficiary",
+        attributionParties: [alex.id],
+        effectiveHouseholdSplit: true,
+      }),
+      readFinanceAnomalies(ctx.db, new Date("2032-03-01T12:00:00Z"), {
+        attributionRole: "beneficiary",
+        attributionParties: [alex.id],
+        effectiveHouseholdSplit: true,
+      }),
+    ]);
+
+    // Raw beneficiary totals: Household 1000¢, Alex 401¢ (plus 1 unpriced), Blair 1001¢.
+    const rawAlex = rawParties.series.find((s) => s.breakdownKey === alex.id)!;
+    const rawBlair = rawParties.series.find(
+      (s) => s.breakdownKey === blair.id,
+    )!;
+    const rawHh = rawParties.series.find(
+      (s) => s.breakdownKey === household.id,
+    )!;
+    expect(rawHh.total).toBe(1000);
+    expect(rawAlex.total).toBe(401);
+    expect(rawAlex.meta?.unpricedCount).toBe(1);
+    expect(rawBlair.total).toBe(1001);
+    expect(rawAlex.drill).toBeNull();
+
+    // Effective household split splits Household 1000¢ -> +500¢ Alex, +500¢ Blair.
+    const effAlex = effectiveParties.series.find(
+      (s) => s.breakdownKey === alex.id,
+    )!;
+    const effBlair = effectiveParties.series.find(
+      (s) => s.breakdownKey === blair.id,
+    )!;
+    expect(effAlex.total).toBe(901);
+    expect(effBlair.total).toBe(1501);
+    expect(
+      effectiveParties.series.find((s) => s.breakdownKey === household.id),
+    ).toBeUndefined();
+
+    // Category drill invariance: Food + Gear per-party totals equal global raw totals.
+    const foodAlex =
+      foodOnly.series.find((s) => s.breakdownKey === alex.id)?.total ?? 0;
+    const gearAlex =
+      gearOnly.series.find((s) => s.breakdownKey === alex.id)?.total ?? 0;
+    const foodBlair =
+      foodOnly.series.find((s) => s.breakdownKey === blair.id)?.total ?? 0;
+    const gearBlair =
+      gearOnly.series.find((s) => s.breakdownKey === blair.id)?.total ?? 0;
+    expect(foodAlex + gearAlex).toBe(rawAlex.total);
+    expect(foodBlair + gearBlair).toBe(rawBlair.total);
+
+    // 2D Beneficiary × Funder matrix preserves exact grand total (2402¢) across both stages.
+    const bfGrand = benFunderMatrix.series.find(
+      (s) => s.breakdownKey === ROLLUP_BUCKET,
+    )!;
+    const bfLeaves = benFunderMatrix.series.filter((s) => s.role !== "rollup");
+    expect(bfGrand.total).toBe(2402);
+    expect(bfLeaves.reduce((sum, s) => sum + (s.total ?? 0), 0)).toBe(2402);
+
+    // Grouped cumulative series accumulates Jan -> Feb for Alex (501¢ -> 901¢).
+    const cumAlex = cumByParty.series.find((s) => s.breakdownKey === alex.id)!;
+    expect(cumAlex.values).toEqual([501, 901]);
+
+    // 2D Category × Beneficiary cell matches executePlotExpenseRows penny-for-penny.
+    const alexFoodCell = catPartyMatrix.series.find(
+      (s) =>
+        s.path?.length === 2 &&
+        s.path[0]!.key === catFood.shortcode &&
+        s.path[1]!.key === alex.id,
+    )!;
+    expect(alexFoodRows.summary.allocatedNetCents).toBe(alexFoodCell.total);
+
+    // Exact-category sparkline with effectiveHouseholdSplit: Food = 500¢ Jan + 400¢ Feb.
+    expect(exactSparks.seriesById[catFood.shortcode]?.values).toEqual([
+      500, 400,
+    ]);
+    expect(exactSparks.seriesById[catGear.shortcode]?.values).toEqual([
+      null,
+      null,
+    ]);
+
+    // Sankey scoped to Alex (effective split) sums to exact 901¢ ($9.01).
+    expect(Math.round(sankey.totals.linked * 100)).toBe(effAlex.total);
+
+    // Finance anomalies completes cleanly with attribution scope.
+    expect(anomalies).toBeDefined();
   });
 });

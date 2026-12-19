@@ -42,7 +42,7 @@ export const expenseContract = defineContract(
       output: schemas.expenseAnalyzeOut,
     }),
     flowSankey: query({
-      input: schemas.expenseFiltersSchema,
+      input: schemas.expenseFlowSankeyInput,
       output: schemas.expenseFlowSankeyOut,
       // Funders come from the contribution ledger (account owners, transfers).
       cache: { tags: [["expense"], ["householdContribution"]] },
