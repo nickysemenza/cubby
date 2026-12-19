@@ -870,4 +870,83 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       restore();
     }
   });
+
+  it("preserves uncertain attempt identity when an external staged-media handler throws post-commit during response hydration", async () => {
+    const { executeOperation } = await import("./operation.server");
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const actor = ctx.actor;
+    const principal = makeBrowserPrincipal(actor.userId);
+    const input = {
+      recipe: {
+        name: "Synthetic Variant",
+        pendingImageIds: ["IMG-SYNTHETIC2"],
+      },
+    };
+    let domainExecutions = 0;
+
+    const restore = overrideOperationDispatch(
+      async (_operation, dispatchInput, transport) => {
+        const headers = new Headers(transport.headers);
+        return executeOperation({
+          operation: "recipe.saveAsVariant",
+          type: "mutation",
+          input: dispatchInput,
+          inputSchema: z.unknown(),
+          outputSchema: z.object({ id: z.string() }),
+          request: {
+            principal,
+            headers,
+            signal: transport.signal ?? new AbortController().signal,
+          },
+          run: async (context) => {
+            domainExecutions += 1;
+            // Simulate a committed domain write followed by a post-commit response
+            // hydration schema failure inside the handler (before returning to executeOperation).
+            await getDb(context.db)
+              .update(purchase)
+              .set({ notes: `Committed variant ${purchaseId}` })
+              .where(eq(purchase.id, purchaseUuid));
+            z.object({ hydrated: z.string() }).parse({});
+            return { id: purchaseId };
+          },
+        });
+      },
+    );
+
+    try {
+      const saveVariant = operationCall<typeof input, { id: string }>({
+        operation: "recipe.saveAsVariant",
+        kind: "mutation",
+        parse: (result) => z.object({ id: z.string() }).parse(result),
+      });
+
+      await expect(
+        saveVariant.call(input, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({
+        data: {
+          code: "CONFLICT",
+          reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        },
+      });
+
+      expect(domainExecutions).toBe(1);
+      const preserved = getMutationAttempt("recipe.saveAsVariant", input);
+      expect(preserved).not.toBeNull();
+      expect(preserved?.status).toBe("uncertain");
+
+      // Manual retry reuses K1 and stays blocked instead of minting K2 and duplicating the write.
+      await expect(
+        saveVariant.call(input, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({
+        data: {
+          code: "CONFLICT",
+          reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        },
+      });
+      expect(domainExecutions).toBe(1);
+    } finally {
+      restore();
+    }
+  });
 });

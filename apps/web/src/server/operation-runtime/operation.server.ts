@@ -14,6 +14,7 @@ import {
   describeErrorCauses,
   sentryEventUrl,
 } from "~/lib/error-diagnostics";
+import { isAbortError } from "~/lib/error-utils";
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import {
   ATTEMPT_ACTOR_HEADER,
@@ -791,6 +792,23 @@ function isExternalSessionWrite(
   );
 }
 
+function shouldWrapExternalFailureAsUncertain(
+  error: unknown,
+  operation: string,
+): boolean {
+  if (isAbortError(error)) return false;
+  const normalized = normalizeOperationError(error, "run", undefined, {
+    operation,
+    authenticated: true,
+  }).publicError;
+  return (
+    normalized.code === "INTERNAL_SERVER_ERROR" ||
+    normalized.code === "BAD_GATEWAY" ||
+    normalized.code === "SERVICE_UNAVAILABLE" ||
+    normalized.code === "GATEWAY_TIMEOUT"
+  );
+}
+
 function parseValidatedOutput<OutputSchema extends z.ZodType>(
   outputSchema: OutputSchema,
   value: unknown,
@@ -1006,10 +1024,25 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   external: externalSessionWrite,
                 },
                 async (database, receiptRunId) => {
-                  const output = await run({
-                    ...bindWriteContext(context, database),
-                    actorContext: { ...context.actorContext, receiptRunId },
-                  });
+                  let output: z.input<OutputSchema>;
+                  try {
+                    output = await run({
+                      ...bindWriteContext(context, database),
+                      actorContext: { ...context.actorContext, receiptRunId },
+                    });
+                  } catch (cause) {
+                    if (
+                      externalSessionWrite &&
+                      shouldWrapExternalFailureAsUncertain(cause, definition.id)
+                    ) {
+                      throw createAppError(
+                        "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                        "Read back the first operation before retrying.",
+                        { cause },
+                      );
+                    }
+                    throw cause;
+                  }
                   parseValidatedOutput(
                     outputSchema,
                     output,
