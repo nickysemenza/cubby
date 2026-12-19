@@ -51,7 +51,8 @@ test("Explore starter switches presets, shows provenance, and resets cleanly", a
 
   // Switching starter in Focus mode resets the window to the preset default;
   // expand to All time so the 2024 synthetic cohort appears.
-  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(search).toBeHidden();
+  await page.getByLabel("All", { exact: true }).click();
   await expect(page).toHaveURL(/from=all/);
   await expect(inspector).toContainText(dataset.vendors.carrierAlpha.name, {
     timeout: 15_000,
