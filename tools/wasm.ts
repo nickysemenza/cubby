@@ -1,6 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -240,6 +248,116 @@ async function buildOneWasm(
   return [file, bytes] as const;
 }
 
+const execFileAsync = promisify(execFile);
+
+async function hasWasm32Target(buildEnv: NodeJS.ProcessEnv): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync("rustc", ["--print", "sysroot"], {
+      cwd: ROOT,
+      env: buildEnv,
+    });
+    const sysroot = stdout.trim();
+    if (!sysroot) return false;
+    return existsSync(
+      join(sysroot, "lib", "rustlib", "wasm32-unknown-unknown", "lib"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLockStale(lockPath: string): boolean {
+  try {
+    const raw = readFileSync(lockPath, "utf8").trim();
+    const pid = Number.parseInt(raw, 10);
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "ESRCH"
+        ) {
+          return true;
+        }
+      }
+    }
+    return Date.now() - statSync(lockPath).mtimeMs > 120_000;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Serialize `rustup target add wasm32-unknown-unknown` across concurrent
+ * `wasm --build` / `capture-web --build` processes and parallel `wasm-pack`
+ * workers so fresh CI runners never race on `~/.rustup/downloads/*.partial`.
+ */
+async function ensureWasmTargetInstalled(
+  buildEnv: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (await hasWasm32Target(buildEnv)) return;
+  const lockRoot = buildEnv.CARGO_TARGET_DIR ?? join(ROOT, ".cubby-tasks");
+  mkdirSync(lockRoot, { recursive: true });
+  const lockPath = join(lockRoot, ".wasm32-target-install.lock");
+  let acquired = false;
+  const deadline = Date.now() + 180_000;
+  while (!acquired) {
+    try {
+      writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+      acquired = true;
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? error.code
+          : null;
+      if (code !== "EEXIST") throw error;
+      if (isLockStale(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // Another waiter reclaimed the stale lock first.
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for wasm32-unknown-unknown target lock: ${lockPath}`,
+          { cause: error },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  try {
+    if (await hasWasm32Target(buildEnv)) return;
+    try {
+      await execFileAsync(
+        "rustup",
+        ["target", "add", "wasm32-unknown-unknown"],
+        {
+          cwd: ROOT,
+          env: buildEnv,
+        },
+      );
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? error.code
+          : null;
+      if (code !== "ENOENT") throw error;
+    }
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Already removed.
+    }
+  }
+}
+
 async function buildWasm(
   builds: readonly (typeof WASM_BUILDS)[number][],
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -247,6 +365,7 @@ async function buildWasm(
   const built = new Map<string, Buffer>();
   if (builds.length === 0) return built;
   const buildEnv = wasmBuildEnv(baseEnv);
+  await ensureWasmTargetInstalled(buildEnv);
   // Cargo serializes its own target-dir lock cleanly while wasm-bindgen and
   // wasm-opt run concurrently into disjoint output directories. Keep at most
   // 2 parallel wasm-pack workers so multi-threaded wasm-opt leaves CPU cores
