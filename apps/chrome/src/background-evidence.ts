@@ -45,6 +45,7 @@ export async function readEvidenceDocument(
   allowReceipt = false,
   allowDisclosure = false,
   identifierSource?: string,
+  legacyPaging?: boolean,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -800,7 +801,7 @@ export async function readEvidenceDocument(
       return { headings, links, unresolvedTarget };
     };
     const nextLabel =
-      /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
+      /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])(?:\s*(?:->|[›»→❯>▸➜]))?$/iu;
     const pageNumber = (text: string) => {
       const number = /^(?:(?:go to )?page )?([1-9]\d*)$/iu.exec(text);
       return number ? Number(number[1]) : undefined;
@@ -957,12 +958,23 @@ export async function readEvidenceDocument(
     // A filtered list can prove a hit or lead to the next page, but it
     // cannot establish a terminal miss. Do not retain search terms.
     const partialHistory = () => {
-      const restricted =
-        /^(?:orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu;
+      const restricted = (value: string | null) =>
+        /^(?:(?:\d[\d,]* )?orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu.test(
+          value
+            ?.trim()
+            .replace(/\s+/gu, " ")
+            .replace(/^showing /iu, "")
+            .replace(/(?:\s*\([\d,]+\))?\s*[.▾▼]?$/u, "") ?? "",
+        );
       for (const marker of container.querySelectorAll(
-        'select,input[type="search"],[role="searchbox"],[aria-pressed="true"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
+        'select,input[type="search"],[role="searchbox"],[aria-pressed="true"],[aria-selected="true"],[role="status"],[role="combobox"],[aria-haspopup],[role="button"],p,button,label,span:not(:has(*)),div:not(:has(*))',
       )) {
-        if (!(marker instanceof HTMLElement) || !activeMarker(marker)) continue;
+        if (
+          !(marker instanceof HTMLElement) ||
+          !activeMarker(marker) ||
+          marker.closest('[aria-selected="false"],[aria-pressed="false"]')
+        )
+          continue;
         if (marker instanceof HTMLInputElement) {
           if (marker.value.trim()) return true;
           continue;
@@ -970,7 +982,7 @@ export async function readEvidenceDocument(
         if (marker instanceof HTMLSelectElement) {
           if (
             [...marker.selectedOptions].some((option) =>
-              restricted.test(option.label.trim()),
+              restricted(option.label),
             )
           )
             return true;
@@ -980,17 +992,17 @@ export async function readEvidenceDocument(
         if (marker.matches('[role="searchbox"]') && label) return true;
         if (
           marker.matches(
-            '[aria-pressed="true"],[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
+            '[aria-pressed="true"],[aria-selected="true"],[role="combobox"],[aria-haspopup],[role="button"]',
           ) &&
           [
             label,
             marker.getAttribute("aria-label"),
             marker.getAttribute("aria-valuetext"),
-          ].some((value) => value && restricted.test(value.trim()))
+          ].some(restricted)
         )
           return true;
         if (
-          restricted.test(label) &&
+          restricted(label) &&
           /\b(?:orders?|past|last|previous|this)\b/iu.test(label)
         )
           return true;
@@ -1069,7 +1081,8 @@ export async function readEvidenceDocument(
       }
       if (!nextPageUrl && (laterPage || partialHistory()))
         return { kind: "refused", reason: "unavailable" };
-      if (unresolvedTarget || (amazon && !(target.history && nextPageUrl)))
+      // A single-page preview cannot establish the end of a history.
+      if (unresolvedTarget || (!target.history && !legacyPaging))
         return { kind: "refused", reason: "unavailable" };
       const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
         (element) =>

@@ -2340,6 +2340,10 @@ async function executeEvidenceClaim(
   if (!destination) return;
   const reportUrl = destination.href;
   const order = claim.target.kind === "missing_order" ? claim.target : null;
+  const legacyPaging =
+    !!order &&
+    !order.history &&
+    browserEvidenceDestination({ ...order, page: 2 }) !== null;
   const localProfile = async () =>
     (await orderHistoryProfiles(grantId)).find(
       (entry) =>
@@ -2860,6 +2864,7 @@ async function executeEvidenceClaim(
               allowReceipt,
               !expanded && active === false && attempt < reads - 1,
               parcelIdentifierSource,
+              legacyPaging,
             ],
           })
           .catch(() => []);

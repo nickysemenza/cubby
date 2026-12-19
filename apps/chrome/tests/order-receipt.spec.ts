@@ -38,6 +38,7 @@ async function read(
     repeated?: boolean;
     checkpoint?: boolean;
     enrolledNext?: boolean;
+    period?: string;
   } = {},
 ) {
   const amazon = options.retailer === "amazon";
@@ -57,6 +58,7 @@ async function read(
       <a href="${profile}${options.account ?? account}">Profile</a>
     </nav>
     <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
+      ${options.period ? `<select><option selected>${options.period}</option></select>` : ""}
       <a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>
       ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
       ${options.enrolledNext ? '<a rel="next" href="?page=2">Next</a>' : ""}
@@ -73,7 +75,7 @@ async function read(
       {
         kind: "missing_order",
         accountIdentityDigest: identity,
-        ...(options.enrolledNext && {
+        ...((options.enrolledNext || options.period) && {
           history: { origin, key: await sha256Hex(url) },
           vendorAccount: "VACCT-2ABC",
         }),
@@ -309,6 +311,18 @@ test("an enrolled index can continue through a visible next link on a known host
   });
 });
 
+test("an enrolled history distinguishes a selected period from all time", async ({
+  page,
+}) => {
+  const options = { retailer: "amazon", linkQuery: "0" } as const;
+  expect(
+    (await read(page, order, { ...options, period: "Past 3 months" })).result,
+  ).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(
+    (await read(page, order, { ...options, period: "All time" })).result,
+  ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+});
+
 test("a detail route still accepts its single explicit query key", async ({
   page,
 }) => {
@@ -368,6 +382,14 @@ test("reads an order path only with an independently printed matching number", a
     '<nav aria-label="Order pages"><span aria-current="page">1</span>' +
     controls +
     "</nav>";
+  expect(await observe(other + '<a href="?page=2">Next →</a>')).toMatchObject({
+    nextPageUrl: url + "?page=2",
+  });
+  for (const text of ["Next →", "Older orders →", "Load more ➜"])
+    expect(await observe(other + `<button>${text}</button>`)).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
   expect(
     await observe(numbered('<a href="?page=2">2</a><a href="?page=3">3</a>')),
   ).toMatchObject({
@@ -486,6 +508,12 @@ test("reads an order path only with an independently printed matching number", a
       empty,
     ).toMatchObject({ kind: "refused", reason: "unavailable" });
   for (const filter of [
+    "<p>23 orders placed in past 3 months</p>",
+    "<span>Showing 23 orders placed in past 3 months.</span>",
+    "<select hidden><option>All time</option></select><div>Past 3 months (23) ▾</div>",
+    '<span role="button" aria-haspopup="listbox">2025 (12)</span>',
+    '<span>23 orders placed in</span><span role="button" aria-haspopup="listbox">past 3 months</span>',
+    '<button aria-haspopup="listbox" aria-label="23 orders placed in past 3 months">Period</button>',
     '<input role="searchbox" aria-label="Order search" value="kettle">',
     '<button aria-pressed="true">Shipped</button>',
     '<button aria-haspopup="listbox" aria-label="Past 30 days">Period</button>',
