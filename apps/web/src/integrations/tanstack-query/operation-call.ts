@@ -1,8 +1,15 @@
+import {
+  isAbortError,
+  isReplayConflictError,
+  isUncertainOperationError,
+} from "~/lib/error-utils";
 import { parseOperationOutput, OperationError } from "~/lib/operation-error";
 import {
+  ATTEMPT_ACTOR_HEADER,
   isOperationEntity,
   operationDefinition,
   registeredOperationKind,
+  supportsSessionOperationReceipt,
   type OperationId,
 } from "~/lib/operation-observability";
 import {
@@ -22,6 +29,14 @@ import {
   type OperationTransportOptions,
   postOperation,
 } from "./browser-operation-transport";
+import {
+  acquireMutationAttempt,
+  embeddedInputIdempotencyKey,
+  getMutationAttemptActorScope,
+  isDryRunInput,
+  isKnownActorScope,
+  snapshotWirePayload,
+} from "./mutation-attempt";
 import { beginLocalWrite } from "./mutation-origin";
 import type { CubbyOperationMeta } from "./operation-meta";
 import {
@@ -105,12 +120,123 @@ async function observedStartCall<T>(options: {
   }
 }
 
+const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+const DEFAULT_UNCERTAIN_ACK_RETRY_DELAY_MS = 250;
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException("The operation was aborted.", "AbortError"),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function dispatchWithUncertainAckRecovery(options: {
+  dispatchOnce: () => Promise<OperationWireValue>;
+  attempt: Awaited<ReturnType<typeof acquireMutationAttempt>> | undefined;
+  canRetry: boolean;
+  isSameActor: () => boolean;
+  retryDelayMs: number;
+  signal: AbortSignal | undefined;
+}): Promise<OperationWireValue> {
+  const { dispatchOnce, attempt, canRetry, isSameActor, retryDelayMs, signal } =
+    options;
+  if (!isSameActor()) {
+    await attempt?.clear();
+    throw new OperationError({
+      code: "FORBIDDEN",
+      reason: "RUN_OPERATION_ACTOR_MISMATCH",
+      message:
+        "The active signed-in member changed before this mutation attempt could start.",
+    });
+  }
+  try {
+    const value = await dispatchOnce();
+    await attempt?.confirm();
+    return value;
+  } catch (error) {
+    if (isAbortError(error) || signal?.aborted) {
+      await attempt?.markUncertain();
+      throw error;
+    }
+    if (!isUncertainOperationError(error)) {
+      if (isReplayConflictError(error)) {
+        await attempt?.confirm();
+      } else {
+        await attempt?.clear();
+      }
+      throw error;
+    }
+    if (!canRetry || !isSameActor()) {
+      await attempt?.markUncertain();
+      throw error;
+    }
+    await attempt?.pauseForRetry();
+    try {
+      await sleepAbortable(retryDelayMs, signal);
+    } catch (abortError) {
+      await attempt?.markUncertain();
+      throw abortError;
+    }
+    if (!isSameActor()) {
+      await attempt?.markUncertain();
+      throw error;
+    }
+    await attempt?.noteRetry();
+    if (!isSameActor()) {
+      await attempt?.markUncertain();
+      throw error;
+    }
+    try {
+      const replayed = await dispatchOnce();
+      await attempt?.confirm();
+      return replayed;
+    } catch (replayError) {
+      // Once the first dispatch's outcome is uncertain, only RUN_OPERATION_REPLAY_CONFLICT
+      // proves the key cannot replay this request; retain "uncertain" on 401/403/426/5xx/network.
+      if (isReplayConflictError(replayError)) {
+        await attempt?.confirm();
+      } else {
+        await attempt?.markUncertain();
+      }
+      throw replayError;
+    }
+  }
+}
+
 export type OperationCallOptions = {
   /** Keep this read in its own Worker invocation while retaining shared admission. */
   batch?: boolean;
   signal?: AbortSignal;
   speculative?: boolean;
   consistency?: "strong";
+  /** Explicit Idempotency-Key header override for a mutating operation. */
+  idempotencyKey?: string;
+  /**
+   * Automatically check/replay a browser mutation once after an uncertain-ack
+   * failure using the exact same Idempotency-Key and payload (default `true`).
+   */
+  retryUncertainAck?: boolean;
+  /** Bounded delay before the single automatic uncertain-ack replay (default 250ms). */
+  uncertainAckRetryDelayMs?: number;
 };
 
 type StartDispatch = (
@@ -229,25 +355,95 @@ export function operationCall<Input, Output>(config: {
           call: async (headers) => {
             if (options?.consistency === "strong")
               headers.set(STRONG_READ_HEADER, "strong");
+            const effectiveKind =
+              config.kind ?? registeredOperationKind(config.operation);
+            const isMutation = effectiveKind === "mutation";
+            const dispatchInput =
+              isMutation && !config.dispatch ? snapshotWirePayload(data) : data;
+            const isDryRun = isDryRunInput(dispatchInput);
+            const receiptSupported =
+              isMutation &&
+              !isDryRun &&
+              supportsSessionOperationReceipt(config.operation);
+            const isClientDispatch =
+              !config.dispatch &&
+              (!import.meta.env.SSR ||
+                dispatchOverride !== null ||
+                typeof window !== "undefined");
+            const explicitKey = options?.idempotencyKey?.trim() || undefined;
+            const embeddedKey = receiptSupported
+              ? embeddedInputIdempotencyKey(config.operation, dispatchInput)
+              : undefined;
+            const boundActorScope = getMutationAttemptActorScope();
+            const shouldPersistAttempt =
+              receiptSupported &&
+              isClientDispatch &&
+              !explicitKey &&
+              !embeddedKey &&
+              !options?.signal?.aborted;
+
+            const attempt = shouldPersistAttempt
+              ? await acquireMutationAttempt(
+                  config.operation,
+                  dispatchInput,
+                  boundActorScope,
+                )
+              : undefined;
+            const idempotencyKey =
+              isMutation && !isDryRun && !config.dispatch
+                ? (explicitKey ??
+                  (receiptSupported
+                    ? (embeddedKey ?? attempt?.attemptId)
+                    : undefined))
+                : undefined;
+            if (idempotencyKey) {
+              headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
+            }
+            if (
+              isMutation &&
+              !isDryRun &&
+              !config.dispatch &&
+              isKnownActorScope(boundActorScope)
+            ) {
+              headers.set(ATTEMPT_ACTOR_HEADER, boundActorScope);
+            }
+
             const finish =
-              config.kind === "mutation" &&
-              typeof window !== "undefined" &&
-              !config.dispatch
+              isMutation && typeof window !== "undefined" && !config.dispatch
                 ? beginLocalWrite(headers)
                 : undefined;
-            try {
+
+            const dispatchAndUnwrap = async (): Promise<OperationWireValue> => {
               const result = config.dispatch
                 ? await config.dispatch(input, { signal: options?.signal })
-                : await dispatchStart(config.operation, data, {
+                : await dispatchStart(config.operation, dispatchInput, {
                     signal: options?.signal,
-                    headers,
+                    headers: new Headers(headers),
                     ...(options?.batch === false ? { batch: false } : {}),
                   });
-              const value = unwrapOperationResult(
+              return unwrapOperationResult(
                 config.operation,
                 result,
                 config.createError,
               );
+            };
+
+            try {
+              const value = await dispatchWithUncertainAckRecovery({
+                dispatchOnce: dispatchAndUnwrap,
+                attempt,
+                canRetry:
+                  receiptSupported &&
+                  Boolean(idempotencyKey) &&
+                  options?.retryUncertainAck !== false &&
+                  !config.dispatch,
+                isSameActor: () =>
+                  getMutationAttemptActorScope() === boundActorScope,
+                retryDelayMs:
+                  options?.uncertainAckRetryDelayMs ??
+                  DEFAULT_UNCERTAIN_ACK_RETRY_DELAY_MS,
+                signal: options?.signal,
+              });
               const parsed = await parseOperationOutput(config.operation, () =>
                 config.parse(value, input),
               );
@@ -256,6 +452,8 @@ export function operationCall<Input, Output>(config: {
             } catch (error) {
               finish?.();
               throw error;
+            } finally {
+              attempt?.release();
             }
           },
         });

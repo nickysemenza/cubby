@@ -14,13 +14,16 @@ import {
   describeErrorCauses,
   sentryEventUrl,
 } from "~/lib/error-diagnostics";
+import { isAbortError } from "~/lib/error-utils";
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import {
+  ATTEMPT_ACTOR_HEADER,
   isOperationEntity,
   type OperationDefinition,
   type OperationId,
   type OperationKind,
   operationDefinitionFor,
+  supportsSessionOperationReceipt,
 } from "~/lib/operation-observability";
 import type {
   PublicOperationError,
@@ -708,6 +711,121 @@ function runnerDefinition(
   return { id: operation.id, kind: operation.kind, registered: undefined };
 }
 
+function hasNonEmptyArray(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * Operations that verify or copy R2/external media outside any database
+ * transaction (`assertImageIoOutsideTransaction`) before opening their own
+ * write transaction must run `recordSessionOperation` with `external: true` so
+ * the receipt wrapper does not hold a PostgreSQL transaction open across I/O.
+ */
+export function operationStagesExternalMedia(
+  operation: string,
+  input: unknown,
+): boolean {
+  if (
+    operation === "recipe.upsertCookbook" ||
+    operation === "recipe.attachCookbookRecipePhoto"
+  ) {
+    return true;
+  }
+  if (!input || typeof input !== "object") return false;
+  const record = input as Record<string, unknown>;
+  if (operation === "recipe.saveAsVariant") {
+    const recipe = record.recipe;
+    return (
+      Boolean(recipe && typeof recipe === "object") &&
+      hasNonEmptyArray((recipe as Record<string, unknown>).pendingImageIds)
+    );
+  }
+  if (operation === "product.createWithInventory") {
+    const product = record.product;
+    return (
+      Boolean(product && typeof product === "object") &&
+      hasNonEmptyArray((product as Record<string, unknown>).pendingImageIds)
+    );
+  }
+  if (
+    operation === "entity.mutate" ||
+    operation === "entity.create" ||
+    operation === "entity.update"
+  ) {
+    const data = record.data;
+    if (
+      data &&
+      typeof data === "object" &&
+      hasNonEmptyArray((data as Record<string, unknown>).pendingImageIds)
+    ) {
+      return true;
+    }
+    if (Array.isArray(record.commands)) {
+      return record.commands.some((command) => {
+        if (!command || typeof command !== "object") return false;
+        const commandData = (command as Record<string, unknown>).data;
+        return (
+          Boolean(commandData && typeof commandData === "object") &&
+          hasNonEmptyArray(
+            (commandData as Record<string, unknown>).pendingImageIds,
+          )
+        );
+      });
+    }
+  }
+  return false;
+}
+
+function isExternalSessionWrite(
+  operationId: string,
+  optionsExternal: boolean | undefined,
+  input: unknown,
+): boolean {
+  return (
+    operationId !== "run.sweep" &&
+    operationId !== "run.startRepair" &&
+    (Boolean(optionsExternal) ||
+      /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
+        operationId,
+      ) ||
+      operationStagesExternalMedia(operationId, input))
+  );
+}
+
+function shouldWrapExternalFailureAsUncertain(
+  error: unknown,
+  operation: string,
+): boolean {
+  if (isAbortError(error)) return false;
+  const normalized = normalizeOperationError(error, "run", undefined, {
+    operation,
+    authenticated: true,
+  }).publicError;
+  return (
+    normalized.code === "INTERNAL_SERVER_ERROR" ||
+    normalized.code === "BAD_GATEWAY" ||
+    normalized.code === "SERVICE_UNAVAILABLE" ||
+    normalized.code === "GATEWAY_TIMEOUT"
+  );
+}
+
+function parseValidatedOutput<OutputSchema extends z.ZodType>(
+  outputSchema: OutputSchema,
+  value: unknown,
+  uncertainOnFailure: boolean,
+): z.output<OutputSchema> {
+  if (!uncertainOnFailure) return outputSchema.parse(value);
+  try {
+    return outputSchema.parse(value);
+  } catch (cause) {
+    throw createAppError(
+      "RUN_OPERATION_OUTCOME_UNCERTAIN",
+      "Read back the first operation before retrying.",
+      { cause },
+    );
+  }
+}
+
 export function createOperationExecutor(runtime: OperationExecutorRuntime) {
   const recordWrite = runtime.recordDatabaseWrite ?? recordDatabaseWrite;
   return async function executeOperation<
@@ -792,6 +910,17 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         noteRequestOperation(definition.id, state.entity);
         throwIfOperationAborted(options.request.signal);
 
+        const expectedActor = (
+          context.headers.get(ATTEMPT_ACTOR_HEADER) ??
+          options.request.headers.get(ATTEMPT_ACTOR_HEADER)
+        )?.trim();
+        if (expectedActor && expectedActor !== context.actorContext.userId) {
+          throw createAppError(
+            "RUN_OPERATION_ACTOR_MISMATCH",
+            "This mutation attempt belongs to a different signed-in member.",
+          );
+        }
+
         const headerKey =
           context.headers.get("idempotency-key") ??
           options.request.headers.get("idempotency-key");
@@ -822,10 +951,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           );
         const isSessionWrite =
           state.mutationStarted &&
-          // Health batches are idempotent by sample identity. Every retry must
-          // recheck the current installation and consent before acknowledging.
-          !definition.id.startsWith("health.") &&
-          !definition.id.startsWith("coaching.") &&
+          // Health and coaching batches manage idempotency by sample identity
+          // and must recheck live installation/consent before acknowledging.
+          supportsSessionOperationReceipt(definition.id) &&
           supplied !== null &&
           !context.actorContext.receiptRunId &&
           !principal.delegation;
@@ -863,6 +991,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 },
               )
             : run(context);
+        let replayedReceipt = false;
         const rawOutput = isSessionWrite
           ? await (async () => {
               const { recordSessionOperation } =
@@ -875,6 +1004,11 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 .max(200)
                 .parse(supplied);
               principal.responseHeaders.set("cubby-operation-id", operationId);
+              const externalSessionWrite = isExternalSessionWrite(
+                definition.id,
+                options.external,
+                input,
+              );
               return recordSessionOperation(
                 context.db,
                 context.actorContext,
@@ -882,22 +1016,38 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   operation: definition.id,
                   operationId,
                   input,
+                  onReplay: () => {
+                    replayedReceipt = true;
+                  },
                   // Sweeps and repairs call providers later. Starting them only files
                   // database work. Its Run and replay receipt commit together.
-                  external:
-                    definition.id !== "run.sweep" &&
-                    definition.id !== "run.startRepair" &&
-                    (!!options.external ||
-                      /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
-                        definition.id,
-                      )),
+                  external: externalSessionWrite,
                 },
                 async (database, receiptRunId) => {
-                  const output = await run({
-                    ...bindWriteContext(context, database),
-                    actorContext: { ...context.actorContext, receiptRunId },
-                  });
-                  outputSchema.parse(output);
+                  let output: z.input<OutputSchema>;
+                  try {
+                    output = await run({
+                      ...bindWriteContext(context, database),
+                      actorContext: { ...context.actorContext, receiptRunId },
+                    });
+                  } catch (cause) {
+                    if (
+                      externalSessionWrite &&
+                      shouldWrapExternalFailureAsUncertain(cause, definition.id)
+                    ) {
+                      throw createAppError(
+                        "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                        "Read back the first operation before retrying.",
+                        { cause },
+                      );
+                    }
+                    throw cause;
+                  }
+                  parseValidatedOutput(
+                    outputSchema,
+                    output,
+                    externalSessionWrite,
+                  );
                   return output;
                 },
               );
@@ -906,10 +1056,15 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "output";
-        const data = outputSchema.parse(rawOutput);
+        const data = parseValidatedOutput(
+          outputSchema,
+          rawOutput,
+          isSessionWrite,
+        );
         throwIfOperationAborted(options.request.signal);
         if (
           state.mutationStarted &&
+          !replayedReceipt &&
           mutationAffectsCalendarProjection(definition.id, input)
         ) {
           // Inside a delegated transaction the mark waits for the outer

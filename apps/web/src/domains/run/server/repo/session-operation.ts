@@ -49,6 +49,8 @@ export async function recordSessionOperation<T>(
     operationId: string;
     input: unknown;
     external: boolean;
+    /** Invoked when a completed prior receipt is returned instead of executing `effect`. */
+    onReplay?: () => void;
   },
   effect: (database: Database, receiptRunId: RunId) => Promise<T>,
 ): Promise<T> {
@@ -93,11 +95,24 @@ export async function recordSessionOperation<T>(
           "RUN_OPERATION_OUTCOME_UNCERTAIN",
           "Read back the first operation before retrying.",
         );
+      options.onReplay?.();
       // SAFETY: the same actor, operation and canonical input own the saved result.
       return prior.result as T;
     }
     const output = await effect(database, key.runId);
-    await completeOperation(q, key, output);
+    if (options.external) {
+      try {
+        await completeOperation(q, key, output);
+      } catch (cause) {
+        throw createAppError(
+          "RUN_OPERATION_OUTCOME_UNCERTAIN",
+          "Read back the first operation before retrying.",
+          { cause },
+        );
+      }
+    } else {
+      await completeOperation(q, key, output);
+    }
     return output;
   };
   return options.external ? execute(db) : withTransactionDatabase(db, execute);

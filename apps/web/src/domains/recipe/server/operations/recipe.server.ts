@@ -352,7 +352,10 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     });
     const saved = await readRecipeById(context.db, id);
     if (!saved)
-      throw createAppError("RECIPE_NOT_FOUND", "Saved variant not found");
+      throw createAppError(
+        "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        "Saved variant could not be read back; read back before retrying.",
+      );
     const [row] = await publicFieldEnvelopeRows({
       db: context.db,
       entity: "recipe",

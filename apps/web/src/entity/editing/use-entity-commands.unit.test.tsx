@@ -1,13 +1,14 @@
 import { productOut as productTopLevelOut } from "@cubby/schemas/entities/product";
 import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { testShortcode } from "@cubby/schemas/testing";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
+import { UNCERTAIN_SAVE_MESSAGE, getAppErrorDetails } from "~/lib/error-utils";
 import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
@@ -16,6 +17,7 @@ import {
   createEntityMutationPort,
   useEntityCommands,
 } from "./use-entity-commands";
+import { useEntityEditSession } from "./use-entity-edit-session";
 
 function refusalPort(error: OperationError) {
   const mutation = entityMutation.mutate.withTransport(async () => {
@@ -155,5 +157,128 @@ describe("useEntityCommands structured refusals", () => {
     ).toEqual([
       { message: "The operation could not be completed", source: "server" },
     ]);
+  });
+
+  it("explains uncertain-ack failures clearly across transport and receipt errors", async () => {
+    const uncertainReceipt = new OperationError({
+      code: "CONFLICT",
+      reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+      message: "Read back the first operation before retrying.",
+    });
+    expect(getAppErrorDetails(uncertainReceipt).message).toBe(
+      UNCERTAIN_SAVE_MESSAGE,
+    );
+
+    for (const error of [
+      uncertainReceipt,
+      new OperationError({
+        code: "NETWORK_ERROR",
+        message: "Failed to fetch",
+      }),
+      new OperationError({
+        code: "INVALID_TRANSPORT_RESPONSE",
+        message: "entity.mutate returned an invalid response (HTTP 502)",
+      }),
+      new OperationError({
+        code: "INTERNAL_SERVER_ERROR",
+        reason: "MCP_TOOL_DEADLINE_EXCEEDED",
+        message: "Abandoned after its deadline",
+      }),
+      new OperationError({
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable",
+      }),
+    ]) {
+      expect(await removeAndReadIssues(error)).toEqual([
+        { message: UNCERTAIN_SAVE_MESSAGE, source: "server" },
+      ]);
+    }
+  });
+
+  it("preserves draft values on uncertain ack so the user can retry safely or edit", async () => {
+    const harness = createBrowserTestHarness();
+    const BrowserWrapper = harness.wrapper;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <BrowserWrapper>{children}</BrowserWrapper>
+    );
+    const id = testShortcode("product", "PRD-4K7M");
+    const originalRecord = mock(productTopLevelOut, {
+      seed: 42,
+      overrides: {
+        id,
+        name: "Original Product",
+        externalIds: [],
+      },
+    });
+    const submittedNames: string[] = [];
+    let shouldFailUncertain = true;
+
+    const mutation = entityMutation.mutate.withTransport(async ({ input }) => {
+      if (input.action === "update" && input.entity === "product") {
+        submittedNames.push(input.data.name ?? "");
+      }
+      if (shouldFailUncertain) {
+        throw new OperationError({
+          code: "CONFLICT",
+          reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+          message: "Read back the first operation before retrying.",
+        });
+      }
+      const nextName =
+        input.action === "update" && input.entity === "product"
+          ? (input.data.name ?? originalRecord.name)
+          : originalRecord.name;
+      return entityBrowserMutationResultSchema.parse({
+        action: "update",
+        entity: "product",
+        item: { id, name: nextName },
+        appliedFields: ["name"],
+        sideEffects: {},
+      });
+    });
+    const transport: EntityMutationTransport = {
+      execute: async (command) =>
+        await mutation.forEntity(command.entity).call(command),
+    };
+    const mutationPort = createEntityMutationPort(transport);
+
+    const { result, unmount } = renderHook(
+      () =>
+        useEntityEditSession(
+          {
+            entity: "product",
+            operation: "update",
+            intent: "full",
+            surface: "dialog",
+            record: originalRecord,
+          },
+          { mutationPort },
+        ),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.set("name", "Draft Edited Name");
+    });
+
+    const firstOutcome = await act(async () => await result.current.submit());
+    expect(firstOutcome).toEqual({
+      ok: false,
+      issues: [{ message: UNCERTAIN_SAVE_MESSAGE, source: "server" }],
+    });
+    // Draft stays intact and dirty — never reset on uncertain ack.
+    expect(result.current.form.getValues("name")).toBe("Draft Edited Name");
+    expect(result.current.form.formState.dirtyFields).toMatchObject({
+      name: true,
+    });
+
+    // Safe retry submits the exact same preserved draft.
+    shouldFailUncertain = false;
+    const retryOutcome = await act(async () => await result.current.submit());
+    expect(retryOutcome).toMatchObject({ ok: true, id, changed: true });
+    expect(submittedNames).toEqual(["Draft Edited Name", "Draft Edited Name"]);
+
+    unmount();
+    harness.dispose();
   });
 });

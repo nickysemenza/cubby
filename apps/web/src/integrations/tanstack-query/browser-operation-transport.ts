@@ -8,6 +8,7 @@ import {
   describeErrorCauses,
   type ErrorDiagnostics,
 } from "~/lib/error-diagnostics";
+import { isAbortError, isFetchNetworkTypeError } from "~/lib/error-utils";
 import { OperationError } from "~/lib/operation-error";
 import {
   OPERATION_TRACE_HEADERS,
@@ -133,10 +134,14 @@ async function send(
   try {
     response = await fetchImpl(url, init);
   } catch (error) {
-    if (init.signal?.aborted) throw error;
+    if (init.signal?.aborted || isAbortError(error)) throw error;
+    const isClientInputTypeError =
+      error instanceof TypeError && !isFetchNetworkTypeError(error);
     throw new OperationError(
       {
-        code: "NETWORK_ERROR",
+        code: isClientInputTypeError
+          ? "TRANSPORT_INPUT_ERROR"
+          : "NETWORK_ERROR",
         message: error instanceof Error ? error.message : String(error),
         diagnostics: {
           origin: "server",
@@ -167,7 +172,7 @@ async function readResult(
     if (response.ok) return operationResultSchema.parse(json);
     return { ok: false, error: publicOperationErrorSchema.parse(json) };
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || isAbortError(error)) throw error;
     throw protocolFailure(response, operation, started, body, error);
   }
 }

@@ -66,6 +66,24 @@ export const registeredOperationKind = <Id extends OperationId>(
   operation: Id,
 ): RegisteredOperationKind<Id> => OPERATIONS[operation].kind;
 
+/**
+ * Header carrying the browser's bound user id for a persisted mutation attempt,
+ * so the server refuses a replay if the browser session cookie switched actors.
+ */
+export const ATTEMPT_ACTOR_HEADER = "x-cubby-attempt-actor";
+
+/**
+ * Whether `executeOperation` records a generic `Idempotency-Key` receipt in
+ * `recordSessionOperation` for this operation. Health and coaching mutations
+ * enforce domain-level sample identity and must recheck live consent/state
+ * instead of replaying a generic session receipt.
+ */
+export function supportsSessionOperationReceipt(operation: string): boolean {
+  const definition = operationDefinitionFor(operation);
+  if (definition && definition.kind !== "mutation") return false;
+  return !operation.startsWith("health.") && !operation.startsWith("coaching.");
+}
+
 export const isOperationEntity = (
   operation: OperationId,
   value: string | null | undefined,

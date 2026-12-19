@@ -1,8 +1,17 @@
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useCallback, useEffect, useState } from "react";
 
+import {
+  formatUncertainSaveMessage,
+  getAppErrorDetails,
+  isUncertainOperationError,
+} from "~/lib/error-utils";
+
 import type { EntityEditResultFor } from "./intent-types";
-import type { EditableEntity, EntityEditMutationData } from "./types";
+import type {
+  EditableEntity,
+  EntityEditMutationData,
+  EntityMutationPort,
+} from "./types";
 import { useEntityCommands } from "./use-entity-commands";
 
 export interface EntityDetailUpdateInput<E extends EditableEntity> {
@@ -28,12 +37,17 @@ export function useEntityDetailController<
   entity,
   entityId,
   onSuccess,
+  mutationPort,
 }: {
   entity: E;
   entityId: string;
   onSuccess?: (result: EntityEditResultFor<E>) => void;
+  mutationPort?: EntityMutationPort;
 }): EntityDetailController<TData> {
-  const commands = useEntityCommands(entity);
+  const commands = useEntityCommands(
+    entity,
+    mutationPort ? { mutationPort } : undefined,
+  );
   const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -61,7 +75,13 @@ export function useEntityDetailController<
           setIsEditing(false);
           onSuccess?.(execution.result);
         })
-        .catch((cause: unknown) => setError(getErrorMessage(cause)));
+        .catch((cause: unknown) =>
+          setError(
+            isUncertainOperationError(cause)
+              ? formatUncertainSaveMessage()
+              : getAppErrorDetails(cause).message,
+          ),
+        );
     },
     [commands, entity, entityId, onSuccess],
   );

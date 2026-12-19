@@ -16,6 +16,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import {
   createOperationExecutor,
   normalizeOperationError,
+  operationStagesExternalMedia,
   type OperationExecutorRuntime,
 } from "./operation.server";
 
@@ -748,4 +749,67 @@ it.each([
   expect(result.publicError.code).toBe("INTERNAL_SERVER_ERROR");
   expect(result.observedError).toEqual(result.publicError);
   expect(JSON.stringify(result)).not.toContain(sentinel);
+});
+
+describe("operationStagesExternalMedia", () => {
+  it("marks operations that stage R2 or external media before opening their write transaction", () => {
+    expect(operationStagesExternalMedia("recipe.upsertCookbook", {})).toBe(
+      true,
+    );
+    expect(
+      operationStagesExternalMedia("recipe.attachCookbookRecipePhoto", {}),
+    ).toBe(true);
+    expect(
+      operationStagesExternalMedia("recipe.saveAsVariant", {
+        recipe: { pendingImageIds: ["IMG-00001"] },
+      }),
+    ).toBe(true);
+    expect(
+      operationStagesExternalMedia("recipe.saveAsVariant", {
+        recipe: { pendingImageIds: [] },
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("recipe.saveAsVariant", {
+        pendingImageIds: ["IMG-00001"],
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("product.createWithInventory", {
+        product: { pendingImageIds: ["IMG-00001"] },
+      }),
+    ).toBe(true);
+    expect(
+      operationStagesExternalMedia("product.createWithInventory", {
+        product: { pendingImageIds: [] },
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("entity.mutate", {
+        action: "create",
+        entity: "product",
+        data: { name: "Shirt", pendingImageIds: ["IMG-00001"] },
+      }),
+    ).toBe(true);
+    expect(
+      operationStagesExternalMedia("entity.mutate", {
+        action: "create",
+        entity: "product",
+        data: { name: "Shirt", pendingImageIds: [] },
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("entity.mutate", {
+        action: "update",
+        entity: "purchase",
+        id: "PUR-00001",
+        data: { notes: "plain text" },
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("entity.create", {
+        commands: [{ data: { pendingImageIds: ["IMG-00001"] } }],
+      }),
+    ).toBe(true);
+  });
 });

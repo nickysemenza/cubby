@@ -337,4 +337,33 @@ describe("browser operation transport", () => {
     ]);
     expect(sent.filter((body) => !body.batch)).toHaveLength(2);
   });
+
+  it("propagates unsignalled AbortError without wrapping it as NETWORK_ERROR or INVALID_TRANSPORT_RESPONSE", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new DOMException("Navigation aborted fetch", "AbortError");
+      }),
+    );
+    await expect(
+      dispatchBrowserOperation("entity.mutate", {}, transport()),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        url: "/api/operations/entity.mutate",
+        headers: new Headers(),
+        text: async () => {
+          throw new DOMException("Body stream aborted", "AbortError");
+        },
+      })),
+    );
+    await expect(
+      dispatchBrowserOperation("entity.mutate", {}, transport()),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
 });

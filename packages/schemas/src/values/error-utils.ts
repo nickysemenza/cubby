@@ -274,6 +274,8 @@ export const AppErrors = {
   // A replay id belongs to its exact stored request; a changed request needs a new id.
   RUN_OPERATION_REPLAY_CONFLICT: "CONFLICT",
   RUN_OPERATION_OUTCOME_UNCERTAIN: "CONFLICT",
+  // A mutation attempt bound to one signed-in user arrived under a different user's session.
+  RUN_OPERATION_ACTOR_MISMATCH: "FORBIDDEN",
   // A Run control action or Run write its current status or coordinator
   // generation refuses (cancel an ended Run, import into a fenced Run, an
   // attempt from a superseded generation); the message names the status.
