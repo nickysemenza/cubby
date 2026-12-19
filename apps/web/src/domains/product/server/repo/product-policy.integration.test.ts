@@ -327,4 +327,44 @@ describe("not_allowed product expectation", () => {
       ),
     ).rejects.toThrow(/does not allow/i);
   });
+
+  it("refuses moving an Ingredient-linked Product to a non-food category instead of silently keeping Food", async () => {
+    const [existingFood] = await getDb(ctx.db)
+      .select({ id: productCategory.id })
+      .from(productCategory)
+      .where(eq(productCategory.feature, "food"))
+      .limit(1);
+    const foodRoot =
+      existingFood ??
+      (await insertWithShortcode(ctx.db, "productCategory", {
+        name: `Example food ${crypto.randomUUID()}`,
+        feature: "food",
+      }));
+    const foodChild = await insertWithShortcode(ctx.db, "productCategory", {
+      name: `Example pantry ${crypto.randomUUID()}`,
+      parentId: foodRoot.id,
+    });
+    const supplements = await insertWithShortcode(ctx.db, "productCategory", {
+      name: `Example supplements ${crypto.randomUUID()}`,
+    });
+    const ingredient = await insertWithShortcode(ctx.db, "ingredient", {
+      name: `Example protein powder ${crypto.randomUUID()}`,
+    });
+    const powder = await insertWithShortcode(ctx.db, "product", {
+      name: `Example whey isolate ${crypto.randomUUID()}`,
+      brandId: null,
+      categoryId: foodRoot.id,
+      ingredientId: ingredient.id,
+    });
+
+    await expect(
+      updateThroughKernel(ctx.db, ctx.actor, "product", powder.shortcode, {
+        categoryId: supplements.shortcode,
+      }),
+    ).rejects.toThrow(/conflicts with its identity evidence/i);
+
+    await updateThroughKernel(ctx.db, ctx.actor, "product", powder.shortcode, {
+      categoryId: foodChild.shortcode,
+    });
+  });
 });

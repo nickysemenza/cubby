@@ -221,12 +221,47 @@ const purchaseCategoryInputSql = (
   return sql`${column(category, "id")}=${value} AND ${eligible} AND ${column(category, "deletedAt")} IS NULL`;
 };
 
-/** The input category of the joined Purchase `purchase`, or null. */
+/**
+ * The fallback category of a joined Purchase with no eligible principal items:
+ * first its own non-source category, else its Vendor's default when the Vendor
+ * classifies non-product orders (`single_category`, `food_retail`, `restaurant`,
+ * `coffee_shop`).
+ */
 export const purchaseDefaultSpendingCategorySql = (
   purchase: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
-): SQL =>
-  sql`(SELECT fallback_category.id FROM ${spendingCategoryCatalogSql(draft)} fallback_category WHERE ${purchaseCategoryInputSql(purchase, "fallback_category", draft)})`;
+): SQL => {
+  const categoryCatalog = spendingCategoryCatalogSql(draft);
+  const vendorProfile = projectedValue(
+    "fallback_vendor",
+    "spendingProfile",
+    draft?.vendors,
+  );
+  const vendorTarget = redirectedCategory(
+    projectedValue(
+      "fallback_vendor",
+      "defaultSpendingCategoryId",
+      draft?.vendors,
+    ),
+    draft,
+  );
+  return sql`COALESCE(
+    (SELECT fallback_category.id FROM ${categoryCatalog} fallback_category WHERE ${purchaseCategoryInputSql(purchase, "fallback_category", draft)}),
+    (SELECT vendor_category.id
+      FROM "Vendor" fallback_vendor
+      JOIN ${categoryCatalog} vendor_category
+        ON vendor_category.id = ${vendorTarget} AND ${notDeleted("vendor_category")}
+      WHERE fallback_vendor.id = ${column(purchase, "vendorId")}
+        AND ${notDeleted("fallback_vendor")}
+        AND ${vendorProfile} IN (
+          ${sqlEnumConstant(vendorSpendingProfile, vendorSpendingProfile.enum.single_category)},
+          ${foodRetail},
+          ${restaurantProfile},
+          ${coffeeShopProfile}
+        )
+    )
+  )`;
+};
 
 /** Stored Purchase defaults are inputs; derived Purchase summaries never are. */
 function expenseSpendingCategoryChoiceSql(

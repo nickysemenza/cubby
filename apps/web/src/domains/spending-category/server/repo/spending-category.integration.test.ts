@@ -370,6 +370,47 @@ describe("spending category merge", () => {
       .where(eq(spendingCategory.id, groceries.id));
     expect(loser?.deletedAt).toBeNull();
   });
+
+  it("detaches hidden legacy FinancialTransaction category links when deleting a drained category", async () => {
+    const legacy = await category("Synthetic legacy bucket");
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: `Synthetic delete owner ${crypto.randomUUID()}`,
+      kind: "member",
+    });
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic delete account",
+      identity: { kind: "cash" },
+      ledgerPartyId: owner.id,
+    });
+    const tx = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(25),
+      postedDate: "2026-09-04",
+      merchant: "Synthetic legacy shop",
+      spendingCategoryId: legacy.id,
+    });
+
+    await executeEntity(context(), {
+      action: "delete",
+      entity: "spendingCategory",
+      ids: [legacy.shortcode],
+    });
+
+    const db = unwrapDb(ctx.db);
+    const [deletedCategory] = await db
+      .select({ deletedAt: spendingCategory.deletedAt })
+      .from(spendingCategory)
+      .where(eq(spendingCategory.id, legacy.id));
+    expect(deletedCategory?.deletedAt).not.toBeNull();
+
+    const [detachedTx] = await db
+      .select({ spendingCategoryId: financialTransaction.spendingCategoryId })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, tx.id));
+    expect(detachedTx?.spendingCategoryId).toBeNull();
+  });
 });
 
 // Failure: stock-tracking decisions change without an audit trail because the

@@ -2125,12 +2125,10 @@ export async function updateProduct<TOutput>(
           hasIsbn: externalIdsContainIsbn(resultingExternalIds),
         })
       : null;
-    if (impliedFeature !== null) {
+    if (impliedFeature !== null && data.categoryId === undefined) {
       updateData.categoryId = await resolveProductCategory(
         tx,
-        updateData.categoryId === undefined
-          ? beforeProduct.categoryId
-          : updateData.categoryId,
+        beforeProduct.categoryId,
         impliedFeature,
       );
     }
