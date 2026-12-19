@@ -14355,11 +14355,27 @@ async function handleOrderCancellation(
       .where(and(eq(shipment.purchaseId, existingRow.id), notDeleted(shipment)))
       .limit(1),
     q
-      .select()
+      .select({ field: decision.field, slot: decision.slot })
       .from(decision)
+      // The audit log keeps superseded assignments. Only a current release
+      // by the same member lifts that slot's hold. Keep explicit blanks,
+      // other channels and decisions with unknown authors protected.
+      .leftJoin(
+        decisionCurrentState,
+        and(
+          eq(decisionCurrentState.subject, decision.subject),
+          eq(decisionCurrentState.channel, decision.channel),
+          eq(decisionCurrentState.slot, decision.slot),
+          eq(decisionCurrentState.channel, "assignment"),
+          eq(decisionCurrentState.kind, "release"),
+          eq(decisionCurrentState.actorKind, "member"),
+          eq(decisionCurrentState.actorId, decision.actorId),
+        ),
+      )
       .where(
         and(
           eq(decision.actorKind, "member"),
+          isNull(decisionCurrentState.decisionId),
           inArray(decision.subject, [
             `purchase:${existingRow.id}`,
             ...existingExpenses.map((e) => `expense:${e.id}`),

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  userId,
+} from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -714,6 +718,100 @@ describe("order source retraction and revision", () => {
       expect(await w.state()).toEqual(expected);
       await w.converge();
       expect(await w.state()).toEqual(expected);
+    },
+  );
+
+  async function cancellationWithAssignment(
+    scenario:
+      | "release"
+      | "expense release"
+      | "none"
+      | "reassert"
+      | "other field"
+      | "other expense hold"
+      | "system release"
+      | "other member",
+  ) {
+    const w = await world(null);
+    await w.mail("confirm", confirmation);
+    const { purchases, expenses } = await w.state();
+    const expenseSlot = {
+      channel: "assignment" as const,
+      subject: `expense:${expenses[0]!.id}`,
+      field: "notes",
+    };
+    const slot =
+      scenario === "expense release"
+        ? expenseSlot
+        : {
+            channel: "assignment" as const,
+            subject: `purchase:${purchases[0]!.id}`,
+            field: "statedTotal",
+          };
+    const pin = {
+      ...slot,
+      kind: "set" as const,
+      value: scenario === "expense release" ? "Synthetic note" : "4000",
+    };
+    await appendDecisionFixtures(ctx.db, ctx.actor, [pin]);
+    if (scenario === "other expense hold")
+      await appendDecisionFixtures(ctx.db, ctx.actor, [
+        { ...expenseSlot, kind: "set", value: "Keep" },
+      ]);
+    await appendDecisionFixtures(
+      ctx.db,
+      scenario === "system release"
+        ? { ...ctx.actor, channel: "system" }
+        : scenario === "other member"
+          ? {
+              ...ctx.actor,
+              userId: userId.parse("synthetic-other-member"),
+            }
+          : ctx.actor,
+      [
+        {
+          ...slot,
+          field: scenario === "other field" ? "notes" : slot.field,
+          kind: scenario === "none" ? "none" : "release",
+        },
+      ],
+    );
+    if (scenario === "reassert")
+      await appendDecisionFixtures(ctx.db, ctx.actor, [pin]);
+    const before = await w.state();
+    const result = await w.mail("cancel", cancellation);
+    const after = await w.state();
+    return { w, before, result, after };
+  }
+
+  it.each([
+    "none",
+    "reassert",
+    "other field",
+    "other expense hold",
+    "system release",
+    "other member",
+  ] as const)(
+    "keeps the member hold on cancellation (%s)",
+    async (scenario) => {
+      const { before, result, after } =
+        await cancellationWithAssignment(scenario);
+      expect(result?.outcome).toBe("conflict");
+      expect(after).toEqual(before);
+    },
+  );
+
+  it.each(["release", "expense release"] as const)(
+    "cancels once after the original member releases the assignment (%s)",
+    async (scenario) => {
+      const { w, before, after } = await cancellationWithAssignment(scenario);
+      expect(after.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+      expect(after.purchases[0]?.id).toBe(before.purchases[0]?.id);
+      expect(
+        after.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+      ).toBe(0n);
+      await w.converge();
+      expect(await w.state()).toEqual(after);
     },
   );
 
