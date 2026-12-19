@@ -1361,6 +1361,59 @@ describe("non-agent host service authority", () => {
     expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
+  const trackedBox = async (
+    purchaseCode: NonNullable<
+      Parameters<typeof recordShipmentEvidence>[1]["purchaseId"]
+    >,
+    trackingNumber: string,
+    day = "2026-01-03",
+  ) => {
+    const { shipmentIds } = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/" + trackingNumber,
+          externalKey: trackingNumber,
+          capturedAt: day + "T19:00:00Z",
+          content: "Synthetic tracking evidence",
+        },
+        purchaseId: purchaseCode,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: trackingNumber,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: null,
+            trackingNumber,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "pickup",
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: day },
+                rawStatus: "Picked up",
+                location: null,
+                carrierId: null,
+                carrierName: null,
+                trackingNumber,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(shipment)
+      .where(eq(shipment.shortcode, shipmentIds[0]!));
+    return row!;
+  };
+
   async function parcelFixture(
     orderUrl: string,
     mode: "repair" | "investigate" = "investigate",
@@ -1413,52 +1466,8 @@ describe("non-agent host service authority", () => {
     }
     const green = await line("Pine cup green", 2);
     const blue = await line("Pine cup blue", 2);
-    const box = async (trackingNumber: string, day = "2026-01-03") => {
-      const { shipmentIds } = await recordShipmentEvidence(
-        ctx.db,
-        {
-          source: {
-            kind: "tracking_page",
-            url: "https://tracking.example/" + trackingNumber,
-            externalKey: trackingNumber,
-            capturedAt: day + "T19:00:00Z",
-            content: "Synthetic tracking evidence",
-          },
-          purchaseId: order.shortcode,
-          shipments: [
-            {
-              shipmentId: null,
-              sourceShipmentKey: trackingNumber,
-              distinctPackageEvidence: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber,
-              extraTrackingNumbers: [],
-              purpose: "incoming",
-              observations: [
-                {
-                  sourceEventKey: "pickup",
-                  kind: "carrier_possession",
-                  timeBasis: "stated_event",
-                  time: { kind: "date", value: day },
-                  rawStatus: "Picked up",
-                  location: null,
-                  carrierId: null,
-                  carrierName: null,
-                  trackingNumber,
-                },
-              ],
-            },
-          ],
-        },
-        ctx.actor,
-      );
-      const [row] = await db
-        .select()
-        .from(shipment)
-        .where(eq(shipment.shortcode, shipmentIds[0]!));
-      return row!;
-    };
+    const box = (number: string, day?: string) =>
+      trackedBox(order.shortcode, number, day);
     const sibling = await box("TESTTRACKB", "2026-07-03");
     const target = await box("TESTTRACKA");
     const invoke = memberClient();
@@ -3720,6 +3729,79 @@ describe("non-agent host service authority", () => {
       },
       posted,
     ]);
+    const parcel = await trackedBox(
+      standalone.shortcode,
+      "SYNTRACK001",
+      "2026-10-06",
+    );
+    const detail = async (
+      number: string,
+      tracking: string,
+      dispatch = generation,
+    ) => {
+      const url = "https://store.example/orders/" + number;
+      await db.insert(browserAgentCommand).values({
+        runId: owned.id,
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        generation: dispatch,
+        piTaskId: number,
+        kind: "read",
+        url,
+        expectedHost: "store.example",
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60000),
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: new URL(url).origin,
+          title: "Order",
+          kind: "order",
+          headings: [],
+          text: "Order #" + number + "\nTracking " + tracking,
+          tables: [],
+          identifiers: {},
+          links: [],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      });
+    };
+    await detail("70001", "SYNTRACK0019");
+    await detail("70002", "SYNTRACK001", crypto.randomUUID());
+    const cost = {
+      purchaseShortcode: standalone.shortcode,
+      purchaseDate: "2026-10-05",
+      expenseUsd: 22,
+    };
+    expect((await read()).unassignedBookings).toEqual([cost, posted]);
+    await detail("70003", "SYNTRACK001");
+    expect((await read()).unassignedBookings).toEqual([
+      { ...cost, parcelOrderIds: ["70003"] },
+      posted,
+    ]);
+    await db
+      .update(shipment)
+      .set({
+        trackingNumber: "SECONDLEG",
+        extraTrackingNumbers: [
+          { trackingNumber: "SYNTRACK001", carrierId: null, carrierName: null },
+        ],
+      })
+      .where(eq(shipment.id, parcel.id));
+    await detail("70004", "SECONDLEG");
+    expect((await read()).unassignedBookings).toEqual([
+      { ...cost, parcelOrderIds: ["70003", "70004"] },
+      posted,
+    ]);
+    await db
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.id, parcel.id));
+    expect((await read()).unassignedBookings).toEqual([cost, posted]);
     await addLine(standalone.id);
     expect((await read()).unassignedBookings).toEqual([posted]);
     // The buyer can see their own expense without seeing the other payer's charge.

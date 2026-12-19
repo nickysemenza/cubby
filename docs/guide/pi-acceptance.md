@@ -664,6 +664,14 @@ again before undo. PostgreSQL tests cover a changed Vendor, a later
 Mail event and an independent note edit. Live repair and undo remain
 unverified.
 
+A date and amount can suggest an existing booking without identifying it.
+For a synthetic unassigned purchase, compare incoming parcel numbers with
+complete store details from the same Run generation. Check exact boundaries,
+handoff numbers and a shared parcel. Report every overlap for review without
+adding a write target or assuming who paid. A return shipment or stale
+observation must not supply the match. Confirm in a live investigation that
+Pi revisits the evidence after opening the store details.
+
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact
 commit and guidance on comparing printed variants, Luna reused both

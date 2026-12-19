@@ -153,7 +153,11 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        incomplete, report the remaining work and never infer absence.
        - Before reporting a missing order, compare the history and detail with
          unassignedBookings from the unfiltered reconciliation scan, including
-         evidence continuations. Compare the date and amount. postedUsd is a
+         evidence continuations. After visiting missing order details, refresh
+         the unfiltered scan if there were unassigned bookings. parcelOrderIds
+         lists observed orders printing a matching incoming tracking number.
+         Report overlaps and conflicts alongside date and amount. A parcel can
+         cover multiple orders and cannot establish payment. postedUsd is a
          verified posting. expenseUsd is only a recorded cost and cannot prove
          payment or identify the payer. Report plausible candidates by shortcode for
          review instead of offering an import. Never infer a match from amount

@@ -127,6 +127,31 @@ function documentOrder(page: BrowserCommandObservation) {
   };
 }
 
+// Review hint only. A parcel can be reused or carry several orders.
+export function observedParcelOrders(
+  pages: readonly BrowserCommandObservation[],
+) {
+  return pages.flatMap((page) => {
+    if (
+      page.kind !== "order" ||
+      page.truncated ||
+      page.incomplete ||
+      page.challenge.detected ||
+      page.url !== page.finalUrl
+    )
+      return [];
+    const key = documentOrder(page)?.key;
+    const url = verifiedPageUrl(page.finalUrl);
+    if (
+      !key ||
+      !url ||
+      !supportsOrderFinding(pages, url, { orderId: key }, "complete_detail")
+    )
+      return [];
+    return [{ key, text: page.text }];
+  });
+}
+
 // A history row binds an ID to a particular link on that page. A scoped
 // date needs independent evidence on the matching order detail itself.
 export function supportsOrderFinding(
