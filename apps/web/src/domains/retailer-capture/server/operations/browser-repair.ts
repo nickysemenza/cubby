@@ -192,10 +192,12 @@ import {
 import { repairLabel } from "../policy/captured-label";
 import {
   observedParcelOrders,
+  reviewOrderPayments,
   supportsOrderFinding,
 } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
+import { reviewedFindings } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -3801,6 +3803,10 @@ export async function saveBrowserRepairProposal(
   );
   const boundProposal = {
     ...input.proposal,
+    findings: reviewOrderPayments(
+      input.proposal.findings,
+      observedEvidence.observations,
+    ),
     ...(Object.keys(stagedMediaDigests).length > 0
       ? { stagedMediaDigests }
       : { stagedMediaDigests: undefined }),
@@ -8013,6 +8019,7 @@ export async function readBrowserRunStatusForGrant(
       q
         .select({
           id: browserRepairProposal.id,
+          generation: browserRepairProposal.generation,
           status: browserRepairProposal.status,
           proposal: browserRepairProposal.proposal,
           applyResult: browserRepairProposal.applyResult,
@@ -8195,7 +8202,14 @@ export async function readBrowserRunStatusForGrant(
           decisionSource: latestProposal.applyResult?.decisionSource ?? null,
           pendingReviewActionIds,
           actions: proposalActions,
-          findings: latestProposal.proposal.findings.map((finding) => ({
+          findings: (
+            await reviewedFindings(
+              db,
+              row.id,
+              latestProposal.generation,
+              latestProposal.proposal.findings,
+            )
+          ).map((finding) => ({
             id: finding.id,
             severity: finding.severity,
             title: finding.title,

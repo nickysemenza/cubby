@@ -1,6 +1,7 @@
 import {
   browserCaptureMs,
   type BrowserLiveState,
+  type BrowserRepairProposalPayload,
 } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -19,6 +20,7 @@ import { image as imageTable } from "~/server/db/schema";
 
 import { browserPageReference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
+import { reviewOrderPayments } from "../policy/order-finding";
 
 /**
  * Overlays live PostgreSQL proposal state (Undo, status transitions),
@@ -74,6 +76,7 @@ export async function overlayLiveBrowserRepairState(
         .select({
           id: browserRepairProposal.id,
           piTaskId: browserRepairProposal.piTaskId,
+          generation: browserRepairProposal.generation,
           status: browserRepairProposal.status,
           proposal: browserRepairProposal.proposal,
           approvedActionIds: browserRepairProposal.approvedActionIds,
@@ -170,11 +173,18 @@ export async function overlayLiveBrowserRepairState(
     pgProposal &&
     (!latestProposal || latestProposal.proposalId === pgProposal.id)
   ) {
+    const proposal = latestProposal?.proposal ?? pgProposal.proposal;
+    const findings = await reviewedFindings(
+      db,
+      runId,
+      pgProposal.generation,
+      proposal.findings,
+    );
     latestProposal = {
       proposalId: pgProposal.id,
       taskId: latestProposal?.taskId ?? pgProposal.piTaskId,
       status: pgProposal.status,
-      proposal: latestProposal?.proposal ?? pgProposal.proposal,
+      proposal: { ...proposal, findings },
       approvedActionIds: pgProposal.approvedActionIds ?? null,
       applyResult: pgProposal.applyResult ?? null,
     };
@@ -230,4 +240,33 @@ export async function overlayLiveBrowserRepairState(
     ...(screenshots.length > 0 ? { screenshots } : {}),
     ...(latestProposal !== undefined ? { latestProposal } : {}),
   };
+}
+
+// Old proposals and the agent snapshot may still offer an import. Inspect only
+// cited final URLs in that generation, leaving the stored approval hash intact.
+export async function reviewedFindings(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  findings: BrowserRepairProposalPayload["findings"],
+) {
+  const urls = findings.flatMap((f) =>
+    f.missingOrder && f.sourceUrl ? [f.sourceUrl] : [],
+  );
+  if (!urls.length) return findings;
+  const pages = await repositoryQueries(db)
+    .select({ observation: browserAgentCommand.observation })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+        inArray(sql`${browserAgentCommand.observation}->>'finalUrl'`, urls),
+      ),
+    );
+  return reviewOrderPayments(
+    findings,
+    pages.flatMap((row) => (row.observation ? [row.observation] : [])),
+  );
 }
