@@ -12,6 +12,10 @@ import {
 } from "./fixtures/core";
 import { uniqueName } from "./support/e2e-helpers";
 
+// One read-only dataset per worker database. Re-seeding the same window for
+// every test changes totals and eventually pushes the fixtures into Other.
+let workerDataset: SeededChartDataset | undefined;
+
 /**
  * Isolated historical window unused by other E2E specs so chart counts,
  * percentiles, and drill rows stay deterministic across shared worker DBs.
@@ -66,6 +70,7 @@ export async function seedChartJourneyDataset(
   page: Page,
   testInfo: TestInfo,
 ): Promise<SeededChartDataset> {
+  if (workerDataset) return workerDataset;
   const groceriesName = uniqueName(testInfo, "Synth Chart Pantry");
   const toolsName = uniqueName(testInfo, "Synth Chart Hardware");
   const merchantAlphaName = uniqueName(testInfo, "Synth Merchant North");
@@ -312,7 +317,7 @@ export async function seedChartJourneyDataset(
     throw new Error("Failed to seed synthetic chart shipments");
   }
 
-  return {
+  workerDataset = {
     dateFrom: CHART_WINDOW_FROM,
     dateTo: CHART_WINDOW_TO,
     categories: {
@@ -356,6 +361,7 @@ export async function seedChartJourneyDataset(
       excludedMissingPurchaseShortcode,
     },
   };
+  return workerDataset;
 }
 
 /**

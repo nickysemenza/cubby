@@ -582,7 +582,7 @@ export function evaluatePanelFilters(
   };
 }
 
-export interface HighlightFilterReportEvaluation {
+interface HighlightFilterReportEvaluation {
   appliedFilters: readonly ExploreReportFilter[];
   unaffectedFilters: readonly {
     filter: ExploreReportFilter;
@@ -594,14 +594,14 @@ export interface HighlightFilterReportEvaluation {
   }[];
 }
 
-export type ReportFilterEvaluator = (
+type ReportFilterEvaluator = (
   report: PlotReportState,
   filters: readonly ExploreReportFilter[],
   dateFrom: string,
   dateTo: string,
 ) => HighlightFilterReportEvaluation;
 
-export interface HighlightFilterReportPreview {
+interface HighlightFilterReportPreview {
   reportId: PlotReportState["id"];
   title: string;
   status: "applied" | "conflict" | "unaffected";

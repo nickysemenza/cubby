@@ -352,28 +352,38 @@ function ResolvedWorkbench({
     [dateFrom, dateTo, deskState.filters, deskState.panels, metricById],
   );
 
-  // Run one typed plot.query per visible panel via useQueries.
-  const panelQueries = useQueries({
-    queries: deskState.panels.map((panel, idx) => {
+  // queryOptions validates eagerly. A panel awaiting repair has no valid
+  // request, but keeps its own position and controls alongside valid panels.
+  const queryIndexes = panelResolutions.flatMap((res, index) =>
+    res.effectiveSeries.length ? [index] : [],
+  );
+  const results = useQueries({
+    queries: queryIndexes.map((idx) => {
+      const panel = deskState.panels[idx]!;
       const res = panelResolutions[idx]!;
       const panelGranularity = panel.granularity ?? deskState.granularity;
       const panelCompare = panelIsUnbounded(isAllTime, res)
         ? "none"
         : (panel.compare ?? deskState.compare);
-      return {
-        ...plot.query.queryOptions({
-          dateFrom: res.effectiveDateFrom,
-          dateTo: res.effectiveDateTo,
-          granularity: panelGranularity,
-          compare: panelCompare,
-          trimLeadingEmpty: panelIsUnbounded(isAllTime, res) || undefined,
-          series: res.effectiveSeries,
-          formulas: panel.formulas,
-        }),
-        enabled: res.effectiveSeries.length > 0,
-      };
+      return plot.query.queryOptions({
+        dateFrom: res.effectiveDateFrom,
+        dateTo: res.effectiveDateTo,
+        granularity: panelGranularity,
+        compare: panelCompare,
+        trimLeadingEmpty: panelIsUnbounded(isAllTime, res) || undefined,
+        series: res.effectiveSeries,
+        formulas: panel.formulas,
+      });
     }),
   });
+  const panelQueries = deskState.panels.map(
+    (_, index) =>
+      results[queryIndexes.indexOf(index)] ?? {
+        data: undefined,
+        isLoading: false,
+        error: null,
+      },
+  );
 
   const dataByPanelId = useMemo(() => {
     const map = new Map<string, PlotQueryOutput | undefined>();

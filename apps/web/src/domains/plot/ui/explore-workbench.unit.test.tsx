@@ -170,6 +170,23 @@ describe("ExploreWorkbench Market desk", () => {
     return harness;
   }
 
+  it("renders an incomplete panel without validating or fetching an empty query", async () => {
+    const queries: PlotQueryInput[] = [];
+    const { wrapper: Wrapper } = setupHarness(queries);
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{
+            v: 2,
+            panels: JSON.stringify([{ id: "p1", title: "Incomplete" }]),
+          }}
+        />
+      </Wrapper>,
+    );
+    expect(await screen.findByText(/No valid measures/)).toBeTruthy();
+    expect(queries).toEqual([]);
+  });
+
   it("keeps previous-period comparison on a bounded activity filter in an all-time report", async () => {
     const queries: PlotQueryInput[] = [];
     const { wrapper: Wrapper } = setupHarness(queries);
