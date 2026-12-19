@@ -4729,6 +4729,7 @@ describe("non-agent host service authority", () => {
       "70011",
       "70012",
       "70013",
+      "70014",
     ]) {
       const saved = await insertWithShortcode(ctx.db, "purchase", {
         vendorId: vendor.id,
@@ -4749,7 +4750,9 @@ describe("non-agent host service authority", () => {
           ? label + "-2"
           : orderId === "70013"
             ? label.replace("USPS", "UPS")
-            : fulfillment,
+            : orderId === "70014"
+              ? fulfillment.replaceAll(label, "USPS #9400000000000000000003")
+              : fulfillment,
         orderId === "70010" ? crypto.randomUUID() : generation,
       );
     }
@@ -4764,14 +4767,24 @@ describe("non-agent host service authority", () => {
       proposal: {
         summary: "Review possible missing orders",
         actions: [],
-        findings: ["70001", "70003", "70004", "70005"].map((orderId) => ({
-          id: "order-" + orderId,
-          severity: "gap" as const,
-          title: "Order",
-          detail: "Check original.",
-          sourceUrl: "https://store.example/orders/" + orderId,
-          missingOrder: { orderId, orderDate: "2026-10-05" },
-        })),
+        findings: [
+          ...["70001", "70003", "70004", "70005"].map((orderId) => ({
+            id: "order-" + orderId,
+            severity: "gap" as const,
+            title: "Order",
+            detail: "Check original.",
+            sourceUrl: "https://store.example/orders/" + orderId,
+            missingOrder: { orderId, orderDate: "2026-10-05" },
+          })),
+          {
+            id: "shipment-note",
+            severity: "info",
+            title: "Shipment evidence for order #70014",
+            detail:
+              "The email and order page show tracking 9400000000000000000003.",
+            sourceUrl: "https://store.example/orders/70014",
+          },
+        ],
       },
     });
     const [stored] = await db
@@ -4785,8 +4798,15 @@ describe("non-agent host service authority", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     ]);
     expect(findings?.[4]).toMatchObject({
+      id: "shipment-note",
+      severity: "gap",
+      evidenceQuote: "USPS #9400000000000000000003",
+      detail: expect.stringContaining("email and order page"),
+    });
+    expect(findings?.[5]).toMatchObject({
       severity: "gap",
       sourceUrl: "https://store.example/orders/70007",
       evidenceQuote: label,
