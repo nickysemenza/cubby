@@ -1,31 +1,62 @@
 /**
  * Generic is a protected Brand identity and cannot acquire seller or issuer roles.
+ *
+ * Seller/issuer role exclusion on Purchase, VendorAccount, and ExternalSource is
+ * enforced declaratively via Vendor.isOrdinary + composite MATCH SIMPLE foreign
+ * keys. Only Vendor_protect_generic_brand remains as a narrow trigger because
+ * PostgreSQL CHECK constraints cannot inspect OLD vs NEW or forbid DELETE.
  */
 export const productBrandDdl = () => `
+ALTER TABLE "Vendor" ADD COLUMN IF NOT EXISTS "isOrdinary" boolean GENERATED ALWAYS AS ("systemKey" IS DISTINCT FROM 'generic-unbranded') STORED NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Vendor_id_isOrdinary_key') THEN
+    ALTER TABLE "Vendor" ADD CONSTRAINT "Vendor_id_isOrdinary_key" UNIQUE ("id", "isOrdinary");
+  END IF;
+END $$;
+ALTER TABLE "Purchase" ADD COLUMN IF NOT EXISTS "vendorIsOrdinary" boolean NOT NULL DEFAULT true;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Purchase_vendorIsOrdinary_true_check') THEN
+    ALTER TABLE "Purchase" ADD CONSTRAINT "Purchase_vendorIsOrdinary_true_check" CHECK ("vendorIsOrdinary");
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Purchase_ordinary_vendor_fk') THEN
+    ALTER TABLE "Purchase" ADD CONSTRAINT "Purchase_ordinary_vendor_fk" FOREIGN KEY ("vendorId", "vendorIsOrdinary") REFERENCES "Vendor" ("id", "isOrdinary");
+  END IF;
+END $$;
+ALTER TABLE "VendorAccount" ADD COLUMN IF NOT EXISTS "vendorIsOrdinary" boolean NOT NULL DEFAULT true;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'VendorAccount_vendorIsOrdinary_true_check') THEN
+    ALTER TABLE "VendorAccount" ADD CONSTRAINT "VendorAccount_vendorIsOrdinary_true_check" CHECK ("vendorIsOrdinary");
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'VendorAccount_ordinary_vendor_fk') THEN
+    ALTER TABLE "VendorAccount" ADD CONSTRAINT "VendorAccount_ordinary_vendor_fk" FOREIGN KEY ("vendorId", "vendorIsOrdinary") REFERENCES "Vendor" ("id", "isOrdinary");
+  END IF;
+END $$;
+ALTER TABLE "ExternalSource" ADD COLUMN IF NOT EXISTS "vendorIsOrdinary" boolean NOT NULL DEFAULT true;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ExternalSource_vendorIsOrdinary_true_check') THEN
+    ALTER TABLE "ExternalSource" ADD CONSTRAINT "ExternalSource_vendorIsOrdinary_true_check" CHECK ("vendorIsOrdinary");
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ExternalSource_ordinary_vendor_fk') THEN
+    ALTER TABLE "ExternalSource" ADD CONSTRAINT "ExternalSource_ordinary_vendor_fk" FOREIGN KEY ("vendorId", "vendorIsOrdinary") REFERENCES "Vendor" ("id", "isOrdinary");
+  END IF;
+END $$;
 CREATE OR REPLACE FUNCTION cubby_guard_generic_brand() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_TABLE_NAME = 'Vendor' THEN
-    IF OLD."systemKey" IS NOT NULL AND (TG_OP = 'DELETE' OR NEW IS DISTINCT FROM OLD) THEN
-      RAISE EXCEPTION 'System Generic / Unbranded Brand cannot be changed, deleted or merged';
-    END IF;
-    IF TG_OP = 'UPDATE' AND NEW."systemKey" IS DISTINCT FROM OLD."systemKey" THEN
-      RAISE EXCEPTION 'Vendor system designation cannot be changed';
-    END IF;
-    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
+  IF OLD."systemKey" IS NOT NULL AND (TG_OP = 'DELETE' OR NEW IS DISTINCT FROM OLD) THEN
+    RAISE EXCEPTION 'System Generic / Unbranded Brand cannot be changed, deleted or merged';
   END IF;
-  -- includes-deleted: system designation forbids these roles even for a tombstoned identity.
-  IF EXISTS (SELECT 1 FROM "Vendor" WHERE id = NEW."vendorId" AND "systemKey" = 'generic-unbranded') THEN
-    RAISE EXCEPTION 'Generic / Unbranded may only be assigned as a Product Brand';
+  IF TG_OP = 'UPDATE' AND NEW."systemKey" IS DISTINCT FROM OLD."systemKey" THEN
+    RAISE EXCEPTION 'Vendor system designation cannot be changed';
   END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER "Vendor_protect_generic_brand" BEFORE UPDATE OR DELETE ON "Vendor"
-FOR EACH ROW EXECUTE FUNCTION cubby_guard_generic_brand();
-CREATE TRIGGER "Purchase_reject_generic_seller" BEFORE INSERT OR UPDATE OF "vendorId" ON "Purchase"
-FOR EACH ROW EXECUTE FUNCTION cubby_guard_generic_brand();
-CREATE TRIGGER "VendorAccount_reject_generic_seller" BEFORE INSERT OR UPDATE OF "vendorId" ON "VendorAccount"
-FOR EACH ROW EXECUTE FUNCTION cubby_guard_generic_brand();
-CREATE TRIGGER "ExternalSource_reject_generic_issuer" BEFORE INSERT OR UPDATE OF "vendorId" ON "ExternalSource"
 FOR EACH ROW EXECUTE FUNCTION cubby_guard_generic_brand();
 `;
