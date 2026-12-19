@@ -104,21 +104,30 @@ function delegatedTools(
       {
         [name]: {
           description:
-            name === "purchase_import" && purpose === "mail_import"
-              ? mailResolution
-              : name === "shipments"
-                ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
-                : name === "run"
-                  ? "Only cancel is available through lifecycle on the current Run."
-                  : "Cubby " +
-                    name +
-                    " for the current Run. Only the offered records are in scope.",
+            name === "shipments"
+              ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
+              : name === "run"
+                ? "Only cancel is available through lifecycle on the current Run."
+                : "Cubby " +
+                  name +
+                  " for the current Run. Only the offered records are in scope.",
         },
       },
     );
     replacements.push({
       name,
-      description: tool!.description,
+      // The member action summaries require an execution envelope and
+      // identity decisions that Mail cannot supply.
+      description:
+        name === "purchase_import" && purpose === "mail_import"
+          ? [
+              mailResolution,
+              "Call with {action, input}. Use describe with input.actions for schemas.",
+              "- prepare: Supply orders from the claimed Email with extractionRevision and evidenceChecksum on each. Cubby supplies the Run.",
+              "- commit: Supply prepareOperationId and resolutions, with defaultTrade when known. For multiple orders include stableOrderId on each resolution.",
+              "- mail_resolve: Record the current Email outcome as described above.",
+            ].join("\n")
+          : tool!.description,
       inputSchema: tool!.inputJsonSchema,
     });
   }
