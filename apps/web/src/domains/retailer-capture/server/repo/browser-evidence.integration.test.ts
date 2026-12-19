@@ -37,6 +37,7 @@ import {
   run,
   shipment,
   shopOrder,
+  vendor as vendorTable,
 } from "~/server/db/schema";
 
 import { handleBrowserEvidence } from "./browser-evidence";
@@ -197,6 +198,86 @@ describe("browser evidence acquisition", () => {
     expect(await send({ action: "claim", version })).toMatchObject({
       claim: { target: { orderNumber } },
     });
+  });
+
+  it("requires the current store bookmark on shared origins at discovery and report", async () => {
+    const { db, vendor, account, approval, send } = await setup("square.site");
+    const origin = "https://www.square.site";
+    const index = origin + "/store-a/account/orders";
+    const other = origin + "/store-b/account/orders";
+    const profile = {
+      vendorAccount: approval.vendorAccount,
+      accountIdentityDigest: await sha256Hex("synthetic shared customer"),
+      history: { origin, key: await sha256Hex(index) },
+    };
+    const request = { action: "claim", version } as const;
+    const bookmark = (ordersListUrl: string) =>
+      repositoryQueries(db)
+        .update(vendorTable)
+        .set({
+          agentHints: {
+            ordersListUrl,
+            pagination: null,
+            orderLinkPattern: null,
+            notes: [],
+          },
+        })
+        .where(eq(vendorTable.id, vendor.id));
+    await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SO-4567",
+    });
+    expect(await send({ ...request, histories: [profile] })).toMatchObject({
+      claim: null,
+    });
+    await bookmark(other);
+    expect(
+      await send({ action: "claim", version, checkHistory: profile }),
+    ).toMatchObject({ claim: null });
+    await bookmark("https://square.site/store-a/account/orders");
+    expect(
+      await send({
+        ...request,
+        histories: [
+          {
+            ...profile,
+            history: {
+              origin,
+              key: await sha256Hex(
+                "https://square.site/store-a/account/orders",
+              ),
+            },
+          },
+        ],
+      }),
+    ).toMatchObject({ claim: null });
+    await bookmark(index);
+    const found = await send({ ...request, histories: [profile] });
+    if (found.action !== "claim" || !found.claim)
+      throw new Error("Missing shared history claim");
+    expect(found.claim.target).toMatchObject({
+      ...profile,
+      orderNumber: "SO-4567",
+    });
+    await bookmark(other);
+    expect(
+      await send({
+        action: "report",
+        version,
+        run: found.claim.run,
+        lease: found.claim.lease,
+        result: {
+          kind: "missing_order",
+          finalUrl: origin + "/",
+          orderFound: false,
+          hasNextPage: false,
+          accountIdentityDigest: profile.accountIdentityDigest,
+        },
+      }),
+    ).toMatchObject({ accepted: false });
   });
 
   it("follows only the next observed history page for a matching account, grant and origin", async () => {

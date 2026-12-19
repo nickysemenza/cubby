@@ -5,6 +5,7 @@ import type {
 } from "@cubby/schemas/browser-repair";
 import type { DebugSnapshot } from "./messages.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
+import { isSharedCommercePage } from "./deny-list.ts";
 
 // Claims and reports require a Chrome extension Origin. Safari's native
 // bridge has no browser Origin and can still poll for regular Pi commands.
@@ -1529,16 +1530,25 @@ export async function readEvidenceDocument(
 export async function inspectEvidenceAccess(
   tabId: number,
   url: string,
-  store: boolean,
+  mode: DebugSnapshot["reviewKind"],
 ) {
+  const store = mode === "order" || mode === "order_list";
+  const sharedHistory =
+    mode === "order_list" && isSharedCommercePage(url) ? url : null;
+  const args: Parameters<typeof readEvidenceDocument> = [
+    url,
+    store ? { kind: "inspect_order" } : { kind: "inspect_access" },
+    false,
+    false,
+    "",
+    false,
+    sharedHistory,
+  ];
   const [read] = await chrome.scripting
     .executeScript({
       target: { tabId },
       func: readEvidenceDocument,
-      args: [
-        url,
-        store ? { kind: "inspect_order" } : { kind: "inspect_access" },
-      ],
+      args,
     })
     .catch(() => []);
   const result = read?.result;

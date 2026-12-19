@@ -488,7 +488,7 @@ export function browserEvidenceDestination(
 ): URL | null {
   if (target.kind === "missing_order") {
     if (!page.safeParse(target.page).success) return null;
-    // For enrolled history the server checks only the origin. Chrome
+    // The destination exposes only the origin. Chrome
     // matches the local binding and exact observed route before navigation.
     if (target.history)
       return target.vendorAccount &&

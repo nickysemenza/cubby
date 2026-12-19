@@ -41,6 +41,7 @@ const account: AccountRow = {
   website: "https://shop.example.test",
   browserDomains: [],
   orderUrlTemplate: null,
+  historyBookmark: null,
   memberName: "Synthetic member",
 };
 
