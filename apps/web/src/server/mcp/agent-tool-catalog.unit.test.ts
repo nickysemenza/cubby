@@ -73,11 +73,14 @@ describe("agent tool catalog", () => {
     }
   });
 
-  it("asks for payment coverage once per purchase in account reconciliation", () => {
+  it("asks for receipt coverage and one payment verdict per purchase", () => {
     for (const includedOnly of [true, false]) {
       const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
         includedOnly,
       });
+      expect(instructions).toMatch(
+        /refresh_all, read every linked receipt with receiptAvailable=true/,
+      );
       expect(instructions).toContain("settlementStatus");
       expect(instructions).toContain("each Purchase once");
       expect(instructions).toContain("unknown");

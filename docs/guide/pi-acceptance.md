@@ -164,6 +164,10 @@ Keep only synthetic details here. Keep private case identifiers, exact household
 | `b7ca7e3c4e` | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
 | `b7ca7e3c4e` | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
 
+### Receipt coverage during reconciliation
+
+J3, J5 · Compare the distinct available receipts on all in-scope purchases with the successful reads and citations. Include a shipment notice whose subject omits the order number. Refresh all should check it even when another Email already proves the order total. Count unread receipts separately from failed reads. Fill gaps can select sources by relevance. A repair script can now make eight reads, up from four. It still runs at most three at once within 20 seconds and 1 MiB of results. The catalog test checks the instructions only. Verify actual calls and findings in the Run transcript.
+
 ### Grouped browser reads · `c1b99ab62d`
 
 J3–J5 · [Pi Durable harness](../../apps/web/src/domains/purchase-agent/server/service/browser-group.unit.test.ts) passed three synthetic cases. One model tool call requested four URLs including a duplicate. The first page woke a parked child by signal. The successful case visited three distinct listings. The other two stopped after the second page on a challenge or refused grant. The browser service and model are fixtures. Verify a real model selects the group, the installed browser visits only authorized pages and the final outcome matches single reads before claiming a speed or coverage win.
