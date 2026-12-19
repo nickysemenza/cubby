@@ -733,7 +733,11 @@ export function operationStagesExternalMedia(
   if (!input || typeof input !== "object") return false;
   const record = input as Record<string, unknown>;
   if (operation === "recipe.saveAsVariant") {
-    return hasNonEmptyArray(record.pendingImageIds);
+    const recipe = record.recipe;
+    return (
+      Boolean(recipe && typeof recipe === "object") &&
+      hasNonEmptyArray((recipe as Record<string, unknown>).pendingImageIds)
+    );
   }
   if (operation === "product.createWithInventory") {
     const product = record.product;
@@ -769,6 +773,39 @@ export function operationStagesExternalMedia(
     }
   }
   return false;
+}
+
+function isExternalSessionWrite(
+  operationId: string,
+  optionsExternal: boolean | undefined,
+  input: unknown,
+): boolean {
+  return (
+    operationId !== "run.sweep" &&
+    operationId !== "run.startRepair" &&
+    (Boolean(optionsExternal) ||
+      /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
+        operationId,
+      ) ||
+      operationStagesExternalMedia(operationId, input))
+  );
+}
+
+function parseValidatedOutput<OutputSchema extends z.ZodType>(
+  outputSchema: OutputSchema,
+  value: unknown,
+  uncertainOnFailure: boolean,
+): z.output<OutputSchema> {
+  if (!uncertainOnFailure) return outputSchema.parse(value);
+  try {
+    return outputSchema.parse(value);
+  } catch (cause) {
+    throw createAppError(
+      "RUN_OPERATION_OUTCOME_UNCERTAIN",
+      "Read back the first operation before retrying.",
+      { cause },
+    );
+  }
 }
 
 export function createOperationExecutor(runtime: OperationExecutorRuntime) {
@@ -949,6 +986,11 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 .max(200)
                 .parse(supplied);
               principal.responseHeaders.set("cubby-operation-id", operationId);
+              const externalSessionWrite = isExternalSessionWrite(
+                definition.id,
+                options.external,
+                input,
+              );
               return recordSessionOperation(
                 context.db,
                 context.actorContext,
@@ -961,21 +1003,18 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   },
                   // Sweeps and repairs call providers later. Starting them only files
                   // database work. Its Run and replay receipt commit together.
-                  external:
-                    definition.id !== "run.sweep" &&
-                    definition.id !== "run.startRepair" &&
-                    (!!options.external ||
-                      /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
-                        definition.id,
-                      ) ||
-                      operationStagesExternalMedia(definition.id, input)),
+                  external: externalSessionWrite,
                 },
                 async (database, receiptRunId) => {
                   const output = await run({
                     ...bindWriteContext(context, database),
                     actorContext: { ...context.actorContext, receiptRunId },
                   });
-                  outputSchema.parse(output);
+                  parseValidatedOutput(
+                    outputSchema,
+                    output,
+                    externalSessionWrite,
+                  );
                   return output;
                 },
               );
@@ -984,7 +1023,11 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "output";
-        const data = outputSchema.parse(rawOutput);
+        const data = parseValidatedOutput(
+          outputSchema,
+          rawOutput,
+          isSessionWrite,
+        );
         throwIfOperationAborted(options.request.signal);
         if (
           state.mutationStarted &&

@@ -761,12 +761,17 @@ describe("operationStagesExternalMedia", () => {
     ).toBe(true);
     expect(
       operationStagesExternalMedia("recipe.saveAsVariant", {
-        pendingImageIds: ["IMG-00001"],
+        recipe: { pendingImageIds: ["IMG-00001"] },
       }),
     ).toBe(true);
     expect(
       operationStagesExternalMedia("recipe.saveAsVariant", {
-        pendingImageIds: [],
+        recipe: { pendingImageIds: [] },
+      }),
+    ).toBe(false);
+    expect(
+      operationStagesExternalMedia("recipe.saveAsVariant", {
+        pendingImageIds: ["IMG-00001"],
       }),
     ).toBe(false);
     expect(

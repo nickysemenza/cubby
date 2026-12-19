@@ -783,4 +783,91 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     expect(await receiptRowsFor(attemptId)).toHaveLength(0);
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(0);
   });
+
+  it("preserves uncertain attempt identity when an external staged-media write commits before output validation fails", async () => {
+    const { executeOperation } = await import("./operation.server");
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const actor = ctx.actor;
+    const principal = makeBrowserPrincipal(actor.userId);
+    const input = {
+      action: "update" as const,
+      entity: "purchase" as const,
+      id: purchaseId,
+      data: {
+        notes: "Committed before output schema mismatch",
+        pendingImageIds: ["IMG-SYNTHETIC1"],
+      },
+    };
+    let domainExecutions = 0;
+
+    const restore = overrideOperationDispatch(
+      async (_operation, dispatchInput, transport) => {
+        const headers = new Headers(transport.headers);
+        const result = await executeOperation({
+          operation: "entity.mutate",
+          type: "mutation",
+          input: dispatchInput,
+          inputSchema: z.unknown(),
+          outputSchema: z.object({ requiredField: z.string() }),
+          request: {
+            principal,
+            headers,
+            signal: transport.signal ?? new AbortController().signal,
+          },
+          run: async (context) => {
+            domainExecutions += 1;
+            // Prove the external staged-media session write runs outside an outer tx.
+            await getDb(context.db)
+              .update(purchase)
+              .set({ notes: "Committed before output schema mismatch" })
+              .where(eq(purchase.id, purchaseUuid));
+            // Deliberately omit `requiredField` to trigger post-commit output validation failure.
+            return {} as { requiredField: string };
+          },
+        });
+        return result;
+      },
+    );
+
+    try {
+      const mutate = operationCall<typeof input, { requiredField: string }>({
+        operation: "entity.mutate",
+        kind: "mutation",
+        parse: (result) =>
+          z.object({ requiredField: z.string() }).parse(result),
+      });
+
+      await expect(
+        mutate.call(input, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({
+        data: {
+          code: "CONFLICT",
+          reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        },
+      });
+
+      // Domain write ran once, never duplicated on automatic replay, and client kept the attempt uncertain.
+      expect(domainExecutions).toBe(1);
+      const preserved = getMutationAttempt("entity.mutate", input);
+      expect(preserved).not.toBeNull();
+      expect(preserved?.status).toBe("uncertain");
+      const receipts = await receiptRowsFor(preserved!.attemptId);
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]?.state).toBe("started");
+
+      // A manual retry with the same draft reuses the preserved key and stays blocked as uncertain.
+      await expect(
+        mutate.call(input, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({
+        data: {
+          code: "CONFLICT",
+          reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        },
+      });
+      expect(domainExecutions).toBe(1);
+    } finally {
+      restore();
+    }
+  });
 });

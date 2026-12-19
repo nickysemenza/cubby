@@ -100,7 +100,19 @@ export async function recordSessionOperation<T>(
       return prior.result as T;
     }
     const output = await effect(database, key.runId);
-    await completeOperation(q, key, output);
+    if (options.external) {
+      try {
+        await completeOperation(q, key, output);
+      } catch (cause) {
+        throw createAppError(
+          "RUN_OPERATION_OUTCOME_UNCERTAIN",
+          "Read back the first operation before retrying.",
+          { cause },
+        );
+      }
+    } else {
+      await completeOperation(q, key, output);
+    }
     return output;
   };
   return options.external ? execute(db) : withTransactionDatabase(db, execute);
