@@ -1260,6 +1260,7 @@ export class PurchaseImportRunAgent
       this.registry.install(
         browserRepairExtension({
           ...options,
+          includedOnly: this.readState(STATE_KEYS.includedOnly) === "1",
           initialInspection: initialInspectionHook({
             root: async (ctx) => (await this.harness.pi()).root(ctx),
             generation: (taskId) =>
