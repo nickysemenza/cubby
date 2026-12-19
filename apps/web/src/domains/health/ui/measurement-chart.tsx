@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo, useState } from "react";
 
+import { isLonePoint } from "~/domains/plot/ui/plot-scale";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import {
   escapeTooltipHtml,
@@ -64,6 +65,7 @@ export function MeasurementChart({
     const axis = orchardAxisStyle(tokens);
     const primary = tokens.resolveColor("var(--chart-1)");
     const mid = Math.floor(days / 2);
+    const seriesValues = data.map((p) => p.y);
 
     return {
       ...orchardBaseOption(tokens),
@@ -116,15 +118,25 @@ export function MeasurementChart({
         {
           name: "Daily reading",
           type: "line",
+          smooth: 0,
           connectNulls: false,
-          showAllSymbol: true,
-          data: data.map((p) => p.y),
+          showSymbol: false,
+          data: seriesValues.map((value, index) =>
+            value != null && isLonePoint(seriesValues, index)
+              ? {
+                  value,
+                  showSymbol: true,
+                  symbol: "circle",
+                  symbolSize: 6,
+                }
+              : value,
+          ),
           symbol: "circle",
-          symbolSize: days === 90 ? 4 : 6,
+          symbolSize: 6,
           itemStyle: {
             color: primary,
             borderColor: tokens.card,
-            borderWidth: days === 90 ? 0 : 1,
+            borderWidth: 1,
           },
           lineStyle: {
             color: primary,

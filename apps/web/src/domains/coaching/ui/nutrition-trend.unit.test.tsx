@@ -4,8 +4,9 @@ import {
   type CoachingDailyStateOut,
   type CoachingOverviewOut,
 } from "@cubby/schemas/coaching";
+import { PLOT_METRICS, PLOT_PRESETS } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { defaultParseSearch } from "@tanstack/react-router";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterEach,
@@ -16,8 +17,12 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { parseExploreSearch } from "~/domains/plot/ui/explore-link";
+import { exploreSearchSchema } from "~/domains/plot/ui/explore-search";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
+import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
 import {
@@ -28,6 +33,7 @@ import {
   LOGGED_INTAKE_SERIES_ID,
   SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
+  WeightTrendChart,
   type CoachingChartSeries,
   selectSparseDateTicks,
   splitTrendSeries,
@@ -171,9 +177,9 @@ describe("NutritionTrend", () => {
   });
 
   it("renders owner trends, weekly review, replay benchmarks, and switches cleanly to a shared held member", () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { refetchOnMount: false } },
-    });
+    const harness = createBrowserTestHarness();
+    const client = harness.queryClient;
+    client.setDefaultOptions({ queries: { refetchOnMount: false } });
 
     const first = testShortcode("ledgerParty", "LPY-2222");
     const second = testShortcode("ledgerParty", "LPY-3333");
@@ -506,11 +512,7 @@ describe("NutritionTrend", () => {
     );
 
     const chartSpy = vi.spyOn(echart, "EChart");
-    const view = render(
-      <QueryClientProvider client={client}>
-        <NutritionTrend />
-      </QueryClientProvider>,
-    );
+    const view = render(<NutritionTrend />, { wrapper: harness.wrapper });
 
     // Owner KPIs, weekly review, replay comparison, and readiness
     const summaryRegion = screen.getByRole("region", {
@@ -680,13 +682,13 @@ describe("NutritionTrend", () => {
     expect(screen.queryByText("Why did this change?")).toBeNull();
 
     view.unmount();
-    client.clear();
+    harness.dispose();
   });
 
   it("avoids duplicate uncertain-days banner copy when no weekly check-in is pending", () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { refetchOnMount: false } },
-    });
+    const harness = createBrowserTestHarness();
+    const client = harness.queryClient;
+    client.setDefaultOptions({ queries: { refetchOnMount: false } });
     const memberId = testShortcode("ledgerParty", "LPY-4444");
     const day = makeDailyRow("2026-04-14", {
       isHeld: true,
@@ -756,11 +758,7 @@ describe("NutritionTrend", () => {
       } satisfies CoachingOverviewOut,
     );
 
-    const view = render(
-      <QueryClientProvider client={client}>
-        <NutritionTrend />
-      </QueryClientProvider>,
-    );
+    const view = render(<NutritionTrend />, { wrapper: harness.wrapper });
 
     expect(screen.getByText("2 uncertain days need review")).toBeTruthy();
     expect(screen.queryByText(/2 uncertain days flagged/i)).toBeNull();
@@ -779,7 +777,232 @@ describe("NutritionTrend", () => {
     ).toBeNull();
 
     view.unmount();
-    client.clear();
+    harness.dispose();
+  });
+
+  it("draws modeled trend weight and expenditure lines with straight segments (no spline smoothing)", () => {
+    const chartSpy = vi.spyOn(echart, "EChart");
+    try {
+      const days: CoachingDailyStateOut[] = [
+        makeDailyRow("2026-04-01", {
+          scaleWeightKg: 75.8,
+          trendWeightKg: 75.7,
+          expenditureKcal: 2450,
+          benchmarks: { trendWeightKg: 75.9, expenditureKcal: 2420 },
+        }),
+        makeDailyRow("2026-04-02", {
+          scaleWeightKg: null,
+          trendWeightKg: 75.6,
+          expenditureKcal: 2460,
+          benchmarks: { trendWeightKg: 75.8, expenditureKcal: 2430 },
+        }),
+        makeDailyRow("2026-04-03", {
+          scaleWeightKg: null,
+          trendWeightKg: 75.5,
+          expenditureKcal: 2460,
+          isHeld: true,
+          expenditureStatus: "held",
+          benchmarks: { trendWeightKg: 75.7, expenditureKcal: 2435 },
+        }),
+        makeDailyRow("2026-04-04", {
+          scaleWeightKg: null,
+          trendWeightKg: 75.5,
+          expenditureKcal: 2460,
+          isHeld: true,
+          expenditureStatus: "held",
+          benchmarks: { trendWeightKg: 75.6, expenditureKcal: 2440 },
+        }),
+      ];
+
+      const weightView = render(
+        <WeightTrendChart
+          series={days}
+          targetWeightKg={73}
+          hasHistoricalData
+          projectedWeightPoints={[
+            { date: "2026-04-05", projectedWeightKg: 75.4 },
+            { date: "2026-04-06", projectedWeightKg: 75.3 },
+          ]}
+        />,
+      );
+      const weightSeries = (chartSpy.mock.calls.at(-1)?.[0]?.option?.series ??
+        []) as Array<{ id?: string; type?: string; smooth?: unknown }>;
+      const weightLines = weightSeries.filter((s) => s.type === "line");
+      expect(weightLines.map((s) => s.id)).toEqual([
+        "Imported trend",
+        `${WEIGHT_TREND_SERIES_ID}:active`,
+        `${WEIGHT_TREND_SERIES_ID}:carried`,
+        "Configured goal pace",
+      ]);
+      for (const line of weightLines) {
+        expect(line.smooth).toBe(0);
+      }
+      weightView.unmount();
+
+      const expView = render(
+        <ExpenditureIntakeChart
+          overview={{
+            ...DIAGNOSTICS,
+            series: days,
+            latestState: days.at(-1)!,
+          }}
+          activeTargetKcal={2100}
+        />,
+      );
+      const expSeries = (chartSpy.mock.calls.at(-1)?.[0]?.option?.series ??
+        []) as Array<{ id?: string; type?: string; smooth?: unknown }>;
+      const expLines = expSeries.filter(
+        (s) =>
+          s.type === "line" &&
+          typeof s.id === "string" &&
+          !s.id.startsWith("band:"),
+      );
+      expect(expLines.map((s) => s.id)).toEqual([
+        "Imported expenditure",
+        `${EXPENDITURE_SERIES_ID}:active`,
+        `${EXPENDITURE_SERIES_ID}:paused`,
+      ]);
+      for (const line of expLines) {
+        expect(line.smooth).toBe(0);
+      }
+      expView.unmount();
+    } finally {
+      chartSpy.mockRestore();
+    }
+  });
+
+  it("links Open in Explore with compatible selected dates, member, and coaching metrics", () => {
+    const harness = createBrowserTestHarness();
+    const client = harness.queryClient;
+    client.setDefaultOptions({ queries: { refetchOnMount: false } });
+    const first = testShortcode("ledgerParty", "LPY-5101");
+    const second = testShortcode("ledgerParty", "LPY-5102");
+    const today = householdLocalDate();
+    const day = makeDailyRow(today);
+
+    const makeOverview = (
+      id: typeof first,
+      name: string,
+      isOwner: boolean,
+    ): CoachingOverviewOut => ({
+      member: { id, name, isOwner },
+      asOfDate: today,
+      algorithmVersion: COACHING_ALGORITHM_VERSION,
+      program: null,
+      todayTarget: null,
+      latestState: day,
+      series: [day],
+      ...DIAGNOSTICS,
+      pendingCheckIn: null,
+      recentCheckIns: [],
+      uncertainDays: [],
+      historySummary: {
+        hasHistoricalData: false,
+        earliestDate: null,
+        latestDate: null,
+        dailyIntakeCount: 0,
+        foodEntryCount: 0,
+        bodyMeasurementCount: 0,
+        targetSnapshotCount: 0,
+        trendBenchmarkCount: 0,
+        expenditureBenchmarkCount: 0,
+      },
+      disclaimer: COACHING_DISCLAIMER,
+    });
+
+    const members = [
+      { id: first, name: "Member One" },
+      { id: second, name: "Member Two" },
+    ];
+    client.setQueryData(health.status.queryKey({ member: undefined }), {
+      member: first,
+      members,
+      owner: true,
+      generation: null,
+      checks: [],
+      connected: true,
+      types: [],
+      coverage: [],
+    });
+    client.setQueryData(health.status.queryKey({ member: second }), {
+      member: second,
+      members,
+      owner: false,
+      generation: null,
+      checks: [],
+      connected: true,
+      types: [],
+      coverage: [],
+    });
+    for (const rangeDays of [30, 90, 3650]) {
+      client.setQueryData(
+        coaching.getOverview.queryKey({ memberId: undefined, rangeDays }),
+        makeOverview(first, "Member One", true),
+      );
+      client.setQueryData(
+        coaching.getOverview.queryKey({ memberId: second, rangeDays }),
+        makeOverview(second, "Member Two", false),
+      );
+    }
+
+    const parseLinkState = () => {
+      const link = screen.getByRole("link", { name: "Open in Explore" });
+      const href = link.getAttribute("href");
+      expect(href).toBeTruthy();
+      const url = new URL(href!, "https://cubby.test");
+      expect(url.pathname).toBe("/explore");
+      const rawSearch = defaultParseSearch(url.search);
+      const parsedSearch = exploreSearchSchema.parse(rawSearch);
+      return parseExploreSearch(parsedSearch, PLOT_PRESETS, PLOT_METRICS, {
+        healthAuthorized: true,
+      });
+    };
+
+    const view = render(<NutritionTrend />, { wrapper: harness.wrapper });
+
+    // Default 30D + first member
+    const initial = parseLinkState();
+    expect(initial.repairs).toEqual([]);
+    expect(initial.from).toBe(householdDaysAgo(29));
+    expect(initial.to).toBe(today);
+    expect(initial.granularity).toBe("day");
+    expect(initial.panels[0]?.layout).toBe("lanes");
+    expect(
+      initial.panels[0]?.series.map((s) => ({
+        metric: s.metric,
+        member: s.filters?.member,
+      })),
+    ).toEqual([
+      { metric: "coaching.trend_weight", member: first },
+      { metric: "coaching.expenditure", member: first },
+      { metric: "coaching.intake", member: first },
+    ]);
+
+    // Switch member and window to 90D
+    fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
+    fireEvent.click(screen.getByRole("button", { name: "90D" }));
+    const ninety = parseLinkState();
+    expect(ninety.repairs).toEqual([]);
+    expect(ninety.from).toBe(householdDaysAgo(89));
+    expect(ninety.to).toBe(today);
+    expect(ninety.granularity).toBe("week");
+    expect(
+      ninety.panels[0]?.series.every((s) => s.filters?.member === second),
+    ).toBe(true);
+
+    // Switch window to All time
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    const allTime = parseLinkState();
+    expect(allTime.repairs).toEqual([]);
+    expect(allTime.from).toBe("all");
+    expect(allTime.to).toBeUndefined();
+    expect(allTime.granularity).toBe("month");
+    expect(
+      allTime.panels[0]?.series.every((s) => s.filters?.member === second),
+    ).toBe(true);
+
+    view.unmount();
+    harness.dispose();
   });
 
   it("splits active vs paused trend segments with transition bridging and selects sparse ticks", () => {
