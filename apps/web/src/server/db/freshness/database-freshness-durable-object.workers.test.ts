@@ -44,7 +44,12 @@ describe("database notification Durable Object", () => {
       type: "ready",
       topic: "capture.commands",
     });
+    await evictDurableObject(owner);
     const pong = next();
+    await owner.warmCaptureCommands();
+    const check = await subscribe(greeting.revision);
+    expect(check.greeting).toEqual(greeting);
+    check.socket.close();
     socket.send("ping");
     expect(await pong).toBe("pong");
     await evictDurableObject(owner);

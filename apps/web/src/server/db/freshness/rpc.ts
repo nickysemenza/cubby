@@ -34,6 +34,7 @@ export interface DatabaseFreshnessRpc {
     computedAt: string,
   ): Promise<void>;
   markObservabilitySnapshotDirty(keys?: string[]): Promise<void>;
+  warmCaptureCommands(): Promise<void>;
   notifyCaptureCommands(): Promise<number>;
   publishChanges(changes: DatabaseChanges, origin?: string): Promise<void>;
   getCachedDoorbellSession(

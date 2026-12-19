@@ -297,6 +297,11 @@ export class DatabaseFreshnessDurableObject
     );
   }
 
+  // Open storage without creating a cursor or touching any subscriber.
+  async warmCaptureCommands() {
+    this.ctx.storage.kv.get(LAST_CHANGE);
+  }
+
   async notifyCaptureCommands() {
     const revision = crypto.randomUUID();
     this.ctx.storage.kv.put(LAST_CHANGE, { revision });

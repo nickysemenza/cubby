@@ -18,6 +18,10 @@ import {
  * session caching; wake recovery and scheduling live in `HouseholdMachineryFake`.
  */
 export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
+  captureWarmups = 0;
+  async warmCaptureCommands() {
+    this.captureWarmups++;
+  }
   captureNotifications = 0;
   async notifyCaptureCommands() {
     this.captureNotifications++;
