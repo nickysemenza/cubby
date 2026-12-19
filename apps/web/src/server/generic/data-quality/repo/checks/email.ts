@@ -1,4 +1,7 @@
-import { mailboxClassification } from "@cubby/schemas/mailbox-research";
+import {
+  emailStatus,
+  mailboxClassification,
+} from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { and, inArray, eq, getTableColumns, sql, Subquery } from "drizzle-orm";
 
@@ -12,7 +15,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EMAIL_QUALITY_RULES_VERSION = 4;
+const EMAIL_QUALITY_RULES_VERSION = 5;
 
 type EmailQualityRecord = Awaited<
   ReturnType<typeof loadEmailQualityRecords>
@@ -54,7 +57,13 @@ export const emailChecks = defineStoredEntityChecks({
     ),
     email_not_imported: when(
       (r) => r.classification === "related",
-      observed((r) => r.linked || r.completedImport),
+      // A completed batch can leave individual sources waiting for evidence.
+      // A live link still counts while the Email status catches up.
+      observed(
+        (r) =>
+          r.linked ||
+          (r.status !== emailStatus.enum.unsettled && r.completedImport),
+      ),
     ),
   },
 });
@@ -105,6 +114,7 @@ async function loadEmailQualityRecords(
       id: email.id,
       shortcode: email.shortcode,
       classification: email.classification,
+      status: email.status,
       historyHeld: historyHeldEmailSql(),
       orderMailId: email.orderMailId,
       contentClearedAt: email.contentClearedAt,

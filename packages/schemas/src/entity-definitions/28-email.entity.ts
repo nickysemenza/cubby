@@ -1541,7 +1541,7 @@ const { definition, readSchemas } = defineEntityModel({
           placement: { section: "review" },
           facet: "linkage",
           label: "Import",
-          message: "No associated Purchase or completed import Run.",
+          message: "No associated Purchase or settled import for this Email.",
         },
       ],
     },

@@ -38,6 +38,7 @@ describe("Email data quality", () => {
   it("preserves source containment and completed-import fences", async () => {
     for (const scenario of [
       "exact",
+      "unsettled",
       "extra-fields",
       "other-member",
       "failed",
@@ -62,7 +63,7 @@ describe("Email data quality", () => {
         messageId: scenario,
         checksum: "c".repeat(64),
         classification: "related",
-        status: "pending",
+        status: scenario === "unsettled" ? "unsettled" : "pending",
         orderMailId:
           scenario === "explicit-null" || scenario === "missing-key"
             ? null
