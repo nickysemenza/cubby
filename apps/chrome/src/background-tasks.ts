@@ -2895,6 +2895,9 @@ async function executeEvidenceClaim(
               !expanded && active === false && attempt < reads - 1,
               parcelIdentifierSource,
               legacyPaging,
+              profile && isSharedCommercePage(profile.historyUrl)
+                ? profile.historyUrl
+                : null,
             ],
           })
           .catch(() => []);

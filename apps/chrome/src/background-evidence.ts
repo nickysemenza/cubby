@@ -46,6 +46,7 @@ export async function readEvidenceDocument(
   allowDisclosure = false,
   identifierSource?: string,
   legacyPaging?: boolean,
+  sharedHistory?: string | null,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -833,7 +834,22 @@ export async function readEvidenceDocument(
     // Local proof only. Never visit a link or transmit its parameters.
     // Match a single explicit order key. An action, duplicate alias or
     // redirect parameter cannot establish the order even on a known route.
+    // A shared host can serve several shops. Bind detail evidence to the
+    // enrolled index, including when the current document is a later page.
+    const inHistory = (url: URL) => {
+      if (!sharedHistory) return true;
+      const index = new URL(sharedHistory);
+      const path = index.pathname.replace(/\/$/u, "");
+      const detail = url.pathname.replace(/\/$/u, "");
+      return (
+        index.origin === expected.origin &&
+        url.origin === index.origin &&
+        path !== "" &&
+        (detail === path || detail.slice(0, detail.lastIndexOf("/")) === path)
+      );
+    };
     const detailDestination = (url: URL) =>
+      inHistory(url) &&
       !/(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
         url.pathname,
       );
