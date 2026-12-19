@@ -1822,6 +1822,12 @@ async function assertRetainedCarrierShipment(
       "MAIL_EVIDENCE_STALE",
       "The carrier Email is already settled or unavailable.",
     );
+  const retainedAttachments = await countRetainedMailAttachments(db, mail.id);
+  if (retainedAttachments > 0)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Shipment settlement cannot close an Email with retained attachments. Review them before linking a Purchase or leave the Email unresolved for attachment review.",
+    );
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
   const keys = extractMailKeys({
@@ -1839,7 +1845,7 @@ async function assertRetainedCarrierShipment(
       null,
     memberSelected: false,
     senderVendorId: null,
-    retainedAttachments: await countRetainedMailAttachments(db, mail.id),
+    retainedAttachments,
     candidates: [],
     orderKeys: keys.orderKeys,
     carrierNotices: carrierNotices({

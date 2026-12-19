@@ -98,7 +98,16 @@ describe("agent tool catalog", () => {
       ?.split("```")[0];
     expect(
       shipmentEvidence.parse(JSON.parse(packet ?? "null")).observations,
-    ).toHaveLength(1);
+    ).toMatchObject([
+      { kind: "in_transit", timeBasis: "stated_event" },
+      {
+        kind: "delivered",
+        timeBasis: "estimate",
+        time: { kind: "date", value: "2026-01-15" },
+        estimateBounds: { from: "2026-01-15", until: "2026-01-15" },
+      },
+    ]);
+    expect(mail).toContain("retained attachments");
     expect(mail).not.toContain("escalate_import_work");
     expect(
       workflowForRun("mail_import", "RUN-TEST", { escalation: true })
