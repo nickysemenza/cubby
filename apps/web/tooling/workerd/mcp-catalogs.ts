@@ -1,18 +1,228 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { createServer, type Plugin } from "vite-plus";
+import { z } from "zod";
+
+const webRoot = path.resolve(import.meta.dirname, "../..");
+const repoRoot = path.resolve(webRoot, "../..");
+const defaultCachePath = path.join(
+  webRoot,
+  "node_modules/.cache/cubby/mcp-catalogs.json",
+);
+
+const CACHE_VERSION = 1;
+const CACHE_SEED = `cubby-mcp-catalogs-v${CACHE_VERSION}`;
+
+const META_INPUT_FILES = [
+  "pnpm-lock.yaml",
+  "tsconfig.json",
+  "apps/web/tsconfig.json",
+  "apps/web/tooling/workerd/mcp-catalogs.ts",
+  "apps/web/tooling/workerd/catalog-input.ts",
+] as const;
+
+const cacheEntrySchema = z.object({
+  version: z.literal(CACHE_VERSION),
+  digest: z.string().min(1),
+  files: z.array(z.string().min(1)).min(1),
+  listing: z.string(),
+  agent: z.string(),
+});
+
+interface McpCatalogData {
+  readonly listing: string;
+  readonly agent: string;
+}
+
+interface ComputedMcpCatalogs extends McpCatalogData {
+  readonly files: readonly string[];
+}
+
+interface ResolveMcpCatalogsOptions {
+  readonly cachePath?: string;
+  readonly repoRoot?: string;
+  readonly webRoot?: string;
+  readonly fresh?: boolean;
+  readonly metaFiles?: readonly string[];
+  readonly compute?: () => Promise<ComputedMcpCatalogs>;
+}
+
+function normalizeRepoFile(root: string, rawId: string): string | null {
+  if (!rawId || rawId.includes("\0")) return null;
+  const clean = rawId.replace(/[?#].*$/u, "");
+  const absolute = path.isAbsolute(clean) ? clean : path.resolve(root, clean);
+  let real: string;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    return null;
+  }
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(real);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) return null;
+  const relative = path.relative(root, real).split(path.sep).join("/");
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return null;
+  }
+  // Third-party packages are pinned by pnpm-lock.yaml; workspace symlinks
+  // already resolved via realpathSync into packages/* or apps/*.
+  if (
+    relative.startsWith("node_modules/") ||
+    relative.includes("/node_modules/")
+  ) {
+    return null;
+  }
+  return relative;
+}
+
+/** Normalize loaded Vite module IDs and meta files to sorted repo-relative paths. */
+export function collectTrackedCatalogFiles(
+  root: string,
+  loadedIds: Iterable<string>,
+  metaFiles: readonly string[] = META_INPUT_FILES,
+): string[] {
+  const realRoot = existsSync(root) ? realpathSync(root) : path.resolve(root);
+  const tracked = new Set<string>();
+  for (const id of loadedIds) {
+    const normalized = normalizeRepoFile(realRoot, id);
+    if (normalized) tracked.add(normalized);
+  }
+  for (const meta of metaFiles) {
+    const normalized = normalizeRepoFile(
+      realRoot,
+      path.resolve(realRoot, meta),
+    );
+    if (normalized) tracked.add(normalized);
+  }
+  return [...tracked].sort();
+}
+
+/**
+ * SHA-256 over every tracked file's relative path and bytes. Returns `null` if
+ * any tracked file is missing or no longer a regular file, forcing a cache miss.
+ */
+function hashTrackedFiles(
+  root: string,
+  relativeFiles: readonly string[],
+): string | null {
+  if (relativeFiles.length === 0) return null;
+  const realRoot = existsSync(root) ? realpathSync(root) : path.resolve(root);
+  const hash = createHash("sha256");
+  hash.update(CACHE_SEED).update("\0");
+  for (const relative of relativeFiles) {
+    const absolute = path.resolve(realRoot, relative);
+    let content: Buffer;
+    try {
+      if (!lstatSync(absolute).isFile()) return null;
+      content = readFileSync(absolute);
+    } catch {
+      return null;
+    }
+    hash.update(relative).update("\0").update(content).update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function readCachedCatalogs(
+  cachePath: string,
+  root: string,
+  metaFiles: readonly string[],
+): (McpCatalogData & { fileCount: number }) | null {
+  if (!existsSync(cachePath)) return null;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(readFileSync(cachePath, "utf8"));
+  } catch {
+    return null;
+  }
+  const parsed = cacheEntrySchema.safeParse(parsedJson);
+  if (!parsed.success) return null;
+
+  const realRoot = existsSync(root) ? realpathSync(root) : path.resolve(root);
+  const trackedSet = new Set(parsed.data.files);
+  for (const meta of metaFiles) {
+    const normalized = normalizeRepoFile(
+      realRoot,
+      path.resolve(realRoot, meta),
+    );
+    if (normalized && !trackedSet.has(normalized)) return null;
+  }
+
+  const currentDigest = hashTrackedFiles(realRoot, parsed.data.files);
+  if (!currentDigest || currentDigest !== parsed.data.digest) return null;
+  return {
+    listing: parsed.data.listing,
+    agent: parsed.data.agent,
+    fileCount: parsed.data.files.length,
+  };
+}
+
+function writeCachedCatalogs(
+  cachePath: string,
+  root: string,
+  files: readonly string[],
+  data: McpCatalogData,
+): void {
+  const digest = hashTrackedFiles(root, files);
+  if (!digest) return;
+  mkdirSync(path.dirname(cachePath), { recursive: true });
+  const tempPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(
+    tempPath,
+    JSON.stringify({
+      version: CACHE_VERSION,
+      digest,
+      files,
+      listing: data.listing,
+      agent: data.agent,
+    }),
+  );
+  renameSync(tempPath, cachePath);
+}
 
 /**
  * Evaluate the real catalogs once in an isolated Vite module graph. MCP
  * handlers use import.meta.glob, TS paths and WASM, so a bare Node import
  * cannot load them. No HTTP listener, credentials or database are needed.
  */
-async function catalogs() {
+async function computeCatalogs(
+  root: string,
+  appRoot: string,
+  metaFiles: readonly string[],
+): Promise<ComputedMcpCatalogs> {
+  const loadedIds = new Set<string>();
   const runner = await createServer({
+    root: appRoot,
     configFile: false,
     envDir: false,
     resolve: { tsconfigPaths: true },
     server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
+    plugins: [
+      {
+        name: "cubby-mcp-catalogs-track-inputs",
+        load(id) {
+          loadedIds.add(id);
+        },
+        transform(_code, id) {
+          loadedIds.add(id);
+        },
+      },
+    ],
     define: {
       __CF_WORKERS__: "true",
       "process.env.R2_BUCKET_NAME": JSON.stringify("build"),
@@ -27,15 +237,80 @@ async function catalogs() {
       "/tooling/workerd/catalog-input.ts",
     );
     const { listing, agent } = await entry.catalogInput();
-    return { listing: gzipSync(listing).toString("base64"), agent };
+    for (const file of runner.moduleGraph.fileToModulesMap.keys()) {
+      loadedIds.add(file);
+    }
+    const ssrGraph = runner.environments?.ssr?.moduleGraph?.fileToModulesMap;
+    if (ssrGraph) {
+      for (const file of ssrGraph.keys()) {
+        loadedIds.add(file);
+      }
+    }
+    return {
+      listing: gzipSync(listing).toString("base64"),
+      agent,
+      files: collectTrackedCatalogFiles(root, loadedIds, metaFiles),
+    };
   } finally {
     await runner.close();
   }
 }
 
+/**
+ * Resolve precomputed MCP catalogs, reusing the local content-hashed cache when
+ * every tracked module and lockfile input is unchanged.
+ */
+export async function resolveMcpCatalogs(
+  options: ResolveMcpCatalogsOptions = {},
+): Promise<McpCatalogData & { cached: boolean; fileCount: number }> {
+  const root = options.repoRoot ?? repoRoot;
+  const appRoot = options.webRoot ?? webRoot;
+  const cachePath = options.cachePath ?? defaultCachePath;
+  const fresh = options.fresh ?? Boolean(process.env.CUBBY_FRESH);
+  const metaFiles = options.metaFiles ?? META_INPUT_FILES;
+
+  if (!fresh) {
+    const cached = readCachedCatalogs(cachePath, root, metaFiles);
+    if (cached) {
+      return { ...cached, cached: true };
+    }
+  }
+
+  const computed = options.compute
+    ? await options.compute()
+    : await computeCatalogs(root, appRoot, metaFiles);
+  const trackedFiles = collectTrackedCatalogFiles(
+    root,
+    computed.files,
+    metaFiles,
+  );
+  writeCachedCatalogs(cachePath, root, trackedFiles, {
+    listing: computed.listing,
+    agent: computed.agent,
+  });
+  return {
+    listing: computed.listing,
+    agent: computed.agent,
+    cached: false,
+    fileCount: trackedFiles.length,
+  };
+}
+
 /** Development and tests compile live data. The Worker ships only the results. */
 export function precomputeMcpCatalogs(): Plugin {
-  let data: ReturnType<typeof catalogs> | undefined;
+  let data: Promise<McpCatalogData> | undefined;
+  const loadCatalogs = () => {
+    data ??= (async () => {
+      const started = performance.now();
+      const resolved = await resolveMcpCatalogs();
+      const elapsedMs = Math.round(performance.now() - started);
+      console.log(
+        `[mcp-catalogs] ${resolved.cached ? "cache hit" : "computed"} (${elapsedMs} ms, ${resolved.fileCount} tracked files)`,
+      );
+      return { listing: resolved.listing, agent: resolved.agent };
+    })();
+    return data;
+  };
   return {
     name: "cubby-mcp-catalogs",
     apply: "build",
@@ -43,11 +318,11 @@ export function precomputeMcpCatalogs(): Plugin {
     applyToEnvironment: (environment) => environment.name === "ssr",
     async load(id) {
       if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
-        const { agent } = await (data ??= catalogs());
+        const { agent } = await loadCatalogs();
         return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;
       }
       if (id.endsWith("/src/server/mcp/tools/tool-list-data.ts")) {
-        const { listing } = await (data ??= catalogs());
+        const { listing } = await loadCatalogs();
         return `export const packedToolList = ${JSON.stringify(listing)};`;
       }
     },

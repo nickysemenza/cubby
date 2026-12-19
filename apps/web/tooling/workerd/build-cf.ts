@@ -83,27 +83,12 @@ async function injectDebugIds(
   return parsed.success ? parsed.data.modified : 0;
 }
 
-async function prepareSentrySourcemaps(): Promise<void> {
-  const assetsDir = getWorkerAssetsDir(webRoot);
-  const bundleDir = getWorkerBundleDir(webRoot);
-  const clientMapsDir = path.join(webRoot, ".cloudflare/sourcemaps/client");
-  const sentryBin = resolveSentryCliPath(webRoot);
-
-  // Inject deterministic debug IDs offline so PR CI's cached build output is
-  // identical to production and needs no rebuild on main deploy.
-  const [clientInjected, serverInjected] = await Promise.all([
-    injectDebugIds(sentryBin, assetsDir),
-    injectDebugIds(sentryBin, bundleDir),
-  ]);
-  console.log(
-    `[build-cf] injected Sentry debug IDs (${clientInjected} client, ${serverInjected} server)`,
-  );
-
-  // Rewrite relative map sources repo-relative so one Sentry code mapping
-  // resolves both apps/web and workspace package frames.
-  const bundleMaps = walkFiles(bundleDir).filter((file) =>
-    file.endsWith(".map"),
-  );
+async function prepareClientSourcemaps(
+  sentryBin: string,
+  assetsDir: string,
+  clientMapsDir: string,
+): Promise<number> {
+  const clientInjected = await injectDebugIds(sentryBin, assetsDir);
   const clientMaps = walkFiles(assetsDir).filter((file) =>
     file.endsWith(".map"),
   );
@@ -116,16 +101,82 @@ async function prepareSentrySourcemaps(): Promise<void> {
   await Promise.all(
     [...clientMapDirs].map((dir) => mkdir(dir, { recursive: true })),
   );
-  await Promise.all([
-    runBatched(bundleMaps, 64, rewriteMapSources),
-    runBatched(clientMaps, 64, async (mapFile) => {
-      await rewriteMapSources(mapFile);
-      const destination = path.join(
-        clientMapsDir,
-        path.relative(assetsDir, mapFile),
-      );
-      await rename(mapFile, destination);
+  await runBatched(clientMaps, 64, async (mapFile) => {
+    await rewriteMapSources(mapFile);
+    const destination = path.join(
+      clientMapsDir,
+      path.relative(assetsDir, mapFile),
+    );
+    await rename(mapFile, destination);
+  });
+  return clientInjected;
+}
+
+async function stripSourcemapsFromWorkerConfig(): Promise<void> {
+  // Sentry owns maps. Keep bundle maps for Sentry/diagnostics, but do not
+  // upload them again through cf (the combined map exceeds Cloudflare's limit).
+  const output = await readBuildOutput(webRoot);
+  await Promise.all(
+    Object.entries(output.workers).map(async ([directoryName, worker]) => {
+      const { manifest, ...config } = worker.config;
+      if (!manifest) return;
+      await writeWorkerConfig({
+        root: webRoot,
+        directoryName,
+        config,
+        manifest: {
+          ...manifest,
+          modules: Object.fromEntries(
+            Object.entries(manifest.modules).filter(
+              ([, module]) => module.type !== "sourcemap",
+            ),
+          ),
+        },
+      });
     }),
+  );
+}
+
+async function finalizeProductionOutput(): Promise<void> {
+  const assetsDir = getWorkerAssetsDir(webRoot);
+  const bundleDir = getWorkerBundleDir(webRoot);
+  const clientMapsDir = path.join(webRoot, ".cloudflare/sourcemaps/client");
+  const sentryBin = resolveSentryCliPath(webRoot);
+
+  // Inject deterministic debug IDs offline so PR CI's cached build output is
+  // identical to production and needs no rebuild on main deploy. Rewrite
+  // relative map sources repo-relative so one Sentry code mapping resolves both
+  // apps/web and workspace package frames.
+  const clientMapsReady = prepareClientSourcemaps(
+    sentryBin,
+    assetsDir,
+    clientMapsDir,
+  );
+  const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir);
+  const configStripped = stripSourcemapsFromWorkerConfig();
+
+  // `checkClientBundle` checks assets, wasm, dev routes, and that no client
+  // `.map` files remain; it never reads server `.map` files, so it can overlap
+  // with rewriting server maps once both debug-ID injections finish.
+  const serverMapsRewritten = serverInjectedPromise.then(async () => {
+    const bundleMaps = walkFiles(bundleDir).filter((file) =>
+      file.endsWith(".map"),
+    );
+    await runBatched(bundleMaps, 64, rewriteMapSources);
+  });
+
+  const [clientInjected, serverInjected] = await Promise.all([
+    clientMapsReady,
+    serverInjectedPromise,
+  ]);
+  console.log(
+    `[build-cf] injected Sentry debug IDs (${clientInjected} client, ${serverInjected} server)`,
+  );
+
+  await Promise.all([
+    configStripped,
+    checkClientBundle(webRoot, false),
+    serverMapsRewritten.then(() => checkServerClosure(webRoot, false)),
   ]);
 }
 
@@ -147,35 +198,11 @@ async function buildCloudflare() {
     NODE_ENV: "production",
   });
   const previewBuild = process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
-  if (!previewBuild) {
-    await prepareSentrySourcemaps();
-    // Sentry owns maps. Keep bundle maps for Sentry/diagnostics, but do not
-    // upload them again through cf (the combined map exceeds Cloudflare's limit).
-    const output = await readBuildOutput(webRoot);
-    for (const [directoryName, worker] of Object.entries(output.workers)) {
-      const { manifest, ...config } = worker.config;
-      if (!manifest) continue;
-      await writeWorkerConfig({
-        root: webRoot,
-        directoryName,
-        config,
-        manifest: {
-          ...manifest,
-          modules: Object.fromEntries(
-            Object.entries(manifest.modules).filter(
-              ([, module]) => module.type !== "sourcemap",
-            ),
-          ),
-        },
-      });
-    }
+  if (previewBuild) {
+    await checkClientBundle(webRoot, true);
+  } else {
+    await finalizeProductionOutput();
   }
-  await Promise.all([
-    checkClientBundle(webRoot, previewBuild),
-    ...(previewBuild
-      ? []
-      : [Promise.resolve().then(() => checkServerClosure(webRoot, false))]),
-  ]);
 }
 
 /**
