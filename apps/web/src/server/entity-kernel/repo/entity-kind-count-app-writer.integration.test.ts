@@ -50,73 +50,6 @@ async function reconcileBaselineCounts(db: Database): Promise<void> {
   });
 }
 
-async function installC2d1GuardedTriggers(db: Database): Promise<void> {
-  await getDb(db).execute(
-    sql.raw(`
-    CREATE OR REPLACE FUNCTION entity_kind_count_on_insert() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-    BEGIN
-      IF current_setting('${APP_ENTITY_KIND_COUNT_GUC}', true) = 'on' THEN
-        RETURN NULL;
-      END IF;
-      INSERT INTO "EntityKindCountDelta" (kind, delta)
-      SELECT kind, count(*)::int
-      FROM new_rows
-      WHERE "deletedAt" IS NULL
-      GROUP BY kind;
-      RETURN NULL;
-    END $$;
-
-    CREATE OR REPLACE FUNCTION entity_kind_count_on_delete() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-    BEGIN
-      IF current_setting('${APP_ENTITY_KIND_COUNT_GUC}', true) = 'on' THEN
-        RETURN NULL;
-      END IF;
-      INSERT INTO "EntityKindCountDelta" (kind, delta)
-      SELECT kind, -count(*)::int
-      FROM old_rows
-      WHERE "deletedAt" IS NULL
-      GROUP BY kind;
-      RETURN NULL;
-    END $$;
-
-    CREATE OR REPLACE FUNCTION entity_kind_count_on_update() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-    BEGIN
-      IF current_setting('${APP_ENTITY_KIND_COUNT_GUC}', true) = 'on' THEN
-        RETURN NULL;
-      END IF;
-      INSERT INTO "EntityKindCountDelta" (kind, delta)
-      SELECT kind, sum(delta)::int
-      FROM (
-        SELECT kind, -1 AS delta FROM old_rows WHERE "deletedAt" IS NULL
-        UNION ALL
-        SELECT kind, 1 AS delta FROM new_rows WHERE "deletedAt" IS NULL
-      ) changes
-      GROUP BY kind
-      HAVING sum(delta) <> 0;
-      RETURN NULL;
-    END $$;
-
-    DROP TRIGGER IF EXISTS "Entity_kind_count_insert" ON "Entity";
-    CREATE TRIGGER "Entity_kind_count_insert" AFTER INSERT ON "Entity"
-      REFERENCING NEW TABLE AS new_rows
-      FOR EACH STATEMENT EXECUTE FUNCTION entity_kind_count_on_insert();
-
-    DROP TRIGGER IF EXISTS "Entity_kind_count_delete" ON "Entity";
-    CREATE TRIGGER "Entity_kind_count_delete" AFTER DELETE ON "Entity"
-      REFERENCING OLD TABLE AS old_rows
-      FOR EACH STATEMENT EXECUTE FUNCTION entity_kind_count_on_delete();
-
-    DROP TRIGGER IF EXISTS "Entity_kind_count_update" ON "Entity";
-    CREATE TRIGGER "Entity_kind_count_update" AFTER UPDATE ON "Entity"
-      REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
-      FOR EACH STATEMENT EXECUTE FUNCTION entity_kind_count_on_update();
-  `),
-  );
-}
-
 async function dropEntityKindCountTriggers(db: Database): Promise<void> {
   await getDb(db).execute(
     sql.raw(`
@@ -186,9 +119,26 @@ async function assertExactEntityKindCountParity(db: Database): Promise<void> {
 describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
   const ctx = withTestDb();
 
-  it("maintains exact parity under C2d-1 guarded triggers with zero double-counting and preserves predecessor raw-SQL trigger compatibility", async () => {
-    await installC2d1GuardedTriggers(ctx.db);
-    await reconcileBaselineCounts(ctx.db);
+  it("maintains exact parity under the migrated C2d-1 guarded triggers with zero double-counting and preserves predecessor raw-SQL trigger compatibility", async () => {
+    // Exercise the actual migrated catalog directly without substituting DDL or
+    // resetting baseline counts.
+    const fnDefs = await getDb(ctx.db).execute<{
+      proname: string;
+      prosrc: string;
+    }>(sql`
+      SELECT proname, prosrc
+      FROM pg_proc
+      WHERE proname IN (
+        'entity_kind_count_on_insert',
+        'entity_kind_count_on_update',
+        'entity_kind_count_on_delete'
+      )
+      ORDER BY proname
+    `);
+    expect(fnDefs.rows).toHaveLength(3);
+    for (const fn of fnDefs.rows) {
+      expect(fn.prosrc).toContain(APP_ENTITY_KIND_COUNT_GUC);
+    }
     await assertExactEntityKindCountParity(ctx.db);
 
     // 1. App-owned writers set GUC='on' so guarded triggers no-op (zero +2/-2 double counting).
@@ -484,8 +434,9 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await Promise.all([...workers, ...compactors]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // Race tombstoneEntityIdentities vs redirectAndTombstoneEntityIdentities on the SAME live rows
-    // to prove FOR UPDATE OF e + EPQ never double-decrements a row.
+    // Race tombstoneEntityIdentities vs redirectAndTombstoneEntityIdentities on overlapping
+    // multi-ID batches in opposing argument orders to prove FOR NO KEY UPDATE OF e ORDER BY id
+    // prevents deadlocks and never double-decrements a row.
     const keeperId = crypto.randomUUID();
     const racedIds = Array.from({ length: 8 }, () => crypto.randomUUID());
     await insertEntityIdentities(ctx.db, [
@@ -500,14 +451,42 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
         shortcode: generateShortcode("product"),
       })),
     ]);
-    await Promise.all(
-      racedIds.flatMap((id) => [
-        tombstoneEntityIdentities(ctx.db, [id], new Date(), {
-          pruneSnapshots: false,
-        }),
-        redirectAndTombstoneEntityIdentities(ctx.db, keeperId, [id]),
-      ]),
-    );
+    const reversedIds = [...racedIds].reverse();
+    await Promise.all([
+      redirectAndTombstoneEntityIdentities(ctx.db, keeperId, racedIds),
+      redirectAndTombstoneEntityIdentities(ctx.db, keeperId, reversedIds),
+      tombstoneEntityIdentities(ctx.db, reversedIds, new Date(), {
+        pruneSnapshots: false,
+      }),
+    ]);
+    await assertExactEntityKindCountParity(ctx.db);
+
+    // Prove FOR NO KEY UPDATE OF e preserves predecessor lock strength: a concurrent
+    // FK KEY SHARE lock on the redirected row succeeds without blocking (no 55P03).
+    const fkKeeperId = crypto.randomUUID();
+    const fkLoserId = crypto.randomUUID();
+    await insertEntityIdentities(ctx.db, [
+      {
+        id: fkKeeperId,
+        kind: "product",
+        shortcode: generateShortcode("product"),
+      },
+      {
+        id: fkLoserId,
+        kind: "product",
+        shortcode: generateShortcode("product"),
+      },
+    ]);
+    await withTransaction(ctx.db, async (tx) => {
+      await redirectAndTombstoneEntityIdentities(tx, fkKeeperId, [fkLoserId]);
+      const keyShareRes = await getDb(ctx.db).execute<{ id: string }>(sql`
+        SELECT "id"
+        FROM "Entity"
+        WHERE "id" = ${fkLoserId}::uuid
+        FOR KEY SHARE NOWAIT
+      `);
+      expect(keyShareRes.rows).toHaveLength(1);
+    });
     await assertExactEntityKindCountParity(ctx.db);
 
     const finalCompacted = await compactEntityKindCounts(ctx.db);

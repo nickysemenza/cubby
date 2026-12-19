@@ -25,7 +25,7 @@ const ENTITY_TABLE_TARGET =
   '(?:(?:"?[A-Za-z_][\\w$]*"?\\s*\\.\\s*)?(?:"Entity"|Entity(?![A-Za-z0-9_$])))';
 
 const RAW_SQL_MUTATION_RE = new RegExp(
-  `\\b(?:(?:INSERT\\s+INTO|DELETE\\s+FROM(?:\\s+ONLY)?)\\s+${ENTITY_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${ENTITY_TABLE_TARGET}(?:\\s+(?:AS\\s+)?[A-Za-z_][\\w$]*)?\\s+SET\\b)`,
+  `\\b(?:(?:INSERT\\s+INTO|DELETE\\s+FROM(?:\\s+ONLY)?)\\s+${ENTITY_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${ENTITY_TABLE_TARGET}(?:\\s+(?:AS\\s+)?(?:"[A-Za-z_][\\w$]*"|[A-Za-z_][\\w$]*))?\\s+SET\\b)`,
   "iu",
 );
 
@@ -159,6 +159,23 @@ function findDirectEntityIdentityMutationViolations(
     TABLE_MUTATING_HELPER_NAMES,
   );
   const sqlTokenAliases = new Set<string>();
+  const objectPropertyTableAliases = new Map<string, Set<string>>();
+  const objectPropertySqlTokenAliases = new Map<string, Set<string>>();
+
+  const addObjectPropAlias = (
+    map: Map<string, Set<string>>,
+    objName: string,
+    propName: string,
+  ): boolean => {
+    let props = map.get(objName);
+    if (!props) {
+      props = new Set<string>();
+      map.set(objName, props);
+    }
+    if (props.has(propName)) return false;
+    props.add(propName);
+    return true;
+  };
 
   const isEntityTableExpr = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
@@ -169,6 +186,15 @@ function findDirectEntityIdentityMutationViolations(
     if (expr.type === "MemberExpression") {
       const prop = staticPropertyName(expr.property, Boolean(expr.computed));
       if (prop === "entityIdentity") return true;
+      const obj = unwrapExpression(expr.object);
+      if (
+        prop !== null &&
+        obj?.type === "Identifier" &&
+        typeof obj.name === "string" &&
+        objectPropertyTableAliases.get(obj.name)?.has(prop)
+      ) {
+        return true;
+      }
     }
     return false;
   };
@@ -205,6 +231,18 @@ function findDirectEntityIdentityMutationViolations(
     if (!expr) return false;
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       return sqlTokenAliases.has(expr.name);
+    }
+    if (expr.type === "MemberExpression") {
+      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+      const obj = unwrapExpression(expr.object);
+      if (
+        prop !== null &&
+        obj?.type === "Identifier" &&
+        typeof obj.name === "string" &&
+        objectPropertySqlTokenAliases.get(obj.name)?.has(prop)
+      ) {
+        return true;
+      }
     }
     const text = staticStringValue(expr);
     if (text !== null && isEntitySqlIdentifierText(text)) {
@@ -277,6 +315,44 @@ function findDirectEntityIdentityMutationViolations(
       updated ||= addAlias(tableMutatingHelperAliases, name);
     }
     if (isEntitySqlTokenExpr(rhs)) updated ||= addAlias(sqlTokenAliases, name);
+    const expr = unwrapExpression(rhs);
+    if (expr?.type === "ObjectExpression" && Array.isArray(expr.properties)) {
+      for (const prop of expr.properties) {
+        if (!isAstNode(prop) || prop.type !== "Property") continue;
+        const propName = staticPropertyName(prop.key, Boolean(prop.computed));
+        if (!propName) continue;
+        if (isEntityTableExpr(prop.value)) {
+          updated ||= addObjectPropAlias(
+            objectPropertyTableAliases,
+            name,
+            propName,
+          );
+        }
+        if (isEntitySqlTokenExpr(prop.value)) {
+          updated ||= addObjectPropAlias(
+            objectPropertySqlTokenAliases,
+            name,
+            propName,
+          );
+        }
+      }
+    } else if (expr?.type === "Identifier" && typeof expr.name === "string") {
+      for (const propName of objectPropertyTableAliases.get(expr.name) ?? []) {
+        updated ||= addObjectPropAlias(
+          objectPropertyTableAliases,
+          name,
+          propName,
+        );
+      }
+      for (const propName of objectPropertySqlTokenAliases.get(expr.name) ??
+        []) {
+        updated ||= addObjectPropAlias(
+          objectPropertySqlTokenAliases,
+          name,
+          propName,
+        );
+      }
+    }
     return updated;
   };
 
@@ -297,9 +373,14 @@ function findDirectEntityIdentityMutationViolations(
 
   const propagateObjectPatternAliases = (
     pattern: AstNode,
-    _init: unknown,
+    init: unknown,
   ): boolean => {
     if (!Array.isArray(pattern.properties)) return false;
+    const initExpr = unwrapExpression(init);
+    const initObjName =
+      initExpr?.type === "Identifier" && typeof initExpr.name === "string"
+        ? initExpr.name
+        : null;
     let updated = false;
     for (const prop of pattern.properties) {
       if (!isAstNode(prop) || prop.type !== "Property") continue;
@@ -308,10 +389,20 @@ function findDirectEntityIdentityMutationViolations(
         isAstNode(prop.value) ? prop.value : null,
       );
       if (!keyName || !localName) continue;
-      if (keyName === "entityIdentity") {
+      if (
+        keyName === "entityIdentity" ||
+        (initObjName !== null &&
+          objectPropertyTableAliases.get(initObjName)?.has(keyName))
+      ) {
         updated ||= addAlias(tableAliases, localName);
       } else if (TABLE_MUTATING_HELPER_NAMES.has(keyName)) {
         updated ||= addAlias(tableMutatingHelperAliases, localName);
+      }
+      if (
+        initObjName !== null &&
+        objectPropertySqlTokenAliases.get(initObjName)?.has(keyName)
+      ) {
+        updated ||= addAlias(sqlTokenAliases, localName);
       }
     }
     return updated;
@@ -336,6 +427,32 @@ function findDirectEntityIdentityMutationViolations(
           changed ||= propagateIdentifierAlias(left.name, node.right);
         } else if (left?.type === "ObjectPattern") {
           changed ||= propagateObjectPatternAliases(left, node.right);
+        } else if (left?.type === "MemberExpression") {
+          const obj = unwrapExpression(left.object);
+          const propName = staticPropertyName(
+            left.property,
+            Boolean(left.computed),
+          );
+          if (
+            obj?.type === "Identifier" &&
+            typeof obj.name === "string" &&
+            propName !== null
+          ) {
+            if (isEntityTableExpr(node.right)) {
+              changed ||= addObjectPropAlias(
+                objectPropertyTableAliases,
+                obj.name,
+                propName,
+              );
+            }
+            if (isEntitySqlTokenExpr(node.right)) {
+              changed ||= addObjectPropAlias(
+                objectPropertySqlTokenAliases,
+                obj.name,
+                propName,
+              );
+            }
+          }
         }
       }
     });
@@ -404,7 +521,14 @@ function findDirectEntityIdentityMutationViolations(
         if (i < expressions.length) {
           const expr = expressions[i];
           if (isEntitySqlTokenExpr(expr)) {
-            rendered += '"Entity"';
+            const nextQuasi = quasis[i + 1] as AstNode | undefined;
+            const nextVal = nextQuasi?.value as
+              | { cooked?: string; raw?: string }
+              | undefined;
+            const nextPart = nextVal?.cooked ?? nextVal?.raw ?? "";
+            const alreadyQuoted =
+              rendered.endsWith('"') && nextPart.startsWith('"');
+            rendered += alreadyQuoted ? "Entity" : '"Entity"';
           } else {
             rendered += "__EXPR__";
           }
@@ -510,6 +634,11 @@ describe('Entity ("Entity" / entityIdentity) write boundary', () => {
       `await tx.execute(sql\`INSERT INTO public."Entity" (id, kind, shortcode) VALUES (\${id}, 'product', \${code})\`);`,
       `await tx.execute(sql\`UPDATE public.Entity SET "deletedAt" = now() WHERE id = \${id}\`);`,
       `await tx.execute(sql\`DELETE FROM "public"."Entity" WHERE id = \${id}\`);`,
+      `await tx.execute(sql\`UPDATE "public"."Entity" AS "e" SET "deletedAt" = now()\`);`,
+      `await client.query(\`UPDATE "\${getTableName(entityIdentity)}" SET "deletedAt" = now()\`);`,
+      `const obj = { table: entityIdentity };\nawait tx.delete(obj.table);`,
+      `const obj = { table: entityIdentity };\nconst alias = obj;\nawait tx.update(alias.table).set({ deletedAt: now });`,
+      `const obj = { table: entityIdentity };\nconst { table: ent } = obj;\nawait tx.delete(ent);`,
       `await client.query('UPDATE public."Entity" SET "deletedAt" = NULL WHERE id = $1', [id]);`,
     ];
 

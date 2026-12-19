@@ -325,9 +325,11 @@ export async function restoreEntityIdentities(
 /**
  * Point each loser identity at `keepId` and path-compress any older redirect
  * that targeted a loser so every redirect stays one hop. Captures pre-update
- * liveness under `FOR UPDATE OF e` in `id` order inside the same statement so
- * `-1` deltas are emitted ONLY for rows that transitioned from live to deleted
- * (never over-decrementing already-deleted transitive redirects).
+ * liveness under `FOR NO KEY UPDATE OF e` in `id` order inside the same
+ * statement so `-1` deltas are emitted ONLY for rows that transitioned from
+ * live to deleted (never over-decrementing already-deleted transitive
+ * redirects) while preserving predecessor `NO KEY UPDATE` FK `KEY SHARE`
+ * compatibility.
  */
 export async function redirectAndTombstoneEntityIdentities(
   db: EntityIdentityWriteClient,
@@ -349,7 +351,7 @@ export async function redirectAndTombstoneEntityIdentities(
         WHERE e."id" = ANY(${uuidArrayParam(loserIds)})
            OR e."mergedIntoId" = ANY(${uuidArrayParam(loserIds)})
         ORDER BY e."id"
-        FOR UPDATE OF e
+        FOR NO KEY UPDATE OF e
       ),
       updated AS (
         UPDATE "Entity" e
