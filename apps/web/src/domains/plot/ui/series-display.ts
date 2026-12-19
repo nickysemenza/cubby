@@ -206,7 +206,7 @@ export function resolveSeriesDisplay(opts: {
   let gapMode: PlotGapMode = requestedGapMode;
   let gapIncompatibleReason: string | null = null;
 
-  if (entry?.gapMode === "bridge_single") {
+  if (entry?.gapMode === "bridge_all" || entry?.gapMode === "bridge_single") {
     if (layout !== "lanes" && layout !== "overlay") {
       gapMode = "open";
       gapIncompatibleReason = "Gap bridging applies in synced lanes or overlay";

@@ -149,13 +149,17 @@ export function MeasurementChart({
           connectNulls: false,
           showSymbol: false,
           data: seriesValues,
-          markPoint: isolatedReadingMarks(seriesValues, primary),
+          markPoint: isolatedReadingMarks(seriesValues, primary, {
+            haloColor: tokens.card,
+            symbolSize: 7,
+            z: 10,
+          }),
           symbol: "circle",
-          symbolSize: 6,
+          symbolSize: 7,
           itemStyle: {
             color: primary,
             borderColor: tokens.card,
-            borderWidth: 1,
+            borderWidth: 2,
           },
           lineStyle: {
             color: primary,

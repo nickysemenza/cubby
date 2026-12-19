@@ -99,8 +99,11 @@ import {
   type PlotRelationshipState,
 } from "./plot-relationship";
 import {
+  DEFAULT_PLOT_GAP_MODE,
+  findInternalGaps,
   findSingleInternalGaps,
   isGapBridgeEligible,
+  isLonePoint,
   isModeledTrendMetric,
   resolveFocusBounds,
   resolveLogScaleEligibility,
@@ -197,7 +200,7 @@ export interface PlotCanvasProps {
   scaleMode?: PlotScaleMode;
   defaultScaleMode?: PlotScaleMode;
   onScaleModeChange?: (mode: PlotScaleMode) => void;
-  /** Optional controlled gap mode (`open` default, or `bridge_single` for single-bucket dashed connectors). */
+  /** Optional controlled gap mode (`bridge_all` default for continuous series, `bridge_single`, or `open`). */
   gapMode?: PlotGapMode;
   defaultGapMode?: PlotGapMode;
   onGapModeChange?: (mode: PlotGapMode) => void;
@@ -372,13 +375,13 @@ function PlotOverflowMenu({
           <DropdownMenuItem
             onClick={() =>
               gapControl.onChange(
-                gapControl.mode === "bridge_single" ? "open" : "bridge_single",
+                gapControl.mode === "open" ? "bridge_all" : "open",
               )
             }
           >
-            {gapControl.mode === "bridge_single"
-              ? "Keep single gaps open"
-              : "Bridge single-bucket gaps"}
+            {gapControl.mode === "open"
+              ? "Connect gaps (approx)"
+              : "Keep gaps open"}
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -913,6 +916,16 @@ function formatIndexBaseNote(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function formatGapBridgeNote(
+  active: boolean,
+  mode: PlotGapMode,
+): string | null {
+  if (!active) return null;
+  return mode === "bridge_single"
+    ? "Dashed segments bridge single-bucket gaps only; no values are inserted."
+    : "Dashed segments approximate unmeasured gaps; no values are inserted.";
+}
+
 function formatLinearTrendNote(
   trendline: PlotTrendlineMode,
   primaryTrend: BuiltTrendlineSeries | null,
@@ -1147,12 +1160,17 @@ function usePlotScaleAndTrendState({
   const hasGapBridgeCandidates = useMemo(
     () =>
       scaleAllowed &&
-      plotted.some(
-        (s) =>
-          isGapBridgeEligible(s, singleBarOverlay) &&
-          findSingleInternalGaps(s.values).length > 0,
-      ),
-    [plotted, scaleAllowed, singleBarOverlay],
+      plotted.some((s) => {
+        const useBar =
+          effectiveLayout === "overlay"
+            ? singleBarOverlay
+            : isBarSeriesForPlot(s);
+        return (
+          isGapBridgeEligible(s, useBar) &&
+          findInternalGaps(s.values).length > 0
+        );
+      }),
+    [effectiveLayout, plotted, scaleAllowed, singleBarOverlay],
   );
   const anyGapBridgeActive = useMemo(
     () =>
@@ -1163,11 +1181,12 @@ function usePlotScaleAndTrendState({
           effectiveLayout === "overlay"
             ? singleBarOverlay
             : isBarSeriesForPlot(s);
-        return (
-          effectiveGap === "bridge_single" &&
-          isGapBridgeEligible(s, useBar) &&
-          findSingleInternalGaps(s.values).length > 0
-        );
+        if (effectiveGap === "open" || !isGapBridgeEligible(s, useBar)) {
+          return false;
+        }
+        return effectiveGap === "bridge_single"
+          ? findSingleInternalGaps(s.values).length > 0
+          : findInternalGaps(s.values).length > 0;
       }),
     [
       effectiveLayout,
@@ -1283,7 +1302,7 @@ function PlotCanvasBody({
   defaultScaleMode = "auto",
   onScaleModeChange,
   gapMode: controlledGapMode,
-  defaultGapMode = "open",
+  defaultGapMode = DEFAULT_PLOT_GAP_MODE,
   onGapModeChange,
   showFloatingTooltip = false,
   relationship,
@@ -1755,11 +1774,7 @@ function PlotCanvasBody({
         readout?.series,
         data.granularity,
       )}
-      gapBridgeNote={
-        anyGapBridgeActive
-          ? "Dashed segments bridge single-bucket gaps only; no values are inserted."
-          : null
-      }
+      gapBridgeNote={formatGapBridgeNote(anyGapBridgeActive, gapMode)}
       scaleNote={combinedScaleNote}
       focusBanner={focusBanner}
       canIsolateSeries={canIsolateSeries}
@@ -2346,17 +2361,19 @@ function SideBreakdown({
 function LaneHeading({
   s,
   style,
+  trendLabel,
+  bridgedGaps,
 }: {
   s: PlotSeriesOut;
   style: PlotSeriesStyle | undefined;
+  trendLabel?: string | null;
+  bridgedGaps?: boolean;
 }) {
   const MetricIcon = !s.breakdownKey ? PLOT_METRIC_ICONS[s.metric] : null;
+  const color = style?.color ?? "var(--muted-foreground)";
   return (
-    <Row gap="xs" align="center">
-      <ChartSwatch
-        color={style?.color ?? "var(--muted-foreground)"}
-        pattern={style?.pattern ?? undefined}
-      />
+    <Row gap="xs" align="center" className="flex-wrap">
+      <ChartSwatch color={color} pattern={style?.pattern ?? undefined} />
       {MetricIcon ? (
         <MetricIcon
           className="size-3.5 shrink-0 text-muted-foreground"
@@ -2366,6 +2383,38 @@ function LaneHeading({
       <span className="text-sm font-medium text-foreground-strong">
         {seriesDisplayLabel(s)}
       </span>
+      {trendLabel ? (
+        <span
+          aria-hidden="true"
+          className="ml-1 inline-flex items-center gap-2 text-2xs text-muted-foreground"
+        >
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block h-[1.5px] w-2.5 rounded-full opacity-40"
+              style={{ backgroundColor: color }}
+            />
+            raw
+          </span>
+          {bridgedGaps ? (
+            <span className="inline-flex items-center gap-1">
+              <span
+                className="inline-block w-3 border-t-[1.5px] border-dashed opacity-55"
+                style={{ borderColor: color }}
+              />
+              approx
+            </span>
+          ) : null}
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block h-[2.5px] w-3 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            {trendLabel}
+          </span>
+        </span>
+      ) : (
+        <span className="text-xs text-muted-foreground">{s.aggregation}</span>
+      )}
     </Row>
   );
 }
@@ -2377,12 +2426,14 @@ function LaneFigure({
   index,
   polarity,
   showCompare = true,
+  trend = null,
 }: {
   data: PlotQueryOutput;
   s: PlotSeriesOut;
   index: number;
   polarity?: PlotDeltaPolarity;
   showCompare?: boolean;
+  trend?: BuiltTrendlineSeries | null;
 }) {
   const bucket = index >= 0 ? data.buckets[index] : undefined;
   if (!bucket) {
@@ -2406,9 +2457,25 @@ function LaneFigure({
   const value = s.values[index] ?? null;
   const prior = priorBucketValue(s.values, index);
   const delta = prior ? formatPlotDelta(value, prior.value, s.unit) : null;
+  const priorLabel =
+    prior && index - prior.index > 1
+      ? data.buckets[prior.index]?.label
+      : undefined;
+  const deltaLabel = delta
+    ? priorLabel
+      ? `${delta.text} vs ${priorLabel}`
+      : delta.text
+    : null;
   const tone = deltaTone(delta?.direction, polarity);
+  const trendVal = trend ? (trend.values[index] ?? null) : null;
+  const isolated = value != null && isLonePoint(s.values, index);
+  const meta = readSeriesBucketMeta(s, index);
+  const sampleBadge =
+    value != null && s.aggregation === "avg" && meta.sampleCount !== null
+      ? formatSeriesSampleCount(s, meta.sampleCount)
+      : null;
   return (
-    <Row gap="xs" align="baseline">
+    <Row gap="xs" align="baseline" className="flex-wrap justify-end">
       <span className="font-mono text-xs text-muted-foreground tabular-nums">
         {bucket.label}
         {bucket.isPartial ? " · partial" : ""}
@@ -2416,7 +2483,16 @@ function LaneFigure({
       <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
         {value == null ? "No data" : formatPlotValue(value, s.unit)}
       </span>
-      {delta ? (
+      {trend && trendVal !== null ? (
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {trend.label} {formatPlotValue(trendVal, s.unit, true)}
+        </span>
+      ) : trend && isolated ? (
+        <span className="font-mono text-xs text-muted-foreground">
+          isolated
+        </span>
+      ) : null}
+      {deltaLabel ? (
         <span
           className={
             "font-mono text-xs tabular-nums " +
@@ -2427,7 +2503,12 @@ function LaneFigure({
                 : "text-muted-foreground")
           }
         >
-          {delta.text}
+          {deltaLabel}
+        </span>
+      ) : null}
+      {sampleBadge ? (
+        <span className="rounded-chip border border-border bg-well px-1.5 py-0.5 font-mono text-2xs leading-none text-muted-foreground tabular-nums">
+          {sampleBadge}
         </span>
       ) : null}
     </Row>
@@ -2607,12 +2688,33 @@ function PlotLanesView({
                 data,
                 isBarSeries: isBarSeriesForPlot(s),
               });
+              const useBar = isBarSeriesForPlot(s);
               const resolved = resolvedDisplayById.get(s.id);
+              const laneTrendMode: PlotTrendlineMode =
+                resolved?.trendline === "rolling" &&
+                isModeledTrendMetric(s.metric)
+                  ? "none"
+                  : (resolved?.trendline ?? "none");
+              const laneTrend =
+                !useBar && laneTrendMode !== "none"
+                  ? buildTrendlineSeries(
+                      s.values,
+                      laneTrendMode,
+                      data.granularity,
+                    )
+                  : null;
+              const laneGapMode = resolved?.gapMode ?? DEFAULT_PLOT_GAP_MODE;
+              const laneBridgedGaps =
+                laneGapMode !== "open" &&
+                isGapBridgeEligible(s, useBar) &&
+                (laneGapMode === "bridge_single"
+                  ? findSingleInternalGaps(s.values).length > 0
+                  : findInternalGaps(s.values).length > 0);
               const laneScaleFallback = resolveYAxisScale({
                 mode: resolved?.effectiveScaleMode ?? panelScaleMode,
                 unit: s.unit,
                 seriesList: [s],
-                barsPresent: isBarSeriesForPlot(s),
+                barsPresent: useBar,
               }).fallbackReason;
               const laneNotices = [
                 ...(resolved?.notices ?? []),
@@ -2632,14 +2734,14 @@ function PlotLanesView({
                   <Row
                     justify="between"
                     align="baseline"
-                    className="mb-1 flex-wrap gap-x-2"
+                    className="mb-1 flex-wrap gap-x-2 gap-y-1"
                   >
-                    <Row gap="xs" align="center">
-                      <LaneHeading s={s} style={style} />
-                      <span className="text-xs text-muted-foreground">
-                        {s.aggregation}
-                      </span>
-                    </Row>
+                    <LaneHeading
+                      s={s}
+                      style={style}
+                      trendLabel={laneTrend?.label ?? null}
+                      bridgedGaps={laneBridgedGaps}
+                    />
                     <span aria-hidden="true">
                       <LaneFigure
                         data={data}
@@ -2647,6 +2749,7 @@ function PlotLanesView({
                         index={index}
                         polarity={polarity}
                         showCompare={resolved?.showCompare !== false}
+                        trend={laneTrend}
                       />
                     </span>
                   </Row>
@@ -2656,7 +2759,7 @@ function PlotLanesView({
                     </output>
                   ) : null}
                   <div
-                    style={{ height: idx === lastNonEmptyIdx ? 132 : 112 }}
+                    style={{ height: idx === lastNonEmptyIdx ? 140 : 120 }}
                     onPointerLeave={selection.leave}
                   >
                     <EChart

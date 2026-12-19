@@ -17,15 +17,35 @@ export const plotScaleModeSchema = z.enum([
 ]);
 export type PlotScaleMode = z.infer<typeof plotScaleModeSchema>;
 
-export const plotGapModeSchema = z.enum(["open", "bridge_single"]);
+export const plotGapModeSchema = z.enum([
+  "bridge_all",
+  "bridge_single",
+  "open",
+]);
 export type PlotGapMode = z.infer<typeof plotGapModeSchema>;
 
-export interface SingleInternalGap {
+export const DEFAULT_PLOT_GAP_MODE: PlotGapMode = "bridge_all";
+
+export interface InternalGap {
+  /** First missing bucket index inside the gap. */
   gapIndex: number;
+  /** Number of consecutive missing buckets inside the gap (`1` for a single-bucket gap). */
+  span: number;
   prevIndex: number;
   prevValue: number;
   nextIndex: number;
   nextValue: number;
+}
+
+export type SingleInternalGap = InternalGap;
+
+export interface TrendGapBridge {
+  prevIndex: number;
+  prevValue: number;
+  nextIndex: number;
+  nextValue: number;
+  /** Number of missing raw buckets strictly between the two anchors. */
+  missingRawCount: number;
 }
 
 interface FocusOutOfBoundsPoint {
@@ -109,28 +129,103 @@ export function isGapBridgeEligible(
 }
 
 /**
+ * Locate every internal missing span (`[vPrev, null, ..., vNext]`) between
+ * observed readings. Leading and trailing missing spans are never bridged.
+ */
+export function findInternalGaps(
+  values: readonly (number | null)[],
+): InternalGap[] {
+  const gaps: InternalGap[] = [];
+  let lastIndex = -1;
+  let lastValue = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!isFiniteValue(v)) continue;
+    if (lastIndex >= 0 && i - lastIndex > 1) {
+      gaps.push({
+        gapIndex: lastIndex + 1,
+        span: i - lastIndex - 1,
+        prevIndex: lastIndex,
+        prevValue: lastValue,
+        nextIndex: i,
+        nextValue: v,
+      });
+    }
+    lastIndex = i;
+    lastValue = v;
+  }
+  return gaps;
+}
+
+/**
  * Locate isolated single-bucket internal gaps (`[vPrev, null, vNext]`).
  * Multi-bucket outages and leading/trailing missing spans are never bridged.
  */
 export function findSingleInternalGaps(
   values: readonly (number | null)[],
 ): SingleInternalGap[] {
-  const gaps: SingleInternalGap[] = [];
-  for (let i = 1; i < values.length - 1; i++) {
-    if (isFiniteValue(values[i])) continue;
-    const prev = values[i - 1];
-    const next = values[i + 1];
-    if (isFiniteValue(prev) && isFiniteValue(next)) {
-      gaps.push({
-        gapIndex: i,
-        prevIndex: i - 1,
-        prevValue: prev,
-        nextIndex: i + 1,
-        nextValue: next,
-      });
+  return findInternalGaps(values).filter((gap) => gap.span === 1);
+}
+
+/**
+ * Locate dashed trend approximation bridges connecting rolling-trend segments
+ * and isolated raw readings across missing spans.
+ *
+ * When `mode` is `"bridge_single"`, only bridges spans where raw observations
+ * have no multi-bucket outage between the two anchors.
+ */
+export function findTrendGapBridges(
+  rawValues: readonly (number | null)[],
+  trendValues: readonly (number | null)[],
+  mode: Exclude<PlotGapMode, "open">,
+): TrendGapBridge[] {
+  const anchors: Array<{
+    index: number;
+    value: number;
+    kind: "trend" | "lone";
+  }> = [];
+  for (let i = 0; i < rawValues.length; i++) {
+    const tv = trendValues[i];
+    if (isFiniteValue(tv)) {
+      anchors.push({ index: i, value: tv, kind: "trend" });
+    } else if (isLonePoint(rawValues, i)) {
+      anchors.push({ index: i, value: rawValues[i]!, kind: "lone" });
     }
   }
-  return gaps;
+  const bridges: TrendGapBridge[] = [];
+  for (let k = 1; k < anchors.length; k++) {
+    const prev = anchors[k - 1]!;
+    const next = anchors[k]!;
+    if (
+      next.index - prev.index <= 1 &&
+      prev.kind !== "lone" &&
+      next.kind !== "lone"
+    ) {
+      continue;
+    }
+    let missingRawCount = 0;
+    let maxNullRun = 0;
+    let currentNullRun = 0;
+    for (let i = prev.index + 1; i < next.index; i++) {
+      if (isFiniteValue(rawValues[i])) {
+        currentNullRun = 0;
+      } else {
+        missingRawCount += 1;
+        currentNullRun += 1;
+        if (currentNullRun > maxNullRun) maxNullRun = currentNullRun;
+      }
+    }
+    if (missingRawCount === 0) continue;
+    if (mode === "bridge_single" && maxNullRun > 1) continue;
+    bridges.push({
+      prevIndex: prev.index,
+      prevValue: prev.value,
+      nextIndex: next.index,
+      nextValue: next.value,
+      missingRawCount,
+    });
+  }
+  return bridges;
 }
 
 /**
@@ -147,14 +242,30 @@ export function isLonePoint(
   return !hasPrev && !hasNext;
 }
 
+export interface IsolatedReadingMarksOptions {
+  opacity?: number;
+  haloColor?: string;
+  symbolSize?: number;
+  z?: number;
+  extremes?: { data: readonly { coord: number[] }[] };
+}
+
 /** ECharts skips every line symbol when showSymbol is false, even item overrides.
- * Explicit marks preserve isolated readings without drawing a dot at each sample. */
+ * Explicit marks preserve isolated readings at full contrast with a crisp card
+ * halo so they never wash out behind softened lines or crosshairs. */
 export function isolatedReadingMarks(
   values: readonly (number | null)[],
   color: string,
-  opacity = 1,
-  extremes?: { data: readonly { coord: number[] }[] },
+  opacityOrOpts: number | IsolatedReadingMarksOptions = 1,
+  extremesArg?: { data: readonly { coord: number[] }[] },
 ) {
+  const opts: IsolatedReadingMarksOptions =
+    typeof opacityOrOpts === "number"
+      ? { opacity: opacityOrOpts, extremes: extremesArg }
+      : opacityOrOpts;
+  const opacity = opts.opacity ?? 1;
+  const symbolSize = opts.symbolSize ?? 7;
+  const extremes = opts.extremes;
   const clipped = new Set(extremes?.data.map((point) => point.coord[0]));
   const data: object[] = [...(extremes?.data ?? [])];
   values.forEach((value, index) => {
@@ -164,13 +275,25 @@ export function isolatedReadingMarks(
       coord: [index, value],
       value,
       symbol: "circle",
-      symbolSize: 6,
+      symbolSize,
       label: { show: false },
-      itemStyle: { color, opacity },
+      itemStyle: {
+        color,
+        opacity,
+        ...(opts.haloColor
+          ? { borderColor: opts.haloColor, borderWidth: 2 }
+          : {}),
+      },
     });
   });
   return data.length
-    ? { silent: true, animation: false, ...extremes, data }
+    ? {
+        silent: true,
+        animation: false,
+        ...(opts.z !== undefined ? { z: opts.z } : {}),
+        ...extremes,
+        data,
+      }
     : undefined;
 }
 

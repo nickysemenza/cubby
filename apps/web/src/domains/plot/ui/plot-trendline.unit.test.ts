@@ -77,4 +77,16 @@ describe("plot-trendline", () => {
 
     expect(computeLinearTrendDetailed([5, 5, 5, 5])).toBeNull();
   });
+
+  it("breaks coarse monthly rolling averages at single-month gaps while keeping daily skips bridged", () => {
+    const monthly = buildTrendlineSeries(
+      [174.3, null, 186, 184],
+      "rolling",
+      "month",
+    );
+    expect(monthly?.values).toEqual([null, null, null, 185]);
+
+    const daily = buildTrendlineSeries([174, null, 176, 178], "rolling", "day");
+    expect(daily?.values).toEqual([null, null, 175, 176]);
+  });
 });
