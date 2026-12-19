@@ -4529,6 +4529,7 @@ const groupedReconcileUndoReceiptSchema = z.object({
       z.object({
         id: z.uuid(),
         costMinor: z.string().nullable(),
+        retiredByFxSnap: z.boolean().optional(),
         attributionIds: z.array(z.string()).optional(),
       }),
     )
@@ -4571,14 +4572,62 @@ const groupedReconcileUndoneReceiptSchema = z.object({
 type PreFoldSurvivorExpense = {
   id: string;
   costMinor: string | null;
-  attributionIds?: readonly string[];
+  retiredByFxSnap?: boolean;
+  attributionIds?: string[];
 };
 
 /**
+ * Diff pre-fold survivor/order Expenses against post-FX-snap state so undo
+ * receipts record ONLY expenses whose cost changed or that were retired by
+ * the inline FX snap — never touching unaffected expenses or resurrecting
+ * superseded attributions on live expenses.
+ */
+async function captureFxAffectedSurvivorExpenses(
+  q: ReturnType<typeof repositoryQueries>,
+  preExpenses: readonly { id: ExpenseId; cost: bigint | null }[],
+  preAttributions: readonly { id: string; expenseId: ExpenseId }[],
+): Promise<PreFoldSurvivorExpense[]> {
+  if (preExpenses.length === 0) return [];
+  const ids = preExpenses.map((row) => row.id);
+  const postRows = await q
+    .select({
+      id: expense.id,
+      cost: expense.cost,
+      deletedAt: expense.deletedAt,
+    })
+    .from(expense)
+    .where(inArray(expense.id, ids));
+  const postById = new Map(postRows.map((row) => [row.id, row]));
+  const result: PreFoldSurvivorExpense[] = [];
+  for (const pre of preExpenses) {
+    const post = postById.get(pre.id);
+    if (!post) continue;
+    const retiredByFxSnap = post.deletedAt !== null;
+    const costChanged = post.cost !== pre.cost;
+    if (!retiredByFxSnap && !costChanged) continue;
+    result.push({
+      id: pre.id,
+      costMinor: pre.cost === null ? null : pre.cost.toString(),
+      ...(retiredByFxSnap
+        ? {
+            retiredByFxSnap: true,
+            attributionIds: preAttributions
+              .filter((attr) => attr.expenseId === pre.id)
+              .map((attr) => attr.id),
+          }
+        : {}),
+    });
+  }
+  return result;
+}
+
+/**
  * Restore pre-fold survivor/order Expenses after undoing a fold whose inline
- * FX snap may have re-priced foreign lines or retired redundant USD lump lines
- * (via `rejectPurchaseEventWhere` -> `deleteByPolicy` on Expense, Entity,
- * SearchDocument, and ExpenseAttribution).
+ * FX snap re-priced foreign lines or retired redundant USD lump lines.
+ * Only rows explicitly flagged `retiredByFxSnap` are un-retired (`Expense`,
+ * `Entity`, `SearchDocument`, and `ExpenseAttribution`); non-retired expenses
+ * only have their `cost` restored so post-fold attribution edits on live
+ * expenses are never resurrected.
  */
 async function restorePreFoldSurvivorExpenses(
   q: ReturnType<typeof repositoryQueries>,
@@ -4586,41 +4635,54 @@ async function restorePreFoldSurvivorExpenses(
   now: Date,
 ): Promise<void> {
   if (priorExpenses.length === 0) return;
-  const expenseIds = priorExpenses.map((row) =>
-    parseEntityId("expense", row.id),
-  );
+  const retiredIds: ExpenseId[] = [];
+  const retiredAttributionIds: string[] = [];
   for (const prior of priorExpenses) {
-    await q
-      .update(expense)
-      .set({
-        cost: prior.costMinor === null ? null : BigInt(prior.costMinor),
-        deletedAt: null,
-        updatedAt: now,
-      })
-      .where(eq(expense.id, parseEntityId("expense", prior.id)));
+    const expenseId = parseEntityId("expense", prior.id);
+    if (prior.retiredByFxSnap) {
+      retiredIds.push(expenseId);
+      if (prior.attributionIds?.length) {
+        retiredAttributionIds.push(...prior.attributionIds);
+      }
+      await q
+        .update(expense)
+        .set({
+          cost: prior.costMinor === null ? null : BigInt(prior.costMinor),
+          deletedAt: null,
+          updatedAt: now,
+        })
+        .where(eq(expense.id, expenseId));
+    } else {
+      await q
+        .update(expense)
+        .set({
+          cost: prior.costMinor === null ? null : BigInt(prior.costMinor),
+          updatedAt: now,
+        })
+        .where(eq(expense.id, expenseId));
+    }
   }
-  await q
-    .update(entityIdentity)
-    .set({ deletedAt: null })
-    .where(inArray(entityIdentity.id, expenseIds));
-  await q
-    .update(searchDocument)
-    .set({ deletedAt: null })
-    .where(
-      and(
-        eq(searchDocument.entityKind, "expense"),
-        inArray(searchDocument.entityId, expenseIds),
-      ),
-    );
-  const attributionIds = priorExpenses.flatMap(
-    (row) => row.attributionIds ?? [],
-  );
-  if (attributionIds.length > 0) {
+  if (retiredIds.length > 0) {
+    await q
+      .update(entityIdentity)
+      .set({ deletedAt: null })
+      .where(inArray(entityIdentity.id, retiredIds));
+    await q
+      .update(searchDocument)
+      .set({ deletedAt: null })
+      .where(
+        and(
+          eq(searchDocument.entityKind, "expense"),
+          inArray(searchDocument.entityId, retiredIds),
+        ),
+      );
+  }
+  if (retiredAttributionIds.length > 0) {
     await q
       .update(expenseAttribution)
       .set({ deletedAt: null, updatedAt: now })
       .where(
-        sql`${expenseAttribution.id} = ANY(${columnArrayParam(attributionIds)})`,
+        sql`${expenseAttribution.id} = ANY(${columnArrayParam(retiredAttributionIds)})`,
       );
   }
 }
@@ -5411,7 +5473,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
     };
 
     const orderExpenseIds = orderExpenses.map((row) => row.id);
-    const orderExpenseAttributions =
+    const orderExpenseAttributionsBefore =
       orderExpenseIds.length > 0
         ? await q
             .select({
@@ -5427,13 +5489,6 @@ export async function applyGroupedDuplicateSettlementReconcile(
             )
             .orderBy(asc(expenseAttribution.id))
         : [];
-    const orderExpensesBefore = orderExpenses.map((row) => ({
-      id: row.id,
-      costMinor: row.cost === null ? null : row.cost.toString(),
-      attributionIds: orderExpenseAttributions
-        .filter((attr) => attr.expenseId === row.id)
-        .map((attr) => attr.id),
-    }));
     const reconcileId = randomUUID();
     const donorReceipts: z.infer<
       typeof groupedReconcileUndoReceiptSchema
@@ -5587,6 +5642,11 @@ export async function applyGroupedDuplicateSettlementReconcile(
           fxPurchaseIds,
           systemActor(),
         );
+        const orderExpensesBefore = await captureFxAffectedSurvivorExpenses(
+          innerQ,
+          orderExpenses,
+          orderExpenseAttributionsBefore,
+        );
 
         await validateProductPolicy(innerTx, { purchaseId: orderId });
         await dismissOpenGroupedDuplicateReviewsForOrder(innerDb, orderId);
@@ -5643,7 +5703,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           orderShortcode: orderRow.shortcode,
           afterDigest,
           orderBefore,
-          orderExpensesBefore,
+          ...(orderExpensesBefore.length > 0 ? { orderExpensesBefore } : {}),
           survivorExistingImageIds: survivorAttachments.map(
             (row) => row.imageId,
           ),
@@ -11553,6 +11613,7 @@ const settlementFoldReceiptSchema = z.object({
       z.object({
         id: z.string(),
         costMinor: z.string().nullable(),
+        retiredByFxSnap: z.boolean().optional(),
         attributionIds: z.array(z.string()).optional(),
       }),
     )
@@ -11604,6 +11665,13 @@ const settlementFoldReceiptSchema = z.object({
       }),
     )
     .default([]),
+  /**
+   * True on receipts written with inline FX snapping so undo verifies and
+   * restores FX fields (`fxStatus`, `fxRate`, `fxRateDate`) and FX-affected
+   * survivor expenses. Absent on legacy pre-M1b receipts, which keep the
+   * exact legacy dependency digest without FX keys.
+   */
+  digestIncludesFx: z.boolean().optional(),
   afterDigest: z.string(),
 });
 
@@ -11633,6 +11701,8 @@ async function computeSettlementFoldDependencyDigest(
     legTransactionIds: readonly EntityId<"financialTransaction">[];
     observationIds: readonly string[];
     transitiveRedirectEntityIds: readonly string[];
+    includeFx?: boolean;
+    fxAffectedExpenseIds?: readonly ExpenseId[];
   },
 ): Promise<string> {
   const q = repositoryQueries(tx);
@@ -11859,6 +11929,30 @@ async function computeSettlementFoldDependencyDigest(
       .orderBy(asc(importSourceOrder.id)),
   ]);
 
+  const fxAffectedExpenseIds =
+    ids.includeFx && ids.fxAffectedExpenseIds?.length
+      ? [...ids.fxAffectedExpenseIds]
+      : [];
+  const fxAffectedExpenseAttributions =
+    fxAffectedExpenseIds.length > 0
+      ? await q
+          .select({
+            id: expenseAttribution.id,
+            expenseId: expenseAttribution.expenseId,
+            role: expenseAttribution.role,
+            ledgerPartyId: expenseAttribution.ledgerPartyId,
+            weight: expenseAttribution.weight,
+          })
+          .from(expenseAttribution)
+          .where(
+            and(
+              inArray(expenseAttribution.expenseId, fxAffectedExpenseIds),
+              notDeleted(expenseAttribution),
+            ),
+          )
+          .orderBy(asc(expenseAttribution.id))
+      : [];
+
   const surv = survivorRows[0];
   return digestValue({
     survivor: surv
@@ -11874,9 +11968,13 @@ async function computeSettlementFoldDependencyDigest(
           sourceCurrency: surv.sourceCurrency,
           sourceStatedTotalMinor:
             surv.sourceStatedTotalMinor?.toString() ?? null,
-          fxStatus: surv.fxStatus,
-          fxRate: surv.fxRate,
-          fxRateDate: surv.fxRateDate,
+          ...(ids.includeFx
+            ? {
+                fxStatus: surv.fxStatus,
+                fxRate: surv.fxRate,
+                fxRateDate: surv.fxRateDate,
+              }
+            : {}),
           notes: surv.notes,
           defaultTrade: surv.defaultTrade,
           defaultProjectId: surv.defaultProjectId,
@@ -11897,6 +11995,19 @@ async function computeSettlementFoldDependencyDigest(
       trade: e.trade,
       notes: e.notes,
     })),
+    ...(fxAffectedExpenseIds.length > 0
+      ? {
+          fxAffectedExpenseAttributions: fxAffectedExpenseAttributions.map(
+            (attr) => ({
+              id: attr.id,
+              expenseId: attr.expenseId,
+              role: attr.role,
+              ledgerPartyId: attr.ledgerPartyId,
+              weight: attr.weight,
+            }),
+          ),
+        }
+      : {}),
     survivorAllocs: survivorAllocs.map((a) => ({
       id: a.id,
       transactionId: a.transactionId,
@@ -12049,6 +12160,12 @@ export async function undoOrderSettlementSetFold(
       (b) => b.observationId,
     );
 
+    const includeFx = receipt.digestIncludesFx === true;
+    const fxAffectedExpenseIds = includeFx
+      ? (receipt.survivorExpensesBefore?.map((e) =>
+          parseEntityId("expense", e.id),
+        ) ?? [])
+      : [];
     const currentDigest = await computeSettlementFoldDependencyDigest(tx, {
       survivorPurchaseId,
       lumpPurchaseIds,
@@ -12058,6 +12175,8 @@ export async function undoOrderSettlementSetFold(
       transitiveRedirectEntityIds: receipt.transitiveRedirects.map(
         (r) => r.entityId,
       ),
+      includeFx,
+      fxAffectedExpenseIds,
     });
     if (currentDigest !== receipt.afterDigest) {
       return constraintViolation(
@@ -12255,9 +12374,13 @@ export async function undoOrderSettlementSetFold(
             b.sourceStatedTotalMinor !== null
               ? Number(b.sourceStatedTotalMinor)
               : null,
-          ...(b.fxStatus !== undefined ? { fxStatus: b.fxStatus } : {}),
-          ...(b.fxRate !== undefined ? { fxRate: b.fxRate } : {}),
-          ...(b.fxRateDate !== undefined ? { fxRateDate: b.fxRateDate } : {}),
+          ...(includeFx && b.fxStatus !== undefined
+            ? { fxStatus: b.fxStatus }
+            : {}),
+          ...(includeFx && b.fxRate !== undefined ? { fxRate: b.fxRate } : {}),
+          ...(includeFx && b.fxRateDate !== undefined
+            ? { fxRateDate: b.fxRateDate }
+            : {}),
           notes: b.notes,
           defaultTrade: b.defaultTrade
             ? tradeSchema.parse(b.defaultTrade)
@@ -12271,7 +12394,7 @@ export async function undoOrderSettlementSetFold(
           updatedAt: now,
         })
         .where(eq(purchase.id, survivorPurchaseId));
-      if (receipt.survivorExpensesBefore?.length) {
+      if (includeFx && receipt.survivorExpensesBefore?.length) {
         await restorePreFoldSurvivorExpenses(
           q,
           receipt.survivorExpensesBefore,
@@ -12511,15 +12634,6 @@ async function applyBankOrderSetFold(
           )
           .orderBy(asc(expenseAttribution.id))
       : [];
-  const survivorExpensesBefore = createdNewSurvivor
-    ? undefined
-    : survivorExpenses.map((row) => ({
-        id: row.id,
-        costMinor: row.cost === null ? null : row.cost.toString(),
-        attributionIds: survivorExpenseAttributionsBefore
-          .filter((attr) => attr.expenseId === row.id)
-          .map((attr) => attr.id),
-      }));
 
   // 2. Read fold sources BEFORE retiring or folding any lump.
   const sources =
@@ -12749,6 +12863,15 @@ async function applyBankOrderSetFold(
   // sealing `afterDigest`, dismiss NeedsYou on retired lumps, refresh snapshots,
   // record undo receipt, and audit.
   await snapForeignPurchasesFxInTransaction(tx, fxPurchaseIds, systemActor());
+  const survivorExpensesBefore = createdNewSurvivor
+    ? undefined
+    : await captureFxAffectedSurvivorExpenses(
+        q,
+        survivorExpenses,
+        survivorExpenseAttributionsBefore,
+      );
+  const fxAffectedExpenseIds =
+    survivorExpensesBefore?.map((e) => parseEntityId("expense", e.id)) ?? [];
   for (const lumpId of lumpPurchaseIds) {
     await dismissNeedsYouForRecord(tx, "purchase", lumpId, {
       includeAlerts: true,
@@ -12811,6 +12934,8 @@ async function applyBankOrderSetFold(
     legTransactionIds: allLegTxIds,
     observationIds: sourceBindingsBefore.map((b) => b.observationId),
     transitiveRedirectEntityIds: transitiveRedirects.map((r) => r.entityId),
+    includeFx: true,
+    fxAffectedExpenseIds,
   });
   const actorKind =
     actor.channel === "system"
@@ -12831,7 +12956,7 @@ async function applyBankOrderSetFold(
       createdNewSurvivor,
       createdExpenseIds,
       survivorBefore: survivorBeforeSnapshot,
-      ...(survivorExpensesBefore ? { survivorExpensesBefore } : {}),
+      ...(survivorExpensesBefore?.length ? { survivorExpensesBefore } : {}),
       retiredLumps: retiredLumpSnapshots,
       createdAllocations,
       sourceBindingsBefore,
@@ -12839,6 +12964,7 @@ async function applyBankOrderSetFold(
       transitiveRedirects,
       createdOrderAliasIds,
       createdEmailLinkDecisions,
+      digestIncludesFx: true,
       afterDigest,
     },
     other: null,

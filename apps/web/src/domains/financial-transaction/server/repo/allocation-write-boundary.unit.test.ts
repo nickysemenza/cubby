@@ -139,10 +139,58 @@ function staticStringValue(node: unknown): string | null {
   return null;
 }
 
+function collectBoundPatternNames(node: unknown, out: string[]): void {
+  const target = isAstNode(node) ? node : null;
+  if (!target) return;
+  if (target.type === "Identifier" && typeof target.name === "string") {
+    out.push(target.name);
+    return;
+  }
+  if (target.type === "AssignmentPattern") {
+    collectBoundPatternNames(target.left, out);
+    return;
+  }
+  if (target.type === "RestElement") {
+    collectBoundPatternNames(target.argument, out);
+    return;
+  }
+  if (target.type === "ObjectPattern" && Array.isArray(target.properties)) {
+    for (const prop of target.properties) {
+      if (!isAstNode(prop)) continue;
+      if (prop.type === "RestElement") {
+        collectBoundPatternNames(prop.argument, out);
+      } else if (prop.type === "Property") {
+        collectBoundPatternNames(prop.value, out);
+      }
+    }
+    return;
+  }
+  if (target.type === "ArrayPattern" && Array.isArray(target.elements)) {
+    for (const element of target.elements) {
+      collectBoundPatternNames(element, out);
+    }
+  }
+}
+
+function addAliases(set: Set<string>, names: readonly string[]): boolean {
+  let updated = false;
+  for (const name of names) {
+    if (!set.has(name)) {
+      set.add(name);
+      updated = true;
+    }
+  }
+  return updated;
+}
+
 function findDirectAllocationMutationViolations(
   relPath: string,
   source: string,
 ): BoundaryViolation[] {
+  // Every detectable allocation table/entity/SQL reference contains the table
+  // or entity identifier (case-insensitive); skipping unrelated files avoids
+  // parsing thousands of UI files with zero loss of coverage.
+  if (!/financialtransactionallocation/iu.test(source)) return [];
   const { program } = parseSync(relPath, source);
   const tableAliases = new Set<string>(["financialTransactionAllocation"]);
   const tableMapAliases = new Set<string>(["purchaseEventTables"]);
@@ -175,6 +223,7 @@ function findDirectAllocationMutationViolations(
       return tableEntryAliases.has(expr.name);
     }
     if (expr.type === "MemberExpression") {
+      if (isAllocationTableEntryExpr(expr.object)) return true;
       const prop = staticPropertyName(expr.property, Boolean(expr.computed));
       if (prop === "FinancialTransactionAllocation") return true;
       if (
@@ -189,6 +238,7 @@ function findDirectAllocationMutationViolations(
   };
 
   const isAllocationTableExpr = (raw: unknown): boolean => {
+    if (isAllocationTableEntryExpr(raw)) return true;
     const expr = unwrapExpression(raw);
     if (!expr) return false;
     if (expr.type === "Identifier" && typeof expr.name === "string") {
@@ -197,9 +247,6 @@ function findDirectAllocationMutationViolations(
     if (expr.type === "MemberExpression") {
       const prop = staticPropertyName(expr.property, Boolean(expr.computed));
       if (prop === "financialTransactionAllocation") return true;
-      if (prop === "table" && isAllocationTableEntryExpr(expr.object)) {
-        return true;
-      }
     }
     return false;
   };
@@ -338,28 +385,46 @@ function findDirectAllocationMutationViolations(
     return null;
   };
 
+  const taintPattern = (
+    target: unknown,
+    sets: readonly Set<string>[],
+  ): boolean => {
+    const names: string[] = [];
+    collectBoundPatternNames(target, names);
+    let updated = false;
+    for (const set of sets) {
+      updated ||= addAliases(set, names);
+    }
+    return updated;
+  };
+
   const propagateObjectPatternAliases = (
     pattern: AstNode,
     init: unknown,
   ): boolean => {
     if (!Array.isArray(pattern.properties)) return false;
+    if (isAllocationTableEntryExpr(init)) {
+      return taintPattern(pattern, [tableAliases, tableEntryAliases]);
+    }
     let updated = false;
     for (const prop of pattern.properties) {
       if (!isAstNode(prop) || prop.type !== "Property") continue;
       const keyName = staticPropertyName(prop.key, Boolean(prop.computed));
+      const isComputedAllocKey =
+        Boolean(prop.computed) && isAllocationEntityLiteral(prop.key);
+      if (
+        (keyName === "FinancialTransactionAllocation" || isComputedAllocKey) &&
+        isTableMapExpr(init)
+      ) {
+        updated ||= taintPattern(prop.value, [tableAliases, tableEntryAliases]);
+        continue;
+      }
       const localName = patternLocalName(
         isAstNode(prop.value) ? prop.value : null,
       );
       if (!keyName || !localName) continue;
       if (keyName === "financialTransactionAllocation") {
         updated ||= addAlias(tableAliases, localName);
-      } else if (keyName === "table" && isAllocationTableEntryExpr(init)) {
-        updated ||= addAlias(tableAliases, localName);
-      } else if (
-        keyName === "FinancialTransactionAllocation" &&
-        isTableMapExpr(init)
-      ) {
-        updated ||= addAlias(tableEntryAliases, localName);
       } else if (keyName === "purchaseEventTables") {
         updated ||= addAlias(tableMapAliases, localName);
       } else if (PURCHASE_EVENT_HELPER_NAME_RE.test(keyName)) {
@@ -389,6 +454,8 @@ function findDirectAllocationMutationViolations(
         const left = isAstNode(node.left) ? node.left : null;
         if (left?.type === "Identifier" && typeof left.name === "string") {
           changed ||= propagateIdentifierAlias(left.name, node.right);
+        } else if (left?.type === "ObjectPattern") {
+          changed ||= propagateObjectPatternAliases(left, node.right);
         }
       }
     });
@@ -558,10 +625,13 @@ describe("FinancialTransactionAllocation write boundary", () => {
       `const alloc = financialTransactionAllocation;\nawait tx.insert(alloc).values({ transactionId, purchaseId, amountMinor });`,
       `const { financialTransactionAllocation: alloc } = schema;\nawait tx.delete(alloc).where(eq(alloc.id, id));`,
       `const first = schema.financialTransactionAllocation;\nconst second = first;\nawait tx.update(second).set({ purchaseId });`,
-      // purchaseEventTables table-registry lookups (direct, aliased, destructured)
+      // purchaseEventTables table-registry lookups (direct, nested, aliased, destructured)
       `await tx.update(purchaseEventTables.FinancialTransactionAllocation.table).set({ confirmsMerchant: false });`,
+      `await tx.update(purchaseEventTables.FinancialTransactionAllocation.target.table).set({ confirmsMerchant: false });`,
       `import { purchaseEventTables as tables } from "~/domains/financial-transaction/server/repo/purchase-event-records";\nawait tx.delete(tables["FinancialTransactionAllocation"].table).where(where);`,
       `const { FinancialTransactionAllocation: entry } = purchaseEventTables;\nconst { table } = entry;\nawait tx.insert(table).values(row);`,
+      `const { FinancialTransactionAllocation: { target: { table } } } = purchaseEventTables;\nawait tx.update(table).set({ confirmsMerchant: false });`,
+      `const { target } = purchaseEventTables.FinancialTransactionAllocation;\nawait tx.execute(moneyPatchSql(target.table, patches));`,
       // Table-mutating SQL/CRUD helpers (moneyPatchSql, insertAndReturn, removeRows, etc.)
       `await tx.execute(moneyPatchSql(financialTransactionAllocation, patches));`,
       `import { moneyPatchSql as patchSql } from "~/domains/financial-transaction/server/repo/money-patches";\nawait tx.execute(patchSql(purchaseEventTables.FinancialTransactionAllocation.table, patches));`,

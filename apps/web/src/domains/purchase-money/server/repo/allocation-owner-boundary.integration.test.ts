@@ -3,10 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { systemActor } from "@cubby/schemas/context";
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/server/repo/financial-allocation-integrity";
 import {
   commitSettlementAllocations,
@@ -33,9 +34,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity } from "~/server/db/retained-tables";
 import {
   auditLog,
+  decision,
   expense,
   expenseAttribution,
   externalSource,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   sourceOrderObservation,
@@ -1626,5 +1629,624 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       fxRate: 1.15,
       fxRateDate: "2026-08-05",
     });
+  });
+
+  it("does not resurrect a superseded ExpenseAttribution on a non-retired survivor expense during grouped undo", async () => {
+    const db = getDb(ctx.db);
+    const { member: memberA, account } = await seedMemberAndCard("AttrA");
+    const memberB = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member AttrB",
+      kind: "member",
+    });
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Glassworks",
+    });
+
+    // Foreign-currency estimated order whose single foreign item line gets
+    // re-priced (not retired) by the inline FX snap when folded with a bank lump.
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-05-10",
+        orderId: "SYN-FX-ATTR-100",
+        statedTotal: 5000n,
+        sourceCurrency: "EUR",
+        sourceStatedTotalMinor: 4500,
+        fxStatus: "estimated",
+        fxRate: 1.1111,
+        fxRateDate: "2026-05-10",
+        purchaserOverrideId: memberA.id,
+      },
+      ctx.actor,
+    );
+    const foreignItem = await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: order.id,
+        name: "Synthetic blown carafe",
+        cost: 2400n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 2500,
+        date: "2026-05-10",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+    const foreignItem2 = await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: order.id,
+        name: "Synthetic matching tumbler",
+        cost: 2600n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 2000,
+        date: "2026-05-10",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+    const [oldAttr] = await db
+      .insert(expenseAttribution)
+      .values({
+        expenseId: foreignItem.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 10000,
+      })
+      .returning();
+    expect(oldAttr).toBeDefined();
+
+    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-05-11",
+      postedDate: "2026-05-12",
+      amount: 5000n,
+      merchant: store.name,
+    });
+    const donorLump = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-05-11",
+        statedTotal: 5000n,
+        purchaserOverrideId: memberA.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: donorLump.id,
+        name: store.name,
+        cost: 5000n,
+        date: "2026-05-11",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+        bookingTransactionCode: lumpTx.shortcode,
+      },
+      ctx.actor,
+    );
+    await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: lumpTx.id,
+          next: [
+            {
+              purchaseId: donorLump.id,
+              amountMinor: 5000n,
+              confirmsMerchant: false,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+
+    const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    expect(group).toBeDefined();
+
+    const reconciled = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        candidateKey: group!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: group!.item.reviewDigest,
+      },
+    );
+
+    // Inline FX snap re-priced `foreignItem` (2400n -> 2778n) and `foreignItem2`
+    // (2600n -> 2222n) without retiring either line.
+    const [pricedItem] = await db
+      .select({ cost: expense.cost, deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, foreignItem.id));
+    expect(pricedItem?.cost).toBe(2778n);
+    expect(pricedItem?.deletedAt).toBeNull();
+
+    const [pricedItem2] = await db
+      .select({ cost: expense.cost, deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, foreignItem2.id));
+    expect(pricedItem2?.cost).toBe(2222n);
+    expect(pricedItem2?.deletedAt).toBeNull();
+
+    // Post-fold, a member supersedes the live expense's beneficiary attribution
+    // (`memberA` -> `memberB`).
+    await db
+      .update(expenseAttribution)
+      .set({ deletedAt: new Date() })
+      .where(eq(expenseAttribution.id, oldAttr!.id));
+    const [newAttr] = await db
+      .insert(expenseAttribution)
+      .values({
+        expenseId: foreignItem.id,
+        role: "beneficiary",
+        ledgerPartyId: memberB.id,
+        weight: 10000,
+      })
+      .returning();
+    expect(newAttr).toBeDefined();
+
+    // Undo restores both line costs back to pre-fold values (2400n & 2600n),
+    // while leaving the superseded `oldAttr` tombstoned (never resurrected) and `newAttr` live.
+    const undone = await undoGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        reconcileId: reconciled.reconcileId,
+      },
+    );
+    expect(undone.restoredAllocations).toBe(1);
+
+    const [itemAfterUndo] = await db
+      .select({ cost: expense.cost, deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, foreignItem.id));
+    expect(itemAfterUndo?.cost).toBe(2400n);
+    expect(itemAfterUndo?.deletedAt).toBeNull();
+
+    const [item2AfterUndo] = await db
+      .select({ cost: expense.cost, deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, foreignItem2.id));
+    expect(item2AfterUndo?.cost).toBe(2600n);
+    expect(item2AfterUndo?.deletedAt).toBeNull();
+
+    const [oldAttrAfterUndo] = await db
+      .select({ deletedAt: expenseAttribution.deletedAt })
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, oldAttr!.id));
+    expect(oldAttrAfterUndo?.deletedAt).not.toBeNull();
+
+    const [newAttrAfterUndo] = await db
+      .select({ deletedAt: expenseAttribution.deletedAt })
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, newAttr!.id));
+    expect(newAttrAfterUndo?.deletedAt).toBeNull();
+    expect(await allocationDefects()).toEqual([]);
+  });
+
+  it("undoes a legacy pre-M1b order-set receipt whose dependency digest omits FX fields", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard("LegacyReceipt");
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Legacy Foundry",
+    });
+
+    await db
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "synthetic-legacy-receipt.csv",
+      fingerprint: sha256("synthetic-legacy-receipt"),
+      dateKind: "posted",
+    });
+    const seedVerifiedTx = async (opts: {
+      amountMinor: bigint;
+      date: string;
+      providerId: string;
+      rawDescription: string;
+    }) => {
+      const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
+        accountId: account.id,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: opts.date,
+        postedDate: opts.date,
+        amount: opts.amountMinor,
+        merchant: store.name,
+        rawDescription: opts.rawDescription,
+      });
+      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
+      await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
+        id: strId,
+        eventId: strId,
+        source: "monarch",
+        batchId: importBatch.id,
+        identityScope: `monarch:${account.id}`,
+        identityKind: "provider",
+        providerIdentity: `${opts.providerId}:${strId}`,
+        providerTransactionId: opts.providerId,
+        accountId: account.id,
+        accountDescriptor: store.name,
+        statementDate: opts.date,
+        amount: opts.amountMinor,
+        providerAmount: opts.amountMinor,
+        rawDescription: opts.rawDescription,
+        providerStatus: "posted",
+        factFingerprint: `${opts.providerId}:${strId}`,
+        acceptedTransactionId: ft.id,
+      });
+      return ft;
+    };
+
+    const tx1 = await seedVerifiedTx({
+      amountMinor: 3000n,
+      date: "2026-09-02",
+      providerId: "syn-legacy-1",
+      rawDescription: "SYNTHETIC LEGACY FOUNDRY #1",
+    });
+    const lump1Result = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx1.id },
+      { actor: systemActor() },
+    );
+    expect(lump1Result.kind).toBe("created_from_transaction");
+    if (lump1Result.kind !== "created_from_transaction") {
+      throw new Error(`Expected created_from_transaction`);
+    }
+    const lump1Id = parseEntityId("purchase", lump1Result.purchaseId);
+
+    const tx2 = await seedVerifiedTx({
+      amountMinor: 2000n,
+      date: "2026-09-03",
+      providerId: "syn-legacy-2",
+      rawDescription: "SYNTHETIC LEGACY FOUNDRY #2",
+    });
+
+    const obsId = randomUUID();
+    const obsRow = {
+      id: obsId,
+      vendorId: store.id,
+      orderKey: "SYN-LEGACY-900",
+      purchaseId: null,
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:legacy-900",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-LEGACY-900",
+          merchant: store.name,
+          orderedAt: "2026-09-01",
+          currency: "USD",
+          sourceEvent: "confirmation" as const,
+          printedGrandTotal: 50,
+          lines: [
+            { title: "Synthetic anvil", amount: 30, lineKind: "principal" },
+            { title: "Synthetic tongs", amount: 20, lineKind: "principal" },
+          ],
+          payments: [
+            {
+              amount: 30,
+              chargedAt: "2026-09-02T12:00:00.000Z",
+              cardLastFour: "4242",
+              tender: "card",
+              description: "Leg 1",
+            },
+            {
+              amount: 20,
+              chargedAt: "2026-09-03T12:00:00.000Z",
+              cardLastFour: "4242",
+              tender: "card",
+              description: "Leg 2",
+            },
+          ],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...obsRow,
+      checksum: sha256("legacy-900"),
+      contentFingerprint: sha256("legacy-900"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${obsId}`,
+        ...orderObservationFactKeys(obsRow),
+      ],
+    });
+
+    const folded = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obsId },
+      { actor: ctx.actor },
+    );
+    expect(folded.kind).toBe("merged_duplicate");
+    if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
+      throw new Error(`Expected settlement fold result, got ${folded.kind}`);
+    }
+    const survivorId = parseEntityId("purchase", folded.purchaseId);
+
+    // Load the persisted M1b receipt and rewrite it into the exact pre-M1b
+    // shape (no `digestIncludesFx`, no `survivorExpensesBefore`, and `afterDigest`
+    // hashed without `fxStatus`, `fxRate`, `fxRateDate`).
+    const [receiptRow] = await db
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          eq(decision.subject, `settlementSetFold:${survivorId}`),
+          eq(decision.slot, "settlementSetFold"),
+        ),
+      );
+    expect(receiptRow).toBeDefined();
+    const rawValue = receiptRow!.value as Record<string, unknown>;
+    expect(rawValue.digestIncludesFx).toBe(true);
+
+    const retiredLumps = rawValue.retiredLumps as Array<{
+      purchaseId: string;
+      lumpExpenseId: string;
+    }>;
+    const lumpPurchaseIds = retiredLumps.map((l) =>
+      parseEntityId("purchase", l.purchaseId),
+    );
+    const lumpExpenseIds = retiredLumps.map((l) =>
+      parseEntityId("expense", l.lumpExpenseId),
+    );
+    const legTxIds = [tx1.id, tx2.id];
+    const [
+      [surv],
+      survExpenses,
+      survAllocs,
+      lumpPurchases,
+      lumpExpenses,
+      identities,
+      txRows,
+      txAllocs,
+      obsRows,
+    ] = await Promise.all([
+      db.select().from(purchase).where(eq(purchase.id, survivorId)).limit(1),
+      db
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, survivorId), notDeleted(expense)))
+        .orderBy(asc(expense.id)),
+      db
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.purchaseId, survivorId),
+            notDeleted(financialTransactionAllocation),
+          ),
+        )
+        .orderBy(asc(financialTransactionAllocation.id)),
+      db
+        .select({
+          id: purchase.id,
+          deletedAt: purchase.deletedAt,
+          vendorId: purchase.vendorId,
+          orderId: purchase.orderId,
+        })
+        .from(purchase)
+        .where(inArray(purchase.id, lumpPurchaseIds))
+        .orderBy(asc(purchase.id)),
+      db
+        .select({
+          id: expense.id,
+          purchaseId: expense.purchaseId,
+          deletedAt: expense.deletedAt,
+          cost: expense.cost,
+        })
+        .from(expense)
+        .where(inArray(expense.id, lumpExpenseIds))
+        .orderBy(asc(expense.id)),
+      db
+        .select({
+          id: entityIdentity.id,
+          deletedAt: entityIdentity.deletedAt,
+          mergedIntoId: entityIdentity.mergedIntoId,
+        })
+        .from(entityIdentity)
+        .where(
+          or(
+            inArray(entityIdentity.id, [
+              survivorId,
+              ...lumpPurchaseIds,
+              ...lumpExpenseIds,
+            ]),
+            eq(entityIdentity.mergedIntoId, survivorId),
+          ),
+        )
+        .orderBy(asc(entityIdentity.id)),
+      db
+        .select({
+          id: financialTransaction.id,
+          status: financialTransaction.status,
+          kind: financialTransaction.kind,
+          amount: financialTransaction.amount,
+          proofTier: financialTransaction.proofTier,
+          deletedAt: financialTransaction.deletedAt,
+        })
+        .from(financialTransaction)
+        .where(inArray(financialTransaction.id, legTxIds))
+        .orderBy(asc(financialTransaction.id)),
+      db
+        .select({
+          id: financialTransactionAllocation.id,
+          transactionId: financialTransactionAllocation.transactionId,
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+          confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(financialTransactionAllocation.transactionId, legTxIds),
+            notDeleted(financialTransactionAllocation),
+          ),
+        )
+        .orderBy(asc(financialTransactionAllocation.id)),
+      db
+        .select({
+          id: sourceOrderObservation.id,
+          purchaseId: sourceOrderObservation.purchaseId,
+        })
+        .from(sourceOrderObservation)
+        .where(
+          or(
+            eq(sourceOrderObservation.id, obsId),
+            eq(sourceOrderObservation.purchaseId, survivorId),
+          ),
+        )
+        .orderBy(asc(sourceOrderObservation.id)),
+    ]);
+
+    const legacyDigest = digestValue({
+      survivor: surv
+        ? {
+            id: surv.id,
+            deleted: surv.deletedAt !== null,
+            vendorId: surv.vendorId,
+            orderId: surv.orderId,
+            date: surv.date,
+            statedTotal: surv.statedTotal?.toString() ?? null,
+            vendorAccountId: surv.vendorAccountId,
+            purchaserOverrideId: surv.purchaserOverrideId,
+            sourceCurrency: surv.sourceCurrency,
+            sourceStatedTotalMinor:
+              surv.sourceStatedTotalMinor?.toString() ?? null,
+            notes: surv.notes,
+            defaultTrade: surv.defaultTrade,
+            defaultProjectId: surv.defaultProjectId,
+            spendingCategoryId: surv.spendingCategoryId,
+            lifecycleDisposition: surv.lifecycleDisposition,
+          }
+        : null,
+      survivorExpenses: survExpenses.map((e) => ({
+        id: e.id,
+        name: e.name,
+        cost: e.cost?.toString() ?? null,
+        date: e.date,
+        lineBasis: e.lineBasis,
+        lineKind: e.lineKind,
+        productId: e.productId,
+        projectId: e.projectId,
+        spendingCategoryId: e.spendingCategoryId,
+        trade: e.trade,
+        notes: e.notes,
+      })),
+      survivorAllocs: survAllocs.map((a) => ({
+        id: a.id,
+        transactionId: a.transactionId,
+        amountMinor: a.amountMinor.toString(),
+        confirmsMerchant: a.confirmsMerchant,
+      })),
+      lumpPurchases: lumpPurchases.map((p) => ({
+        id: p.id,
+        deleted: p.deletedAt !== null,
+        vendorId: p.vendorId,
+        orderId: p.orderId,
+      })),
+      lumpExpenses: lumpExpenses.map((e) => ({
+        id: e.id,
+        purchaseId: e.purchaseId,
+        deleted: e.deletedAt !== null,
+        cost: e.cost?.toString() ?? null,
+      })),
+      identities: identities.map((row) => ({
+        id: row.id,
+        deleted: row.deletedAt !== null,
+        mergedIntoId: row.mergedIntoId,
+      })),
+      transactions: txRows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        kind: row.kind,
+        amount: row.amount.toString(),
+        proofTier: row.proofTier,
+        deleted: row.deletedAt !== null,
+      })),
+      txAllocs: txAllocs.map((a) => ({
+        id: a.id,
+        transactionId: a.transactionId,
+        purchaseId: a.purchaseId,
+        amountMinor: a.amountMinor.toString(),
+        confirmsMerchant: a.confirmsMerchant,
+      })),
+      observations: obsRows.map((o) => ({
+        id: o.id,
+        purchaseId: o.purchaseId,
+      })),
+      survivorShipments: [],
+      survivorAttachments: [],
+      survivorOrderAliases: [],
+      survivorEmailLinks: [],
+      survivorEmailLinkDecisions: [],
+      survivorImportOrders: [],
+    });
+
+    // Confirm legacy and M1b digests genuinely differ (so backward-compat is exercised).
+    expect(legacyDigest).not.toBe(rawValue.afterDigest);
+
+    const legacyReceipt: Record<string, unknown> = {
+      ...rawValue,
+      afterDigest: legacyDigest,
+    };
+    delete legacyReceipt.digestIncludesFx;
+    delete legacyReceipt.survivorExpensesBefore;
+    await db.insert(decision).values({
+      channel: receiptRow!.channel,
+      subject: receiptRow!.subject,
+      slot: receiptRow!.slot,
+      field: receiptRow!.field,
+      kind: receiptRow!.kind,
+      value: legacyReceipt as (typeof decision.$inferInsert)["value"],
+      other: receiptRow!.other,
+      actorKind: receiptRow!.actorKind,
+      actorId: receiptRow!.actorId,
+      at: new Date(receiptRow!.at.getTime() + 1000),
+    });
+
+    // Legacy pre-M1b receipt MUST still validate against the pre-M1b digest and undo cleanly.
+    const undone = await undoOrderSettlementSetFold(
+      ctx.db,
+      { purchaseId: survivorId, foldId: folded.settlementFoldId },
+      ctx.actor,
+    );
+    expect(undone.replayed).toBe(false);
+    expect(undone.restoredLumpPurchaseIds).toEqual([lump1Id]);
+    expect(undone.removedAllocationIds).toHaveLength(1);
+    expect(await allocationDefects()).toEqual([]);
   });
 });
