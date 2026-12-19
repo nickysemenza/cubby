@@ -18,6 +18,7 @@ import {
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import {
+  productArtistRefOut,
   productPrimaryPlacement,
   productReadSchemas,
   productReadFacts,
@@ -1211,6 +1212,20 @@ Rules:
             kind: "derived",
             sources: [{ entity: "productCategory", relation: "category" }],
           },
+        },
+        {
+          output: false,
+          key: "linkedArtists",
+          kind: "json",
+          label: "Artists",
+          provenance: {
+            kind: "relation",
+            sources: [{ entity: "artist", relation: "artists" }],
+          },
+          display: {
+            renderer: { detail: "product-artists" },
+          },
+          validation: readOnly(z.array(productArtistRefOut).optional()),
         },
         hiddenField("classificationEvidence", "text", z.string()),
         hiddenField("itemImageCount", "number", z.number().int().nonnegative()),
@@ -3172,6 +3187,7 @@ export default defineEntity(
       .named("emails", "Emails"),
     r.field("categoryId").named("category", "Classification"),
     r.field("growsPlantId").named("grows-plant", "Grows plant"),
+    r.link("productArtist", "outgoing").named("artists", "Artists"),
     r
       .link("projectTool", "incoming")
       .named("project-uses", "Used on projects", {

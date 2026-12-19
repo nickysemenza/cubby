@@ -342,6 +342,7 @@ function productConfig(
 
 /** The editable entities a picker can create from a typed name. */
 const dialogCreateEntities = new Set<string>([
+  "artist",
   "ingredient",
   "location",
   "product",

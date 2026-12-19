@@ -440,9 +440,17 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   const unconfirmed = new Map<string, string>();
   for (const key of fields) {
     const field = model.find((candidate) => candidate.key === key);
+    const renderedOverride = overrides[key]?.(record, queryClient);
+    if (renderedOverride?.hidden) {
+      continue;
+    }
     const fieldChecks = fieldQualityChecks(checks, key);
     if (field && !fieldRecorded(entity, record, field)) {
-      if (fieldChecks.length > 0 || stickyShownRef.current.keys.has(key)) {
+      if (
+        renderedOverride?.value !== undefined ||
+        fieldChecks.length > 0 ||
+        stickyShownRef.current.keys.has(key)
+      ) {
         recorded.push(key);
       } else {
         empty.push(key);
@@ -455,7 +463,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     if (reason) unconfirmed.set(key, reason);
   }
   const foldEmpty = empty.length >= EMPTY_FOLD_MIN && recorded.length > 0;
-  const shown = foldEmpty ? recorded : fields;
+  const shown = foldEmpty ? recorded : [...recorded, ...empty];
 
   const marked = { ...overrides };
   for (const [key, reason] of unconfirmed) {

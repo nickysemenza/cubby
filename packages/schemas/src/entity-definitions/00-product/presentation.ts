@@ -75,13 +75,15 @@ export const productPresentation = defineEntityPresentation({
     omitRelations: {
       eaters:
         "Who ate it is per-portion meal data; the Meals table on this page shows each meal and its eaters.",
+      artists:
+        "Linked artists are shown and edited directly in the Identity section.",
     },
     // The generic "No products yet." reads oddly under a self-relation
     // whose target happens to also be Product — say what's missing
     // instead of what type it is.
     hero: {
       breadcrumb: "primaryPlacement",
-      extraActions: ["addToInventory", "recordSale", "discard"],
+      extraActions: ["addToInventory", "linkArtists", "recordSale", "discard"],
     },
     sections: [
       {
@@ -97,7 +99,14 @@ export const productPresentation = defineEntityPresentation({
         kind: "fields",
         id: "identity",
         title: "Identity",
-        fields: ["name", "model", "brandId", "commodity", "categoryId"],
+        fields: [
+          "name",
+          "model",
+          "brandId",
+          "commodity",
+          "categoryId",
+          "linkedArtists",
+        ],
       },
       {
         kind: "fields",

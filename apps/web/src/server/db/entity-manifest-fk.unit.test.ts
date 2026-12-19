@@ -146,16 +146,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "member-to-group artist hierarchy managed via Artist.members/memberOf slots",
   },
-  "EntityLink[productArtist].from": {
-    classification: "metadata",
-    reason:
-      "product-to-artist merch link managed via outing/product detail slots",
-  },
-  "EntityLink[productArtist].to": {
-    classification: "metadata",
-    reason:
-      "artist-to-product merch link managed via Artist and Outing detail slots",
-  },
   "OutingSet.outingId": {
     classification: "ownership",
     reason: "performance sets are owned child rows of their parent Outing",

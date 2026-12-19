@@ -319,6 +319,7 @@ export const nativeCoverage = {
       "expense-project",
       "ownerLedgerPartyId",
       "product-category",
+      "product-artists",
       // #3324 still owns native charge annotations; the declared amount path is generic.
       "product-cost",
       "product-fdc-id",
@@ -372,6 +373,10 @@ export const nativeCoverage = {
     ...ownedElsewhere(["edit", "bulkEdit", "refreshLogo"]),
     // Run control verbs: the native `run.import-controls` slot draws them.
     ...ownedElsewhere(["pause", "resume", "retry", "restart"]),
+    linkArtists: handoff(
+      { section: "identity", label: "Link artists on web" },
+      "Linking artists on a product uses the web artist picker.",
+    ),
   },
   /**
    * `implemented` slots are the generated `ImplementedDetailSlotID`, which `DetailSlotRegistry`

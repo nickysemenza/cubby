@@ -499,7 +499,7 @@ export function entityHeroWhen<TRecord extends object>(
 export type DetailFieldRenderer<TRecord extends object> = (
   record: TRecord,
   queryClient: QueryClient,
-) => Omit<Fact, "label"> & { label?: string };
+) => Omit<Fact, "label"> & { label?: string; hidden?: boolean };
 
 export function EntityBasicInfo<TRecord extends object>({
   entity,
@@ -562,6 +562,7 @@ export function EntityBasicInfo<TRecord extends object>({
           ];
         const checks = fieldQualityChecks(quality?.checks ?? [], field.key);
         const override = overrides[field.key]?.(record, queryClient);
+        if (override?.hidden) return [];
         const rendered = override ?? {
           value:
             !refusal &&

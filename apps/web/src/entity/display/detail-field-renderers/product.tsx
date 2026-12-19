@@ -114,4 +114,4 @@ export const productDetailFields = {
         ) : undefined,
     };
   },
-} satisfies EntityDetailFieldRenderers<"product">;
+} satisfies Partial<EntityDetailFieldRenderers<"product">>;
