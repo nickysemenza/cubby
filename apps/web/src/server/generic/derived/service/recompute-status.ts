@@ -5,14 +5,13 @@ import type {
 
 import type { Database } from "~/server/db/database";
 import {
+  countFailedDerivedJobs,
   DRAIN_LAG_ERROR_MS,
   evaluateFreshnessHealth,
+  evaluateSweepFreshnessHealth,
   formatWait,
-  isSearchSweepTarget,
   pendingTableFreshnessLane,
-  SWEEP_ERROR_MS,
   SWEEP_RECOVERY_MS,
-  SWEEP_WARNING_MS,
 } from "~/server/generic/derived/repo/recompute-thresholds";
 import {
   overdueSweepTargets,
@@ -28,8 +27,6 @@ import {
 const log = createLogger("derived-recompute");
 
 type Health = DerivedRecomputeStatus["health"];
-const ageHealth = (ms: number, warning: number, error: number): Health =>
-  ms >= error ? "error" : ms >= warning ? "warning" : "ok";
 const SEVERITY: Record<Health, number> = { ok: 0, warning: 1, error: 2 };
 const worse = (a: Health, b: Health): Health =>
   SEVERITY[b] > SEVERITY[a] ? b : a;
@@ -95,23 +92,28 @@ export async function readDerivedRecomputeStatus(
     );
   }
   const running = sweeps.length - idle.length;
+  for (const sweep of sweeps) {
+    health = worse(
+      health,
+      evaluateSweepFreshnessHealth({
+        target: sweep.target,
+        oldestAgeMs: sweep.oldestAgeMs,
+        running: sweep.chain !== null,
+      }),
+    );
+  }
   if (running)
     lines.push(`${running} ${running === 1 ? "sweep" : "sweeps"} running`);
   if (idle.length) {
-    for (const sweep of idle) {
-      health = worse(
-        health,
-        isSearchSweepTarget(sweep.target)
-          ? evaluateFreshnessHealth({
-              oldestAgeMs: sweep.oldestAgeMs,
-              lane: "search",
-              errorMs: SWEEP_ERROR_MS,
-            })
-          : ageHealth(sweep.oldestAgeMs, SWEEP_WARNING_MS, SWEEP_ERROR_MS),
-      );
-    }
     lines.push(
       `${idle.length} ${idle.length === 1 ? "sweep" : "sweeps"} waiting to start, oldest ${formatWait(oldestSweep)}`,
+    );
+  }
+  const failedDerivedJobs = countFailedDerivedJobs(gate?.jobs);
+  if (failedDerivedJobs > 0) {
+    health = worse(health, "warning");
+    lines.push(
+      `${failedDerivedJobs} derived ${failedDerivedJobs === 1 ? "job" : "jobs"} failed`,
     );
   }
   if (drains?.failures) {

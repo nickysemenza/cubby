@@ -21,6 +21,7 @@ import {
   latestSweepMarker,
   requestTargetSweep,
   settleSweepMarkers,
+  StaleSourceRevision,
   type CapturedSourceRow,
 } from "~/server/generic/derived/repo/write-capture";
 import {
@@ -63,6 +64,7 @@ async function refreshDeclaration(
   ids: readonly string[],
   fence?: PublishFence,
   sourceRevision?: SourceRevisionContext,
+  options: { trackDrainXmin?: boolean } = {},
 ): Promise<RefreshDeclarationResult> {
   const compute = computes[declaration.compute];
   if (!compute)
@@ -78,15 +80,28 @@ async function refreshDeclaration(
       contributingTables,
       sourceRevision?.capturedRows ?? [],
       sourceRevision?.broadBaseline,
+      { trackDrainXmin: options.trackDrainXmin },
     );
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
-      const published = await publishSnapshotPage(db, async (tx) => {
-        await fence?.(tx);
-        if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
-        await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
-        return true;
-      });
+      let published: boolean;
+      try {
+        published = await publishSnapshotPage(db, async (tx) => {
+          await fence?.(tx);
+          if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
+          await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
+          // Re-check after sink writes (which may have waited on source-table
+          // locks such as `Recipe FOR NO KEY UPDATE`) so any concurrent commit
+          // rolls back this savepoint without lock inversion.
+          if (!(await isSourceRevisionFresh(tx, revisionFence))) {
+            throw new StaleSourceRevision();
+          }
+          return true;
+        });
+      } catch (error) {
+        if (error instanceof StaleSourceRevision) published = false;
+        else throw error;
+      }
       if (!published) {
         fenced = true;
         break;
@@ -94,17 +109,23 @@ async function refreshDeclaration(
       publishedIds.push(...chunk);
     } else {
       const values = await compute(db, chunk);
-      const published = await publishSnapshotPage(db, async (tx) => {
-        await fence?.(tx);
-        let chunkFenced = false;
-        await publishRebuiltValues(tx, declaration, chunk, values, {
-          sourceRevisionFence: revisionFence,
-          onFenced: () => {
-            chunkFenced = true;
-          },
+      let published: boolean;
+      try {
+        published = await publishSnapshotPage(db, async (tx) => {
+          await fence?.(tx);
+          let chunkFenced = false;
+          await publishRebuiltValues(tx, declaration, chunk, values, {
+            sourceRevisionFence: revisionFence,
+            onFenced: () => {
+              chunkFenced = true;
+            },
+          });
+          return !chunkFenced;
         });
-        return !chunkFenced;
-      });
+      } catch (error) {
+        if (error instanceof StaleSourceRevision) published = false;
+        else throw error;
+      }
       if (!published) {
         fenced = true;
         break;
@@ -349,7 +370,15 @@ export async function sweepDerivedTargetPage(
     size,
   );
   if (ids.length) {
-    const result = await refreshDeclaration(db, computes, declaration, ids);
+    const result = await refreshDeclaration(
+      db,
+      computes,
+      declaration,
+      ids,
+      undefined,
+      undefined,
+      { trackDrainXmin: true },
+    );
     if (result.fenced) {
       log.info(
         "retrying derived target sweep page after source revision advanced",

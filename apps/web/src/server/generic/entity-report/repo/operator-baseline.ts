@@ -34,9 +34,9 @@ import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { readPendingDerived } from "~/server/generic/derived/repo/read";
 import {
-  DRAIN_LAG_WARNING_MS,
   formatWait,
-  SWEEP_WARNING_MS,
+  freshnessWarningMs,
+  isSearchSweepTarget,
 } from "~/server/generic/derived/repo/recompute-thresholds";
 import {
   egressCall,
@@ -551,11 +551,13 @@ export async function buildOperatorBaseline(
   }
   health = worseOperatorHealth(health, quality.health);
   if (quality.line) lines.push(quality.line);
-  // Values of this kind still waiting to recompute: a sweep pages every record,
-  // so it gets longer than a captured write, which drains in seconds.
+  // Values of this kind still waiting to recompute: search discloses lag at 30s
+  // and analytics/aggregate values at 5m.
   const slow = (pending: (typeof pendingDerived)[number]) =>
     pending.oldestAgeMs >=
-    (pending.sweep ? SWEEP_WARNING_MS : DRAIN_LAG_WARNING_MS);
+    freshnessWarningMs(
+      isSearchSweepTarget(`${entity}.${pending.key}`) ? "search" : "analytics",
+    );
   const slowDerived = pendingDerived.filter(slow);
   if (slowDerived.length) {
     health = worseOperatorHealth(health, "warning");

@@ -31,13 +31,12 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  countFailedDerivedJobs,
   DRAIN_LAG_ERROR_MS,
   evaluateFreshnessHealth,
+  evaluateSweepFreshnessHealth,
   formatWait,
-  isSearchSweepTarget,
   pendingTableFreshnessLane,
-  SWEEP_ERROR_MS,
-  SWEEP_WARNING_MS,
 } from "~/server/generic/derived/repo/recompute-thresholds";
 import { readDerivedQueue } from "~/server/generic/derived/repo/write-capture";
 import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
@@ -251,16 +250,11 @@ const worseRecomputeHealth = (
   b: WorkDiagnosticsRecompute["health"],
 ): WorkDiagnosticsRecompute["health"] =>
   RECOMPUTE_SEVERITY[a] >= RECOMPUTE_SEVERITY[b] ? a : b;
-const ageRecomputeHealth = (
-  ms: number,
-  warning: number,
-  error: number,
-): WorkDiagnosticsRecompute["health"] =>
-  ms >= error ? "error" : ms >= warning ? "warning" : "ok";
 
-function summarizeDerivedRecompute(
+export function summarizeDerivedRecompute(
   queue: Awaited<ReturnType<typeof readDerivedQueue>> | null,
   gate: CronGateStatus | null,
+  knownFailures = 0,
 ): WorkDiagnosticsRecompute {
   if (!queue) {
     return {
@@ -317,6 +311,18 @@ function summarizeDerivedRecompute(
       `${pendingWrites} captured ${pendingWrites === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestPendingAgeMs)}`,
     );
   }
+  for (const sweep of queue.sweeps) {
+    const running =
+      sweepsKnown && activeSweeps.has(`derived_target:${sweep.target}`);
+    health = worseRecomputeHealth(
+      health,
+      evaluateSweepFreshnessHealth({
+        target: sweep.target,
+        oldestAgeMs: sweep.oldestAgeMs,
+        running,
+      }),
+    );
+  }
   if (!sweepsKnown && queuedSweeps > 0) {
     parts.push(
       `${queuedSweeps} ${queuedSweeps === 1 ? "sweep" : "sweeps"} queued (live sweep activity unavailable)`,
@@ -328,26 +334,23 @@ function summarizeDerivedRecompute(
       );
     }
     if (waitingSweepTargets.length > 0) {
-      for (const sweep of waitingSweepTargets) {
-        health = worseRecomputeHealth(
-          health,
-          isSearchSweepTarget(sweep.target)
-            ? evaluateFreshnessHealth({
-                oldestAgeMs: sweep.oldestAgeMs,
-                lane: "search",
-                errorMs: SWEEP_ERROR_MS,
-              })
-            : ageRecomputeHealth(
-                sweep.oldestAgeMs,
-                SWEEP_WARNING_MS,
-                SWEEP_ERROR_MS,
-              ),
-        );
-      }
       parts.push(
         `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
       );
     }
+  }
+  const failedDerivedJobs = countFailedDerivedJobs(gate?.jobs);
+  if (failedDerivedJobs > 0) {
+    health = worseRecomputeHealth(health, "warning");
+    parts.push(
+      `${failedDerivedJobs} derived ${failedDerivedJobs === 1 ? "job" : "jobs"} failed`,
+    );
+  }
+  if (knownFailures > 0) {
+    health = worseRecomputeHealth(health, "warning");
+    parts.push(
+      `${knownFailures} drain ${knownFailures === 1 ? "failure" : "failures"} recorded`,
+    );
   }
   if (!parts.length) parts.push("Caught up");
 

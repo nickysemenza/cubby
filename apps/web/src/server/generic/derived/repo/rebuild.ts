@@ -32,6 +32,7 @@ import {
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
   isSourceRevisionFresh,
+  StaleSourceRevision,
   withoutDerivedCapture,
   type SourceRevisionFence,
 } from "~/server/generic/derived/repo/write-capture";
@@ -361,6 +362,13 @@ export async function publishRebuiltValues(
       await getDb(db)
         .execute(sql`UPDATE ${table} SET ${valueColumn} = NULL, ${decisionColumn} = NULL, ${sortColumn} = NULL, ${computedColumn} = NULL
       WHERE "entityId" = ANY(${uuidArrayParam(missing)})`);
+    if (
+      options?.sourceRevisionFence &&
+      !(await isSourceRevisionFresh(db, options.sourceRevisionFence))
+    ) {
+      options.onFenced?.();
+      throw new StaleSourceRevision();
+    }
     return;
   }
   if (source?.view) return;

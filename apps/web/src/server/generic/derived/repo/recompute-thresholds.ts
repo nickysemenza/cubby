@@ -14,8 +14,8 @@ export const ANALYTICS_FRESHNESS_WARNING_MS = 5 * MINUTE_MS;
 export const DRAIN_LAG_WARNING_MS = ANALYTICS_FRESHNESS_WARNING_MS;
 /** A captured write waiting this long means the drain has stopped. */
 export const DRAIN_LAG_ERROR_MS = 15 * MINUTE_MS;
-/** A sweep request waiting this long is slow: a full sweep pages every record. */
-export const SWEEP_WARNING_MS = 30 * MINUTE_MS;
+/** A sweep request waiting or running this long discloses analytics freshness lag (5m). */
+export const SWEEP_WARNING_MS = ANALYTICS_FRESHNESS_WARNING_MS;
 /** A sweep request waiting this long is stuck. */
 export const SWEEP_ERROR_MS = 120 * MINUTE_MS;
 /**
@@ -97,6 +97,46 @@ export function isSearchSweepTarget(target: string): boolean {
     target.endsWith(".searchDocument") ||
     target.startsWith("search.")
   );
+}
+
+/**
+ * Evaluate sweep freshness health for both running and waiting sweeps:
+ * - Search sweeps disclose staleness at 30s (`SEARCH_FRESHNESS_WARNING_MS`).
+ * - Analytics sweeps disclose staleness at 5m (`ANALYTICS_FRESHNESS_WARNING_MS`).
+ * - Idle/untracked sweeps escalate to `"error"` at `SWEEP_ERROR_MS`, while
+ *   actively progressing sweeps remain `"warning"`.
+ */
+export function evaluateSweepFreshnessHealth(params: {
+  target: string;
+  oldestAgeMs: number;
+  running: boolean;
+  hasKnownFailure?: boolean;
+}): FreshnessHealth {
+  const ageMs = Math.max(0, params.oldestAgeMs);
+  const lane: FreshnessLane = isSearchSweepTarget(params.target)
+    ? "search"
+    : "analytics";
+  if (!params.running && ageMs >= SWEEP_ERROR_MS) return "error";
+  if (params.hasKnownFailure) return "warning";
+  if (ageMs >= freshnessWarningMs(lane)) return "warning";
+  return "ok";
+}
+
+const DERIVED_CRON_JOB_KEYS = new Set([
+  "derived-rebuild",
+  "embedding-sync",
+  "photo-embedding-sync",
+]);
+
+/** Count derived background jobs whose most recent CronGate outcome was `error`. */
+export function countFailedDerivedJobs(
+  jobs: readonly { jobKey: string; lastStatus: string | null }[] | undefined,
+): number {
+  if (!jobs?.length) return 0;
+  return jobs.filter(
+    (job) =>
+      DERIVED_CRON_JOB_KEYS.has(job.jobKey) && job.lastStatus === "error",
+  ).length;
 }
 
 /** `42s`, `7m`, `2h 5m`: how long something has waited. */

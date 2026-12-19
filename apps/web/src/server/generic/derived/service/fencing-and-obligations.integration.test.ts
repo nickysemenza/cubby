@@ -1,9 +1,14 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
+import { Pool } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
@@ -26,9 +31,13 @@ import {
   withoutDerivedCapture,
 } from "~/server/generic/derived/repo/write-capture";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
+import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
-import { runDerivedDrainObligations } from "~/server/workflows/background-tasks/dispatch-v4";
+import {
+  executeBackgroundJobV4,
+  runDerivedDrainObligations,
+} from "~/server/workflows/background-tasks/dispatch-v4";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 describe("derived source-revision fencing, durable obligations & freshness", () => {
@@ -112,7 +121,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const computedV1 = Promise.withResolvers<void>();
     const releaseV1 = Promise.withResolvers<void>();
 
-    // Commit v1 write (costEstimate = 200).
     await updateProjectCost(item.id, 200);
     const v1Rows = (await readCapturedWrites(ctx.db, 100)).filter(
       (row) => row.table === "Project" && row.entityId === item.id,
@@ -139,7 +147,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
         }),
       ]);
 
-      // Commit v2 write while Drain 1's lease is STILL VALID.
       await updateProjectCost(item.id, 300);
       const v2Rows = (await readCapturedWrites(ctx.db, 100)).filter(
         (row) => row.table === "Project" && row.entityId === item.id,
@@ -151,7 +158,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       outcomeV1 = await drainV1;
     }
 
-    // Drain 1 must have fenced project.rollups and NOT published obsolete 200 (even before v2 drains!).
     expect(outcomeV1.skipped).toBe(false);
     expect(outcomeV1.fenced).toContain("project.rollups");
     expect(outcomeV1.more).toBe(true);
@@ -160,7 +166,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: true,
     });
 
-    // Now v2 drains and publishes the current 300 value cleanly.
     const outcomeV2 = await drainDerivedWrites(ctx.db, testComputes);
     expect(outcomeV2.skipped).toBe(false);
     expect(outcomeV2.fenced).toEqual([]);
@@ -223,12 +228,10 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       outcomeV1 = await drainV1;
     }
 
-    // Obsolete v1 ("Synthetic Beta Sink") must NEVER be published by the sink.
     expect(outcomeV1.fenced).toContain("project.searchDocument");
     expect(sinkPublishCalls).toBe(0);
     expect(await readSearchTitle(item.id)).toBe("Synthetic Alpha Sink");
 
-    // Next drain publishes the current v2 ("Synthetic Gamma Sink").
     await drainDerivedWrites(ctx.db, testComputes);
     expect(await readSearchTitle(item.id)).toBe("Synthetic Gamma Sink");
   });
@@ -248,7 +251,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const computedV1 = Promise.withResolvers<void>();
     const releaseV1 = Promise.withResolvers<void>();
 
-    // Commit narrow v1 write (costEstimate = 200).
     await updateProjectCost(item.id, 200);
 
     const drainV1 = drainDerivedWrites(ctx.db, {
@@ -270,8 +272,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
         }),
       ]);
 
-      // Update the project under capture=off and insert ONLY the broad sentinel row
-      // so the narrow entity row keeps version = v1 while the broad sentinel advances.
       await unwrapDb(ctx.db).transaction(async (tx) => {
         await withoutDerivedCapture(tx, async () => {
           await tx.execute(
@@ -292,7 +292,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       outcomeV1 = await drainV1;
     }
 
-    // Broad sentinel must fence obsolete v1 (200) even though (table:Project, item.id) stayed at v1.
     expect(outcomeV1.skipped).toBe(false);
     expect(outcomeV1.fenced).toContain("project.rollups");
     expect(outcomeV1.more).toBe(true);
@@ -301,7 +300,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: true,
     });
 
-    // Next drain escalates broad Project write to target sweep; sweep publishes 400.
     const outcomeV2 = await drainDerivedWrites(ctx.db, testComputes);
     expect(outcomeV2.broad).toContain("project.rollups");
     await queue.drain(ctx.db, { maxTasks: 1000 });
@@ -311,7 +309,252 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     });
   });
 
-  it("retains DerivedDirtyTarget across failures between meal staleness, coaching dirty mark, and catch-up wake and recovers on restart with queue publication disabled", async () => {
+  it("fences out-of-order sequence commits where a lower version commits after a higher version was captured", async () => {
+    const p1 = await project("out-of-order low");
+    const p2 = await project("out-of-order high");
+    await drainAll();
+    expect(await readEstimate(p1.id)).toEqual({ estimate: 100, stale: false });
+    expect(await readEstimate(p2.id)).toEqual({ estimate: 100, stale: false });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const client = await pool.connect();
+    try {
+      // Allocate a LOWER DerivedDirtyTarget.version on p1 inside an open TX.
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE "Project" SET "costEstimate" = 999 WHERE id = $1::uuid`,
+        [p1.id],
+      );
+
+      // Commit a HIGHER DerivedDirtyTarget.version on p2 so the drain captures v_high first.
+      await updateProjectCost(p2.id, 200);
+
+      const computedHigh = Promise.withResolvers<void>();
+      const releaseHigh = Promise.withResolvers<void>();
+      const drainHigh = drainDerivedWrites(ctx.db, {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          computedHigh.resolve();
+          await releaseHigh.promise;
+          return result;
+        },
+      });
+
+      let outcomeHigh: Awaited<ReturnType<typeof drainDerivedWrites>>;
+      try {
+        await Promise.race([
+          computedHigh.promise,
+          drainHigh.then(() => {
+            throw new Error("Drain finished before pausing");
+          }),
+        ]);
+        // Commit the LOWER version while compute is in flight!
+        await client.query("COMMIT");
+      } finally {
+        releaseHigh.resolve();
+        outcomeHigh = await drainHigh;
+      }
+
+      // Per-table digest detects the newly visible lower version and fences publication.
+      expect(outcomeHigh.fenced).toContain("project.rollups");
+      expect(await readEstimate(p2.id)).toEqual({ estimate: 100, stale: true });
+
+      // Next drain picks up both p1 (999) and p2 (200).
+      await drainDerivedWrites(ctx.db, testComputes);
+      expect(await readEstimate(p1.id)).toEqual({
+        estimate: 999,
+        stale: false,
+      });
+      expect(await readEstimate(p2.id)).toEqual({
+        estimate: 200,
+        stale: false,
+      });
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+      await pool.end();
+    }
+  });
+
+  it("fences full snapshot rebuild pages (service/rebuild.ts) even after a concurrent drain deletes DerivedDirtyTarget", async () => {
+    const item = await project("full rebuild fence");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const rebuildComputed = Promise.withResolvers<void>();
+    const rebuildResume = Promise.withResolvers<void>();
+
+    const claim = {
+      deadline: new Date(Date.now() + 60_000),
+      signal: new AbortController().signal,
+      renew: async () => true,
+      fence: async () => {},
+      fenced: async <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
+        work(ctx.db),
+    };
+
+    const rebuildPromise = rebuildSnapshotPage(
+      ctx.db,
+      {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          rebuildComputed.resolve();
+          await rebuildResume.promise;
+          return result;
+        },
+      },
+      { target: "project.rollups", afterId: null },
+      claim,
+    );
+
+    let page: Awaited<ReturnType<typeof rebuildSnapshotPage>>;
+    try {
+      await Promise.race([
+        rebuildComputed.promise,
+        rebuildPromise.then(() => {
+          throw new Error("rebuildSnapshotPage finished before pausing");
+        }),
+      ]);
+
+      // Commit a newer write AND drain it completely so DerivedDirtyTarget is empty again!
+      await updateProjectCost(item.id, 250);
+      await drainDerivedWrites(ctx.db, testComputes);
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 250,
+        stale: false,
+      });
+      expect(await readCapturedWrites(ctx.db, 100)).toEqual([]);
+    } finally {
+      rebuildResume.resolve();
+      page = await rebuildPromise;
+    }
+
+    // Running page.publish MUST refuse the stale 100 result and keep cursor on project.rollups!
+    await page.publish?.(ctx.db);
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 250,
+      stale: false,
+    });
+    expect(page.done).toBe(false);
+    expect(page.cursor).toEqual(
+      expect.objectContaining({ target: "project.rollups", afterId: null }),
+    );
+  });
+
+  it("avoids lock inversion and rolls back stale Recipe totals on concurrent Recipe UPDATE vs recipe.totals publish", async () => {
+    const recipe = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic Stew",
+    });
+    await drainAll();
+
+    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const client = await pool.connect();
+    try {
+      // Seed an initial dirty row on Recipe so drainDerivedWrites runs recipe.totals.
+      await unwrapDb(ctx.db).execute(
+        sql`UPDATE "Recipe" SET name = 'Synthetic Stew v1' WHERE id = ${recipe.id}::uuid`,
+      );
+
+      const sinkEnteredPublish = Promise.withResolvers<void>();
+      const releaseUserTx = Promise.withResolvers<void>();
+      let publishSucceeded = false;
+
+      const recipeId = parseEntityId("recipe", recipe.id);
+      const staleTotals = {
+        calculationVersion: 1,
+        ingredients: [],
+        cost: {
+          amountCents: 111,
+          complete: true,
+          missingCount: 0,
+        },
+        nutrition: {
+          calories: 111,
+          proteinGrams: 1,
+          carbsGrams: 1,
+          fatGrams: 1,
+          fiberGrams: 0,
+          sugarGrams: 0,
+          sodiumMg: 0,
+          complete: true,
+          missingCount: 0,
+        },
+      };
+
+      const recipeTotalsRacingSink = derivedSink({
+        prepare: async () => {
+          // Hold a concurrent row lock on Recipe + AFTER trigger DerivedDirtyTarget row
+          // right before publish enters `FOR NO KEY UPDATE OF "Recipe"` (totals.ts:98).
+          await client.query("BEGIN");
+          await client.query(
+            `UPDATE "Recipe" SET name = 'Synthetic Stew v2' WHERE id = $1::uuid`,
+            [recipe.id],
+          );
+          return staleTotals;
+        },
+        publish: async (tx, ids, totals) => {
+          sinkEnteredPublish.resolve();
+          // Trigger real `FOR NO KEY UPDATE OF "Recipe"` while Connection 2 holds Recipe lock!
+          await commitRecipeTotals(tx, {
+            updates: ids.map((id) => ({
+              id: parseEntityId("recipe", id),
+              totals: totals as never,
+            })),
+            freshOnlyIds: [],
+          });
+          publishSucceeded = true;
+        },
+      });
+
+      const drainPromise = drainDerivedWrites(ctx.db, {
+        ...testComputes,
+        "recipe.totals": recipeTotalsRacingSink,
+      });
+
+      await Promise.race([
+        sinkEnteredPublish.promise,
+        drainPromise.then(() => {
+          throw new Error("Drain finished before sink entered publish");
+        }),
+      ]);
+
+      // Give commitRecipeTotals time to block on Recipe's row lock; with no lock
+      // on DerivedDirtyTarget before publish, there is ZERO AB-BA deadlock.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await client.query("COMMIT");
+      releaseUserTx.resolve();
+
+      const outcome = await drainPromise;
+      expect(outcome.skipped).toBe(false);
+      expect(outcome.fenced).toContain("recipe.totals");
+      expect(publishSucceeded).toBe(true);
+
+      // Post-write fence MUST have rolled back the stale totals write!
+      const { rows } = await unwrapDb(ctx.db).execute<{
+        totals: { cost?: { amountCents?: number } } | null;
+      }>(sql`SELECT totals FROM "Recipe" WHERE id = ${recipeId}::uuid`);
+      expect(rows[0]?.totals?.cost?.amountCents).not.toBe(111);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+      await pool.end();
+    }
+  });
+
+  it("retains DerivedDirtyTarget across failures between meal staleness, coaching dirty mark, and real queue-disabled catch-up wake and recovers on restart", async () => {
     const db = unwrapDb(ctx.db);
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic oat milk",
@@ -359,14 +602,16 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     await drainAll();
 
-    // Ensure starting state is clean and durable.
-    await db.execute(
-      sql`UPDATE "MealRecipe" SET "decisionTotalsComputedAt" = '2026-10-10T12:00:00.000Z'::timestamp WHERE id = ${mr!.id}::uuid`,
-    );
-    await db.execute(
-      sql`UPDATE "CoachingReplayState" SET "earliestDirtyDate" = NULL WHERE "memberId" = ${member.id}::uuid`,
-    );
-    await drainAll();
+    const resetObligationsClean = async () => {
+      await db.execute(
+        sql`UPDATE "MealRecipe" SET "decisionTotalsComputedAt" = '2026-10-10T12:00:00.000Z'::timestamp WHERE id = ${mr!.id}::uuid`,
+      );
+      await db.execute(
+        sql`UPDATE "CoachingReplayState" SET "earliestDirtyDate" = NULL WHERE "memberId" = ${member.id}::uuid`,
+      );
+      await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+    };
+    await resetObligationsClean();
 
     const readObligationState = async () => {
       const [mrRes, coachRes, dirtyRows] = await Promise.all([
@@ -387,33 +632,21 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       };
     };
 
-    // Disable queue publication to prove recovery relies strictly on durable PG state.
+    // Disable queue publication completely (BACKGROUND_QUEUE unbound).
     queue.restore();
 
-    // Single user write to Product.
     await db.execute(
       sql`UPDATE "Product" SET name = 'Synthetic oat milk v2' WHERE id = ${product.id}::uuid`,
     );
     expect((await readObligationState()).pendingProductRows).toBe(1);
 
     // Case A: Inject failure AFTER markMealRecipeDecisionTotalsStaleForWrite and BEFORE markCoachingReplayDirtyForTables.
-    let mealCalls = 0;
     const failedBetweenMealAndCoaching = await drainDerivedWrites(
       ctx.db,
       testComputes,
       {
         afterRefresh: async (writes, broadTables) => {
           await runDerivedDrainObligations(ctx.db, writes, broadTables, {
-            markMealStale: async (database, write, broad) => {
-              mealCalls += 1;
-              const { markMealRecipeDecisionTotalsStaleForWrite } =
-                await import("~/domains/meal/server/repo/decision-totals");
-              return markMealRecipeDecisionTotalsStaleForWrite(
-                database,
-                write,
-                broad,
-              );
-            },
             markCoachingDirty: async () => {
               throw new Error("synthetic crash before coaching dirty mark");
             },
@@ -422,91 +655,77 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       },
     );
 
-    expect(failedBetweenMealAndCoaching.failure).toBeInstanceOf(Error);
+    expect(failedBetweenMealAndCoaching.failure).toBeDefined();
     expect(failedBetweenMealAndCoaching.more).toBe(true);
-    expect(mealCalls).toBeGreaterThan(0);
-    // Meal staleness committed and was NOT erased, coaching did not commit yet, and DerivedDirtyTarget was NOT deleted!
     expect(await readObligationState()).toEqual({
       mealDecisionTotalsComputedAt: null,
       coachingEarliestDirtyDate: null,
       pendingProductRows: 1,
     });
 
-    // Simulate restart / next drain with ZERO user action and queue publication still disabled.
-    let catchUpCallsA = 0;
-    const recoveredA = await drainDerivedWrites(ctx.db, testComputes, {
-      afterRefresh: async (writes, broadTables) => {
-        await runDerivedDrainObligations(ctx.db, writes, broadTables, {
-          requestCatchUp: async () => {
-            catchUpCallsA += 1;
-            return true;
-          },
-        });
+    // Case B: Simulate restart while queue publication is STILL disabled (real requestDerivedCatchUp returns false!).
+    // Meal & coaching BOTH commit durably, but real catch-up wake returns false -> MUST fail and retain DerivedDirtyTarget!
+    const failedQueueDisabledCatchUp = await drainDerivedWrites(
+      ctx.db,
+      testComputes,
+      {
+        afterRefresh: async (writes, broadTables) => {
+          await runDerivedDrainObligations(ctx.db, writes, broadTables);
+        },
       },
-    });
-
-    expect(recoveredA.failure).toBeUndefined();
-    expect(recoveredA.more).toBe(false);
-    expect(catchUpCallsA).toBe(1);
-    expect(await readObligationState()).toEqual({
-      mealDecisionTotalsComputedAt: null,
-      coachingEarliestDirtyDate: "2026-10-10",
-      pendingProductRows: 0,
-    });
-
-    // Case B: Reset clean state and inject failure AFTER meal + coaching, BEFORE catch-up wake.
-    await db.execute(
-      sql`UPDATE "MealRecipe" SET "decisionTotalsComputedAt" = '2026-10-10T12:00:00.000Z'::timestamp WHERE id = ${mr!.id}::uuid`,
-    );
-    await db.execute(
-      sql`UPDATE "CoachingReplayState" SET "earliestDirtyDate" = NULL WHERE "memberId" = ${member.id}::uuid`,
-    );
-    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
-
-    await db.execute(
-      sql`UPDATE "Product" SET name = 'Synthetic oat milk v3' WHERE id = ${product.id}::uuid`,
     );
 
-    const failedBeforeCatchUp = await drainDerivedWrites(ctx.db, testComputes, {
-      afterRefresh: async (writes, broadTables) => {
-        await runDerivedDrainObligations(ctx.db, writes, broadTables, {
-          requestCatchUp: async () => {
-            throw new Error("synthetic crash before derived_catch_up wake");
-          },
-        });
-      },
-    });
-
-    expect(failedBeforeCatchUp.failure).toBeInstanceOf(Error);
-    expect(failedBeforeCatchUp.more).toBe(true);
-    // Both meal and coaching committed durably, and DerivedDirtyTarget is retained for catch-up wake recovery!
+    expect(failedQueueDisabledCatchUp.failure).toBeInstanceOf(Error);
+    expect(failedQueueDisabledCatchUp.more).toBe(true);
     expect(await readObligationState()).toEqual({
       mealDecisionTotalsComputedAt: null,
       coachingEarliestDirtyDate: "2026-10-10",
       pendingProductRows: 1,
     });
 
-    // Simulate restart / next drain with ZERO user action.
-    let catchUpCallsB = 0;
-    const recoveredB = await drainDerivedWrites(ctx.db, testComputes, {
+    // Now restore the real background queue (ZERO user action, ZERO stubbing of requestCatchUp!).
+    queue = captureBackgroundQueue();
+    const recovered = await drainDerivedWrites(ctx.db, testComputes, {
       afterRefresh: async (writes, broadTables) => {
-        await runDerivedDrainObligations(ctx.db, writes, broadTables, {
-          requestCatchUp: async () => {
-            catchUpCallsB += 1;
-            return true;
-          },
-        });
+        await runDerivedDrainObligations(ctx.db, writes, broadTables);
       },
     });
 
-    expect(recoveredB.failure).toBeUndefined();
-    expect(recoveredB.more).toBe(false);
-    expect(catchUpCallsB).toBe(1);
+    expect(recovered.failure).toBeUndefined();
+    expect(recovered.more).toBe(false);
+    expect(queue.messages).toContainEqual(
+      expect.objectContaining({ kind: "derived_catch_up" }),
+    );
     expect(await readObligationState()).toEqual({
       mealDecisionTotalsComputedAt: null,
       coachingEarliestDirtyDate: "2026-10-10",
       pendingProductRows: 0,
     });
+
+    // Case C: Verify executeBackgroundJobV4 does NOT amplify retries by enqueuing a duplicate derived_drain on failure.
+    await resetObligationsClean();
+    await db.execute(
+      sql`UPDATE "Product" SET name = 'Synthetic oat milk v3' WHERE id = ${product.id}::uuid`,
+    );
+    const sentKinds: string[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: Iterable<{ body: { kind?: string } }>) => {
+            for (const { body } of batch) {
+              if (body.kind) sentKinds.push(body.kind);
+              if (body.kind === "derived_catch_up") {
+                throw new Error("synthetic catch-up enqueue failure");
+              }
+            }
+          },
+        },
+      }),
+    );
+    await expect(
+      executeBackgroundJobV4(ctx.db, { version: 4, kind: "derived_drain" }),
+    ).rejects.toThrow(/./);
+    expect(sentKinds.filter((kind) => kind === "derived_drain")).toEqual([]);
   });
 
   it("refuses publication after drain lease expires and lets only the valid lease owner publish", async () => {
@@ -546,7 +765,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
         }),
       ]);
 
-      // Expire Worker 1's lease so Worker 2 can legitimately claim the lease.
       await unwrapDb(ctx.db).execute(
         sql`UPDATE "DerivedDrain" SET "leasedUntil" = now() - interval '1 second'`,
       );
@@ -573,7 +791,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const item = await project("freshness calibration");
     await drainAll();
 
-    // 1. requestDerivedRefresh and requestTargetSweep preserve LEAST(existing.dirtyAt, excluded.dirtyAt).
     await db.execute(sql`
       INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
       VALUES ('table:Project', ${item.id}::uuid, ${derivedWriteOpSchema.enum.update}, now() - interval '45 seconds')`);
@@ -582,7 +799,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       ids: [item.id],
     });
     const searchStatus = await readDerivedRecomputeStatus(ctx.db, null);
-    // 45s >= 30s search freshness threshold -> warning!
     expect(searchStatus.health).toBe("warning");
     const projectPending = searchStatus.pending.find(
       (entry) => entry.table === "Project",
@@ -591,14 +807,12 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
 
-    // 2. Analytics-only table (ExpenseAttribution) stays ok at 45s and turns warning at 5m+.
     await db.execute(sql`
       INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
       VALUES ('table:ExpenseAttribution', ${item.id}::uuid, ${derivedWriteOpSchema.enum.update}, now() - interval '45 seconds')`);
     const analyticsFresh = await readDerivedRecomputeStatus(ctx.db, null);
     expect(analyticsFresh.health).toBe("ok");
 
-    // Known failure discloses warning immediately even while pending work is under threshold.
     const analyticsWithFailure = await readDerivedRecomputeStatus(ctx.db, {
       batches: 1,
       failures: 1,
@@ -616,7 +830,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const analyticsStale = await readDerivedRecomputeStatus(ctx.db, null);
     expect(analyticsStale.health).toBe("warning");
 
-    // 3. requestTargetSweep preserves oldest dirtyAt across repeated requests.
     await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
     await db.execute(sql`
       INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")

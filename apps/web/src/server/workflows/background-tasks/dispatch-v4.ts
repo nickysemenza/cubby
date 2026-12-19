@@ -167,6 +167,10 @@ const requestDerivedCatchUp = lazyJob(
   () => import("~/server/generic/derived/repo/rebuild"),
   "requestDerivedCatchUp",
 );
+const publishSnapshotPage = lazyJob(
+  () => import("~/server/generic/derived/repo/rebuild"),
+  "publishSnapshotPage",
+);
 const latestSweepMarker = lazyJob(
   () => import("~/server/generic/derived/repo/write-capture"),
   "latestSweepMarker",
@@ -289,10 +293,8 @@ export async function runDerivedDrainObligations(
   // and decision totals drain in catch-up.
   for (const write of writes) {
     try {
-      staleMealRecipes += await markMealStale(
-        db,
-        write,
-        broadTables.includes(write.table),
+      staleMealRecipes += await publishSnapshotPage(db, (tx) =>
+        markMealStale(tx, write, broadTables.includes(write.table)),
       );
     } catch (error) {
       errors.push(error);
@@ -311,7 +313,12 @@ export async function runDerivedDrainObligations(
     writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table));
   if (needsCatchUp) {
     try {
-      await requestCatchUp(db);
+      const scheduled = await requestCatchUp(db);
+      if (!scheduled) {
+        throw new Error(
+          "Derived catch-up wake was not enqueued (background queue unavailable)",
+        );
+      }
       catchUpRequested = true;
     } catch (error) {
       errors.push(error);
@@ -888,6 +895,10 @@ async function runBackgroundJobV4(
           await import("~/domains/dashboard/server/repo/dashboard");
         await compactEntityKindCounts(db);
       }
+      if (outcome.failure)
+        throw outcome.failure instanceof Error
+          ? outcome.failure
+          : new Error(String(outcome.failure), { cause: outcome.failure });
       if (outcome.more)
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
       else if (!outcome.skipped) {
@@ -900,10 +911,6 @@ async function runBackgroundJobV4(
             : false,
         );
       }
-      if (outcome.failure)
-        throw outcome.failure instanceof Error
-          ? outcome.failure
-          : new Error(String(outcome.failure), { cause: outcome.failure });
       return;
     }
     case "derived_target_sweep": {
