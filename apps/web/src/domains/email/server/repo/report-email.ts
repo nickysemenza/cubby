@@ -34,6 +34,7 @@ import {
   type EmailReviewRow,
 } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
+import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
 import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
 import {
   mailboxDisplay,
@@ -619,7 +620,10 @@ function waitingOnLine(
 }
 
 /** The import outcome with who settles a gap, its reason and what it waits on. */
-function outcomeRow(detail: EmailImportOutcomeDetail | undefined) {
+function outcomeRow(
+  detail: EmailImportOutcomeDetail | undefined,
+  accepted: boolean,
+) {
   if (!detail) return null;
   const state: PipelineState =
     detail.outcome === "importing"
@@ -643,6 +647,9 @@ function outcomeRow(detail: EmailImportOutcomeDetail | undefined) {
       ]
         .filter(Boolean)
         .join(" · "),
+      detail.outcome === "imported" && !accepted
+        ? "The recorded import has no current accepted Purchase source. Review the original before importing again."
+        : null,
       detail.reason,
       detail.waitingOn ? waitingOnLine(detail.waitingOn) : null,
     ],
@@ -996,6 +1003,7 @@ export async function emailReviewReport(
   const [selected] = await client
     .select({
       email: emailTable,
+      hasAcceptedSource: sql<boolean>`EXISTS (${emailAcceptedEvidenceSql()})`,
       hasRetainedText: orderMail.hasRetainedText,
       rawChecksum: orderMail.rawChecksum,
       ownerUserId: ledgerParty.userId,
@@ -1157,7 +1165,9 @@ export async function emailReviewReport(
           current,
         ),
         importRow(email, shortcode, costs, canImport, automaticImport),
-        ...[outcomeRow(outcome)].filter((row) => row !== null),
+        ...[outcomeRow(outcome, selected.hasAcceptedSource)].filter(
+          (row) => row !== null,
+        ),
         purchaseRow(email, associations.purchases),
       ],
       empty: "No pipeline steps.",
