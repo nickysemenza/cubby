@@ -1197,7 +1197,13 @@ function recordInspection(
   doc.targetLabel = label;
   doc.stage = "analyzing";
   doc.stageLabel = `Loaded ${label}`;
-  if (data.initialUrl) doc.activeUrl = data.initialUrl;
+  if (
+    data.initialUrl &&
+    !selection?.afterPurchase &&
+    !selection?.evidenceCursor &&
+    !selection?.orderNumbers
+  )
+    doc.activeUrl = data.initialUrl;
 
   return label;
 }

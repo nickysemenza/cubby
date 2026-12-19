@@ -207,18 +207,19 @@ type BrowserTarget = {
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
 // A new link still needs its own origin and observation checks.
-export async function orderBinding(
+async function orderBindings(
   db: Database,
   { input, member }: BrowserTarget,
-  url: string,
+  urls: string[],
 ) {
-  if (input.targetKind === "product") return null;
+  if (input.targetKind === "product") return new Map<string, boolean>();
   // An initial URL can itself be a saved locator. Check its current vendor
   // before letting the Run's original start URL authorize another visit.
   const account = input.targetKind === "vendor_account";
-  const [binding] = await repositoryQueries(db)
+  const bindings = await repositoryQueries(db)
     .select({
-      allowed: sql<boolean | null>`bool_and(coalesce(${and(
+      url: browserOrderLocator.detailUrl,
+      allowed: sql<boolean>`bool_and(coalesce(${and(
         eq(purchase.vendorId, browserOrderLocator.vendorId),
         account
           ? and(
@@ -245,10 +246,19 @@ export async function orderBinding(
               browserOrderLocator.purchaseId,
               parseEntityId("purchase", input.purchaseId),
             ),
-        eq(browserOrderLocator.detailUrl, url),
+        inArray(browserOrderLocator.detailUrl, urls),
       ),
-    );
-  return binding?.allowed ?? null;
+    )
+    .groupBy(browserOrderLocator.detailUrl);
+  return new Map(bindings.map(({ url, allowed }) => [url, allowed]));
+}
+
+export async function orderBinding(
+  db: Database,
+  target: BrowserTarget,
+  url: string,
+) {
+  return (await orderBindings(db, target, [url])).get(url) ?? null;
 }
 
 // A bookmark can shorten a visit to an already approved storefront. It
@@ -269,14 +279,25 @@ function historyBookmark(
   return page && page.origin === home.origin ? page.href : null;
 }
 
-export async function accountHistoryPage(
+export async function accountStartPage(
   db: Database,
   target: BrowserTarget,
   site: Parameters<typeof historyBookmark>[0],
+  savedOrderUrls: readonly string[],
 ) {
   const url = historyBookmark(site);
   // Even an eligible individual order is not the account's history index.
-  return url && (await orderBinding(db, target, url)) === null ? url : null;
+  if (url && (await orderBinding(db, target, url)) === null) return url;
+  // One saved detail can lead back to history without spending a read on
+  // the storefront. Preserve more specific starts and never guess a path.
+  const home = parseVerifiedBrowserUrl(site?.website);
+  if (!home || home.href !== home.origin + "/") return null;
+  const details = savedOrderUrls.filter(
+    (candidate) => candidate.startsWith(home.href) && candidate !== home.href,
+  );
+  if (!details.length) return null;
+  const bindings = await orderBindings(db, target, details);
+  return details.find((detail) => bindings.get(detail)) ?? null;
 }
 
 // Apply the same decision on enqueue, lease and report. Stored URLs and

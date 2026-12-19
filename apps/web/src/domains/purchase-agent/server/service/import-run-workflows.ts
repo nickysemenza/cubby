@@ -153,7 +153,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        silently alter financial spend).
    - **\`vendor_account\`**:
      - For online_account or an evidenced history, inspect the Orders page
-       (ask the member to sign in if needed).
+       (ask the member to sign in if needed). When a saved order detail is
+       the starting page, follow its history link before trying the homepage.
+       A detail page alone cannot establish account coverage.
      - For each history page, pass its printed order numbers together in \`orderNumbers\`
        to \`inspect_target_purchase\`. Keep the same filter through both cursors.
        A filtered page cannot prove absence or complete an account scan.

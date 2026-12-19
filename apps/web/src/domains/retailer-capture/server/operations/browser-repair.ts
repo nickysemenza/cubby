@@ -245,7 +245,7 @@ import {
 } from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
-  accountHistoryPage,
+  accountStartPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
@@ -1697,15 +1697,32 @@ async function loadAccountRepairContextBranch(
         .map((row) => row.url),
     ),
   ];
-  const [settlements, items, financialAggregates] = await Promise.all([
-    run.status === "running"
-      ? verifiedRepairSettlements(db, member, purchaseIds)
-      : undefined,
-    repairPurchaseEvidence(db, member, purchaseIds),
-    loadPurchaseFinancialAggregates(db, purchaseIds, {
-      tenderOwner: member.ledgerPartyId,
-    }),
-  ]);
+  const preferSavedOrder =
+    orderEvidence === "online_account" &&
+    !selection.afterPurchase &&
+    !orderNumbers &&
+    !input.focusOrderIds?.length &&
+    !input.focusPurchaseShortcodes?.length &&
+    // Keep an attached page addressable by readInitialBrowserPage.
+    !(await observedPages).some((page) => page.finalUrl === verifiedInitialUrl);
+  const [settlements, items, financialAggregates, accountStart] =
+    await Promise.all([
+      run.status === "running"
+        ? verifiedRepairSettlements(db, member, purchaseIds)
+        : undefined,
+      repairPurchaseEvidence(db, member, purchaseIds),
+      loadPurchaseFinancialAggregates(db, purchaseIds, {
+        tenderOwner: member.ledgerPartyId,
+      }),
+      verifiedInitialUrl === vendorWebsite && vendorWebsite
+        ? accountStartPage(
+            db,
+            { input, member },
+            vendorRow,
+            preferSavedOrder ? savedOrderUrls : [],
+          )
+        : null,
+    ]);
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
     items.unlinkedItems,
@@ -1767,11 +1784,7 @@ async function loadAccountRepairContextBranch(
     },
     product: null,
     allowedOrigins: input.allowedOrigins,
-    initialUrl:
-      verifiedInitialUrl === vendorWebsite && vendorWebsite
-        ? ((await accountHistoryPage(db, { input, member }, vendorRow)) ??
-          vendorWebsite)
-        : verifiedInitialUrl,
+    initialUrl: accountStart ?? verifiedInitialUrl,
     hasConnectedBrowser,
   };
 }
