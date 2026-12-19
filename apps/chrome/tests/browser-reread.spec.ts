@@ -2056,7 +2056,7 @@ test("repair keeps visible columns, blank cells and same-row product and image r
       url,
       `<title>Order #1042</title><main><h1>Order #1042</h1><table>
  <tr><th>Item</th><th>SKU</th><th>Price</th><th>Qty</th><th>Total</th></tr>
- <tr><td style="display:none">copy</td><td><a href="/products/hand-painted-blue-coffee-cup-1"><img src="https://cdn.shop.example/cup.png" alt="Blue cup">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
+ <tr><td style="display:none">copy</td><td><a href="/private" aria-hidden="true" tabindex="-1"><img data-private src="https://cdn.shop.example/private.png" alt="Private"><img style="opacity:0" src="https://cdn.shop.example/hidden.png" alt="Hidden"><img src="https://cdn.shop.example/cup.png" alt="Blue cup" width="80" height="80"></a><a href="/products/hand-painted-blue-coffee-cup-1">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
  </table><a href="/products/abcdef0123456789abcdef0123456789">Private</a><p>Order total $10.00</p></main>`,
     );
     mock.commands.push({

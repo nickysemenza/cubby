@@ -7632,12 +7632,8 @@ describe("non-agent host service authority", () => {
         throw new Error(
           "Expected local test storage and a private corpus case",
         );
-      const answer = z.object({
-        order: z.string(),
-        date: z.iso.date(),
-        totalCents: z.int(),
-        lines: z.array(z.string()).min(1),
-      });
+      const { archivedOrder: answer, checkArchivedOrders } =
+        await import("tooling/ai/archive-grade");
       const parsed = z
         .object({
           id: z.literal(captureCase),
@@ -7889,18 +7885,10 @@ describe("non-agent host service authority", () => {
           .object({ orders: z.array(answer) })
           .safeParse(parseReplayJson(body, "orders"));
         if (!response.success) throw new Error("Unexpected order batch shape");
-        const matches = details.filter((d) =>
-          response.data.orders.some(
-            (row) => JSON.stringify(row) === JSON.stringify(d.expected),
-          ),
-        ).length;
-        if (
-          matches !== details.length ||
-          response.data.orders.length !== details.length
-        )
-          throw new Error(
-            `Matched ${matches}/${details.length} archived orders`,
-          );
+        checkArchivedOrders(
+          details.map((d) => d.expected),
+          response.data.orders,
+        );
         return;
       }
       const { body, requests } = await investigateFixture(
@@ -7947,15 +7935,7 @@ describe("non-agent host service authority", () => {
       }
       const result = answer.safeParse(parseReplayJson(body, "extraction"));
       if (!result.success) throw new Error("Unexpected extraction shape");
-      // A failing assertion should name fields without printing household data.
-      const fields = ["order", "date", "totalCents", "lines"] as const;
-      expect(
-        fields.filter(
-          (field) =>
-            JSON.stringify(result.data[field]) !==
-            JSON.stringify(expected[field]),
-        ),
-      ).toEqual([]);
+      checkArchivedOrders([expected], [result.data]);
     },
     180000,
   );

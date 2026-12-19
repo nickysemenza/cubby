@@ -291,3 +291,33 @@ test("corpus keeps content fading in on a background tab", async ({ page }) => {
   expect(result.html).toContain("<h1>Sample kettle</h1>");
   expect(result.html).not.toMatch(/SECRET|Invisible|Leaving|Paused|Hidden/);
 });
+
+test("corpus retains visible thumbnails inside redundant links without their text or destination", async ({
+  page,
+}) => {
+  await page.route("**/*", (route) =>
+    route.request().resourceType() === "image"
+      ? route.fulfill({ contentType: "image/svg+xml", body: imageFixture })
+      : route.fulfill({
+          contentType: "text/html",
+          body: `<main>
+            <a aria-hidden="true" tabindex="-1" href="/private">
+              <div><img src="/visible.svg?token=SECRET" alt="Blue pot"></div>
+              SECRET<select name="size"><option selected>SECRET</option></select>
+              <span style="opacity:0"><img src="/invisible.svg"></span>
+              <img hidden src="/hidden.svg">
+            </a>
+            <a href="/pot">Blue pot</a>
+            <div aria-hidden="true"><img src="/hidden-panel.svg"></div>
+          </main>`,
+        }),
+  );
+  await page.goto(url);
+  const result = await read(page);
+  if (!("html" in result)) throw new Error("Expected snapshot");
+  expect(result.html).toContain('src="https://shop.example/visible.svg"');
+  expect(result.html).toContain(
+    '<a href="https://shop.example/pot">Blue pot</a>',
+  );
+  expect(result.html).not.toMatch(/SECRET|private|invisible|hidden/);
+});

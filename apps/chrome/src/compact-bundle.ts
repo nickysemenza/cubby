@@ -339,8 +339,9 @@ export function compactPageBundle(limits: {
       return null;
     }
   };
-  const PRIVATE =
-    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  const PRIVATE_CONTENT =
+    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  const PRIVATE = PRIVATE_CONTENT + ",[aria-hidden=true]";
   /**
    * Persistent shopping-cart sidebars/flyouts and drawers that sit alongside
    * an order page (for example, a grocery mini-cart sidebar). Deliberately
@@ -632,6 +633,26 @@ export function compactPageBundle(limits: {
   const readableElement = (element: Element, allowCollapsed = false) =>
     allowCollapsed ? !element.closest(PRIVATE) : visible(element);
 
+  const rendered = (element: Element) =>
+    typeof element.checkVisibility === "function" &&
+    element.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
+
+  // Stores may remove a redundant thumbnail link from the accessibility
+  // tree. Only the rendered image is evidence, never the link or its text.
+  const readableImage = (image: HTMLImageElement, allowCollapsed = false) => {
+    if (readableElement(image, allowCollapsed)) return true;
+    const hidden = image.closest("[aria-hidden=true]");
+    return (
+      !!hidden?.matches('a[tabindex="-1"]') &&
+      !hidden.parentElement?.closest("[aria-hidden=true]") &&
+      !image.closest(PRIVATE_CONTENT) &&
+      rendered(image)
+    );
+  };
+
   const hasVisibleAncestor = (element: Element) => {
     let ancestor = element.parentElement;
     for (let depth = 0; ancestor && depth < 12; depth++) {
@@ -734,12 +755,7 @@ export function compactPageBundle(limits: {
   };
 
   const navigationVisible = (el: Element) =>
-    !el.closest(PRIVATE + ",[inert]") &&
-    typeof el.checkVisibility === "function" &&
-    el.checkVisibility({
-      opacityProperty: true,
-      visibilityProperty: true,
-    });
+    !el.closest(PRIVATE + ",[inert]") && rendered(el);
   const focusedHeading = () => {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
@@ -900,7 +916,8 @@ export function compactPageBundle(limits: {
           const image = imageSrc
             ? [...row.querySelectorAll("img")].find(
                 (img) =>
-                  visible(img) && (img.currentSrc || img.src) === imageSrc,
+                  readableImage(img) &&
+                  (img.currentSrc || img.src) === imageSrc,
               )
             : undefined;
           tableAssets.push({
@@ -1516,7 +1533,7 @@ export function compactPageBundle(limits: {
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
       if (
-        !visible(image) ||
+        !readableImage(image) ||
         image.naturalWidth < 200 ||
         image.naturalHeight < 200
       )
@@ -2065,7 +2082,7 @@ export function compactPageBundle(limits: {
   ): string | undefined => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
-        readableElement(candidate, allowCollapsed) &&
+        readableImage(candidate, allowCollapsed) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );
@@ -2771,8 +2788,8 @@ export function compactPageBundle(limits: {
           blockLinkIds.push(id);
       }
       for (const img of element.querySelectorAll("img")) {
-        if (img.closest(PRIVATE) || img.closest(CART_SIDEBAR)) continue;
-        if (!isCollapsed && !visible(img)) continue;
+        if (img.closest(CART_SIDEBAR) || !readableImage(img, isCollapsed))
+          continue;
         const id = registerImage(img, groupId);
         if (id && !blockImageIds.includes(id) && blockImageIds.length < 8)
           blockImageIds.push(id);

@@ -3,6 +3,7 @@ import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { MAIL_IMPORT_GAP_EXECUTOR } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction";
 /**
  * Mail import admission: classified Emails become one Pi Run's targets. The
  * Run freezes each Email's checksum and owns it through `Email.runId`,
@@ -1809,12 +1810,22 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND awaited."targetEntityId" = NULLIF(${waitingOn("emailId")}, '')::uuid
     AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
   UNION ALL
-  SELECT greatest(t."createdAt", observation."createdAt"), 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
+  SELECT greatest(t."createdAt", observation."createdAt", posted_audit."createdAt"),
+    'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '') || ':posted' || coalesce(':' || posted_audit.id::text, '')
   FROM "FinancialTransaction" t
   JOIN "SourceTransactionRecord" o ON o.id = o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL
   LEFT JOIN "SourceTransactionRecord" observation ON observation.id = o."currentObservationId"
+  LEFT JOIN LATERAL (
+    SELECT a.id, a."createdAt" FROM "AuditLog" a
+    WHERE a."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
+      AND a."entityId" = t.id
+      AND a.action = ${"update"}
+      AND a.changes->'status'->>'to' = ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.posted)}
+    ORDER BY a."createdAt" DESC, a.id DESC LIMIT 1
+  ) posted_audit ON true
   WHERE ${waitingOn("kind")} = ${"payment"}
     AND ${notDeleted("t")}
+    AND t.status = ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.posted)}
     AND t."amountMinor" = (${waitingOn("amountMinor")})::bigint
     AND coalesce(t."postedDate", t."transactionDate") BETWEEN (${waitingOn("on")})::date - 14 AND (${waitingOn("on")})::date + 14
     AND (${waitingOn("accountId")} IS NULL OR t."accountId"::text = ${waitingOn("accountId")})
