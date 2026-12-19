@@ -680,7 +680,7 @@ export function createMutationAttemptStore(
     let current: MutationAttemptRecord = existing
       ? {
           ...existing,
-          status: "pending",
+          status: initiallyUnresolved ? "uncertain" : "pending",
           updatedAt: timestamp,
           dispatchCount: existing.dispatchCount + 1,
         }

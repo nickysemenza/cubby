@@ -128,7 +128,7 @@ describe("mutation-attempt", () => {
     expect(retryAfterRestart.reused).toBe(true);
     expect(store2.get("entity.mutate", payload)).toMatchObject({
       attemptId: "attempt-1",
-      status: "pending",
+      status: "uncertain",
       dispatchCount: 2,
     });
 
@@ -669,5 +669,83 @@ describe("mutation-attempt", () => {
       dispatchCount: 2,
     });
     await a2.confirm();
+  });
+
+  it("persists uncertain when another tab resumes a pending key so Tab 1 clear() on 401 keeps K1 intact for Tab 2", async () => {
+    const sharedLocal = createMemoryStorage();
+    const queues = new Map<string, Promise<unknown>>();
+    const mockLocks = {
+      async request<T>(
+        name: string,
+        callback: () => Promise<T> | T,
+      ): Promise<T> {
+        const previous = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        queues.set(
+          name,
+          previous.then(() => gate),
+        );
+        await previous;
+        try {
+          await Promise.resolve();
+          return await callback();
+        } finally {
+          release();
+        }
+      },
+    };
+
+    let seq = 0;
+    const mintAttemptId = () => `cross-${++seq}`;
+    const tab1 = createMutationAttemptStore({
+      storage: sharedLocal,
+      locks: mockLocks,
+      mintAttemptId,
+    });
+    const tab2 = createMutationAttemptStore({
+      storage: sharedLocal,
+      locks: mockLocks,
+      mintAttemptId,
+    });
+    const input = {
+      action: "create",
+      entity: "task",
+      data: { title: "Cross-tab 401" },
+    };
+
+    const h1 = await tab1.acquire("entity.mutate", input);
+    expect(h1.attemptId).toBe("cross-1");
+    expect(h1.wasUncertain).toBe(false);
+    expect(tab1.get("entity.mutate", input)).toMatchObject({
+      attemptId: "cross-1",
+      status: "pending",
+      dispatchCount: 1,
+    });
+
+    // Tab 2 concurrently resumes cross-1 from shared localStorage.
+    const h2 = await tab2.acquire("entity.mutate", input);
+    expect(h2.attemptId).toBe("cross-1");
+    expect(h2.reused).toBe(true);
+    expect(h2.wasUncertain).toBe(true);
+    expect(tab2.get("entity.mutate", input)).toMatchObject({
+      attemptId: "cross-1",
+      status: "uncertain",
+      dispatchCount: 2,
+    });
+
+    // Tab 1 receives 401 and calls clear() while Tab 2 is still in flight;
+    // because Tab 2 persisted status: "uncertain", cross-1 stays intact in storage.
+    await h1.clear();
+    expect(tab2.get("entity.mutate", input)).toMatchObject({
+      attemptId: "cross-1",
+      status: "uncertain",
+    });
+
+    // Tab 2 confirms cross-1 once its request succeeds.
+    await h2.confirm();
+    expect(tab2.get("entity.mutate", input)).toBeNull();
   });
 });
