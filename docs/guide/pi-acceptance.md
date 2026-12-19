@@ -72,8 +72,9 @@ Keep household-derived fixtures in private storage, separate from public tests, 
 Use a reviewed order or history from a private corpus checkout. Set
 `CUBBY_CAPTURE_REPLAY_DIR` to the absolute directory containing its case
 file and `CUBBY_CAPTURE_REPLAY_CASE` to the case ID or a comma-separated
-list of IDs. Export both variables. Run locally with an
-existing ChatGPT subscription and a case authorized for that provider.
+list of IDs. Export both variables. Run locally with the default ChatGPT
+subscription or [select an included credit route](#real-inference-with-simulated-surroundings).
+Use only cases authorized for that provider.
 
 ```sh
 NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres \
@@ -83,7 +84,7 @@ NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgre
 
 The test seeds a disposable account with the recorded observation at
 replay time. Pi reads the page through the private MCP context and sends
-the resulting model input to the subscription. The HTML archive and answer
+the resulting model input to the selected provider. The HTML archive and answer
 key stay local. For a complete order, the grader compares the order number,
 date, total in cents and ordered SKU/quantity pairs.
 
@@ -117,12 +118,19 @@ checks. Keep logs outside the repository.
 
 For one quick check, run `pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
 The browser investigation uses the standard OpenAI model (Terra) by default.
-Set `CUBBY_BROWSER_REPLAY_MODEL` to a supported OpenAI chat model ID to
-compare the same case on another model. The selected ID goes to both Pi
-and the subscription CLI. Check the printed model IDs before comparing
-results with earlier trials that used Astra as the CLI default.
+Set `CUBBY_BROWSER_REPLAY_MODEL` to compare a supported chat model on the
+same fixture. OpenAI models use the local Codex CLI with the same model ID
+as Pi. Check both IDs when comparing earlier trials that used Astra as the
+CLI default.
 
-Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
+For Google or Anthropic, also set `CUBBY_BROWSER_REPLAY_CREDIT=1`. For example,
+run `CUBBY_BROWSER_REPLAY_CREDIT=1 CUBBY_BROWSER_REPLAY_MODEL=gemini-4-neon pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
+This path uses the development gateway and existing provider credits. It
+requires the local gateway key and refuses paid fallback. Check `gatewayTurns`
+for funding and HTTP status. Provider cache and token counts can differ.
+Private replays send the selected evidence to the chosen model.
+
+The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. On OpenAI the Codex CLI starts once per turn. No household input or paid fallback is accepted.
 
 The first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
 

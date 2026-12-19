@@ -3,7 +3,7 @@ import {
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
 import {
-  openAiChatModelSchema,
+  supportedChatModelSchema,
   STANDARD_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -16,7 +16,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
+import {
+  checkReplayScope,
+  startSubscriptionReplay,
+} from "tooling/e2e/subscription-replay";
 
 import {
   BrowserCommandSignal,
@@ -241,7 +244,7 @@ export async function investigateFixture(
     (repair || mcp || orderPage || listings.length || !preload)
   )
     throw new Error("Capture replay requires an isolated read-only seed");
-  const selectedModel = openAiChatModelSchema.parse(
+  const selectedModel = supportedChatModelSchema.parse(
     process.env.CUBBY_BROWSER_REPLAY_MODEL ?? STANDARD_MODEL,
   );
   const agentModel = cubbyAgentModel(selectedModel);
@@ -249,20 +252,35 @@ export async function investigateFixture(
     typeof orderPage === "string"
       ? { url: orderUrl, text: orderPage }
       : orderPage;
-  const replay = await startSubscriptionReplay({
+  const scope = {
     ...(privateReplay
       ? { captureCase: label.captureCase }
       : { synthetic: true as const }),
     model: selectedModel,
     maxTurns: privateReplay ? 1 + (archive?.count ?? 0) : 9,
-  });
+  };
+  const route = agentModel.provider;
+  const credit = route !== "openai";
+  checkReplayScope(scope);
+  const replay = credit ? undefined : await startSubscriptionReplay(scope);
+  const gatewayTurns: { status: number; funding: string }[] = [];
+  const nativeSelections: string[][] = [];
+  const nativeUsage: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+  }[] = [];
+  const selections = () => replay?.selections() ?? nativeSelections;
   try {
     const models = createModels();
     const requests: string[] = [];
     const commands: string[] = [];
     for (const provider of cubbyAgentProviders({
-      fixedModel: "openai-responses",
-      fundingFallback: false,
+      fixedModel: credit ? undefined : "openai-responses",
+      pinnedModel: true,
+      allowPaid: () => false,
+      fundingFallback: credit,
       gateway: () => {
         throw new Error("No production gateway in this replay");
       },
@@ -270,6 +288,15 @@ export async function investigateFixture(
       testModel: {
         fetch: async (request) => {
           const path = new URL(request.url).pathname;
+          if (!replay) {
+            const { sendCreditReplay } = await import("./credit-replay");
+            return sendCreditReplay(
+              request,
+              route,
+              gatewayTurns,
+              scope.maxTurns,
+            );
+          }
           if (path !== "/openai/responses")
             throw new Error("Unexpected replay route");
           return fetch(replay.agent.vars.REPLAY_ORIGIN + path, {
@@ -284,7 +311,32 @@ export async function investigateFixture(
         },
       },
     }))
-      models.setProvider(provider);
+      models.setProvider(
+        !credit
+          ? provider
+          : {
+              ...provider,
+              streamSimple(model, context, options) {
+                const stream = provider.streamSimple(model, context, options);
+                void stream.result().then(
+                  (result) => {
+                    const { input, output, cacheRead, cacheWrite } =
+                      result.usage;
+                    nativeUsage.push({ input, output, cacheRead, cacheWrite });
+                    nativeSelections.push(
+                      result.content.flatMap((part) =>
+                        part.type === "toolCall" ? [part.name] : [],
+                      ),
+                    );
+                  },
+                  () => {
+                    /* Pi reports stream failures in the settled result. */
+                  },
+                );
+                return stream;
+              },
+            },
+      );
     const registry = createRegistry();
     mcp?.install(registry);
     const reads: Array<typeof repairContextSelection._input> = [];
@@ -429,15 +481,19 @@ export async function investigateFixture(
           kind: "browser-investigation",
           fixture: privateReplay ? "private capture" : label,
           codeModeAvailable: mcp?.codeMode ?? false,
-          requestedModel: replay.requestedModel,
+          requestedModel: selectedModel,
           agentModel: agentModel.modelId,
           reads: reads.length,
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,
-          completed: replay.completed(),
-          refusals: replay.refusals(),
-          subscriptionTurns: replay.measurements,
-          selections: replay.selections(),
+          ...(replay
+            ? {
+                completed: replay.completed(),
+                refusals: replay.refusals(),
+                subscriptionTurns: replay.measurements,
+              }
+            : { gatewayTurns, nativeUsage }),
+          selections: selections(),
           requestedPages: requests.length,
           commands,
           uniquePages: new Set(requests).size,
@@ -456,7 +512,7 @@ export async function investigateFixture(
           body: "",
           requests,
           commands,
-          selections: replay.selections().flat(),
+          selections: selections().flat(),
         };
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
@@ -472,12 +528,12 @@ export async function investigateFixture(
         body,
         requests,
         commands,
-        selections: replay.selections().flat(),
+        selections: selections().flat(),
       };
     } finally {
       await pi.close(context);
     }
   } finally {
-    await replay.close();
+    await replay?.close();
   }
 }

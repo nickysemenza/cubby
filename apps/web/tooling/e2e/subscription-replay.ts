@@ -319,17 +319,14 @@ export type ReplayTurnMeasurement = {
   usage: z.infer<typeof cliUsage> | null;
 };
 
-/** Start one local model peer for a disposable replay. */
-export async function startSubscriptionReplay({
+export function checkReplayScope({
   synthetic,
   captureCase,
-  model = "gpt-6.3-astra",
-  maxTurns = 64,
+  maxTurns,
 }: {
   synthetic?: true;
   captureCase?: string;
-  model?: string;
-  maxTurns?: number;
+  maxTurns: number;
 }) {
   if (
     !synthetic &&
@@ -346,6 +343,21 @@ export async function startSubscriptionReplay({
     );
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 1)
     throw new Error("Subscription replay requires a positive turn limit");
+}
+
+/** Start one local model peer for a disposable replay. */
+export async function startSubscriptionReplay({
+  synthetic,
+  captureCase,
+  model = "gpt-6.3-astra",
+  maxTurns = 64,
+}: {
+  synthetic?: true;
+  captureCase?: string;
+  model?: string;
+  maxTurns?: number;
+}) {
+  checkReplayScope({ synthetic, captureCase, maxTurns });
   const cwd = await mkdtemp(join(tmpdir(), "cubby-subscription-replay-"));
   const main = join(cwd, "peer.mjs");
 
