@@ -58,9 +58,10 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
 
     const confirmationCandidate = (
       orderId: string,
+      orderedAt: string,
     ): ExtractedOrderCandidate => ({
       orderId,
-      orderedAt: "2026-10-05T15:00:00Z",
+      orderedAt,
       merchant: vendor.name,
       currency: "USD",
       printedGrandTotal: 33,
@@ -77,15 +78,16 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
           lineKind: "tax",
         },
       ],
-      payments: [{ amount: 33, chargedAt: "2026-10-05T15:00:00Z" }],
+      payments: [{ amount: 33, chargedAt: orderedAt }],
     });
 
     const importConfirmationMail = async (
       orderId: string,
       messageId = `confirm-${orderId}`,
       sourceKind: "mail_message" | "vendor_export" = "mail_message",
+      orderedAt = "2026-10-05T15:00:00Z",
     ) => {
-      const candidate = confirmationCandidate(orderId);
+      const candidate = confirmationCandidate(orderId, orderedAt);
       const checksum = await sha256Hex(`${messageId}:${orderId}`);
       let externalKey = `synthetic:export:${orderId}`;
       if (sourceKind === "mail_message") {
@@ -97,7 +99,7 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
           sender: "orders@cancel-shop.example",
           subject: `Order ${orderId} confirmed`,
           bodyText: `Thank you for your order ${orderId}. Total $33.00.`,
-          receivedAt: new Date("2026-10-05T15:05:00Z"),
+          receivedAt: new Date(orderedAt),
         });
         externalKey = `gmail:${mail.mailboxId}:${mail.messageId}`;
       }
@@ -286,23 +288,24 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
     expect(afterReplay.purchase.statedTotal).toBe(0n);
   });
 
-  it("treats cancellation-first as an evidence wait and converges identically when confirmation arrives later", async () => {
-    const w = await seedWorld();
-    const orderId = "SYN-CNL-202";
-    const cancelChecksum = await sha256Hex(`cancel-first:${orderId}`);
+  async function cancellationInputs(
+    w: Awaited<ReturnType<typeof seedWorld>>,
+    ids: string[],
+  ) {
+    const cancelChecksum = await sha256Hex(`cancel-first:${ids.join(", ")}`);
     const cancelMail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: w.party.id,
       mailboxId,
-      messageId: `cancel-first-${orderId}`,
+      messageId: `cancel-first-${ids.join(", ")}`,
       checksum: cancelChecksum,
       sender: "orders@cancel-shop.example",
-      subject: `Order ${orderId} cancelled`,
-      bodyText: `Your order ${orderId} has been cancelled.`,
+      subject: `Order ${ids.join(", ")} cancelled`,
+      bodyText: `Your order ${ids.join(", ")} has been cancelled.`,
       receivedAt: new Date("2026-10-06T09:00:00Z"),
     });
 
-    const [waitingObs] = await appendOrderEvidence(ctx.db, [
-      {
+    return ids.map(
+      (orderId): Parameters<typeof appendOrderEvidence>[1][number] => ({
         emailId: cancelMail.emailId,
         orderKey: orderId,
         input: {
@@ -331,9 +334,108 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
           primaryDocumentImageId: null,
           screenshotImageId: null,
         },
-      },
-    ]);
+      }),
+    );
+  }
 
+  it("keeps both cancellation notices in one Email current until their confirmations arrive", async () => {
+    const w = await seedWorld();
+    const ids = ["SYN-CNL-211", "SYN-CNL-212"];
+    const notices = await appendOrderEvidence(
+      ctx.db,
+      await cancellationInputs(w, ids),
+    );
+    const outcomes = await settleOrderEvidence(ctx.db, notices, {
+      actor: ctx.actor,
+    });
+    expect(outcomes.map((item) => item.status)).toEqual(["waiting", "waiting"]);
+    for (const orderId of ids) {
+      const confirmed = await w.importConfirmationMail(orderId);
+      const ledger = await w.readLedger(confirmed.purchaseId!);
+      expect(ledger.purchase.lifecycleDisposition).toBe("cancelled");
+      expect(ledger.purchase.statedTotal).toBe(0n);
+      expect(ledger.expenses).toHaveLength(4);
+    }
+    expect(await findCancellationConservationViolations(ctx.db)).toEqual([]);
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+  });
+
+  it("surfaces both held cancellations and ignores an exact replay", async () => {
+    const w = await seedWorld();
+    const ids = ["SYN-CNL-221", "SYN-CNL-222"];
+    for (const orderId of ids) {
+      const confirmed = await w.importConfirmationMail(
+        orderId,
+        undefined,
+        "mail_message",
+        orderId === ids[0] ? "2026-09-01T15:00:00Z" : undefined,
+      );
+      const ledger = await w.readLedger(confirmed.purchaseId!);
+      await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic box",
+        purchaseId: ledger.purchase.id,
+      });
+    }
+    const inputs = await cancellationInputs(w, ids);
+    const notices = await appendOrderEvidence(ctx.db, inputs);
+    await settleOrderEvidence(ctx.db, notices, { actor: ctx.actor });
+    const replay = await appendOrderEvidence(ctx.db, inputs);
+    expect(replay.map((row) => row.id)).toEqual(notices.map((row) => row.id));
+    const findings = await findUnappliedOrderCancellations(ctx.db);
+    expect(findings).toHaveLength(2);
+    expect(new Set(findings.map((row) => row.orderId))).toEqual(new Set(ids));
+  });
+
+  it("keeps an unchanged sibling when the full roster is resubmitted with a correction", async () => {
+    const w = await seedWorld();
+    const inputs = await cancellationInputs(w, ["SYN-CNL-241", "SYN-CNL-242"]);
+    const first = await appendOrderEvidence(ctx.db, inputs);
+    inputs[1]!.input.extraction.candidate!.orderedAt = "2026-10-05T15:00:00Z";
+    const revised = await appendOrderEvidence(ctx.db, inputs);
+    expect(revised[0]!.id).toBe(first[0]!.id);
+    expect(revised[1]!.id).not.toBe(first[1]!.id);
+    const outcomes = await settleOrderEvidence(ctx.db, revised, {
+      actor: ctx.actor,
+    });
+    expect(outcomes.map((item) => item.status)).toEqual(["waiting", "waiting"]);
+  });
+
+  it("does not treat two spellings of one order as siblings", async () => {
+    const w = await seedWorld();
+    const inputs = await cancellationInputs(w, ["SYN-CNL-251", "#syn-cnl-251"]);
+    const notices = await appendOrderEvidence(ctx.db, inputs);
+    expect(notices.map((row) => row.answerHash)).toEqual([null, null]);
+  });
+
+  it("a separate correction with the same Email checksum replaces the old cancellation answer", async () => {
+    const w = await seedWorld();
+    const ids = ["SYN-CNL-231", "SYN-CNL-232", "SYN-CNL-233"];
+    const inputs = await cancellationInputs(w, ids);
+    const originals = await appendOrderEvidence(ctx.db, inputs.slice(0, 2));
+    await appendOrderEvidence(ctx.db, inputs.slice(2));
+    for (const original of originals) {
+      expect(
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "order", observationId: original.id },
+          { actor: ctx.actor },
+        ),
+      ).toEqual({ kind: "noop", reason: "superseded_by_source_head" });
+    }
+    const confirmed = await w.importConfirmationMail(ids[0]!);
+    expect(
+      (await w.readLedger(confirmed.purchaseId!)).purchase.lifecycleDisposition,
+    ).toBe("active");
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+  });
+
+  it("treats cancellation-first as an evidence wait and converges identically when confirmation arrives later", async () => {
+    const w = await seedWorld();
+    const orderId = "SYN-CNL-202";
+    const [waitingObs] = await appendOrderEvidence(
+      ctx.db,
+      await cancellationInputs(w, [orderId]),
+    );
     const [earlyOutcome] = await settleOrderEvidence(ctx.db, [waitingObs!], {
       actor: ctx.actor,
     });

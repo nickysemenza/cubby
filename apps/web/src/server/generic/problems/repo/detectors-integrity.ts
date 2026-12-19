@@ -110,6 +110,7 @@ import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
+import { hasNewerOrderSource } from "~/server/db/helpers/order-source-revision";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   cookbook,
@@ -1134,14 +1135,7 @@ export async function findUnappliedOrderCancellations(
             )
           )
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM "SourceOrderObservation" newer
-          WHERE newer."sourceKind" = obs."sourceKind"
-            AND newer."sourceExternalKey" = obs."sourceExternalKey"
-            AND obs."sourceExternalKey" <> ''
-            AND newer.id <> obs.id
-            AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
-        )
+        AND NOT ${hasNewerOrderSource(sql`obs`)}
         AND NOT EXISTS (
           SELECT 1 FROM "DecisionCurrentState" d
           WHERE (
@@ -1245,14 +1239,7 @@ export async function findUnappliedOrderCancellations(
               )
             )
             AND (
-              EXISTS (
-                SELECT 1 FROM "SourceOrderObservation" newer
-                WHERE newer."sourceKind" = obs."sourceKind"
-                  AND newer."sourceExternalKey" = obs."sourceExternalKey"
-                  AND obs."sourceExternalKey" <> ''
-                  AND newer.id <> obs.id
-                  AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
-              )
+              ${hasNewerOrderSource(sql`obs`)}
               OR EXISTS (
                 SELECT 1 FROM "DecisionCurrentState" sd
                 WHERE (
