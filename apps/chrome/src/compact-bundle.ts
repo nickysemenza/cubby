@@ -940,15 +940,21 @@ export function compactPageBundle(limits: {
     limits.sharedHistory === location.href &&
     location.href === location.origin + location.pathname &&
     /^\/[0-9]+\/account\/orders$/u.test(historyPath);
+  const historyChild = (url: URL) =>
+    scopedHistory &&
+    url.origin === location.origin &&
+    url.pathname.slice(0, url.pathname.lastIndexOf("/")) === historyPath;
+  // Keep row pairing and navigation on the same query-free child. No
+  // additional parameters, encoded values or fragments can be discarded.
+  const regionalDetails = new WeakMap<HTMLAnchorElement, string>();
+  const detailHref = (anchor: HTMLAnchorElement) =>
+    regionalDetails.get(anchor) ?? anchor.href;
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
-      (limits.orderLinkDomain ||
-        (scopedHistory &&
-          url.pathname.slice(0, url.pathname.lastIndexOf("/")) ===
-            historyPath)) &&
+      (limits.orderLinkDomain || historyChild(url)) &&
       url.origin === location.origin &&
-      anchor.href === url.href &&
+      detailHref(anchor) === url.href &&
       !url.search &&
       pairedDetails.has(url.href)
         ? /\/orders\/([a-f0-9]{32})$/iu.exec(url.pathname)?.[1]
@@ -1066,7 +1072,7 @@ export function compactPageBundle(limits: {
       links.size >= 50 &&
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
-      !pairedDetails.has(anchor.href);
+      !pairedDetails.has(detailHref(anchor));
     const navigationCandidate = (anchor: HTMLAnchorElement) => {
       if (!navigationVisible(anchor)) return "hidden";
       if (
@@ -1081,7 +1087,10 @@ export function compactPageBundle(limits: {
       const parsed = new URL(href);
       if (parsed.origin !== location.origin && !pairedDetails.has(href))
         return "otherOrigin";
-      if (lostNonTrackingQueryParam(rawHref, href)) {
+      if (
+        lostNonTrackingQueryParam(rawHref, href) &&
+        !(regionalDetails.get(anchor) === href && pairedDetails.has(href))
+      ) {
         // The printed number may occur only in the card, not in the URL.
         // Local diagnostics never include the destination or parameter values.
         if (
@@ -2972,6 +2981,15 @@ export function compactPageBundle(limits: {
     if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) {
       if (sibling) pairingStops?.set(anchor, "action");
       return null;
+    }
+    if (
+      historyChild(url) &&
+      /\/orders\/[a-f0-9]{32}$/iu.test(url.pathname) &&
+      /^\?region_country=[A-Za-z]{2}$/u.test(url.search) &&
+      anchor.href === url.href
+    ) {
+      url.search = "";
+      regionalDetails.set(anchor, url.href);
     }
     if (sibling) pairingStops?.set(anchor, "noLabel");
     return { url, sibling, label };

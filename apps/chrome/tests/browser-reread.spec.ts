@@ -1439,6 +1439,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
   const unscopedUrl = "https://" + host + "/account/orders";
   const key = (suffix: string) => suffix.padStart(32, "a");
   const paired = url + "/" + key("1234");
+  const regional = url + "/" + key("1240");
   const otherTenant =
     "https://" + host + "/654321/account/orders/" + key("1235");
   const unscopedDetail = "https://" + host + "/orders/" + key("1236");
@@ -1455,6 +1456,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       url,
       `<title>Account</title><main><h1>Order History</h1><table>
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
+   <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
    <tr><td><a href="${unscopedDetail}">#SYN-1236</a></td><td>Paid Fulfilled $16.00</td></tr>
    <tr><td><a href="${withQuery}">#SYN-1237</a></td><td>Paid Fulfilled $18.00</td></tr>
@@ -1483,9 +1485,13 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     await expect.poll(() => mock.results.length).toBe(2);
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing history");
-    expect(result.observation.links.map((link) => link.href)).toEqual([paired]);
+    expect(result.observation.links.map((link) => link.href)).toEqual([
+      paired,
+      regional,
+    ]);
     expect(result.observation.visibleOrders).toEqual([
       { orderId: "SYN-1234", linkRef: "l1" },
+      { orderId: "SYN-1240", linkRef: "l2" },
     ]);
     const unscopedResult = mock.results[1];
     if (unscopedResult?.outcome !== "completed")
@@ -1495,6 +1501,48 @@ test("commanded shared commerce history scopes opaque detail keys to the request
   } finally {
     await harness.cleanup();
   }
+});
+
+test("shared history strips only a single region hint from a paired child", async ({
+  page,
+}) => {
+  const url = "https://platform.example/123456/account/orders";
+  const detail = (n: number) => url + "/" + String(n).padStart(32, "b");
+  const queries = [
+    "region_country=CA",
+    "region_country=CA&orderId=81",
+    "region_country=CA&region_country=GB",
+    "region_country=USA",
+    "region_country=%43%41",
+    "region_country=CA#change",
+    "region_country=CA&redirect=elsewhere",
+    "region_country=CA&cancel=true",
+  ];
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>${queries.map((query, i) => `<article><a href="${detail(i)}?${query}">Order #6000${i}</a></article>`).join("")}
+    <article><a href="${detail(8).replace("123456", "654321")}?region_country=CA">Order #60008</a></article>
+    <article><a href="${detail(9)}?region_country=CA">Help</a></article>
+    <article><a href="${detail(10)}?region_country=US">Order #60010</a></article>
+    <article><a href="${detail(10)}">Order #60011</a></article></main>`,
+    }),
+  );
+  await page.goto(url);
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
+      text: 4000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      sharedHistory,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const result = await read(url);
+  expect(result.links?.map((link) => link.href)).toEqual([detail(0)]);
+  expect(
+    result.orderRows?.find((row) => row.orderId === "60000")?.detailUrl,
+  ).toBe(detail(0));
+  expect((await read(url.replace("123456", "654321"))).links ?? []).toEqual([]);
 });
 
 test("shared history diagnoses dropped queries without retaining their values or following redirects", async ({
