@@ -50,6 +50,7 @@ import {
   carrierNotificationSql,
   shopTrackingOnlySql,
 } from "~/domains/shipment/server/policy/carrier-notification";
+import { observationTrackingConflict } from "~/domains/shipment/server/policy/observation-tracking";
 import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
@@ -2233,10 +2234,20 @@ async function admitAndWriteShipment(
     correctingCarrier,
     projectedCollision,
   });
-  if (ambiguity) {
+  if (
+    ambiguity ||
+    observationTrackingConflict(
+      projection ?? { trackingNumber: number, extraTrackingNumbers },
+      // Replay may store a submitted scan as superseded. Validate that scan
+      // even when period checks use the retained revision.
+      packet.observations,
+    )
+  ) {
     state.unresolvedPackages.push({
       sourceShipmentKey: packet.sourceShipmentKey,
-      reason: ambiguity,
+      reason:
+        ambiguity ??
+        "An observation names a tracking number outside this parcel. Check the parcel and its handoff numbers.",
     });
     return;
   }

@@ -346,6 +346,162 @@ describe("Shipment retained evidence", () => {
       );
     },
   );
+  it("holds a scan citing another parcel without losing the valid sibling", async () => {
+    const first = packet("LABEL-1001");
+    const second = packet("LABEL-2002");
+    first.observations[0]!.trackingNumber = second.trackingNumber;
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture("mixed-scans", [first, second]),
+      ctx.actor,
+    );
+    expect(result.unresolvedPackages).toMatchObject([
+      { sourceShipmentKey: first.sourceShipmentKey },
+    ]);
+    expect(result.shipmentIds).toHaveLength(1);
+    expect(await getDb(ctx.db).select().from(shipment)).toMatchObject([
+      { trackingNumber: second.trackingNumber },
+    ]);
+    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
+      1,
+    );
+  });
+
+  it("checks the incoming scan even when a newer revision stays current", async () => {
+    await recordShipmentEvidence(ctx.db, capture("replay"), ctx.actor);
+    const older = packet();
+    older.observations[0]!.trackingNumber = "OTHER-5005";
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "replay",
+        [older],
+        "2026-06-05T09:00:00Z",
+        "Earlier conflicting scan",
+      ),
+      ctx.actor,
+    );
+    expect(result).toMatchObject({
+      insertedObservations: 0,
+      unresolvedPackages: [{ sourceShipmentKey: older.sourceShipmentKey }],
+    });
+    expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps a clean new scan alongside a retained revision with a retired number", async () => {
+    const original = packet();
+    original.extraTrackingNumbers.push({
+      trackingNumber: "OLD-8888",
+      carrierId: null,
+      carrierName: null,
+    });
+    original.observations[0]!.trackingNumber = "OLD-8888";
+    await recordShipmentEvidence(
+      ctx.db,
+      capture("retired", [original]),
+      ctx.actor,
+    );
+    const [stored] = await getDb(ctx.db).select().from(shipment);
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({ extraTrackingNumbers: [] })
+      .where(eq(shipment.id, stored!.id));
+    const clean = packet();
+    clean.observations.push({
+      ...clean.observations[0]!,
+      sourceEventKey: "scan-two",
+      kind: "delivered",
+      rawStatus: "Delivered",
+      time: { kind: "instant", value: "2026-06-04T10:00:00Z" },
+    });
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "retired",
+        [clean],
+        "2026-06-05T09:00:00Z",
+        "Earlier clean scans",
+      ),
+      ctx.actor,
+    );
+    expect(result.unresolvedPackages).toEqual([]);
+    expect(
+      await getDb(ctx.db).select().from(shipmentObservation),
+    ).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          kind: "delivered",
+          trackingNumber: clean.trackingNumber,
+        }),
+      }),
+    );
+  });
+
+  it("keeps a scan when only the observation carries a tracking number", async () => {
+    const parcel = packet("SCAN-7007");
+    parcel.trackingNumber = null;
+    parcel.sourceShipmentKey = "parcel-seven";
+    parcel.distinctPackageEvidence = "Separate parcel seven";
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture("scan-only", [parcel]),
+      ctx.actor,
+    );
+    expect(result).toMatchObject({
+      insertedObservations: 1,
+      unresolvedPackages: [],
+    });
+    expect(
+      await getDb(ctx.db).select().from(shipmentObservation),
+    ).toMatchObject([{ event: { trackingNumber: "SCAN-7007" } }]);
+  });
+
+  it("accepts a normalized handoff on replay but holds an unrelated later scan", async () => {
+    const parcel = packet("LABEL-3003");
+    parcel.extraTrackingNumbers.push({
+      trackingNumber: "LAST-4004",
+      carrierId: null,
+      carrierName: null,
+    });
+    parcel.observations[0]!.trackingNumber = "last-40 04";
+    const source = capture("handoff-scan", [parcel]);
+    const first = await recordShipmentEvidence(ctx.db, source, ctx.actor);
+    expect(first.insertedObservations).toBe(1);
+    expect(
+      await recordShipmentEvidence(ctx.db, source, ctx.actor),
+    ).toMatchObject({
+      shipmentIds: first.shipmentIds,
+      repeatedObservations: 1,
+      insertedObservations: 0,
+    });
+    const followup = packet("LABEL-3003");
+    followup.observations[0]!.trackingNumber = "LAST-4004";
+    expect(
+      await recordShipmentEvidence(
+        ctx.db,
+        capture("later-scan", [followup]),
+        ctx.actor,
+      ),
+    ).toMatchObject({
+      shipmentIds: first.shipmentIds,
+      insertedObservations: 1,
+    });
+    followup.observations[0]!.trackingNumber = "OTHER-5005";
+    expect(
+      await recordShipmentEvidence(
+        ctx.db,
+        capture("wrong-scan", [followup]),
+        ctx.actor,
+      ),
+    ).toMatchObject({
+      shipmentIds: [],
+      insertedObservations: 0,
+      unresolvedPackages: [{ sourceShipmentKey: followup.sourceShipmentKey }],
+    });
+  });
+
   it.each([3, 16])("batches carrier edits for %i shipments", async (size) => {
     const carrier = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic parcel service",
