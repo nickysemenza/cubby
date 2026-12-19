@@ -59,6 +59,7 @@ import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 import {
@@ -70,6 +71,7 @@ import {
   type CaptureMember,
 } from "../repo/grants";
 import { findUnreleasedHold, releaseHeldReceipt } from "../repo/held-receipts";
+import { readMemberPurchase } from "../repo/order-memory";
 import {
   productEvidenceUrls,
   productsByEvidence,
@@ -258,6 +260,79 @@ describe("Browser Companion guards", () => {
     const second = await member(otherUser, "Synthetic second member");
     return { db, actor, shop, endpoint, first, second };
   }
+
+  it("requires current member-visible posting proof before reporting a settled order", async () => {
+    const { db, first, second, endpoint } = await setup();
+    const order = await first.ownPurchase("SYN-9410");
+    await createPurchaseEventRecord(db, "expense", {
+      lineKind: "principal",
+      name: "Synthetic booked item",
+      cost: 3100n,
+      date: "2026-03-10",
+      costType: "materials",
+      purchaseId: order.id,
+    });
+    const stage = async () => {
+      const response = await first.post(
+        endpoint.context,
+        "/api/capture/context",
+        {
+          url: `https://${SHOP_HOST}/account/orders`,
+          orderId: "SYN-9410",
+        },
+      );
+      expect(response.status).toBe(200);
+      const purchase = (response.body as BrowserContextOut).purchase;
+      expect(purchase?.shortcode).toBe(order.shortcode);
+      return purchase?.stage;
+    };
+    const post = async (buyer: typeof first, amount: number) => {
+      const charge = await buyer.charge(amount, "2026-03-10", "Synthetic shop");
+      await repositoryQueries(db)
+        .insert(financialTransactionAllocation)
+        .values({
+          transactionId: charge.id,
+          purchaseId: order.id as never,
+          amountMinor: moneyToMinor(amount),
+        });
+      return charge;
+    };
+    const own = await post(first, 31);
+    await publishQualityFixtures(db, "purchase");
+    expect(await stage()).toBe("settled");
+    // Leave the published checks unchanged while the live payments change.
+    await repositoryQueries(db)
+      .update(financialTransactionAllocation)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialTransactionAllocation.transactionId, own.id));
+    expect(await stage()).toBe("itemized");
+    await post(first, 12);
+    expect(await stage()).toBe("itemized");
+    // A matching projected total is still pending until every part posts.
+    const pending = await seedBankTransaction(db, {
+      accountId: first.card.id,
+      kind: "purchase",
+      status: "pending",
+      amount: 1900n,
+      transactionDate: "2026-03-10",
+      merchant: "Synthetic shop",
+    });
+    await repositoryQueries(db)
+      .insert(financialTransactionAllocation)
+      .values({
+        transactionId: pending.id,
+        purchaseId: order.id as never,
+        amountMinor: 1900n,
+      });
+    expect(await stage()).toBe("itemized");
+    await repositoryQueries(db)
+      .update(financialTransactionAllocation)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialTransactionAllocation.transactionId, pending.id));
+    await post(second, 19);
+    expect(await stage()).toBe("itemized");
+    expect(await readMemberPurchase(db, second.key, order.id)).toBeNull();
+  });
 
   type Member = Awaited<ReturnType<typeof setup>>["first"];
 

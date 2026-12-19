@@ -331,6 +331,34 @@ describe("Tier 1 lifecycle and bundle cues", () => {
 });
 
 describe("purchase stage", () => {
+  it("does not treat passing quality checks as a payment receipt", () => {
+    expect(
+      purchaseStateOf({
+        itemized: true,
+        latestExtraction: "ready",
+        checks: {
+          purchase_itemization: "pass",
+          settlement_reference: "pass",
+          settlement_mismatch: "pass",
+        },
+      }).stage,
+    ).toBe("itemized");
+  });
+  it("holds settlement when paperwork conflicts or the reference is waived", () => {
+    for (const checks of [
+      { settlement_reference: "pass", paperwork_mismatch: "gap" },
+      { settlement_reference: "waived", paperwork_mismatch: "pass" },
+    ]) {
+      expect(
+        purchaseStateOf({
+          itemized: true,
+          latestExtraction: "ok",
+          checks,
+          postedMatch: true,
+        }).stage,
+      ).toBe("itemized");
+    }
+  });
   it("climbs captured, itemized, settled and drops to needs_review", () => {
     expect(
       purchaseStateOf({
@@ -361,6 +389,7 @@ describe("purchase stage", () => {
           purchase_project: "not_applicable",
           purchase_category: "gap",
         },
+        postedMatch: true,
       }),
     ).toMatchObject({ stage: "settled", completenessScore: 0.67 });
     expect(

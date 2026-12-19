@@ -55,6 +55,7 @@ export async function findMemberPurchasesByOrder(
   member: CaptureMember,
   vendorIds: readonly VendorId[],
   orderIds: readonly string[],
+  purpose: "detail" | "history" = "detail",
 ): Promise<Map<string, KnownPurchase[]>> {
   const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
   if (!keys.length || !vendorIds.length) return new Map();
@@ -81,6 +82,7 @@ export async function findMemberPurchasesByOrder(
   const states = await readPurchaseStates(
     db,
     rows.map((row) => row.id),
+    purpose === "detail" ? member : undefined,
   );
   const out = new Map<string, KnownPurchase[]>();
   for (const row of rows) {
@@ -129,7 +131,7 @@ export async function readMemberPurchase(
     )
     .limit(1);
   if (!row) return null;
-  const state = (await readPurchaseStates(db, [row.id])).get(row.id)!;
+  const state = (await readPurchaseStates(db, [row.id], member)).get(row.id)!;
   return {
     id: row.id,
     shortcode: parseShortcodeFor("purchase", row.shortcode),

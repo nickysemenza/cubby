@@ -9,10 +9,18 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import {
+  calculateFinancialReconciliation,
+  settleableExpenseTotal,
+  settleableUnpricedExpenseCount,
+} from "~/domains/financial-transaction/server/repo/financial-reconciliation";
+import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import type { Database } from "~/server/db";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  purchase,
   qualitySnapshot,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -20,6 +28,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
+import type { CaptureMember } from "./grants";
 import { captureProductExpectedSql } from "./product-link-policy";
 
 /**
@@ -100,6 +109,8 @@ export function recommendedActionOf(
 }
 
 const SETTLEMENT_CHECKS = new Set([
+  "paperwork_mismatch",
+  "cancellation_integrity",
   "settlement_reference",
   "settlement_mismatch",
   "settlement_party_conflict",
@@ -111,6 +122,7 @@ export function purchaseStateOf(input: {
   itemized: boolean;
   latestExtraction: string | null;
   checks: Record<string, string> | null;
+  postedMatch?: boolean;
   unlinkedItemCount?: number;
   missingCoverCount?: number;
   hasHeldEvidence?: boolean;
@@ -128,7 +140,8 @@ export function purchaseStateOf(input: {
       ? null
       : Math.round(((scored - gaps.length) / scored) * 100) / 100;
   const settled =
-    input.checks !== null &&
+    input.postedMatch === true &&
+    input.checks?.settlement_reference === "pass" &&
     input.itemized &&
     !gaps.some((check) => SETTLEMENT_CHECKS.has(check));
   const stage: BrowserOrderStage =
@@ -156,12 +169,13 @@ export function purchaseStateOf(input: {
 export async function readPurchaseStates(
   db: Database,
   purchaseIds: readonly string[],
+  member?: CaptureMember,
 ): Promise<Map<string, PurchaseState>> {
   const ids = [...new Set(purchaseIds)];
   if (!ids.length) return new Map();
   const q = repositoryQueries(db);
   const brandedIds = ids.map((id) => parseEntityId("purchase", id));
-  const [lines, snapshots, extractions, held] = await Promise.all([
+  const [lines, snapshots, extractions, held, payments] = await Promise.all([
     q
       .select({
         purchaseId: expense.purchaseId,
@@ -184,8 +198,21 @@ export async function readPurchaseStates(
       .select({
         entityId: qualitySnapshot.entityId,
         checks: qualitySnapshot.checks,
+        total: member
+          ? settleableExpenseTotal(outer(purchase.id))
+          : sql<number>`0`,
+        unpriced: member
+          ? settleableUnpricedExpenseCount(outer(purchase.id))
+          : sql<number>`0`,
       })
       .from(qualitySnapshot)
+      .innerJoin(
+        purchase,
+        and(
+          eq(purchase.id, qualitySnapshot.entityId),
+          isNull(purchase.deletedAt),
+        ),
+      )
       .where(
         and(
           inArray(qualitySnapshot.entityId, ids),
@@ -216,6 +243,13 @@ export async function readPurchaseStates(
           browserHoldSql(),
         ),
       ),
+    // History discovery only needs itemization. Never infer a payment
+    // from missing checks or from a partial view of a split tender.
+    member
+      ? loadPurchaseFinancialAggregates(db, brandedIds, {
+          tenderOwner: member.ledgerPartyId,
+        })
+      : undefined,
   ]);
   const linesById = new Map<string, (typeof lines)[number][]>();
   for (const line of lines) {
@@ -223,17 +257,23 @@ export async function readPurchaseStates(
     linesById.set(id, [...(linesById.get(id) ?? []), line]);
   }
   const heldIds = new Set(held.map((row) => row.purchaseId as string));
-  const checksById = new Map(
-    snapshots.map((row) => [
-      row.entityId,
-      row.checks as Record<string, string>,
-    ]),
-  );
+  const checksById = new Map(snapshots.map((row) => [row.entityId, row]));
   const extractionById = new Map(
     extractions.map((row) => [row.purchaseId as string, row.status]),
   );
   return new Map(
-    ids.map((id) => {
+    brandedIds.map((id) => {
+      const snapshot = checksById.get(id);
+      const payment = payments?.get(id);
+      const postedMatch =
+        !!snapshot &&
+        !!payment &&
+        payment.postedTransactionCount > 0 &&
+        calculateFinancialReconciliation({
+          ...payment,
+          settleableExpenseTotal: Number(snapshot.total),
+          settleableUnpricedExpenseCount: Number(snapshot.unpriced),
+        }).status === "match";
       const purchaseLines = linesById.get(id) ?? [];
       const itemization = itemizationOf(purchaseLines);
       const uncovered = new Set(
@@ -246,7 +286,9 @@ export async function readPurchaseStates(
         purchaseStateOf({
           itemized: itemization.itemized,
           latestExtraction: extractionById.get(id) ?? null,
-          checks: checksById.get(id) ?? null,
+          checks:
+            (snapshot?.checks as Record<string, string> | undefined) ?? null,
+          postedMatch,
           unlinkedItemCount: itemization.unlinkedItemCount,
           missingCoverCount: uncovered.size,
           hasHeldEvidence: heldIds.has(id),
