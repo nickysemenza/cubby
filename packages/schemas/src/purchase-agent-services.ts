@@ -494,6 +494,9 @@ const purchaseRepairContextResult = z.object({
       vendorWebsite: z.string().nullable(),
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
+      unlinkedReceipts: z
+        .array(z.strictObject({ orderId: z.string(), emailShortcode }))
+        .optional(),
       unassignedBookings: z
         .array(
           z
@@ -556,25 +559,37 @@ const repairEvidenceCursor = z.object({
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
-  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Use nextSelection for each continuation. Finish the full scan for reconciliation. For focused investigations, finish evidence for the selected orders and skip unrelated pages. Only request repair_receipt for emails with receiptAvailable=true. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. Skip Product lookup for lines where productExpected is false. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
-export const repairReceiptRequest = z.strictObject({
-  purchaseShortcode,
-  emailShortcode,
-  continuation: z
-    .strictObject({
-      checksum: z.hash("sha256"),
-      byteOffset: z.int().positive(),
-    })
-    .optional(),
-});
-export const repairReceiptResult = z.strictObject({
-  purchaseShortcode,
-  emailShortcode,
-  checksum: z.hash("sha256"),
-  text: z.string(),
-  truncated: z.boolean(),
-  continuation: repairReceiptRequest.shape.continuation,
-});
+  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Use nextSelection for each continuation. Finish the full scan for reconciliation. For focused investigations, finish evidence for the selected orders and skip unrelated pages. Use repair_receipt for receiptAvailable=true or exact pairs in vendorAccount.unlinkedReceipts. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. Skip Product lookup for lines where productExpected is false. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
+const receiptTarget = {
+  purchaseShortcode: purchaseShortcode.optional(),
+  orderId: z.string().min(1).max(64).optional(),
+};
+const oneReceiptTarget = (value: {
+  purchaseShortcode?: string;
+  orderId?: string;
+}) => (value.purchaseShortcode !== undefined) !== (value.orderId !== undefined);
+export const repairReceiptRequest = z
+  .strictObject({
+    ...receiptTarget,
+    emailShortcode,
+    continuation: z
+      .strictObject({
+        checksum: z.hash("sha256"),
+        byteOffset: z.int().positive(),
+      })
+      .optional(),
+  })
+  .refine(oneReceiptTarget);
+export const repairReceiptResult = z
+  .strictObject({
+    ...receiptTarget,
+    emailShortcode,
+    checksum: z.hash("sha256"),
+    text: z.string(),
+    truncated: z.boolean(),
+    continuation: repairReceiptRequest.shape.continuation,
+  })
+  .refine(oneReceiptTarget);
 export const repairContextSelection = z.strictObject({
   orderNumbers: historyOrderNumbers
     .optional()

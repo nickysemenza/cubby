@@ -3360,6 +3360,60 @@ describe("non-agent host service authority", () => {
       );
   }
 
+  async function runRepairScript(
+    dir: string,
+    runId: string,
+    generation: string,
+    invoke: ReturnType<typeof runMcpClient>,
+    code: string,
+  ) {
+    const context = BACKGROUND_CONTEXT;
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    installRepairReads(registry, runId, generation, invoke, true);
+    const pi = await Harness.open(
+      await openNodeSqliteStorage(join(dir, "session.sqlite")),
+      { models, registry },
+      context,
+    );
+    try {
+      const root = await pi.root(context);
+      await root.configure(
+        {
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        },
+        context,
+      );
+      expect(
+        (await root.agent(context)).tools.map((tool) => tool.name),
+      ).toEqual(expect.arrayContaining(["codemode", "mcp__cubby__run_read"]));
+      let last = "";
+      faux.setResponses([
+        () =>
+          fauxAssistantMessage(
+            fauxToolCall("codemode", {
+              code,
+            }),
+            { stopReason: "toolUse" },
+          ),
+        (request) => {
+          last = JSON.stringify(request.messages.at(-1));
+          return fauxAssistantMessage("Done");
+        },
+      ]);
+      const submission = await root.submit(
+        { type: "input", content: "Read saved orders" },
+        context,
+      );
+      expect((await submission.wait(context)).status).toBe("done");
+      return last;
+    } finally {
+      await pi.close(context);
+    }
+  }
+
   it("resumes a Code Mode account scan across SQLite restarts", async () => {
     const { party, vendor, account, owned, host, seed } = await paperAccount();
     await seed();
@@ -3419,17 +3473,12 @@ describe("non-agent host service authority", () => {
       () => host,
       () => "synthetic-model",
     );
-    const context = BACKGROUND_CONTEXT;
     const observedUrls: string[] = [];
     const offsets: number[] = [];
     const orders: string[] = [];
-    async function scan() {
-      const faux = fauxProvider();
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const registry = createRegistry();
-      installRepairReads(
-        registry,
+    const scan = () =>
+      runRepairScript(
+        dir,
         owned.id,
         generation,
         async (...args) => {
@@ -3450,30 +3499,7 @@ describe("non-agent host service authority", () => {
           }
           return result;
         },
-        true,
-      );
-      const pi = await Harness.open(
-        await openNodeSqliteStorage(join(dir, "session.sqlite")),
-        { models, registry },
-        context,
-      );
-      try {
-        const root = await pi.root(context);
-        await root.configure(
-          {
-            model: { provider: faux.provider.id, modelId: faux.getModel().id },
-          },
-          context,
-        );
-        expect(
-          (await root.agent(context)).tools.map((tool) => tool.name),
-        ).toEqual(expect.arrayContaining(["codemode", "mcp__cubby__run_read"]));
-        let last = "";
-        faux.setResponses([
-          () =>
-            fauxAssistantMessage(
-              fauxToolCall("codemode", {
-                code: `
+        `
                   const scan = load("accountScan");
                   text("start=" + (scan?.loaded ?? 0));
                   let input = scan ? scan.nextSelection : {};
@@ -3490,24 +3516,7 @@ describe("non-agent host service authority", () => {
                   }
                   store("accountScan", { loaded: 999 });
                 `,
-              }),
-              { stopReason: "toolUse" },
-            ),
-          (request) => {
-            last = JSON.stringify(request.messages.at(-1));
-            return fauxAssistantMessage("Done");
-          },
-        ]);
-        const submission = await root.submit(
-          { type: "input", content: "Read saved orders" },
-          context,
-        );
-        expect((await submission.wait(context)).status).toBe("done");
-        return last;
-      } finally {
-        await pi.close(context);
-      }
-    }
+      );
     try {
       expect(await scan()).toContain("start=0");
       expect(offsets).toEqual([0, 25, 50, 75]);
@@ -4451,6 +4460,183 @@ describe("non-agent host service authority", () => {
       expect(await current()).toBeNull();
     },
   );
+
+  it("only reveals an unlinked receipt after observing its exact order on this dispatch", async () => {
+    const {
+      db,
+      owned,
+      party,
+      vendor,
+      member,
+      invoke,
+      generation,
+      action,
+      target,
+      order,
+    } = await receiptFixture();
+    const checksum = "a".repeat(64);
+    const seedReceipt = async (sender: string, checksum: string) => {
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "unassigned",
+        messageId: sender,
+        vendorId: vendor.id,
+        sender,
+        subject: "Order 70003",
+        receivedAt: new Date(),
+        rawChecksum: checksum,
+        content: {
+          bodyText: "Synthetic missing item",
+          bodyHtml: null,
+          snippet: null,
+        },
+      });
+      const [source] = await db
+        .update(emailTable)
+        .set({
+          classification: "related",
+          status: "unsettled",
+          orderKeys: ["70003"],
+          mailKeysChecksum: checksum,
+        })
+        .where(eq(emailTable.id, mail.emailId))
+        .returning();
+      if (!source) throw Error("Missing synthetic email");
+      return source;
+    };
+    const source = await seedReceipt("orders@paper.example", checksum);
+    const other = await seedReceipt("orders@another.example", "b".repeat(64));
+    const pair = { orderId: "70003", emailShortcode: source.shortcode };
+    const read = (extra = {}) =>
+      member("run_read", {
+        action,
+        input: { runId: owned.shortcode, ...pair, ...extra },
+      });
+    expect((await read()).isError).toBe(true);
+    const url = "https://paper.example/orders/70003";
+    await db.insert(browserAgentCommand).values({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "detail",
+      kind: "read",
+      url,
+      expectedHost: "paper.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url,
+        finalUrl: url,
+        origin: new URL(url).origin,
+        title: "Order",
+        kind: "order",
+        headings: [],
+        text: "Order #70003\nOrder date: 2026-10-05",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    const context = () =>
+      member("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+    expect((await context()).structuredContent).toMatchObject({
+      vendorAccount: { unlinkedReceipts: [pair] },
+    });
+    expect((await read()).structuredContent).toMatchObject({
+      ...pair,
+      text: "Synthetic missing item",
+    });
+    expect(
+      (
+        await invoke("run_read", {
+          action,
+          input: pair,
+          _runExecution: {
+            runId: owned.id,
+            generation,
+            operationId: "read:observed",
+          },
+        })
+      ).structuredContent,
+    ).toMatchObject({ ...pair, text: "Synthetic missing item" });
+    expect((await read({ purchaseShortcode: order.shortcode })).isError).toBe(
+      true,
+    );
+    const dir = await mkdtemp(join(tmpdir(), "pi-unlinked-"));
+    try {
+      const result = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `
+        const page = await tools.mcp__cubby__run_read({action:"repair_context",input:{}});
+        const [pair] = page.vendorAccount.unlinkedReceipts;
+        const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:pair});
+        text(receipt.text);
+      `,
+      );
+      expect(result).toContain("Synthetic missing item");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    const replaceScope = (
+      input: PurchaseRepairRunInput,
+      dispatchEventId = generation,
+    ) =>
+      db
+        .update(run)
+        .set({ input, dispatchEventId })
+        .where(eq(run.id, owned.id));
+    await replaceScope({
+      ...target,
+      reconciliation: { mode: "fill_gaps", from: "2026-10-06" },
+    });
+    expect((await read()).isError).toBe(true);
+    await replaceScope(target, crypto.randomUUID());
+    expect((await read()).isError).toBe(true);
+    await replaceScope(target);
+    expect((await read()).structuredContent).toMatchObject(pair);
+    const foreign = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other party",
+    });
+    const setPurchase = (
+      date: string,
+      purchaserOverrideId: LedgerPartyId | null,
+    ) =>
+      db
+        .update(purchase)
+        .set({ orderId: "70003", date, purchaserOverrideId })
+        .where(eq(purchase.id, order.id));
+    await setPurchase("2026-09-30", null);
+    expect((await read()).isError).toBe(true);
+    expect((await context()).structuredContent).not.toHaveProperty(
+      "vendorAccount.unlinkedReceipts",
+    );
+    await setPurchase("2026-10-05", foreign.id);
+    expect((await read()).isError).toBe(true);
+    await setPurchase("2026-10-05", null);
+    expect((await read()).structuredContent).toMatchObject(pair);
+    expect((await read({ orderId: "700030" })).isError).toBe(true);
+    expect((await read({ emailShortcode: other.shortcode })).isError).toBe(
+      true,
+    );
+    await db
+      .update(emailTable)
+      .set({ mailKeysChecksum: null })
+      .where(eq(emailTable.id, source.id));
+    expect((await read()).isError).toBe(true);
+  });
 
   it("limits linked receipt text to the current member, active repair and order window", async () => {
     const {

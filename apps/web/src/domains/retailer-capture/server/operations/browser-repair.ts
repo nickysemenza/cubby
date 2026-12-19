@@ -213,6 +213,10 @@ import {
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
+import {
+  completedRunPages,
+  observedReceiptSources,
+} from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
 import {
   scopeObservationLinks,
@@ -348,27 +352,6 @@ async function computeApprovalHash(input: {
       approvedActionIds: [...input.approvedActionIds].sort(),
     }),
   );
-}
-
-async function completedRunPages(
-  db: Database,
-  runId: RunId,
-  generation: string,
-) {
-  return repositoryQueries(db)
-    .select({
-      id: browserAgentCommand.id,
-      url: browserAgentCommand.url,
-      observation: browserAgentCommand.observation,
-    })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-      ),
-    );
 }
 
 async function releaseUnusedRunStagedMedia(
@@ -1717,6 +1700,7 @@ async function loadAccountRepairContextBranch(
     [vendorRow],
     { rows: accountPage, anchor, digest, ...progress },
     bookings,
+    receipts,
   ] = await Promise.all([
     q
       .select({
@@ -1746,6 +1730,12 @@ async function loadAccountRepairContextBranch(
           vendorId,
           input.reconciliation,
         )
+      : [],
+    generation &&
+    input.reconciliation &&
+    !orderNumbers &&
+    !selection.afterPurchase
+      ? observedReceiptSources(db, member, input, runId, generation)
       : [],
   ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
@@ -1855,6 +1845,12 @@ async function loadAccountRepairContextBranch(
       ...progress,
       accountRevision,
       knownOrderIds: index.knownOrderIds,
+      ...(receipts.length && {
+        unlinkedReceipts: receipts.map(({ orderId, emailShortcode }) => ({
+          orderId,
+          emailShortcode,
+        })),
+      }),
       ...(bookings.length > 0 && { unassignedBookings: bookings }),
       ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,

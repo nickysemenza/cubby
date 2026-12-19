@@ -266,6 +266,12 @@ can retain returned text after the source is cleared. Clearing a receipt
 blocks new reads. A missing or truncated receipt
 leaves the fact open. Reading it grants no authority to change an order.
 
+During account reconciliation, a complete order detail can also reveal an
+unlinked receipt. Pi can read it using the order number and Email shortcode
+shown together in the account context. The sender must identify the same
+vendor and the original must belong to the member. The same retention
+rules apply. The match alone neither links the receipt nor merges orders.
+
 When several receipt lines already have authorized listings, Pi can pass up
 to five URLs to one `browser_read` call. Chrome reads them in order. Each
 distinct URL gets the same scope and budget checks as a single read. Pi

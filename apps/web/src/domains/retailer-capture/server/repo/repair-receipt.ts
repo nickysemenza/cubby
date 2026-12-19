@@ -1,24 +1,39 @@
 import type { PurchaseRepairRunInput } from "@cubby/schemas/browser-repair";
+import { emailImportOutcome } from "@cubby/schemas/email-fields";
+import { type RunId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
-import { sql, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
+import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import {
+  emailMemberClassificationSql,
+  emailPurchaseAssociationsSql,
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
-import { resolveOrderMailContent } from "~/domains/mail/server/repo/retained-mail";
+import {
+  RETAINED_MAIL_PROVIDERS,
+  resolveOrderMailContent,
+} from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
+import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
+import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
+import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import type { Database } from "~/server/db";
+import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
+import { observedParcelOrders } from "../policy/order-finding";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
@@ -38,13 +53,126 @@ export const repairReceiptSourcesSql = (
  AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
 `;
 
+export async function completedRunPages(
+  db: Database,
+  runId: RunId,
+  generation: string,
+) {
+  return repositoryQueries(db)
+    .select({
+      id: browserAgentCommand.id,
+      url: browserAgentCommand.url,
+      observation: browserAgentCommand.observation,
+    })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+      ),
+    );
+}
+
+// Discovery and every read derive the exact pair from this generation.
+// No account-wide mailbox search or lookup by a model-supplied ID alone.
+export async function observedReceiptSources(
+  db: Database,
+  member: CaptureMember,
+  target: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
+  runId: RunId,
+  generation: string,
+  selected?: { orderId: string; emailShortcode: string },
+) {
+  if (!target.reconciliation) return [];
+  const pages = await completedRunPages(db, runId, generation);
+  const keys = [
+    ...new Set(
+      observedParcelOrders(
+        pages.flatMap((row) => (row.observation ? [row.observation] : [])),
+        target.reconciliation,
+      )
+        .map((order) => order.key)
+        .filter(
+          (key) => key.length <= 64 && (!selected || selected.orderId === key),
+        ),
+    ),
+  ];
+  if (!keys.length) return [];
+  const rows = await repositoryQueries(db).execute<{
+    shortcode: string;
+    sender: string | null;
+    labelIds: string[] | null;
+    checksum: string;
+    contentObjectKey: string;
+    orderId: string;
+  }>(sql`
+ SELECT "Email".shortcode,"Email".sender,"Email"."labelIds","Email".checksum,m."contentObjectKey", k.key AS "orderId"
+ FROM "Email" JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
+ JOIN unnest(${textArrayParam(keys)}) AS k(key) ON "Email"."orderKeys" ? k.key
+ WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId} AND ${notDeleted("Email")}
+ AND ${selected ? sql`"Email".shortcode=${selected.emailShortcode}` : sql`true`}
+ AND "Email".provider = ANY(${textArrayParam([...RETAINED_MAIL_PROVIDERS])})
+ AND "Email"."classificationVersion" IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}
+ AND "Email".classification=${mailboxClassification.enum.related} AND "Email".status=${emailStatus.enum.unsettled}
+ AND "Email"."latestOutcome" IS DISTINCT FROM ${emailImportOutcome.enum.unrelated}
+ AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+ AND "Email"."contentClearedAt" IS NULL AND NOT ${historyHeldEmailSql()}
+ AND "Email"."mailKeysChecksum"="Email".checksum AND jsonb_typeof("Email"."orderKeys")='array'
+ AND "Email"."orderKeys" ?| ${textArrayParam(keys)}
+ AND m."contentObjectKey" IS NOT NULL AND m."hasRetainedText" AND (m."vendorId" IS NULL OR m."vendorId"=${target.vendorId})
+ AND NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
+ AND NOT EXISTS (${emailPurchaseAssociationsSql(true, "ignore")})
+ AND NOT EXISTS (
+   SELECT 1 FROM ${purchase}
+   WHERE ${purchase.vendorId}=${target.vendorId} AND ${notDeleted("Purchase")}
+   AND ${matchingOrderIdSql(purchase.orderId, sql`k.key`)}
+   AND (${purchase.vendorAccountId}=${target.vendorAccountId}
+     AND ${memberOwnsPurchase(member)}
+     AND ${purchaseWindow(target.reconciliation) ?? sql`true`}) IS NOT TRUE
+ )
+ ORDER BY k.key, "Email".shortcode`);
+  const matches = [];
+  for (const row of rows.rows) {
+    if (
+      hasExcludedGmailLabel(row.labelIds) ||
+      (await senderProofVendor(db, row.sender))?.vendor.id !== target.vendorId
+    )
+      continue;
+    matches.push({
+      orderId: row.orderId,
+      emailShortcode: parseShortcodeFor("email", row.shortcode),
+      checksum: row.checksum,
+      contentObjectKey: row.contentObjectKey,
+    });
+  }
+  return matches;
+}
+
 export async function repairReceiptSource(
   db: Database,
   member: CaptureMember,
   target: Exclude<PurchaseRepairRunInput, { targetKind: "product" }>,
   request: z.output<typeof repairReceiptRequest>,
+  runId: RunId,
+  generation: string,
 ) {
   const { purchaseShortcode, emailShortcode, continuation } = request;
+  if (!purchaseShortcode) {
+    const [match] =
+      target.targetKind === "vendor_account" && request.orderId
+        ? await observedReceiptSources(db, member, target, runId, generation, {
+            orderId: request.orderId,
+            emailShortcode,
+          })
+        : [];
+    if (!match || (continuation && continuation.checksum !== match.checksum))
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "This receipt is unavailable for the current repair.",
+      );
+    return match;
+  }
   const scope =
     target.targetKind === "vendor_account"
       ? sql`${purchase.vendorId}=${target.vendorId} AND ${purchase.vendorAccountId}=${target.vendorAccountId} AND ${purchaseWindow(target.reconciliation) ?? sql`true`}`
@@ -99,7 +227,9 @@ export async function readRepairReceipt(
       "This receipt is unavailable for the current repair.",
     );
   return {
-    purchaseShortcode,
+    ...(purchaseShortcode
+      ? { purchaseShortcode }
+      : { orderId: request.orderId }),
     emailShortcode,
     checksum: row.checksum,
     text: bodyText,
