@@ -1,4 +1,4 @@
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import type { ProductId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
@@ -38,7 +38,10 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
 import { orderListings, sellerListingCode } from "./order-listings";
-import { captureProductExpectedSql } from "./product-link-policy";
+import {
+  captureProductExpectedSql,
+  conflictingPackageSizes,
+} from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 
@@ -417,10 +420,19 @@ export async function repairPurchaseEvidence(
         parcelItems.set(item.parcel, group);
       }
       const evidence = sources(id);
+      const packageConflicts = new Set<ProductId>();
       const forGaps = lines.map((row) => {
         const linked = row.productId ? byId.get(row.productId) : undefined;
+        // Purchased unit count is independent of the package size in each title.
+        const packageConflict = Boolean(
+          linked &&
+          row.productExpected &&
+          conflictingPackageSizes(row.title, linked.name),
+        );
+        if (linked && packageConflict) packageConflicts.add(linked.id);
         return {
           kind: row.kind,
+          packageConflict,
           productExpected: row.productExpected,
           amountMinor: row.amountMinor,
           future: Boolean(row.future),
@@ -470,9 +482,14 @@ export async function repairPurchaseEvidence(
                       };
                     },
                   ),
-                  gaps: Object.entries(checks).flatMap(([key, state]) =>
-                    state === "gap" ? [key] : [],
-                  ),
+                  gaps: [
+                    ...Object.entries(checks).flatMap(([key, state]) =>
+                      state === "gap" ? [key] : [],
+                    ),
+                    ...(packageConflicts.has(productId)
+                      ? ["product_package_conflict"]
+                      : []),
+                  ],
                 },
               ]
             : [],
