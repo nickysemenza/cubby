@@ -325,7 +325,7 @@ export function qualityWorkSources(
               reason: sql`'A member left the Product unlinked. Linking can resume when that decision is released. ' || ${readGap.columns.reason}`,
             }),
             ...(planned && {
-              reason: sql`CASE WHEN ${planned} THEN 'Waiting for this planned purchase to take place. ' ELSE '' END || ${readGap.columns.reason}`,
+              reason: sql`CASE WHEN ${planned} THEN 'This purchase is still planned. ' ELSE '' END || ${readGap.columns.reason}`,
             }),
           });
         },
