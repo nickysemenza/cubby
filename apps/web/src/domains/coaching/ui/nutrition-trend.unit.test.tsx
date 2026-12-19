@@ -781,6 +781,12 @@ describe("NutritionTrend", () => {
   });
 
   it("draws modeled trend weight and expenditure lines with straight segments (no spline smoothing)", () => {
+    const benchmarkSources = {
+      trendSource: "synthetic",
+      expenditureSource: "synthetic",
+      historicalTargetKcal: null,
+      historicalTargetSource: null,
+    };
     const chartSpy = vi.spyOn(echart, "EChart");
     try {
       const days: CoachingDailyStateOut[] = [
@@ -788,13 +794,21 @@ describe("NutritionTrend", () => {
           scaleWeightKg: 75.8,
           trendWeightKg: 75.7,
           expenditureKcal: 2450,
-          benchmarks: { trendWeightKg: 75.9, expenditureKcal: 2420 },
+          benchmarks: {
+            ...benchmarkSources,
+            trendWeightKg: 75.9,
+            expenditureKcal: 2420,
+          },
         }),
         makeDailyRow("2026-04-02", {
           scaleWeightKg: null,
           trendWeightKg: 75.6,
           expenditureKcal: 2460,
-          benchmarks: { trendWeightKg: 75.8, expenditureKcal: 2430 },
+          benchmarks: {
+            ...benchmarkSources,
+            trendWeightKg: 75.8,
+            expenditureKcal: 2430,
+          },
         }),
         makeDailyRow("2026-04-03", {
           scaleWeightKg: null,
@@ -802,7 +816,11 @@ describe("NutritionTrend", () => {
           expenditureKcal: 2460,
           isHeld: true,
           expenditureStatus: "held",
-          benchmarks: { trendWeightKg: 75.7, expenditureKcal: 2435 },
+          benchmarks: {
+            ...benchmarkSources,
+            trendWeightKg: 75.7,
+            expenditureKcal: 2435,
+          },
         }),
         makeDailyRow("2026-04-04", {
           scaleWeightKg: null,
@@ -810,7 +828,11 @@ describe("NutritionTrend", () => {
           expenditureKcal: 2460,
           isHeld: true,
           expenditureStatus: "held",
-          benchmarks: { trendWeightKg: 75.6, expenditureKcal: 2440 },
+          benchmarks: {
+            ...benchmarkSources,
+            trendWeightKg: 75.6,
+            expenditureKcal: 2440,
+          },
         }),
       ];
 
