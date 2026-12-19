@@ -141,6 +141,7 @@ type PairingStop =
 export type NavigationDiagnostics = {
   unpaired?: Partial<Record<PairingStop, number>>;
   orderReferences?: OrderReferenceCounts;
+  orderQueryNames?: string[];
   orderQueryStops?: Partial<Record<"locale" | "returnPath" | "other", number>>;
   anchors: number;
   hidden: number;
@@ -1082,7 +1083,7 @@ export function compactPageBundle(limits: {
         return "otherOrigin";
       if (lostNonTrackingQueryParam(rawHref, href)) {
         // The printed number may occur only in the card, not in the URL.
-        // Count these separately without retaining destination or query data.
+        // Local diagnostics never include the destination or parameter values.
         if (
           counts &&
           (pairedDetails.has(anchor.href) ||
@@ -1101,6 +1102,13 @@ export function compactPageBundle(limits: {
                 )
               ? "returnPath"
               : "other";
+          if (reason === "other") {
+            for (const key of keys) {
+              if (!/^[a-z_][a-z_-]{0,31}$/iu.test(key)) continue;
+              const names = (counts.orderQueryNames ??= []);
+              if (names.length < 8 && !names.includes(key)) names.push(key);
+            }
+          }
           const stops = (counts.orderQueryStops ??= {});
           stops[reason] = (stops[reason] ?? 0) + 1;
         }

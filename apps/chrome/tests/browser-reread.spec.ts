@@ -1506,7 +1506,7 @@ test("shared history diagnoses dropped queries without retaining their values or
     route.fulfill({
       contentType: "text/html",
       body: `<main><h1>Order history</h1>
- ${["locale=en-US", "return_url=private-path", "option=private-value", ""].map((q, i) => `<article><a href="${detail(i)}${q ? "?" + q : ""}">Order #6000${i}</a></article>`).join("")}</main>`,
+ ${["locale=en-US", "return_url=private-path", "option=private-value&option=duplicate&private123=1", ""].map((q, i) => `<article><a href="${detail(i)}${q ? "?" + q : ""}">Order #6000${i}</a></article>`).join("")}</main>`,
     }),
   );
   await page.goto(url);
@@ -1520,6 +1520,7 @@ test("shared history diagnoses dropped queries without retaining their values or
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
   const result = await read(url);
+  expect(result.navigationDiagnostics?.orderQueryNames).toEqual(["option"]);
   expect(result.navigationDiagnostics?.orderQueryStops).toEqual({
     locale: 1,
     returnPath: 1,
