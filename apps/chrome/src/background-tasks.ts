@@ -69,7 +69,6 @@ import {
 import {
   displayDomain,
   hostOf,
-  orderLinkDomain,
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
@@ -1037,7 +1036,7 @@ async function readReadyBundle(
   maxExtraWaitMs = 6_000,
   sectionHint: string | null,
   documentId: string | undefined,
-  orderLinkDomain?: string,
+  requestedPage?: string,
 ): Promise<PageBundle | null> {
   const startedAt = Date.now();
   let bundle = await readBundle(
@@ -1045,7 +1044,7 @@ async function readReadyBundle(
     "evidence",
     sectionHint,
     documentId,
-    orderLinkDomain,
+    requestedPage,
   ).catch(() => null);
   if (!bundle) return null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1075,7 +1074,7 @@ async function readReadyBundle(
       "evidence",
       sectionHint,
       documentId,
-      orderLinkDomain,
+      requestedPage,
     ).catch(() => null);
     if (!next) break;
     bundle = next;
@@ -1945,7 +1944,7 @@ async function observeAgentPage(
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
       command.kind === "reread" ? command.sectionHint : null,
       guarded.documentId ?? observed?.documentId,
-      orderLinkDomain(command.url),
+      command.url,
     );
     const readMs = Math.round(performance.now() - readStart);
     if (!bundle) {

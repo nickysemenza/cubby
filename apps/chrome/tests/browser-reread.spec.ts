@@ -1430,3 +1430,38 @@ test("commanded history exposes opaque detail keys paired with printed order num
     await harness.cleanup();
   }
 });
+
+test("shared history diagnoses dropped queries without retaining their values or following redirects", async ({
+  page,
+}) => {
+  const url = "https://platform.example/123456/account/orders";
+  const detail = (n: number) => url + "/" + String(n).padStart(32, "a");
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>
+ ${["locale=en-US", "return_url=private-path", "option=private-value", ""].map((q, i) => `<article><a href="${detail(i)}${q ? "?" + q : ""}">Order #6000${i}</a></article>`).join("")}</main>`,
+    }),
+  );
+  await page.goto(url);
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
+      text: 4000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      diagnostics: true,
+      sharedHistory,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const result = await read(url);
+  expect(result.navigationDiagnostics?.orderQueryStops).toEqual({
+    locale: 1,
+    returnPath: 1,
+    other: 1,
+  });
+  expect(JSON.stringify(result.navigationDiagnostics)).not.toContain("private");
+  expect(result.links?.map((link) => link.href)).toEqual([detail(3)]);
+  expect(
+    (await read(url.replace("123456", "234567"))).links ?? [],
+  ).toHaveLength(0);
+});

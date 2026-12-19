@@ -39,7 +39,11 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import { displayDomain, hostOf } from "./deny-list.ts";
+import {
+  displayDomain,
+  hostOf,
+  orderLinkDomain as orderLinkDomainForRead,
+} from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -158,7 +162,7 @@ export async function readBundle(
   modeOrLight: boolean | BundleReadMode | "diagnostics" = "evidence",
   sectionHint?: string | null,
   documentId?: string,
-  orderLinkDomain?: string,
+  requestedPage?: string,
 ): Promise<PageBundle | null> {
   const mode: BundleReadMode =
     typeof modeOrLight === "boolean"
@@ -174,6 +178,18 @@ export async function readBundle(
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
+  const orderLinkDomain =
+    requestedPage && orderLinkDomainForRead(requestedPage);
+  // A shared host identifies no store. Keep the requested history URL as
+  // the boundary for paired direct children, including across redirects.
+  const sharedHistory =
+    requestedPage &&
+    !orderLinkDomain &&
+    SHARED_COMMERCE_PLATFORM_DOMAINS.some(
+      (host) => host === displayDomain(requestedPage),
+    )
+      ? requestedPage
+      : undefined;
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
@@ -182,6 +198,7 @@ export async function readBundle(
         ? {
             ...BUNDLE_LIMITS,
             ...(orderLinkDomain && { orderLinkDomain }),
+            ...(sharedHistory && { sharedHistory }),
             ...(modeOrLight === "diagnostics" && { diagnostics: true }),
             ...(sectionHint ? { sectionHint } : {}),
             mode,

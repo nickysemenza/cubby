@@ -141,6 +141,7 @@ type PairingStop =
 export type NavigationDiagnostics = {
   unpaired?: Partial<Record<PairingStop, number>>;
   orderReferences?: OrderReferenceCounts;
+  orderQueryStops?: Partial<Record<"locale" | "returnPath" | "other", number>>;
   anchors: number;
   hidden: number;
   action: number;
@@ -210,6 +211,7 @@ export function compactPageBundle(limits: {
   diagnostics?: boolean;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
+  sharedHistory?: string;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -932,10 +934,18 @@ export function compactPageBundle(limits: {
         '[itemtype~="https://schema.org/Product"],[itemtype~="http://schema.org/Product"]',
       );
   };
+  const historyPath = location.pathname.replace(/\/$/u, "");
+  const scopedHistory =
+    limits.sharedHistory === location.href &&
+    location.href === location.origin + location.pathname &&
+    /^\/[0-9]+\/account\/orders$/u.test(historyPath);
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
-      limits.orderLinkDomain &&
+      (limits.orderLinkDomain ||
+        (scopedHistory &&
+          url.pathname.slice(0, url.pathname.lastIndexOf("/")) ===
+            historyPath)) &&
       url.origin === location.origin &&
       anchor.href === url.href &&
       !url.search &&
@@ -1070,7 +1080,32 @@ export function compactPageBundle(limits: {
       const parsed = new URL(href);
       if (parsed.origin !== location.origin && !pairedDetails.has(href))
         return "otherOrigin";
-      if (lostNonTrackingQueryParam(rawHref, href)) return "changedQuery";
+      if (lostNonTrackingQueryParam(rawHref, href)) {
+        // The printed number may occur only in the card, not in the URL.
+        // Count these separately without retaining destination or query data.
+        if (
+          counts &&
+          (pairedDetails.has(anchor.href) ||
+            (scopedHistory && parsed.pathname.startsWith(historyPath + "/")))
+        ) {
+          const query = new URL(anchor.href).searchParams;
+          const keys = [...query.keys()].filter(
+            (key) => !TRACKING_PARAM.test(key),
+          );
+          const reason = keys.every((key) =>
+            /^(locale|lang|language)$/iu.test(key),
+          )
+            ? "locale"
+            : keys.some((key) =>
+                  /^(return|back|redirect)([_-]?(url|to|path))?$/iu.test(key),
+                )
+              ? "returnPath"
+              : "other";
+          const stops = (counts.orderQueryStops ??= {});
+          stops[reason] = (stops[reason] ?? 0) + 1;
+        }
+        return "changedQuery";
+      }
       if (href === here) return "currentPage";
       if (navigation.has(href)) return "unranked";
       const path = linkPath(parsed, anchor);
