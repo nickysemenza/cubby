@@ -107,9 +107,28 @@ export async function readEvidenceDocument(
       return "Account checkpoint";
     return undefined;
   }
-  const issue = accessIssue();
-  if (issue)
-    return { kind: "refused", reason: "challenge", accessIssue: issue };
+  function onEnrolledHistory() {
+    if (!sharedHistory) return true;
+    const index = new URL(sharedHistory);
+    const path = index.pathname.replace(/\/$/u, "");
+    const current = expected.pathname
+      .replace(/\/$/u, "")
+      .replace(/\/page\/[1-9]\d*$/u, "");
+    return (
+      index.origin === expected.origin &&
+      current === path &&
+      /^\/[\w-]+\/account\/orders$/u.test(path)
+    );
+  }
+  function refusal(): DomRead | undefined {
+    const issue = accessIssue();
+    if (issue)
+      return { kind: "refused", reason: "challenge", accessIssue: issue };
+    if (!onEnrolledHistory()) return { kind: "refused", reason: "unavailable" };
+    return undefined;
+  }
+  const refused = refusal();
+  if (refused) return refused;
 
   if (target.kind === "inspect_access") return { kind: "access", badge };
   if (

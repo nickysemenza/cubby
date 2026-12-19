@@ -2268,12 +2268,11 @@ export async function buildSeedObservationForTab(
   ) {
     return null;
   }
-  // Only an exact attachment can supply a shared store's history path.
-  // Sibling-host discovery still requires a commanded read.
-  const history =
-    expectedUrl === tab.url && isSharedCommercePage(tab.url)
-      ? tab.url
-      : undefined;
+  // Retain the storefront boundary even if the supplied URL has lost
+  // a fragment or tracking parameter. Opaque links still require exact proof.
+  const history = isSharedCommercePage(tab.url)
+    ? expectedUrl || tab.url
+    : undefined;
   const bundle = await readBundle(
     tabId,
     "evidence",

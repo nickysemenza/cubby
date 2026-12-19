@@ -610,7 +610,11 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
     history: { origin, key: await sha256Hex(history) },
     vendorAccount: "VACCT-2ABC",
   };
-  const read = async (store: string, structured: boolean) => {
+  const read = async (
+    store: string,
+    structured: boolean,
+    boundary = history,
+  ) => {
     const index = "/" + store + "/account/orders";
     await page.setContent(
       nav +
@@ -619,7 +623,7 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
           : `<main><h1>Orders</h1><a href="${index}/detail?orderId=SO-4567">View order details</a></main>`),
     );
     return page.evaluate(
-      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,false,undefined,false,${JSON.stringify(history)})`,
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},false,false,undefined,false,${JSON.stringify(boundary)})`,
     );
   };
   for (const structured of [false, true]) {
@@ -627,9 +631,48 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
       kind: "order",
       orderFound: true,
     });
+    expect(
+      await read("store-a", structured, origin + "/account/orders"),
+    ).toEqual({ kind: "refused", reason: "unavailable" });
     expect(await read("store-b", structured)).toEqual({
       kind: "refused",
       reason: "unavailable",
     });
+  }
+});
+
+test("an unscoped shared order index cannot enroll or prove a hit or miss", async ({
+  page,
+}) => {
+  const origin = "https://platform.example";
+  const url = origin + "/account/orders";
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body:
+        nav +
+        '<main><h1>Orders</h1><a href="/account/orders/detail?orderId=SO-4567">View order details</a></main>',
+    }),
+  );
+  await page.goto(url);
+  for (const target of [
+    { kind: "enroll_order" },
+    ...["SO-4567", "SO-9999"].map((orderNumber) => ({
+      kind: "missing_order",
+      orderNumber,
+      page: 1,
+      vendorAccount: "VACCT-2ABC",
+    })),
+  ]) {
+    const request = {
+      ...target,
+      accountIdentityDigest: await digest(origin),
+      history: { origin, key: await sha256Hex(url) },
+    };
+    expect(
+      await page.evaluate(
+        `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(request)},false,false,undefined,false,${JSON.stringify(url)})`,
+      ),
+    ).toEqual({ kind: "refused", reason: "unavailable" });
   }
 });

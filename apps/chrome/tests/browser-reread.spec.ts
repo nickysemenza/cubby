@@ -1528,7 +1528,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     await harness.serve(
       unscopedUrl,
       `<title>Account</title><main><h1>Order History</h1><table>
-   <tr><td><a href="${unscopedRoot}">#SYN-1239</a></td><td>Paid Fulfilled $22.00</td></tr></table></main>`,
+   <tr><td><a href="/654321/account/orders/5000000000003">#SYN-1300</a></td></tr><tr><td><a href="${unscopedRoot}">#SYN-1239</a></td><td>Paid Fulfilled $22.00</td></tr></table></main>`,
     );
     for (const target of [url, unscopedUrl]) {
       mock.commands.push({
@@ -1564,7 +1564,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     expect(unscopedResult.observation.visibleOrders).toBeUndefined();
 
     await visit(harness, url);
-    const attach = (requested: string) =>
+    const attach = (requested: string, current = url) =>
       popup.evaluate(
         async ({ url, requested }) => {
           const tab = (await chrome.tabs.query({})).find(
@@ -1574,13 +1574,13 @@ test("commanded shared commerce history scopes opaque detail keys to the request
           return chrome.runtime.sendMessage({
             type: "investigate",
             targetKind: "vendor_account",
-            shortcode: "VACCT-2ABC",
+            shortcode: url === requested ? "VACCT-2ABC" : "VACCT-3ABC",
             targetLabel: "Synthetic shop",
             tabId: tab.id,
             url: requested,
           });
         },
-        { url, requested },
+        { url: current, requested },
       );
     await attach(unscopedUrl);
     expect(mock.investigations).toHaveLength(1);
@@ -1590,6 +1590,13 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     const seed = mock.investigations[1]?.initialObservation;
     expect(seed?.links).toEqual(result.observation.links);
     expect(seed?.visibleOrders).toEqual(result.observation.visibleOrders);
+    const tagged = url + "#orders";
+    await visit(harness, tagged);
+    await attach(url, tagged);
+    const attached = mock.investigations[2]?.initialObservation;
+    expect(attached?.links.some((link) => link.href.includes("/654321/"))).toBe(
+      false,
+    );
   } finally {
     await harness.cleanup();
   }
@@ -1690,4 +1697,85 @@ test("shared history diagnoses dropped queries without retaining their values or
   expect(
     (await read(url.replace("123456", "234567"))).links ?? [],
   ).toHaveLength(0);
+});
+
+test("shared storefront navigation keeps scoped pagination and trailing slashes", async ({
+  page,
+}) => {
+  const history = "https://platform.example/store-a/account/orders";
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>
+    <article><a href="${history}/5000000000001/">Order #65001</a></article>
+    <article><a href="/store-b/account/orders/5000000000002">Order #65002</a></article>
+    <a rel="next" href="${history}/page/2">Next</a></main>`,
+    }),
+  );
+  for (const url of [history, history + "/page/2"]) {
+    await page.goto(url);
+    const bundle = await page.evaluate(compactPageBundle, {
+      mode: "evidence" as const,
+      text: 4000,
+      recipeHtml: 0,
+      sharedHistory: url,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(bundle.links?.map((l) => l.href).sort()).toEqual([
+      history + "/5000000000001/",
+      ...(url === history ? [history + "/page/2"] : []),
+    ]);
+  }
+});
+
+test("paired detail survives full navigation with tracking parameters", async ({
+  page,
+}) => {
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<h1>Order history</h1>
+  ${Array.from({ length: 10 }, (_, i) => `<a href="/orders?page=${i + 1}">Page ${i + 1}</a>`).join("")}
+  ${Array.from({ length: 55 }, (_, i) => `<a href="/products/item-${i}">Item ${i}</a>`).join("")}
+  <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a></article>`,
+    }),
+  );
+  await page.goto("https://store.example/orders");
+  const bundle = await page.evaluate(compactPageBundle, {
+    mode: "evidence" as const,
+    text: 4000,
+    recipeHtml: 0,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.links?.map((l) => l.href)).toContain(
+    "https://store.example/order-details?orderId=SYN-1006",
+  );
+});
+
+test("a shared account redirect cannot supply another store’s order links", async ({
+  page,
+}) => {
+  const account = "https://platform.example/store-a/account";
+  const detail = account + "/orders/5000000000001";
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><article><a href="${detail}">Order #65001</a></article></main>`,
+    }),
+  );
+  await page.goto(account);
+  const read = (sharedHistory: string) =>
+    page.evaluate(compactPageBundle, {
+      sharedHistory,
+      mode: "evidence" as const,
+      text: 4000,
+      recipeHtml: 0,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  expect((await read(account)).links.map((link) => link.href)).toEqual([
+    detail,
+  ]);
+  const redirected = await read(account.replace("store-a", "store-b"));
+  expect(redirected.links).toEqual([]);
+  expect(redirected.orderRows).toEqual([]);
 });

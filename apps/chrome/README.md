@@ -69,7 +69,9 @@ extension. On eligible pages, **Attach this page** supplies current page
 evidence and starts checked. Clear it to start without that attachment.
 On a shared store platform, attaching the exact store history lets Pi
 see the same paired order links as a direct read of that history.
-Links to another store on the platform do not qualify.
+Capture keeps links under that history even on numbered pages. A platform-wide
+order list can supply links for review. Automatic checks require a history
+specific to one store and a recognizable signed-in account.
 Select **Use included credits and plan only** to prevent paid fallback for
 this reconciliation. Cubby skips the separate AI summary for these Runs.
 Identical requests join the active Run. The popup and side panel show the
