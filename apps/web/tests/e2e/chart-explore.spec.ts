@@ -358,3 +358,37 @@ test("Explore supports keyboard chart scrubbing in dark theme at 1440px without 
   await page.keyboard.press("Escape");
   await expect(scrubRange).not.toHaveAttribute("aria-valuetext", /locked/);
 });
+
+test("Linked attendance report and event source survive reload and history navigation", async ({
+  page,
+}) => {
+  const params = new URLSearchParams({
+    v: "2",
+    preset: "shipments-carrier-volume",
+    from: CHART_WINDOW_FROM,
+    to: CHART_WINDOW_TO,
+    granularity: "month",
+    report: JSON.stringify({ id: "year_in_music" }),
+  });
+  const report = page
+    .getByText("Monthly live music activity", { exact: true })
+    .first();
+  await gotoAuthenticatedPage(page, `/explore?${params}`, report);
+  const overlay = page.getByRole("button", { name: "Outings on timeline" });
+  await expect(overlay).toHaveAttribute("aria-pressed", "false");
+  await overlay.click();
+  await expect(page).toHaveURL(/overlays=outings/);
+  await page.reload();
+  await waitForAppHydration(page);
+  await expect(report).toBeVisible({ timeout: 15_000 });
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Remove report" }).click();
+  await expect(page).not.toHaveURL(/report=/);
+  await expect(report).toHaveCount(0);
+  await page.goBack();
+  await expect(report).toBeVisible();
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+  await page.goForward();
+  await expect(report).toHaveCount(0);
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+});

@@ -99,7 +99,7 @@ export const exploreSearchSchema = z.object({
   trendline: plotTrendlineModeSchema.optional().catch(undefined),
   scale: plotScaleModeSchema.optional().catch(undefined),
   gap: plotGapModeSchema.optional().catch(undefined),
-  rel: z.string().optional().catch(undefined),
+  rel: jsonParamSchema,
   series: jsonParamSchema,
   formula: z.string().optional().catch(undefined),
   fv: z.string().optional().catch(undefined),
@@ -109,7 +109,7 @@ export const exploreSearchSchema = z.object({
   filters: jsonParamSchema,
   view: exploreInspectorViewSchema.optional().catch(undefined),
   overlays: z.string().optional().catch(undefined),
-  report: z.string().optional().catch(undefined),
+  report: jsonParamSchema,
   shippingRows: jsonParamSchema,
 });
 export type ExploreSearch = z.infer<typeof exploreSearchSchema>;
