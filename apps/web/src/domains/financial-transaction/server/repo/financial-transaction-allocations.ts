@@ -1,28 +1,48 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { type FinancialTransactionKind } from "@cubby/schemas/financial-transaction";
 import {
+  financialTransactionKind,
+  type FinancialTransactionKind,
+} from "@cubby/schemas/financial-transaction";
+import {
+  type FinancialAccountId,
   type FinancialTransactionId,
   type PurchaseId,
   type PurchaseShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { moneyToMinor } from "@cubby/schemas/values/money";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
-import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { updatePurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecords,
+  rejectPurchaseEventWhere,
+  updatePurchaseEventRecords,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  refuseSettlementConflictsFor,
+  transactionsSettlementConflicts,
+} from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import {
+  loadMerchantConfirmationContext,
+  resolveAllocationConfirmsMerchant,
+} from "~/domains/purchase-money/server/repo/merchant-confirmation-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { minorToDollarsSql } from "~/server/db/computed/money";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  databaseForTransaction,
+  isTransaction,
+} from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
 } from "~/server/db/schema";
@@ -51,10 +71,22 @@ export type AllocationInput = {
   confirmsMerchant?: boolean;
 };
 
+type AllocationMinorInput = {
+  purchaseId: PurchaseId;
+  amountMinor: bigint;
+  confirmsMerchant?: boolean;
+};
+
+type AnyAllocationInput = AllocationInput | AllocationMinorInput;
+
+const allocationInputMinor = (row: AnyAllocationInput): bigint =>
+  "amountMinor" in row ? row.amountMinor : moneyToMinor(row.amount);
+
 type AllocationRow = {
   purchaseId: PurchaseId;
   purchaseShortcode: PurchaseShortcode;
   amount: number;
+  amountMinor?: bigint;
   confirmsMerchant: boolean;
 };
 
@@ -65,10 +97,13 @@ export type AllocationSnapshot = Map<FinancialTransactionId, AllocationRow[]>;
 const allocationAuditSlice = (row: AllocationRow | undefined) =>
   row && `${row.purchaseShortcode}:${row.amount.toFixed(2)}`;
 
-type StoredAllocations = Map<
-  FinancialTransactionId,
-  (AllocationRow & { id: string })[]
->;
+type StoredAllocationRow = AllocationRow & {
+  id: string;
+  amountMinor: bigint;
+};
+
+type StoredAllocations = Map<FinancialTransactionId, StoredAllocationRow[]>;
+
 export async function readAllocations(
   tx: DrizzleTransaction,
   transactionIds: readonly FinancialTransactionId[],
@@ -81,10 +116,7 @@ export async function readAllocations(
       transactionId: financialTransactionAllocation.transactionId,
       purchaseId: financialTransactionAllocation.purchaseId,
       purchaseShortcode: purchase.shortcode,
-      amount: minorToDollarsSql(
-        financialTransactionAllocation.amountMinor,
-        "numeric",
-      ).mapWith(Number),
+      amountMinor: financialTransactionAllocation.amountMinor,
       confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
     })
     .from(financialTransactionAllocation)
@@ -106,7 +138,8 @@ export async function readAllocations(
       id: row.id,
       purchaseId: row.purchaseId,
       purchaseShortcode: parseShortcodeFor("purchase", row.purchaseShortcode),
-      amount: Number(row.amount),
+      amount: minorToMoney(row.amountMinor),
+      amountMinor: row.amountMinor,
       confirmsMerchant: row.confirmsMerchant,
     });
     snapshot.set(row.transactionId, list);
@@ -275,22 +308,47 @@ export function allocationChangeAudits(
 
 /**
  * Validate a proposed allocation set against its transaction. Shared by the
- * replace path and by `updateFinancialTransaction`'s amount-change branch.
+ * replace path, `commitSettlementAllocations`, and `updateFinancialTransaction`'s
+ * amount-change branch. Accepts exact minor units (`bigint`) or dollar inputs.
  */
-export function assertAllocationSetValid(value: {
-  transactionAmount: number;
-  kind: FinancialTransactionKind;
-  next: readonly AllocationInput[];
-}): void {
+export function assertAllocationSetValid(
+  value: (
+    | { transactionAmount: number; transactionAmountMinor?: never }
+    | { transactionAmountMinor: bigint; transactionAmount?: never }
+  ) & {
+    kind: FinancialTransactionKind;
+    next: readonly AnyAllocationInput[];
+  },
+): void {
+  const transactionAmountMinor =
+    value.transactionAmountMinor !== undefined
+      ? value.transactionAmountMinor
+      : moneyToMinor(value.transactionAmount);
   const violation = allocationSetViolation({
-    transactionAmountMinor: moneyToMinor(value.transactionAmount),
+    transactionAmountMinor,
     kind: value.kind,
     next: value.next.map((row) => ({
       purchaseId: row.purchaseId,
-      amountMinor: moneyToMinor(row.amount),
+      amountMinor: allocationInputMinor(row),
     })),
   });
   if (violation) throw createAppError("CONSTRAINT_VIOLATION", violation);
+}
+
+/** Lock live Purchases in deterministic ID order under FOR SHARE. */
+async function lockLivePurchasesForShare(
+  tx: DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+): Promise<Map<PurchaseId, { vendorId: string | null }>> {
+  const wanted = uniq([...purchaseIds]);
+  if (wanted.length === 0) return new Map();
+  const live = await tx
+    .select({ id: purchase.id, vendorId: purchase.vendorId })
+    .from(purchase)
+    .where(and(inArray(purchase.id, wanted), notDeleted(purchase)))
+    .orderBy(purchase.id)
+    .for("share");
+  return new Map(live.map((row) => [row.id, { vendorId: row.vendorId }]));
 }
 
 /**
@@ -306,31 +364,47 @@ export async function assertPurchasesLive(
 ): Promise<void> {
   const wanted = uniq([...purchaseIds]);
   if (wanted.length === 0) return;
-  const live = await tx
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(and(inArray(purchase.id, wanted), notDeleted(purchase)))
-    .for("share");
-  if (live.length !== wanted.length)
+  const live = await lockLivePurchasesForShare(tx, wanted);
+  if (live.size !== wanted.length)
     throw createAppError(
       "PURCHASE_NOT_FOUND",
       "One or more Purchases in this allocation set no longer exist.",
     );
 }
 
+export type PersistedAllocation = {
+  id: string;
+  purchaseId: PurchaseId;
+  amountMinor: bigint;
+  confirmsMerchant: boolean;
+};
+
 /** Diff allocation slices in a batch, retaining unchanged identities and timestamps. */
 export async function writeAllocationSets(
   tx: DrizzleTransaction,
   sets: readonly {
     transactionId: FinancialTransactionId;
-    next: readonly AllocationInput[];
+    next: readonly AnyAllocationInput[];
   }[],
   before: StoredAllocations,
   actor: ActorContext,
-): Promise<void> {
+): Promise<Map<FinancialTransactionId, PersistedAllocation[]>> {
   const inserts: (typeof financialTransactionAllocation.$inferInsert)[] = [];
   const retire: string[] = [];
-  const changes = [];
+  const changes: {
+    id: string;
+    values: {
+      amountMinor: bigint;
+      confirmsMerchant: boolean;
+      updatedAt: Date;
+    };
+  }[] = [];
+  const keptByKey = new Map<string, PersistedAllocation>();
+  const sliceKey = (
+    transactionId: FinancialTransactionId,
+    purchaseId: PurchaseId,
+  ) => `${transactionId}:${purchaseId}`;
+
   for (const { transactionId, next } of sets) {
     const existing = before.get(transactionId) ?? [];
     const nextByPurchase = new Map(next.map((row) => [row.purchaseId, row]));
@@ -344,24 +418,31 @@ export async function writeAllocationSets(
     );
     for (const row of next) {
       const prior = existingByPurchase.get(row.purchaseId);
+      const nextMinor = allocationInputMinor(row);
       const confirmsMerchant = allocationConfirmsMerchant(prior, row, actor);
       if (!prior) {
         inserts.push({
           transactionId,
           purchaseId: row.purchaseId,
-          amountMinor: moneyToMinor(row.amount),
+          amountMinor: nextMinor,
           confirmsMerchant,
         });
         continue;
       }
+      keptByKey.set(sliceKey(transactionId, row.purchaseId), {
+        id: prior.id,
+        purchaseId: row.purchaseId,
+        amountMinor: nextMinor,
+        confirmsMerchant,
+      });
       if (
-        moneyToMinor(prior.amount) !== moneyToMinor(row.amount) ||
+        prior.amountMinor !== nextMinor ||
         prior.confirmsMerchant !== confirmsMerchant
       )
         changes.push({
           id: prior.id,
           values: {
-            amountMinor: moneyToMinor(row.amount),
+            amountMinor: nextMinor,
             confirmsMerchant,
             updatedAt: new Date(),
           },
@@ -387,13 +468,299 @@ export async function writeAllocationSets(
       actor,
       { skipConservationCheck: true },
     );
-  if (inserts.length)
-    await createPurchaseEventRecords(
+  const insertedByKey = new Map<string, PersistedAllocation>();
+  if (inserts.length) {
+    const inserted = await createPurchaseEventRecords(
       tx,
       "FinancialTransactionAllocation",
       inserts,
       actor,
     );
+    for (const row of inserted) {
+      insertedByKey.set(sliceKey(row.transactionId, row.purchaseId), {
+        id: row.id,
+        purchaseId: row.purchaseId,
+        amountMinor: row.amountMinor,
+        confirmsMerchant: row.confirmsMerchant,
+      });
+    }
+  }
+
+  const persisted = new Map<FinancialTransactionId, PersistedAllocation[]>();
+  for (const { transactionId, next } of sets) {
+    persisted.set(
+      transactionId,
+      next.map((row) => {
+        const key = sliceKey(transactionId, row.purchaseId);
+        const saved = keptByKey.get(key) ?? insertedByKey.get(key);
+        if (!saved) {
+          throw new Error(
+            `Expected persisted allocation for ${transactionId} -> ${row.purchaseId}`,
+          );
+        }
+        return saved;
+      }),
+    );
+  }
+  return persisted;
+}
+
+export type SettlementAllocationSetInput = {
+  transactionId: FinancialTransactionId;
+  next: readonly AllocationMinorInput[];
+  /**
+   * Optional prior transaction attributes when the transaction row itself
+   * changed in the same write, so pre-existing conflicts compare against the
+   * prior charge state.
+   */
+  priorCharge?: {
+    accountId: FinancialAccountId;
+    kind: FinancialTransactionKind;
+    transactionDate: string | null;
+  };
+  /**
+   * Whether the caller changed the transaction's account, kind, or dates
+   * alongside this allocation write, requiring held Purchases to be re-checked
+   * for newly introduced conflicts.
+   */
+  chargeChanged?: boolean;
+};
+
+export type CommitSettlementAllocationsOptions = {
+  /**
+   * - `"policy"` (default): evaluate every slice through
+   *   `resolveAllocationConfirmsMerchant` so automated/unreviewed callers
+   *   cannot mint `confirmsMerchant: true` on conflicting, ambiguous, or
+   *   unmatched merchant text.
+   * - `"explicit"`: honor explicit reviewed `confirmsMerchant` values (falling
+   *   back to `allocationConfirmsMerchant` only when omitted), keeping explicit
+   *   member review authority distinct from automated inference.
+   */
+  merchantConfirmation?: "policy" | "explicit";
+  /** Skip `refuseSettlementConflictsFor` when conflicts were explicitly acknowledged. */
+  acknowledgeSettlementConflicts?: boolean;
+  /**
+   * Optional pre-write guard invoked AFTER locking Purchases (`FOR SHARE`) and
+   * FinancialTransactions (`FOR UPDATE`) and reading fresh live allocations.
+   */
+  assertBefore?: (before: StoredAllocations) => void;
+};
+
+export type CommitSettlementAllocationsResult = {
+  allocationsByTransaction: Map<FinancialTransactionId, PersistedAllocation[]>;
+  changedTransactionIds: FinancialTransactionId[];
+  affectedPurchaseIds: PurchaseId[];
+};
+
+/**
+ * Shared complete-set settlement allocation writer.
+ *
+ * Acquires or joins exclusive `cubby:money` (`withMoneyLock`) BEFORE taking
+ * row locks, then enforces Purchase-before-transaction lock ordering
+ * (`FOR SHARE` on target and currently referenced Purchases, then `FOR UPDATE`
+ * on target transactions), exact minor-unit (`bigint`) conservation via
+ * `assertAllocationSetValid`, party/tender conflict checks via
+ * `refuseSettlementConflictsFor`, centralized merchant-confirmation policy vs
+ * explicit reviewed authority, identity-preserving writes via
+ * `writeAllocationSets`, normalized `financialTransaction` audit +
+ * `Purchase.updatedAt` via `applyAllocationChanges`, and post-commit foreign FX
+ * snapping via `snapForeignPurchasesFxAfterCommit`.
+ */
+export async function commitSettlementAllocations(
+  dbOrTx: Database | DrizzleTransaction,
+  sets: readonly SettlementAllocationSetInput[],
+  actor: ActorContext,
+  options: CommitSettlementAllocationsOptions = {},
+): Promise<CommitSettlementAllocationsResult> {
+  if (sets.length === 0) {
+    return {
+      allocationsByTransaction: new Map(),
+      changedTransactionIds: [],
+      affectedPurchaseIds: [],
+    };
+  }
+
+  const txIds = sets.map((set) => set.transactionId);
+  if (new Set(txIds).size !== txIds.length) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Each transaction may appear at most once in a settlement allocation batch.",
+    );
+  }
+
+  const run = async (
+    tx: DrizzleTransaction,
+  ): Promise<CommitSettlementAllocationsResult> => {
+    const initialBefore = await readAllocations(tx, txIds);
+    const nextPurchaseIds = uniq(
+      sets.flatMap((set) => set.next.map((row) => row.purchaseId)),
+    );
+    const allPurchaseIds = uniq([
+      ...[...initialBefore.values()].flat().map((row) => row.purchaseId),
+      ...nextPurchaseIds,
+    ]);
+
+    // LOCK ORDER: Purchase rows first (FOR SHARE), THEN FinancialTransaction rows (FOR UPDATE).
+    const livePurchases = await lockLivePurchasesForShare(tx, allPurchaseIds);
+    for (const purchaseId of nextPurchaseIds) {
+      if (!livePurchases.has(purchaseId)) {
+        throw createAppError(
+          "PURCHASE_NOT_FOUND",
+          "One or more Purchases in this allocation set no longer exist.",
+        );
+      }
+    }
+
+    const lockedTransactions = await tx
+      .select({
+        id: financialTransaction.id,
+        shortcode: financialTransaction.shortcode,
+        amount: financialTransaction.amount,
+        kind: financialTransaction.kind,
+        accountId: financialTransaction.accountId,
+        transactionDate: financialTransaction.transactionDate,
+        postedDate: financialTransaction.postedDate,
+        merchant: financialTransaction.merchant,
+        rawDescription: financialTransaction.rawDescription,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          inArray(financialTransaction.id, txIds),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .orderBy(financialTransaction.id)
+      .for("update");
+    if (lockedTransactions.length !== txIds.length) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The financial transaction is no longer live.",
+      );
+    }
+    const ftById = new Map(lockedTransactions.map((row) => [row.id, row]));
+
+    // Reload allocations after acquiring transaction row locks so pre-write
+    // guards, conflict diffs, and audit snapshots reflect exact live state.
+    const before = await readAllocations(tx, txIds);
+    options.assertBefore?.(before);
+
+    for (const { transactionId, next } of sets) {
+      const ftRow = ftById.get(transactionId)!;
+      assertAllocationSetValid({
+        transactionAmountMinor: ftRow.amount,
+        kind: financialTransactionKind.parse(ftRow.kind),
+        next,
+      });
+    }
+
+    if (!options.acknowledgeSettlementConflicts) {
+      const existing = await transactionsSettlementConflicts(
+        tx,
+        sets.map(({ transactionId, priorCharge }) => {
+          const ftRow = ftById.get(transactionId)!;
+          return {
+            transactionId,
+            purchaseIds: (before.get(transactionId) ?? []).map(
+              (row) => row.purchaseId,
+            ),
+            prior: priorCharge ?? {
+              accountId: ftRow.accountId,
+              kind: financialTransactionKind.parse(ftRow.kind),
+              transactionDate: ftRow.transactionDate ?? ftRow.postedDate,
+            },
+          };
+        }),
+      );
+      const checks = sets.map(({ transactionId, next, chargeChanged }) => {
+        const ftRow = ftById.get(transactionId)!;
+        const held = (before.get(transactionId) ?? []).map(
+          (row) => row.purchaseId,
+        );
+        const nextNamed = next.map((row) => row.purchaseId);
+        return {
+          transactionId,
+          purchaseIds: chargeChanged
+            ? nextNamed
+            : nextNamed.filter((purchaseId) => !held.includes(purchaseId)),
+          existing: existing.get(transactionId),
+          shortcode: ftRow.shortcode,
+        };
+      });
+      await refuseSettlementConflictsFor(tx, checks);
+    }
+
+    const mode = options.merchantConfirmation ?? "policy";
+    const resolvedSets: {
+      transactionId: FinancialTransactionId;
+      next: AllocationMinorInput[];
+    }[] = [];
+
+    if (mode === "policy") {
+      const hasSlices = sets.some((set) => set.next.length > 0);
+      const context = hasSlices
+        ? await loadMerchantConfirmationContext(tx)
+        : undefined;
+      for (const { transactionId, next } of sets) {
+        const ftRow = ftById.get(transactionId)!;
+        const resolvedNext = await Promise.all(
+          next.map(async (row) => {
+            const confirmsMerchant = await resolveAllocationConfirmsMerchant(
+              tx,
+              {
+                merchant: ftRow.merchant,
+                rawDescription: ftRow.rawDescription,
+                targetVendorId:
+                  livePurchases.get(row.purchaseId)?.vendorId ?? null,
+                requested: row.confirmsMerchant,
+                context,
+              },
+            );
+            return { ...row, confirmsMerchant };
+          }),
+        );
+        resolvedSets.push({ transactionId, next: resolvedNext });
+      }
+    } else {
+      for (const { transactionId, next } of sets) {
+        resolvedSets.push({ transactionId, next: [...next] });
+      }
+    }
+
+    const allocationsByTransaction = await writeAllocationSets(
+      tx,
+      resolvedSets,
+      before,
+      actor,
+    );
+    const { changedTransactionIds, affectedPurchaseIds } =
+      await applyAllocationChanges(tx, {
+        transactionIds: txIds,
+        before,
+        actor,
+      });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
+
+    return {
+      allocationsByTransaction,
+      changedTransactionIds,
+      affectedPurchaseIds,
+    };
+  };
+
+  // Acquire or join exclusive `cubby:money` BEFORE taking Purchase/transaction
+  // row locks so standalone callers cannot invert lock order with nested
+  // `purchase-event-mutations` money-locked writes.
+  const source = isTransaction(dbOrTx)
+    ? databaseForTransaction(dbOrTx)
+    : dbOrTx;
+  return withMoneyLock(source, async (lockedDb) => {
+    const tx = boundTransaction(lockedDb);
+    if (!tx) {
+      throw new Error("Expected an open transaction inside withMoneyLock");
+    }
+    return run(tx);
+  });
 }
 
 /**

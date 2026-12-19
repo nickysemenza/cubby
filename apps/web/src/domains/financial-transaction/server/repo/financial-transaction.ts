@@ -727,35 +727,27 @@ const applyUpdatedAllocations = async (
   updates: readonly AllocationUpdate[],
   actor: ActorContext,
   options: FinancialTransactionUpdateOptions,
-  /** Read and share-locked by the caller in this transaction. */
-  prepared?: {
-    before: Awaited<ReturnType<typeof readAllocations>>;
-    resolved: AllocationInput[];
-  },
 ) => {
   if (!updates.length) return;
   const ids = updates.map(({ id }) => id);
-  const before = prepared?.before ?? (await readAllocations(tx, ids));
+  const before = await readAllocations(tx, ids);
   const named = updates.map(({ data, state }) =>
     namedUpdateAllocations(data, state),
   );
-  const resolved =
-    prepared?.resolved ??
-    (await resolveAllocationInputs(
-      tx,
-      named.flatMap((rows) => rows ?? []),
-    ));
+  const resolved = await resolveAllocationInputs(
+    tx,
+    named.flatMap((rows) => rows ?? []),
+  );
   let offset = 0;
   const nexts = updates.map(({ id, state }, index) => {
     const rows = named[index];
     const inputs = rows && resolved.slice(offset, (offset += rows.length));
     return requestedUpdateAllocations(id, state, before, inputs);
   });
-  if (!prepared)
-    await assertPurchasesLive(
-      tx,
-      nexts.flatMap((next) => next?.map((row) => row.purchaseId) ?? []),
-    );
+  await assertPurchasesLive(
+    tx,
+    nexts.flatMap((next) => next?.map((row) => row.purchaseId) ?? []),
+  );
   await checkEachTransaction(
     updates,
     ({ id, state, priorCharge }, index) => {
@@ -827,74 +819,6 @@ const applyUpdatedAllocations = async (
   });
   await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
 };
-
-/**
- * A booking's settlement: each live transaction allocates its full amount to
- * one Purchase. The caller holds the transactions' source and reviewed-booking
- * locks; this takes the Purchase share locks, then the transaction rows, and
- * shares the update path's validation, conflict check and follow-ups.
- */
-export async function allocateFinancialBookings(
-  tx: DrizzleTransaction,
-  bookings: readonly {
-    row: FinancialTransactionDbRow;
-    allocation: {
-      purchaseId: PurchaseShortcode;
-      amount: number;
-      confirmsMerchant?: boolean;
-    };
-  }[],
-  actor: ActorContext,
-): Promise<FinancialTransactionId[]> {
-  if (!bookings.length) return [];
-  const ids = bookings.map(({ row }) => row.id);
-  const resolved = await resolveAllocationInputs(
-    tx,
-    bookings.map(({ allocation }) => allocation),
-  );
-  const before = await readAllocations(tx, ids);
-  // LOCK ORDER: Purchase rows first, THEN the transaction rows.
-  await assertPurchasesLive(
-    tx,
-    uniq([
-      ...[...before.values()].flat().map((row) => row.purchaseId),
-      ...resolved.map((row) => row.purchaseId),
-    ]),
-  );
-  await tx
-    .select({ id: financialTransaction.id })
-    .from(financialTransaction)
-    .where(
-      and(
-        inArray(financialTransaction.id, ids),
-        notDeleted(financialTransaction),
-      ),
-    )
-    .orderBy(financialTransaction.id)
-    .for("update");
-  await applyUpdatedAllocations(
-    tx,
-    bookings.map(({ row, allocation }) => {
-      const data: FinancialTransactionUpdateData = {
-        allocations: [allocation],
-      };
-      return {
-        id: row.id,
-        data,
-        state: deriveUpdatedTransactionState(
-          before.get(row.id)?.length ?? 0,
-          row,
-          data,
-        ),
-        priorCharge: row,
-      };
-    }),
-    actor,
-    {},
-    { before, resolved },
-  );
-  return ids;
-}
 
 /**
  * Fresh bookings in a write layer: each transaction the layer created
