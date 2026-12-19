@@ -3,7 +3,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -196,57 +195,17 @@ function formatFileStat(absPath: string): string {
 }
 
 /**
- * Hashes output directory entry names and non-artifact file stats so stray or
- * modified untracked files in output directories always invalidate the stamp,
- * without statting published artifact files (whose exact bytes are certified
- * via `contentFiles` + `precomputedFileDigests`).
+ * Hashes every `EXTRA_ARTIFACT_GLOBS` cleanup candidate (`discoverExtraArtifactTargets`)
+ * without statting published artifact files (certified via `contentFiles` +
+ * `precomputedFileDigests`) or unrelated hand-written source files such as
+ * `apps/web/src/app.ts` that `publishContracts` neither reads nor prunes.
  */
 function hashOutputDirectoryLayout(
   root: string,
-  recursiveDirs: readonly string[],
-  shallowDirs: readonly string[],
   cleanupTargets: readonly string[],
   artifactSet: ReadonlySet<string>,
 ): string {
   const hash = createHash("sha256");
-
-  const visit = (dirRel: string, recursive: boolean): void => {
-    hash.update("D\0").update(dirRel).update("\0");
-    let entries;
-    try {
-      entries = readdirSync(resolve(root, dirRel), { withFileTypes: true });
-    } catch {
-      hash.update("M\0");
-      return;
-    }
-    entries.sort((left, right) =>
-      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-    );
-    for (const entry of entries) {
-      if (entry.name === ".DS_Store" || entry.name.endsWith(".tmp")) continue;
-      const rel = `${dirRel}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (recursive && !NOISE_DIRS.has(entry.name)) {
-          visit(rel, true);
-        }
-        continue;
-      }
-      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-      if (artifactSet.has(rel)) {
-        hash.update("A\0").update(rel).update("\0");
-      } else {
-        hash
-          .update("E\0")
-          .update(rel)
-          .update("\0")
-          .update(formatFileStat(resolve(root, rel)))
-          .update("\0");
-      }
-    }
-  };
-
-  for (const dir of recursiveDirs) visit(dir, true);
-  for (const dir of shallowDirs) visit(dir, false);
   for (const rel of cleanupTargets) {
     if (artifactSet.has(rel)) {
       hash.update("CA\0").update(rel).update("\0");
@@ -335,16 +294,6 @@ export function buildContractsPublishStampSpec(
     computeArtifactStampDigest(buildPrePublishInputSpec(root));
   if (!staticInputsDigest) return null;
 
-  const outputRecursiveTrees = ["apps/web/src/routes/_authenticated"];
-  const shallowOutputDirs = [...new Set(manifest.outputDirs)]
-    .filter(
-      (dir) =>
-        !outputRecursiveTrees.some(
-          (parent) => dir === parent || dir.startsWith(`${parent}/`),
-        ),
-    )
-    .sort();
-
   let cleanupTargetsDigest = precomputed.cleanupTargetsDigest;
   let outputLayoutDigest = precomputed.outputLayoutDigest;
   if (cleanupTargetsDigest === undefined || outputLayoutDigest === undefined) {
@@ -354,8 +303,6 @@ export function buildContractsPublishStampSpec(
       .digest("hex");
     outputLayoutDigest ??= hashOutputDirectoryLayout(
       root,
-      outputRecursiveTrees,
-      shallowOutputDirs,
       cleanupTargets,
       new Set(manifest.artifactPaths),
     );
@@ -515,23 +462,12 @@ export async function publishContracts(
       artifact.source,
     );
   }
-  const outputRecursiveTrees = ["apps/web/src/routes/_authenticated"];
-  const shallowOutputDirs = [...new Set(outputDirs)]
-    .filter(
-      (dir) =>
-        !outputRecursiveTrees.some(
-          (parent) => dir === parent || dir.startsWith(`${parent}/`),
-        ),
-    )
-    .sort();
   const cleanupTargets = discoverExtraArtifactTargets(root);
   const cleanupTargetsDigest = createHash("sha256")
     .update(cleanupTargets.join("\0"))
     .digest("hex");
   const outputLayoutDigest = hashOutputDirectoryLayout(
     root,
-    outputRecursiveTrees,
-    shallowOutputDirs,
     cleanupTargets,
     new Set(artifactPaths),
   );
