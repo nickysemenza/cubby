@@ -1374,8 +1374,62 @@ function findDirectShipmentIdentityMutationViolations(
     method: "insert" | "update" | "delete";
     boundTableArg?: unknown;
   };
-  const drizzleMethodAliases = new Map<string, DrizzleMethodBinding>();
-  const arrayFirstArgAliases = new Map<string, unknown>();
+  const drizzleMethodAliases = new WeakMap<
+    Scope,
+    Map<string, DrizzleMethodBinding[]>
+  >();
+  const arrayExprAliases = new WeakMap<Scope, Map<string, AstNode[]>>();
+
+  const addScopedDrizzleMethodBinding = (
+    node: AstNode,
+    name: string,
+    binding: DrizzleMethodBinding,
+  ): boolean => {
+    const scope =
+      findDeclaringScope(nodeScope.get(node), name) ?? nodeScope.get(node);
+    if (!scope) return false;
+    let byName = drizzleMethodAliases.get(scope);
+    if (!byName) {
+      byName = new Map();
+      drizzleMethodAliases.set(scope, byName);
+    }
+    let list = byName.get(name);
+    if (!list) {
+      list = [];
+      byName.set(name, list);
+    }
+    const duplicate = list.some(
+      (item) =>
+        item.method === binding.method &&
+        item.boundTableArg === binding.boundTableArg,
+    );
+    if (duplicate) return false;
+    list.push(binding);
+    return true;
+  };
+
+  const addScopedArrayExprAlias = (
+    node: AstNode,
+    name: string,
+    expr: AstNode,
+  ): boolean => {
+    const scope =
+      findDeclaringScope(nodeScope.get(node), name) ?? nodeScope.get(node);
+    if (!scope) return false;
+    let byName = arrayExprAliases.get(scope);
+    if (!byName) {
+      byName = new Map();
+      arrayExprAliases.set(scope, byName);
+    }
+    let list = byName.get(name);
+    if (!list) {
+      list = [];
+      byName.set(name, list);
+    }
+    if (list.includes(expr)) return false;
+    list.push(expr);
+    return true;
+  };
   const helperAliases = new Map<string, string>();
   for (const name of ALL_TRACKED_HELPER_NAMES) {
     helperAliases.set(name, name);
@@ -1573,18 +1627,42 @@ function findDirectShipmentIdentityMutationViolations(
     return false;
   };
 
-  const resolveDrizzleMethodBinding = (
+  const resolveDrizzleMethodBindings = (
     raw: unknown,
-  ): DrizzleMethodBinding | null => {
+    seen = new WeakMap<Scope, Set<string>>(),
+  ): DrizzleMethodBinding[] => {
     const expr = unwrapExpression(raw);
-    if (!expr) return null;
+    if (!expr) return [];
+    if (expr.type === "ConditionalExpression") {
+      return [
+        ...resolveDrizzleMethodBindings(expr.consequent, seen),
+        ...resolveDrizzleMethodBindings(expr.alternate, seen),
+      ];
+    }
+    if (expr.type === "LogicalExpression") {
+      return [
+        ...resolveDrizzleMethodBindings(expr.left, seen),
+        ...resolveDrizzleMethodBindings(expr.right, seen),
+      ];
+    }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
-      return drizzleMethodAliases.get(expr.name) ?? null;
+      const scope =
+        findDeclaringScope(nodeScope.get(expr), expr.name) ??
+        nodeScope.get(expr);
+      if (!scope) return [];
+      let visited = seen.get(scope);
+      if (!visited) {
+        visited = new Set();
+        seen.set(scope, visited);
+      }
+      if (visited.has(expr.name)) return [];
+      visited.add(expr.name);
+      return drizzleMethodAliases.get(scope)?.get(expr.name) ?? [];
     }
     if (expr.type === "MemberExpression") {
       const prop = staticPropertyName(expr.property, Boolean(expr.computed));
       if (prop === "insert" || prop === "update" || prop === "delete") {
-        return { method: prop };
+        return [{ method: prop }];
       }
     }
     if (expr.type === "CallExpression") {
@@ -1593,46 +1671,76 @@ function findDirectShipmentIdentityMutationViolations(
         callee?.type === "MemberExpression" &&
         staticPropertyName(callee.property, Boolean(callee.computed)) === "bind"
       ) {
-        const inner = resolveDrizzleMethodBinding(callee.object);
-        if (!inner) return null;
-        if (inner.boundTableArg !== undefined) return inner;
+        const innerBindings = resolveDrizzleMethodBindings(callee.object, seen);
+        if (innerBindings.length === 0) return [];
         const bindArgs = Array.isArray(expr.arguments) ? expr.arguments : [];
-        if (bindArgs.length >= 2) {
-          return { method: inner.method, boundTableArg: bindArgs[1] };
-        }
-        return inner;
+        return innerBindings.map((inner) =>
+          inner.boundTableArg !== undefined
+            ? inner
+            : bindArgs.length >= 2
+              ? { method: inner.method, boundTableArg: bindArgs[1] }
+              : inner,
+        );
       }
     }
-    return null;
+    return [];
   };
 
-  const resolveFirstApplyArg = (
+  const resolveApplyFirstArgs = (
     raw: unknown,
-    seen = new Set<string>(),
-  ): unknown => {
+    seen = new WeakMap<Scope, Set<string>>(),
+  ): unknown[] => {
     const expr = unwrapExpression(raw);
-    if (!expr) return raw;
+    if (!expr) return [];
+    if (expr.type === "ConditionalExpression") {
+      return [
+        ...resolveApplyFirstArgs(expr.consequent, seen),
+        ...resolveApplyFirstArgs(expr.alternate, seen),
+      ];
+    }
+    if (expr.type === "LogicalExpression") {
+      return [
+        ...resolveApplyFirstArgs(expr.left, seen),
+        ...resolveApplyFirstArgs(expr.right, seen),
+      ];
+    }
     if (expr.type === "ArrayExpression" && Array.isArray(expr.elements)) {
+      if (expr.elements.length === 0) return [];
       const first = expr.elements[0];
       if (isAstNode(first) && first.type === "SpreadElement") {
-        return resolveFirstApplyArg(first.argument, seen);
+        return resolveApplyFirstArgs(first.argument, seen);
       }
-      return first;
+      return [first];
     }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
-      if (seen.has(expr.name)) return raw;
-      seen.add(expr.name);
-      const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
-      const constArr =
-        declaring && !declaring.mutated.has(expr.name)
-          ? declaring.constArrays.get(expr.name)
-          : undefined;
-      if (constArr) return resolveFirstApplyArg(constArr, seen);
-      if (arrayFirstArgAliases.has(expr.name)) {
-        return resolveFirstApplyArg(arrayFirstArgAliases.get(expr.name), seen);
+      const declaring =
+        findDeclaringScope(nodeScope.get(expr), expr.name) ??
+        nodeScope.get(expr);
+      if (!declaring) return [raw];
+      let visited = seen.get(declaring);
+      if (!visited) {
+        visited = new Set();
+        seen.set(declaring, visited);
       }
+      if (visited.has(expr.name)) return [];
+      visited.add(expr.name);
+
+      const results: unknown[] = [];
+      const constArr = !declaring.mutated.has(expr.name)
+        ? declaring.constArrays.get(expr.name)
+        : undefined;
+      if (constArr) {
+        results.push(...resolveApplyFirstArgs(constArr, seen));
+      }
+      for (const aliasedExpr of arrayExprAliases
+        .get(declaring)
+        ?.get(expr.name) ?? []) {
+        if (aliasedExpr === constArr) continue;
+        results.push(...resolveApplyFirstArgs(aliasedExpr, seen));
+      }
+      return results.length > 0 ? results : [raw];
     }
-    return raw;
+    return [raw];
   };
 
   const resolveTargetTable = (
@@ -2114,17 +2222,8 @@ function findDirectShipmentIdentityMutationViolations(
       helperAliases.set(name, helperKind);
       updated = true;
     }
-    const drizzleBinding = resolveDrizzleMethodBinding(rhs);
-    if (drizzleBinding) {
-      const existing = drizzleMethodAliases.get(name);
-      if (
-        !existing ||
-        (existing.boundTableArg === undefined &&
-          drizzleBinding.boundTableArg !== undefined)
-      ) {
-        drizzleMethodAliases.set(name, drizzleBinding);
-        updated = true;
-      }
+    for (const drizzleBinding of resolveDrizzleMethodBindings(rhs)) {
+      updated ||= addScopedDrizzleMethodBinding(declNode, name, drizzleBinding);
     }
     if (isObservationSqlTokenExpr(rhs)) {
       updated ||= addAlias(observationSqlTokenAliases, name);
@@ -2132,22 +2231,19 @@ function findDirectShipmentIdentityMutationViolations(
       updated ||= addAlias(shipmentSqlTokenAliases, name);
     }
     const expr = unwrapExpression(rhs);
-    if (
-      expr?.type === "ArrayExpression" &&
-      Array.isArray(expr.elements) &&
-      expr.elements.length > 0 &&
-      !arrayFirstArgAliases.has(name)
-    ) {
-      arrayFirstArgAliases.set(name, expr.elements[0]);
-      updated = true;
-    } else if (
-      expr?.type === "Identifier" &&
-      typeof expr.name === "string" &&
-      arrayFirstArgAliases.has(expr.name) &&
-      !arrayFirstArgAliases.has(name)
-    ) {
-      arrayFirstArgAliases.set(name, arrayFirstArgAliases.get(expr.name));
-      updated = true;
+    if (expr?.type === "ArrayExpression") {
+      updated ||= addScopedArrayExprAlias(declNode, name, expr);
+    } else if (expr?.type === "Identifier" && typeof expr.name === "string") {
+      const rhsScope =
+        findDeclaringScope(nodeScope.get(expr), expr.name) ??
+        nodeScope.get(expr);
+      if (
+        rhsScope &&
+        (rhsScope.constArrays.has(expr.name) ||
+          arrayExprAliases.get(rhsScope)?.has(expr.name))
+      ) {
+        updated ||= addScopedArrayExprAlias(declNode, name, expr);
+      }
     }
     if (
       (expr?.type === "ObjectExpression" || expr?.type === "ArrayExpression") &&
@@ -2239,10 +2335,9 @@ function findDirectShipmentIdentityMutationViolations(
         keyName === "update" ||
         keyName === "delete"
       ) {
-        if (!drizzleMethodAliases.has(localName)) {
-          drizzleMethodAliases.set(localName, { method: keyName });
-          updated = true;
-        }
+        updated ||= addScopedDrizzleMethodBinding(declNode, localName, {
+          method: keyName,
+        });
       }
       if (
         initObjName !== null &&
@@ -2634,38 +2729,50 @@ function findDirectShipmentIdentityMutationViolations(
   const inspectCallExpression = (node: AstNode): void => {
     const callee = unwrapExpression(node.callee);
     const args = Array.isArray(node.arguments) ? node.arguments : [];
-    const directBinding = resolveDrizzleMethodBinding(callee);
-    if (directBinding) {
-      const tableArg =
-        directBinding.boundTableArg !== undefined
-          ? directBinding.boundTableArg
-          : args[0];
-      if (tableArg !== undefined) {
-        inspectDrizzleMutationCall(node, directBinding.method, tableArg);
+    const directBindings = resolveDrizzleMethodBindings(callee);
+    if (directBindings.length > 0) {
+      for (const directBinding of directBindings) {
+        const tableArg =
+          directBinding.boundTableArg !== undefined
+            ? directBinding.boundTableArg
+            : args[0];
+        if (tableArg !== undefined) {
+          inspectDrizzleMutationCall(node, directBinding.method, tableArg);
+        }
       }
     } else if (callee?.type === "MemberExpression") {
       const invokeProp = staticPropertyName(
         callee.property,
         Boolean(callee.computed),
       );
-      const receiverBinding = resolveDrizzleMethodBinding(callee.object);
-      if (receiverBinding && invokeProp === "call") {
-        const tableArg =
-          receiverBinding.boundTableArg !== undefined
-            ? receiverBinding.boundTableArg
-            : args[1];
-        if (tableArg !== undefined) {
-          inspectDrizzleMutationCall(node, receiverBinding.method, tableArg);
+      const receiverBindings = resolveDrizzleMethodBindings(callee.object);
+      if (receiverBindings.length > 0 && invokeProp === "call") {
+        for (const receiverBinding of receiverBindings) {
+          const tableArg =
+            receiverBinding.boundTableArg !== undefined
+              ? receiverBinding.boundTableArg
+              : args[1];
+          if (tableArg !== undefined) {
+            inspectDrizzleMutationCall(node, receiverBinding.method, tableArg);
+          }
         }
-      } else if (receiverBinding && invokeProp === "apply") {
-        const tableArg =
-          receiverBinding.boundTableArg !== undefined
-            ? receiverBinding.boundTableArg
-            : args.length >= 2
-              ? resolveFirstApplyArg(args[1])
-              : undefined;
-        if (tableArg !== undefined) {
-          inspectDrizzleMutationCall(node, receiverBinding.method, tableArg);
+      } else if (receiverBindings.length > 0 && invokeProp === "apply") {
+        for (const receiverBinding of receiverBindings) {
+          const tableArgs =
+            receiverBinding.boundTableArg !== undefined
+              ? [receiverBinding.boundTableArg]
+              : args.length >= 2
+                ? resolveApplyFirstArgs(args[1])
+                : [];
+          for (const tableArg of tableArgs) {
+            if (tableArg !== undefined) {
+              inspectDrizzleMutationCall(
+                node,
+                receiverBinding.method,
+                tableArg,
+              );
+            }
+          }
         }
       }
     }
@@ -3100,9 +3207,11 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       `import * as dbTables from "~/server/db/schema";\nexport function writeNs(k: string) { return tx.update(dbTables[k]).set({ notes: "x" }); }`,
       `import * as dbTables from "~/server/db/schema";\nexport function insertNs(k: string) { return tx.insert(dbTables[k]).values({}); }`,
       `function writeSc(entity: "shipment" | "vendor") { return tx.insert(SHORTCODE_TABLE[entity]).values({}); }`,
-      // Bound / partially-bound / detached / .call / .apply Drizzle methods
+      // Bound / partially-bound / detached / .call / .apply Drizzle methods (including cross-scope shadowing & aliased spreads)
       `const upd = tx.update.bind(tx);\nawait upd(shipment).set({ trackingNumber: "1Z9" });`,
       `const upd = tx.update.bind(tx, shipment);\nawait upd().set({ trackingNumber: "X" });`,
+      `function one() { const upd = tx.update.bind(tx, vendor); return upd().set({ name: "ok" }); }\nfunction two() { const upd = tx.update.bind(tx); return upd(shipment).set({ trackingNumber: "X" }); }`,
+      `let upd = tx.update.bind(tx, vendor);\nupd = tx.update.bind(tx);\nawait upd(shipment).set({ trackingNumber: "X" });`,
       `const ins = tx.insert.bind(tx);\nawait ins(shipment).values({ shortcode: "SHIP-1", name: "Pkg" });`,
       `const del = tx.delete.bind(tx);\nawait del(shipmentObservation).where(eq(shipmentObservation.id, id));`,
       `const del = tx.delete.bind(tx, shipmentObservation);\nawait del();`,
@@ -3110,6 +3219,8 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       `await tx.update.call(tx, shipment).set({ carrierId: nextCarrierId });`,
       `await tx.update.apply(tx, [shipment]).set({ deletedAt: null });`,
       `const args = [shipment];\nawait tx.update.apply(tx, args).set({ trackingNumber: "X" });`,
+      `function one() { const args = [vendor]; return tx.update.apply(tx, args).set({ name: "ok" }); }\nfunction two() { const args = [shipment]; return tx.update.apply(tx, args).set({ trackingNumber: "X" }); }`,
+      `function one() { const inner = [vendor]; const args = [...inner]; return tx.update.apply(tx, args).set({ name: "ok" }); }\nfunction two() { const inner = [shipment]; const args = [...inner]; return tx.update.apply(tx, args).set({ trackingNumber: "X" }); }`,
       // ALL ShipmentObservation DML (insert, update, delete, aliased)
       `await tx.insert(shipmentObservation).values({ shipmentId, sourceCaptureId, sourceKey: "k", sourcePackageId, occurrenceKey: "o", fingerprint: "f", event: {}, firstSeenAt: new Date(), lastSeenAt: new Date() });`,
       `await tx.update(shipmentObservation).set({ event: {} }).where(eq(shipmentObservation.id, id));`,
