@@ -8,6 +8,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it, vi } from "vite-plus/test";
 
+import { deleteExpenses } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import {
   memberImportWorld,
@@ -17,6 +18,7 @@ import {
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
+import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -889,5 +891,106 @@ it.each(["duplicate", "conflict"])(
     const before = await read();
     expect((await sync()).purchaseId).toBe(first.purchaseId);
     expect(await read()).toEqual(before);
+  },
+);
+
+it.each(["same", "changed"] as const)(
+  "preserves a soft-deleted linked Purchase on full Shopify re-sync with %s financialChecksum",
+  async (checksumMode) => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const run1 = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const raw = shopOrderFixture(1500);
+    const initial = await mapShopOrder(raw);
+    const first = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run1,
+      initial,
+    );
+    expect(first.purchaseId).toBeTruthy();
+
+    const q = getDb(ctx.db);
+    const [original] = await q
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, first.purchaseId!));
+    if (!original) throw new Error("Missing original purchase");
+
+    const originalExpenses = await q
+      .select({ shortcode: expense.shortcode })
+      .from(expense)
+      .where(and(eq(expense.purchaseId, original.id), notDeleted(expense)));
+    await deleteExpenses(
+      ctx.db,
+      originalExpenses.map((row) =>
+        parseShortcodeFor("expense", row.shortcode),
+      ),
+      ctx.actor,
+    );
+    await deletePurchases(
+      ctx.db,
+      [parseShortcodeFor("purchase", original.shortcode)],
+      ctx.actor,
+    );
+
+    const livePurchaseAliases = () =>
+      q
+        .select()
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityKind, "purchase"),
+            notDeleted(entityExternalId),
+          ),
+        );
+    expect(await livePurchaseAliases()).toEqual([]);
+
+    const replayed = await mapShopOrder({
+      ...(checksumMode === "changed" ? shopOrderFixture(1600) : raw),
+      status: "completed",
+      delivery_status: "delivered",
+    });
+    expect(
+      replayed.row.financialChecksum === initial.row.financialChecksum,
+    ).toBe(checksumMode === "same");
+
+    const run2 = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const second = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run2,
+      replayed,
+    );
+
+    expect(second.purchaseId).toBeNull();
+    const purchasesAfter = await q.select().from(purchase);
+    expect(purchasesAfter).toHaveLength(1);
+    expect(purchasesAfter[0]?.id).toBe(original.id);
+    expect(purchasesAfter[0]?.deletedAt).not.toBeNull();
+    expect(await q.select().from(expense).where(notDeleted(expense))).toEqual(
+      [],
+    );
+    expect(await livePurchaseAliases()).toEqual([]);
+    expect(await q.select().from(shopOrder)).toMatchObject([
+      {
+        linkedPurchaseId: original.id,
+        financialChecksum:
+          checksumMode === "same" ? initial.row.financialChecksum : null,
+        status: "completed",
+        deliveryStatus: "delivered",
+      },
+    ]);
   },
 );
