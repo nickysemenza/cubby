@@ -64,6 +64,7 @@ public final class ReportBatchModel: PolledReadOwner {
         await poll.read {
             do {
                 let reports = try await service.reports(slots: slots, id: id)
+                try Task.checkCancellation()
                 var next: [ReportSlot: ReportPresentation] = [:]
                 for (slot, report) in reports { next[slot] = ReportPresentation(report) }
                 presentations = next
@@ -76,6 +77,7 @@ public final class ReportBatchModel: PolledReadOwner {
                 isLoaded = true
                 revision += 1
             } catch {
+                guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error
             }
         }

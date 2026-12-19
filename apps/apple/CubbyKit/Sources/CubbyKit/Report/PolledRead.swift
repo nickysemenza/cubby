@@ -35,6 +35,7 @@ final class PolledRead {
     /// Runs `body` once the read in flight finishes; a later read never overlaps it.
     func read(_ body: () async -> Void) async {
         while isLoading { await withCheckedContinuation { loadWaiters.append($0) } }
+        guard !Task.isCancelled else { return }
         isLoading = true
         defer {
             isLoading = false
@@ -89,7 +90,10 @@ final class PolledRead {
                 await self.owner?.refresh()
             }
             // A stopped record is not polled; a later `retain()` or action starts it again.
-            self.pollTask = nil
+            // release() cancels this loop before retain() can install a replacement.
+            if !Task.isCancelled {
+                self.pollTask = nil
+            }
         }
     }
 }

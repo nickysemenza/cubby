@@ -32,6 +32,18 @@ struct ActivityView: View {
     var body: some View {
         List {
             Group {
+                Section {
+                    Button {
+                        showingHouseholdWork = true
+                    } label: {
+                        Label("Review household work", icon: .transactionImport)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("activity.householdWork")
+                    .accessibilityHint("Opens the household work queue")
+                }
                 if let needsYou, needsYou.showsAlertsOrStatus || needsYou.hasMissingFacts {
                     needsYouSection(needsYou)
                 }
@@ -66,15 +78,6 @@ struct ActivityView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("activity.standingRules")
-                    Button {
-                        showingHouseholdWork = true
-                    } label: {
-                        Label("Review household work", icon: .transactionImport)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens the household work queue")
                 }
             }
             // Rows are sheets on the Sunroom canvas, as on Today and record detail.

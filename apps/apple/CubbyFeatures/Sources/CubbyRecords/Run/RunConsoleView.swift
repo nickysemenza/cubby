@@ -174,13 +174,18 @@ package struct RunConsoleView: View {
 
     private func refresh() async {
         do {
-            detail = try await appModel.client.row(descriptor, id: runID) ?? detail
-        } catch is CancellationError {
+            let row = try await appModel.client.row(descriptor, id: runID)
+            try Task.checkCancellation()
+            detail = row ?? detail
+        } catch  where Task.isCancelled || error.isCancellation {
+            return
         } catch {
             // The work snapshot still draws the console; the header loses only its declared facts.
             Diagnostics.report(error, context: "run.console.detail")
         }
+        guard !Task.isCancelled else { return }
         await session.refresh(runID: runID, client: appModel.client)
+        guard !Task.isCancelled else { return }
         await session.autoStartGroupingWhenAnalyzed(runID: runID, client: appModel.client)
     }
 }
