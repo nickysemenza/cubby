@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/values/shortcode";
 import {
   and,
+  eq,
   getTableColumns,
   isNull,
   sql,
@@ -316,7 +317,9 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   });
 }
 
-type PurchaseEventWriteOptions = {
+type PurchaseEventWriteOptions<
+  K extends PurchaseEventTable = PurchaseEventTable,
+> = {
   /** Undo a verified fill without pinning the field to an explicit blank. */
   releaseOrderId?: boolean;
   skipConservationCheck?: boolean;
@@ -325,20 +328,87 @@ type PurchaseEventWriteOptions = {
    * write takes exclusive `cubby:money`.
    */
   scopes?: readonly string[];
+  /**
+   * Already-loaded live rows read under the same money lock, avoiding a
+   * duplicate `SELECT *` before patching.
+   */
+  beforeRows?: readonly InferSelectModel<Table<K>>[];
 };
 
 const withPurchaseEventLock = <T>(
   db: Database,
-  { scopes }: PurchaseEventWriteOptions,
+  { scopes }: Pick<PurchaseEventWriteOptions, "scopes">,
   fn: (tx: Database) => Promise<T>,
 ) => (scopes?.length ? withMoneyScope(db, scopes, fn) : withMoneyLock(db, fn));
 
+function assertValidMoneyPatchValues(
+  columns: Readonly<Record<string, unknown>>,
+  values: Readonly<Record<string, unknown>>,
+) {
+  for (const [key, value] of Object.entries(values)) {
+    if (!Object.hasOwn(columns, key))
+      throw new Error(`Unknown money column ${key}`);
+    if (
+      (typeof value === "number" && !Number.isFinite(value)) ||
+      (value instanceof Date && !Number.isFinite(value.getTime()))
+    )
+      throw new RangeError(`Invalid money column value for ${key}`);
+  }
+}
+
+async function updateSinglePurchaseEventRow<K extends PurchaseEventTable>(
+  q: ReturnType<typeof repositoryQueries>,
+  entity: K,
+  id: string,
+  values: Record<string, unknown>,
+): Promise<InferSelectModel<Table<K>> | undefined> {
+  if (entity === "purchase") {
+    // SAFETY: `entity === "purchase"` narrows `values` to `Purchase` insert columns and returns a `Purchase` row.
+    const [row] = await q
+      .update(purchase)
+      .set(values as Partial<typeof purchase.$inferInsert>)
+      .where(eq(purchase.id, parseEntityId("purchase", id)))
+      .returning();
+    return row as InferSelectModel<Table<K>> | undefined;
+  }
+  if (entity === "expense") {
+    // SAFETY: `entity === "expense"` narrows `values` to `Expense` insert columns and returns an `Expense` row.
+    const [row] = await q
+      .update(expense)
+      .set(values as Partial<typeof expense.$inferInsert>)
+      .where(eq(expense.id, parseEntityId("expense", id)))
+      .returning();
+    return row as InferSelectModel<Table<K>> | undefined;
+  }
+  if (entity === "FinancialTransactionAllocation") {
+    // SAFETY: `entity === "FinancialTransactionAllocation"` narrows `values` and return type to allocation rows.
+    const [row] = await q
+      .update(financialTransactionAllocation)
+      .set(
+        values as Partial<typeof financialTransactionAllocation.$inferInsert>,
+      )
+      .where(sql`${financialTransactionAllocation.id} = ${id}::uuid`)
+      .returning();
+    return row as InferSelectModel<Table<K>> | undefined;
+  }
+  // SAFETY: exhaustive union leaves `ExpenseAttribution`.
+  const [row] = await q
+    .update(expenseAttribution)
+    .set(values as Partial<typeof expenseAttribution.$inferInsert>)
+    .where(sql`${expenseAttribution.id} = ${id}::uuid`)
+    .returning();
+  return row as InferSelectModel<Table<K>> | undefined;
+}
+
 /**
  * Directly updates `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
- * `ExpenseAttribution` rows under `withMoneyLock`, recording `Decision`
- * overrides and `AuditLog` entries and checking allocation conservation.
+ * `ExpenseAttribution` rows under `withMoneyLock` (or `options.scopes`),
+ * recording `Decision` overrides and `AuditLog` entries and checking allocation
+ * conservation. Returns the post-write rows in `changes` order.
  */
-export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
+export async function updatePurchaseEventRecordsReturning<
+  K extends PurchaseEventTable,
+>(
   db: Database,
   entity: K,
   changes: readonly {
@@ -346,21 +416,28 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     values: Partial<InferInsertModel<Table<K>>>;
   }[],
   actor: ActorContext,
-  options: PurchaseEventWriteOptions = {},
-): Promise<void> {
-  if (!changes.length) return;
+  options: PurchaseEventWriteOptions<K> = {},
+): Promise<InferSelectModel<Table<K>>[]> {
+  if (!changes.length) return [];
   return withPurchaseEventLock(db, options, async (tx) => {
     const q = repositoryQueries(tx);
     const { table, target } = purchaseEventTablesImported[entity];
     const columns = getTableColumns(table);
     const ids = changes.map((c) => c.id);
+    const preloaded = options.beforeRows
+      ? new Map(options.beforeRows.map((row) => [row.id, row]))
+      : undefined;
+    const hasAllPreloaded =
+      preloaded !== undefined && ids.every((id) => preloaded.has(id));
     // SAFETY: `table` is selected by `entity: K`, so selected rows decode as `InferSelectModel<Table<K>>`.
-    const existingRows = (await q
-      .select()
-      .from(table)
-      .where(
-        sql`${table.id} = ANY(${textArrayParam(ids)}::uuid[])`,
-      )) as InferSelectModel<Table<K>>[];
+    const existingRows = hasAllPreloaded
+      ? [...preloaded.values()]
+      : ((await q
+          .select()
+          .from(table)
+          .where(
+            sql`${table.id} = ANY(${textArrayParam(ids)}::uuid[])`,
+          )) as InferSelectModel<Table<K>>[]);
     const rowById = new Map(existingRows.map((row) => [row.id, row]));
 
     for (const id of ids) {
@@ -489,10 +566,10 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
           });
         }
 
-        // SAFETY: `beforeRow` is `InferSelectModel<Table<K>>` and `definedEntries` are partial column updates on the same table.
+        // SAFETY: `beforeRow` is `InferSelectModel<Table<K>>` and `values` are partial column updates on the same table.
         rowById.set(change.id, {
           ...beforeRow,
-          ...Object.fromEntries(definedEntries),
+          ...values,
         });
       }
       await insertMoneyAssignments(tx, assignments);
@@ -506,11 +583,51 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
               ),
             )
           : [patches];
-      for (const group of groups)
-        if (group?.length) await q.execute(moneyPatchSql(table, group));
+      for (const group of groups) {
+        if (!group?.length) continue;
+        if (group.length === 1) {
+          const single = group[0]!;
+          assertValidMoneyPatchValues(columns, single.values);
+          const updated = await updateSinglePurchaseEventRow(
+            q,
+            entity,
+            single.id,
+            single.values,
+          );
+          if (updated) rowById.set(single.id, updated);
+        } else {
+          await q.execute(moneyPatchSql(table, group));
+        }
+      }
       await logAuditEntries(tx, actor, audits);
     }
+    return ids.map((id) => rowById.get(id)!);
   });
+}
+
+/**
+ * Directly updates `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
+ * `ExpenseAttribution` rows under `withMoneyLock` (or `options.scopes`),
+ * recording `Decision` overrides and `AuditLog` entries and checking allocation
+ * conservation.
+ */
+export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
+  db: Database,
+  entity: K,
+  changes: readonly {
+    id: string;
+    values: Partial<InferInsertModel<Table<K>>>;
+  }[],
+  actor: ActorContext,
+  options: PurchaseEventWriteOptions<K> = {},
+): Promise<void> {
+  await updatePurchaseEventRecordsReturning(
+    db,
+    entity,
+    changes,
+    actor,
+    options,
+  );
 }
 
 /**
@@ -527,7 +644,7 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   }>,
   where: SQL | undefined,
   actor: ActorContext = systemActor(),
-  options: PurchaseEventWriteOptions = {},
+  options: PurchaseEventWriteOptions<K> = {},
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   return withPurchaseEventLock(source, options, async (tx) => {

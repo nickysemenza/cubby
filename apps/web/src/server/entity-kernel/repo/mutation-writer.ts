@@ -14,6 +14,7 @@ type ReaderDb = Database | DrizzleTransaction;
 export type MutationReceipt<E extends ShortcodeEntity> = {
   entityId: EntityId<E>;
   shortcode?: string;
+  beforeColumns?: Readonly<Record<string, unknown>>;
   savedColumns?: Readonly<Record<string, unknown>>;
   detachedImageKeys?: string[];
   warnings?: readonly string[];

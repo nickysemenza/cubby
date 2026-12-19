@@ -17,6 +17,7 @@ import {
   deletePurchases,
   mergePurchases,
   purchaseScaffold,
+  purchaseUpdateMoneyScopes,
   updatePurchase,
   updatePurchases,
 } from "./purchase";
@@ -30,6 +31,8 @@ export const purchaseRepository = defineRepository("purchase", {
   update: (ctx, fields, id, data) =>
     updatePurchase.read(fields, ctx.db, id, data, ctx.actorContext),
   updateMany: (ctx, edits) => updatePurchases(ctx.db, edits, ctx.actorContext),
+  updateMoneyScopes: purchaseUpdateMoneyScopes,
+  returnsBeforeColumns: true,
   // Detached transactions re-project without the purchase.
   delete: async (ctx, ids) => {
     const deleted = await deletePurchases(ctx.db, ids, ctx.actorContext);
