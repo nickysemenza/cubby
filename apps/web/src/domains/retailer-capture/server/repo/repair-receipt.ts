@@ -37,6 +37,7 @@ import { purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { observedParcelOrders } from "../policy/order-finding";
+import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
@@ -227,9 +228,12 @@ export async function readRepairReceipt(
     contentObjectKey: row.contentObjectKey,
     headers: null,
   });
-  const { bodyText, truncated, nextByteOffset } = mailReadContent(content, {
-    byteOffset: continuation?.byteOffset,
-  });
+  const { bodyText, compacted, truncated, nextByteOffset } = mailReadContent(
+    content,
+    {
+      byteOffset: continuation?.byteOffset,
+    },
+  );
   const current = await source();
   if (
     !bodyText ||
@@ -247,7 +251,11 @@ export async function readRepairReceipt(
       : { orderId: request.orderId }),
     emailShortcode,
     checksum: row.checksum,
-    text: bodyText,
+    // Continuations use byte offsets in the original read view.
+    text:
+      compacted || continuation || truncated
+        ? bodyText
+        : receiptText(bodyText, content.bodyHtml),
     truncated,
     ...(nextByteOffset !== null && {
       continuation: { checksum: row.checksum, byteOffset: nextByteOffset },

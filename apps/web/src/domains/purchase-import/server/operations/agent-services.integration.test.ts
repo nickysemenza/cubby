@@ -4363,6 +4363,7 @@ describe("non-agent host service authority", () => {
     marker: string,
     bodyText = "Synthetic private body for SYN-0",
     eventNumber: string | null = "SYN-0",
+    bodyHtml: string | null = null,
   ) {
     await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: partyId,
@@ -4383,7 +4384,7 @@ describe("non-agent host service authority", () => {
       rawChecksum: "e".repeat(64),
       content: {
         bodyText,
-        bodyHtml: null,
+        bodyHtml,
         snippet: null,
       },
     });
@@ -4407,6 +4408,7 @@ describe("non-agent host service authority", () => {
   async function receiptFixture(
     number = "SYN-0",
     body = "Synthetic private body for " + number,
+    html: string | null = null,
   ) {
     const { vendor, account, party, owned, host } = await paperAccount();
     const db = getDb(ctx.db);
@@ -4423,6 +4425,7 @@ describe("non-agent host service authority", () => {
       "receipt",
       body,
       number === "SYN-0" ? number : null,
+      html,
     );
     const [source] = await db
       .update(emailTable)
@@ -4931,6 +4934,22 @@ describe("non-agent host service authority", () => {
       .set({ mailKeysChecksum: null })
       .where(eq(emailTable.id, source.id));
     expect((await read()).isError).toBe(true);
+  });
+
+  it("keeps printed payment and refund evidence after a copied stylesheet in repair reads", async () => {
+    const style = ".row { padding: 5px !important; }\n".repeat(300);
+    const receipt = "Order SYN-0\nPaid $30.00\nRefund $5.00";
+    const { read, direct } = await receiptFixture(
+      "SYN-0",
+      style + receipt,
+      "<style>" + style + "</style><p>Payment notice</p>",
+    );
+    for (const invoke of [read, direct]) {
+      expect((await invoke()).structuredContent).toMatchObject({
+        text: "\n" + receipt,
+        truncated: false,
+      });
+    }
   });
 
   it("limits linked receipt text to the current member, active repair and order window", async () => {
