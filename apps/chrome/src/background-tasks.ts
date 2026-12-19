@@ -1567,7 +1567,7 @@ function canonicalAgentHref(
   return verifiedPageUrl(rawHref);
 }
 
-export function agentLinksFromBundle(
+function agentLinksFromBundle(
   bundle: PageBundle,
   extraDenied: readonly string[],
 ) {
@@ -1715,14 +1715,11 @@ async function observationContent(
   const kind = reviewKind(inspection);
   const fullText = bundle.compactText ?? "";
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
-  const denied = deniedDomains(postState.config?.config);
-  const links = agentLinksFromBundle(bundle, denied);
-  const visibleOrders = pairVisibleOrderLinks(
+  const { links, visibleOrders } = observationNavigation(
+    bundle,
     inspection,
-    links,
     postState,
     safeUrl,
-    denied,
   );
   return {
     kind,
@@ -1738,6 +1735,25 @@ async function observationContent(
     ...(visibleOrders.length ? { visibleOrders } : {}),
     truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
   };
+}
+
+// Keep local diagnostics on the same final link budget and row checks as Pi.
+export function observationNavigation(
+  bundle: PageBundle,
+  inspection: Awaited<ReturnType<typeof inspectBundle>>,
+  postState: ExtensionState,
+  safeUrl: string,
+) {
+  const denied = deniedDomains(postState.config?.config);
+  const links = agentLinksFromBundle(bundle, denied);
+  const visibleOrders = pairVisibleOrderLinks(
+    inspection,
+    links,
+    postState,
+    safeUrl,
+    denied,
+  );
+  return { links, visibleOrders };
 }
 
 function pairVisibleOrderLinks(

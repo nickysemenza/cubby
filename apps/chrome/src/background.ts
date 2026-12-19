@@ -38,7 +38,7 @@ import {
   type StatementDiffResponse,
 } from "./api.ts";
 import {
-  agentLinksFromBundle,
+  observationNavigation,
   buildSeedObservationForTab,
   captureUrlInBackground,
   inspectUrlInBackground,
@@ -67,7 +67,6 @@ import { waitForStableDom } from "./compact-bundle.ts";
 import {
   carrierEligibility,
   orderCheckAccess,
-  deniedDomains,
   hasHostPermission,
   isConfigFresh,
   isCubbyOrigin,
@@ -905,9 +904,11 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     tab.url,
     inspection.kind === "order_list" || inspection.kind === "order",
   );
-  const navigation = agentLinksFromBundle(
+  const { links: navigation, visibleOrders } = observationNavigation(
     bundle,
-    deniedDomains(state.config?.config),
+    inspection,
+    state,
+    bundle.pageUrl,
   );
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
@@ -957,6 +958,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     conflictingOrderIds: inspection.conflictingOrderIds,
     identifiers: inspection.identifiers,
     visibleOrderCount: inspection.visibleOrders.length,
+    linkedOrderCount: visibleOrders.length,
     lineEvidenceCount: inspection.lineEvidence.length,
     compactTextChars: bundle.compactText.length,
     evidenceBlockCount: blocks.length,

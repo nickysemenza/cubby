@@ -283,6 +283,10 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
+  **Order rows with Pi links** compares `linkedOrderCount` with
+  `visibleOrderCount`. It counts distinct rows that retain a navigation
+  reference after filtering and the link limit, including orders whose
+  detail URL uses a different identifier. It does not verify the buyer.
   When the text labels order numbers, `orderReferences` counts distinct
   printed numbers and visible links containing one as a whole path segment
   or query value. Multiple links may refer to one order. For references
