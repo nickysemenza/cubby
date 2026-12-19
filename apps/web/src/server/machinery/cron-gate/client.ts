@@ -14,6 +14,8 @@ import type {
   CronGateStatus,
 } from "./rpc";
 
+export const COORDINATOR_SLOT_POOL = "coordinator";
+
 const CRON_GATE_SINGLETON_NAME = "household";
 const CRON_GATE_LOCATION_HINT = "wnam" as const;
 
