@@ -57,6 +57,7 @@ import {
 } from "~/domains/shipment/server/policy/carrier-notification";
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -1030,6 +1031,7 @@ export async function resolveShipmentPurchaseFromSources(
           and(
             inArray(orderMailEvent.orderMailId, orderMailIds),
             isNull(orderMailEvent.supersededAt),
+            unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
           ),
         )
     : [];

@@ -47,6 +47,7 @@ import {
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
@@ -153,6 +154,8 @@ async function refundTally(
           parseEntityId("ledgerParty", input.ledgerPartyId),
         ),
         eq(orderMailEvent.event, "refunded"),
+        isNull(orderMailEvent.supersededAt),
+        unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
         sql`round(abs(${orderMailEvent.amount}) * 100) = ${refundCents}`,
       ),
     );
