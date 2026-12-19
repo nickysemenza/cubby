@@ -45,5 +45,7 @@ export const corpusCase = z.object({
 });
 
 export const corpusAssets = browserCommandObservation
-  .pick({ tables: true, links: true, images: true })
+  .pick({ tables: true, links: true })
+  // A snapshot can retain a gallery larger than the live command payload.
+  .extend({ images: z.array(browserCommandObservation.shape.images.element) })
   .partial();

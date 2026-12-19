@@ -189,7 +189,13 @@ function CapturedAssets({
   entry: ReturnType<typeof corpusCase.parse>;
 }) {
   const result = corpusAssets.safeParse(entry.observation);
-  if (!result.success) return null;
+  if (!result.success) {
+    return entry.observation ? (
+      <p>
+        Couldn’t display the captured assets. Check the Capture exchange below.
+      </p>
+    ) : null;
+  }
   const { tables = [], images = [], links = [] } = result.data;
   return (
     <>
