@@ -158,10 +158,19 @@ test("order page in Cubby shows gaps and launches Pi investigation with a live R
     await expect(memory).toContainText("PUR-SYN42");
     await expect(memory).toContainText("Example Shop");
     await expect(memory).toContainText("$40.10");
+    await expect(memory).toContainText("Quality checks");
     await expect(memory).toContainText("50% complete");
     await expect(memory).toContainText("Itemized");
-    await expect(memory.locator(".memory-gaps")).toHaveText(
+    await expect(memory.locator(".memory-gaps")).toHaveText([
+      "3 purchase quality gaps",
       "2 items need Product links · 1 missing photo",
+    ]);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
+    ).toHaveAttribute("href", `${harness.mock.origin}/PUR-SYN42`);
+    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
+      "href",
+      "cubby://entity/PUR-SYN42",
     );
     await expect(options.locator("#clipper")).toBeHidden();
     expect(harness.mock.callsTo("context").at(-1)!.body).toMatchObject({
@@ -204,15 +213,28 @@ test("the order card offers Itemize, Review, and Investigate; Save order when Cu
 
     harness.mock.contexts.set(ORDER_URL, {
       purchase: purchase({
+        stage: "captured",
         itemized: false,
         recommendedAction: "itemize",
+        openGapCount: 2,
+        openGaps: ["purchase_itemization", "settlement_reference"],
         unlinkedItemCount: 0,
         missingCoverCount: 0,
       }),
       orderStatus: "unitemized",
     });
     await popupFor(options, order);
-    await expect(memory.locator(".memory-gaps")).toHaveCount(0);
+    await expect(memory.locator(".memory-gaps")).toHaveText([
+      "2 purchase quality gaps: Missing item details, No settlement evidence",
+    ]);
+    await expect(memory.locator(".memory-line-gaps")).toHaveCount(0);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
+    ).toHaveAttribute("href", href);
+    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
+      "href",
+      "cubby://entity/PUR-SYN42",
+    );
     await memory.getByRole("button", { name: "Itemize order" }).click();
     await expect
       .poll(
@@ -267,6 +289,133 @@ test("the order card offers Itemize, Review, and Investigate; Save order when Cu
       orderId: FIRST_ORDER,
     });
     expect(manualSave!.targetPurchaseId).toBeUndefined();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("purchase memory shows quality gaps separately from line/photo gaps and never shows 100% when gaps exist", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const memory = options.locator("#memory");
+    const order = await visit(harness, ORDER_URL);
+    const href = `${harness.mock.origin}/PUR-SYN42`;
+
+    // View-recommended purchase with open quality gaps: shows the reported score,
+    // names known checks with overflow count, and preserves view + App links.
+    harness.mock.contexts.set(ORDER_URL, {
+      purchase: purchase({
+        stage: "itemized",
+        completenessScore: 0.75,
+        openGapCount: 4,
+        openGaps: [
+          "purchase_date",
+          "order_id",
+          "settlement_reference",
+          "stated_total",
+        ],
+        itemized: true,
+        unlinkedItemCount: 0,
+        missingCoverCount: 0,
+        recommendedAction: "view",
+      }),
+      orderStatus: "complete",
+    });
+    await popupFor(options, order);
+    await expect(memory).toContainText("Quality checks");
+    await expect(memory).toContainText("75% complete");
+    await expect(memory).not.toContainText("100% complete");
+    await expect(memory.locator(".meter-fill-warn")).toHaveCount(1);
+    await expect(memory.locator(".meter-fill-pos")).toHaveCount(0);
+    await expect(memory.locator(".memory-gaps")).toHaveText([
+      "4 purchase quality gaps: Missing date, Missing order ID, No settlement evidence, +1 more",
+    ]);
+    await expect(memory.locator(".memory-line-gaps")).toHaveCount(0);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
+    ).toHaveAttribute("href", href);
+    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
+      "href",
+      "cubby://entity/PUR-SYN42",
+    );
+    await expect(
+      memory.getByRole("button", { name: "Check with Pi" }),
+    ).toBeVisible();
+
+    // Unknown check falls back to readable text, line/photo gaps stay separate,
+    // and near-100% scores do not round up to 100% while gaps exist.
+    harness.mock.contexts.set(ORDER_URL, {
+      purchase: purchase({
+        stage: "itemized",
+        completenessScore: 0.996,
+        openGapCount: 1,
+        openGaps: ["future_receipt_check"],
+        itemized: true,
+        unlinkedItemCount: 1,
+        missingCoverCount: 0,
+        recommendedAction: "enrich",
+      }),
+      orderStatus: "needs_enrichment",
+    });
+    await popupFor(options, order);
+    await expect(memory.locator(".meter")).toHaveCount(0);
+    await expect(memory).not.toContainText("100% complete");
+    await expect(memory.locator(".memory-gaps")).toHaveText([
+      "1 purchase quality gap: Future receipt check",
+      "1 item needs a Product link",
+    ]);
+
+    // Line/photo gap alone also prevents showing 100% complete.
+    harness.mock.contexts.set(ORDER_URL, {
+      purchase: purchase({
+        stage: "itemized",
+        completenessScore: 1,
+        openGapCount: 0,
+        openGaps: [],
+        itemized: true,
+        unlinkedItemCount: 1,
+        missingCoverCount: 0,
+        recommendedAction: "enrich",
+      }),
+      orderStatus: "needs_enrichment",
+    });
+    await popupFor(options, order);
+    await expect(memory.locator(".meter")).toHaveCount(0);
+    await expect(memory).not.toContainText("100% complete");
+    await expect(memory.locator(".memory-quality-gaps")).toHaveCount(0);
+    await expect(memory.locator(".memory-line-gaps")).toHaveText(
+      "1 item needs a Product link",
+    );
+
+    // Zero gaps shows 100% complete under Quality checks without implying paid.
+    harness.mock.contexts.set(ORDER_URL, {
+      purchase: purchase({
+        stage: "itemized",
+        completenessScore: 1,
+        openGapCount: 0,
+        openGaps: [],
+        itemized: true,
+        unlinkedItemCount: 0,
+        missingCoverCount: 0,
+        recommendedAction: "view",
+      }),
+      orderStatus: "complete",
+    });
+    await popupFor(options, order);
+    await expect(memory).toContainText("Quality checks");
+    await expect(memory).toContainText("100% complete");
+    await expect(memory).toContainText("Itemized");
+    await expect(memory).not.toContainText("Settled");
+    await expect(memory.locator(".memory-gaps")).toHaveCount(0);
+    await expect(memory.locator(".meter-fill-pos")).toHaveCount(1);
+    await expect(
+      memory.getByRole("link", { name: "Open in Cubby ↗" }),
+    ).toHaveAttribute("href", href);
+    await expect(memory.getByRole("link", { name: "App" })).toHaveAttribute(
+      "href",
+      "cubby://entity/PUR-SYN42",
+    );
   } finally {
     await harness.cleanup();
   }

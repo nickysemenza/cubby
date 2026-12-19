@@ -5,6 +5,8 @@ import {
   browserHistoryProfile,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-repair";
+import type { DataCheckOf } from "@cubby/schemas/data-quality";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 /** The toolbar popup, persistent side panel, and options page. */
 import {
   readEvidenceDocument,
@@ -101,6 +103,26 @@ const STAGE_LABELS: Record<Stage, string> = {
   needs_review: "Needs review",
   captured: "Captured",
 };
+// Keep the popup independent of the full cross-entity check catalog.
+const purchaseCheckLabels: Record<DataCheckOf<"purchase">, string> = {
+  purchase_vendor_account: "Missing vendor account",
+  purchase_date: "Missing date",
+  order_id: "Missing order ID",
+  stated_total: "Missing order total",
+  empty_expenses: "No expense lines",
+  purchase_spending_category_origin: "Review category source",
+  purchase_itemization_expectation: "Check whether items are expected",
+  purchase_itemization: "Missing item details",
+  unpriced_expense: "Missing line price",
+  paperwork_mismatch: "Receipt totals disagree",
+  settlement_reference: "No settlement evidence",
+  cancellation_integrity: "Incomplete cancellation",
+  settlement_mismatch: "Payment total differs",
+  settlement_party_conflict: "Check payment owner",
+  settlement_tender_conflict: "Check payment account",
+  purchase_display_image: "Missing order image",
+};
+const MAX_SHOWN_PURCHASE_GAPS = 3;
 const KIND_LABELS: Record<PageKind, string> = {
   order: "Order",
   order_list: "Orders",
@@ -3197,8 +3219,13 @@ function activityRow(
     text: outcomeLabel(record),
   });
   status.classList.toggle("problem", isProblem(record));
-  if (record.completenessScore != null)
-    status.textContent += ` · ${Math.round(record.completenessScore * (record.completenessScore <= 1 ? 100 : 1))}% complete`;
+  const activityScore = displayCompletenessPercent(
+    record.completenessScore ?? null,
+    (record.openGapCount ?? 0) > 0,
+  );
+  if (activityScore != null) {
+    status.textContent += ` · ${activityScore}% complete`;
+  }
   meta.append(status);
   const grantId = state.config?.config.grant.id;
   const resumeParcel = record.entityShortcode;
@@ -3328,11 +3355,54 @@ function activityRow(
 
 function percent(score: number | null) {
   if (score == null) return null;
-  return Math.round(score <= 1 ? score * 100 : score);
+  return Math.max(
+    0,
+    Math.min(100, Math.round(score <= 1 ? score * 100 : score)),
+  );
+}
+
+function displayCompletenessPercent(score: number | null, hasGaps: boolean) {
+  const value = percent(score);
+  // Line and photo work can remain outside the scored purchase checks.
+  return hasGaps && value === 100 ? null : value;
 }
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
+
+function purchaseCheckLabel(check: string): string {
+  const key = check.trim();
+  if (!key) return "";
+  if (Object.hasOwn(purchaseCheckLabels, key)) {
+    return purchaseCheckLabels[key as DataCheckOf<"purchase">];
+  }
+  return sentenceCase(key);
+}
+
+function purchaseQualityGapSummary(
+  purchase: NonNullable<PageContext["purchase"]>,
+): { count: number; text: string } {
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of purchase.openGaps) {
+    const key = raw.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const label = purchaseCheckLabel(key);
+    if (label) labels.push(label);
+  }
+  const count = Math.max(purchase.openGapCount, labels.length);
+  if (count === 0) return { count: 0, text: "" };
+  const head = plural(count, "purchase quality gap", "purchase quality gaps");
+  if (labels.length === 0) return { count, text: head };
+  const shown = labels.slice(0, MAX_SHOWN_PURCHASE_GAPS);
+  const remaining = count - shown.length;
+  const details =
+    remaining > 0
+      ? `${shown.join(", ")}, +${remaining} more`
+      : shown.join(", ");
+  return { count, text: `${head}: ${details}` };
+}
 
 function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
   return [
@@ -3947,7 +4017,13 @@ function renderPurchaseMemory(
   info: PageInfo,
   purchase: NonNullable<PageContext["purchase"]>,
 ) {
-  const score = percent(purchase.completenessScore);
+  const qualityGaps = purchaseQualityGapSummary(purchase);
+  const linePhotoGaps = purchase.itemized ? gapSummary(purchase) : "";
+  const hasGaps =
+    qualityGaps.count > 0 ||
+    purchase.unlinkedItemCount > 0 ||
+    purchase.missingCoverCount > 0;
+  const score = displayCompletenessPercent(purchase.completenessScore, hasGaps);
   const top = element("div", { className: "memory-top" });
   const badges = element("div", { className: "memory-badges" });
   badges.append(
@@ -3979,9 +4055,9 @@ function renderPurchaseMemory(
   if (score != null) {
     addFact(
       facts,
-      "Completeness",
+      "Quality checks",
       `${score}% complete`,
-      score === 100 ? "pos" : undefined,
+      !hasGaps && score === 100 ? "pos" : undefined,
     );
   }
   if (facts.childElementCount > 0) memory.append(facts);
@@ -3989,16 +4065,29 @@ function renderPurchaseMemory(
   if (score != null) {
     const meter = element("div", { className: "meter" });
     const fill = element("div", {
-      className: score >= 95 ? "meter-fill-pos" : "meter-fill-warn",
+      className: !hasGaps && score >= 95 ? "meter-fill-pos" : "meter-fill-warn",
     });
     fill.style.width = `${Math.max(4, Math.min(100, score))}%`;
     meter.append(fill);
     memory.append(meter);
   }
 
-  const gaps = purchase.itemized ? gapSummary(purchase) : "";
-  if (gaps)
-    memory.append(element("p", { className: "memory-gaps", text: gaps }));
+  if (qualityGaps.text) {
+    memory.append(
+      element("p", {
+        className: "memory-gaps memory-quality-gaps",
+        text: qualityGaps.text,
+      }),
+    );
+  }
+  if (linePhotoGaps) {
+    memory.append(
+      element("p", {
+        className: "memory-gaps memory-line-gaps",
+        text: linePhotoGaps,
+      }),
+    );
+  }
 
   const { actions, linksPurchaseDirectly } = buildPurchaseActions(
     origin,
