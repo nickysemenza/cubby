@@ -1298,6 +1298,7 @@ export async function inspectUrlInBackground<
               guarded.tabId,
               documentId,
               href,
+              grantAllowsRead,
             );
             if (!archiveFile)
               return {
