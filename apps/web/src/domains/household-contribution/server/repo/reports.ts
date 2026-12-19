@@ -28,6 +28,7 @@ import {
   TRANSFER_WINDOW_DAYS,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { loadProjectSubtreeIds } from "~/domains/project/server/repo/subtree";
+import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -96,6 +97,7 @@ type ExpenseFact = {
   date: string | null;
   costCents: string | null;
   future: boolean;
+  unpricedAccountedFor: boolean;
 };
 
 async function loadExpenseFacts(
@@ -108,7 +110,45 @@ async function loadExpenseFacts(
       ${expense.shortcode} AS shortcode,
       ${expense.date}::text AS date,
       ${scope.projectIds ? sql`derived_cost."costCents"::text` : sql`${expense.cost}::text`} AS "costCents",
-      ${expense.future} AS future
+      ${expense.future} AS future,
+      CASE
+        WHEN ${expense.cost} IS NULL THEN (
+          ${unpricedForeignExpenseSql({
+            id: sql`${expense.id}`,
+            purchaseId: sql`${expense.purchaseId}`,
+            lineKind: sql`${expense.lineKind}`,
+            cost: sql`${expense.cost}`,
+          })}
+          OR (
+            ${expense.purchaseId} IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ${purchase} p
+              WHERE p.id = ${expense.purchaseId}
+                AND ${notDeleted("p")}
+                AND p."statedTotalMinor" IS NOT NULL
+                AND (
+                  p."statedTotalMinor" = 0
+                  OR EXISTS (
+                    SELECT 1
+                    FROM ${expense} sib
+                    WHERE sib."purchaseId" = p.id
+                      AND ${notDeleted("sib")}
+                      AND sib."costMinor" IS NOT NULL
+                  )
+                )
+                AND (
+                  SELECT coalesce(sum(sib."costMinor"), 0)
+                  FROM ${expense} sib
+                  WHERE sib."purchaseId" = p.id
+                    AND ${notDeleted("sib")}
+                    AND sib."costMinor" IS NOT NULL
+                ) = p."statedTotalMinor"
+            )
+          )
+        )
+        ELSE false
+      END AS "unpricedAccountedFor"
     FROM ${expense}
     ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds })}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
     WHERE ${and(
@@ -532,7 +572,7 @@ export async function householdContributionLedger(
     ),
   );
   const unpricedGaps: Gap[] = expenseFacts
-    .filter((row) => row.costCents === null)
+    .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
     .map((row) => ({
       code: "unpriced_expense",
       targetIds: [parseShortcodeFor("expense", row.shortcode)],
@@ -633,7 +673,7 @@ export async function projectContribution(
   const gaps: Gap[] = newestGapsFirst([
     ...attributionGaps(allocations, factDates(facts)),
     ...facts
-      .filter((row) => row.costCents === null)
+      .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
       .map((row) => ({
         code: "unpriced_expense" as const,
         targetIds: [parseShortcodeFor("expense", row.shortcode)],

@@ -27,6 +27,7 @@ import {
   financialTransactionAllocation,
   ledgerTransfer,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -269,6 +270,7 @@ export async function writeTransferEvents(
   const detach: MoneyPatch[] = [];
   const attach: MoneyPatch[] = [];
   const audits: AuditEntryInput[] = [];
+  const detachedPairs: Array<{ subject: string; other: string }> = [];
   for (const { current, values, legs } of edits) {
     const entries = Object.entries(values).filter(
       ([, value]) => value !== undefined,
@@ -297,13 +299,28 @@ export async function writeTransferEvents(
 
     const next = new Set(legs.admitted.map((leg) => leg.id));
     const existing = new Set(legs.existing.map((leg) => leg.id));
+    const detachedLegs: BankRow[] = [];
     for (const leg of legs.existing) {
       if (next.has(leg.id)) continue;
+      detachedLegs.push(leg);
       detach.push({
         id: leg.id,
         values: { ledgerTransferId: null, updatedAt: now },
       });
       audits.push(attachmentAudit(leg, null));
+    }
+    // Remember when a leg is explicitly removed from a transfer so automatic
+    // one-sided transfer completion does not silently re-attach it later.
+    for (const removed of detachedLegs) {
+      for (const kept of legs.admitted) {
+        if (removed.id === kept.id) continue;
+        if (removed.amount > 0n === kept.amount > 0n) continue;
+        const [subject, other] = [
+          `financialTransaction:${removed.id}`,
+          `financialTransaction:${kept.id}`,
+        ].sort();
+        detachedPairs.push({ subject: subject!, other: other! });
+      }
     }
     for (const leg of legs.admitted) {
       if (existing.has(leg.id)) continue;
@@ -323,6 +340,27 @@ export async function writeTransferEvents(
     await q.execute(moneyPatchSql(financialTransaction, detach));
   if (attach.length)
     await q.execute(moneyPatchSql(financialTransaction, attach));
+  if (detachedPairs.length) {
+    const actorKind: "system" | "agent" | "member" =
+      actor.channel === "system"
+        ? "system"
+        : actor.agentId
+          ? "agent"
+          : "member";
+    await q.insert(decision).values(
+      detachedPairs.map(({ subject, other }) => ({
+        channel: "identity" as const,
+        subject,
+        slot: other,
+        field: other,
+        kind: "distinct" as const,
+        value: other,
+        other,
+        actorKind,
+        actorId: actor.agentId ?? actor.userId ?? null,
+      })),
+    );
+  }
   await logAuditEntries(db, actor, audits);
   if (attach.length)
     await dismissNeedsYouByDedupeKeys(

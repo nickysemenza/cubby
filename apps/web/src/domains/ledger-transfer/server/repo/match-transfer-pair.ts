@@ -4,7 +4,18 @@ import {
   type LedgerTransferId,
 } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
-import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+} from "drizzle-orm";
 
 import {
   isTransferPairKind,
@@ -140,13 +151,325 @@ export function pickFungibleTransferLeg<T extends { id: string }>(
   )[0]?.leg;
 }
 
+async function completeOneSidedTransfer(
+  tx: Database,
+  input: {
+    anchor: typeof financialTransaction.$inferSelect;
+    anchorDate: string;
+    actor: ActorContext;
+  },
+): Promise<MatchTransferPairResult> {
+  const q = repositoryQueries(tx);
+  const { anchor, anchorDate, actor } = input;
+  const [anchorAccount] = await q
+    .select()
+    .from(financialAccount)
+    .where(
+      and(
+        eq(financialAccount.id, anchor.accountId),
+        notDeleted(financialAccount),
+      ),
+    )
+    .limit(1);
+  if (!anchorAccount?.ledgerPartyId) {
+    return { kind: "noop", reason: "no_eligible_candidate" };
+  }
+
+  const absAmount = anchor.amount < 0n ? -anchor.amount : anchor.amount;
+  const oppositeAmount = -anchor.amount;
+  const isOutflow = anchor.amount > 0n;
+  const transferMinDate = shiftPlainDate(anchorDate, -30);
+  const transferMaxDate = shiftPlainDate(anchorDate, 30);
+
+  const candidateTransfers = await q
+    .select()
+    .from(ledgerTransfer)
+    .where(
+      and(
+        notDeleted(ledgerTransfer),
+        eq(ledgerTransfer.amount, absAmount),
+        gte(ledgerTransfer.date, transferMinDate),
+        lte(ledgerTransfer.date, transferMaxDate),
+        isOutflow
+          ? eq(ledgerTransfer.fromPartyId, anchorAccount.ledgerPartyId)
+          : eq(ledgerTransfer.toPartyId, anchorAccount.ledgerPartyId),
+      ),
+    );
+  if (candidateTransfers.length === 0) {
+    return { kind: "noop", reason: "no_eligible_candidate" };
+  }
+
+  const transferIds = candidateTransfers.map((t) => t.id);
+  const linkedLegs = await q
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        inArray(financialTransaction.ledgerTransferId, transferIds),
+      ),
+    );
+
+  const legsByTransfer = new Map<
+    string,
+    (typeof financialTransaction.$inferSelect)[]
+  >();
+  for (const leg of linkedLegs) {
+    if (!leg.ledgerTransferId) continue;
+    const list = legsByTransfer.get(leg.ledgerTransferId);
+    if (list) list.push(leg);
+    else legsByTransfer.set(leg.ledgerTransferId, [leg]);
+  }
+
+  const oneLegPairs = candidateTransfers.flatMap((transfer) => {
+    const legs = legsByTransfer.get(transfer.id);
+    if (!legs || legs.length !== 1) return [];
+    const existingLeg = legs[0]!;
+    if (
+      existingLeg.id === anchor.id ||
+      existingLeg.accountId === anchor.accountId ||
+      existingLeg.amount !== oppositeAmount ||
+      existingLeg.kind !== anchor.kind ||
+      !["observed", "pending", "posted"].includes(existingLeg.status)
+    ) {
+      return [];
+    }
+    const existingDate = txDate(existingLeg) ?? transfer.date;
+    if (
+      Math.abs(plainDateDaysBetween(anchorDate, existingDate)) >
+      TRANSFER_WINDOW_DAYS
+    ) {
+      return [];
+    }
+    return [{ transfer, existingLeg, existingDate }];
+  });
+
+  if (oneLegPairs.length === 0) {
+    return { kind: "noop", reason: "no_eligible_candidate" };
+  }
+
+  const existingLegIds = oneLegPairs.map((p) => p.existingLeg.id);
+  const existingAccountIds = [
+    ...new Set(oneLegPairs.map((p) => p.existingLeg.accountId)),
+  ];
+  const [existingAccounts, distinctDecisions] = await Promise.all([
+    q
+      .select()
+      .from(financialAccount)
+      .where(
+        and(
+          inArray(financialAccount.id, existingAccountIds),
+          notDeleted(financialAccount),
+        ),
+      ),
+    q
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "identity"),
+          or(
+            eq(decision.subject, `transferPair:${anchor.id}`),
+            eq(decision.subject, `financialTransaction:${anchor.id}`),
+            eq(decision.other, `financialTransaction:${anchor.id}`),
+            inArray(
+              decision.subject,
+              existingLegIds.flatMap((cid) => [
+                `transferPair:${cid}`,
+                `financialTransaction:${cid}`,
+              ]),
+            ),
+            inArray(
+              decision.other,
+              existingLegIds.map((cid) => `financialTransaction:${cid}`),
+            ),
+          ),
+        ),
+      )
+      .orderBy(desc(decision.at), desc(decision.id)),
+  ]);
+
+  const existingAccountById = new Map(existingAccounts.map((a) => [a.id, a]));
+  const isDistinctPair = (outflowId: string, inflowId: string): boolean => {
+    const legacySubject = `transferPair:${outflowId}`;
+    const outSubject = `financialTransaction:${outflowId}`;
+    const inSubject = `financialTransaction:${inflowId}`;
+    const latest = distinctDecisions.find(
+      (d) =>
+        (d.subject === legacySubject && d.field === inSubject) ||
+        (d.subject === outSubject &&
+          (d.other === inSubject || d.field === inSubject)) ||
+        (d.subject === inSubject &&
+          (d.other === outSubject || d.field === outSubject)),
+    );
+    return latest?.kind === "distinct";
+  };
+
+  const eligiblePairs = oneLegPairs.filter(({ existingLeg }) => {
+    const existingAccount = existingAccountById.get(existingLeg.accountId);
+    if (!existingAccount) return false;
+    const outflow = isOutflow ? anchor : existingLeg;
+    const inflow = isOutflow ? existingLeg : anchor;
+    if (isDistinctPair(outflow.id, inflow.id)) return false;
+    if (anchor.kind === "credit_card_payment") {
+      const inflowAccount = isOutflow ? existingAccount : anchorAccount;
+      if (inflowAccount.identity.kind !== "credit_card") return false;
+    }
+    return true;
+  });
+
+  if (eligiblePairs.length === 0) {
+    return { kind: "noop", reason: "no_eligible_candidate" };
+  }
+  if (eligiblePairs.length > 1) {
+    return { kind: "noop", reason: "ambiguous_one_sided_transfer" };
+  }
+
+  const {
+    transfer: targetTransfer,
+    existingLeg,
+    existingDate,
+  } = eligiblePairs[0]!;
+
+  // Guard against competing unlinked legs on the same party's accounts within
+  // the window (for example, a retried transfer where one outflow was returned).
+  const partyAccounts = await q
+    .select({ id: financialAccount.id })
+    .from(financialAccount)
+    .where(
+      and(
+        eq(financialAccount.ledgerPartyId, anchorAccount.ledgerPartyId),
+        notDeleted(financialAccount),
+      ),
+    );
+  const partyAccountIds = partyAccounts
+    .map((a) => a.id)
+    .filter((accId) => accId !== existingLeg.accountId);
+  if (partyAccountIds.length > 0) {
+    const peerMinDate = shiftPlainDate(existingDate, -TRANSFER_WINDOW_DAYS);
+    const peerMaxDate = shiftPlainDate(existingDate, TRANSFER_WINDOW_DAYS);
+    const competingRaw = await q
+      .select()
+      .from(financialTransaction)
+      .where(
+        and(
+          notDeleted(financialTransaction),
+          ne(financialTransaction.id, anchor.id),
+          inArray(financialTransaction.accountId, partyAccountIds),
+          eq(financialTransaction.kind, anchor.kind),
+          eq(financialTransaction.status, "posted"),
+          eq(financialTransaction.amount, anchor.amount),
+          isNull(financialTransaction.ledgerTransferId),
+          or(
+            and(
+              gte(financialTransaction.transactionDate, peerMinDate),
+              lte(financialTransaction.transactionDate, peerMaxDate),
+            ),
+            and(
+              isNull(financialTransaction.transactionDate),
+              isNotNull(financialTransaction.postedDate),
+              gte(financialTransaction.postedDate, peerMinDate),
+              lte(financialTransaction.postedDate, peerMaxDate),
+            ),
+          ),
+        ),
+      );
+    if (competingRaw.length > 0) {
+      const competingIds = competingRaw.map((c) => c.id);
+      const competingCodes = competingRaw.map((c) => c.shortcode);
+      const [competingAllocs, competingBooked] = await Promise.all([
+        q
+          .select({
+            transactionId: financialTransactionAllocation.transactionId,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              inArray(
+                financialTransactionAllocation.transactionId,
+                competingIds,
+              ),
+              isNull(financialTransactionAllocation.deletedAt),
+            ),
+          ),
+        q
+          .select({ code: expense.bookingTransactionCode })
+          .from(expense)
+          .where(
+            and(
+              inArray(expense.bookingTransactionCode, competingCodes),
+              notDeleted(expense),
+            ),
+          ),
+      ]);
+      const allocSet = new Set(competingAllocs.map((a) => a.transactionId));
+      const bookedSet = new Set(competingBooked.map((b) => b.code));
+      const hasCompetingPeer = competingRaw.some((c) => {
+        if (allocSet.has(c.id) || bookedSet.has(c.shortcode)) return false;
+        const peerOutflowId = isOutflow ? c.id : existingLeg.id;
+        const peerInflowId = isOutflow ? existingLeg.id : c.id;
+        return !isDistinctPair(peerOutflowId, peerInflowId);
+      });
+      if (hasCompetingPeer) {
+        return { kind: "noop", reason: "ambiguous_one_sided_transfer" };
+      }
+    }
+  }
+
+  const anchorChanges = await linkTransferLegs(tx, targetTransfer.id, [anchor]);
+  const promotable = new Set<string>(PROMOTABLE_PROOF_TIERS);
+  const existingPromoted = promotable.has(existingLeg.proofTier);
+  if (existingPromoted) {
+    await q
+      .update(financialTransaction)
+      .set({ proofTier: "proven", updatedAt: new Date() })
+      .where(eq(financialTransaction.id, existingLeg.id));
+  }
+
+  const outflow = isOutflow ? anchor : existingLeg;
+  const inflow = isOutflow ? existingLeg : anchor;
+
+  await Promise.all([
+    logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: anchor.id,
+      action: "update",
+      changes: anchorChanges.get(anchor.id)!,
+    }),
+    ...(existingPromoted
+      ? [
+          logAuditEntry(tx, actor, {
+            entityKind: "financialTransaction",
+            entityId: existingLeg.id,
+            action: "update",
+            changes: {
+              proofTier: { from: existingLeg.proofTier, to: "proven" },
+            },
+          }),
+        ]
+      : []),
+    dismissNeedsYouForRecord(tx, "financialTransaction", anchor.id),
+    dismissNeedsYouForRecord(tx, "financialTransaction", existingLeg.id),
+  ]);
+
+  return {
+    kind: "matched",
+    transferId: targetTransfer.id,
+    transferShortcode: targetTransfer.shortcode,
+    outflowId: outflow.id,
+    inflowId: inflow.id,
+  };
+}
+
 /**
  * Direct transactional replacement for `transferPair` reconciler (ADR 0036).
  * Matches opposite-sign posted transfer/card-payment legs under the money
  * lock: the anchor pairs with its `pickFungibleTransferLeg` among the
  * eligible legs, creating a `LedgerTransfer`, linking both legs, writing
- * `AuditLog` rows and dismissing any open question on either leg. Pairs a
- * member marked distinct are never eligible.
+ * `AuditLog` rows and dismissing any open question on either leg. When no
+ * unlinked opposite leg matches, uniquely completes an existing one-sided
+ * `LedgerTransfer` whose missing leg matches the anchor. Pairs a member marked
+ * distinct are never eligible.
  */
 export async function matchTransferPair(
   db: Database,
@@ -237,7 +560,7 @@ export async function matchTransferPair(
       );
 
     if (rawCandidates.length === 0) {
-      return { kind: "noop", reason: "no_opposite_candidate" };
+      return completeOneSidedTransfer(tx, { anchor, anchorDate, actor });
     }
 
     const candidateIds = rawCandidates.map((c) => c.id);
@@ -383,7 +706,29 @@ export async function matchTransferPair(
     });
 
     if (eligible.length === 0) {
-      return { kind: "noop", reason: "no_eligible_candidate" };
+      // Do not steal the anchor onto an existing one-sided transfer when an
+      // unlinked opposite-sign leg (for example, on a brokerage "other" account
+      // or another party's account) is already waiting in the window.
+      const hasCompetingUnlinkedOpposite = rawCandidates.some((other) => {
+        const otherDate = txDate(other);
+        if (!otherDate) return false;
+        if (
+          Math.abs(plainDateDaysBetween(anchorDate, otherDate)) >
+          TRANSFER_WINDOW_DAYS
+        ) {
+          return false;
+        }
+        if (allocatedIds.has(other.id) || bookedCodes.has(other.shortcode)) {
+          return false;
+        }
+        const outflow = anchor.amount > 0n ? anchor : other;
+        const inflow = anchor.amount < 0n ? anchor : other;
+        return !isDistinctPair(outflow.id, inflow.id);
+      });
+      if (hasCompetingUnlinkedOpposite) {
+        return { kind: "noop", reason: "ambiguous_one_sided_transfer" };
+      }
+      return completeOneSidedTransfer(tx, { anchor, anchorDate, actor });
     }
 
     const other = pickFungibleTransferLeg(
