@@ -226,7 +226,7 @@ const GROUP_OPTIONS: readonly LocalGroupOption<GapRow>[] = [
 
 const rowKey = (row: GapRow) => row.key;
 
-/** The household ledger's gap worklist: one row per record, grouped by issue. */
+/** A contribution report's gap worklist: one row per record, grouped by issue. */
 export function ContributionGapsTable({
   gaps,
 }: {
