@@ -19,6 +19,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
+import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
   collectBranchIds,
@@ -274,7 +275,9 @@ export function LocationCategoryMatrix() {
   const [metricMode, setMetricMode] = useState<MetricMode>("entries");
   const [search, setSearch] = useState("");
   const [onlyWithStock, setOnlyWithStock] = useState(true);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [expandedOverrides, setExpandedOverrides] = useState<
+    Map<string, boolean>
+  >(() => new Map());
   const [selection, setSelection] = useState<RelationalMatrixSelection | null>(
     null,
   );
@@ -335,6 +338,24 @@ export function LocationCategoryMatrix() {
   );
 
   const branchIds = useMemo(() => collectBranchIds(treeNodes), [treeNodes]);
+  const defaultExpandedIds = useMemo(
+    () =>
+      new Set(
+        treeNodes
+          .filter((node) => node.parentId == null)
+          .map((node) => node.id),
+      ),
+    [treeNodes],
+  );
+  const expandedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const id of branchIds) {
+      if (expandedOverrides.get(id) ?? defaultExpandedIds.has(id)) {
+        next.add(id);
+      }
+    }
+    return next;
+  }, [branchIds, expandedOverrides, defaultExpandedIds]);
   const allExpanded =
     branchIds.length > 0 && branchIds.every((id) => expandedIds.has(id));
 
@@ -343,6 +364,7 @@ export function LocationCategoryMatrix() {
     () =>
       flattenMatrixTree(treeNodes, {
         expandedIds,
+        expandMatchingAncestors: queryTerm.length > 0,
         predicate:
           queryTerm.length > 0 || onlyWithStock
             ? (node) => {
@@ -444,7 +466,7 @@ export function LocationCategoryMatrix() {
           const metric = rollup.columnTotals.get(columnKey);
           if (!metric || metric.entries === 0) return null;
           return metricMode === "valuation"
-            ? formatCurrency(metric.valuationCents / 100, 0)
+            ? formatCompactMatrixCurrency(metric.valuationCents / 100)
             : formatCount(metric.entries);
         },
       },
@@ -517,7 +539,9 @@ export function LocationCategoryMatrix() {
             allExpanded={allExpanded}
             hasExpandable={branchIds.length > 0}
             onToggleAll={() =>
-              setExpandedIds(allExpanded ? new Set() : new Set(branchIds))
+              setExpandedOverrides(
+                new Map(branchIds.map((id) => [id, !allExpanded])),
+              )
             }
           />
         </div>
@@ -579,10 +603,11 @@ export function LocationCategoryMatrix() {
               </span>
             )}
             onToggleRowExpand={(id) =>
-              setExpandedIds((current) => {
-                const next = new Set(current);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
+              setExpandedOverrides((current) => {
+                const next = new Map(current);
+                const currentlyExpanded =
+                  current.get(id) ?? defaultExpandedIds.has(id);
+                next.set(id, !currentlyExpanded);
                 return next;
               })
             }
@@ -597,28 +622,45 @@ export function LocationCategoryMatrix() {
             getCell={(row, col) => {
               const metric = rollup.splitsByLocation.get(row.id)?.get(col.key);
               if (!metric || metric.entries === 0) return null;
+              const isUnvaluedOnly =
+                metricMode === "valuation" && metric.valuationCents <= 0;
               const label =
                 metricMode === "valuation"
-                  ? metric.valuationCents > 0
-                    ? formatCurrency(metric.valuationCents / 100, 0)
-                    : `${formatCount(metric.entries)} unvalued`
+                  ? isUnvaluedOnly
+                    ? "—"
+                    : formatCompactMatrixCurrency(metric.valuationCents / 100)
+                  : formatCount(metric.entries);
+              const exportText =
+                metricMode === "valuation"
+                  ? isUnvaluedOnly
+                    ? `${formatCount(metric.entries)} unvalued`
+                    : formatCurrency(metric.valuationCents / 100, 0)
                   : formatCount(metric.entries);
               const numericValue =
                 metricMode === "valuation"
                   ? metric.valuationCents / 100
                   : metric.entries;
-              const bucket = col.data.isUncategorized
-                ? undefined
-                : metricMode === "valuation"
-                  ? heatBucket(metric.valuationCents, rollup.maxValuationCents)
-                  : heatBucket(metric.entries, rollup.maxEntries);
+              const bucket =
+                col.data.isUncategorized || isUnvaluedOnly
+                  ? undefined
+                  : metricMode === "valuation"
+                    ? heatBucket(
+                        metric.valuationCents,
+                        rollup.maxValuationCents,
+                      )
+                    : heatBucket(metric.entries, rollup.maxEntries);
               return {
                 content: label,
+                exportText,
                 numericValue,
-                tone: col.data.isUncategorized ? "warning" : undefined,
+                tone: col.data.isUncategorized
+                  ? "warning"
+                  : isUnvaluedOnly
+                    ? "muted"
+                    : undefined,
                 heatBucket: bucket,
                 title: `${row.data.name} × ${col.data.name}: ${formatCount(metric.entries)} entries · ${formatCurrency(metric.valuationCents / 100, 2, { fixedCents: true })}${metric.unvalued > 0 ? ` (${formatCount(metric.unvalued)} unvalued)` : ""}`,
-                ariaLabel: `${row.data.name} in ${col.data.name}: ${label}`,
+                ariaLabel: `${row.data.name} in ${col.data.name}: ${exportText}`,
               };
             }}
             selection={selection}

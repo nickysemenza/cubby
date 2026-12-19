@@ -26,6 +26,12 @@ export interface FlattenMatrixTreeOptions<T> {
   forceExpandAll?: boolean;
   /** Optional filter predicate; matching descendants retain their ancestors. */
   predicate?: (node: MatrixTreeNode<T>) => boolean;
+  /**
+   * Auto-expand ancestor chains of matching rows when `predicate` is set.
+   * Defaults to `true` for text search; set `false` for standing scope filters
+   * (such as "only with stock/spend") so users can still collapse branches.
+   */
+  expandMatchingAncestors?: boolean;
   /** Sibling comparator within each parent. */
   compare?: (a: MatrixTreeNode<T>, b: MatrixTreeNode<T>) => number;
 }
@@ -38,7 +44,13 @@ export function flattenMatrixTree<T>(
   nodes: readonly MatrixTreeNode<T>[],
   options: FlattenMatrixTreeOptions<T>,
 ): FlattenedMatrixRow<T>[] {
-  const { expandedIds, forceExpandAll = false, predicate, compare } = options;
+  const {
+    expandedIds,
+    forceExpandAll = false,
+    predicate,
+    expandMatchingAncestors = true,
+    compare,
+  } = options;
   const byId = new Map<string, MatrixTreeNode<T>>();
   for (const node of nodes) {
     byId.set(node.id, node);
@@ -81,7 +93,9 @@ export function flattenMatrixTree<T>(
         const parent = byId.get(parentId);
         if (!parent) break;
         visible.add(parent.id);
-        expandForFilter.add(parent.id);
+        if (expandMatchingAncestors) {
+          expandForFilter.add(parent.id);
+        }
         parentId = parent.parentId;
       }
     }

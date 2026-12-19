@@ -24,6 +24,7 @@ import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
+import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
   collectBranchIds,
@@ -260,7 +261,9 @@ function ProjectMatrixWorkspace() {
   const [search, setSearch] = useState("");
   const [onlyWithSpend, setOnlyWithSpend] = useState(true);
   const [showAllColumns, setShowAllColumns] = useState(false);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [expandedOverrides, setExpandedOverrides] = useState<
+    Map<string, boolean>
+  >(() => new Map());
   const [selection, setSelection] = useState<RelationalMatrixSelection | null>(
     null,
   );
@@ -331,6 +334,24 @@ function ProjectMatrixWorkspace() {
   );
 
   const branchIds = useMemo(() => collectBranchIds(treeNodes), [treeNodes]);
+  const defaultExpandedIds = useMemo(
+    () =>
+      new Set(
+        treeNodes
+          .filter((node) => node.parentId == null)
+          .map((node) => node.id),
+      ),
+    [treeNodes],
+  );
+  const expandedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const id of branchIds) {
+      if (expandedOverrides.get(id) ?? defaultExpandedIds.has(id)) {
+        next.add(id);
+      }
+    }
+    return next;
+  }, [branchIds, expandedOverrides, defaultExpandedIds]);
   const allExpanded =
     branchIds.length > 0 && branchIds.every((id) => expandedIds.has(id));
 
@@ -339,6 +360,7 @@ function ProjectMatrixWorkspace() {
     () =>
       flattenMatrixTree(treeNodes, {
         expandedIds,
+        expandMatchingAncestors: queryTerm.length > 0,
         predicate:
           queryTerm.length > 0 || onlyWithSpend
             ? (node) => {
@@ -461,7 +483,7 @@ function ProjectMatrixWorkspace() {
           if (!metric || (metric.netCents === 0 && metric.count === 0)) {
             return null;
           }
-          return formatCurrency(metric.netCents / 100, 0);
+          return formatCompactMatrixCurrency(metric.netCents / 100);
         },
       },
     ];
@@ -525,7 +547,9 @@ function ProjectMatrixWorkspace() {
           allExpanded={allExpanded}
           hasExpandable={branchIds.length > 0}
           onToggleAll={() =>
-            setExpandedIds(allExpanded ? new Set() : new Set(branchIds))
+            setExpandedOverrides(
+              new Map(branchIds.map((id) => [id, !allExpanded])),
+            )
           }
         />
       </div>
@@ -611,10 +635,11 @@ function ProjectMatrixWorkspace() {
             );
           }}
           onToggleRowExpand={(id) =>
-            setExpandedIds((current) => {
-              const next = new Set(current);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
+            setExpandedOverrides((current) => {
+              const next = new Map(current);
+              const currentlyExpanded =
+                current.get(id) ?? defaultExpandedIds.has(id);
+              next.set(id, !currentlyExpanded);
               return next;
             })
           }
@@ -633,17 +658,21 @@ function ProjectMatrixWorkspace() {
             if (!metric || (metric.netCents === 0 && metric.count === 0)) {
               return null;
             }
-            const amountLabel = formatCurrency(metric.netCents / 100, 0);
+            const compactLabel = formatCompactMatrixCurrency(
+              metric.netCents / 100,
+            );
+            const fullLabel = formatCurrency(metric.netCents / 100, 0);
             const bucket = col.data.isUnassigned
               ? undefined
               : heatBucket(Math.abs(metric.netCents), rollup.maxAbsCellCents);
             return {
-              content: amountLabel,
+              content: compactLabel,
+              exportText: fullLabel,
               numericValue: metric.netCents / 100,
               tone: col.data.isUnassigned ? "warning" : undefined,
               heatBucket: bucket,
               title: `${row.data.name} × ${col.data.label}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses)`,
-              ariaLabel: `${row.data.name} in ${col.data.label}: ${amountLabel}`,
+              ariaLabel: `${row.data.name} in ${col.data.label}: ${fullLabel}`,
             };
           }}
           selection={selection}

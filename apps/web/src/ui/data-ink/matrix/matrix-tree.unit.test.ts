@@ -47,6 +47,29 @@ describe("flattenMatrixTree", () => {
     ]);
   });
 
+  it("keeps branches collapsible when expandMatchingAncestors is false", () => {
+    const collapsed = flattenMatrixTree(SAMPLE, {
+      expandedIds: new Set(),
+      predicate: (node) => Boolean(node.data.flagged),
+      expandMatchingAncestors: false,
+    });
+    expect(
+      collapsed.map((r) => [r.id, r.depth, r.hasChildren, r.expanded]),
+    ).toEqual([["food", 0, true, false]]);
+
+    const expanded = flattenMatrixTree(SAMPLE, {
+      expandedIds: new Set(["food"]),
+      predicate: (node) => Boolean(node.data.flagged),
+      expandMatchingAncestors: false,
+    });
+    expect(
+      expanded.map((r) => [r.id, r.depth, r.hasChildren, r.expanded]),
+    ).toEqual([
+      ["food", 0, true, true],
+      ["produce", 1, true, false],
+    ]);
+  });
+
   it("sorts siblings deterministically with compare", () => {
     const rows = flattenMatrixTree(SAMPLE, {
       expandedIds: new Set(["food", "produce", "tools"]),

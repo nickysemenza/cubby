@@ -63,6 +63,7 @@ const CELL_TONE_CLASSES: Record<RelationalMatrixCellTone, string> = {
 };
 
 const ANGLED_COLUMN_THRESHOLD = 6;
+const ANGLED_COL_WIDTH_REM = 2.75;
 const LEADING_COL_WIDTH_REM = 4.25;
 
 export interface RelationalMatrixColumn<C> extends CrossTabColumn<C> {
@@ -450,12 +451,12 @@ function MatrixHeader<R, C>({
                 }
                 onMouseEnter={() => onHoverCol(column.key)}
                 onMouseLeave={() => onHoverCol(null)}
-                className="relative h-28 w-16 min-w-16 p-0 align-bottom font-medium"
+                className="relative h-24 w-11 min-w-11 p-0 align-bottom font-medium"
               >
                 <div
                   aria-hidden="true"
                   className={cn(
-                    "pointer-events-none absolute bottom-0 left-0 h-28 w-full origin-bottom-left -skew-x-45 border-t border-l border-border bg-well/80 transition-colors duration-(--brand-motion-fast)",
+                    "pointer-events-none absolute bottom-0 left-0 h-24 w-full origin-bottom-left -skew-x-45 border-t border-l border-border bg-well/80 transition-colors duration-(--brand-motion-fast)",
                     colIdx === columns.length - 1 && "border-r",
                     isHovered && "bg-fill-2",
                     colSelected && "border-l-ring bg-fill-3",
@@ -470,7 +471,7 @@ function MatrixHeader<R, C>({
                   >
                     <span
                       className={cn(
-                        "pointer-events-none absolute bottom-2 left-8.5 inline-flex max-w-36 origin-bottom-left -rotate-45 items-center gap-1 truncate text-xs whitespace-nowrap",
+                        "pointer-events-none absolute bottom-1.5 left-6.5 inline-flex max-w-32 origin-bottom-left -rotate-45 items-center gap-1 truncate text-2xs whitespace-nowrap",
                         colSelected
                           ? "font-semibold text-foreground-strong"
                           : "text-foreground",
@@ -485,7 +486,7 @@ function MatrixHeader<R, C>({
                     </span>
                   </button>
                 ) : (
-                  <span className="pointer-events-none absolute bottom-2 left-8.5 z-10 inline-flex max-w-36 origin-bottom-left -rotate-45 items-center gap-1 truncate text-xs whitespace-nowrap">
+                  <span className="pointer-events-none absolute bottom-1.5 left-6.5 z-10 inline-flex max-w-32 origin-bottom-left -rotate-45 items-center gap-1 truncate text-2xs whitespace-nowrap">
                     {renderColumnHeader(column)}
                   </span>
                 )}
@@ -557,9 +558,14 @@ function MatrixHeader<R, C>({
               key={run.columns[0]?.key ?? run.groupKey}
               scope="colgroup"
               colSpan={run.columns.length}
-              className="border-l border-hairline-strong bg-well px-2 py-1 text-left text-2xs font-medium text-muted-foreground"
+              className="border-l border-hairline-strong bg-well px-1 py-1 text-left text-2xs font-medium text-muted-foreground"
             >
-              <span className="block truncate">
+              <span
+                style={{
+                  maxWidth: `${Math.max(2, run.columns.length * ANGLED_COL_WIDTH_REM - 0.5)}rem`,
+                }}
+                className="block truncate"
+              >
                 {run.groupKey === undefined
                   ? null
                   : renderGroupHeader(run.groupKey, run.columns)}
@@ -882,7 +888,7 @@ export function RelationalMatrix<R, C>({
         ref={gridRef}
         data-slot="relational-matrix"
         className={cn(
-          "overflow-hidden rounded-sheet border border-border bg-sheet [--rm-row-w:10rem] sm:[--rm-row-w:12.5rem]",
+          "overflow-hidden rounded-sheet border border-border bg-sheet [--rm-row-w:11rem] sm:[--rm-row-w:15rem]",
           className,
         )}
       >
@@ -913,9 +919,12 @@ export function RelationalMatrix<R, C>({
           onKeyDown={handleGridKeyDown}
           containerClassName={cn(
             "max-h-[72vh] overflow-auto",
-            isAngled && "pr-24",
+            isAngled && "pr-28",
           )}
-          className="w-max min-w-full border-collapse text-left"
+          className={cn(
+            "w-max border-collapse text-left",
+            !isAngled && "min-w-full",
+          )}
         >
           {caption && <caption className="sr-only">{caption}</caption>}
 
@@ -955,7 +964,7 @@ export function RelationalMatrix<R, C>({
                     scope="row"
                     className={cn(
                       sticky,
-                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left font-normal",
+                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) overflow-hidden border-r border-hairline-strong px-2.5 text-left font-normal",
                       density === "compact" ? "py-1 text-xs" : "py-1.5 text-sm",
                       "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                       rowSelected && "bg-fill-2 font-medium",
@@ -998,10 +1007,10 @@ export function RelationalMatrix<R, C>({
                       style={leadingStickyStyle(index)}
                       className={cn(
                         sticky,
-                        "z-10 border-r border-border px-2 whitespace-nowrap",
+                        "z-10 border-r border-border px-1.5 whitespace-nowrap",
                         "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                         col.align === "right" &&
-                          "text-right font-mono text-xs tabular-nums",
+                          "text-right font-mono text-2xs tabular-nums",
                         col.cellClassName,
                       )}
                     >
@@ -1024,7 +1033,7 @@ export function RelationalMatrix<R, C>({
                         ? HEAT_CLASSES[cell.heatBucket]
                         : "";
                     const display = renderCellDisplay(row.id, column.key, cell);
-                    const widthClass = isAngled ? "w-16 min-w-16" : "";
+                    const widthClass = isAngled ? "w-11 min-w-11" : "";
 
                     if (!onSelect) {
                       return (
@@ -1036,6 +1045,7 @@ export function RelationalMatrix<R, C>({
                           className={cn(
                             valueCell,
                             widthClass,
+                            isAngled && "px-1 whitespace-nowrap",
                             "border-l border-hairline-soft",
                             cell == null ? emptyCell : cn(heatClass, toneClass),
                             isHoveredCol && cell == null && "bg-fill-1",
@@ -1074,7 +1084,7 @@ export function RelationalMatrix<R, C>({
                           }
                           className={cn(
                             valueCell,
-                            isAngled && "px-1.5",
+                            isAngled && "px-1 whitespace-nowrap",
                             "block h-full w-full cursor-pointer transition-colors duration-(--brand-motion-fast) hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
                             cell == null && "text-center",
                           )}
@@ -1136,7 +1146,7 @@ export function RelationalMatrix<R, C>({
                       key={column.key}
                       className={cn(
                         valueCell,
-                        isAngled && "w-16 min-w-16 px-1.5",
+                        isAngled && "w-11 min-w-11 px-1 whitespace-nowrap",
                         "border-l border-hairline-soft",
                         hoveredColKey === column.key && "bg-fill-1",
                         f.cellClassName,

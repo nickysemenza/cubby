@@ -134,7 +134,7 @@ export function HierarchicalSheet<T>({
                     rowClassName?.(row),
                   )}
                 >
-                  <TableCell className="pl-3">
+                  <TableCell className="overflow-hidden pl-3">
                     <TreeNodeCell
                       depth={row.depth}
                       canExpand={row.hasChildren}

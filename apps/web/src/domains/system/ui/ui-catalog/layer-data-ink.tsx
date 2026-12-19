@@ -57,6 +57,7 @@ import {
 } from "~/ui/data-ink/kit";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { HierarchicalSheet } from "~/ui/data-ink/matrix/hierarchical-sheet";
+import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
   flattenMatrixTree,
@@ -1846,7 +1847,8 @@ function RelationalMatrixSpecimen() {
           const amount = row.data.splits[col.key];
           if (!amount) return null;
           return {
-            content: formatCurrency(amount, 0),
+            content: formatCompactMatrixCurrency(amount),
+            exportText: formatCurrency(amount, 0),
             numericValue: amount,
             tone: row.data.mappedCol === col.key ? "positive" : "warning",
           };

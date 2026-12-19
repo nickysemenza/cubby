@@ -5,6 +5,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
+import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
   collectBranchIds,
@@ -242,6 +243,7 @@ function CategoryMatrixWorkspace() {
     () =>
       flattenMatrixTree(productNodes, {
         expandedIds,
+        expandMatchingAncestors: queryTerm.length > 0,
         predicate: hasFilter
           ? (node) => {
               const cat = node.data;
@@ -371,7 +373,7 @@ function CategoryMatrixWorkspace() {
           if (!metric || (metric.netCents === 0 && metric.count === 0)) {
             return null;
           }
-          return formatCurrency(metric.netCents / 100, 0);
+          return formatCompactMatrixCurrency(metric.netCents / 100);
         },
       },
     ];
@@ -450,7 +452,11 @@ function CategoryMatrixWorkspace() {
           type="button"
           size="xs"
           variant={onlyIssues ? "default" : "outline"}
-          onClick={() => setOnlyIssues((current) => !current)}
+          onClick={() => {
+            const next = !onlyIssues;
+            setOnlyIssues(next);
+            if (next) setExpandedIds(new Set(branchIds));
+          }}
         >
           Only splits &amp; gaps
         </Button>
@@ -567,7 +573,10 @@ function CategoryMatrixWorkspace() {
               };
             }
 
-            const amountLabel = formatCurrency(metric.netCents / 100, 0);
+            const compactLabel = formatCompactMatrixCurrency(
+              metric.netCents / 100,
+            );
+            const fullLabel = formatCurrency(metric.netCents / 100, 0);
             const hasDiverged = metric.divergedCount > 0;
             const hasUnmapped = metric.unmappedCount > 0;
             const tone = col.data.isUncategorized
@@ -584,11 +593,12 @@ function CategoryMatrixWorkspace() {
                   : "matches configured mapping";
 
             return {
-              content: amountLabel,
+              content: compactLabel,
+              exportText: fullLabel,
               numericValue: metric.netCents / 100,
               tone,
               title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${statusDetail})`,
-              ariaLabel: `${row.data.name} in ${col.data.name}: ${amountLabel}, ${statusDetail}`,
+              ariaLabel: `${row.data.name} in ${col.data.name}: ${fullLabel}, ${statusDetail}`,
             };
           }}
           selection={selection}
