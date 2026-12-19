@@ -27,6 +27,7 @@ import {
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import type {
   LinkExpensesToPurchaseInput,
   MergePurchasesInput,
@@ -134,6 +135,7 @@ import {
 import {
   rejectPurchaseEventWhere,
   updatePurchaseEventRecords,
+  updatePurchaseEventRecordsReturning,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
@@ -220,6 +222,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import {
+  boundTransaction,
   databaseForTransaction,
   getDb,
   unwrapDb,
@@ -234,7 +237,12 @@ import {
 } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { acquireMoneyLock, acquireMoneyScope } from "~/server/db/money-lock";
+import {
+  acquireMoneyLock,
+  hasActiveMoneyLockBoundary,
+  withMoneyLock,
+  withMoneyScope,
+} from "~/server/db/money-lock";
 import {
   entityAttachment,
   expense,
@@ -254,6 +262,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   readMutationById,
+  savedAuthoredColumns,
   type MutationReceipt,
   createEntityReader,
   defineMutationWriter,
@@ -977,6 +986,12 @@ const loadPurchaseHydrationRows = async (
             finPartialProofTotal: financialSubquery.partialProofTotal,
             finProjectedTotal: financialSubquery.projectedTotal,
             finPostedRefundTotal: financialSubquery.postedRefundTotal,
+            hasShippedObservation: sql<boolean>`EXISTS (
+              SELECT 1 FROM "SourceOrderObservation" obs
+              WHERE obs."purchaseId" = ${purchase.id}
+                AND obs."vendorId" = ${purchase.vendorId}
+                AND obs.extraction->'candidate'->>'sourceEvent' = ${mailEvent.enum.shipped}
+            )`,
           }
         : {}),
       ...(demand.wantPurchaser
@@ -1091,7 +1106,8 @@ const hydratePurchaseBatch = async (
     if (demand.wantFinancials && agg) {
       const fin = decodeHydratedFinancial(row);
       result.financial.set(row.id, fin);
-      if (isPendingShipmentEligible(agg, fin)) pendingEligibleIds.push(row.id);
+      if (row.hasShippedObservation && isPendingShipmentEligible(agg, fin))
+        pendingEligibleIds.push(row.id);
     }
     if (demand.wantPurchaser)
       result.purchasers.set(row.id, row.purchaserId ?? null);
@@ -1288,6 +1304,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     },
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
+      // Keep the physical vendorId column so assignment-fact reads skip a
+      // redundant re-query of "Purchase"; `derived.vendorId` still owns sort.
+      vendorId: purchase.vendorId,
       purchaserOverrideId: sql<
         string | null
       >`(SELECT shortcode FROM "LedgerParty" WHERE id = "Purchase"."purchaserOverrideId")`,
@@ -1317,8 +1336,14 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       // per page, running only the joins/subqueries requested by `projection`
       // and deferring secondary reads (`loadShipmentDeliveryStates`,
       // `pendingShipmentEvidence`) until a row actually needs them.
+      // Only one binding registers `prefetch` (`hydration`) so the page's
+      // two-slot limiter runs `hydration` alongside display-media and quality
+      // reads instead of filling both slots with duplicate waiters.
       const hydration = bind.ids(({ db, ids, projection }) =>
         hydratePurchaseBatch(db, purchaseIds(ids), projection),
+      );
+      const hydrationDeferred = bind.batch((page) =>
+        hydration.load(page.idPage),
       );
 
       const aggregateOf = (
@@ -1389,7 +1414,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         })),
         // A page shows the display image; only the record read lists files.
         bind(rawPurchaseOut.pick({ images: true }), () => ({ images: [] })),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ images: true }),
           (row, loaded) => ({ images: loaded.images.get(row.id) ?? [] }),
           { scope: "detail" },
@@ -1421,44 +1446,44 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             };
           },
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ spendingCategorySummary: true }),
           (row, loaded) => ({
             spendingCategorySummary:
               loaded.categories.get(row.id) ?? emptySpendingCategorySummary(),
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ products: true }),
           (row, loaded) => ({
             products: loaded.products.get(row.id) ?? [],
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ shipments: true }),
           (row, loaded) => ({
             shipments: loaded.shipments.get(row.id) ?? [],
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ emails: true }),
           (row, loaded) => ({
             emails: loaded.emails.get(row.id) ?? [],
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ effectiveDeliveryStatus: true }),
           (row, loaded) => ({
             effectiveDeliveryStatus: loaded.delivery.get(row.id) ?? null,
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({ purchaserId: true }),
           (row, loaded) => ({
             purchaserId: loaded.purchasers.get(row.id) ?? null,
           }),
         ),
-        hydration.fields(
+        hydrationDeferred.fields(
           rawPurchaseOut.pick({
             reconciliation: true,
             financialReconciliation: true,
@@ -1900,18 +1925,85 @@ const reviewedPurchaseCategoryOrigin = (
   value === undefined ? undefined : (sourceOrigin ?? "manual");
 
 /**
- * The money scopes a Purchase update holds, or `undefined` when it needs
- * exclusive `cubby:money`. A Vendor or printed order ID edit re-links order
- * Emails across Purchases, so it restructures the graph; every other edit
- * touches only this Purchase.
+ * Single-record fields safe under shared `cubby:money` + exclusive
+ * `purchase:<id>`. Every downstream read/write for these fields stays scoped to
+ * this Purchase and never acquires exclusive `cubby:money`. Identity,
+ * financial, FX, account, purchaser, lifecycle, document, and cross-record
+ * edits keep exclusive `cubby:money`.
  */
-const purchaseUpdateMoneyScopes = (
+const SCOPED_PURCHASE_UPDATE_FIELDS = new Set<string>([
+  "notes",
+  "displayLabel",
+  "defaultProjectId",
+  "defaultOutingId",
+  "defaultTrade",
+  "spendingCategoryId",
+  "itemizationExpectation",
+]);
+
+/**
+ * The money scopes a single-record Purchase update holds, or `undefined` when
+ * it requires exclusive `cubby:money`.
+ */
+export const purchaseUpdateMoneyScopes = (
   id: PurchaseId,
-  data: Pick<PurchaseUpdateData, "vendorId" | "orderId">,
-): string[] | undefined =>
-  data.vendorId === undefined && data.orderId === undefined
-    ? [`purchase:${id}`]
-    : undefined;
+  data: PurchaseUpdateData,
+): readonly string[] | undefined => {
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined) continue;
+    if (!SCOPED_PURCHASE_UPDATE_FIELDS.has(key)) return undefined;
+  }
+  return [`purchase:${id}`];
+};
+
+/**
+ * Purchase fields whose change can alter any column of `PurchaseReadSnapshot`
+ * (or its joined attachments/expenses/email links). Pure annotation/routing
+ * edits (`notes`, `displayLabel`, `defaultProjectId`, `defaultOutingId`,
+ * `defaultTrade`) leave `PurchaseReadSnapshot` invariant.
+ */
+const SNAPSHOT_AFFECTING_PURCHASE_FIELDS = new Set<string>([
+  "vendorId",
+  "vendorAccountId",
+  "purchaserOverrideId",
+  "statedTotal",
+  "sourceCurrency",
+  "sourceStatedTotalMinor",
+  "itemizationExpectation",
+  "spendingCategoryId",
+  "date",
+  "orderId",
+  "lifecycleDisposition",
+  "cancellationOffsets",
+  "undoCancellation",
+  "receiptNumber",
+  "pendingImageIds",
+  "removeImageIds",
+  "imageOrder",
+]);
+
+const needsPurchaseReadSnapshotRefresh = (data: PurchaseUpdateData): boolean =>
+  Object.entries(data).some(
+    ([key, value]) =>
+      value !== undefined && SNAPSHOT_AFFECTING_PURCHASE_FIELDS.has(key),
+  );
+
+const FX_AFFECTING_PURCHASE_FIELDS = new Set<string>([
+  "sourceCurrency",
+  "sourceStatedTotalMinor",
+  "statedTotal",
+  "fxStatus",
+  "fxRate",
+  "fxRateDate",
+  "date",
+  "vendorId",
+]);
+
+const touchesPurchaseFx = (data: PurchaseUpdateData): boolean =>
+  Object.entries(data).some(
+    ([key, value]) =>
+      value !== undefined && FX_AFFECTING_PURCHASE_FIELDS.has(key),
+  );
 
 async function applyPurchaseCancellation(
   tx: DrizzleTransaction,
@@ -2070,26 +2162,55 @@ export const updatePurchase = defineMutationWriter({
     actor: ActorContext,
     options: { spendingCategoryOrigin?: "source" } = {},
   ) => {
-    const id = await resolveOrThrow(db, "purchase", shortcode);
-    let detachedImageKeys: string[] = [];
-    const scopes =
-      request.lifecycleDisposition === undefined &&
-      request.receiptNumber === undefined &&
-      request.undoCancellation === undefined
-        ? purchaseUpdateMoneyScopes(id, request)
-        : undefined;
+    let id: PurchaseId;
+    let preloadedBefore: PurchaseRow | undefined;
+    if (hasActiveMoneyLockBoundary(db)) {
+      const parsed = parseShortcode(shortcode);
+      if (parsed?.type === "purchase") {
+        const [found] = await getDb(db)
+          .select()
+          .from(purchase)
+          .where(
+            and(eq(purchase.shortcode, parsed.shortcode), notDeleted(purchase)),
+          )
+          .limit(1);
+        if (found) {
+          id = found.id;
+          preloadedBefore = found;
+        } else {
+          id = await resolveOrThrow(db, "purchase", shortcode);
+        }
+      } else {
+        id = await resolveOrThrow(db, "purchase", shortcode);
+      }
+    } else {
+      id = await resolveOrThrow(db, "purchase", shortcode);
+    }
 
-    await withTransaction(db, async (tx) => {
-      if (scopes) await acquireMoneyScope(tx, scopes);
-      else await acquireMoneyLock(tx);
-      const [before] = await tx
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, id), notDeleted(purchase)))
-        .limit(1);
+    let detachedImageKeys: string[] = [];
+    let resolvedShortcode: string | undefined;
+    let beforeColumns: Readonly<Record<string, unknown>> | undefined;
+    let savedColumns: Readonly<Record<string, unknown>> | undefined;
+    const scopes = purchaseUpdateMoneyScopes(id, request);
+    const withLock = <T>(fn: (txDb: Database) => Promise<T>) =>
+      scopes ? withMoneyScope(db, scopes, fn) : withMoneyLock(db, fn);
+
+    await withLock(async (txDb) => {
+      const tx = boundTransaction(txDb);
+      if (!tx) throw new Error("Expected active transaction in updatePurchase");
+      const before =
+        preloadedBefore ??
+        (
+          await tx
+            .select()
+            .from(purchase)
+            .where(and(eq(purchase.id, id), notDeleted(purchase)))
+            .limit(1)
+        )[0];
       if (!before) {
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
       }
+      resolvedShortcode = before.shortcode;
       const correction = request.receiptNumber
         ? await prepareReceiptNumber(tx, before, request, actor)
         : null;
@@ -2159,65 +2280,92 @@ export const updatePurchase = defineMutationWriter({
         }
       }
 
-      detachedImageKeys = await syncPurchaseImages(
-        tx,
-        id,
-        data.pendingImageIds,
-        data.removeImageIds,
-        data.imageOrder,
-      );
+      if (
+        data.pendingImageIds !== undefined ||
+        data.removeImageIds !== undefined ||
+        data.imageOrder !== undefined
+      ) {
+        detachedImageKeys = await syncPurchaseImages(
+          tx,
+          id,
+          data.pendingImageIds,
+          data.removeImageIds,
+          data.imageOrder,
+        );
+      }
 
       const statedTotal =
         data.statedTotal == null
           ? data.statedTotal
           : moneyToMinor(data.statedTotal);
-      await applyPurchaseCancellation(
-        tx,
-        before,
-        data,
-        statedTotal ?? null,
-        actor,
-      );
+      if (
+        data.cancellationOffsets !== undefined ||
+        data.lifecycleDisposition !== undefined
+      ) {
+        await applyPurchaseCancellation(
+          tx,
+          before,
+          data,
+          statedTotal ?? null,
+          actor,
+        );
+      }
       const { fxOverridden, values } = purchaseUpdateValues(
         before,
         data,
         {
           vendorId: resolvedVendorId,
           vendorAccountId: resolvedVendorAccountId,
-          purchaserOverrideId: await resolveMemberAssignee(
-            tx,
-            data.purchaserOverrideId,
-          ),
-          defaultProjectId: await resolvePurchaseDefaultProjectUpdate(
-            tx,
-            data.defaultProjectId,
-          ),
-          defaultOutingId: await resolvePurchaseDefaultOutingUpdate(
-            tx,
-            data.defaultOutingId,
-          ),
-          spendingCategoryId: await resolvePurchaseCategoryUpdate(
-            tx,
-            data.spendingCategoryId,
-          ),
+          purchaserOverrideId:
+            data.purchaserOverrideId === undefined
+              ? undefined
+              : await resolveMemberAssignee(tx, data.purchaserOverrideId),
+          defaultProjectId:
+            data.defaultProjectId === undefined
+              ? undefined
+              : await resolvePurchaseDefaultProjectUpdate(
+                  tx,
+                  data.defaultProjectId,
+                ),
+          defaultOutingId:
+            data.defaultOutingId === undefined
+              ? undefined
+              : await resolvePurchaseDefaultOutingUpdate(
+                  tx,
+                  data.defaultOutingId,
+                ),
+          spendingCategoryId:
+            data.spendingCategoryId === undefined
+              ? undefined
+              : await resolvePurchaseCategoryUpdate(
+                  tx,
+                  data.spendingCategoryId,
+                ),
         },
         statedTotal,
         options.spendingCategoryOrigin,
       );
-      const [after] = await updatePurchaseEventWhere(
-        tx,
+      const [after] = await updatePurchaseEventRecordsReturning(
+        txDb,
         "purchase",
-        values,
-        eq(purchase.id, id),
+        [{ id, values }],
         actor,
-        { scopes, releaseOrderId: correction?.orderId === null },
+        {
+          scopes,
+          releaseOrderId: correction?.orderId === null,
+          beforeRows: [before],
+        },
       );
       if (!after)
         throw createAppError(
           "PURCHASE_NOT_FOUND",
           "The Purchase no longer exists.",
         );
-      if (followsFx(after)) await snapForeignPurchasesFxAfterCommit(tx, [id]);
+      resolvedShortcode = after.shortcode;
+      beforeColumns = before;
+      savedColumns = savedAuthoredColumns(after, values);
+      if (touchesPurchaseFx(data) && followsFx(after))
+        await snapForeignPurchasesFxAfterCommit(tx, [id]);
 
       if (validatesPurchaseInheritance(data)) {
         await validatePurchaseItemInheritance(tx, [id]);
@@ -2252,14 +2400,21 @@ export const updatePurchase = defineMutationWriter({
         after.orderId &&
         (after.orderId !== before.orderId || after.vendorId !== before.vendorId)
       )
-        await reconcileEmailOrderInputs(databaseForTransaction(tx), {
+        await reconcileEmailOrderInputs(txDb, {
           purchaseIds: [id],
         });
       if (correction) await correction.record(after);
-      await refreshPurchaseReadSnapshots(tx, [id]);
+      if (needsPurchaseReadSnapshotRefresh(request))
+        await refreshPurchaseReadSnapshots(tx, [id]);
     });
 
-    return readOutput({ entityId: id, detachedImageKeys });
+    return readOutput({
+      entityId: id,
+      shortcode: resolvedShortcode,
+      beforeColumns,
+      savedColumns,
+      detachedImageKeys,
+    });
   },
 });
 
@@ -2356,17 +2511,13 @@ async function writeIndependentPurchaseUpdates(
     );
     return { id: before.id, values };
   });
-  await updatePurchaseEventRecords(
+  const afterRows = await updatePurchaseEventRecordsReturning(
     databaseForTransaction(tx),
     "purchase",
     writes,
     actor,
+    { beforeRows: [...beforeByCode.values()] },
   );
-  const ids = writes.map(({ id }) => id);
-  const afterRows = await tx
-    .select()
-    .from(purchase)
-    .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
   const afterById = new Map(afterRows.map((row) => [row.id, row]));
   const inheritanceIds = edits.flatMap(({ id, data }) =>
     validatesPurchaseInheritance(data) ? [beforeByCode.get(id)!.id] : [],
@@ -2380,17 +2531,20 @@ async function writeIndependentPurchaseUpdates(
   }
 
   const fxIds: PurchaseId[] = [];
-  for (const { id } of writes) {
+  const snapshotIds: PurchaseId[] = [];
+  for (const [index, { id }] of writes.entries()) {
+    const edit = edits[index]!;
     const after = afterById.get(id);
     if (!after)
       throw createAppError(
         "PURCHASE_NOT_FOUND",
         "The Purchase no longer exists.",
       );
-    if (followsFx(after)) fxIds.push(id);
+    if (touchesPurchaseFx(edit.data) && followsFx(after)) fxIds.push(id);
+    if (needsPurchaseReadSnapshotRefresh(edit.data)) snapshotIds.push(id);
   }
   await snapForeignPurchasesFxAfterCommit(tx, fxIds);
-  await refreshPurchaseReadSnapshots(tx, ids);
+  if (snapshotIds.length) await refreshPurchaseReadSnapshots(tx, snapshotIds);
   return edits.map(({ id }) => ({
     entityId: beforeByCode.get(id)!.id,
     shortcode: id,

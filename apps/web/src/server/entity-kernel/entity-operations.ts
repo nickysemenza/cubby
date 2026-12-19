@@ -1,3 +1,4 @@
+import { isCollectionPatch } from "@cubby/schemas/entity-collection";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { isGalleryEntity } from "@cubby/schemas/entity-manifest";
 import { entityMutationItem } from "@cubby/schemas/entity-mutation";
@@ -93,6 +94,7 @@ import {
   parseSorts,
 } from "./list-input";
 import {
+  canCarryReceiptFields,
   readMutationReceiptFields,
   readMutationReceiptFieldsMany,
 } from "./repo/mutation-receipt";
@@ -160,6 +162,7 @@ const writeWithChange = async <
   binding: EntityKernelCoreBinding<E, S>,
   write: (context: EntityKernelContext) => Promise<TResult>,
   alreadyGated = false,
+  scopes?: readonly string[],
 ): Promise<TResult> => {
   // Every declared write, including identity-only entities, uses the transaction-bound context.
   // Everything the adapter reaches through the context must run on the
@@ -187,7 +190,7 @@ const writeWithChange = async <
     return result;
   };
   if (alreadyGated) return apply(context.db);
-  return withEntityWrite(context.db, binding.entity, apply);
+  return withEntityWrite(context.db, binding.entity, apply, scopes);
 };
 
 const galleryUploads = z.object({
@@ -421,6 +424,34 @@ const buildUpdateOperation =
     );
     const authoredInput = repositoryRecordInput(binding.entity, validatedData);
     const repositoryData = parseSchema(updateSchema, authoredInput);
+    const validatedRecord = record.safeParse(validatedData).data;
+    const hasCollectionPatches =
+      validatedRecord !== undefined &&
+      Object.values(validatedRecord).some((value) => isCollectionPatch(value));
+    let moneyScopes: readonly string[] | undefined;
+    if (
+      !alreadyGated &&
+      isMoneyEntity(binding.entity) &&
+      binding.repository.updateMoneyScopes &&
+      (!validatedRecord ||
+        !writesRecordEmoji(binding.entity, validatedRecord)) &&
+      !hasCollectionPatches
+    ) {
+      const preflightId = await resolveLiveShortcode(
+        context.db,
+        z.string().parse(id),
+        binding.entity,
+      );
+      if (preflightId) {
+        moneyScopes = binding.repository.updateMoneyScopes(
+          preflightId,
+          repositoryData,
+        );
+      }
+    }
+    const canDeferBefore =
+      Boolean(binding.repository.returnsBeforeColumns) &&
+      canCarryReceiptFields(binding.entity, submittedFields);
     const updated = await withGalleryUploads(
       context,
       binding.entity,
@@ -431,11 +462,13 @@ const buildUpdateOperation =
           binding,
           async (writeContext) => {
             await adoptStagedUploads(writeContext.db);
-            const existingId = await resolveLiveShortcode(
-              writeContext.db,
-              z.string().parse(id),
-              binding.entity,
-            );
+            const existingId = canDeferBefore
+              ? null
+              : await resolveLiveShortcode(
+                  writeContext.db,
+                  z.string().parse(id),
+                  binding.entity,
+                );
             const before = existingId
               ? await savedFields(
                   writeContext,
@@ -483,33 +516,68 @@ const buildUpdateOperation =
               previousEmoji,
               validatedData,
             );
+            const requestedFields = submittedFields.filter(
+              (key) => key !== "id",
+            );
+            const afterReceipt = await readMutationReceiptFields(
+              writeContext.db,
+              binding.entity,
+              result.entityId,
+              requestedFields,
+              {
+                scaffold: binding.repository.scaffold,
+                saved: {
+                  id: result.output.id,
+                  columns: result.savedColumns,
+                },
+              },
+            );
+            const resolvedBefore =
+              before ??
+              (canDeferBefore && result.beforeColumns
+                ? (
+                    await readMutationReceiptFields(
+                      writeContext.db,
+                      binding.entity,
+                      result.entityId,
+                      requestedFields,
+                      {
+                        scaffold: binding.repository.scaffold,
+                        saved: {
+                          id: result.output.id,
+                          columns: result.beforeColumns,
+                        },
+                      },
+                    )
+                  ).item
+                : null);
             // Read back, never echo: a writer can accept an edit it did not apply.
-            const unapplied = before
+            const unapplied = resolvedBefore
               ? unappliedFields(
                   binding.entity,
                   submitted,
-                  before,
-                  await savedFields(
-                    writeContext,
-                    binding,
-                    result.entityId,
-                    submittedFields,
-                  ),
+                  resolvedBefore,
+                  afterReceipt.item,
                 )
               : [];
+            const output = responseFields
+              ? {
+                  id: afterReceipt.item.id,
+                  ...Object.fromEntries(
+                    Object.entries(afterReceipt.item).filter(
+                      ([key]) => key !== "id" && responseFields.includes(key),
+                    ),
+                  ),
+                }
+              : afterReceipt.item;
             return {
               ...result,
               unapplied,
-              output: await mutationOutput(
-                writeContext,
-                binding,
-                result,
-                submittedFields,
-                responseFields,
-              ),
+              output,
             };
           },
           alreadyGated,
+          moneyScopes,
         ),
     );
     await deleteDetachedObjects(context, updated.detachedImageKeys);
@@ -549,7 +617,6 @@ const boundContext = (
 
 /** Money writers confirmed to wrap their own update in a savepoint (`withTransaction`). */
 const OWN_ROW_SAVEPOINT_ENTITIES = new Set([
-  "purchase",
   "financialTransaction",
   "expense",
   "shipment",

@@ -152,6 +152,8 @@ export interface EntityLifecycleContract {
 
 interface EntityRepositoryWriteResult<E extends EntitySchemaBindingEntity> {
   output: ListReadRow;
+  /** Pre-write row columns captured under the write lock for unapplied-field checks. */
+  beforeColumns?: Readonly<Record<string, unknown>>;
   /** Authored columns from RETURNING that later writer steps leave untouched. */
   savedColumns?: Readonly<Record<string, unknown>>;
   entityId: EntityInternalId<E>;
@@ -204,6 +206,16 @@ export type EntityRepository<
     projection?: ListProjection,
   ): Promise<{ data: ListReadRow[]; fieldReads?: PageFieldReadContexts }>;
   updatePolicy?: { recordFields: readonly string[] };
+  /**
+   * Record-scoped money lock keys for a single-record `update`, or `undefined`
+   * when the update requires exclusive `cubby:money`.
+   */
+  updateMoneyScopes?: (
+    id: EntityInternalId<E>,
+    data: PresentSchemaOutput<S["updateInput"]>,
+  ) => readonly string[] | undefined;
+  /** True when `update` returns `beforeColumns` from its locked pre-read row. */
+  returnsBeforeColumns?: true;
   /** Once per column set, inside the write transaction, including unchanged rows. */
   afterColumnUpdates?: (
     ctx: EntityKernelContext,
