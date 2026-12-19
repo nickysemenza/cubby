@@ -7,12 +7,14 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import {
   BLANK_CAPTURE_MAX_BYTES,
   captureContent,
 } from "~/domains/image/server/policy/blank-capture";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   orderObservationFactKeys,
   sameOrderOriginal,
@@ -21,6 +23,7 @@ import { resolveOrderScopeKeys } from "~/domains/purchase-money/server/repo/orde
 import { sourceObservationIdentitySql } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db/database";
+import { MAIL_BATCH_PREFIX } from "~/server/db/helpers/order-source-revision";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -106,7 +109,6 @@ type OrderEvidenceInput = {
   };
   orderKey: string;
   emailId?: string | null;
-  answerHash?: string | null;
   retainedSubject?: {
     sourceClaimId: string;
     purchaseId: PurchaseId;
@@ -134,75 +136,70 @@ async function appendOrderEvidenceInTransaction(
   }));
   const scopeKeys = await resolveOrderScopeKeys(db, orders);
   const rows = await Promise.all(
-    inputs.map(
-      async (
-        { input, orderKey, emailId, answerHash, retainedSubject },
-        index,
-      ) => {
-        const { extraction } = orders[index]!;
-        const lineHashes = await Promise.all(
-          (extraction.candidate?.lines ?? []).map((line) =>
-            sha256CanonicalJson(jsonSnapshot.parse(line)),
-          ),
-        );
-        const occurrences = new Map<string, number>();
-        const productBindings = (extraction.candidate?.lines ?? []).map(
-          (_, lineIndex) => {
-            const resolution = input.productResolutions?.find(
-              (row) => row.lineIndex === lineIndex,
-            );
-            const hash = lineHashes[lineIndex]!;
-            const occurrence = occurrences.get(hash) ?? 0;
-            occurrences.set(hash, occurrence + 1);
-            return {
-              lineIndex,
-              stableLineId: `${hash}:${occurrence}`,
-              createProduct: resolution?.kind === "new",
-              productId:
-                resolution?.kind === "existing" ? resolution.productId : null,
-            };
-          },
-        );
-        // A Browser Companion hold gates booking; it is not content. The
-        // same receipt clipped again, held or not, is this observation: a
-        // clean replay never clears a hold, while a newly held replay
-        // attaches its durable hold below.
-        const contentFingerprint = await sha256CanonicalJson(
-          jsonSnapshot.parse({
-            extraction: withoutBrowserReviewHold(extraction),
-            productBindings,
-            primaryDocumentImageId: input.primaryDocumentImageId,
-            screenshotImageId: input.screenshotImageId,
-          }),
-        );
-        const observation = {
-          ...retainedSubject,
-          ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
-          vendorId: parseEntityId("vendor", input.vendorId),
-          orderKey,
-          orderScopeKey: scopeKeys[index],
-          sourceKind: input.source.kind,
-          sourceExternalKey: input.source.externalKey,
-          emailId: emailId ? parseEntityId("email", emailId) : null,
-          answerHash: answerHash ?? null,
-          runId: input.runId,
-          checksum: input.source.checksum,
-          extraction,
+    inputs.map(async ({ input, orderKey, emailId, retainedSubject }, index) => {
+      const { extraction } = orders[index]!;
+      const lineHashes = await Promise.all(
+        (extraction.candidate?.lines ?? []).map((line) =>
+          sha256CanonicalJson(jsonSnapshot.parse(line)),
+        ),
+      );
+      const occurrences = new Map<string, number>();
+      const productBindings = (extraction.candidate?.lines ?? []).map(
+        (_, lineIndex) => {
+          const resolution = input.productResolutions?.find(
+            (row) => row.lineIndex === lineIndex,
+          );
+          const hash = lineHashes[lineIndex]!;
+          const occurrence = occurrences.get(hash) ?? 0;
+          occurrences.set(hash, occurrence + 1);
+          return {
+            lineIndex,
+            stableLineId: `${hash}:${occurrence}`,
+            createProduct: resolution?.kind === "new",
+            productId:
+              resolution?.kind === "existing" ? resolution.productId : null,
+          };
+        },
+      );
+      // A Browser Companion hold gates booking; it is not content. The
+      // same receipt clipped again, held or not, is this observation: a
+      // clean replay never clears a hold, while a newly held replay
+      // attaches its durable hold below.
+      const contentFingerprint = await sha256CanonicalJson(
+        jsonSnapshot.parse({
+          extraction: withoutBrowserReviewHold(extraction),
           productBindings,
           primaryDocumentImageId: input.primaryDocumentImageId,
           screenshotImageId: input.screenshotImageId,
-          contentFingerprint,
-          createdAt: new Date(),
-        };
-        return {
+        }),
+      );
+      const observation = {
+        ...retainedSubject,
+        ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+        vendorId: parseEntityId("vendor", input.vendorId),
+        orderKey,
+        orderScopeKey: scopeKeys[index],
+        sourceKind: input.source.kind,
+        sourceExternalKey: input.source.externalKey,
+        emailId: emailId ? parseEntityId("email", emailId) : null,
+        answerHash: null as string | null,
+        runId: input.runId,
+        checksum: input.source.checksum,
+        extraction,
+        productBindings,
+        primaryDocumentImageId: input.primaryDocumentImageId,
+        screenshotImageId: input.screenshotImageId,
+        contentFingerprint,
+        createdAt: new Date(),
+      };
+      return {
+        ...observation,
+        factKeys: orderObservationFactKeys({
           ...observation,
-          factKeys: orderObservationFactKeys({
-            ...observation,
-            sourceClaimId: observation.sourceClaimId ?? null,
-          }),
-        } satisfies typeof sourceOrderObservation.$inferInsert;
-      },
-    ),
+          sourceClaimId: observation.sourceClaimId ?? null,
+        }),
+      } satisfies typeof sourceOrderObservation.$inferInsert;
+    }),
   );
   const readCandidates = () =>
     repositoryQueries(db)
@@ -246,6 +243,33 @@ async function appendOrderEvidenceInTransaction(
   const appended = rows.filter(
     (values) => !previous.some((row) => matches(row, values)),
   );
+  // Only a jointly submitted roster proves sibling orders. Include unchanged
+  // rows when a correction resubmits the roster, but never retag stored facts.
+  if (rows.length > 1 && appended.length) {
+    for (const group of Object.values(
+      groupBy(rows, (row) => row.emailId ?? ""),
+    )) {
+      if (
+        group.length < 2 ||
+        !group.every((row) => row.emailId && row.sourceKind === "mail_message")
+      )
+        continue;
+      const ids = group.map((row) =>
+        normalizeOrderKey(row.extraction.candidate?.orderId ?? ""),
+      );
+      if (
+        ids.includes("") ||
+        new Set(ids).size !== group.length ||
+        new Set(group.map((row) => row.orderKey)).size !== group.length
+      )
+        continue;
+      const roster = group
+        .map((row, index) => ({ key: row.orderKey, id: ids[index]! }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+      const digest = await sha256CanonicalJson(jsonSnapshot.parse(roster));
+      for (const row of group) row.answerHash = MAIL_BATCH_PREFIX + digest;
+    }
+  }
   await refuseBlankPrimaryDocuments(
     db,
     appended.flatMap((values) =>

@@ -237,6 +237,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { hasNewerOrderSource } from "~/server/db/helpers/order-source-revision";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
@@ -16855,13 +16856,7 @@ async function replayWaitingOrderCancellations(
             ),
           ),
         ),
-        sql`NOT EXISTS (
-          SELECT 1 FROM "SourceOrderObservation" newer
-          WHERE newer."sourceKind" = ${sourceOrderObservation.sourceKind}
-            AND newer."sourceExternalKey" = ${sourceOrderObservation.sourceExternalKey}
-            AND ${sourceOrderObservation.sourceExternalKey} <> ''
-            AND (newer."createdAt", newer.id) > (${sourceOrderObservation.createdAt}, ${sourceOrderObservation.id})
-        )`,
+        sql`NOT ${hasNewerOrderSource(sql`${sourceOrderObservation}`)}`,
         sql`NOT EXISTS (
           SELECT 1 FROM "DecisionCurrentState" d
           WHERE (
@@ -17003,15 +16998,7 @@ async function reconcileCancellationOrderTarget(
         .where(
           and(
             eq(sourceOrderObservation.id, observation.id),
-            sql`EXISTS (
-              SELECT 1
-              FROM "SourceOrderObservation" newer
-              WHERE newer."sourceKind" = ${sourceOrderObservation.sourceKind}
-                AND newer."sourceExternalKey" = ${sourceOrderObservation.sourceExternalKey}
-                AND ${sourceOrderObservation.sourceExternalKey} <> ''
-                AND newer.id <> ${sourceOrderObservation.id}
-                AND (newer."createdAt", newer.id) > (${sourceOrderObservation.createdAt}, ${sourceOrderObservation.id})
-            )`,
+            hasNewerOrderSource(sql`${sourceOrderObservation}`),
           ),
         )
         .limit(1)
