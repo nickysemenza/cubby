@@ -103,7 +103,7 @@ citations. Cubby applies the member’s policy.
    prices, totals, SKUs, or product identities.
 3. Group independent approved pages in \`browser_read\`
    with \`urls\` in batches of up to ${BROWSER_READ_BATCH_SIZE}. Use exact saved or observed URLs.
-   For product attributes alone use only the saved listings. When the task also
+   For listing-only tasks, start with saved listings. When the task also
    requires order evidence, include the order detail in that same call.
    Do not wait for a page to request other known pages unless they depend on it.
    Otherwise use \`browser_read\` to inspect the starting URL (order page, vendor website /
@@ -167,10 +167,12 @@ ${
        \`vendorAccount.knownOrderIds\` on every page. Both cover just one
        page. Follow \`nextSelection\` until absent. If history is
        incomplete, report the remaining work and never infer absence.
-       - During reconciliation, group distinct listing URLs from saved evidence and
-         observed order rows. Prioritize missing Product links. Check each relevant
-         line against the printed SKU and variant, even when lines share a URL.
-         Cite Expense references for verified matches and unresolved conflicts.
+       - For refresh_all, read every distinct listing from order rows and saved
+         evidence. Batch unlinked lines first, even when \`productExpected\` is false.
+         For fill_gaps, limit listing reads to relevant gaps.
+         Compare each line’s printed SKU and variant separately, even at a shared URL.
+         Cite Expense references for matches, conflicts and skipped lines.
+         Propose Product links only when \`productExpected\` is true.
        - Before reporting a missing order, compare the history and detail with
          unassignedBookings from the unfiltered reconciliation scan, including
          evidence continuations. After visiting missing order details, refresh
