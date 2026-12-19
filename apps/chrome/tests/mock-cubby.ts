@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -218,6 +220,8 @@ export async function startMockCubby(): Promise<MockCubby> {
   let receiptPreview = false;
   let parcelReview = false;
   let legacyEvidence = false;
+  const recordingDir = process.env["CUBBY_CAPTURE_RECORD_DIR"];
+  const issued = new Map<string, MockCubby["commands"][number]>();
   const commands: MockCubby["commands"] = [];
   const results: MockCubby["results"] = [];
   let handleEvidence: Parameters<MockCubby["setEvidence"]>[0] | undefined;
@@ -416,6 +420,38 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
+  function recordRequest(command: MockCubby["commands"][number] | undefined) {
+    if (command && recordingDir) issued.set(command.id, command);
+  }
+  async function recordReport(
+    path: string,
+    result: BrowserAgentCommandResultInput,
+  ) {
+    const issuedCommand = issued.get(path.split("/").at(-2) ?? "");
+    if (
+      recordingDir &&
+      issuedCommand &&
+      issuedCommand.claimToken === result.claimToken
+    ) {
+      const { claimToken: _lease, ...request } = issuedCommand;
+      const { claimToken: _echo, ...response } = result;
+      const id = randomUUID().replaceAll("-", "").slice(0, 24);
+      const observation =
+        result.outcome === "completed" ? result.observation : null;
+      await writeFile(
+        join(recordingDir, id + ".json"),
+        JSON.stringify({
+          id,
+          source: "synthetic",
+          exchange: { request, response },
+          observation,
+          expected: null,
+        }),
+        { flag: "wx", mode: 0o600 },
+      );
+      issued.delete(issuedCommand.id);
+    }
+  }
   const answer = async (
     path: string,
     method: string,
@@ -510,6 +546,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     if (/^\/api\/capture\/commands\/[a-f0-9-]+\/result$/u.test(path)) {
       const result = accept(path, browserAgentCommandResultInput, body, send);
       if (!result) return;
+      await recordReport(path, result);
       results.push(result);
       return reply(
         path,
@@ -547,6 +584,7 @@ export async function startMockCubby(): Promise<MockCubby> {
           request.resumeParcel)
           ? undefined
           : commands.shift();
+      recordRequest(command);
       if (command)
         return reply(
           path,

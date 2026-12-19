@@ -13,12 +13,24 @@ export const corpusIndex = z.object({
       observedAt: z.string(),
       reviewed: z.boolean(),
       markup: z.boolean(),
+      source: z.enum(["synthetic", "production", "local"]).optional(),
     }),
   ),
 });
+export const captureExchange = z.object({
+  request: z.record(z.string(), z.unknown()).nullable(),
+  response: z.record(z.string(), z.unknown()).nullable(),
+  seed: z.boolean().optional(),
+  createdAt: z.string().optional(),
+  completedAt: z.string().nullable().optional(),
+});
 export const corpusCase = z.object({
   id: corpusId,
-  observation: z.looseObject({ text: z.string(), finalUrl: z.string() }),
+  source: z.enum(["synthetic", "production", "local"]).optional(),
+  exchange: captureExchange.optional(),
+  observation: z
+    .looseObject({ text: z.string(), finalUrl: z.string() })
+    .nullable(),
   expected: z.record(z.string(), z.unknown()).nullable(),
   html: z.string().optional(),
   thumbnails: z

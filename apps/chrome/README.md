@@ -390,3 +390,15 @@ Content behind interactions or outside a virtualized list can still be absent.
 This local archive may contain private data, embedded frames and signed URLs.
 Keep it private and out of the corpus viewer. Use the simplified HTML and
 reviewed thumbnails for shared development cases. Safari lacks this export.
+
+In Run detail, expand **Evidence → Capture exchange** for a command. The
+request shows the saved command fields. The report includes the observation
+after Cubby checks the permitted links, or a recorded error. Grant IDs and
+claim tokens are excluded. An initial page supplied by Capture has no
+outbound command. The viewer reads saved data without visiting the store.
+
+For synthetic cases, set `CUBBY_CAPTURE_RECORD_DIR` to an existing private
+directory outside the checkout when running Chrome tests. The mock writes a
+case per reported command, pairing the request and response by command and
+lease. It never publishes them. In the private corpus, search for `synthetic`
+or `production` to filter labelled cases. Older recordings may lack a request.

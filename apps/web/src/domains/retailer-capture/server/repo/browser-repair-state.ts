@@ -74,8 +74,7 @@ export async function overlayLiveBrowserRepairState(
         .orderBy(
           desc(browserAgentCommand.createdAt),
           desc(browserAgentCommand.id),
-        )
-        .limit(8),
+        ),
       q
         .select({
           id: browserRepairProposal.id,
@@ -346,4 +345,78 @@ export async function readRepairFindings(
       detail,
     })),
   };
+}
+
+// Read the retained report on demand. Never carry page bodies on the Run
+// event stream, or serialize the claim token and browser grant identifiers.
+export async function readCaptureExchange(
+  db: Database,
+  member: CaptureMember,
+  shortcode: typeof run.$inferSelect.shortcode,
+  pageRef: string,
+) {
+  const command = browserAgentCommand;
+  const q = repositoryQueries(db);
+  const scope = and(
+    eq(run.shortcode, shortcode),
+    eq(run.purpose, "purchase_repair"),
+    eq(run.actorUserId, member.userId),
+    eq(run.ledgerPartyId, member.ledgerPartyId),
+    isNull(run.deletedAt),
+    isNull(run.retiredAt),
+    currentRepairTarget(),
+    eq(command.userId, member.userId),
+    eq(command.ledgerPartyId, member.ledgerPartyId),
+  );
+  const ids = await q
+    .select({ id: command.id })
+    .from(run)
+    .innerJoin(command, eq(command.runId, run.id))
+    .where(scope);
+  for (const { id } of ids) {
+    if ((await browserPageReference(id)) !== pageRef) continue;
+    const [saved] = await q
+      .select({
+        kind: command.kind,
+        url: command.url,
+        expectedHost: command.expectedHost,
+        sectionHint: command.sectionHint,
+        task: command.piTaskId,
+        createdAt: command.createdAt,
+        completedAt: command.completedAt,
+        status: command.status,
+        errorCode: command.errorCode,
+        errorMessage: command.errorMessage,
+        observation: command.observation,
+      })
+      .from(run)
+      .innerJoin(command, eq(command.runId, run.id))
+      .where(and(scope, eq(command.id, id)));
+    if (!saved) return null;
+    const {
+      kind,
+      url,
+      expectedHost,
+      sectionHint,
+      task,
+      createdAt,
+      completedAt,
+      ...response
+    } = saved;
+    const seed = task === "seed";
+    return {
+      pageRef,
+      createdAt,
+      completedAt,
+      seed,
+      request: seed
+        ? null
+        : { id, runShortcode: shortcode, kind, url, expectedHost, sectionHint },
+      response:
+        response.observation || response.errorCode || response.errorMessage
+          ? response
+          : null,
+    };
+  }
+  return null;
 }

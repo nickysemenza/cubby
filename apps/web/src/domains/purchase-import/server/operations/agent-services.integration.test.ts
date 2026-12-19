@@ -9,6 +9,7 @@ import {
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
+  userId,
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
@@ -71,7 +72,10 @@ import {
   applyBrowserRepairProposal,
   undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
-import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import {
+  readCaptureExchange,
+  overlayLiveBrowserRepairState,
+} from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import { verifyCoverOnce } from "~/domains/retailer-capture/server/repo/cover-verification";
 import {
@@ -1365,6 +1369,37 @@ describe("non-agent host service authority", () => {
       new Date(claimAt.getTime() + 1234),
     );
     expect(reported.accepted).toBe(true);
+    const exchange = await readCaptureExchange(
+      ctx.db,
+      one.member,
+      command.runShortcode,
+      pageRef,
+    );
+    expect(exchange).toMatchObject({
+      request: { id: command.id, url, kind: command.kind },
+      response: {
+        status: "completed",
+        observation: { title: "Synthetic cup", captureMs },
+      },
+    });
+    expect(JSON.stringify(exchange)).not.toContain(command.claimToken);
+    expect(
+      await readCaptureExchange(
+        ctx.db,
+        one.member,
+        command.runShortcode,
+        "page_" + "f".repeat(32),
+      ),
+    ).toBeNull();
+    expect(
+      await readCaptureExchange(
+        ctx.db,
+        { ...one.member, userId: userId.parse(crypto.randomUUID()) },
+        command.runShortcode,
+        pageRef,
+      ),
+    ).toBeNull();
+
     const timed = await overlayLiveBrowserRepairState(
       ctx.db,
       owned.id,

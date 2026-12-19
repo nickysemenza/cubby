@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { CaptureExchange } from "~/domains/browser-companion/ui/capture-exchange";
 import { corpusAssets, corpusCase, corpusIndex } from "~/domains/system/corpus";
 import { Page } from "~/entity/page/page";
 import { authClient } from "~/lib/auth-client";
@@ -46,8 +47,8 @@ export function CorpusPage() {
     if (search === "html") return item.markup;
     if (search === "reviewed" || search === "unreviewed")
       return item.reviewed === (search === "reviewed");
-    return [item.site, item.title, item.id, item.kind].some((field) =>
-      field.toLowerCase().includes(search),
+    return [item.site, item.title, item.id, item.kind, item.source ?? ""].some(
+      (field) => field.toLowerCase().includes(search),
     );
   });
   const current = cases?.find((item) => item.id === selected) ?? cases?.[0];
@@ -110,6 +111,7 @@ export function CorpusPage() {
                     </span>
                     <span className="block text-xs text-muted-foreground">
                       {item.reviewed ? "Expected results" : "Unreviewed"}
+                      {item.source ? " · " + item.source : ""}
                       {item.markup ? " · HTML" : ""} · {item.id.slice(0, 8)}
                     </span>
                   </span>
@@ -130,7 +132,7 @@ export function CorpusPage() {
                   {current.title || current.site}
                 </h2>
                 <p className="text-sm break-all">
-                  {entry.observation.finalUrl}
+                  {entry.observation?.finalUrl}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   Case <code>{current.id}</code> · {current.observedAt}
@@ -154,14 +156,18 @@ export function CorpusPage() {
               <section>
                 <h3 className="font-medium">Captured text</h3>
                 <pre className="max-h-96 overflow-auto text-sm break-words whitespace-pre-wrap">
-                  {entry.observation.text}
+                  {entry.observation?.text ?? "No page text was recorded."}
                 </pre>
               </section>
-              <Disclosure summary="Capture observation">
-                <pre className="max-h-96 overflow-auto text-xs">
-                  {JSON.stringify(entry.observation, null, 2)}
-                </pre>
-              </Disclosure>
+              <CaptureExchange
+                source={entry.source ?? "Unlabelled archive"}
+                data={
+                  entry.exchange ?? {
+                    request: null,
+                    response: { observation: entry.observation },
+                  }
+                }
+              />
               {entry.html && (
                 <Disclosure summary="Rendered HTML">
                   <pre className="max-h-96 overflow-auto text-xs">
