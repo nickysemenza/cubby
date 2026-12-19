@@ -46,6 +46,14 @@ index of known URLs. A plus badge suggests a manual clip.
 
 ## Reconcile now and Pi browser reads
 
+Open Capture on your store’s order history. On a recognized order grid,
+Capture checks the store domain and visible order numbers against Cubby.
+Follow the Vendor and Vendor Account links to check the match. Choose
+**Review order history** or **Fix visible orders** to start a review.
+Pi can follow a visible order number to its detail page even when the
+store uses a separate opaque order key. Opening Capture alone does
+not import orders or enroll the account in scheduled checks.
+
 Use **Reconcile now** on a Purchase, Vendor or Vendor Account in Cubby, or the
 reconciliation controls under **Ask Pi** when offered in the extension.
 **Fill gaps** reuses fresh evidence and investigates missing, stale or

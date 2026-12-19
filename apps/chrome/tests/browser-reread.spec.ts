@@ -1387,3 +1387,46 @@ test("idle Run check respects quiet hours before resuming continuation", async (
     await harness.cleanup();
   }
 });
+
+test("commanded history exposes opaque detail keys paired with printed order numbers", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "store.example";
+  const url = "https://" + host + "/account";
+  const numbers = ["601234", "601235", "601236", "601237", "601238", "601239"];
+  const detail = (n: string) => url + "/orders/" + n.padStart(32, "a");
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Account</title><main><h1>Order History</h1><table>${numbers.map((n) => `<tr><td><a href="${detail(n)}">#${n}</a></td><td>Paid Fulfilled $12.00</td></tr>`).join("")}</table>
+   <a href="${detail("abc123")}">Help</a>
+   <a href="${detail("601240")}?token=hidden">#601240</a>
+   <a href="${detail("601241")}#private">#601241</a></main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.links.map((link) => link.href)).toEqual(
+      numbers.map(detail),
+    );
+    expect(result.observation.visibleOrders).toEqual(
+      numbers.map((orderId, i) => ({ orderId, linkRef: "l" + (i + 1) })),
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});

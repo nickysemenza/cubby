@@ -16,7 +16,9 @@ import {
   orderList,
   orderPage,
   ORDERS,
+  passiveClips,
   popupFor,
+  quiet,
   visit,
 } from "./harness.ts";
 import { shopAccount } from "./mock-cubby.ts";
@@ -748,3 +750,101 @@ for (const [site, route, menu, path, id] of [
     }
   });
 }
+
+test("a store order grid uses the host and visible order numbers and exposes Reconcile now without passive upload or enrollment", async () => {
+  const harness = await launch("consented");
+  try {
+    const historyUrl = `${ACCOUNT}/account/orders`;
+    const rows = Array.from({ length: 6 }, (_, i) => ({
+      printed: String(601231 + i),
+      opaque: String(2001 + i).padStart(32, "b"),
+      date: "May " + (i + 1) + ", 2026",
+      total: "$" + (41 + i) + ".00",
+    }));
+    await harness.serve(
+      historyUrl,
+      `<!doctype html><html><head><meta charset="utf-8" /><title>Order History - Example Shop</title></head><body>
+        <nav aria-label="My account" data-account-id="customer-42">
+          <a rel="me" href="/members/customer-42">My profile</a>
+        </nav>
+        <main>
+          <h1>Order History</h1>
+          <div role="grid" aria-label="Order History">
+            ${rows
+              .map(
+                (row) =>
+                  `<div role="row"><span role="gridcell">#${row.printed}</span><span role="gridcell">Delivered ${row.date} · ${row.total}</span><span role="gridcell"><a href="/account/orders/${row.opaque}">View order</a></span></div>`,
+              )
+              .join("\n")}
+          </div>
+        </main>
+      </body></html>`,
+    );
+
+    const options = await connect(harness);
+    const grant = harness.mock.config.grant.id;
+    const profilesKey = "orderHistoryProfiles:" + grant;
+    const stored = (key: string) =>
+      harness.worker.evaluate(
+        async (key) => (await chrome.storage.local.get(key))[key],
+        key,
+      );
+
+    const history = await visit(harness, historyUrl);
+    await popupFor(options, history);
+
+    await expect
+      .poll(() => harness.mock.callsTo("context").length)
+      .toBeGreaterThanOrEqual(1);
+
+    const current = options.locator("#current");
+    for (const code of [shopAccount.vendorId, shopAccount.vendorAccountId]) {
+      await expect(
+        current.getByRole("link").filter({ hasText: code }),
+      ).toHaveAttribute("href", new RegExp("/" + code + "$", "u"));
+    }
+    const ask = current.getByRole("group", { name: "Ask Pi" });
+    await expect(
+      ask.getByRole("combobox", { name: "Reconcile now" }),
+    ).toBeVisible();
+    await expect(
+      ask.getByRole("checkbox", { name: /Attach this page/u }),
+    ).toHaveCount(0);
+
+    await quiet();
+
+    await options.locator("#settings > summary").click();
+    const section = options.locator("#order-history-profiles");
+    await expect(
+      section.getByRole("button", { name: "Enable checks for this account" }),
+    ).toHaveCount(0);
+    await expect(
+      section.getByRole("button", { name: "Use this order history" }),
+    ).toHaveCount(0);
+    expect(await stored(profilesKey)).toBeUndefined();
+
+    const contextCalls = harness.mock.callsTo("context");
+    expect(contextCalls.length).toBeGreaterThanOrEqual(1);
+    for (const call of contextCalls) {
+      expect(call.body).toEqual({
+        url: ACCOUNT + "/",
+        visibleOrderIds: rows.map((row) => row.printed),
+      });
+    }
+    expect(passiveClips(harness)).toEqual([]);
+    expect(harness.mock.clips).toEqual([]);
+    expect(harness.mock.uploads.size).toBe(0);
+    expect(harness.mock.investigations).toEqual([]);
+
+    const serializedCalls = JSON.stringify(harness.mock.calls);
+    expect(serializedCalls).not.toContain("/account/orders");
+    expect(serializedCalls).not.toContain("Order History");
+
+    for (const row of rows) {
+      expect(serializedCalls).not.toContain(row.opaque);
+      expect(serializedCalls).not.toContain(row.total);
+    }
+  } finally {
+    await harness.cleanup();
+  }
+});
