@@ -28,7 +28,10 @@ afterEach(() => {
   harness?.dispose();
 });
 
-function renderCheck(group: Cause, items: WorkCauseQueueOutput["items"]) {
+function renderCheck(
+  group: Cause | Cause[],
+  items: WorkCauseQueueOutput["items"],
+) {
   harness = createBrowserTestHarness();
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation !== "workQueue.causes")
@@ -38,7 +41,7 @@ function renderCheck(group: Cause, items: WorkCauseQueueOutput["items"]) {
       ok: true,
       data: {
         coverage: {},
-        causes: detail ? [] : [group],
+        causes: detail ? [] : Array.isArray(group) ? group : [group],
         items: detail ? items : [],
         nextCursor: null,
       },
@@ -51,6 +54,7 @@ function renderCheck(group: Cause, items: WorkCauseQueueOutput["items"]) {
 it.each([
   ["evidence_wait", "Waiting"],
   ["agent_work", "Unresolved"],
+  ["member_hold", "Needs you"],
 ] as const)(
   "shows a %s row using its work classification",
   async (workClass, label) => {
@@ -62,7 +66,12 @@ it.each([
         name: "Receipt check",
         reason: "Verify the order receipt.",
         family: "research",
-        executor: workClass === "evidence_wait" ? "external" : "agent",
+        executor:
+          workClass === "evidence_wait"
+            ? "external"
+            : workClass === "member_hold"
+              ? "human"
+              : "agent",
         reasonKeys: ["synthetic"],
         owners: [],
         shared: true,
@@ -112,7 +121,7 @@ it("shows incomplete coverage when a group with an unknown count returns no rows
 
   fireEvent.click(
     await screen.findByRole("button", {
-      name: /receipt check count unavailable/i,
+      name: /receipt check waiting · count unavailable/i,
     }),
   );
   expect(
@@ -175,4 +184,22 @@ it("restarts a summary when the source cursor expires", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /try again/i }));
   expect(await screen.findByText(cause.label)).toBeVisible();
   expect(first).toBe(2);
+});
+
+it("distinguishes same-name groups with identical counts before opening them", async () => {
+  renderCheck(
+    [
+      cause,
+      { ...cause, key: "synthetic///agent_work", workClass: "agent_work" },
+      { ...cause, key: "synthetic///member_hold", workClass: "member_hold" },
+    ],
+    [],
+  );
+  for (const status of ["Waiting", "Unresolved", "Needs you"]) {
+    expect(
+      await screen.findByRole("button", {
+        name: new RegExp("Order receipt check.*" + status + ".*1", "i"),
+      }),
+    ).toBeVisible();
+  }
 });
