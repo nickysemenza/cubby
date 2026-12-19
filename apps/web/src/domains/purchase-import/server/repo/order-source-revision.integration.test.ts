@@ -725,6 +725,10 @@ describe("order source retraction and revision", () => {
     scenario:
       | "release"
       | "expense release"
+      | "system refill"
+      | "second undo"
+      | "second pin"
+      | "system overwrite"
       | "none"
       | "reassert"
       | "other field"
@@ -760,7 +764,7 @@ describe("order source retraction and revision", () => {
       ]);
     await appendDecisionFixtures(
       ctx.db,
-      scenario === "system release"
+      scenario === "system release" || scenario === "system overwrite"
         ? { ...ctx.actor, channel: "system" }
         : scenario === "other member"
           ? {
@@ -772,10 +776,30 @@ describe("order source retraction and revision", () => {
         {
           ...slot,
           field: scenario === "other field" ? "notes" : slot.field,
-          kind: scenario === "none" ? "none" : "release",
+          kind:
+            scenario === "none"
+              ? "none"
+              : scenario === "system overwrite"
+                ? "set"
+                : "release",
+          value: scenario === "system overwrite" ? "4000" : null,
         },
       ],
     );
+    if (scenario === "system refill")
+      await appendDecisionFixtures(
+        ctx.db,
+        { ...ctx.actor, channel: "system" },
+        [pin],
+      );
+    if (scenario === "second undo" || scenario === "second pin")
+      await appendDecisionFixtures(
+        ctx.db,
+        { ...ctx.actor, userId: userId.parse("synthetic-other-member") },
+        scenario === "second undo"
+          ? [pin, { ...slot, kind: "release" }]
+          : [pin],
+      );
     if (scenario === "reassert")
       await appendDecisionFixtures(ctx.db, ctx.actor, [pin]);
     const before = await w.state();
@@ -791,6 +815,8 @@ describe("order source retraction and revision", () => {
     "other expense hold",
     "system release",
     "other member",
+    "second pin",
+    "system overwrite",
   ] as const)(
     "keeps the member hold on cancellation (%s)",
     async (scenario) => {
@@ -801,12 +827,19 @@ describe("order source retraction and revision", () => {
     },
   );
 
-  it.each(["release", "expense release"] as const)(
+  it.each([
+    "release",
+    "expense release",
+    "system refill",
+    "second undo",
+  ] as const)(
     "cancels once after the original member releases the assignment (%s)",
     async (scenario) => {
       const { w, before, after } = await cancellationWithAssignment(scenario);
       expect(after.purchases[0]?.lifecycleDisposition).toBe("cancelled");
       expect(after.purchases[0]?.id).toBe(before.purchases[0]?.id);
+      expect(after.purchases[0]?.statedTotal).toBe(0n);
+      expect(after.expenses.length).toBeGreaterThan(before.expenses.length);
       expect(
         after.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
       ).toBe(0n);

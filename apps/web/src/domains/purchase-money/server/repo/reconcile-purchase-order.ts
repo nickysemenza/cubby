@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
+  decisionActorKind,
   decisionChannel,
   decisionKind,
   type AuditProvenance,
@@ -14357,25 +14358,27 @@ async function handleOrderCancellation(
     q
       .select({ field: decision.field, slot: decision.slot })
       .from(decision)
-      // The audit log keeps superseded assignments. Only a current release
-      // by the same member lifts that slot's hold. Keep explicit blanks,
-      // other channels and decisions with unknown authors protected.
-      .leftJoin(
-        decisionCurrentState,
-        and(
-          eq(decisionCurrentState.subject, decision.subject),
-          eq(decisionCurrentState.channel, decision.channel),
-          eq(decisionCurrentState.slot, decision.slot),
-          eq(decisionCurrentState.channel, "assignment"),
-          eq(decisionCurrentState.kind, "release"),
-          eq(decisionCurrentState.actorKind, "member"),
-          eq(decisionCurrentState.actorId, decision.actorId),
-        ),
-      )
       .where(
         and(
           eq(decision.actorKind, "member"),
-          isNull(decisionCurrentState.decisionId),
+          // A subsequent writer can replace the current state without
+          // reviving an assignment its original member already released.
+          or(
+            ne(decision.channel, "assignment"),
+            and(
+              ne(decision.kind, "release"),
+              sql`NOT EXISTS (
+                SELECT 1 FROM ${decision} AS released
+                WHERE released.subject = ${decision.subject}
+                  AND released.channel = ${decisionChannel.enum.assignment}
+                  AND released.slot = ${decision.slot}
+                  AND released."actorKind" = ${decisionActorKind.enum.member}
+                  AND released."actorId" = ${decision.actorId}
+                  AND released.kind = ${decisionKind.enum.release}
+                  AND (released.at, released.id) > (${decision.at}, ${decision.id})
+              )`,
+            ),
+          ),
           inArray(decision.subject, [
             `purchase:${existingRow.id}`,
             ...existingExpenses.map((e) => `expense:${e.id}`),
