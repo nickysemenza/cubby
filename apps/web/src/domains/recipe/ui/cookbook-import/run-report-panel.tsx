@@ -3,7 +3,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo } from "react";
 
 import { formatMinutesSeconds } from "~/lib/format-duration";
-import { formatAiCostSubtotal } from "~/lib/number-format";
+import { formatAiCostSubtotal, formatPercent } from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import type { Fact } from "~/ui/domain/facts";
@@ -221,7 +221,8 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
         <Description size="xs">
           {report.crosscheck.matched}/{report.crosscheck.nav_titles} contents
           titles matched
-          {recall != null && ` · recall ${(recall * 100).toFixed(0)}%`}
+          {recall != null &&
+            ` · recall ${formatPercent(recall, { maximumFractionDigits: 0 })}`}
           {report.incomplete && " · incomplete"}
           {report.cancelled && " · cancelled"}
           {(report.chargedUnpricedCount > 0 ||
@@ -253,7 +254,7 @@ export function RunReportPanel({ report }: { report: CookbookRunReport }) {
             Escalated {escalation.from_model} → {escalation.to_model}:{" "}
             {escalation.reason}
             {escalation.flagged_fraction != null &&
-              ` (${(escalation.flagged_fraction * 100).toFixed(0)}% flagged)`}
+              ` (${formatPercent(escalation.flagged_fraction, { maximumFractionDigits: 0 })} flagged)`}
           </Description>
         )}
 

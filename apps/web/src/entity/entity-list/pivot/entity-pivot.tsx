@@ -323,7 +323,8 @@ export function EntityPivot({
         : null;
     const metricLabel = !selectedMetric
       ? ""
-      : `; ${selectedMetric.label}: ${count === 0 ? "no contributions" : metric === undefined ? "unavailable" : metric.sum === null ? "unknown" : selectedMetric.format === "currency" || selectedMetric.format === "signedCurrency" ? formatCurrency(metric.sum) : formatCount(metric.sum)}${metric && metric.presentCount < metric.totalCount ? "; partial, some contributions have no amount" : ""}`;
+      : // oxlint-disable-next-line cubby/no-repeated-matrix-currency -- accessible aria-label text for screen readers
+        `; ${selectedMetric.label}: ${count === 0 ? "no contributions" : metric === undefined ? "unavailable" : metric.sum === null ? "unknown" : selectedMetric.format === "currency" || selectedMetric.format === "signedCurrency" ? formatCurrency(metric.sum) : formatCount(metric.sum)}${metric && metric.presentCount < metric.totalCount ? "; partial, some contributions have no amount" : ""}`;
     const label = `${row.label}${parent ? ` (${parent.label})` : ""}, ${column.data.label}: ${records(count)}${percent ? `, ${percent}` : ""}${metricLabel}`;
     const content =
       count === 0 ? (

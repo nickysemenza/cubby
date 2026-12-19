@@ -351,6 +351,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Stock",
             format: "amount",
+            icon: "number",
             mobile: { slot: "trailing", priority: 0 },
           },
           validation: {

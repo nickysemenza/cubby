@@ -41,6 +41,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- multi-tbody collapsible sub-recipe formula with inline decision controls
   Table,
   TableBody,
   TableCell,

@@ -81,6 +81,9 @@ export function formatInstant(
 ): string {
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return "Invalid Date";
+  if (preset === "timestampExact" && timeZone === HOUSEHOLD_TIMEZONE) {
+    return `${format(new TZDate(instant, timeZone), DATE_PRESETS.isoDateTimeSeconds)} PT`;
+  }
   return format(new TZDate(instant, timeZone), DATE_PRESETS[preset]);
 }
 

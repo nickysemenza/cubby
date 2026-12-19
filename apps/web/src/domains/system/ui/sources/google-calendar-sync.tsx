@@ -3,7 +3,7 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -23,7 +23,9 @@ const TRIGGER_LABEL = {
 } as const satisfies Record<Receipt["trigger"], string>;
 
 function formatDuration(ms: number) {
-  return ms < 1_000 ? `${formatCount(ms)}ms` : `${(ms / 1_000).toFixed(1)}s`;
+  return ms < 1_000
+    ? `${formatCount(ms)}ms`
+    : `${formatDecimal(ms / 1_000, 1)}s`;
 }
 
 function LastSuccess({ at }: { at: string | null }) {

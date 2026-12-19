@@ -213,6 +213,7 @@ export function StateBadge({
   wait,
   stalled,
   size = "row",
+  tone = "default",
 }: {
   option: { label: string; stage?: RecordStage };
   phase: EntityPhase;
@@ -220,6 +221,7 @@ export function StateBadge({
   wait?: RunWaitingOn;
   stalled?: boolean;
   size?: "row" | "header";
+  tone?: "default" | "quiet";
 }) {
   const role = stateRole({ phase, stage: option.stage, stalled, wait });
   const waitText = useWaitText(wait);
@@ -244,13 +246,25 @@ export function StateBadge({
         {label}
       </Pill>
     ) : presentation.fill ? (
-      <Pill className={cn(pill, presentation.fill, presentation.tone)}>
-        <StageGlyph
-          stage={stage}
-          className={stage === "needs_you" ? "text-signal-ink" : undefined}
-        />
-        {label}
-      </Pill>
+      tone === "quiet" && stage === "needs_you" ? (
+        <Pill
+          className={cn(
+            "shrink-0 gap-1.25 border-warning/30 bg-warning-surface font-medium whitespace-nowrap text-warning-ink",
+            header && "h-6 px-2 text-sm",
+          )}
+        >
+          <StageGlyph stage={stage} className="text-warning-ink" />
+          {label}
+        </Pill>
+      ) : (
+        <Pill className={cn(pill, presentation.fill, presentation.tone)}>
+          <StageGlyph
+            stage={stage}
+            className={stage === "needs_you" ? "text-signal-ink" : undefined}
+          />
+          {label}
+        </Pill>
+      )
     ) : (
       <span
         className={cn(

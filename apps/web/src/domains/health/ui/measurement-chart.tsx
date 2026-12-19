@@ -21,6 +21,11 @@ import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
 
 import { displayValue, displayUnit } from "./measurement-units";
+import {
+  formatWeightValue,
+  isBodyMassType,
+  WeightSeriesChart,
+} from "./weight-series-chart";
 
 export function MeasurementChart({
   type,
@@ -50,10 +55,14 @@ export function MeasurementChart({
     [rawPoints, rawUnit],
   );
   const latest = points.at(-1);
+  const isBodyMass = isBodyMassType(type);
   const unit = displayUnit(type, rawUnit);
   const format = useCallback(
-    (v: number) => [formatCount(v, 2), unit].filter(Boolean).join(" "),
-    [unit],
+    (v: number) =>
+      isBodyMass
+        ? formatWeightValue(v, unit)
+        : [formatCount(v, 2), unit].filter(Boolean).join(" "),
+    [isBodyMass, unit],
   );
   const today = householdLocalDate();
   const { data, periods, low, high, pad } = useMemo(() => {
@@ -212,17 +221,29 @@ export function MeasurementChart({
         </Description>
       ) : (
         <div className="h-64 min-w-0">
-          <PeriodChart
-            key={JSON.stringify([type, member, days])}
-            option={option}
-            ariaLabel={chartLabel}
-            initial={latest.day}
-            periods={periods}
-            describe={(i) => {
-              const value = data[i]?.y;
-              return value == null ? "No reading" : format(value);
-            }}
-          />
+          {isBodyMass ? (
+            <WeightSeriesChart
+              key={JSON.stringify([type, member, days])}
+              dates={periods}
+              scaleValues={data.map((row) => row.y)}
+              unit={unit}
+              ariaLabel={chartLabel}
+              initialDate={latest.day}
+              connectSparseLine
+            />
+          ) : (
+            <PeriodChart
+              key={JSON.stringify([type, member, days])}
+              option={option}
+              ariaLabel={chartLabel}
+              initial={latest.day}
+              periods={periods}
+              describe={(i) => {
+                const value = data[i]?.y;
+                return value == null ? "No reading" : format(value);
+              }}
+            />
+          )}
         </div>
       )}
     </ChartCard>

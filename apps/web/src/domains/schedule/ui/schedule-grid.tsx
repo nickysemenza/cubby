@@ -607,7 +607,7 @@ export function ScheduleGrid({
               return todayInRange ? (
                 <span
                   data-testid="schedule-today-line"
-                  className="absolute top-0 bottom-0 z-10 border-l-2 border-primary/70"
+                  className="absolute top-0 bottom-0 z-10 border-l-2 border-signal/80"
                   style={{
                     left: (today - startDay + (adaptive ? 0.5 : 0)) * dayWidth,
                   }}

@@ -187,7 +187,7 @@ function HighlightFilterBar({
             </span>
           </Row>
           {compatibility.compatiblePanels.length > 0 ? (
-            <span className="pt-0.5 text-[11px] text-muted-foreground">
+            <span className="pt-0.5 text-2xs text-muted-foreground">
               Filter report applies to{" "}
               {compatibility.compatiblePanels.join(", ")}.
               {compatibility.note ? ` ${compatibility.note}` : ""}
@@ -620,7 +620,7 @@ function TimingTrendSection({
       timingSummary.perBucketSamples.length > 0 ? (
         <div
           aria-label="Per-period sample coverage"
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-2xs text-muted-foreground"
         >
           <span className="font-medium text-foreground-secondary">
             Samples per period:
@@ -694,6 +694,32 @@ function ActivityPlotsSection({
   const { plotted: statusPlotted } = splitRollupSeries(
     statusData?.series ?? [],
   );
+  const styledStatusData = useMemo((): PlotQueryOutput | undefined => {
+    if (!statusData) return undefined;
+    return {
+      ...statusData,
+      series: statusData.series.map((s) => {
+        if (s.role === "rollup" || s.role === "other") return s;
+        const key = (s.breakdownKey ?? "").toLowerCase();
+        const label = s.label.toLowerCase();
+        if (key === "delivered" || label === "delivered") {
+          return { ...s, semanticTone: "positive" as const };
+        }
+        if (
+          key === "unknown" ||
+          label === "unknown" ||
+          s.role === "unresolved"
+        ) {
+          return {
+            ...s,
+            role: "named" as const,
+            semanticTone: "neutral" as const,
+          };
+        }
+        return s;
+      }),
+    };
+  }, [statusData]);
 
   return (
     <>
@@ -711,7 +737,7 @@ function ActivityPlotsSection({
             breakdownMode={breakdownMode}
             onBreakdownModeChange={onBreakdownModeChange}
             title="Shipment volume, share, and trends by carrier"
-            subtitle="Activity date · top 7 named carriers · Other and Unknown carrier shown separately · click a bar to inspect or highlight period"
+            subtitle="Activity date · top 5 named carriers · Other and Unknown carrier shown separately · click a bar to inspect or highlight period"
             height={300}
             onInspect={onInspectVolume}
             onBucketClick={(_idx, bucket) => onHighlightVolumeBucket(bucket)}
@@ -728,12 +754,12 @@ function ActivityPlotsSection({
 
       {statusError ? (
         <QueryErrorSheet label="shipment status" error={statusError} />
-      ) : statusData && statusPlotted.length > 0 ? (
+      ) : styledStatusData && statusPlotted.length > 0 ? (
         <div
           className={cn("transition-opacity", statusUpdating && "opacity-75")}
         >
           <PlotCanvas
-            data={statusData}
+            data={styledStatusData}
             layout="breakdown"
             title="Shipments by status"
             subtitle="Latest status per shipment, by activity date · click a bar to inspect or highlight period"
@@ -1121,7 +1147,7 @@ export function ShipmentsInsights({
         {
           metric: "shipment.count",
           groupBy: "carrier",
-          topN: 7,
+          topN: 5,
           filters: plotCarrierFilters,
         },
       ],

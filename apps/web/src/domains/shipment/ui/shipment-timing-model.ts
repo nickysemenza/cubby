@@ -1394,13 +1394,13 @@ export function buildShippingExploreSearch(params: {
             seriesKey: "s0",
             metric: params.timingSpec.p50Metric,
             groupBy: "carrier",
-            topN: 7,
+            topN: 5,
           },
           {
             seriesKey: "s1",
             metric: params.timingSpec.p90Metric,
             groupBy: "carrier",
-            topN: 7,
+            topN: 5,
           },
         ]
       : [
@@ -1424,7 +1424,7 @@ export function buildShippingExploreSearch(params: {
         seriesKey: "s0",
         metric: "shipment.count",
         groupBy: "carrier",
-        topN: 7,
+        topN: 5,
       },
     ],
   };

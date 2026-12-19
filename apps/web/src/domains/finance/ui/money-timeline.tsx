@@ -54,6 +54,11 @@ export interface MoneyMonth {
 const amount = (value: number | null) =>
   value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
 
+const tableAmount = (value: number | null) =>
+  value === null
+    ? "—"
+    : formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
+
 export const MONEY_TIMELINE_BOUNDARY_TOKENS = {
   border: "var(--hairline-strong)",
   label: "var(--muted-foreground)",
@@ -202,8 +207,8 @@ export function MoneyTimeline({
       ...orchardBaseOption(tokens),
       animation: false,
       grid: [
-        { left: 58, right: 12, top: 18, height: 162 },
-        { left: 58, right: 12, top: 212, height: 58 },
+        { left: 64, right: 12, top: 18, height: 162 },
+        { left: 64, right: 12, top: 226, height: 62 },
       ],
       tooltip: { trigger: "axis", showContent: false },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
@@ -397,7 +402,11 @@ export function MoneyTimeline({
         {peak && (
           <button
             type="button"
-            className="rounded-full px-2 py-0.5 font-mono text-xs text-link tabular-nums transition-colors hover:bg-fill-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className={
+              projection
+                ? "rounded-full bg-warning-surface px-2 py-0.5 font-mono text-xs text-warning-ink tabular-nums transition-colors hover:bg-warning-surface/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                : "rounded-full bg-fill-2 px-2 py-0.5 font-mono text-xs text-foreground-secondary tabular-nums transition-colors hover:bg-fill-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            }
             onClick={() => select(visible.indexOf(peak))}
           >
             Peak {monthLabel(peak.month)} · {amount(peak.value)}
@@ -483,10 +492,11 @@ export function MoneyTimeline({
           className="relative min-w-0 rounded-control focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <div
-            className="relative h-[290px]"
+            className="relative h-[320px]"
             onPointerLeave={() => setPreview(undefined)}
             onPointerCancel={() => setPreview(undefined)}
           >
+            {/* oxlint-disable-next-line cubby/require-chart-card -- reusable timeline subcomponent wrapped in ChartCard by callers */}
             <EChart
               option={option}
               onBucketFocus={(i) => {
@@ -517,14 +527,14 @@ export function MoneyTimeline({
                 if (onClick) setSegment(event);
               }}
             />
-            <span className="pointer-events-none absolute top-[188px] left-[58px] text-2xs text-muted-foreground">
+            <span className="pointer-events-none absolute top-[196px] left-[64px] text-2xs text-muted-foreground">
               {projection
                 ? "Cumulative forecast outflow"
                 : "Cumulative net from first posting"}
             </span>
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-x-0 top-4 bottom-[20px] mr-3 ml-[58px]"
+              className="pointer-events-none absolute inset-x-0 top-[18px] bottom-[32px] mr-3 ml-[64px]"
             >
               <div
                 className="absolute h-full border-l border-foreground/60"
@@ -692,8 +702,10 @@ export function MoneyTimeline({
         <div className="border-t border-border text-xs">
           <div className="grid grid-cols-[1.2fr_1fr_1fr] px-2 py-1 text-right text-muted-foreground">
             <span className="text-left">Month</span>
-            <span>{projection ? "Monthly" : "Net"}</span>
-            <span>{projection ? "Cumulative forecast" : "Running net"}</span>
+            <span>{projection ? "Monthly ($)" : "Net ($)"}</span>
+            <span>
+              {projection ? "Cumulative forecast ($)" : "Running net ($)"}
+            </span>
           </div>
           <div ref={rail} className="relative max-h-48 overflow-y-auto">
             {visible.map((m, i) => (
@@ -713,8 +725,8 @@ export function MoneyTimeline({
                     </span>
                   ) : null}
                 </span>
-                <span>{amount(m.value)}</span>
-                <span>{amount(m.running)}</span>
+                <span>{tableAmount(m.value)}</span>
+                <span>{tableAmount(m.running)}</span>
               </button>
             ))}
           </div>

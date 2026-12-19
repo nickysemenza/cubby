@@ -1984,6 +1984,7 @@ function computeGoalOffset(params: {
       step: {
         key: "goal_pace",
         title: "Weight-loss goal offset",
+        // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
         detail: `Target pace -${cappedRate.toFixed(2)}%/week (${kgToLb(weeklyKg).toFixed(2)} lb/week) implies ${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
         value: Math.round(deltaKcal),
         unit: "kcal/day",
@@ -2003,6 +2004,7 @@ function computeGoalOffset(params: {
       step: {
         key: "goal_pace",
         title: "Weight-gain goal offset",
+        // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
         detail: `Target pace +${cappedRate.toFixed(2)}%/week (+${kgToLb(weeklyKg).toFixed(2)} lb/week) implies +${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
         value: Math.round(deltaKcal),
         unit: "kcal/day",
@@ -2019,6 +2021,7 @@ function computeGoalOffset(params: {
         step: {
           key: "maintenance_drift",
           title: "Maintenance range nudge",
+          // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
           detail: `Trend weight is ${kgToLb(Math.abs(driftKg)).toFixed(2)} lb ${driftKg > 0 ? "below" : "above"} target ${kgToLb(program.targetWeightKg).toFixed(1)} lb; applying a gentle ${nudge >= 0 ? "+" : ""}${Math.round(nudge)} kcal/day nudge.`,
           value: Math.round(nudge),
           unit: "kcal/day",
@@ -2158,8 +2161,10 @@ export function buildCheckInProposal(params: {
       title: "Trend weight",
       detail:
         vel != null
-          ? `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (${vel >= 0 ? "+" : ""}${kgToLb(vel).toFixed(2)} lb/week causal pace).`
-          : `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (insufficient span for weekly velocity).`,
+          ? // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
+            `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (${vel >= 0 ? "+" : ""}${kgToLb(vel).toFixed(2)} lb/week causal pace).`
+          : // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
+            `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (insufficient span for weekly velocity).`,
       value: roundTo(kgToLb(latest.trendWeightKg), 2),
       unit: "lb",
     });

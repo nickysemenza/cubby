@@ -452,3 +452,80 @@ test("index barrels and server core domain imports are rejected", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("data-ink rules enforce formatting, chart hygiene, table primitives, and SVG bans", () => {
+  const root = join(repoRoot, "apps/web/src/domains/product/ui");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.tsx");
+  writeFileSync(
+    fixture,
+    readFileSync(
+      join(fixtureDirectory, "cubby-data-ink-rules.tsx.txt"),
+      "utf8",
+    ),
+  );
+  try {
+    const byCode = new Map<string, number[]>();
+    for (const d of runOxlint(fixture)) {
+      const list = byCode.get(d.code) ?? [];
+      list.push(d.labels[0]?.span.line ?? 0);
+      byCode.set(d.code, list);
+    }
+    assert.deepEqual(byCode.get("cubby(no-raw-table-primitive)"), [1]);
+    assert.deepEqual(byCode.get("cubby(no-raw-to-fixed)"), [5]);
+    assert.deepEqual(byCode.get("cubby(no-dual-y-axis)"), [10]);
+    assert.deepEqual(byCode.get("cubby(no-pie-chart)"), [20]);
+    assert.deepEqual(byCode.get("cubby(require-chart-card)"), [30]);
+    assert.deepEqual(byCode.get("cubby(no-raw-svg-chart)"), [32]);
+    assert.deepEqual(byCode.get("cubby(no-repeated-matrix-currency)"), [46]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("require-chart-card passes when ChartCard or PeriodChart is imported", () => {
+  const root = join(repoRoot, "apps/web/src/domains/product/ui");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.tsx");
+  writeFileSync(
+    fixture,
+    [
+      'import { ChartCard } from "~/ui/data-ink/chart-card";',
+      'import { EChart } from "~/ui/data-ink/echarts";',
+      "export function OkChart() {",
+      '  return <ChartCard rows={[]} rowsLabel="r"><EChart option={{}} ariaLabel="ok" /></ChartCard>;',
+      "}",
+    ].join("\n"),
+  );
+  try {
+    const hits = runOxlint(fixture).filter(
+      ({ code }) => code === "cubby(require-chart-card)",
+    );
+    assert.deepEqual(hits, []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("no-repeated-matrix-currency catches referenced local renderCell functions", () => {
+  const root = join(repoRoot, "apps/web/src/domains/product/ui");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.tsx");
+  writeFileSync(
+    fixture,
+    [
+      'import { formatCurrency } from "~/lib/number-format";',
+      "const renderCell = (v: number) => formatCurrency(v);",
+      "const Matrix = (_p: { getCell: (v: number) => string }) => null;",
+      "export const Example = () => <Matrix getCell={renderCell} />;",
+    ].join("\n"),
+  );
+  try {
+    const hits = runOxlint(fixture)
+      .filter(({ code }) => code === "cubby(no-repeated-matrix-currency)")
+      .map(({ labels }) => labels[0]?.span.line ?? 0);
+    assert.deepEqual(hits, [2]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

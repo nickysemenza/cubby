@@ -16,6 +16,7 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- interactive sortable consensus headers
   Table,
   TableBody,
   TableCell,

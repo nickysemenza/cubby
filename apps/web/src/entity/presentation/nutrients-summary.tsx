@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/usda-food";
 import { cn } from "cn";
 
+import { formatDecimal } from "~/lib/number-format";
 import { trimAmount } from "~/lib/nutrition-format";
 import { Row } from "~/ui/surfaces/row";
 
@@ -88,7 +89,7 @@ export function NutrientsSummary({
           >
             <span className="font-medium text-slate">{displayName}</span>
             <span className="text-highlight">
-              {dense ? trimAmount(value) : value.toFixed(1)}
+              {dense ? trimAmount(value) : formatDecimal(value, 1)}
             </span>
             <span className="text-muted-foreground">{unit}</span>
           </span>

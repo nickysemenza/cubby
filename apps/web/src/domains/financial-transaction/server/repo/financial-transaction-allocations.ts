@@ -95,6 +95,7 @@ export type AllocationSnapshot = Map<FinancialTransactionId, AllocationRow[]>;
 
 /** One slice in a stable, readable audit payload: `"PUR-TSTA:-10.00"`. */
 const allocationAuditSlice = (row: AllocationRow | undefined) =>
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- stable machine audit diff payload
   row && `${row.purchaseShortcode}:${row.amount.toFixed(2)}`;
 
 type StoredAllocationRow = AllocationRow & {

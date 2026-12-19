@@ -31,6 +31,7 @@ import {
 import { Page } from "~/entity/page/page";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { sourceTransactionRecord } from "~/integrations/tanstack-query/generated/domains/sourceTransactionRecord.gen";
+import { formatInstant } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
@@ -41,7 +42,6 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -388,6 +388,12 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
               id={item.primaryRef.id}
               name={item.primaryRef.label ?? undefined}
             />
+            {item.primaryRef.qualifier ? (
+              <span>{item.primaryRef.qualifier}</span>
+            ) : null}
+            <span className="font-mono tabular-nums">
+              {formatInstant(item.createdAt, "dateShort")}
+            </span>
             <ComparedRefs refs={comparedRefs(item)} />
           </span>
           <NeedsYouDetail item={item} />
@@ -410,6 +416,7 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
               ) : null}
               <Button
                 size="sm"
+                variant="outline"
                 disabled={bulk.pending}
                 onClick={() =>
                   bulk.apply({
@@ -430,7 +437,7 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
           ) : null}
           <Button
             size="sm"
-            variant={groupAnswer ? "outline" : "default"}
+            variant="outline"
             aria-expanded={open}
             onClick={() => setOpen(!open)}
           >
@@ -515,7 +522,16 @@ function NeedsYouClusters() {
   );
 }
 
-/** Finance rules acting today or proposed, and the largest open clusters. */
+/** Largest open statement clusters, surfaced above standing rules. */
+function TopOpenClusters() {
+  return (
+    <Section id="finance-top-clusters" title="Top open clusters">
+      <OpenClustersPreview limit={10} />
+    </Section>
+  );
+}
+
+/** Finance rules acting today or proposed. */
 function FinanceRules() {
   return (
     <Section
@@ -533,9 +549,6 @@ function FinanceRules() {
       }
     >
       <FinanceRulesList />
-      <Disclosure summary="Top open clusters" className="text-sm">
-        <OpenClustersPreview limit={10} />
-      </Disclosure>
     </Section>
   );
 }
@@ -550,6 +563,7 @@ export function FinanceTriagePage() {
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <DrainCard />
         <NeedsYouClusters />
+        <TopOpenClusters />
         <FinanceRules />
       </Stack>
     </Page>

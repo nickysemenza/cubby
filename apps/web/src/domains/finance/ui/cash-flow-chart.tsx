@@ -10,6 +10,7 @@ import {
   type SunroomPattern,
   useChartTokens,
 } from "~/lib/chart-theme";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import {
   ChartCard,
@@ -646,8 +647,9 @@ export function CashFlowChart({
                 <EntityRefLink entity="expense" id={row.id} name={row.name} />
                 <div className="flex flex-wrap justify-between gap-1 font-mono">
                   <span>
-                    {row.date}
-                    {row.scenarioDate && " → " + row.scenarioDate}
+                    {formatCalendarDay(row.date, "dateShort")}
+                    {row.scenarioDate &&
+                      " → " + formatCalendarDay(row.scenarioDate, "dateShort")}
                   </span>
                   {row.amount === null
                     ? "Unpriced"
@@ -689,7 +691,7 @@ export function CashFlowChart({
       : null;
 
   const defaultLegend = (
-    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-2">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1">
       <ChartInlineLegend
         className="pt-0"
         items={[
@@ -729,7 +731,7 @@ export function CashFlowChart({
         <span className="inline-flex items-center gap-1.5 text-xs">
           <LineSwatch color={CASH_FLOW_NET_COLOR} />
           <span className="text-muted-foreground">Modeled net</span>
-          <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+          <span className="font-mono font-normal text-foreground-strong tabular-nums">
             {formatCurrency(data.totals.netAfterScenarios)}
           </span>
         </span>
@@ -739,14 +741,11 @@ export function CashFlowChart({
 
   return (
     <ChartCard
-      className="rounded-none border-0 p-0 shadow-none"
+      bare
       eyebrow={
         (showNet ? "Monthly what-if cash flow" : "Monthly current plan") +
         (horizonRange ? ` · ${horizonRange}` : "")
       }
-      hero={formatCurrency(
-        showNet ? data.totals.netAfterScenarios : data.totals.horizonOutflow,
-      )}
       meta={
         showNet
           ? "Recorded history left of boundary · forecast right · inflows & credits plot below $0"
@@ -773,11 +772,7 @@ export function CashFlowChart({
         ) : undefined
       }
       legend={
-        legend != null ? (
-          <div className="mt-2 border-t border-border pt-2">{legend}</div>
-        ) : (
-          defaultLegend
-        )
+        legend != null ? <div className="pt-1">{legend}</div> : defaultLegend
       }
       rows={view.prepared.detailRows.map(({ segment, value }) => ({
         key: segment.key,

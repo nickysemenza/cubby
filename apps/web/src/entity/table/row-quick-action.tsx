@@ -39,7 +39,7 @@ export function RowQuickAction<TRow extends { id: string | number }>({
   const { label, icon: Icon } = verbDef(quick.verb);
   return (
     <Button
-      variant={needs ? "default" : "outline"}
+      variant="outline"
       size="xs"
       disabled={pending}
       aria-label={`${label} · ${

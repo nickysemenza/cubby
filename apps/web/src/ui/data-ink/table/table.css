@@ -102,6 +102,12 @@
       border-radius: 999px;
       background: var(--enum-color);
     }
+    /* Inherited cells already draw a leading ↳ marker; suppress the quiet enum dot beside it. */
+    [data-slot="table"]
+      [data-slot="derived-value"]
+      [data-enum-tone="quiet"]::before {
+      display: none;
+    }
     [data-slot="table"] [data-enum-tone="quiet"] [data-enum-lead] {
       display: none;
     }

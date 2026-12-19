@@ -77,10 +77,12 @@ function amountPrecision(
   const side = (value: number) => Math.sign(value - boundary);
   const approximateSide = (value: number, precision: number) =>
     Math.sign(
+      // oxlint-disable-next-line cubby/no-raw-to-fixed -- numeric precision boundary comparison
       Number(value.toFixed(precision)) - Number(boundary.toFixed(precision)),
     );
   while (
     places < 20 &&
+    // oxlint-disable-next-line cubby/no-raw-to-fixed -- numeric precision boundary comparison
     (Number(boundary.toFixed(places)) !== boundary ||
       values.some((value) => side(value) !== approximateSide(value, places)))
   ) {
@@ -100,9 +102,11 @@ export function amountRange(
     boundary != null &&
     value !== boundary &&
     precision === 20 &&
+    // oxlint-disable-next-line cubby/no-raw-to-fixed -- numeric precision boundary comparison
     Number(value.toFixed(precision)) === Number(boundary.toFixed(precision))
       ? String(value)
-      : value !== 0 && Number(value.toFixed(precision)) === 0
+      : // oxlint-disable-next-line cubby/no-raw-to-fixed -- numeric precision boundary comparison
+        value !== 0 && Number(value.toFixed(precision)) === 0
         ? `${value < 0 ? "-" : ""}<${formatCount(10 ** -precision, precision)}`
         : formatCount(value, precision);
   const low = format(lower);

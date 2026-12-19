@@ -202,14 +202,14 @@ function CellMarkerCue({ marker }: { marker: RelationalMatrixCellMarker }) {
     return (
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute top-0.5 right-0.5 size-1 rounded-full bg-destructive"
+        className="pointer-events-none absolute top-px right-px size-1 rounded-full bg-destructive"
       />
     );
   }
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute top-0.5 right-0.5 size-1 rotate-45 bg-warning-ink"
+      className="pointer-events-none absolute top-px right-px size-1 rotate-45 bg-warning-ink"
     />
   );
 }

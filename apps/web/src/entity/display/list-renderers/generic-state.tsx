@@ -44,6 +44,22 @@ type DeclaredState = {
   stalled?: string;
 };
 
+const stateOptionsSchema = z.array(
+  z.looseObject({
+    value: z.string(),
+    label: z.string(),
+    color: z.string().optional(),
+    phase: z.enum(["needs", "active", "finished"]).optional(),
+    stage: kernelStage.optional(),
+    closed: z.literal(true).optional(),
+    glyph: z.string().optional(),
+  }),
+);
+const parsedOptionsCache = new WeakMap<
+  readonly unknown[],
+  readonly StateOption[]
+>();
+
 /** A roster field's options: its select options, else its display options. */
 export function fieldOptions(
   queryClient: QueryClient,
@@ -55,19 +71,11 @@ export function fieldOptions(
   );
   const options: readonly unknown[] =
     field?.control?.options ?? field?.display.valueOptions ?? [];
-  return z
-    .array(
-      z.looseObject({
-        value: z.string(),
-        label: z.string(),
-        color: z.string().optional(),
-        phase: z.enum(["needs", "active", "finished"]).optional(),
-        stage: kernelStage.optional(),
-        closed: z.literal(true).optional(),
-        glyph: z.string().optional(),
-      }),
-    )
-    .parse(options);
+  const cached = parsedOptionsCache.get(options);
+  if (cached) return cached;
+  const parsed = stateOptionsSchema.parse(options);
+  parsedOptionsCache.set(options, parsed);
+  return parsed;
 }
 
 /** The parts of one row's `presentation.state`, read from the declaration. */
@@ -132,6 +140,7 @@ export const stateListRenderer =
                   reason={record.reason}
                   wait={record.wait}
                   stalled={record.stalled}
+                  tone="quiet"
                 />
               ) : (
                 <NoneValue />

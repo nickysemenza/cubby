@@ -815,6 +815,46 @@ export default defineConfig({
         },
       },
       {
+        files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/lib/number-format.ts",
+          "apps/web/src/**/*.gen.*",
+          "apps/web/src/**/*.stories.*",
+        ],
+        rules: {
+          "cubby/no-raw-to-fixed": "error",
+        },
+      },
+      {
+        files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/**/*.gen.*",
+          "apps/web/src/**/*.stories.*",
+        ],
+        rules: {
+          "cubby/no-dual-y-axis": "error",
+          "cubby/no-pie-chart": "error",
+          "cubby/no-repeated-matrix-currency": "error",
+        },
+      },
+      {
+        files: ["apps/web/src/domains/**/*.{ts,tsx}"],
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/**/*.gen.*",
+          "apps/web/src/**/*.stories.*",
+          "apps/web/src/domains/system/ui/ui-catalog/**",
+          "**/kitchen-sink.tsx",
+        ],
+        rules: {
+          "cubby/no-raw-table-primitive": "error",
+          "cubby/no-raw-svg-chart": "error",
+          "cubby/require-chart-card": "error",
+        },
+      },
+      {
         files: ["apps/web/src/**/*.tsx"],
         excludeFiles: [...TEST_FILES, "apps/web/src/ui/primitives/**"],
         rules: {

@@ -726,11 +726,11 @@ function DependencyGraphDock({
   onFitAll: () => void;
 }) {
   return (
-    <Panel position="bottom-left" className="m-3!">
+    <Panel position="bottom-left" className="m-3! max-w-[calc(100%-1.5rem)]">
       <div
         role="toolbar"
         aria-label="Dependency graph controls"
-        className="flex flex-wrap items-center gap-1 rounded-xl bg-card/95 p-1 text-card-foreground shadow-sm ring-1 ring-border backdrop-blur-sm"
+        className="flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-card/95 p-1 text-card-foreground shadow-sm ring-1 ring-border backdrop-blur-sm"
       >
         <fieldset
           className="m-0 flex items-center gap-0.5 border-0 p-0"
@@ -1261,7 +1261,7 @@ export function DependencyGraphCanvas({
     <section
       aria-label="Entity dependency graph"
       data-animating={animating}
-      className="graph-canvas dependency-graph @container h-[65dvh] min-h-96 w-full"
+      className="graph-canvas dependency-graph @container h-[min(65dvh,calc(100dvh-20rem))] min-h-72 w-full"
     >
       <DependencyCanvasContext.Provider value={contextValue}>
         <ReactFlow<DependencyFlowNode, DependencyFlowEdge>

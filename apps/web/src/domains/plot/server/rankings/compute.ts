@@ -1247,7 +1247,7 @@ export function buildMethodComparison(
       directVsFittedPairs.push([directRating, fittedTheta]);
     }
     if (personalComparisons > 0 && consensusEntry !== null) {
-      fittedVsConsensusPairs.push([fittedTheta, consensusEntry.theta]);
+      fittedVsConsensusPairs.push([-fittedRank, -consensusEntry.rank]);
     }
     if (directRating !== null && consensusEntry !== null) {
       directVsConsensusPairs.push([directRating, consensusEntry.theta]);

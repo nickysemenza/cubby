@@ -6,6 +6,7 @@ import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
   mailResearchRunInput,
   runDisplayStatus,
+  runInputsErased,
   runPurpose,
   runStatus,
   sweepRunInput,
@@ -33,7 +34,6 @@ import {
   runRepositoryReadSchema,
   runSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.run.gen";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { formatDuration } from "~/lib/format-duration";
 import { aiChargedCostSql } from "~/server/ai/repo/ai-usage";
 import type { Database } from "~/server/db";
@@ -49,7 +49,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   email as emailTable,
+  image as imageTable,
   ledgerParty,
+  photoRunImage,
   run as runTable,
 } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
@@ -64,7 +66,6 @@ import {
   type ListReadOptions,
 } from "~/server/generic/list/repo/list-projection";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { AGENT_RETRYABLE, runActionReasons } from "../run-control-rules";
 import {
@@ -82,6 +83,7 @@ import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
 import { listRunStepsForRuns } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,
+  listRunTargetOutcomes,
   readMailRunOutcomeCounts,
 } from "./run-target";
 import { readRunStepWorkProgress, usesStepWorkProgress } from "./work-progress";
@@ -233,29 +235,124 @@ const runRead = {
           successorOf.set(entry.predecessorRunId, entry.shortcode);
       // Retry carries only unresolved targets; a row offers it only when
       // there are some, so the action is disabled rather than refused.
+      // Batch by purpose to avoid per-row N+1 waterfalls across list pages.
       const unresolvedOf = new Map<string, number>();
-      await mapConcurrently(
-        rows.filter(
-          (row) => AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
-        ),
-        2,
-        async (row) => {
-          const lifecycle = await runPurposeLifecycle(row.purpose);
-          if (!lifecycle) return;
-          const targets = await lifecycle.targets(
-            unwrapDb(db),
-            runEntityId.parse(row.id),
-          );
-          unresolvedOf.set(
-            row.id,
-            targets.filter(
-              (target) =>
-                target.transferable !== false &&
-                UNRESOLVED_TARGET_STATES.has(target.state),
-            ).length,
-          );
-        },
+      const retryable = rows.filter(
+        (row) => AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
       );
+      const photoIds = retryable
+        .filter((row) => row.purpose === runPurpose.enum.photo_inventory)
+        .map((row) => runEntityId.parse(row.id));
+      const mailRetryIds = retryable
+        .filter((row) => row.purpose === runPurpose.enum.mail_import)
+        .map((row) => runEntityId.parse(row.id));
+      for (const row of retryable) {
+        if (row.purpose === runPurpose.enum.purchase_repair)
+          unresolvedOf.set(row.id, 0);
+      }
+      const client = unwrapDb(db);
+      const [photoCounts, mailOwnersRows] = await Promise.all([
+        photoIds.length
+          ? client
+              .select({
+                runId: photoRunImage.runId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(photoRunImage)
+              .innerJoin(imageTable, eq(imageTable.id, photoRunImage.imageId))
+              .where(
+                and(
+                  inArray(photoRunImage.runId, photoIds),
+                  sql`${photoRunImage.state} = ANY(${textArrayParam([...UNRESOLVED_TARGET_STATES])})`,
+                ),
+              )
+              .groupBy(photoRunImage.runId)
+          : Promise.resolve([]),
+        mailRetryIds.length
+          ? client
+              .select({
+                id: runTable.id,
+                input: runTable.input,
+                retirementReason: runTable.retirementReason,
+              })
+              .from(runTable)
+              .where(inArray(runTable.id, mailRetryIds))
+          : Promise.resolve([]),
+      ]);
+      if (photoIds.length) {
+        const byRun = new Map(photoCounts.map((c) => [c.runId, c.count]));
+        for (const id of photoIds) unresolvedOf.set(id, byRun.get(id) ?? 0);
+      }
+      if (mailRetryIds.length) {
+        const [receipts, ownedEmails] = await Promise.all([
+          listRunTargetOutcomes(client, mailRetryIds),
+          client
+            .select({
+              runId: emailTable.runId,
+              orderMailId: emailTable.orderMailId,
+              status: emailTable.status,
+            })
+            .from(emailTable)
+            .where(inArray(emailTable.runId, mailRetryIds)),
+        ]);
+        const receiptsByRun = new Map<string, typeof receipts>();
+        for (const receipt of receipts) {
+          const group = receiptsByRun.get(receipt.runId) ?? [];
+          group.push(receipt);
+          receiptsByRun.set(receipt.runId, group);
+        }
+        const ownedByRun = new Map<string, Map<string, string>>();
+        for (const email of ownedEmails) {
+          if (!email.runId || !email.orderMailId) continue;
+          const map = ownedByRun.get(email.runId) ?? new Map<string, string>();
+          map.set(email.orderMailId, email.status);
+          ownedByRun.set(email.runId, map);
+        }
+        for (const owner of mailOwnersRows) {
+          if (runInputsErased(owner.retirementReason) && owner.input === null) {
+            unresolvedOf.set(owner.id, 0);
+            continue;
+          }
+          const parsed = mailResearchRunInput.safeParse(owner.input);
+          if (!parsed.success) continue;
+          const owned = ownedByRun.get(owner.id);
+          if (!owned?.size) {
+            unresolvedOf.set(owner.id, 0);
+            continue;
+          }
+          const runReceipts = receiptsByRun.get(owner.id) ?? [];
+          let unresolved = 0;
+          for (const source of parsed.data.sources) {
+            const status = owned.get(source.orderMailId);
+            // Unowned sources have transferable: false and are never counted.
+            if (status === undefined) continue;
+            const outcome = runReceipts
+              .filter(
+                (item) =>
+                  item.workKey === source.orderMailId &&
+                  (item.targetFingerprint === source.checksum ||
+                    // Migrated hashes include a retired research version.
+                    (item.operationId.startsWith("migrated-target:") &&
+                      item.entityKind === "run" &&
+                      item.entityId === owner.id &&
+                      item.sourceKind === "mail_message" &&
+                      item.sourceExternalKey === source.orderMailId)),
+              )
+              .sort((a, b) =>
+                (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+              )[0];
+            const state =
+              outcome?.state ??
+              (status === "completed"
+                ? "completed"
+                : status === "researching"
+                  ? "pending"
+                  : "unresolved");
+            if (UNRESOLVED_TARGET_STATES.has(state)) unresolved += 1;
+          }
+          unresolvedOf.set(owner.id, unresolved);
+        }
+      }
       return {
         successorOf,
         mailOwners,

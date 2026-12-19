@@ -838,6 +838,8 @@ interface ActionsColumnOptions<T> {
   subject?: (row: T) => EntityActionSubject | null;
   /** The entity declares `list.quickActions`: the row's quick command leads. */
   quick?: boolean;
+  /** Reserve resting width for always-visible state quick actions (default: same as `quick`). */
+  reserveQuickWidth?: boolean;
 }
 
 export function createActionsColumn<T extends { id: string | number }>(
@@ -868,6 +870,7 @@ export function createActionsColumn<T extends { id: string | number }>(
     options?.quick
       ? (row) => <RowQuickAction entity={entity} row={row} />
       : undefined,
+    options?.reserveQuickWidth,
   );
 }
 
@@ -888,7 +891,9 @@ export function createActionsColumnBase<T extends RowData>(
   extraActions?: (row: T) => ReactNode,
   /** A command drawn before the row menu; the column widens to hold it. */
   leading?: (row: T) => ReactNode,
+  reserveLeadingWidth?: boolean,
 ) {
+  const reserveWidth = Boolean(leading) && (reserveLeadingWidth ?? true);
   // One roster: the row's actions menu and its desktop right-click menu.
   const rowMenu = (row: T) => {
     const linkProps = getLinkProps(row);
@@ -911,26 +916,35 @@ export function createActionsColumnBase<T extends RowData>(
     header: "",
     enableSorting: false,
     enableHiding: false,
-    size: leading ? 104 : 40,
-    minSize: leading ? 104 : 40,
-    maxSize: leading ? 120 : 72,
+    size: reserveWidth ? 104 : 40,
+    minSize: reserveWidth ? 104 : 40,
+    maxSize: reserveWidth ? 120 : 72,
     meta: attachCubbyColumnMeta<T>({
       entityColumnRole: "action",
       // The cell's inline wrappers shrink to content; aligning the text keeps
       // every row's menu in one place whether or not a quick command shows.
-      className: "text-right",
+      className: "text-right overflow-visible",
       rowMenu,
     }),
     cell: (info) => {
       const row = info.row.original;
       const menu = <RowActionsMenu items={() => rowMenu(row)} />;
-      return leading ? (
+      if (!leading) return menu;
+      if (!reserveWidth) {
+        return (
+          <span className="relative inline-flex items-center justify-end">
+            <span className="pointer-events-auto absolute right-8 z-20 flex items-center">
+              {leading(row)}
+            </span>
+            {menu}
+          </span>
+        );
+      }
+      return (
         <span className="flex items-center justify-end gap-1">
           {leading(row)}
           {menu}
         </span>
-      ) : (
-        menu
       );
     },
   });
@@ -1438,7 +1452,6 @@ export function createEditableAmountColumn<T extends object>(
     header: options.header ?? "Amount",
     meta: attachCubbyColumnMeta({
       numeric: true,
-      widthKind: "money",
       className: cn("w-40", options.className),
     }),
     cell: (info) => {

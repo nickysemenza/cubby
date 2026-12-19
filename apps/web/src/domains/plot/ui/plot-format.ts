@@ -92,7 +92,10 @@ export function formatPlotValue(
     }
     case "usd": {
       if (Math.abs(value) > 0 && Math.abs(value) < 0.01) {
-        return `$${value.toFixed(4)}`;
+        return formatCurrency(value, 4, {
+          fixedCents: false,
+          minimumFractionDigits: 4,
+        });
       }
       return compact ? formatCompactCurrency(value) : formatCurrency(value);
     }
@@ -240,6 +243,7 @@ export function downloadPlotCsv(
     ...data.series.map((s) => {
       const val = s.values[idx];
       if (val === null || val === undefined) return "";
+      // oxlint-disable-next-line cubby/no-raw-to-fixed -- machine-readable CSV export decimal
       if (s.unit === "currency_cents") return (val / 100).toFixed(2);
       return String(val);
     }),

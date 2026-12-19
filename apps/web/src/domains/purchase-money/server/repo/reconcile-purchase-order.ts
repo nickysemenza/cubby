@@ -247,6 +247,7 @@ import {
   plainDateDaysBetween,
   shiftPlainDate,
 } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db/database";
 import { columnArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -4578,7 +4579,7 @@ export function buildGroupedDuplicateReviewActions(
         entity: "purchase",
         id: uuid,
         shortcode: lump.purchaseId,
-        label: `${lump.vendorName} · $${(lump.amountMinor / 100).toFixed(2)} · ${lump.date}`,
+        label: `${lump.vendorName} · ${formatCurrency(lump.amountMinor / 100, 2, { fixedCents: true })} · ${lump.date}`,
       });
     }
   }
@@ -4588,7 +4589,7 @@ export function buildGroupedDuplicateReviewActions(
       entity: "purchase",
       id: lump.id,
       shortcode: lump.shortcode,
-      label: `${lump.vendorName} · $${(lump.amountMinor / 100).toFixed(2)} · ${lump.date}`,
+      label: `${lump.vendorName} · ${formatCurrency(lump.amountMinor / 100, 2, { fixedCents: true })} · ${lump.date}`,
     });
   }
   const candidateRecords = [...uniqueLumps.values()].toSorted((a, b) =>

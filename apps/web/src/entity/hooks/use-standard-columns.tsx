@@ -485,6 +485,9 @@ export function useStandardColumns<TData extends BaseListRow>({
         subject,
         // On phones the same command stays in the menu, leaving room for a value.
         quick: !compactActions && metadata.summary.list.quickActions.length > 0,
+        // Entities without a needs-you state only show quick actions on hover;
+        // don't reserve a 104px blank trailing strip at rest.
+        reserveQuickWidth: metadata.summary.state !== null,
       }),
     };
   }, [

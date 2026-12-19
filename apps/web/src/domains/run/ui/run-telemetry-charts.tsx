@@ -548,19 +548,53 @@ export function RunModelBreakdown({
       outputTokens: 0,
     },
   );
+  const tableRows: ChartRowsDatum[] = shown.map((row) => {
+    const rowTokens =
+      row.inputTokens +
+      row.cacheReadTokens +
+      row.cacheWriteTokens +
+      row.outputTokens;
+    return {
+      key: JSON.stringify([row.feature, row.provider, row.model]),
+      label: `${row.model} · ${row.feature}`,
+      value: rowTokens,
+      formatValue: (v) => (v == null ? "—" : `${formatCompactCount(v, 1)} tok`),
+      color: "var(--chart-1)",
+      detail: [
+        formatAiCostSubtotal(row.chargedCost, row.chargedUnpricedCount),
+        ...classes.map(({ key, label }) => `${label} ${formatCount(row[key])}`),
+      ].join(" · "),
+    };
+  });
   return (
     <section className="grid min-w-0 gap-3">
       <RunTokenMixWaffle {...totals} />
-      <div className="grid min-w-0 gap-2 border-t border-border pt-2.5">
-        <Eyebrow as="h3">Recorded tokens & charges</Eyebrow>
-        <ChartInlineLegend
-          className="pt-0 text-2xs"
-          items={classes.map(({ key, label, color }) => ({
-            key,
-            label,
-            color,
-          }))}
-        />
+      <ChartCard
+        title="Recorded tokens & charges"
+        rows={tableRows}
+        rowsLabel="Recorded tokens & charges"
+        total={null}
+        meta={
+          ranked.length > shown.length
+            ? `${formatCount(shown.length)} of ${formatCount(ranked.length)} model / feature groups`
+            : undefined
+        }
+        legend={
+          <ChartInlineLegend
+            className="pt-0 text-2xs"
+            items={classes.map(({ key, label, color }) => ({
+              key,
+              label,
+              color,
+            }))}
+          />
+        }
+        footer={
+          ranked.length > shown.length
+            ? `${formatCount(shown.length)} of ${formatCount(ranked.length)} model / feature groups by known charge`
+            : undefined
+        }
+      >
         <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)] gap-2">
           <ol className="min-w-0">
             {shown.map((row) => (
@@ -625,13 +659,7 @@ export function RunModelBreakdown({
             />
           </div>
         </div>
-        {ranked.length > shown.length ? (
-          <p className="text-2xs text-muted-foreground">
-            {formatCount(shown.length)} of {formatCount(ranked.length)} model /
-            feature groups by known charge
-          </p>
-        ) : null}
-      </div>
+      </ChartCard>
     </section>
   );
 }

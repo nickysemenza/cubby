@@ -25,6 +25,7 @@ import { formatSeriesSampleCount } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
+import { SLEEP_STAGE_COLORS } from "~/lib/chart-theme";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
@@ -40,14 +41,6 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { personalNormal, weekVsMonth } from "./health-normals";
-
-const SLEEP_STAGE_WAFFLE_COLORS: Readonly<Record<string, string>> = {
-  asleepDeep: "var(--chart-1)",
-  asleepCore: "var(--chart-2)",
-  asleepREM: "var(--chart-3)",
-  awake: "var(--chart-4)",
-  asleepUnspecified: "var(--chart-neutral)",
-};
 
 function signed(delta: number, unit: PlotUnit): string {
   const text = formatPlotValue(Math.abs(delta), unit, true);
@@ -319,8 +312,9 @@ export function HealthSleepTrends({
         value: s.total,
         detail: `${formatHoursMinutes(s.total)} · ${share}%`,
         color:
-          SLEEP_STAGE_WAFFLE_COLORS[s.breakdownKey ?? ""] ??
-          "var(--chart-neutral)",
+          (SLEEP_STAGE_COLORS as Readonly<Record<string, string>>)[
+            s.breakdownKey ?? ""
+          ] ?? "var(--chart-neutral)",
       };
     });
     const unspecified = series.find(

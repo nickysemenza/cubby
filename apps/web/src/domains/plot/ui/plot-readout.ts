@@ -70,6 +70,8 @@ export function readSeriesBucketMeta(
  */
 export interface PlotReadoutSource {
   kind: "rollup" | "sum" | "series";
+  /** Shared aggregation for summed/series/rollup readouts (drives Window avg vs total). */
+  aggregation?: PlotSeriesOut["aggregation"];
   unit: PlotUnit;
   /** The drawn series the figure belongs to; null for a sum. */
   series: PlotSeriesOut | null;
@@ -144,6 +146,7 @@ export function resolvePlotReadout({
   if (!hasNegated && rollup && rollup.values.length === data.buckets.length) {
     return {
       kind: "rollup",
+      aggregation: rollup.aggregation,
       unit: rollup.unit,
       series: rollup,
       total: rollup.total,
@@ -165,11 +168,18 @@ export function resolvePlotReadout({
         s.unit === first.unit,
     );
   if (summable) {
+    const firstAggregation = summed[0]?.aggregation;
+    const sharedAggregation =
+      firstAggregation &&
+      summed.every((s) => s.aggregation === firstAggregation)
+        ? firstAggregation
+        : undefined;
     const hasCompare =
       data.compare !== "none" &&
       summed.some((s) => s.compareValues?.length === data.buckets.length);
     return {
       kind: "sum",
+      aggregation: sharedAggregation,
       unit: first.unit,
       series: null,
       total: sumTotals(summed, (s) => s.total, hasNegated),
@@ -185,6 +195,7 @@ export function resolvePlotReadout({
   }
   return {
     kind: "series",
+    aggregation: first.aggregation,
     unit: first.unit,
     series: first,
     total: first.total,

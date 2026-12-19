@@ -1,10 +1,11 @@
 import type { PlacesReport } from "@cubby/schemas/plot";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { tooltipRowsHtml, useChartTokens } from "~/lib/chart-theme";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Badge } from "~/ui/primitives/badge";
@@ -13,7 +14,7 @@ import { Button } from "~/ui/primitives/button";
 function formatCoords(lat: number, lng: number, precision = 3): string {
   const ns = lat >= 0 ? "N" : "S";
   const ew = lng >= 0 ? "E" : "W";
-  return `${Math.abs(lat).toFixed(precision)}°${ns}, ${Math.abs(lng).toFixed(precision)}°${ew}`;
+  return `${formatDecimal(Math.abs(lat), precision)}°${ns}, ${formatDecimal(Math.abs(lng), precision)}°${ew}`;
 }
 
 export interface VenueMapChartProps {
@@ -171,7 +172,7 @@ export function VenueMapChart({
         key: cluster.clusterId,
         label: cluster.label,
         value: cluster.visitCount,
-        detail: `${formatCoords(cluster.latitude, cluster.longitude, 3)} · ${formatCount(cluster.setCount)} sets`,
+        detail: `${formatCoords(cluster.latitude, cluster.longitude, 3)} · ${countLabel(cluster.setCount, "set")}`,
         color: tokens.palette[0],
         onSelect: () => setSelectedClusterId(cluster.clusterId),
       })),
@@ -183,18 +184,20 @@ export function VenueMapChart({
       title={title}
       meta={
         meta ??
-        `${formatCount(clusters.length)} mapped clusters · ${formatCount(unmappedCount)} unmapped places (recorded coordinates only)`
+        `${countLabel(clusters.length, "mapped cluster")} · ${countLabel(unmappedCount, "unmapped place")} (recorded coordinates only)`
       }
       rows={rows}
       rowsLabel="Mapped venue clusters"
-      formatValue={(v) => `${formatCount(v)} visits`}
+      formatValue={(v) => countLabel(v, "visit")}
       hideRowsToggle={clusters.length === 0}
       footer={footer}
     >
       {clusters.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">
-          No venues in this period have recorded coordinates yet.
-        </p>
+        <div className="flex h-[280px] items-center justify-center">
+          <p className="text-center text-sm text-muted-foreground">
+            No venues in this period have recorded coordinates yet.
+          </p>
+        </div>
       ) : (
         <div className="space-y-3">
           <div className="h-[280px] w-full">
@@ -256,10 +259,10 @@ export function VenueMapChart({
                         </Badge>
                       ) : null}
                     </span>
-                    <span className="font-mono text-muted-foreground tabular-nums">
+                    <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground tabular-nums">
                       {formatCoords(p.latitude, p.longitude, 3)} ·{" "}
-                      {formatCount(p.visitCount)} visits ·{" "}
-                      {formatCount(p.setCount)} sets
+                      {countLabel(p.visitCount, "visit")} ·{" "}
+                      {countLabel(p.setCount, "set")}
                     </span>
                   </li>
                 ))}

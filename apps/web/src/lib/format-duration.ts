@@ -1,7 +1,9 @@
+import { formatDecimal } from "./number-format";
+
 /** Adaptive precision (`999ms`, `12.8s`, `1m 1s`, `6h 39m`), for latencies and run times. */
 export function formatDuration(durationMs: number): string {
   if (durationMs < 1_000) return `${Math.round(durationMs)}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1_000).toFixed(1)}s`;
+  if (durationMs < 60_000) return `${formatDecimal(durationMs / 1_000, 1)}s`;
   if (durationMs >= 3_600_000) {
     const roundedMinutes = Math.round(durationMs / 60_000);
     const hours = Math.floor(roundedMinutes / 60);

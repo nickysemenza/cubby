@@ -32,6 +32,7 @@ import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- transposed sortable ledger with collapsible headers and keyboard row nav
   Table,
   TableBody,
   TableCell,

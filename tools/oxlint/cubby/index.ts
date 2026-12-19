@@ -1,5 +1,14 @@
 import { eslintCompatPlugin } from "vite-plus/lint/plugins";
 
+import {
+  noDualYAxisRule,
+  noPieChartRule,
+  noRawSvgChartRule,
+  noRawTablePrimitiveRule,
+  noRawToFixedRule,
+  noRepeatedMatrixCurrencyRule,
+  requireChartCardRule,
+} from "./rules/data-ink.ts";
 import { domainLayersRule } from "./rules/domain-layers.ts";
 import {
   classTextRules,
@@ -37,18 +46,25 @@ const cubbyPlugin = eslintCompatPlugin({
     ...urlLiteralRules,
     "domain-layers": domainLayersRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
+    "no-dual-y-axis": noDualYAxisRule,
     "no-flat-rqb-query": noFlatRqbQueryRule,
     "no-inline-display-format": noInlineDisplayFormatRule,
     "no-native-number-date-input": noNativeNumberDateInputRule,
+    "no-pie-chart": noPieChartRule,
     "no-placeholder-entity-ref-name": noPlaceholderEntityRefNameRule,
     "no-pnpm-in-tests": noPnpmInTestsRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
     "no-raw-entity-shortcode": noRawEntityShortcodeRule,
     "no-raw-enum-literal-in-sql": noRawEnumLiteralInSqlRule,
+    "no-raw-svg-chart": noRawSvgChartRule,
+    "no-raw-table-primitive": noRawTablePrimitiveRule,
+    "no-raw-to-fixed": noRawToFixedRule,
+    "no-repeated-matrix-currency": noRepeatedMatrixCurrencyRule,
     "no-rqb-object-where": noRqbObjectWhereRule,
     "no-server-process-env-mutation": noServerProcessEnvMutationRule,
     "no-swallowed-catch": noSwallowedCatchRule,
     "no-unparenthesized-sql-or-in-and": noUnparenthesizedSqlOrInAndRule,
+    "require-chart-card": requireChartCardRule,
     "require-soft-delete-filter": requireSoftDeleteFilterRule,
     "sql-parameter-shape": sqlParameterShapeRule,
   },

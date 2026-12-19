@@ -5,6 +5,7 @@ import { createContext, useContext, useMemo, useState } from "react";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
@@ -144,11 +145,11 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
               segments={checkSegments(item)}
               label={`${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt, ${formatCount(item.unassessed)} unassessed`}
             />
-            <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
               {formatCount(item.excepted)} exempt
             </span>
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
               {formatCount(item.notApplicable)} not applicable ·{" "}
               {formatCount(item.unassessed)} unassessed
             </span>
@@ -184,19 +185,21 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row: { original: item } }) => (
-        <div className="flex items-center justify-end gap-3">
-          {item.legacy && (
-            <EChartSparkLine
-              label={item.label + " open checks under legacy rules"}
-              values={item.legacy.values}
-              periods={item.legacy.periods}
-              formatValue={formatCount}
-              width={82}
-              height={22}
-            />
-          )}
-          <Count value={item.open} tone="warning" />
-        </div>
+        <InlineSparkCell
+          spark={
+            item.legacy ? (
+              <EChartSparkLine
+                label={item.label + " open checks under legacy rules"}
+                values={item.legacy.values}
+                periods={item.legacy.periods}
+                formatValue={formatCount}
+                width={64}
+                height={16}
+              />
+            ) : undefined
+          }
+          value={<Count value={item.open} tone="warning" />}
+        />
       ),
     }),
   );
@@ -412,6 +415,58 @@ function BurnDownStrip({
   );
 }
 
+type GroupedLeverage = {
+  shortcode: string;
+  label: string;
+  entityType: string;
+  gapKinds: string[];
+  affectedCount: number;
+  impactSummaries: string[];
+};
+
+function humanizeGapKind(kind: string): string {
+  const words = kind.replaceAll("_", " ").trim();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : kind;
+}
+
+function groupLeverageRows(rows: readonly Leverage[]): GroupedLeverage[] {
+  const byCode = new Map<string, GroupedLeverage>();
+  for (const row of rows) {
+    const existing = byCode.get(row.shortcode);
+    if (!existing) {
+      byCode.set(row.shortcode, {
+        shortcode: row.shortcode,
+        label: row.label,
+        entityType: row.entityType,
+        gapKinds: [row.gapKind],
+        affectedCount: row.affectedCount,
+        impactSummaries: row.impactSummary ? [row.impactSummary] : [],
+      });
+      continue;
+    }
+    if (!existing.gapKinds.includes(row.gapKind)) {
+      existing.gapKinds.push(row.gapKind);
+    }
+    if (row.affectedCount > existing.affectedCount) {
+      existing.affectedCount = row.affectedCount;
+    }
+    if (
+      row.impactSummary &&
+      !existing.impactSummaries.includes(row.impactSummary)
+    ) {
+      existing.impactSummaries.push(row.impactSummary);
+    }
+  }
+  return [...byCode.values()]
+    .toSorted(
+      (a, b) =>
+        b.affectedCount - a.affectedCount ||
+        b.gapKinds.length - a.gapKinds.length ||
+        a.label.localeCompare(b.label),
+    )
+    .slice(0, 15);
+}
+
 function LeverageRanking({
   rows,
   labelFor,
@@ -419,10 +474,10 @@ function LeverageRanking({
   rows: readonly Leverage[];
   labelFor: (entityType: string) => string;
 }) {
-  const ranked = rows
-    .toSorted((a, b) => b.affectedCount - a.affectedCount)
-    .slice(0, 15);
+  const ranked = useMemo(() => groupLeverageRows(rows), [rows]);
   const peak = ranked[0]?.affectedCount ?? 0;
+  const minAffected = ranked.at(-1)?.affectedCount ?? 0;
+  const showMeter = !(ranked.length > 1 && minAffected === peak);
   return (
     <Section
       headingAs="h3"
@@ -434,7 +489,7 @@ function LeverageRanking({
     >
       <StaticTable
         rows={ranked}
-        rowKey={(row) => `${row.shortcode}/${row.gapKind}`}
+        rowKey={(row) => row.shortcode}
         emptyMessage="No shared-cause gaps."
         columns={[
           {
@@ -459,16 +514,22 @@ function LeverageRanking({
           {
             id: "gap",
             header: "Gap",
-            cellClassName: "font-mono text-xs whitespace-nowrap",
-            cell: (row) => row.gapKind,
+            cellClassName: "text-xs whitespace-nowrap",
+            cell: (row) => (
+              <span title={row.gapKinds.join(", ")}>
+                {row.gapKinds.map(humanizeGapKind).join(" · ")}
+              </span>
+            ),
           },
           {
             id: "affected",
             header: "Affected",
             headClassName: NUM_HEAD,
             cell: (row) => (
-              <span className="flex items-center gap-2">
-                <MeterBar value={row.affectedCount} max={peak} />
+              <span className="flex items-center justify-end gap-2">
+                {showMeter ? (
+                  <MeterBar value={row.affectedCount} max={peak} />
+                ) : null}
                 <span className={cn(MONO, "w-10 text-right")}>
                   {formatCount(row.affectedCount)}
                 </span>
@@ -479,7 +540,7 @@ function LeverageRanking({
             id: "impact",
             header: "Impact",
             cellClassName: "text-muted-foreground",
-            cell: (row) => row.impactSummary,
+            cell: (row) => row.impactSummaries.join(" · "),
           },
         ]}
       />

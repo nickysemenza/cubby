@@ -45,6 +45,7 @@ export function EntityRelationshipsDiagram() {
   });
   const height = HEADER_HEIGHT + LOGICAL_EDGES.length * ROW_HEIGHT;
   return (
+    /* oxlint-disable-next-line cubby/no-raw-svg-chart -- static docs schema ER diagram */
     <svg
       viewBox={`0 0 960 ${height}`}
       width="100%"

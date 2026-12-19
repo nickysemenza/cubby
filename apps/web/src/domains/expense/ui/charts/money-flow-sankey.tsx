@@ -15,7 +15,7 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
@@ -145,11 +145,23 @@ export function MoneyFlowSankey({
       }
     }
 
+    const outgoing = new Map<string, number>();
+    const incoming = new Map<string, number>();
+    for (const link of data.links) {
+      outgoing.set(link.source, (outgoing.get(link.source) ?? 0) + link.value);
+      incoming.set(link.target, (incoming.get(link.target) ?? 0) + link.value);
+    }
+
     const nodes = data.nodes
       .filter((node) => linked.has(node.id))
       .map((node) => {
         const cssColor = nodeColorCss.get(node.id) ?? COLUMN_COLOR[node.column];
         const isRightCol = node.column === "spendingCategory";
+        const nodeTotal = Math.max(
+          outgoing.get(node.id) ?? 0,
+          incoming.get(node.id) ?? 0,
+        );
+        const nodeLabel = labels.get(node.id) ?? node.id;
         return {
           name: node.id,
           depth:
@@ -159,12 +171,14 @@ export function MoneyFlowSankey({
             borderWidth: 0,
           },
           label: {
-            formatter: () => labels.get(node.id) ?? node.id,
+            formatter: () =>
+              `${nodeLabel} · ${formatCompactCurrency(nodeTotal)}`,
             position: isRightCol ? ("left" as const) : ("right" as const),
-            width: isRightCol ? 160 : 188,
+            width: isRightCol ? 196 : 224,
             overflow: "truncate" as const,
-            textBorderColor: tokens.card,
-            textBorderWidth: 2,
+            backgroundColor: tokens.card,
+            borderRadius: 3,
+            padding: [2, 5] as [number, number],
           },
         };
       });

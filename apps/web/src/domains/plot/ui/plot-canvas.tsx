@@ -664,9 +664,11 @@ function PlotReadout({
       <LiveReadout
         state="idle"
         status={
-          source.kind === "series" && source.series?.aggregation !== "sum"
-            ? `Window ${source.series?.aggregation ?? ""}`.trim()
-            : "Window total"
+          source.kind === "sum" && source.aggregation === "avg"
+            ? "Window avg"
+            : source.kind === "series" && source.series?.aggregation !== "sum"
+              ? `Window ${source.series?.aggregation ?? ""}`.trim()
+              : "Window total"
         }
         value={named + formatPlotValue(source.total, source.unit)}
         delta={

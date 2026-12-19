@@ -73,6 +73,7 @@ export function executeWasm<TArgs extends unknown[], TResult>(
       durationMs > SLOW_WASM_THRESHOLD_MS
     ) {
       console.warn(
+        // oxlint-disable-next-line cubby/no-raw-to-fixed -- diagnostic console timing log
         `[wasm] ${name} took ${durationMs.toFixed(1)}ms`,
         args.map(summarizeArg).join(", "),
       );

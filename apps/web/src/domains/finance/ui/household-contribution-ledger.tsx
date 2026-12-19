@@ -42,6 +42,7 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- grouped colSpan sections and expandable party breakdown rows
   Table,
   TableBody,
   TableCell,

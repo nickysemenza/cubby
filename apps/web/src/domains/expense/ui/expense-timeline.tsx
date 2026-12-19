@@ -6,8 +6,10 @@ import {
   MoneyTimeline,
   type MoneyMonth,
 } from "~/domains/finance/ui/money-timeline";
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 
 import { postingMonths } from "./charts/posting-months";
 
@@ -62,15 +64,35 @@ export function ExpenseTimeline({
     }
     return rows;
   }, [data, projectId]);
+  const rows = useMemo<ChartRowsDatum[]>(
+    () =>
+      months.map((m) => ({
+        key: m.month,
+        label: monthLabel(m.month),
+        value: m.value,
+        detail:
+          m.running !== null
+            ? `Running ${formatCurrency(m.running)}`
+            : undefined,
+      })),
+    [months],
+  );
   const difference = data.summary.net - (months.at(-1)?.running ?? 0);
   return (
-    <>
+    <ChartCard
+      rows={rows}
+      rowsLabel="Monthly net spend"
+      formatValue={(value) => formatCurrency(value, 2, { fixedCents: true })}
+      total={data.summary.net}
+      footer={
+        <p className="my-0 text-xs text-muted-foreground">
+          Posting dates · Includes commitments. Blank months have no entries.
+          {Math.abs(difference) >= 0.005 &&
+            " Outside the dated series: " + formatCurrency(difference) + "."}
+        </p>
+      }
+    >
       <MoneyTimeline months={months} linked={linked} />
-      <p className="my-0 text-xs text-muted-foreground">
-        Posting dates · Includes commitments. Blank months have no entries.
-        {Math.abs(difference) >= 0.005 &&
-          " Outside the dated series: " + formatCurrency(difference) + "."}
-      </p>
-    </>
+    </ChartCard>
   );
 }

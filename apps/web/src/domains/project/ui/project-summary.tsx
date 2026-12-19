@@ -29,9 +29,13 @@ import { formatPlainDate } from "~/lib/date-format";
 import { formatDateSpan } from "~/lib/date-span";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
@@ -39,14 +43,6 @@ import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import {
   DisclosureBody,
   DisclosureRoot,
@@ -777,7 +773,7 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
     color: row.value < 0 ? "var(--positive)" : "var(--brand-domain-finance)",
     detail:
       analytics.summary.net !== 0
-        ? ((100 * row.value) / analytics.summary.net).toFixed(1) + "% of net"
+        ? formatPercent(row.value / analytics.summary.net) + " of net"
         : undefined,
   }));
   if (Math.abs(unattributed) >= 0.005) {
@@ -788,8 +784,7 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
       color: unattributed < 0 ? "var(--positive)" : "var(--muted-foreground)",
       detail:
         analytics.summary.net !== 0
-          ? ((100 * unattributed) / analytics.summary.net).toFixed(1) +
-            "% of net"
+          ? formatPercent(unattributed / analytics.summary.net) + " of net"
           : undefined,
     });
   }
@@ -1148,59 +1143,97 @@ function ContributionTable({ data }: { data: ProjectContributionOut }) {
       >
         Who funded and consumed it
       </SectionHeading>
-      <Table aria-label="Funded against consumed" className="text-sm">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Party</TableHead>
-            <TableHead className="text-right">Funded</TableHead>
-            <TableHead className="text-right">Consumed</TableHead>
-            <TableHead className="text-right">Difference</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => {
-            const difference = row.funded - row.consumed;
-            return (
-              <TableRow key={row.id}>
-                <TableCell className="min-w-0">
+      <StaticTable
+        aria-label="Funded against consumed"
+        className="text-sm"
+        rows={[
+          ...rows.map((row) => ({
+            kind: "party" as const,
+            id: row.id,
+            name: row.name,
+            funded: row.funded,
+            consumed: row.consumed,
+          })),
+          ...(unattributed
+            ? [
+                {
+                  kind: "unattributed" as const,
+                  id: "__unattributed__",
+                  name: "Unattributed",
+                  funded: data.unattributedInitialFunding,
+                  consumed: data.unattributedConsumption,
+                },
+              ]
+            : []),
+        ]}
+        rowKey={(row) => row.id}
+        rowClassName={(row) =>
+          row.kind === "unattributed" ? "text-muted-foreground" : undefined
+        }
+        columns={
+          [
+            {
+              id: "party",
+              header: "Party",
+              cellClassName: "min-w-0",
+              cell: (row) =>
+                row.kind === "party" ? (
                   <EntityRefLink
                     entity="ledgerParty"
                     id={row.id}
                     name={row.name}
                   />
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {columnMoney(row.funded)}
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {columnMoney(row.consumed)}
-                </TableCell>
-                <TableCell
-                  className={cn(
-                    "text-right font-mono tabular-nums",
-                    difference === 0 && "text-muted-foreground",
-                  )}
-                >
-                  {difference > 0 ? "+" : ""}
-                  {columnMoney(difference)}
-                </TableCell>
-              </TableRow>
-            );
-          })}
-          {unattributed && (
-            <TableRow className="text-muted-foreground">
-              <TableCell>Unattributed</TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {columnMoney(data.unattributedInitialFunding)}
-              </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {columnMoney(data.unattributedConsumption)}
-              </TableCell>
-              <TableCell />
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
+                ) : (
+                  row.name
+                ),
+            },
+            {
+              id: "funded",
+              header: "Funded",
+              numeric: true,
+              cell: (row) => columnMoney(row.funded),
+            },
+            {
+              id: "consumed",
+              header: "Consumed",
+              numeric: true,
+              cell: (row) => columnMoney(row.consumed),
+            },
+            {
+              id: "difference",
+              header: "Difference",
+              numeric: true,
+              cellProps: (row) => ({
+                className: cn(
+                  row.kind === "party" &&
+                    row.funded - row.consumed === 0 &&
+                    "text-muted-foreground",
+                ),
+              }),
+              cell: (row) => {
+                if (row.kind === "unattributed") return null;
+                const difference = row.funded - row.consumed;
+                return `${difference > 0 ? "+" : ""}${columnMoney(difference)}`;
+              },
+            },
+          ] satisfies StaticTableColumn<
+            | {
+                kind: "party";
+                id: (typeof rows)[number]["id"];
+                name: string;
+                funded: number;
+                consumed: number;
+              }
+            | {
+                kind: "unattributed";
+                id: string;
+                name: string;
+                funded: number;
+                consumed: number;
+              }
+          >[]
+        }
+      />
       {data.gaps.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <ContributionGapsTable gaps={data.gaps} />

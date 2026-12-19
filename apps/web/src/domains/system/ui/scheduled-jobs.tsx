@@ -19,7 +19,7 @@ import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
+import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -318,37 +318,32 @@ function JobHistory({ job }: { job: ScheduledJob }) {
   if (!history) return <span className="text-muted-foreground">—</span>;
   const basis = history.basis === "scheduler" ? "Triggers" : "Runs";
   const labels = history.samples.map((_, index) => String(index + 1));
+  const summary = `${formatCount(history.failed)}/${formatCount(history.settled)}`;
   return (
-    <div className="grid gap-0.5 py-0.5">
-      <span className="font-mono text-xs tabular-nums">
-        {basis} · {formatCount(history.failed)} / {formatCount(history.settled)}{" "}
-        failed
-      </span>
-      <EChartSparkBars
+    <span
+      className="block w-full min-w-0"
+      title={`${basis} · ${formatCount(history.failed)} of ${formatCount(history.settled)} failed`}
+    >
+      <InlineSparkCell
+        sparkWidth={56}
         values={history.samples.map((sample) =>
           sample.outcome === "failed" ? -1 : 1,
         )}
         periods={labels}
         polarity="cashflow"
-        height={14}
-        label={`${job.label} outcomes, oldest first`}
-        describe={(index) => {
-          const sample = history.samples[index];
-          return sample ? `#${index + 1} · ${sample.outcome}` : "";
-        }}
-      />
-      <EChartSparkBars
-        values={history.samples.map((sample) => sample.durationMs)}
-        periods={labels}
-        label={`${job.label} · ${basis.toLowerCase()} oldest first`}
+        label={`${job.label} · ${basis.toLowerCase()} outcomes, oldest first`}
         describe={(index) => {
           const sample = history.samples[index];
           return sample
             ? `#${index + 1} · ${sample.outcome} · ${sample.durationMs === null ? "Duration unavailable" : formatDuration(sample.durationMs)}`
             : "";
         }}
+        value={summary}
+        valueClassName={
+          history.failed > 0 ? "text-warning-ink" : "text-muted-foreground"
+        }
       />
-    </div>
+    </span>
   );
 }
 
@@ -492,6 +487,7 @@ function ScheduledJobsTable({
             id: "history",
             header: "Recent outcomes",
             size: 155,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
             cell: ({ row }) => <JobHistory job={row.original} />,
           }),
         );

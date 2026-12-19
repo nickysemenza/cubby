@@ -3,20 +3,16 @@ import { useMemo, useState } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordDot } from "~/ui/domain/record-list";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -138,74 +134,95 @@ export function ReplayComparisonSection({
             ]}
           />
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead className="text-right">Computed trend</TableHead>
-                <TableHead className="text-right">Imported trend</TableHead>
-                <TableHead className="text-right">Trend Δ</TableHead>
-                <TableHead className="text-right">Computed exp.</TableHead>
-                <TableHead className="text-right">Imported exp.</TableHead>
-                <TableHead className="text-right">Exp. Δ</TableHead>
-                <TableHead className="text-right">Imported target</TableHead>
-                <TableHead>Source</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visibleRows.map((row) => {
-                const rowSources = [
-                  ...new Set(
-                    [
-                      row.trendSource,
-                      row.expenditureSource,
-                      row.historicalTargetSource,
-                    ].filter((value): value is string => value != null),
-                  ),
-                ];
-                return (
-                  <TableRow key={row.date}>
-                    <TableCell className="font-medium">
-                      {formatCalendarDay(row.date, "dateShort")}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {formatWeight(row.computedTrendKg, 2)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-muted-foreground">
-                      {formatWeight(row.importedTrendKg, 2)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {formatSignedWeightDelta(row.trendDeltaKg, 2)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {formatKcal(row.computedExpenditureKcal, {
-                        withUnit: false,
-                      })}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-muted-foreground">
-                      {formatKcal(row.importedExpenditureKcal, {
-                        withUnit: false,
-                      })}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {formatKcal(row.expenditureDeltaKcal, {
-                        signed: true,
-                        withUnit: false,
-                      })}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-muted-foreground">
-                      {formatKcal(row.historicalTargetKcal, {
-                        withUnit: false,
-                      })}
-                    </TableCell>
-                    <TableCell className="font-mono text-2xs text-muted-foreground">
-                      {rowSources.length > 0 ? rowSources.join(", ") : "—"}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+          <StaticTable
+            rows={visibleRows}
+            rowKey={(row) => row.date}
+            columns={
+              [
+                {
+                  id: "date",
+                  header: "Date",
+                  cellClassName: "font-medium",
+                  cell: (row) => formatCalendarDay(row.date, "dateShort"),
+                },
+                {
+                  id: "computedTrend",
+                  header: "Computed trend",
+                  numeric: true,
+                  cell: (row) => formatWeight(row.computedTrendKg, 2),
+                },
+                {
+                  id: "importedTrend",
+                  header: "Imported trend",
+                  numeric: true,
+                  cellClassName: "text-muted-foreground",
+                  cell: (row) => formatWeight(row.importedTrendKg, 2),
+                },
+                {
+                  id: "trendDelta",
+                  header: "Trend Δ",
+                  numeric: true,
+                  cell: (row) => formatSignedWeightDelta(row.trendDeltaKg, 2),
+                },
+                {
+                  id: "computedExp",
+                  header: "Computed exp.",
+                  numeric: true,
+                  cell: (row) =>
+                    formatKcal(row.computedExpenditureKcal, {
+                      withUnit: false,
+                    }),
+                },
+                {
+                  id: "importedExp",
+                  header: "Imported exp.",
+                  numeric: true,
+                  cellClassName: "text-muted-foreground",
+                  cell: (row) =>
+                    formatKcal(row.importedExpenditureKcal, {
+                      withUnit: false,
+                    }),
+                },
+                {
+                  id: "expDelta",
+                  header: "Exp. Δ",
+                  numeric: true,
+                  cell: (row) =>
+                    formatKcal(row.expenditureDeltaKcal, {
+                      signed: true,
+                      withUnit: false,
+                    }),
+                },
+                {
+                  id: "importedTarget",
+                  header: "Imported target",
+                  numeric: true,
+                  cellClassName: "text-muted-foreground",
+                  cell: (row) =>
+                    formatKcal(row.historicalTargetKcal, {
+                      withUnit: false,
+                    }),
+                },
+                {
+                  id: "source",
+                  header: "Source",
+                  cellClassName: "font-mono text-2xs text-muted-foreground",
+                  cell: (row) => {
+                    const rowSources = [
+                      ...new Set(
+                        [
+                          row.trendSource,
+                          row.expenditureSource,
+                          row.historicalTargetSource,
+                        ].filter((value): value is string => value != null),
+                      ),
+                    ];
+                    return rowSources.length > 0 ? rowSources.join(", ") : "—";
+                  },
+                },
+              ] satisfies StaticTableColumn<(typeof visibleRows)[number]>[]
+            }
+          />
 
           {replay.rows.length > 14 && (
             <Row justify="start">

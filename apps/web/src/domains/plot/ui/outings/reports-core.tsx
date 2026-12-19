@@ -6,13 +6,18 @@ import type {
   WorthItReport,
   YearInMusicReport,
 } from "@cubby/schemas/plot";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { tooltipRowsHtml, useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatDecimal,
+} from "~/lib/number-format";
 import {
   ActivityCalendarCard,
   type ActivityDay,
@@ -53,9 +58,17 @@ export function YearInMusicView({
 
   const option = useMemo<EChartsCoreOption>(() => {
     const months = monthly.map((m) => m.month);
+    const formatMonth = (value: string) =>
+      /^\d{4}-\d{2}$/.test(value)
+        ? formatCalendarDay(`${value}-01`, "monthYearCompact")
+        : value;
     return {
       animation: false,
-      grid: { top: 16, right: 16, bottom: 28, left: 40 },
+      grid: [
+        { top: 20, right: 16, height: "34%", left: 40 },
+        { top: "62%", right: 16, bottom: 28, left: 40 },
+      ],
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "shadow" },
@@ -67,49 +80,95 @@ export function YearInMusicView({
           fontSize: 12,
         },
       },
-      xAxis: {
-        type: "category",
-        data: months,
-        axisLine: { lineStyle: { color: tokens.border } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
+      xAxis: [
+        {
+          type: "category",
+          gridIndex: 0,
+          data: months,
+          axisLine: { lineStyle: { color: tokens.border } },
+          axisTick: { show: false },
+          axisLabel: { show: false },
         },
-      },
-      yAxis: {
-        type: "value",
-        minInterval: 1,
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
+        {
+          type: "category",
+          gridIndex: 1,
+          data: months,
+          axisLine: { lineStyle: { color: tokens.border } },
+          axisLabel: {
+            color: tokens.mutedForeground,
+            fontFamily: tokens.fontMono,
+            fontSize: 11,
+            formatter: formatMonth,
+          },
         },
-      },
+      ],
+      yAxis: [
+        {
+          type: "value",
+          gridIndex: 0,
+          name: "Sets",
+          nameTextStyle: {
+            color: tokens.mutedForeground,
+            fontSize: 11,
+            align: "left",
+          },
+          minInterval: 1,
+          splitNumber: 2,
+          splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
+          axisLabel: {
+            color: tokens.mutedForeground,
+            fontFamily: tokens.fontMono,
+            fontSize: 11,
+          },
+        },
+        {
+          type: "value",
+          gridIndex: 1,
+          name: "Acts",
+          nameTextStyle: {
+            color: tokens.mutedForeground,
+            fontSize: 11,
+            align: "left",
+          },
+          minInterval: 1,
+          splitNumber: 2,
+          splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
+          axisLabel: {
+            color: tokens.mutedForeground,
+            fontFamily: tokens.fontMono,
+            fontSize: 11,
+          },
+        },
+      ],
       series: [
+        {
+          name: "Sets seen",
+          type: "line",
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: false,
+          symbolSize: 6,
+          data: monthly.map((m) => m.setsCount),
+          lineStyle: { color: tokens.palette[2], width: 2 },
+          itemStyle: { color: tokens.palette[2] },
+        },
         {
           name: "First sightings",
           type: "bar",
-          stack: "sets",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          stack: "acts",
           data: monthly.map((m) => m.firstSightingsCount),
           itemStyle: { color: tokens.palette[0], borderRadius: [0, 0, 0, 0] },
         },
         {
           name: "Repeat acts",
           type: "bar",
-          stack: "sets",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          stack: "acts",
           data: monthly.map((m) => m.repeatsCount),
           itemStyle: { color: tokens.palette[1], borderRadius: [3, 3, 0, 0] },
-        },
-        {
-          name: "Sets seen",
-          type: "line",
-          smooth: false,
-          symbolSize: 6,
-          data: monthly.map((m) => m.setsCount),
-          lineStyle: { color: tokens.palette[2], width: 2 },
-          itemStyle: { color: tokens.palette[2] },
         },
       ],
     };
@@ -207,10 +266,10 @@ export function YearInMusicView({
             No outings recorded in this date range.
           </p>
         ) : (
-          <div className="h-[260px] w-full">
+          <div className="h-[300px] w-full">
             <EChart
               option={option}
-              ariaLabel="Monthly shows, first sightings, repeats, and sets seen"
+              ariaLabel="Monthly sets seen and distinct acts split into first sightings and repeats"
             />
           </div>
         )}
@@ -523,7 +582,7 @@ export function FestivalRecapView({
                           {att.member.name}:{" "}
                           {att.status === "recorded"
                             ? att.rating !== null
-                              ? `${att.rating.toFixed(1)}/10`
+                              ? `${formatDecimal(att.rating, 1)}/10`
                               : "seen"
                             : "unknown"}
                         </Badge>
@@ -572,7 +631,9 @@ export function FestivalRecapView({
                       {fav.label}
                     </span>
                     <span className="font-mono text-foreground-strong tabular-nums">
-                      {fav.averageRating?.toFixed(1)}
+                      {fav.averageRating !== null
+                        ? formatDecimal(fav.averageRating, 1)
+                        : "—"}
                     </span>
                   </li>
                 ))}
@@ -683,7 +744,8 @@ export function ArtistHistoryView({
         key: a.setKey,
         label: `${formatCalendarDay(a.date, "dateShort")} · ${a.outing.name}`,
         value: a.averageDirectRating,
-        formatValue: (v) => (v !== null ? `${v.toFixed(1)}/10` : "Unrated"),
+        formatValue: (v) =>
+          v !== null ? `${formatDecimal(v, 1)}/10` : "Unrated",
         detail: `${a.setType.toUpperCase()} · ${a.isJointBill ? "Joint bill" : "Solo"} · ${a.creditType === "direct" ? "Billed" : "Group credit"}`,
         color: tokens.palette[0],
       })),
@@ -746,7 +808,7 @@ export function ArtistHistoryView({
             label: "Avg rating",
             value:
               summary.averageDirectRating !== null
-                ? summary.averageDirectRating.toFixed(1)
+                ? formatDecimal(summary.averageDirectRating, 1)
                 : "—",
           },
           {
@@ -835,10 +897,10 @@ export function ArtistHistoryView({
                     <span key={r.member.id}>
                       {r.member.name}:{" "}
                       {r.directRating !== null
-                        ? r.directRating.toFixed(1)
+                        ? formatDecimal(r.directRating, 1)
                         : "—"}
                       {r.fittedStars !== null
-                        ? ` (fit ${r.fittedStars.toFixed(1)})`
+                        ? ` (fit ${formatDecimal(r.fittedStars, 1)})`
                         : ""}
                     </span>
                   ))}
@@ -921,7 +983,7 @@ export function OurTasteView({
             value: formatCount(report.overlap.sharedDirectRatingsCount),
             detail:
               report.overlap.meanDirectGap !== null
-                ? `Mean Δ ${report.overlap.meanDirectGap.toFixed(1)}`
+                ? `Mean Δ ${formatDecimal(report.overlap.meanDirectGap, 1)}`
                 : "No direct pairs",
           },
           {
@@ -929,7 +991,7 @@ export function OurTasteView({
             value: formatCount(report.overlap.sharedRankedSetsCount),
             detail:
               report.overlap.meanFittedGap !== null
-                ? `Mean Δ ${report.overlap.meanFittedGap.toFixed(1)}`
+                ? `Mean Δ ${formatDecimal(report.overlap.meanFittedGap, 1)}`
                 : "No fitted pairs",
           },
           {
@@ -1012,24 +1074,24 @@ export function OurTasteView({
                   <div className="font-mono text-2xs text-foreground tabular-nums">
                     <span className="text-muted-foreground">Direct: </span>
                     {row.directRatingA !== null
-                      ? row.directRatingA.toFixed(1)
+                      ? formatDecimal(row.directRatingA, 1)
                       : "—"}{" "}
                     /{" "}
                     {row.directRatingB !== null
-                      ? row.directRatingB.toFixed(1)
+                      ? formatDecimal(row.directRatingB, 1)
                       : "—"}
                     {row.directGap !== null
-                      ? ` (Δ ${row.directGap.toFixed(1)})`
+                      ? ` (Δ ${formatDecimal(row.directGap, 1)})`
                       : ""}
                   </div>
                   <div className="font-mono text-2xs text-foreground tabular-nums">
                     <span className="text-muted-foreground">Fitted: </span>
                     {row.fittedStarsA !== null
-                      ? row.fittedStarsA.toFixed(1)
+                      ? formatDecimal(row.fittedStarsA, 1)
                       : "—"}{" "}
                     /{" "}
                     {row.fittedStarsB !== null
-                      ? row.fittedStarsB.toFixed(1)
+                      ? formatDecimal(row.fittedStarsB, 1)
                       : "—"}
                   </div>
                   <div className="flex items-center justify-end gap-1.5 font-mono text-2xs tabular-nums">
@@ -1042,7 +1104,7 @@ export function OurTasteView({
                       >
                         #{row.consensusRank}
                         {row.consensusStars !== null
-                          ? ` · ${row.consensusStars.toFixed(1)}`
+                          ? ` · ${formatDecimal(row.consensusStars, 1)}`
                           : ""}
                       </Badge>
                     ) : (
@@ -1114,7 +1176,7 @@ export function WorthItView({
             d.name ?? null,
             [
               { label: "Ticket", value: formatCurrency(d.value[0]) },
-              { label: "Rating", value: d.value[1].toFixed(1) + "/10" },
+              { label: "Rating", value: `${formatDecimal(d.value[1], 1)}/10` },
             ],
             tokens,
           );
@@ -1171,7 +1233,7 @@ export function WorthItView({
         key: `${r.outing.id}:${r.member?.id ?? idx}`,
         label: r.outing.name,
         value: r.ticketCostCents !== null ? r.ticketCostCents / 100 : null,
-        detail: `${r.rating !== null ? `Rating ${r.rating.toFixed(1)}/10` : "Unrated"} · ${r.costPerAttendedSetCents !== null ? `${formatCurrency(r.costPerAttendedSetCents / 100)}/set` : "Incomplete attendance"}`,
+        detail: `${r.rating !== null ? `Rating ${formatDecimal(r.rating, 1)}/10` : "Unrated"} · ${r.costPerAttendedSetCents !== null ? `${formatCurrency(r.costPerAttendedSetCents / 100)}/set` : "Incomplete attendance"}`,
         color: r.tier === "vip" ? tokens.palette[1] : tokens.palette[0],
       })),
     [reportRows, tokens.palette],
@@ -1206,7 +1268,7 @@ export function WorthItView({
             label: "Avg rating",
             value:
               summary.averageRating !== null
-                ? summary.averageRating.toFixed(1)
+                ? formatDecimal(summary.averageRating, 1)
                 : "—",
           },
           {
@@ -1325,7 +1387,9 @@ export function WorthItView({
                       : `${formatCount(row.attendedSetCount)}/${formatCount(row.totalOutingSetCount)} sets`}
                   </span>
                   <span className="font-semibold text-foreground-strong">
-                    {row.rating !== null ? `${row.rating.toFixed(1)}/10` : "—"}
+                    {row.rating !== null
+                      ? `${formatDecimal(row.rating, 1)}/10`
+                      : "—"}
                   </span>
                 </div>
               </li>
@@ -1357,7 +1421,7 @@ export function PlacesView({
           {
             label: "Mapped venues",
             value: formatCount(report.summary.mappedPlacesCount),
-            detail: `${formatCount(report.summary.clustersCount)} map clusters`,
+            detail: countLabel(report.summary.clustersCount, "map cluster"),
           },
           {
             label: "Unmapped venues",
@@ -1389,13 +1453,13 @@ export function PlacesView({
                 <li
                   key={v.place.id}
                   data-highlighted={highlighted ? "true" : undefined}
-                  className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                  className={`flex items-start justify-between gap-3 py-2 text-xs ${
                     highlighted
                       ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
                       : ""
                   }`}
                 >
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                     <EntityRefLink
                       entity="place"
                       id={v.place.id}
@@ -1418,21 +1482,21 @@ export function PlacesView({
                     ) : null}
                     {v.childVenueCount > 0 ? (
                       <Badge variant="secondary" size="xs">
-                        Rolls up {formatCount(v.childVenueCount)} sub-venues
+                        Rolls up {countLabel(v.childVenueCount, "sub-venue")}
                       </Badge>
                     ) : null}
                     {v.stageOverrideSetCount > 0 ? (
                       <Badge variant="outline" size="xs">
-                        {formatCount(v.stageOverrideSetCount)} stage overrides
+                        {countLabel(v.stageOverrideSetCount, "stage override")}
                       </Badge>
                     ) : null}
                   </div>
-                  <span className="font-mono text-muted-foreground tabular-nums">
-                    {formatCount(v.visitCount)} visits
+                  <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+                    {countLabel(v.visitCount, "visit")}
                     {v.repeatVisitCount > 0
                       ? ` (${formatCount(v.repeatVisitCount)} repeat)`
                       : ""}{" "}
-                    · {formatCount(v.setCount)} sets
+                    · {countLabel(v.setCount, "set")}
                   </span>
                 </li>
               );
@@ -1449,15 +1513,15 @@ export function PlacesView({
               {report.cities.map((c) => (
                 <li
                   key={c.locality}
-                  className="flex items-center justify-between gap-2 py-2 text-xs"
+                  className="flex items-center justify-between gap-3 py-2 text-xs"
                 >
-                  <span className="font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                     {c.locality}
                   </span>
-                  <span className="font-mono text-muted-foreground tabular-nums">
-                    {formatCount(c.visitCount)} visits ·{" "}
-                    {formatCount(c.venueCount)} venues ·{" "}
-                    {formatCount(c.setCount)} sets
+                  <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+                    {countLabel(c.visitCount, "visit")} ·{" "}
+                    {countLabel(c.venueCount, "venue")} ·{" "}
+                    {countLabel(c.setCount, "set")}
                   </span>
                 </li>
               ))}
@@ -1477,15 +1541,17 @@ export function PlacesView({
                 {report.unmappedPlaces.map((u) => (
                   <li
                     key={u.place.id}
-                    className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                    className="flex items-center justify-between gap-3 py-1.5 text-xs"
                   >
-                    <EntityRefLink
-                      entity="place"
-                      id={u.place.id}
-                      name={u.place.name}
-                    />
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {formatCount(u.visitCount)} visits
+                    <div className="min-w-0 flex-1">
+                      <EntityRefLink
+                        entity="place"
+                        id={u.place.id}
+                        name={u.place.name}
+                      />
+                    </div>
+                    <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                      {countLabel(u.visitCount, "visit")}
                     </span>
                   </li>
                 ))}
