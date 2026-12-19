@@ -1752,11 +1752,63 @@ function RelationalMatrixSpecimen() {
     () => flattenMatrixTree(MATRIX_SAMPLE_NODES, { expandedIds: expanded }),
     [expanded],
   );
-  const columns: { key: string; data: { label: string } }[] = [
-    { key: "groceries", data: { label: "Groceries" } },
-    { key: "coffee", data: { label: "Coffee" } },
-    { key: "supplies", data: { label: "Supplies" } },
+  const columns = [
+    {
+      key: "groceries",
+      groupKey: "food-group",
+      title: "Groceries",
+      exportLabel: "Groceries",
+      data: { label: "Groceries", emoji: "🥬" },
+    },
+    {
+      key: "coffee",
+      groupKey: "food-group",
+      title: "Coffee & Tea",
+      exportLabel: "Coffee & Tea",
+      data: { label: "Coffee & Tea", emoji: "☕" },
+    },
+    {
+      key: "dining",
+      groupKey: "food-group",
+      title: "Dining Out",
+      exportLabel: "Dining Out",
+      data: { label: "Dining Out", emoji: "🍽️" },
+    },
+    {
+      key: "supplies",
+      groupKey: "home-group",
+      title: "Cleaning & Supplies",
+      exportLabel: "Cleaning & Supplies",
+      data: { label: "Cleaning & Supplies", emoji: "🧽" },
+    },
+    {
+      key: "hardware",
+      groupKey: "home-group",
+      title: "Tools & Hardware",
+      exportLabel: "Tools & Hardware",
+      data: { label: "Tools & Hardware", emoji: "🛠️" },
+    },
+    {
+      key: "furniture",
+      groupKey: "home-group",
+      title: "Furniture & Decor",
+      exportLabel: "Furniture & Decor",
+      data: { label: "Furniture & Decor", emoji: "🪑" },
+    },
+    {
+      key: "software",
+      groupKey: "digital-group",
+      title: "Software & Cloud",
+      exportLabel: "Software & Cloud",
+      data: { label: "Software & Cloud", emoji: "💾" },
+    },
   ];
+
+  const groupNames: Record<string, string> = {
+    "food-group": "Food & Drink",
+    "home-group": "Home",
+    "digital-group": "Digital",
+  };
 
   return (
     <div className="space-y-3">
@@ -1764,6 +1816,8 @@ function RelationalMatrixSpecimen() {
         cornerLabel="Item category"
         rows={rows}
         columns={columns}
+        valueModeLabel="$"
+        getRowExportLabel={(row) => row.data.name}
         leadingColumns={[
           {
             key: "items",
@@ -1781,16 +1835,24 @@ function RelationalMatrixSpecimen() {
             return next;
           })
         }
-        renderColumnHeader={(col) => col.data.label}
+        renderGroupHeader={(groupKey) => groupNames[groupKey] ?? groupKey}
+        renderColumnHeader={(col) => (
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <span aria-hidden="true">{col.data.emoji}</span>
+            <span className="truncate">{col.data.label}</span>
+          </span>
+        )}
         getCell={(row, col) => {
           const amount = row.data.splits[col.key];
           if (!amount) return null;
           return {
             content: formatCurrency(amount, 0),
+            numericValue: amount,
             tone: row.data.mappedCol === col.key ? "positive" : "warning",
           };
         }}
         selection={selection}
+        onClearSelection={() => setSelection({ rowId: null, columnKey: null })}
         onSelect={setSelection}
       />
       <MatrixSlicePanel
@@ -1799,7 +1861,8 @@ function RelationalMatrixSpecimen() {
       >
         <p className="text-xs text-muted-foreground">
           Green cells match the configured mapping; amber cells highlight actual
-          spend landing in another bucket.
+          spend landing in another bucket. Try 45°/Flat headers, % Row / % Col,
+          Shift+click column sort, arrow keys, and Copy TSV.
         </p>
       </MatrixSlicePanel>
     </div>

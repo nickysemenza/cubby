@@ -134,15 +134,6 @@ export function rollupCategoryMatrixCells(input: {
       addMetric(productSubtreeMetrics, catCursor, delta);
       addNestedMetric(splitsByProduct, catCursor, colKey, delta);
       addNestedMetric(rootSplitsByProduct, catCursor, rootKey, delta);
-      if (isLiveSpc) {
-        const seenSpc = new Set<string>([colKey]);
-        let spcParent = spendings.get(colKey)?.parentId;
-        while (spcParent && !seenSpc.has(spcParent)) {
-          seenSpc.add(spcParent);
-          addNestedMetric(splitsByProduct, catCursor, spcParent, delta);
-          spcParent = spendings.get(spcParent)?.parentId;
-        }
-      }
       catCursor = products.get(catCursor)?.parentId;
     }
   }

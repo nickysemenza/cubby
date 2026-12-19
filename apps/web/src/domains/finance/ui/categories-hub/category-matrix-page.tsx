@@ -282,6 +282,7 @@ function CategoryMatrixWorkspace() {
         list.push({
           key: root.id,
           title: root.name,
+          exportLabel: root.name,
           data: {
             id: root.id,
             name: root.name,
@@ -317,6 +318,7 @@ function CategoryMatrixWorkspace() {
           key: spc.id,
           groupKey: rootId,
           title: `${rootName} · ${spc.name}`,
+          exportLabel: spc.name,
           data: {
             id: spc.id,
             name: spc.name,
@@ -334,6 +336,7 @@ function CategoryMatrixWorkspace() {
         groupKey:
           granularity === "all" ? UNCATEGORIZED_SPENDING_KEY : undefined,
         title: "Expenses without a resolved Spending category",
+        exportLabel: "Unclassified",
         data: {
           id: UNCATEGORIZED_SPENDING_KEY,
           name: "Unclassified",
@@ -478,11 +481,16 @@ function CategoryMatrixWorkspace() {
           cornerLabel="Item category"
           rows={rows}
           columns={columns}
+          valueModeLabel="$"
+          hasActiveFilter={hasFilter}
+          getRowExportLabel={(row) => row.data.name}
           leadingColumns={[
             {
               key: "products",
               header: "PRDs",
               align: "right",
+              exportValue: (row) =>
+                String(fieldValueOf(row.data.fields.productCount) ?? 0),
               cell: (row) => {
                 const count = fieldValueOf(row.data.fields.productCount) ?? 0;
                 return (
@@ -523,11 +531,11 @@ function CategoryMatrixWorkspace() {
               : undefined
           }
           renderColumnHeader={(col) => (
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex min-w-0 items-center gap-1">
               {col.data.emoji && (
                 <span aria-hidden="true">{col.data.emoji}</span>
               )}
-              <span className="max-w-28 truncate">{col.data.name}</span>
+              <span className="truncate">{col.data.name}</span>
             </span>
           )}
           getCell={(row, col) => {
@@ -552,6 +560,7 @@ function CategoryMatrixWorkspace() {
               if (!isMapped) return null;
               return {
                 content: formatCurrency(0, 0),
+                numericValue: 0,
                 tone: "muted",
                 title: `${row.data.name} maps to ${col.data.name}, with no booked spend yet`,
                 ariaLabel: `${row.data.name} in ${col.data.name}: mapped, $0 booked`,
@@ -576,12 +585,14 @@ function CategoryMatrixWorkspace() {
 
             return {
               content: amountLabel,
+              numericValue: metric.netCents / 100,
               tone,
               title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${statusDetail})`,
               ariaLabel: `${row.data.name} in ${col.data.name}: ${amountLabel}, ${statusDetail}`,
             };
           }}
           selection={selection}
+          onClearSelection={() => setSelection(null)}
           onSelect={(next) =>
             setSelection((current) =>
               current &&

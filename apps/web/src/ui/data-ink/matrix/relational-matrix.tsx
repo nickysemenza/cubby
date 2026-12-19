@@ -1,6 +1,14 @@
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
+import { copyText } from "~/lib/clipboard";
 import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import {
   type CrossTabColumn,
@@ -20,8 +28,19 @@ import {
 } from "~/ui/data-ink/matrix-chrome";
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 import { TreeNodeCell } from "~/ui/data-ink/table/tree-node-cell";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { Button } from "~/ui/primitives/button";
 import { Table } from "~/ui/primitives/table";
 
+import {
+  buildMatrixTsv,
+  formatSharePercent,
+  type MatrixColumnSort,
+  type MatrixValueMode,
+  sortFlattenedMatrixRows,
+} from "./matrix-export";
 import type { FlattenedMatrixRow } from "./matrix-tree";
 
 type RelationalMatrixCellTone =
@@ -32,6 +51,8 @@ type RelationalMatrixCellTone =
   | "info"
   | "muted";
 
+type RelationalMatrixHeaderLayout = "auto" | "angled" | "horizontal";
+
 const CELL_TONE_CLASSES: Record<RelationalMatrixCellTone, string> = {
   default: "",
   positive: "bg-positive-surface text-positive font-medium",
@@ -41,8 +62,13 @@ const CELL_TONE_CLASSES: Record<RelationalMatrixCellTone, string> = {
   muted: "bg-fill-1 text-muted-foreground",
 };
 
+const ANGLED_COLUMN_THRESHOLD = 6;
+const LEADING_COL_WIDTH_REM = 4.25;
+
 export interface RelationalMatrixColumn<C> extends CrossTabColumn<C> {
   title?: string;
+  /** Plain-text label used in sort chips, TSV export, and aria labels. */
+  exportLabel?: string;
 }
 
 interface RelationalMatrixLeadingColumn<R> {
@@ -50,11 +76,16 @@ interface RelationalMatrixLeadingColumn<R> {
   header: ReactNode;
   align?: "left" | "right";
   cell: (row: FlattenedMatrixRow<R>) => ReactNode;
+  exportValue?: (row: FlattenedMatrixRow<R>) => string;
   cellClassName?: string;
 }
 
 interface RelationalMatrixCell {
   content: ReactNode;
+  /** Raw numeric magnitude enabling `% Row`, `% Col`, and column sorting. */
+  numericValue?: number | null;
+  /** Optional plain-text cell value for TSV copy (falls back to `content` when string). */
+  exportText?: string;
   tone?: RelationalMatrixCellTone;
   heatBucket?: HeatBucket;
   title?: string;
@@ -72,6 +103,8 @@ export interface RelationalMatrixProps<R, C> {
   columns: readonly RelationalMatrixColumn<C>[];
   leadingColumns?: readonly RelationalMatrixLeadingColumn<R>[];
   renderRowHeader: (row: FlattenedMatrixRow<R>) => ReactNode;
+  /** Plain-text row label for TSV export (falls back to `row.id`). */
+  getRowExportLabel?: (row: FlattenedMatrixRow<R>) => string;
   rowLeading?: (row: FlattenedMatrixRow<R>) => ReactNode;
   rowTrailing?: (row: FlattenedMatrixRow<R>) => ReactNode;
   onToggleRowExpand?: (id: string) => void;
@@ -86,19 +119,465 @@ export interface RelationalMatrixProps<R, C> {
   ) => RelationalMatrixCell | null;
   selection?: RelationalMatrixSelection | null;
   onSelect?: (selection: RelationalMatrixSelection) => void;
+  /** Optional callback for Escape key clearing selection (defaults to `onSelect({ rowId: null, columnKey: null })`). */
+  onClearSelection?: () => void;
   footer?: readonly CrossTabFooterRow[];
   surface?: "card" | "background";
   density?: "default" | "compact";
+  /** Column header orientation (`auto` uses 45° slanted headers when >6 columns). */
+  columnHeaderLayout?: RelationalMatrixHeaderLayout;
+  /** Label for the raw value pill when `% Row` / `% Col` readout is available (e.g. `"$"` or `"#"`). */
+  valueModeLabel?: string;
+  /** When true, automatically hides columns that are empty across the currently visible rows. */
+  hasActiveFilter?: boolean;
+  /** Hide the built-in matrix utility bar (readout toggle, sort, empty cols, Copy TSV). */
+  hideToolbar?: boolean;
   emptyMessage?: ReactNode;
   caption?: ReactNode;
   className?: string;
 }
 
+function leadingStickyStyle(index: number) {
+  return {
+    left: `calc(var(--rm-row-w) + ${index * LEADING_COL_WIDTH_REM}rem)`,
+    width: `${LEADING_COL_WIDTH_REM}rem`,
+    minWidth: `${LEADING_COL_WIDTH_REM}rem`,
+  };
+}
+
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  return "";
+}
+
+function MatrixToolbar<C>({
+  hasNumericCells,
+  valueModeLabel,
+  valueMode,
+  onValueModeChange,
+  activeColumn,
+  sort,
+  onToggleSort,
+  onClearSort,
+  emptyColumnCount,
+  hideEmptyColumns,
+  totalColumns,
+  visibleColumnsCount,
+  onToggleHideEmpty,
+  showAngleToggle,
+  isAngled,
+  onToggleAngle,
+  copied,
+  onCopyTsv,
+}: {
+  hasNumericCells: boolean;
+  valueModeLabel: string;
+  valueMode: MatrixValueMode;
+  onValueModeChange: (mode: MatrixValueMode) => void;
+  activeColumn: RelationalMatrixColumn<C> | null;
+  sort: MatrixColumnSort | null;
+  onToggleSort: (columnKey: string) => void;
+  onClearSort: () => void;
+  emptyColumnCount: number;
+  hideEmptyColumns: boolean;
+  totalColumns: number;
+  visibleColumnsCount: number;
+  onToggleHideEmpty: () => void;
+  showAngleToggle: boolean;
+  isAngled: boolean;
+  onToggleAngle: () => void;
+  copied: boolean;
+  onCopyTsv: () => void;
+}) {
+  const sortTargetKey = activeColumn?.key ?? sort?.columnKey ?? null;
+  const sortTargetLabel =
+    activeColumn?.exportLabel ??
+    activeColumn?.title ??
+    activeColumn?.key ??
+    sort?.columnKey ??
+    null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-well/45 px-3 py-1.5 text-2xs">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {hasNumericCells && (
+          <fieldset className="m-0 inline-flex items-center rounded-control border border-border bg-sheet p-0.5">
+            <legend className="sr-only">Cell value readout</legend>
+            {(
+              [
+                { value: "raw", label: valueModeLabel },
+                { value: "row-pct", label: "% Row" },
+                { value: "col-pct", label: "% Col" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={valueMode === opt.value}
+                onClick={() => onValueModeChange(opt.value)}
+                className={cn(
+                  "rounded-chip px-2 py-0.5 font-medium transition-colors duration-(--brand-motion-fast)",
+                  valueMode === opt.value
+                    ? "bg-fill-2 text-foreground-strong"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </fieldset>
+        )}
+
+        {hasNumericCells && sortTargetKey && sortTargetLabel && (
+          <div className="inline-flex items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={
+                sort?.columnKey === sortTargetKey ? "secondary" : "outline"
+              }
+              onClick={() => onToggleSort(sortTargetKey)}
+              title="Sort rows by this column (or Shift+click any column header)"
+            >
+              Sort: {sortTargetLabel}{" "}
+              {sort?.columnKey === sortTargetKey
+                ? sort.direction === "desc"
+                  ? "↓"
+                  : "↑"
+                : "⇅"}
+            </Button>
+            {sort && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label="Clear column sort"
+                onClick={onClearSort}
+              >
+                <CloseIcon aria-hidden="true" className="size-3" />
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(emptyColumnCount > 0 || hideEmptyColumns) && (
+          <Button
+            type="button"
+            size="xs"
+            variant={hideEmptyColumns ? "secondary" : "outline"}
+            onClick={onToggleHideEmpty}
+          >
+            {hideEmptyColumns
+              ? `Showing ${visibleColumnsCount}/${totalColumns} cols`
+              : `Hide ${emptyColumnCount} empty`}
+          </Button>
+        )}
+
+        {showAngleToggle && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onToggleAngle}
+            title="Switch between 45° slanted and flat column headers"
+          >
+            {isAngled ? "45° headers" : "Flat headers"}
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={onCopyTsv}
+          title="Copy visible matrix as tab-separated values for Sheets or Excel"
+        >
+          {copied ? (
+            <>
+              <CheckIcon aria-hidden="true" className="size-3 text-positive" />
+              Copied
+            </>
+          ) : (
+            <>
+              <CopyIcon aria-hidden="true" className="size-3" />
+              Copy TSV
+            </>
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function MatrixHeader<R, C>({
+  cornerLabel,
+  leadingColumns,
+  columns,
+  runs,
+  renderGroupHeader,
+  renderColumnHeader,
+  selection,
+  onSelect,
+  sort,
+  onToggleSort,
+  hoveredColKey,
+  onHoverCol,
+  sticky,
+  isAngled,
+  density,
+}: {
+  cornerLabel: ReactNode;
+  leadingColumns: readonly RelationalMatrixLeadingColumn<R>[];
+  columns: readonly RelationalMatrixColumn<C>[];
+  runs: ReturnType<typeof groupColumnRuns<C>>;
+  renderGroupHeader?: RelationalMatrixProps<R, C>["renderGroupHeader"];
+  renderColumnHeader: RelationalMatrixProps<R, C>["renderColumnHeader"];
+  selection?: RelationalMatrixSelection | null;
+  onSelect?: (selection: RelationalMatrixSelection) => void;
+  sort: MatrixColumnSort | null;
+  onToggleSort: (columnKey: string) => void;
+  hoveredColKey: string | null;
+  onHoverCol: (columnKey: string | null) => void;
+  sticky: string;
+  isAngled: boolean;
+  density: "default" | "compact";
+}) {
+  const showGroupOnTop = Boolean(renderGroupHeader && !isAngled);
+  const showGroupUnderAngled = Boolean(renderGroupHeader && isAngled);
+
+  const handleHeaderClick = (
+    columnKey: string,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    if (event.shiftKey) {
+      onToggleSort(columnKey);
+      return;
+    }
+    onSelect?.({ rowId: null, columnKey });
+  };
+
+  return (
+    <thead
+      className={cn(
+        "sticky top-0 z-20",
+        isAngled ? "bg-sheet" : "bg-well/95 backdrop-blur-xs",
+      )}
+    >
+      {showGroupOnTop && renderGroupHeader && (
+        <tr className="eyebrow">
+          <th
+            scope="col"
+            aria-label="Row hierarchy"
+            className={cn(
+              sticky,
+              "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong bg-well px-3 py-1",
+            )}
+          />
+          {leadingColumns.map((col, index) => (
+            <th
+              key={col.key}
+              scope="col"
+              aria-label={typeof col.header === "string" ? col.header : col.key}
+              style={leadingStickyStyle(index)}
+              className="sticky z-30 border-r border-border bg-well px-2 py-1"
+            />
+          ))}
+          {runs.map((run) => (
+            <th
+              key={run.columns[0]?.key ?? run.groupKey}
+              scope="colgroup"
+              colSpan={run.columns.length}
+              className="border-l border-border bg-well px-2 py-1 text-left font-medium"
+            >
+              {run.groupKey === undefined
+                ? null
+                : renderGroupHeader(run.groupKey, run.columns)}
+            </th>
+          ))}
+        </tr>
+      )}
+
+      <tr className={cn(headRule, isAngled && "bg-sheet")}>
+        <th
+          scope="col"
+          className={cn(
+            sticky,
+            "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left align-bottom font-medium",
+            isAngled ? "bg-sheet py-2" : "bg-well",
+            !isAngled && (density === "compact" ? "py-1.5" : "py-2"),
+          )}
+        >
+          {cornerLabel}
+        </th>
+        {leadingColumns.map((col, index) => (
+          <th
+            key={col.key}
+            scope="col"
+            style={leadingStickyStyle(index)}
+            className={cn(
+              "sticky z-30 border-r border-border px-2 align-bottom font-medium whitespace-nowrap",
+              isAngled ? "bg-sheet py-2" : "bg-well",
+              !isAngled && (density === "compact" ? "py-1.5" : "py-2"),
+              col.align === "right" ? "text-right" : "text-left",
+            )}
+          >
+            {col.header}
+          </th>
+        ))}
+
+        {columns.map((column, colIdx) => {
+          const colSelected =
+            selection?.columnKey === column.key && selection?.rowId === null;
+          const isHovered = hoveredColKey === column.key;
+          const isSorted = sort?.columnKey === column.key;
+          const sortMark = isSorted
+            ? sort.direction === "desc"
+              ? " ↓"
+              : " ↑"
+            : "";
+
+          if (isAngled) {
+            return (
+              <th
+                key={column.key}
+                scope="col"
+                title={
+                  column.title
+                    ? `${column.title} (Shift+click to sort)`
+                    : "Shift+click to sort"
+                }
+                onMouseEnter={() => onHoverCol(column.key)}
+                onMouseLeave={() => onHoverCol(null)}
+                className="relative h-28 w-16 min-w-16 p-0 align-bottom font-medium"
+              >
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute bottom-0 left-0 h-28 w-full origin-bottom-left -skew-x-45 border-t border-l border-border bg-well/80 transition-colors duration-(--brand-motion-fast)",
+                    colIdx === columns.length - 1 && "border-r",
+                    isHovered && "bg-fill-2",
+                    colSelected && "border-l-ring bg-fill-3",
+                  )}
+                />
+                {onSelect ? (
+                  <button
+                    type="button"
+                    onClick={(event) => handleHeaderClick(column.key, event)}
+                    aria-pressed={colSelected}
+                    className="group/th relative z-10 block h-full w-full cursor-pointer text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <span
+                      className={cn(
+                        "pointer-events-none absolute bottom-2 left-8.5 inline-flex max-w-36 origin-bottom-left -rotate-45 items-center gap-1 truncate text-xs whitespace-nowrap",
+                        colSelected
+                          ? "font-semibold text-foreground-strong"
+                          : "text-foreground",
+                      )}
+                    >
+                      {renderColumnHeader(column)}
+                      {sortMark && (
+                        <span className="font-mono text-2xs text-primary">
+                          {sortMark}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="pointer-events-none absolute bottom-2 left-8.5 z-10 inline-flex max-w-36 origin-bottom-left -rotate-45 items-center gap-1 truncate text-xs whitespace-nowrap">
+                    {renderColumnHeader(column)}
+                  </span>
+                )}
+              </th>
+            );
+          }
+
+          return (
+            <th
+              key={column.key}
+              scope="col"
+              title={
+                column.title
+                  ? `${column.title} (Shift+click to sort)`
+                  : "Shift+click to sort"
+              }
+              onMouseEnter={() => onHoverCol(column.key)}
+              onMouseLeave={() => onHoverCol(null)}
+              className={cn(
+                "min-w-20 border-l border-hairline-soft bg-well px-2 text-right align-bottom font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast)",
+                density === "compact" ? "py-1.5" : "py-2",
+                isHovered && "bg-fill-2",
+                colSelected && "bg-fill-3 text-foreground-strong",
+              )}
+            >
+              {onSelect ? (
+                <button
+                  type="button"
+                  onClick={(event) => handleHeaderClick(column.key, event)}
+                  aria-pressed={colSelected}
+                  className="inline-flex w-full cursor-pointer items-center justify-end gap-1 rounded-chip px-1 py-0.5 text-right transition-colors duration-(--brand-motion-fast) hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {renderColumnHeader(column)}
+                  {sortMark && (
+                    <span className="font-mono text-2xs text-primary">
+                      {sortMark}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                renderColumnHeader(column)
+              )}
+            </th>
+          );
+        })}
+      </tr>
+
+      {showGroupUnderAngled && renderGroupHeader && (
+        <tr className="border-b border-border bg-well/85">
+          <th
+            scope="col"
+            aria-label="Row hierarchy group band"
+            className={cn(
+              sticky,
+              "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong bg-well px-3 py-1",
+            )}
+          />
+          {leadingColumns.map((col, index) => (
+            <th
+              key={col.key}
+              scope="col"
+              aria-label={typeof col.header === "string" ? col.header : col.key}
+              style={leadingStickyStyle(index)}
+              className="sticky z-30 border-r border-border bg-well px-2 py-1"
+            />
+          ))}
+          {runs.map((run) => (
+            <th
+              key={run.columns[0]?.key ?? run.groupKey}
+              scope="colgroup"
+              colSpan={run.columns.length}
+              className="border-l border-hairline-strong bg-well px-2 py-1 text-left text-2xs font-medium text-muted-foreground"
+            >
+              <span className="block truncate">
+                {run.groupKey === undefined
+                  ? null
+                  : renderGroupHeader(run.groupKey, run.columns)}
+              </span>
+            </th>
+          ))}
+        </tr>
+      )}
+    </thead>
+  );
+}
+
 /**
  * Reusable interactive hierarchical cross-tab matrix. Pairs collapsible tree
- * rows (with sticky row headers and optional leading summary columns) against
- * flat or grouped columns, semantic cell tones, heat shading, and click-to-
- * inspect row/column/cell selection.
+ * rows (with sticky row headers and sticky leading summary columns) against
+ * flat or grouped columns (45° slanted parallelograms by default on wide grids),
+ * crosshair hover, keyboard navigation, column sorting, `% Row` / `% Col`
+ * readouts, auto-hiding empty columns, and one-click TSV export.
  */
 export function RelationalMatrix<R, C>({
   cornerLabel,
@@ -106,6 +585,7 @@ export function RelationalMatrix<R, C>({
   columns,
   leadingColumns = [],
   renderRowHeader,
+  getRowExportLabel,
   rowLeading,
   rowTrailing,
   onToggleRowExpand,
@@ -114,121 +594,351 @@ export function RelationalMatrix<R, C>({
   getCell,
   selection,
   onSelect,
+  onClearSelection,
   footer,
   surface = "card",
   density = "compact",
+  columnHeaderLayout = "auto",
+  valueModeLabel = "$",
+  hasActiveFilter = false,
+  hideToolbar = false,
   emptyMessage = "No matching rows.",
   caption,
   className,
 }: RelationalMatrixProps<R, C>) {
   const sticky = surface === "card" ? stickyRowHeaderCard : stickyRowHeaderPage;
   const valueCell = density === "compact" ? cellMonoDense : cellMono;
-  const runs = renderGroupHeader ? groupColumnRuns(columns) : [];
-  const totalCols = 1 + leadingColumns.length + columns.length;
+  const gridRef = useRef<HTMLDivElement>(null);
+
+  const [hoveredColKey, setHoveredColKey] = useState<string | null>(null);
+  const [valueMode, setValueMode] = useState<MatrixValueMode>("raw");
+  const [sort, setSort] = useState<MatrixColumnSort | null>(null);
+  const [hideEmptyOverride, setHideEmptyOverride] = useState<boolean | null>(
+    null,
+  );
+  const [angleOverride, setAngleOverride] = useState<boolean | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  // Evaluate cells once per render for the visible row × column space so
+  // empty-column detection, sorting, `% Row` / `% Col`, and TSV stay in sync.
+  const evaluated = useMemo(() => {
+    const cellMap = new Map<string, RelationalMatrixCell | null>();
+    const nonEmptyCols = new Set<string>();
+    let hasNumericCells = false;
+
+    for (const row of rows) {
+      for (const col of columns) {
+        const cell = getCell(row, col);
+        cellMap.set(`${row.id}\0${col.key}`, cell);
+        if (cell != null) {
+          nonEmptyCols.add(col.key);
+          if (cell.numericValue != null && Number.isFinite(cell.numericValue)) {
+            hasNumericCells = true;
+          }
+        }
+      }
+    }
+
+    return { cellMap, nonEmptyCols, hasNumericCells };
+  }, [rows, columns, getCell]);
+
+  const emptyColumnCount = columns.length - evaluated.nonEmptyCols.size;
+  const hideEmptyColumns =
+    hideEmptyOverride ?? (hasActiveFilter && emptyColumnCount > 0);
+
+  const visibleColumns = useMemo(
+    () =>
+      hideEmptyColumns
+        ? columns.filter((col) => evaluated.nonEmptyCols.has(col.key))
+        : columns,
+    [columns, hideEmptyColumns, evaluated.nonEmptyCols],
+  );
+
+  const activeSort = useMemo(
+    () =>
+      sort && visibleColumns.some((col) => col.key === sort.columnKey)
+        ? sort
+        : null,
+    [sort, visibleColumns],
+  );
+
+  const visibleRows = useMemo(() => {
+    if (!activeSort) return rows;
+    return sortFlattenedMatrixRows(
+      rows,
+      (row) => {
+        const cell = evaluated.cellMap.get(
+          `${row.id}\0${activeSort.columnKey}`,
+        );
+        return cell?.numericValue ?? null;
+      },
+      activeSort.direction,
+    );
+  }, [rows, activeSort, evaluated.cellMap]);
+
+  // Compute row and column sums for `% Row` and `% Col` readouts.
+  // For `% Col`, sum depth-0 rows so nested descendants are never double-counted.
+  const { rowTotals, colTotals } = useMemo(() => {
+    const rTotals = new Map<string, number>();
+    const cTotals = new Map<string, number>();
+    if (!evaluated.hasNumericCells) {
+      return { rowTotals: rTotals, colTotals: cTotals };
+    }
+    const minDepth = visibleRows.reduce(
+      (min, row) => Math.min(min, row.depth),
+      Number.POSITIVE_INFINITY,
+    );
+
+    for (const row of visibleRows) {
+      let rowSum = 0;
+      for (const col of visibleColumns) {
+        const val =
+          evaluated.cellMap.get(`${row.id}\0${col.key}`)?.numericValue ?? null;
+        if (val == null || !Number.isFinite(val)) continue;
+        rowSum += val;
+        if (row.depth === minDepth) {
+          cTotals.set(col.key, (cTotals.get(col.key) ?? 0) + val);
+        }
+      }
+      rTotals.set(row.id, rowSum);
+    }
+
+    return { rowTotals: rTotals, colTotals: cTotals };
+  }, [
+    evaluated.hasNumericCells,
+    evaluated.cellMap,
+    visibleRows,
+    visibleColumns,
+  ]);
+
+  const isAngled =
+    columnHeaderLayout === "angled"
+      ? true
+      : columnHeaderLayout === "horizontal"
+        ? false
+        : (angleOverride ?? visibleColumns.length > ANGLED_COLUMN_THRESHOLD);
+
+  const showAngleToggle =
+    columnHeaderLayout === "auto" && visibleColumns.length > 4;
+
+  const runs = renderGroupHeader ? groupColumnRuns(visibleColumns) : [];
+  const totalCols = 1 + leadingColumns.length + visibleColumns.length;
+
+  const activeColumn = selection?.columnKey
+    ? (visibleColumns.find((col) => col.key === selection.columnKey) ?? null)
+    : null;
+
+  const toggleSort = (columnKey: string) => {
+    setSort((current) => {
+      if (!current || current.columnKey !== columnKey) {
+        return { columnKey, direction: "desc" };
+      }
+      if (current.direction === "desc") {
+        return { columnKey, direction: "asc" };
+      }
+      return null;
+    });
+  };
+
+  const renderCellDisplay = (
+    rowId: string,
+    colKey: string,
+    cell: RelationalMatrixCell | null,
+  ): ReactNode => {
+    if (cell == null) return EMPTY_MARK;
+    if (valueMode === "raw" || cell.numericValue == null) return cell.content;
+    const denom =
+      valueMode === "row-pct"
+        ? (rowTotals.get(rowId) ?? 0)
+        : (colTotals.get(colKey) ?? 0);
+    return formatSharePercent(cell.numericValue, denom);
+  };
+
+  const handleCopyTsv = () => {
+    const tsv = buildMatrixTsv({
+      cornerLabel: textOf(cornerLabel) || "Row",
+      leadingHeaders: leadingColumns.map(
+        (col) => textOf(col.header) || col.key,
+      ),
+      columnHeaders: visibleColumns.map(
+        (col) => col.exportLabel ?? col.title ?? col.key,
+      ),
+      rows: visibleRows.map((row) => ({
+        depth: row.depth,
+        label: getRowExportLabel?.(row) ?? row.id,
+        leadingValues: leadingColumns.map(
+          (col) => col.exportValue?.(row) ?? textOf(col.cell(row)),
+        ),
+        cellValues: visibleColumns.map((col) => {
+          const cell = evaluated.cellMap.get(`${row.id}\0${col.key}`) ?? null;
+          if (!cell) return "";
+          if (valueMode !== "raw" && cell.numericValue != null) {
+            const denom =
+              valueMode === "row-pct"
+                ? (rowTotals.get(row.id) ?? 0)
+                : (colTotals.get(col.key) ?? 0);
+            return formatSharePercent(cell.numericValue, denom);
+          }
+          return cell.exportText ?? textOf(cell.content);
+        }),
+      })),
+      footerRows: footer?.map((f) => ({
+        label: textOf(f.label) || f.key,
+        leadingValues: leadingColumns.map((col) =>
+          textOf(f.pinnedCell?.(col.key)),
+        ),
+        cellValues: visibleColumns.map((col, idx) =>
+          textOf(f.cell(col.key, idx)),
+        ),
+      })),
+    });
+
+    void copyText(tsv).then((ok) => {
+      if (ok) setCopied(true);
+    });
+  };
+
+  const handleGridKeyDown = (event: KeyboardEvent<HTMLTableElement>) => {
+    if (event.key === "Escape") {
+      if (onClearSelection) onClearSelection();
+      else onSelect?.({ rowId: null, columnKey: null });
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    const coord =
+      target?.closest<HTMLElement>("[data-matrix-cell]")?.dataset.matrixCell;
+    if (!coord) return;
+    const [rStr, cStr] = coord.split(":");
+    const rowIdx = Number(rStr);
+    const colIdx = Number(cStr);
+    if (!Number.isInteger(rowIdx) || !Number.isInteger(colIdx)) return;
+
+    let nextRow = rowIdx;
+    let nextCol = colIdx;
+
+    if (event.key === "ArrowDown") {
+      nextRow = Math.min(visibleRows.length - 1, rowIdx + 1);
+    } else if (event.key === "ArrowUp") {
+      nextRow = Math.max(0, rowIdx - 1);
+    } else if (event.key === "ArrowRight") {
+      const currentRow = visibleRows[rowIdx];
+      if (
+        colIdx === -1 &&
+        currentRow?.hasChildren &&
+        !currentRow.expanded &&
+        onToggleRowExpand
+      ) {
+        event.preventDefault();
+        onToggleRowExpand(currentRow.id);
+        return;
+      }
+      nextCol = Math.min(visibleColumns.length - 1, colIdx + 1);
+    } else if (event.key === "ArrowLeft") {
+      const currentRow = visibleRows[rowIdx];
+      if (
+        colIdx === -1 &&
+        currentRow?.hasChildren &&
+        currentRow.expanded &&
+        onToggleRowExpand
+      ) {
+        event.preventDefault();
+        onToggleRowExpand(currentRow.id);
+        return;
+      }
+      nextCol = Math.max(-1, colIdx - 1);
+    } else {
+      return;
+    }
+
+    if (nextRow === rowIdx && nextCol === colIdx) return;
+    event.preventDefault();
+
+    const nextButton = gridRef.current?.querySelector<HTMLElement>(
+      `[data-matrix-cell="${nextRow}:${nextCol}"]`,
+    );
+    nextButton?.focus();
+    nextButton?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+    const targetRow = visibleRows[nextRow];
+    if (onSelect && targetRow) {
+      const targetCol = nextCol >= 0 ? visibleColumns[nextCol] : null;
+      onSelect({
+        rowId: targetRow.id,
+        columnKey: targetCol?.key ?? null,
+      });
+    }
+  };
 
   return (
     <CellSurfaceProvider value="table">
       <div
+        ref={gridRef}
         data-slot="relational-matrix"
         className={cn(
-          "overflow-hidden rounded-sheet border border-border bg-sheet",
+          "overflow-hidden rounded-sheet border border-border bg-sheet [--rm-row-w:10rem] sm:[--rm-row-w:12.5rem]",
           className,
         )}
       >
-        <Table className="w-full border-collapse text-left">
+        {!hideToolbar && columns.length > 0 && (
+          <MatrixToolbar
+            hasNumericCells={evaluated.hasNumericCells}
+            valueModeLabel={valueModeLabel}
+            valueMode={valueMode}
+            onValueModeChange={setValueMode}
+            activeColumn={activeColumn}
+            sort={activeSort}
+            onToggleSort={toggleSort}
+            onClearSort={() => setSort(null)}
+            emptyColumnCount={emptyColumnCount}
+            hideEmptyColumns={hideEmptyColumns}
+            totalColumns={columns.length}
+            visibleColumnsCount={visibleColumns.length}
+            onToggleHideEmpty={() => setHideEmptyOverride(!hideEmptyColumns)}
+            showAngleToggle={showAngleToggle}
+            isAngled={isAngled}
+            onToggleAngle={() => setAngleOverride(!isAngled)}
+            copied={copied}
+            onCopyTsv={handleCopyTsv}
+          />
+        )}
+
+        <Table
+          onKeyDown={handleGridKeyDown}
+          containerClassName={cn(
+            "max-h-[72vh] overflow-auto",
+            isAngled && "pr-24",
+          )}
+          className="w-max min-w-full border-collapse text-left"
+        >
           {caption && <caption className="sr-only">{caption}</caption>}
-          <thead className="bg-well/60">
-            {renderGroupHeader && (
-              <tr className="eyebrow">
-                <th
-                  scope="col"
-                  aria-label="Row hierarchy"
-                  className={cn(sticky, "z-20 px-3 py-1")}
-                />
-                {leadingColumns.map((col) => (
-                  <th
-                    key={col.key}
-                    scope="col"
-                    aria-label={
-                      typeof col.header === "string" ? col.header : col.key
-                    }
-                    className="px-2 py-1"
-                  />
-                ))}
-                {runs.map((run) => (
-                  <th
-                    key={run.columns[0]?.key ?? run.groupKey}
-                    scope="colgroup"
-                    colSpan={run.columns.length}
-                    className="border-l border-border px-2 py-1 text-left font-medium"
-                  >
-                    {run.groupKey === undefined
-                      ? null
-                      : renderGroupHeader(run.groupKey, run.columns)}
-                  </th>
-                ))}
-              </tr>
-            )}
-            <tr className={headRule}>
-              <th
-                scope="col"
-                className={cn(
-                  sticky,
-                  "z-20 min-w-44 border-r border-hairline-strong px-3 text-left font-medium",
-                  density === "compact" ? "py-1.5" : "py-2",
-                )}
-              >
-                {cornerLabel}
-              </th>
-              {leadingColumns.map((col) => (
-                <th
-                  key={col.key}
-                  scope="col"
-                  className={cn(
-                    "border-r border-border px-2 font-medium whitespace-nowrap",
-                    col.align === "right" ? "text-right" : "text-left",
-                    density === "compact" ? "py-1.5" : "py-2",
-                  )}
-                >
-                  {col.header}
-                </th>
-              ))}
-              {columns.map((column) => {
-                const colSelected =
-                  selection?.columnKey === column.key &&
-                  selection?.rowId === null;
-                return (
-                  <th
-                    key={column.key}
-                    scope="col"
-                    title={column.title}
-                    className={cn(
-                      "min-w-20 border-l border-hairline-soft px-2 text-right align-bottom font-medium whitespace-nowrap",
-                      density === "compact" ? "py-1.5" : "py-2",
-                      colSelected && "bg-fill-2 text-foreground-strong",
-                    )}
-                  >
-                    {onSelect ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSelect({ rowId: null, columnKey: column.key })
-                        }
-                        aria-pressed={colSelected}
-                        className="inline-flex w-full items-center justify-end gap-1 rounded-chip px-1 py-0.5 text-right transition-colors duration-(--brand-motion-fast) hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {renderColumnHeader(column)}
-                      </button>
-                    ) : (
-                      renderColumnHeader(column)
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+
+          <MatrixHeader
+            cornerLabel={cornerLabel}
+            leadingColumns={leadingColumns}
+            columns={visibleColumns}
+            runs={runs}
+            renderGroupHeader={renderGroupHeader}
+            renderColumnHeader={renderColumnHeader}
+            selection={selection}
+            onSelect={onSelect}
+            sort={activeSort}
+            onToggleSort={toggleSort}
+            hoveredColKey={hoveredColKey}
+            onHoverCol={setHoveredColKey}
+            sticky={sticky}
+            isAngled={isAngled}
+            density={density}
+          />
+
           <tbody>
-            {rows.map((row) => {
+            {visibleRows.map((row, rowIdx) => {
               const rowSelected =
                 selection?.rowId === row.id && selection?.columnKey === null;
               return (
@@ -245,7 +955,7 @@ export function RelationalMatrix<R, C>({
                     scope="row"
                     className={cn(
                       sticky,
-                      "border-r border-hairline-strong px-3 text-left font-normal",
+                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left font-normal",
                       density === "compact" ? "py-1 text-xs" : "py-1.5 text-sm",
                       "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                       rowSelected && "bg-fill-2 font-medium",
@@ -264,6 +974,7 @@ export function RelationalMatrix<R, C>({
                       {onSelect ? (
                         <button
                           type="button"
+                          data-matrix-cell={`${rowIdx}:-1`}
                           onClick={() =>
                             onSelect({ rowId: row.id, columnKey: null })
                           }
@@ -280,11 +991,15 @@ export function RelationalMatrix<R, C>({
                       )}
                     </TreeNodeCell>
                   </th>
-                  {leadingColumns.map((col) => (
+
+                  {leadingColumns.map((col, index) => (
                     <td
                       key={col.key}
+                      style={leadingStickyStyle(index)}
                       className={cn(
-                        "border-r border-border px-2 whitespace-nowrap",
+                        sticky,
+                        "z-10 border-r border-border px-2 whitespace-nowrap",
+                        "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                         col.align === "right" &&
                           "text-right font-mono text-xs tabular-nums",
                         col.cellClassName,
@@ -293,11 +1008,14 @@ export function RelationalMatrix<R, C>({
                       {col.cell(row)}
                     </td>
                   ))}
-                  {columns.map((column) => {
-                    const cell = getCell(row, column);
+
+                  {visibleColumns.map((column, colIdx) => {
+                    const cell =
+                      evaluated.cellMap.get(`${row.id}\0${column.key}`) ?? null;
                     const isSelected =
                       selection?.rowId === row.id &&
                       selection?.columnKey === column.key;
+                    const isHoveredCol = hoveredColKey === column.key;
                     const toneClass = cell?.tone
                       ? CELL_TONE_CLASSES[cell.tone]
                       : "";
@@ -305,21 +1023,27 @@ export function RelationalMatrix<R, C>({
                       cell?.heatBucket !== undefined
                         ? HEAT_CLASSES[cell.heatBucket]
                         : "";
-                    const cellClasses = cn(
-                      valueCell,
-                      "border-l border-hairline-soft",
-                      cell == null ? emptyCell : cn(heatClass, toneClass),
-                      isSelected && "ring-2 ring-foreground-strong ring-inset",
-                    );
+                    const display = renderCellDisplay(row.id, column.key, cell);
+                    const widthClass = isAngled ? "w-16 min-w-16" : "";
 
                     if (!onSelect) {
                       return (
                         <td
                           key={column.key}
                           title={cell?.title}
-                          className={cellClasses}
+                          onMouseEnter={() => setHoveredColKey(column.key)}
+                          onMouseLeave={() => setHoveredColKey(null)}
+                          className={cn(
+                            valueCell,
+                            widthClass,
+                            "border-l border-hairline-soft",
+                            cell == null ? emptyCell : cn(heatClass, toneClass),
+                            isHoveredCol && cell == null && "bg-fill-1",
+                            isSelected &&
+                              "ring-2 ring-foreground-strong ring-inset",
+                          )}
                         >
-                          {cell?.content ?? EMPTY_MARK}
+                          {display}
                         </td>
                       );
                     }
@@ -327,15 +1051,21 @@ export function RelationalMatrix<R, C>({
                     return (
                       <td
                         key={column.key}
+                        onMouseEnter={() => setHoveredColKey(column.key)}
+                        onMouseLeave={() => setHoveredColKey(null)}
                         className={cn(
+                          widthClass,
                           "border-l border-hairline-soft p-0",
                           cell == null ? emptyCell : cn(heatClass, toneClass),
+                          isHoveredCol &&
+                            (cell == null ? "bg-fill-1" : "brightness-[0.97]"),
                           isSelected &&
                             "ring-2 ring-foreground-strong ring-inset",
                         )}
                       >
                         <button
                           type="button"
+                          data-matrix-cell={`${rowIdx}:${colIdx}`}
                           title={cell?.title}
                           aria-label={cell?.ariaLabel}
                           aria-pressed={isSelected}
@@ -344,11 +1074,12 @@ export function RelationalMatrix<R, C>({
                           }
                           className={cn(
                             valueCell,
+                            isAngled && "px-1.5",
                             "block h-full w-full cursor-pointer transition-colors duration-(--brand-motion-fast) hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
                             cell == null && "text-center",
                           )}
                         >
-                          {cell?.content ?? EMPTY_MARK}
+                          {display}
                         </button>
                       </td>
                     );
@@ -356,7 +1087,7 @@ export function RelationalMatrix<R, C>({
                 </tr>
               );
             })}
-            {rows.length === 0 && (
+            {visibleRows.length === 0 && (
               <tr>
                 <td
                   colSpan={totalCols}
@@ -367,6 +1098,7 @@ export function RelationalMatrix<R, C>({
               </tr>
             )}
           </tbody>
+
           {footer && footer.length > 0 && (
             <tfoot>
               {footer.map((f) => (
@@ -379,30 +1111,34 @@ export function RelationalMatrix<R, C>({
                     title={f.labelTitle}
                     className={cn(
                       sticky,
-                      "border-r border-hairline-strong px-3 text-left font-medium",
+                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left font-medium",
                       density === "compact" ? "py-1.5" : "py-2",
                     )}
                   >
                     {f.label}
                   </th>
-                  {leadingColumns.map((col) => (
+                  {leadingColumns.map((col, index) => (
                     <td
                       key={col.key}
+                      style={leadingStickyStyle(index)}
                       className={cn(
+                        sticky,
                         valueCell,
-                        "border-r border-border",
+                        "z-10 border-r border-border",
                         f.cellClassName,
                       )}
                     >
                       {f.pinnedCell?.(col.key) ?? null}
                     </td>
                   ))}
-                  {columns.map((column, index) => (
+                  {visibleColumns.map((column, index) => (
                     <td
                       key={column.key}
                       className={cn(
                         valueCell,
+                        isAngled && "w-16 min-w-16 px-1.5",
                         "border-l border-hairline-soft",
+                        hoveredColKey === column.key && "bg-fill-1",
                         f.cellClassName,
                       )}
                     >

@@ -3,14 +3,17 @@ import type {
   LocationShortcode,
   ProductCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import type { LocationTreeNode } from "@cubby/schemas/location";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
+import { LocationVisual } from "~/domains/location/ui/location-visual";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityListFor } from "~/entity/entity-list";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
+import { useLocationTree } from "~/entity/hooks/use-location-tree";
+import { LocationIcon } from "~/entity/presentation/location-icons";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
@@ -45,7 +48,55 @@ import {
 } from "./location-category-matrix-rollup";
 
 type MetricMode = "entries" | "valuation";
-type LocationRow = ListRowOf<"location">;
+
+interface FlatLocationNode {
+  node: LocationTreeNode;
+  parentId: LocationShortcode | null;
+}
+
+function flattenLocationTree(
+  roots: readonly LocationTreeNode[],
+): FlatLocationNode[] {
+  const out: FlatLocationNode[] = [];
+  const visit = (
+    items: readonly LocationTreeNode[],
+    parentId: LocationShortcode | null,
+  ) => {
+    for (const item of items) {
+      out.push({ node: item, parentId });
+      if (item.children?.length) {
+        visit(item.children, item.id);
+      }
+    }
+  };
+  visit(roots, null);
+  return out;
+}
+
+function LocationRowMark({ location }: { location: LocationTreeNode }) {
+  const hasPhoto =
+    (fieldValueOf(location.fields.displayImages)?.length ?? 0) > 0;
+  if (hasPhoto) {
+    return (
+      <LocationVisual
+        location={location}
+        variant="compact"
+        size={16}
+        showChildCount={false}
+        className="rounded-chip"
+      />
+    );
+  }
+  return (
+    <LocationIcon
+      type={fieldValueOf(location.fields.type)}
+      product={fieldValueOf(location.fields.product)}
+      size={14}
+      colored
+      className="shrink-0"
+    />
+  );
+}
 
 interface CategoryColumnData {
   id: string;
@@ -237,15 +288,20 @@ export function LocationCategoryMatrix() {
     [],
   );
 
-  const locationsQuery = useAllEntityRecords("location", flatInput);
+  const locationsTreeQuery = useLocationTree();
   const categoriesQuery = useAllEntityRecords("productCategory", flatInput);
   const matrixQuery = useQuery(
     inventory.locationCategoryMatrix.queryOptions({}),
   );
 
+  const flatLocations = useMemo(
+    () => flattenLocationTree(locationsTreeQuery.data ?? []),
+    [locationsTreeQuery.data],
+  );
+
   const locationById = useMemo(
-    () => new Map(locationsQuery.records.map((row) => [row.id, row])),
-    [locationsQuery.records],
+    () => new Map(flatLocations.map((entry) => [entry.node.id, entry.node])),
+    [flatLocations],
   );
   const categoryById = useMemo(
     () => new Map(categoriesQuery.records.map((row) => [row.id, row])),
@@ -255,9 +311,9 @@ export function LocationCategoryMatrix() {
   const rollup = useMemo(
     () =>
       rollupLocationCategoryMatrix({
-        locations: locationsQuery.records.map((row) => ({
-          id: row.id,
-          parentId: row.parent?.id ?? null,
+        locations: flatLocations.map((entry) => ({
+          id: entry.node.id,
+          parentId: entry.parentId,
         })),
         categories: categoriesQuery.records.map((row) => ({
           id: row.id,
@@ -265,17 +321,17 @@ export function LocationCategoryMatrix() {
         })),
         cells: matrixQuery.data ?? [],
       }),
-    [locationsQuery.records, categoriesQuery.records, matrixQuery.data],
+    [flatLocations, categoriesQuery.records, matrixQuery.data],
   );
 
   const treeNodes = useMemo(
-    (): MatrixTreeNode<LocationRow>[] =>
-      locationsQuery.records.map((row) => ({
-        id: row.id,
-        parentId: row.parent?.id ?? null,
-        data: row,
+    (): MatrixTreeNode<LocationTreeNode>[] =>
+      flatLocations.map((entry) => ({
+        id: entry.node.id,
+        parentId: entry.parentId,
+        data: entry.node,
       })),
-    [locationsQuery.records],
+    [flatLocations],
   );
 
   const branchIds = useMemo(() => collectBranchIds(treeNodes), [treeNodes]);
@@ -348,6 +404,7 @@ export function LocationCategoryMatrix() {
         return {
           key,
           title: "Products without an Item category",
+          exportLabel: "Uncategorized",
           data: {
             id: key,
             name: "Uncategorized",
@@ -361,6 +418,7 @@ export function LocationCategoryMatrix() {
       return {
         key,
         title: name,
+        exportLabel: name,
         data: {
           id: key,
           name,
@@ -410,11 +468,11 @@ export function LocationCategoryMatrix() {
     : null;
 
   const isLoading =
-    (locationsQuery.isLoading && locationsQuery.records.length === 0) ||
+    (locationsTreeQuery.isLoading && flatLocations.length === 0) ||
     (categoriesQuery.isLoading && categoriesQuery.records.length === 0) ||
     (matrixQuery.isLoading && !matrixQuery.data);
   const error =
-    locationsQuery.error ?? categoriesQuery.error ?? matrixQuery.error;
+    locationsTreeQuery.error ?? categoriesQuery.error ?? matrixQuery.error;
 
   return (
     <Section
@@ -442,7 +500,7 @@ export function LocationCategoryMatrix() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Filter locations…"
-              className="h-8 max-w-60 min-w-40"
+              className="h-8 w-52 min-w-36"
               aria-label="Filter locations"
             />
             <Button
@@ -468,7 +526,7 @@ export function LocationCategoryMatrix() {
           <ErrorDisplay
             error={error}
             onRetry={() => {
-              void locationsQuery.refetch();
+              void locationsTreeQuery.refetch();
               void categoriesQuery.refetch();
               void matrixQuery.refetch();
             }}
@@ -484,11 +542,21 @@ export function LocationCategoryMatrix() {
             cornerLabel="Location"
             rows={rows}
             columns={columns}
+            valueModeLabel={metricMode === "valuation" ? "$" : "#"}
+            hasActiveFilter={queryTerm.length > 0}
+            getRowExportLabel={(row) => row.data.name}
             leadingColumns={[
               {
                 key: "total",
                 header: "Total",
                 align: "right",
+                exportValue: (row) => {
+                  const metric = rollup.locationTotals.get(row.id);
+                  if (!metric || metric.entries === 0) return "";
+                  return metricMode === "valuation"
+                    ? formatCurrency(metric.valuationCents / 100, 0)
+                    : formatCount(metric.entries);
+                },
                 cell: (row) => {
                   const metric = rollup.locationTotals.get(row.id);
                   if (!metric || metric.entries === 0) {
@@ -505,7 +573,10 @@ export function LocationCategoryMatrix() {
               },
             ]}
             renderRowHeader={(row) => (
-              <span className="truncate">{row.data.name}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <LocationRowMark location={row.data} />
+                <span className="truncate">{row.data.name}</span>
+              </span>
             )}
             onToggleRowExpand={(id) =>
               setExpandedIds((current) => {
@@ -516,11 +587,11 @@ export function LocationCategoryMatrix() {
               })
             }
             renderColumnHeader={(col) => (
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex min-w-0 items-center gap-1">
                 {col.data.emoji && (
                   <span aria-hidden="true">{col.data.emoji}</span>
                 )}
-                <span className="max-w-28 truncate">{col.data.name}</span>
+                <span className="truncate">{col.data.name}</span>
               </span>
             )}
             getCell={(row, col) => {
@@ -532,6 +603,10 @@ export function LocationCategoryMatrix() {
                     ? formatCurrency(metric.valuationCents / 100, 0)
                     : `${formatCount(metric.entries)} unvalued`
                   : formatCount(metric.entries);
+              const numericValue =
+                metricMode === "valuation"
+                  ? metric.valuationCents / 100
+                  : metric.entries;
               const bucket = col.data.isUncategorized
                 ? undefined
                 : metricMode === "valuation"
@@ -539,6 +614,7 @@ export function LocationCategoryMatrix() {
                   : heatBucket(metric.entries, rollup.maxEntries);
               return {
                 content: label,
+                numericValue,
                 tone: col.data.isUncategorized ? "warning" : undefined,
                 heatBucket: bucket,
                 title: `${row.data.name} × ${col.data.name}: ${formatCount(metric.entries)} entries · ${formatCurrency(metric.valuationCents / 100, 2, { fixedCents: true })}${metric.unvalued > 0 ? ` (${formatCount(metric.unvalued)} unvalued)` : ""}`,
@@ -546,6 +622,7 @@ export function LocationCategoryMatrix() {
               };
             }}
             selection={selection}
+            onClearSelection={() => setSelection(null)}
             onSelect={(next) =>
               setSelection((current) =>
                 current &&
