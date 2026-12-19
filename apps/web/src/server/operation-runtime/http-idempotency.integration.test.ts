@@ -14,6 +14,7 @@ import {
 import { sessionReceiptRun } from "~/domains/run/server/repo/session-operation";
 import {
   createMemoryStorage,
+  createMutationAttemptStore,
   getMutationAttempt,
   mutationPayloadHash,
   resetMutationAttemptStore,
@@ -27,15 +28,20 @@ import { operationResultSchema } from "~/lib/operation-result";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/retained-tables";
 import { purchase, runOperation, user } from "~/server/db/schema";
-import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
-import { executeEntityAs } from "~/server/entity-kernel/execute";
+import {
+  entityBrowserMutationCommandSchema,
+  entityBrowserMutationResultSchema,
+} from "~/server/entity-kernel/contracts";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { type Principal, systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { jsonWire } from "~/server/lib/json-wire";
+import type { AppSpan } from "~/server/observability/tracing";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { createOperationDispatch } from "./operation-dispatch.server";
+import { createOperationExecutor } from "./operation.server";
 
 describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   const ctx = withTestDb("web");
@@ -497,5 +503,114 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     } finally {
       restore();
     }
+  });
+
+  it("skips duplicate post-commit calendar invalidation on receipt replay", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const markCalendarDirty = vi.fn();
+    const noopSpan: AppSpan = {
+      isRecording: false,
+      setAttribute: () => undefined,
+      setAttributes: () => undefined,
+      setError: () => undefined,
+      recordException: () => undefined,
+    };
+    const executor = createOperationExecutor({
+      observe: (_def, _obs, run) => run(noopSpan),
+      markCalendarDirty,
+      recordDatabaseWrite: async () => undefined,
+    });
+
+    const attemptId = `e1-http-no-dup-effects-${crypto.randomUUID()}`;
+    const updateInput = {
+      action: "update" as const,
+      entity: "purchase" as const,
+      id: purchaseId,
+      data: { notes: "Single side-effect commit" },
+    };
+
+    const runOnce = () =>
+      executor({
+        operation: "entity.mutate",
+        type: "mutation",
+        input: updateInput,
+        inputSchema: entityBrowserMutationCommandSchema,
+        outputSchema: entityBrowserMutationResultSchema,
+        request: {
+          principal: makeBrowserPrincipal(ctx.actor.userId),
+          headers: new Headers({ "idempotency-key": attemptId }),
+          signal: new AbortController().signal,
+        },
+        run: async (context, input) =>
+          entityBrowserMutationResultSchema.parse(
+            await executeEntity(context, input),
+          ),
+      });
+
+    const first = await runOnce();
+    expect(first.ok).toBe(true);
+    expect(markCalendarDirty).toHaveBeenCalledTimes(1);
+
+    const replay = await runOnce();
+    expect(replay).toEqual(first);
+    // Replay must NOT re-trigger calendar projection invalidation or duplicate audit rows.
+    expect(markCalendarDirty).toHaveBeenCalledTimes(1);
+    expect(await receiptRowsFor(attemptId)).toHaveLength(1);
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+  });
+
+  it("recovers end-to-end across a simulated browser restart using persisted localStorage", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const persistentLocalStorage = createMemoryStorage();
+    const http = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+
+    const updateInput = {
+      action: "update" as const,
+      entity: "purchase" as const,
+      id: purchaseId,
+      data: { notes: "Committed before browser restart" },
+    };
+
+    // Session 1: persist attempt, server commits to PG, browser drops before reading ack.
+    const session1Store = createMutationAttemptStore({
+      storage: persistentLocalStorage,
+      getActorScope: () => ctx.actor.userId,
+    });
+    const firstAttempt = session1Store.begin("entity.mutate", updateInput);
+    const committed = await postEntityMutate(
+      http,
+      updateInput,
+      firstAttempt.attemptId,
+    );
+    expect(committed.response.status).toBe(200);
+    firstAttempt.markUncertain();
+
+    // Session 2 (post-restart): brand-new store over the same persisted localStorage reuses
+    // the exact attemptId and replays the committed PG receipt with zero duplicate mutations.
+    const session2Store = createMutationAttemptStore({
+      storage: persistentLocalStorage,
+      getActorScope: () => ctx.actor.userId,
+    });
+    const resumedAttempt = session2Store.begin("entity.mutate", updateInput);
+    expect(resumedAttempt.reused).toBe(true);
+    expect(resumedAttempt.wasUncertain).toBe(true);
+    expect(resumedAttempt.attemptId).toBe(firstAttempt.attemptId);
+
+    const replayed = await postEntityMutate(
+      http,
+      updateInput,
+      resumedAttempt.attemptId,
+    );
+    expect(replayed.response.status).toBe(200);
+    expect(replayed.json).toEqual(committed.json);
+    resumedAttempt.confirm();
+
+    expect(session2Store.get("entity.mutate", updateInput)).toBeNull();
+    expect(await receiptRowsFor(firstAttempt.attemptId)).toHaveLength(1);
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
   });
 });

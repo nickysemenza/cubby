@@ -21,6 +21,7 @@ import {
   type OperationId,
   type OperationKind,
   operationDefinitionFor,
+  supportsSessionOperationReceipt,
 } from "~/lib/operation-observability";
 import type {
   PublicOperationError,
@@ -822,10 +823,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           );
         const isSessionWrite =
           state.mutationStarted &&
-          // Health batches are idempotent by sample identity. Every retry must
-          // recheck the current installation and consent before acknowledging.
-          !definition.id.startsWith("health.") &&
-          !definition.id.startsWith("coaching.") &&
+          // Health and coaching batches manage idempotency by sample identity
+          // and must recheck live installation/consent before acknowledging.
+          supportsSessionOperationReceipt(definition.id) &&
           supplied !== null &&
           !context.actorContext.receiptRunId &&
           !principal.delegation;
@@ -863,6 +863,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 },
               )
             : run(context);
+        let replayedReceipt = false;
         const rawOutput = isSessionWrite
           ? await (async () => {
               const { recordSessionOperation } =
@@ -882,6 +883,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   operation: definition.id,
                   operationId,
                   input,
+                  onReplay: () => {
+                    replayedReceipt = true;
+                  },
                   // Sweeps and repairs call providers later. Starting them only files
                   // database work. Its Run and replay receipt commit together.
                   external:
@@ -910,6 +914,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
         if (
           state.mutationStarted &&
+          !replayedReceipt &&
           mutationAffectsCalendarProjection(definition.id, input)
         ) {
           // Inside a delegated transaction the mark waits for the outer

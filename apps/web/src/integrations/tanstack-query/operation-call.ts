@@ -1,9 +1,14 @@
-import { isAbortError, isUncertainOperationError } from "~/lib/error-utils";
+import {
+  isAbortError,
+  isReplayConflictError,
+  isUncertainOperationError,
+} from "~/lib/error-utils";
 import { parseOperationOutput, OperationError } from "~/lib/operation-error";
 import {
   isOperationEntity,
   operationDefinition,
   registeredOperationKind,
+  supportsSessionOperationReceipt,
   type OperationId,
 } from "~/lib/operation-observability";
 import {
@@ -27,6 +32,7 @@ import {
   beginMutationAttempt,
   embeddedInputIdempotencyKey,
   isDryRunInput,
+  snapshotWirePayload,
 } from "./mutation-attempt";
 import { beginLocalWrite } from "./mutation-origin";
 import type { CubbyOperationMeta } from "./operation-meta";
@@ -148,6 +154,7 @@ async function dispatchWithUncertainAckRecovery(options: {
   signal: AbortSignal | undefined;
 }): Promise<OperationWireValue> {
   const { dispatchOnce, attempt, canRetry, retryDelayMs, signal } = options;
+  const previouslyUncertain = attempt?.wasUncertain ?? false;
   try {
     const value = await dispatchOnce();
     attempt?.confirm();
@@ -158,7 +165,11 @@ async function dispatchWithUncertainAckRecovery(options: {
       throw error;
     }
     if (!isUncertainOperationError(error)) {
-      attempt?.clear();
+      if (previouslyUncertain && !isReplayConflictError(error)) {
+        attempt?.markUncertain();
+      } else {
+        attempt?.clear();
+      }
       throw error;
     }
     if (!canRetry) {
@@ -178,14 +189,12 @@ async function dispatchWithUncertainAckRecovery(options: {
       attempt?.confirm();
       return replayed;
     } catch (replayError) {
-      if (
-        isAbortError(replayError) ||
-        signal?.aborted ||
-        isUncertainOperationError(replayError)
-      ) {
-        attempt?.markUncertain();
-      } else {
+      // Once the first dispatch's outcome is uncertain, only RUN_OPERATION_REPLAY_CONFLICT
+      // proves the key cannot replay this request; retain "uncertain" on 401/403/426/5xx/network.
+      if (isReplayConflictError(replayError)) {
         attempt?.clear();
+      } else {
+        attempt?.markUncertain();
       }
       throw replayError;
     }
@@ -328,30 +337,38 @@ export function operationCall<Input, Output>(config: {
             const effectiveKind =
               config.kind ?? registeredOperationKind(config.operation);
             const isMutation = effectiveKind === "mutation";
-            const isDryRun = isDryRunInput(data);
+            const dispatchInput =
+              isMutation && !config.dispatch ? snapshotWirePayload(data) : data;
+            const isDryRun = isDryRunInput(dispatchInput);
+            const receiptSupported =
+              isMutation &&
+              !isDryRun &&
+              supportsSessionOperationReceipt(config.operation);
             const isClientDispatch =
               !config.dispatch &&
               (!import.meta.env.SSR ||
                 dispatchOverride !== null ||
                 typeof window !== "undefined");
             const explicitKey = options?.idempotencyKey?.trim() || undefined;
-            const embeddedKey = isMutation
-              ? embeddedInputIdempotencyKey(config.operation, data)
+            const embeddedKey = receiptSupported
+              ? embeddedInputIdempotencyKey(config.operation, dispatchInput)
               : undefined;
             const shouldPersistAttempt =
-              isMutation &&
-              !isDryRun &&
+              receiptSupported &&
               isClientDispatch &&
               !explicitKey &&
               !embeddedKey &&
               !options?.signal?.aborted;
 
             const attempt = shouldPersistAttempt
-              ? beginMutationAttempt(config.operation, data)
+              ? beginMutationAttempt(config.operation, dispatchInput)
               : undefined;
             const idempotencyKey =
               isMutation && !isDryRun && !config.dispatch
-                ? (explicitKey ?? embeddedKey ?? attempt?.attemptId)
+                ? (explicitKey ??
+                  (receiptSupported
+                    ? (embeddedKey ?? attempt?.attemptId)
+                    : undefined))
                 : undefined;
             if (idempotencyKey) {
               headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
@@ -365,7 +382,7 @@ export function operationCall<Input, Output>(config: {
             const dispatchAndUnwrap = async (): Promise<OperationWireValue> => {
               const result = config.dispatch
                 ? await config.dispatch(input, { signal: options?.signal })
-                : await dispatchStart(config.operation, data, {
+                : await dispatchStart(config.operation, dispatchInput, {
                     signal: options?.signal,
                     headers: new Headers(headers),
                     ...(options?.batch === false ? { batch: false } : {}),
@@ -382,9 +399,9 @@ export function operationCall<Input, Output>(config: {
                 dispatchOnce: dispatchAndUnwrap,
                 attempt,
                 canRetry:
+                  receiptSupported &&
                   Boolean(idempotencyKey) &&
                   options?.retryUncertainAck !== false &&
-                  !isDryRun &&
                   !config.dispatch,
                 retryDelayMs:
                   options?.uncertainAckRetryDelayMs ??

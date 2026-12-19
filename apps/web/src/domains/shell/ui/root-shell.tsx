@@ -13,6 +13,7 @@ import { AuthenticatedAppShell } from "~/domains/shell/ui/authenticated-app-shel
 import { MainNav } from "~/domains/shell/ui/main-nav";
 import { BottomNav } from "~/entity/navigation/bottom-nav";
 import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider";
+import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { authClient } from "~/lib/auth-client";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
@@ -24,7 +25,7 @@ import {
   NativeWorkspaceBridge,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
-import { seedClientSession } from "~/lib/session-seed";
+import { seedClientSession, type SessionSeed } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { IconProvider } from "~/ui/icon";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
@@ -32,6 +33,27 @@ import { Toaster } from "~/ui/primitives/sonner";
 import { TooltipProvider } from "~/ui/primitives/tooltip";
 
 const rootRoute = getRouteApi("__root__");
+
+function parseSeededUserId(sessionSeed: SessionSeed | null): string | null {
+  if (!sessionSeed) return null;
+  try {
+    const parsed: unknown = JSON.parse(sessionSeed);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "user" in parsed &&
+      typeof parsed.user === "object" &&
+      parsed.user !== null &&
+      "id" in parsed.user &&
+      typeof parsed.user.id === "string"
+    ) {
+      return parsed.user.id;
+    }
+  } catch {
+    // SILENT: malformed seed falls back to the live session hook below.
+  }
+  return null;
+}
 
 // Lazy: the command menu pulls in cmdk + react-markdown + the agent stream,
 // none of which is needed for first paint. Loaded on first ⌘K / search click.
@@ -63,14 +85,27 @@ export function RootComponent() {
   const { queryClient, sessionSeed } = rootRoute.useRouteContext();
   // Render precedes the session atom's mount, which issues the first read.
   seedClientSession(sessionSeed);
+  const seededUserId = React.useMemo(
+    () => parseSeededUserId(sessionSeed),
+    [sessionSeed],
+  );
   const mainContentId = React.useId();
   const authed = useNavAuthed();
   const session = authClient.useSession();
   const sessionUserId = session.data?.user?.id;
   const sessionUserEmail = session.data?.user?.email;
   const sessionUserName = session.data?.user?.name;
+  // Bind actor scope synchronously in the browser as soon as the seeded or live
+  // user id is known, and clear it when the session resolves as signed out.
+  if (typeof window !== "undefined") {
+    const activeUserId = session.isPending
+      ? seededUserId
+      : (sessionUserId ?? null);
+    setMutationAttemptActorScope(activeUserId);
+  }
   React.useEffect(() => {
     if (session.isPending) return;
+    setMutationAttemptActorScope(sessionUserId ?? null);
     Sentry.setUser(
       sessionUserId
         ? {

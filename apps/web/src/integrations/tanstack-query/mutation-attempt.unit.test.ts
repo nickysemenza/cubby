@@ -13,6 +13,7 @@ import {
   isDryRunInput,
   mutationPayloadHash,
   sha256HexSync,
+  snapshotWirePayload,
 } from "./mutation-attempt";
 
 describe("mutation-attempt", () => {
@@ -330,5 +331,139 @@ describe("mutation-attempt", () => {
     expect(
       embeddedInputIdempotencyKey("entity.mutate", { idempotencyKey: "x" }),
     ).toBeUndefined();
+  });
+
+  it("preserves unresolved attempts of other operations on QuotaExceededError and spills to sessionStorage", () => {
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    let failWrites = false;
+    const rawSetItem = local.setItem.bind(local);
+    local.setItem = (key, value) => {
+      if (failWrites) throw new Error("QuotaExceededError");
+      rawSetItem(key, value);
+    };
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal("sessionStorage", session);
+
+    let seq = 0;
+    const store = createMutationAttemptStore({
+      mintAttemptId: () => `quota-${++seq}`,
+    });
+
+    const uncertainOther = store.begin("entity.mutate", { id: "OTHER-1" });
+    uncertainOther.markUncertain();
+    const pendingOther = store.begin("entity.mutate", { id: "OTHER-2" });
+    expect(local.length).toBe(2);
+
+    // Local storage is now full; writing a third attempt must NOT wipe OTHER-1 or OTHER-2.
+    failWrites = true;
+    const spilled = store.begin("entity.mutate", { id: "NEW-3" });
+    spilled.markUncertain();
+
+    expect(local.length).toBe(2);
+    expect(session.length).toBe(1);
+    expect(store.get("entity.mutate", { id: "OTHER-1" })?.attemptId).toBe(
+      "quota-1",
+    );
+    expect(store.get("entity.mutate", { id: "OTHER-2" })?.attemptId).toBe(
+      "quota-2",
+    );
+    expect(store.get("entity.mutate", { id: "NEW-3" })?.attemptId).toBe(
+      "quota-3",
+    );
+    pendingOther.release();
+  });
+
+  it("enforces cross-tab CAS ownership so a stale tab never resurrects or overwrites another tab's attempt", () => {
+    const sharedLocal = createMemoryStorage();
+    let seq = 0;
+    const mintAttemptId = () => `tab-${++seq}`;
+    const tabA = createMutationAttemptStore({
+      storage: sharedLocal,
+      mintAttemptId,
+    });
+    const tabB = createMutationAttemptStore({
+      storage: sharedLocal,
+      mintAttemptId,
+    });
+    const input = { action: "create", entity: "task", data: { title: "Sync" } };
+
+    // Case 1: Tab A and Tab B share tab-1; Tab A confirms (deletes) it; Tab B fails uncertainly.
+    const a1 = tabA.begin("entity.mutate", input);
+    const b1 = tabB.begin("entity.mutate", input);
+    expect(b1.attemptId).toBe("tab-1");
+    a1.confirm();
+    expect(tabA.get("entity.mutate", input)).toBeNull();
+
+    b1.markUncertain();
+    // CAS sees tab-1 is already gone and refuses to resurrect it.
+    expect(tabA.get("entity.mutate", input)).toBeNull();
+
+    // Case 2: Tab A starts a newer tab-2; a stale Tab B handle from tab-1 finishes late.
+    const a2 = tabA.begin("entity.mutate", input);
+    const b2 = tabB.begin("entity.mutate", input);
+    expect(a2.attemptId).toBe("tab-2");
+    expect(b2.attemptId).toBe("tab-2");
+    a2.confirm();
+
+    const a3 = tabA.begin("entity.mutate", input);
+    expect(a3.attemptId).toBe("tab-3");
+    b2.markUncertain();
+    b2.confirm();
+    // Neither markUncertain nor confirm from stale tab-2 touches tab-3.
+    expect(tabA.get("entity.mutate", input)).toMatchObject({
+      attemptId: "tab-3",
+      status: "pending",
+    });
+    a3.confirm();
+  });
+
+  it("scopes persisted attempts by actor identity so switching users never shares attemptIds", () => {
+    const sharedLocal = createMemoryStorage();
+    let currentUser = "user-alpha";
+    let seq = 0;
+    const store = createMutationAttemptStore({
+      storage: sharedLocal,
+      getActorScope: () => currentUser,
+      mintAttemptId: () => `actor-${++seq}`,
+    });
+    const input = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-1001",
+      data: { notes: "Same draft" },
+    };
+
+    const userA = store.begin("entity.mutate", input);
+    userA.markUncertain();
+    expect(userA.attemptId).toBe("actor-1");
+
+    // Switching to another user in the same browser never sees or reuses user A's attemptId.
+    currentUser = "user-beta";
+    expect(store.get("entity.mutate", input)).toBeNull();
+    const userB = store.begin("entity.mutate", input);
+    expect(userB.attemptId).toBe("actor-2");
+    expect(userB.reused).toBe(false);
+    userB.confirm();
+
+    // Returning to user A preserves user A's uncertain attempt untouched.
+    currentUser = "user-alpha";
+    expect(store.get("entity.mutate", input)?.attemptId).toBe("actor-1");
+  });
+
+  it("deep-freezes wire payload snapshots so caller mutations cannot alter serialized bodies", () => {
+    const original = {
+      action: "update",
+      data: { notes: "initial", nested: { count: 1 } },
+    };
+    const frozen = snapshotWirePayload(original);
+    original.data.notes = "mutated";
+    original.data.nested.count = 99;
+
+    expect(frozen).toEqual({
+      action: "update",
+      data: { notes: "initial", nested: { count: 1 } },
+    });
+    expect(Object.isFrozen(frozen)).toBe(true);
   });
 });

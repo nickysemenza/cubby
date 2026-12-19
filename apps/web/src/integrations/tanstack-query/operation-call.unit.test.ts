@@ -449,4 +449,217 @@ describe("operation call", () => {
       getMutationAttempt("entity.mutate", { id: "PRC-DOUBLE" }),
     ).toBeNull();
   });
+
+  it("never persists attempt identity or auto-replays operations excluded from server session receipts (coaching.* and health.*)", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    for (const op of ["coaching.saveProgram", "health.ingest"] as const) {
+      const seenHeaders: (string | null)[] = [];
+      const dispatch = vi.fn(async (_op, _input, transport) => {
+        seenHeaders.push(new Headers(transport.headers).get("idempotency-key"));
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      });
+      restore = overrideOperationDispatch(dispatch);
+
+      const mutation = operationCall<{ sample: string }, { ok: boolean }>({
+        operation: op,
+        kind: "mutation",
+        parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+      });
+
+      await expect(
+        mutation.call({ sample: "one" }, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({ data: { code: "NETWORK_ERROR" } });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(seenHeaders).toEqual([null]);
+      expect(storage.length).toBe(0);
+    }
+  });
+
+  it("retains an already-uncertain attemptId across 401/403/426/500 replay refusals for post-reauth retry", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "Reauth safe create" },
+    };
+    const seenKeys: (string | null)[] = [];
+    let step = 0;
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      step += 1;
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      if (step === 1) {
+        // First call loses ack after commit.
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      if (step === 2) {
+        // Automatic replay hits 401 because session expired mid-flight.
+        return {
+          ok: false,
+          error: { code: "UNAUTHORIZED", message: "Please sign in" },
+        };
+      }
+      if (step === 3) {
+        // Premature manual retry before re-auth finishes hits 401 again.
+        return {
+          ok: false,
+          error: { code: "UNAUTHORIZED", message: "Still signed out" },
+        };
+      }
+      // Post-reauth retry succeeds and replays the original receipt.
+      return ok({ id: "TSK-1" });
+    });
+
+    const mutation = operationCall<typeof payload, { id: string }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ id: z.string() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+    expect(step).toBe(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toMatchObject({
+      attemptId: seenKeys[0],
+      status: "uncertain",
+    });
+
+    // Premature retry while still signed out must keep the same uncertain attemptId.
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+    expect(step).toBe(3);
+    expect(seenKeys[2]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toMatchObject({
+      attemptId: seenKeys[0],
+      status: "uncertain",
+    });
+
+    // Post-reauth retry reuses the exact same attemptId and clears on ok: true.
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ id: "TSK-1" });
+    expect(seenKeys[3]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+  });
+
+  it("snapshots nested mutable input once so initial dispatch and automatic replay send byte-identical bodies", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const mutablePayload = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-MUT",
+      data: { notes: "original-value" },
+    };
+    const seenBodies: string[] = [];
+    const seenKeys: (string | null)[] = [];
+    let calls = 0;
+
+    restore = overrideOperationDispatch(async (_op, input, transport) => {
+      calls += 1;
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      seenBodies.push(JSON.stringify(input));
+      if (calls === 1) {
+        // Caller mutates the original nested draft object while request 1 is in flight.
+        mutablePayload.data.notes = "mutated-mid-flight";
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      return ok({ ok: true });
+    });
+
+    const mutation = operationCall<typeof mutablePayload, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(mutablePayload, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ ok: true });
+    expect(calls).toBe(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(seenBodies[0]).toBe(seenBodies[1]);
+    expect(seenBodies[1]).toContain("original-value");
+    expect(seenBodies[1]).not.toContain("mutated-mid-flight");
+  });
+
+  it("dispatches once without retry on plain-text HTTP 403, unsignalled wrapped AbortError, and non-network TypeError", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const mutation = operationCall<{ id: string }, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    const plainText403 = new OperationError({
+      code: "INVALID_TRANSPORT_RESPONSE",
+      message:
+        "entity.mutate returned an invalid response (HTTP 403): Access denied",
+      diagnostics: {
+        origin: "server",
+        operation: "entity.mutate",
+        stage: "output",
+        causes: [{ name: "SyntaxError", message: "Unexpected token A" }],
+        http: {
+          url: "/api/operations/entity.mutate",
+          status: 403,
+          elapsedMs: 10,
+        },
+      },
+    });
+    const dispatch403 = vi.fn(async () => {
+      throw plainText403;
+    });
+    restore = overrideOperationDispatch(dispatch403);
+    await expect(
+      mutation.call({ id: "PRC-403" }, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toBe(plainText403);
+    expect(dispatch403).toHaveBeenCalledTimes(1);
+    expect(getMutationAttempt("entity.mutate", { id: "PRC-403" })).toBeNull();
+
+    const wrappedAbort = new OperationError(
+      { code: "NETWORK_ERROR", message: "The operation was aborted." },
+      { cause: new DOMException("The operation was aborted.", "AbortError") },
+    );
+    const dispatchAbort = vi.fn(async () => {
+      throw wrappedAbort;
+    });
+    restore = overrideOperationDispatch(dispatchAbort);
+    await expect(
+      mutation.call({ id: "PRC-ABORT" }, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toBe(wrappedAbort);
+    expect(dispatchAbort).toHaveBeenCalledTimes(1);
+
+    const bugTypeError = new TypeError(
+      "Cannot read properties of undefined (reading 'headers')",
+    );
+    const dispatchTypeError = vi.fn(async () => {
+      throw bugTypeError;
+    });
+    restore = overrideOperationDispatch(dispatchTypeError);
+    await expect(
+      mutation.call({ id: "PRC-TYPE" }, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toBe(bugTypeError);
+    expect(dispatchTypeError).toHaveBeenCalledTimes(1);
+    expect(getMutationAttempt("entity.mutate", { id: "PRC-TYPE" })).toBeNull();
+  });
 });

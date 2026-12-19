@@ -26,7 +26,6 @@ export const UNCERTAIN_SAVE_MESSAGE =
 const UNCERTAIN_HTTP_STATUSES = new Set([408, 502, 503, 504]);
 const UNCERTAIN_ERROR_CODES = new Set([
   "NETWORK_ERROR",
-  "INVALID_TRANSPORT_RESPONSE",
   "REQUEST_TIMEOUT",
   "BAD_GATEWAY",
   "SERVICE_UNAVAILABLE",
@@ -38,6 +37,14 @@ const UNCERTAIN_ERROR_REASONS = new Set([
   "MCP_TOOL_DEADLINE_EXCEEDED",
   "INVALID_TRANSPORT_RESULT",
 ]);
+const FETCH_NETWORK_TYPE_ERROR_PATTERNS = [
+  /\bfailed to fetch\b/iu,
+  /\bnetworkerror\b/iu,
+  /\bload failed\b/iu,
+  /\bfetch failed\b/iu,
+  /\bnetwork request failed\b/iu,
+  /\binternet connection appears to be offline\b/iu,
+];
 
 const unparsedErrorSchema = z.unknown();
 const namedErrorSchema = z.object({ name: z.string(), message: z.string() });
@@ -53,28 +60,80 @@ function getNamedError(error: UnparsedError) {
   return parsed.success ? parsed.data : null;
 }
 
-export function isAbortError(error: UnparsedError): boolean {
+function hasDirectAbortName(error: UnparsedError): boolean {
   if (error instanceof Error && error.name === "AbortError") return true;
   const details = getNamedError(error);
   return details?.name === "AbortError";
 }
 
 /**
+ * Matches direct `AbortError`s as well as transport errors that wrapped an
+ * unsignalled `AbortError` via `cause` or serialized `diagnostics.causes`.
+ */
+export function isAbortError(error: UnparsedError): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !visited.has(current)) {
+    visited.add(current);
+    if (hasDirectAbortName(current)) return true;
+    if (
+      current instanceof OperationError &&
+      current.data.diagnostics?.causes.some(
+        (cause) => cause.name === "AbortError",
+      )
+    ) {
+      return true;
+    }
+    if (current instanceof Error && "cause" in current) {
+      current = current.cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+function isNetworkTypeError(error: UnparsedError): boolean {
+  if (!(error instanceof TypeError)) return false;
+  return FETCH_NETWORK_TYPE_ERROR_PATTERNS.some((pattern) =>
+    pattern.test(error.message),
+  );
+}
+
+function isDefiniteHttpClientRefusal(status: number | undefined): boolean {
+  return (
+    status !== undefined && status >= 400 && status < 500 && status !== 408
+  );
+}
+
+export function isReplayConflictError(error: UnparsedError): boolean {
+  if (error instanceof OperationError) {
+    return error.data.reason === "RUN_OPERATION_REPLAY_CONFLICT";
+  }
+  return getAppErrorDetails(error).reason === "RUN_OPERATION_REPLAY_CONFLICT";
+}
+
+/**
  * Whether an operation failure leaves commit outcome unknown (transport drop,
- * timeout, proxy 408/502/503/504, or explicit uncertain-outcome receipt).
- * User cancellations (`AbortError`) are never classified as uncertain-ack.
+ * timeout, proxy 408/502/503/504, malformed non-4xx response, or explicit
+ * uncertain-outcome receipt). User cancellations (`AbortError`, including
+ * wrapped/unsignalled aborts), plain-text HTTP 4xx refusals (other than 408),
+ * and non-network `TypeError`s are never classified as uncertain.
  */
 export function isUncertainOperationError(error: UnparsedError): boolean {
   if (isAbortError(error)) return false;
-  if (error instanceof TypeError) return true;
+  if (isNetworkTypeError(error)) return true;
   if (error instanceof OperationError) {
     if (
       error.data.reason !== undefined &&
       UNCERTAIN_ERROR_REASONS.has(error.data.reason)
     )
       return true;
-    if (UNCERTAIN_ERROR_CODES.has(error.data.code)) return true;
     const status = error.data.diagnostics?.http?.status;
+    if (error.data.code === "INVALID_TRANSPORT_RESPONSE") {
+      return !isDefiniteHttpClientRefusal(status);
+    }
+    if (UNCERTAIN_ERROR_CODES.has(error.data.code)) return true;
     if (status !== undefined && UNCERTAIN_HTTP_STATUSES.has(status))
       return true;
     return false;
@@ -82,8 +141,11 @@ export function isUncertainOperationError(error: UnparsedError): boolean {
   const details = getAppErrorDetails(error);
   if (details.reason && UNCERTAIN_ERROR_REASONS.has(details.reason))
     return true;
-  if (details.code && UNCERTAIN_ERROR_CODES.has(details.code)) return true;
   const status = details.diagnostics?.http?.status;
+  if (details.code === "INVALID_TRANSPORT_RESPONSE") {
+    return !isDefiniteHttpClientRefusal(status);
+  }
+  if (details.code && UNCERTAIN_ERROR_CODES.has(details.code)) return true;
   return status !== undefined && UNCERTAIN_HTTP_STATUSES.has(status);
 }
 

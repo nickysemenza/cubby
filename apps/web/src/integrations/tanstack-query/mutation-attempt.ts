@@ -1,10 +1,14 @@
 import { z } from "zod";
 
-import type { OperationWireValue } from "~/lib/operation-result";
+import {
+  type OperationWireValue,
+  operationWireValueSchema,
+} from "~/lib/operation-result";
 
 export const MUTATION_ATTEMPT_STORAGE_PREFIX = "cubby:mutation-attempt:v1:";
 const DEFAULT_MUTATION_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_MUTATION_ATTEMPTS = 64;
+const ANONYMOUS_ACTOR_SCOPE = "anonymous";
 
 const mutationAttemptRecordSchema = z.object({
   attemptId: z.string().min(1).max(200),
@@ -27,6 +31,8 @@ type MutationAttemptHandle = {
   readonly attemptId: string;
   readonly payloadHash: string;
   readonly reused: boolean;
+  /** True when this handle resumed a persisted record already in `"uncertain"` state. */
+  readonly wasUncertain: boolean;
   /** Persist `"uncertain"` while this call remains in flight awaiting automatic replay. */
   pauseForRetry(): void;
   /** Bump dispatch metadata before an automatic uncertain-ack replay. */
@@ -47,6 +53,7 @@ type MutationAttemptStoreOptions = {
   ttlMs?: number;
   maxEntries?: number;
   mintAttemptId?: () => string;
+  getActorScope?: () => string;
 };
 
 const SHA256_K = new Uint32Array([
@@ -146,6 +153,35 @@ export function sha256HexSync(value: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7]
     .map((word) => (word >>> 0).toString(16).padStart(8, "0"))
     .join("");
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      deepFreeze(item);
+    }
+  } else {
+    for (const item of Object.values(value)) {
+      deepFreeze(item);
+    }
+  }
+  return Object.freeze(value);
+}
+
+/**
+ * Freeze an immutable JSON-wire snapshot of `value` once before hashing and
+ * dispatch so mutating nested fields on the caller's input object mid-flight
+ * can never cause an automatic replay to send a different body under the same
+ * `Idempotency-Key`.
+ */
+export function snapshotWirePayload(
+  value: OperationWireValue,
+): OperationWireValue {
+  if (value === undefined) return undefined;
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON wire normalization matches server jsonWire() and severs caller references
+  const normalized: unknown = JSON.parse(JSON.stringify(value));
+  return deepFreeze(operationWireValueSchema.parse(normalized));
 }
 
 function writeCanonicalJson(value: unknown, fragments: string[]): void {
@@ -294,8 +330,13 @@ function defaultMintAttemptId(): string {
   return `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function storageKeyFor(operation: string, payloadHash: string): string {
-  return `${MUTATION_ATTEMPT_STORAGE_PREFIX}${operation}:${payloadHash}`;
+function storageKeyFor(
+  actorScope: string,
+  operation: string,
+  payloadHash: string,
+): string {
+  const normalizedScope = actorScope.trim() || ANONYMOUS_ACTOR_SCOPE;
+  return `${MUTATION_ATTEMPT_STORAGE_PREFIX}${encodeURIComponent(normalizedScope)}:${operation}:${payloadHash}`;
 }
 
 function parseRecord(raw: string | null): MutationAttemptRecord | null {
@@ -319,6 +360,19 @@ function listPrefixedKeys(storage: MutationAttemptStorage): string[] {
   return keys;
 }
 
+let activeActorScope: string | null = null;
+
+/**
+ * Bind the active browser user ID to scope persisted mutation attempt keys per
+ * actor without adding any cookies. No-op during SSR so isolate memory never
+ * leaks across requests.
+ */
+export function setMutationAttemptActorScope(userId: string | null): void {
+  if (typeof window === "undefined") return;
+  const trimmed = userId?.trim();
+  activeActorScope = trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
 interface MutationAttemptStore {
   begin(operation: string, input: OperationWireValue): MutationAttemptHandle;
   get(
@@ -336,6 +390,12 @@ export function createMutationAttemptStore(
   const ttlMs = options.ttlMs ?? DEFAULT_MUTATION_ATTEMPT_TTL_MS;
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_MUTATION_ATTEMPTS;
   const mintAttemptId = options.mintAttemptId ?? defaultMintAttemptId;
+  const getActorScope =
+    options.getActorScope ??
+    (() =>
+      typeof window === "undefined"
+        ? ANONYMOUS_ACTOR_SCOPE
+        : (activeActorScope ?? ANONYMOUS_ACTOR_SCOPE));
   const memoryFallback = createMemoryStorage();
   const inFlightCounts = new Map<string, number>();
   const settledIds = new Set<string>();
@@ -349,22 +409,6 @@ export function createMutationAttemptStore(
     if (session && session !== local) storages.push(session);
     storages.push(memoryFallback);
     return storages;
-  };
-
-  const findRecord = (
-    storageKey: string,
-    timestamp: number,
-  ): MutationAttemptRecord | null => {
-    for (const storage of candidateStorages()) {
-      try {
-        const record = readRecord(storage, storageKey, timestamp);
-        if (record) return record;
-      } catch {
-        // SILENT: inaccessible storage falls through to the next tier (sessionStorage -> memory).
-        continue;
-      }
-    }
-    return null;
   };
 
   const isExpired = (record: MutationAttemptRecord, timestamp: number) =>
@@ -385,7 +429,50 @@ export function createMutationAttemptStore(
     return record;
   };
 
-  const pruneStorage = (
+  const findRecordWithStorage = (
+    storageKey: string,
+    timestamp: number,
+  ): {
+    storage: MutationAttemptStorage;
+    record: MutationAttemptRecord;
+  } | null => {
+    for (const storage of candidateStorages()) {
+      try {
+        const record = readRecord(storage, storageKey, timestamp);
+        if (record) return { storage, record };
+      } catch {
+        // SILENT: inaccessible storage falls through to the next tier (sessionStorage -> memory).
+        continue;
+      }
+    }
+    return null;
+  };
+
+  const findRecord = (
+    storageKey: string,
+    timestamp: number,
+  ): MutationAttemptRecord | null =>
+    findRecordWithStorage(storageKey, timestamp)?.record ?? null;
+
+  /** Remove only corrupt or TTL-expired records, preserving all live attempts. */
+  const pruneExpiredEntries = (
+    storage: MutationAttemptStorage,
+    timestamp: number,
+  ): number => {
+    let removed = 0;
+    for (const key of listPrefixedKeys(storage)) {
+      const raw = storage.getItem(key);
+      if (raw === null) continue;
+      const record = parseRecord(raw);
+      if (!record || isExpired(record, timestamp)) {
+        storage.removeItem(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
+  const pruneStorageCap = (
     storage: MutationAttemptStorage,
     timestamp: number,
     reserveForKey?: string,
@@ -416,27 +503,35 @@ export function createMutationAttemptStore(
     }
   };
 
+  /**
+   * Persist `record` into the first writable storage tier. On quota failure,
+   * evict ONLY expired/corrupt entries and spill to the next tier
+   * (`sessionStorage` -> in-memory) rather than deleting other live attempts.
+   */
   const writeRecord = (
     storageKey: string,
     record: MutationAttemptRecord,
     timestamp: number,
+    preferredStorage?: MutationAttemptStorage,
   ): void => {
     const serialized = JSON.stringify(record);
-    for (const storage of candidateStorages()) {
+    const candidates = candidateStorages();
+    const ordered = preferredStorage
+      ? [
+          preferredStorage,
+          ...candidates.filter((storage) => storage !== preferredStorage),
+        ]
+      : candidates;
+    for (const storage of ordered) {
       try {
-        pruneStorage(storage, timestamp, storageKey);
+        pruneStorageCap(storage, timestamp, storageKey);
         try {
           storage.setItem(storageKey, serialized);
           return;
         } catch {
-          // SILENT: quota exhaustion retries once after evicting older attempt keys, else falls through to the next storage tier.
-          const keys = listPrefixedKeys(storage).filter(
-            (key) => key !== storageKey,
-          );
-          if (keys.length > 0) {
-            for (const key of keys) {
-              storage.removeItem(key);
-            }
+          // SILENT: on QuotaExceededError only reclaim expired/corrupt entries; never delete live attempts of other operations, spill to next tier instead.
+          const freed = pruneExpiredEntries(storage, timestamp);
+          if (freed > 0) {
             storage.setItem(storageKey, serialized);
             return;
           }
@@ -446,6 +541,25 @@ export function createMutationAttemptStore(
         continue;
       }
     }
+  };
+
+  /**
+   * Cross-tab compare-and-swap update: re-read storage and write `nextRecord`
+   * ONLY if our `attemptId` still owns `storageKey`. If another tab confirmed
+   * (removed) it or superseded it with a newer `attemptId`, leave storage alone.
+   */
+  const updateOwnedRecord = (
+    storageKey: string,
+    expectedAttemptId: string,
+    nextRecord: MutationAttemptRecord,
+    timestamp: number,
+  ): boolean => {
+    const found = findRecordWithStorage(storageKey, timestamp);
+    if (!found || found.record.attemptId !== expectedAttemptId) {
+      return false;
+    }
+    writeRecord(storageKey, nextRecord, timestamp, found.storage);
+    return true;
   };
 
   const removeIfAttemptMatches = (
@@ -479,10 +593,12 @@ export function createMutationAttemptStore(
   return {
     begin(operation, input) {
       const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(operation, payloadHash);
+      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
       const timestamp = now();
-      const existing = findRecord(storageKey, timestamp);
+      const existingEntry = findRecordWithStorage(storageKey, timestamp);
+      const existing = existingEntry?.record ?? null;
       const reused = existing !== null;
+      const wasUncertain = existing?.status === "uncertain";
       let current: MutationAttemptRecord = existing
         ? {
             ...existing,
@@ -500,7 +616,7 @@ export function createMutationAttemptStore(
             dispatchCount: 1,
           };
 
-      writeRecord(storageKey, current, timestamp);
+      writeRecord(storageKey, current, timestamp, existingEntry?.storage);
       inFlightCounts.set(
         current.attemptId,
         (inFlightCounts.get(current.attemptId) ?? 0) + 1,
@@ -520,18 +636,23 @@ export function createMutationAttemptStore(
       const persistUncertain = () => {
         if (settledIds.has(current.attemptId)) return;
         const uncertainTime = now();
-        current = {
+        const next: MutationAttemptRecord = {
           ...current,
           status: "uncertain",
           updatedAt: uncertainTime,
         };
-        writeRecord(storageKey, current, uncertainTime);
+        if (
+          updateOwnedRecord(storageKey, current.attemptId, next, uncertainTime)
+        ) {
+          current = next;
+        }
       };
 
       return {
         attemptId: current.attemptId,
         payloadHash,
         reused,
+        wasUncertain,
         pauseForRetry() {
           if (released) return;
           persistUncertain();
@@ -539,13 +660,17 @@ export function createMutationAttemptStore(
         noteRetry() {
           if (released || settledIds.has(current.attemptId)) return;
           const retryTime = now();
-          current = {
+          const next: MutationAttemptRecord = {
             ...current,
             status: "pending",
             updatedAt: retryTime,
             dispatchCount: current.dispatchCount + 1,
           };
-          writeRecord(storageKey, current, retryTime);
+          if (
+            updateOwnedRecord(storageKey, current.attemptId, next, retryTime)
+          ) {
+            current = next;
+          }
         },
         markUncertain() {
           if (released) return;
@@ -554,12 +679,21 @@ export function createMutationAttemptStore(
           decrementInFlight(current.attemptId);
           if (alreadySettled) return;
           const uncertainTime = now();
-          current = {
+          const next: MutationAttemptRecord = {
             ...current,
             status: "uncertain",
             updatedAt: uncertainTime,
           };
-          writeRecord(storageKey, current, uncertainTime);
+          if (
+            updateOwnedRecord(
+              storageKey,
+              current.attemptId,
+              next,
+              uncertainTime,
+            )
+          ) {
+            current = next;
+          }
         },
         confirm() {
           finishSettled();
@@ -577,14 +711,14 @@ export function createMutationAttemptStore(
 
     get(operation, input) {
       const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(operation, payloadHash);
+      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
       const timestamp = now();
       return findRecord(storageKey, timestamp);
     },
 
     clear(operation, input) {
       const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(operation, payloadHash);
+      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
       for (const storage of candidateStorages()) {
         try {
           storage.removeItem(storageKey);
@@ -624,4 +758,7 @@ export const getMutationAttempt = (
   input: OperationWireValue,
 ) => defaultStore.get(operation, input);
 
-export const resetMutationAttemptStore = () => defaultStore.reset();
+export const resetMutationAttemptStore = () => {
+  activeActorScope = null;
+  defaultStore.reset();
+};
