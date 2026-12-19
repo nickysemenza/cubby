@@ -49,11 +49,16 @@ import {
   type RawPurchaseOut,
   rawPurchaseOut,
 } from "@cubby/schemas/purchase-raw-read";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+} from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
   spendingCategorySummarySchema,
   type SpendingCategorySummary,
 } from "@cubby/schemas/spending-classification";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import {
   cents,
   CURRENCY_MINOR_DIGITS,
@@ -202,7 +207,12 @@ import {
 } from "~/domains/purchase/server/repo/source-order-fold";
 import {
   deriveEffectiveDeliveryStatus,
-  loadShipmentDeliveryStates,
+  deriveShipmentDeliveryState,
+  etaCandidateSchema,
+  shipmentEventKindPrecedenceSql,
+  shipmentObservationDaySql,
+  shipmentObservationEtaCandidatesSql,
+  shipmentObservationEtaDaySql,
   type EffectiveDeliveryStatus,
 } from "~/domains/shipment/server/repo/delivery-state";
 import {
@@ -216,6 +226,7 @@ import {
 } from "~/domains/vendor/server/repo/vendor-logo";
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { householdLocalDate } from "~/lib/household-date";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -841,16 +852,44 @@ const purchaseImagesJsonSql = () => sql<unknown>`COALESCE((
     AND ${notDeleted("img")}
 ), '[]'::json)`;
 
-const purchaseDeliveryShipmentIdsJsonSql = () => sql<unknown>`COALESCE((
-  SELECT json_agg(DISTINCT d.sid)
+const purchaseDeliveryStateRowSchema = z.object({
+  id: z.string(),
+  shortcode: z.string(),
+  purchaseId: z.string().nullable(),
+  trackingNumber: z.string().nullable(),
+  createdDay: z.string(),
+  latestKind: z.string().nullable(),
+  lastEventDay: z.string().nullable(),
+  etaDay: z.string().nullable(),
+  etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
+  delivered: z.boolean().nullable(),
+  closed: z.boolean().nullable(),
+});
+
+const purchaseDeliveryStatesJsonSql = () => sql<unknown>`COALESCE((
+  SELECT json_agg(
+    json_build_object(
+      'id', s.id::text,
+      'shortcode', s.shortcode,
+      'purchaseId', s."purchaseId"::text,
+      'trackingNumber', s."trackingNumber",
+      'createdDay', ((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date::text,
+      'latestKind', t."latestKind",
+      'lastEventDay', t."lastEventDay"::text,
+      'etaDay', t."etaDay"::text,
+      'etaCandidates', t."etaCandidates",
+      'delivered', t.delivered,
+      'closed', t.closed
+    )
+  )
   FROM (
-    SELECT s.id::text AS sid
+    SELECT s.id
     FROM "Shipment" s
     WHERE s."purchaseId" = ${purchase.id}
       AND ${notDeleted("s")}
       AND s.purpose <> ${shipmentPurpose.enum.return}
     UNION
-    SELECT o."shipmentId"::text AS sid
+    SELECT o."shipmentId" AS id
     FROM "ShopOrder" so
     INNER JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
     INNER JOIN "ShipmentObservation" o
@@ -862,6 +901,30 @@ const purchaseDeliveryShipmentIdsJsonSql = () => sql<unknown>`COALESCE((
     WHERE so."linkedPurchaseId" = ${purchase.id}
       AND ${notDeleted("so")}
   ) d
+  INNER JOIN "Shipment" s ON s.id = d.id AND ${notDeleted("s")}
+  CROSS JOIN LATERAL (
+    SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
+      ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
+      e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
+      max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
+      ${shipmentObservationEtaDaySql} AS "etaDay",
+      ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
+      bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
+      bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
+    FROM (
+      SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
+        c.source->>'kind' = ${"carrier_api"} AS carrier,
+        o.event->'estimateBounds' AS bounds,
+        o.event->>'rawStatus' AS "rawStatus",
+        o.event->'time'->>'kind' AS "timeKind",
+        o.event->'time'->>'value' AS "timeValue",
+        coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
+        ${shipmentObservationDaySql} AS day
+      FROM "ShipmentObservation" o
+      JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+      WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL
+    ) e
+  ) t
 ), '[]'::json)`;
 
 const loadPurchaseHydrationRows = async (
@@ -1012,7 +1075,7 @@ const loadPurchaseHydrationRows = async (
       ...(demand.wantEmails ? { emailsJson: purchaseEmailsJsonSql() } : {}),
       ...(demand.wantImages ? { imagesJson: purchaseImagesJsonSql() } : {}),
       ...(demand.wantDelivery
-        ? { deliveryShipmentIdsJson: purchaseDeliveryShipmentIdsJsonSql() }
+        ? { deliveryStatesJson: purchaseDeliveryStatesJsonSql() }
         : {}),
     })
     .from(purchase)
@@ -1098,8 +1161,7 @@ const hydratePurchaseBatch = async (
 
   const rows = await loadPurchaseHydrationRows(db, pageIds, demand);
   const pendingEligibleIds: PurchaseId[] = [];
-  const deliveryIdsByPurchase = new Map<PurchaseId, string[]>();
-  const allDeliveryShipmentIds: string[] = [];
+  const today = demand.wantDelivery ? householdLocalDate() : "";
 
   for (const row of rows) {
     const agg = demand.wantAggregates ? decodeHydratedAggregate(row) : null;
@@ -1126,38 +1188,24 @@ const hydratePurchaseBatch = async (
     if (demand.wantImages)
       result.images.set(row.id, decodePurchaseImages(row.imagesJson));
     if (demand.wantDelivery) {
-      const shipmentIds = z
-        .array(z.string())
-        .parse(row.deliveryShipmentIdsJson ?? []);
-      deliveryIdsByPurchase.set(row.id, shipmentIds);
-      allDeliveryShipmentIds.push(...shipmentIds);
-    }
-  }
-
-  const [pendingMap, deliveryStates] = await Promise.all([
-    pendingEligibleIds.length > 0
-      ? pendingShipmentEvidence(db, pendingEligibleIds)
-      : Promise.resolve(new Map<PurchaseId, number>()),
-    allDeliveryShipmentIds.length > 0
-      ? loadShipmentDeliveryStates(db, allDeliveryShipmentIds)
-      : Promise.resolve(null),
-  ]);
-  result.pending = pendingMap;
-  if (demand.wantDelivery) {
-    for (const id of pageIds) {
-      const shipmentIds = deliveryIdsByPurchase.get(id) ?? [];
+      const deliveryRows = z
+        .array(purchaseDeliveryStateRowSchema)
+        .parse(row.deliveryStatesJson ?? []);
       result.delivery.set(
-        id,
-        deliveryStates && shipmentIds.length > 0
+        row.id,
+        deliveryRows.length > 0
           ? deriveEffectiveDeliveryStatus(
-              shipmentIds.flatMap((sid) => {
-                const state = deliveryStates.get(sid);
-                return state ? [state] : [];
-              }),
+              deliveryRows.map((state) =>
+                deriveShipmentDeliveryState(state, today),
+              ),
             )
           : null,
       );
     }
+  }
+
+  if (pendingEligibleIds.length > 0) {
+    result.pending = await pendingShipmentEvidence(db, pendingEligibleIds);
   }
   return result;
 };

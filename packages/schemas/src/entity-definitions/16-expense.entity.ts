@@ -1706,7 +1706,12 @@ Rules:
         {
           table: "Vendor",
           match: { id: "id" },
-          columns: ["name", "deletedAt"],
+          columns: [
+            "name",
+            "deletedAt",
+            "spendingProfile",
+            "defaultSpendingCategoryId",
+          ],
           path: [
             { table: "Purchase", from: "vendorId", to: "id" },
             { table: "Expense", from: "purchaseId", to: "id" },
@@ -1721,9 +1726,16 @@ Rules:
           table: "SpendingCategory",
           match: { id: "id" },
           columns: ["deletedAt", "productExpectation"],
-          path: [
-            { table: "Purchase", from: "spendingCategoryId", to: "id" },
-            { table: "Expense", from: "purchaseId", to: "id" },
+          paths: [
+            [
+              { table: "Purchase", from: "spendingCategoryId", to: "id" },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
+            [
+              { table: "Vendor", from: "defaultSpendingCategoryId", to: "id" },
+              { table: "Purchase", from: "vendorId", to: "id" },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
           ],
         },
         {

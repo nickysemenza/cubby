@@ -13,12 +13,15 @@ import { z } from "zod";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { readColumns } from "~/server/db/derived-capture";
 import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
   storedDerived,
 } from "~/server/db/derived-declarations";
 import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
   sweepMarker,
   tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
@@ -41,7 +44,11 @@ import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
 import { storedEntryFor } from "./entry";
 import { currentQualityException } from "./sql";
-import type { QualityEvaluation, StoredEntityChecks } from "./stored-registry";
+import type {
+  QualityDirtyPredicate,
+  QualityEvaluation,
+  StoredEntityChecks,
+} from "./stored-registry";
 import { heldHistoryChecks, visibleQualityChecksSql } from "./stored-sql";
 
 const publishedQualityRows = z.array(
@@ -78,35 +85,192 @@ export type QualityExceptionScope = {
   ids: readonly string[];
 };
 
-const dirtyComputesCache = new Map<ScoredEntity, readonly string[]>();
+export type QualityDirtyChecks = {
+  /** Sweeps and open tables where any `DerivedDirtyTarget` row marks stale. */
+  readonly unconditionalComputes: readonly string[];
+  /** Captured tables where `op = 'update'` marks stale only on watched columns, NULL columns, or broad writes. */
+  readonly columnScopedTables: readonly {
+    readonly compute: string;
+    readonly table: string;
+    readonly columns: readonly string[];
+  }[];
+  /** Captured tables with a sound custom SQL predicate over the `DerivedDirtyTarget` row alias. */
+  readonly predicateScopedTables: readonly {
+    readonly compute: string;
+    readonly table: string;
+    readonly predicate: QualityDirtyPredicate;
+  }[];
+};
+
+const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
+  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
+);
+
+const dirtyChecksCache = new Map<ScoredEntity, QualityDirtyChecks>();
 
 /**
- * Every `DerivedDirtyTarget.compute` key (captured input tables and sweeps)
- * that can invalidate `quality.<entity>`. Matches `loadStoredDerived`.
+ * Sound `DerivedDirtyTarget` invalidation checks for `quality.<entity>`,
+ * combining the manifest's `storedDerived(entity, "dataQuality")` inputs (and
+ * transitive `dependsOn`) with any evaluator-declared `watchedColumns` and
+ * `dirtyPredicates` on `StoredEntityChecks`.
  */
-export function qualityDirtyComputes(entity: ScoredEntity): readonly string[] {
-  const cached = dirtyComputesCache.get(entity);
+export function qualityDirtyChecks(entity: ScoredEntity): QualityDirtyChecks {
+  const cached = dirtyChecksCache.get(entity);
   if (cached) return cached;
   const declaration = storedDerived(entity, "dataQuality");
-  if (!declaration) return [];
+  if (!declaration) {
+    const empty: QualityDirtyChecks = {
+      unconditionalComputes: [],
+      columnScopedTables: [],
+      predicateScopedTables: [],
+    };
+    dirtyChecksCache.set(entity, empty);
+    return empty;
+  }
+  const entry = storedEntryFor(entity);
   const byTarget = new Map(
-    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+    entityStoredDerivedDeclarations().map((item) => [item.target, item]),
   );
-  const computes = new Set<string>();
+  const sweeps = new Set<string>();
+  const tables = new Map<
+    string,
+    {
+      transitiveRead: boolean;
+      transitiveOpen: boolean;
+      narrowColumns: Set<string>;
+    }
+  >();
   const seen = new Set<string>();
-  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
-    if (!entry || seen.has(entry.target)) return;
-    seen.add(entry.target);
-    computes.add(sweepMarker(entry.target));
-    for (const input of entry.inputs)
-      if (input.capture !== false) computes.add(tableDirtyCompute(input.table));
-    for (const dependency of entry.dependsOn)
-      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
+  const visit = (
+    decl: EntityStoredDerivedDeclaration | undefined,
+    isRoot: boolean,
+  ) => {
+    if (!decl || seen.has(decl.target)) return;
+    seen.add(decl.target);
+    sweeps.add(sweepMarker(decl.target));
+    for (const input of decl.inputs) {
+      if (input.capture === false) continue;
+      const state = tables.get(input.table) ?? {
+        transitiveRead: false,
+        transitiveOpen: false,
+        narrowColumns: new Set<string>(),
+      };
+      if (!isRoot) state.transitiveRead = true;
+      const cols = readColumns(input);
+      if (cols === null) {
+        if (!isRoot) state.transitiveOpen = true;
+      } else {
+        for (const col of cols) state.narrowColumns.add(col);
+      }
+      tables.set(input.table, state);
+    }
+    for (const dependency of decl.dependsOn) {
+      visit(byTarget.get(`${dependency.entity}.${dependency.key}`), false);
+    }
   };
-  visit(declaration);
-  const sorted = [...computes].sort();
-  dirtyComputesCache.set(entity, sorted);
-  return sorted;
+  visit(declaration, true);
+
+  const unconditionalComputes = new Set<string>(sweeps);
+  const columnScopedTables: Array<{
+    compute: string;
+    table: string;
+    columns: readonly string[];
+  }> = [];
+  const predicateScopedTables: Array<{
+    compute: string;
+    table: string;
+    predicate: QualityDirtyPredicate;
+  }> = [];
+
+  for (const table of [...tables.keys()].sort()) {
+    const state = tables.get(table)!;
+    const compute = tableDirtyCompute(table);
+    const predicate = entry.dirtyPredicates?.[table];
+    if (predicate && !state.transitiveRead) {
+      predicateScopedTables.push({ compute, table, predicate });
+      continue;
+    }
+    // Only narrow tables explicitly audited in `entry.watchedColumns`; leave
+    // all other tables unconditional so latent manifest omissions stay safe.
+    const declaredWatched = entry.watchedColumns?.[table];
+    if (declaredWatched && !state.transitiveOpen) {
+      const merged = new Set<string>([
+        ...declaredWatched,
+        ...state.narrowColumns,
+      ]);
+      columnScopedTables.push({
+        compute,
+        table,
+        columns: [...merged].sort(),
+      });
+      continue;
+    }
+    unconditionalComputes.add(compute);
+  }
+
+  const result: QualityDirtyChecks = {
+    unconditionalComputes: [...unconditionalComputes].sort(),
+    columnScopedTables,
+    predicateScopedTables,
+  };
+  dirtyChecksCache.set(entity, result);
+  return result;
+}
+
+/** Whether `entity` has any column- or predicate-scoped dirty checks narrower than coarse table presence. */
+export function hasScopedDirtyChecks(entity: ScoredEntity): boolean {
+  const checks = qualityDirtyChecks(entity);
+  return (
+    checks.columnScopedTables.length > 0 ||
+    checks.predicateScopedTables.length > 0
+  );
+}
+
+/**
+ * Sound `EXISTS (...)` SQL boolean probing `"DerivedDirtyTarget"` for `entity`.
+ * Anchors on `w.compute = ANY(allComputes)` so PostgreSQL uses the PK index
+ * `(compute, entityId)` and applies column/predicate filters only to matching rows.
+ */
+export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
+  const checks = qualityDirtyChecks(entity);
+  const allComputes = [
+    ...checks.unconditionalComputes,
+    ...checks.columnScopedTables.map((t) => t.compute),
+    ...checks.predicateScopedTables.map((t) => t.compute),
+  ].sort();
+  if (allComputes.length === 0) return sql`false`;
+  if (
+    checks.columnScopedTables.length === 0 &&
+    checks.predicateScopedTables.length === 0
+  ) {
+    return sql`EXISTS (
+      SELECT 1 FROM "DerivedDirtyTarget" w
+      WHERE w.compute = ANY(${textArrayParam(allComputes)})
+    )`;
+  }
+  const updateOp = sqlEnumConstant(
+    derivedWriteOpSchema,
+    derivedWriteOpSchema.enum.update,
+  );
+  const branches: SQL[] = [];
+  if (checks.unconditionalComputes.length > 0) {
+    branches.push(
+      sql`w.compute = ANY(${textArrayParam(checks.unconditionalComputes)})`,
+    );
+  }
+  for (const { compute, columns } of checks.columnScopedTables) {
+    branches.push(
+      sql`(w.compute = ${compute} AND (w.op <> ${updateOp} OR w.columns IS NULL OR w."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL} OR EXISTS (SELECT 1 FROM unnest(w.columns) AS col WHERE col = ANY(${textArrayParam(columns)}))))`,
+    );
+  }
+  for (const { compute, predicate } of checks.predicateScopedTables) {
+    branches.push(sql`(w.compute = ${compute} AND ${predicate("w")})`);
+  }
+  return sql`EXISTS (
+    SELECT 1 FROM "DerivedDirtyTarget" w
+    WHERE w.compute = ANY(${textArrayParam(allComputes)})
+      AND (${sql.join(branches, sql` OR `)})
+  )`;
 }
 
 export const qualityExceptionKey = (kind: ScoredEntity, id: string) =>

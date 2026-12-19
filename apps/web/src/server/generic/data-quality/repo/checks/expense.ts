@@ -14,6 +14,32 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 /** Bump when the rules or their declared scoring metadata change. */
 const EXPENSE_QUALITY_RULES_VERSION = 3;
 
+/**
+ * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
+ * (`expenseDerivedReadSql("categories")`, `expenseProductExpectedSql`,
+ * `entityDisplayImagePresenceSql`).
+ */
+const EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
+  "deletedAt",
+  "vendorId",
+  "spendingCategoryId",
+  "spendingCategoryOrigin",
+  "defaultProjectId",
+  "defaultTrade",
+] as const;
+
+/**
+ * Every physical SQL column of `"Vendor"` read by `loadExpenseQualityRecords`
+ * (including `spendingProfile` and `defaultSpendingCategoryId` read by
+ * `expenseSpendingCategoryChoiceSql` / `purchaseDefaultSpendingCategorySql`).
+ */
+const EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS = [
+  "deletedAt",
+  "name",
+  "spendingProfile",
+  "defaultSpendingCategoryId",
+] as const;
+
 type ExpenseQualityRecord = Awaited<
   ReturnType<typeof loadExpenseQualityRecords>
 >[number];
@@ -25,6 +51,10 @@ export const expenseChecks = defineStoredEntityChecks({
   table: expense,
   rulesVersion: EXPENSE_QUALITY_RULES_VERSION,
   load: loadExpenseQualityRecords,
+  watchedColumns: {
+    Purchase: EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS,
+    Vendor: EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS,
+  },
   checks: {
     expense_label: observed((r) => r.name.trim().length > 0),
     expense_receipt_role: when(

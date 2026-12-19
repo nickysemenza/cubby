@@ -335,6 +335,18 @@ export const orderCatalogChecks = () => ({
 
 const PRODUCT_QUALITY_RULES_VERSION = 9;
 
+/**
+ * Every physical SQL column of `"Purchase"` that affects stored Product quality
+ * checks (`hasAmazonPurchase`, `hasPurchaseProductLink`, and `loadProductPricing`,
+ * which excludes cancelled Purchases). `isActiveWithinYear` reads `Purchase.date`
+ * inside `liveChecks`, which always overlays live on snapshot reads.
+ */
+const PRODUCT_QUALITY_WATCHED_PURCHASE_COLUMNS = [
+  "vendorId",
+  "deletedAt",
+  "lifecycleDisposition",
+] as const;
+
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
 >[number];
@@ -346,6 +358,9 @@ export const productChecks = defineStoredEntityChecks({
   rulesVersion: PRODUCT_QUALITY_RULES_VERSION,
   load: loadProductQualityRecords,
   liveChecks,
+  watchedColumns: {
+    Purchase: PRODUCT_QUALITY_WATCHED_PURCHASE_COLUMNS,
+  },
   checks: {
     product_orphaned: observed((r) => !r.orphaned),
     product_name: observed((r) => hasText(r.name)),
