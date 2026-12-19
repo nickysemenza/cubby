@@ -34,6 +34,7 @@ import {
   shipmentObservationCapture,
   shipmentSourceCapture,
   shipmentSourcePackage,
+  sourceOrderObservation,
   user as userTable,
 } from "~/server/db/schema";
 import { findPgError } from "~/server/errors/db-errors";
@@ -946,7 +947,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         sender: "orders@retailer.test",
         subject: "Synthetic Order Confirmation",
         receivedAt: new Date("2026-06-15T12:00:00Z"),
-        checksum: "syn-chk-a",
+        checksum: "a".repeat(64),
         status: "completed",
         attributedVendorId: vendor.id,
         funnelAccepted: true,
@@ -961,6 +962,38 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         source: null,
         changed: false,
         ownerEligible: true,
+      });
+
+      // An eligible cached row alone cannot prove an accepted receipt.
+      const detached = await q.execute<{ hasEmail: boolean }>(
+        computePurchaseReadSnapshotRowsSql(sql`SELECT ${order.id}::uuid AS id`),
+      );
+      expect(detached.rows[0]?.hasEmail).toBe(false);
+      await q.insert(sourceOrderObservation).values({
+        ledgerPartyId: partyA.id,
+        emailId: mailA.id,
+        purchaseId: order.id,
+        vendorId: vendor.id,
+        orderKey: "synthetic-owner-transition",
+        sourceKind: "mail_message",
+        sourceExternalKey: `gmail:${mailA.mailboxId}:${mailA.messageId}`,
+        checksum: mailA.checksum,
+        contentFingerprint: "b".repeat(64),
+        productBindings: [],
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: "synthetic-owner-transition",
+            orderedAt: "2026-06-15",
+            merchant: vendor.name,
+            currency: "USD",
+            printedGrandTotal: 10,
+            lines: [
+              { title: "Synthetic item", amount: 10, lineKind: "principal" },
+            ],
+            payments: [],
+          },
+        },
       });
 
       // Seed relevance observation + mail_import_outcome for mailA.
