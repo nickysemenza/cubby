@@ -1,4 +1,6 @@
 import {
+  emailImportOutcome,
+  emailLinkProposer,
   emailLinkEvidenceKind,
   emailPurchaseLinkState,
 } from "@cubby/schemas/email-fields";
@@ -232,3 +234,35 @@ export const emailLinkedSql = () =>
     OR CASE WHEN "Email"."orderMailId" IS NOT NULL
       THEN EXISTS (${emailLinkedDecisionPurchasesSql()})
       ELSE false END)`;
+
+/** A parcel notice may finish without a mail import Run. Recheck the
+ * reconciled link against the current capture before counting it as settled. */
+export const completedShipmentEmailSql = () => sql<boolean>`
+  CASE WHEN "Email".status = ${emailStatus.enum.completed}
+    AND "Email"."latestOutcome" = ${emailImportOutcome.enum.linked}
+    AND "Email".classification = ${mailboxClassification.enum.related} THEN EXISTS (
+    SELECT 1 FROM "EmailPurchaseLink" link
+    JOIN "Purchase" p ON p.id = link."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    JOIN "ShipmentSourceCapture" capture ON capture."emailId" = link."emailId"
+      AND capture.checksum = "Email".checksum
+    JOIN LATERAL (
+      SELECT obs."shipmentId" FROM "ShipmentObservation" obs
+      WHERE obs."sourceCaptureId" = capture.id AND obs."supersededById" IS NULL
+      UNION ALL
+      SELECT obs."shipmentId" FROM "ShipmentObservationCapture" bridge
+      JOIN "ShipmentObservation" obs ON obs.id = bridge."observationId"
+      WHERE bridge."captureId" = capture.id AND obs."supersededById" IS NULL
+    ) evidence ON true
+    JOIN "Shipment" parcel ON parcel.id = evidence."shipmentId"
+      AND parcel."purchaseId" = p.id AND ${notDeleted("parcel")}
+    WHERE link."emailId" = "Email".id AND link.kind = ${emailLinkEvidenceKind.enum.linked}
+      AND link."eventId" IS NULL AND link."decisionId" IS NULL
+      AND link.source = ${emailLinkProposer.enum.import} AND NOT link.changed AND link."ownerEligible"
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`"Email"."ledgerPartyId"`,
+        mode: "requireKnownOwner",
+      })}
+  ) ELSE false END`;

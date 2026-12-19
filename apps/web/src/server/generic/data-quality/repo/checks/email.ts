@@ -15,7 +15,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EMAIL_QUALITY_RULES_VERSION = 5;
+const EMAIL_QUALITY_RULES_VERSION = 6;
 
 type EmailQualityRecord = Awaited<
   ReturnType<typeof loadEmailQualityRecords>
@@ -62,7 +62,8 @@ export const emailChecks = defineStoredEntityChecks({
       observed(
         (r) =>
           r.linked ||
-          (r.status !== emailStatus.enum.unsettled && r.completedImport),
+          (r.status !== emailStatus.enum.unsettled && r.completedImport) ||
+          r.completedShipment,
       ),
     ),
   },
@@ -73,7 +74,7 @@ async function loadEmailQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  const { emailLinkedSql, historyHeldEmailSql } =
+  const { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql } =
     await loadEmailQualityCheckHooks();
   // Probe completed mail_import Run sources through the partial GIN index for
   // this page's IDs instead of materializing every Run row's TOAST payload.
@@ -142,6 +143,7 @@ async function loadEmailQualityRecords(
         "Email".classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
         AND ${emailLinkedSql()}
       )`,
+      completedShipment: completedShipmentEmailSql(),
       completedImport: sql<boolean>`"Email"."completedImport"`,
     })
     .from(scopedEmails)

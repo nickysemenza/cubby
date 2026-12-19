@@ -7,7 +7,10 @@ import {
   timestampField,
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
-import { EMAIL_RELATIONSHIP_INPUTS } from "./email-relationship-inputs";
+import {
+  EMAIL_RELATIONSHIP_INPUTS,
+  EMAIL_SHIPMENT_QUALITY_INPUTS,
+} from "./email-relationship-inputs";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -1497,6 +1500,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         { table: "EmailCandidateObservation", match: { emailId: "id" } },
         { table: "EmailClassificationObservation", match: { emailId: "id" } },
+        ...EMAIL_SHIPMENT_QUALITY_INPUTS,
         // A completed mail import names its originals in `input.sources`.
         {
           table: "Run",

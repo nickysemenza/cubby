@@ -545,9 +545,9 @@ export async function loadEmailCoverageWindowHook() {
 }
 
 export async function loadEmailQualityCheckHooks() {
-  const { emailLinkedSql, historyHeldEmailSql } =
+  const { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql } =
     await import("~/domains/email/server/repo/email-sql");
-  return { emailLinkedSql, historyHeldEmailSql };
+  return { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql };
 }
 
 export async function loadExpenseQualityCheckHooks() {
