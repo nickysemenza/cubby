@@ -2,6 +2,7 @@ import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import { DuplicateCompareBatchProvider } from "~/entity/machinery/duplicate-compare-data";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
 import {
@@ -268,37 +269,39 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
           }}
         />
       ) : null}
-      <ul aria-label="Individual decisions" className="grid gap-2">
-        {items.map((item) => (
-          <li key={item.id} className="flex min-w-0 items-start gap-2">
-            {bulkable(item) ? (
-              <Checkbox
-                aria-label={`Select ${item.primaryRef.id}`}
-                className="mt-3"
-                disabled={wholeCluster}
-                checked={wholeCluster || selected.has(item.id)}
-                onCheckedChange={(checked) => {
-                  setSelected((previous) => {
-                    const next = new Set(previous);
-                    if (checked) next.add(item.id);
-                    else next.delete(item.id);
-                    return next;
-                  });
-                  setChoice("");
-                }}
-              />
-            ) : null}
-            <div className="min-w-0 flex-1">
-              <NeedsYouCard
-                item={item}
-                showClusterReview={false}
-                pending={decision.pendingKey === item.id}
-                onAnswer={(answer) => decision.apply(item, answer)}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
+      <DuplicateCompareBatchProvider items={items}>
+        <ul aria-label="Individual decisions" className="grid gap-2">
+          {items.map((item) => (
+            <li key={item.id} className="flex min-w-0 items-start gap-2">
+              {bulkable(item) ? (
+                <Checkbox
+                  aria-label={`Select ${item.primaryRef.id}`}
+                  className="mt-3"
+                  disabled={wholeCluster}
+                  checked={wholeCluster || selected.has(item.id)}
+                  onCheckedChange={(checked) => {
+                    setSelected((previous) => {
+                      const next = new Set(previous);
+                      if (checked) next.add(item.id);
+                      else next.delete(item.id);
+                      return next;
+                    });
+                    setChoice("");
+                  }}
+                />
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <NeedsYouCard
+                  item={item}
+                  showClusterReview={false}
+                  pending={decision.pendingKey === item.id}
+                  onAnswer={(answer) => decision.apply(item, answer)}
+                />
+              </div>
+            </li>
+          ))}
+        </ul>
+      </DuplicateCompareBatchProvider>
       {count > PAGE_SIZE || offset > 0 ? (
         <Row gap="sm" align="center">
           <span className="text-xs text-muted-foreground">

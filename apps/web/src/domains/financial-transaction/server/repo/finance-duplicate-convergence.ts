@@ -33,6 +33,7 @@ import {
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/domains/financial-transaction/server/policy/fungible-dedup";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
+import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -324,6 +325,7 @@ export async function loadDuplicatePurchaseCandidates(
       orderId: purchase.orderId,
       vendorId: purchase.vendorId,
       vendorName: vendor.name,
+      purchaserOverrideId: purchase.purchaserOverrideId,
     })
     .from(purchase)
     .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
@@ -421,7 +423,8 @@ export async function loadDuplicatePurchaseCandidates(
 
 /**
  * Closes open `purchaseDuplicate` NeedsYou cards whose primary or secondary
- * Purchase has already been merged or soft-deleted outside the card.
+ * Purchase has already been merged or soft-deleted outside the card, or whose
+ * stored purchaser overrides explicitly name different people.
  */
 export async function dismissStaleDuplicatePurchaseQuestions(
   db: Database,
@@ -450,16 +453,27 @@ export async function dismissStaleDuplicatePurchaseQuestions(
     ),
   ].map((id) => parseEntityId("purchase", id));
   const live = await q
-    .select({ id: purchase.id })
+    .select({
+      id: purchase.id,
+      purchaserOverrideId: purchase.purchaserOverrideId,
+    })
     .from(purchase)
     .where(and(inArray(purchase.id, referencedIds), notDeleted(purchase)));
-  const liveIds = new Set<string>(live.map((row) => row.id));
+  const liveById = new Map<string, (typeof live)[number]>(
+    live.map((row) => [row.id, row]),
+  );
   const staleIds = openRows
-    .filter(
-      (row) =>
-        !liveIds.has(row.primaryEntityId) ||
-        (row.secondaryEntityId !== null && !liveIds.has(row.secondaryEntityId)),
-    )
+    .filter((row) => {
+      const primary = liveById.get(row.primaryEntityId);
+      if (!primary) return true;
+      if (row.secondaryEntityId === null) return false;
+      const secondary = liveById.get(row.secondaryEntityId);
+      if (!secondary) return true;
+      return !arePurchasersCompatible(
+        primary.purchaserOverrideId,
+        secondary.purchaserOverrideId,
+      );
+    })
     .map((row) => row.id);
   if (staleIds.length === 0) return 0;
   const dismissed = await q
