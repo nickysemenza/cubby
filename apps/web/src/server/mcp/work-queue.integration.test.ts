@@ -413,6 +413,40 @@ describe("Work causes MCP", () => {
       counts: { checks: 0, rows: 0 },
     });
 
+    const mail = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: owner.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-unsettled",
+      checksum: "a".repeat(64),
+      classification: "related",
+      status: "unsettled",
+      subject: "Private synthetic receipt",
+      receivedAt: new Date(),
+    });
+    await publishQualityFixtures(ctx.db, "email");
+    const emailChecks = recordChecksOutput.parse(
+      (await callRecordChecks(mail.shortcode)).structuredContent,
+    );
+    expect(emailChecks).toMatchObject({
+      entity: "email",
+      checks: expect.arrayContaining(["email_not_imported"]),
+      counts: { byExecutor: { external: 1 } },
+    });
+    expect(JSON.stringify(emailChecks)).not.toContain(
+      "Private synthetic receipt",
+    );
+    expect(
+      recordChecksOutput.parse(
+        (
+          await callRecordChecks(
+            mail.shortcode,
+            buildActorContext(otherUserId, "mcp"),
+          )
+        ).structuredContent,
+      ),
+    ).toMatchObject({ checks: [], counts: { checks: 0, rows: 0 } });
+
     // An unpublished product reports incomplete coverage with canonical source keys only.
     const unpublishedProduct = await insertFieldsFixture(ctx.db, "product", {
       name: "Private unpublished product",
