@@ -2511,6 +2511,9 @@ async function reconcileExplicitPurchaseTarget(
       .select({
         id: expense.id,
         cost: expense.cost,
+        date: expense.date,
+        sourceCurrency: expense.sourceCurrency,
+        sourceCostMinor: expense.sourceCostMinor,
         lineKind: expense.lineKind,
         future: expense.future,
         economicRole: expense.economicRole,
@@ -2542,16 +2545,78 @@ async function reconcileExplicitPurchaseTarget(
           ).map((line) => line.id)
         : [],
     );
+    const negativeTargetIds = targetExpenses
+      .filter(
+        (line) =>
+          (line.cost !== null && line.cost < 0n) ||
+          (line.sourceCostMinor !== null && line.sourceCostMinor < 0),
+      )
+      .map((line) => line.id);
+    const targetClaimDates = new Map<string, string[]>();
+    if (negativeTargetIds.length > 0) {
+      const claimRows = await scopeQ
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          occurredOn: sql<
+            string | null
+          >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+        })
+        .from(ledgerSourceClaim)
+        .where(
+          and(
+            inArray(ledgerSourceClaim.expenseId, negativeTargetIds),
+            notDeleted(ledgerSourceClaim),
+            sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+          ),
+        );
+      for (const claim of claimRows) {
+        if (!claim.expenseId || !claim.occurredOn) continue;
+        const existing = targetClaimDates.get(claim.expenseId);
+        if (existing) existing.push(claim.occurredOn);
+        else targetClaimDates.set(claim.expenseId, [claim.occurredOn]);
+      }
+    }
 
     const refundPairs = capacityRefundPairs(capacity.capacity);
+    const liveBookingKind = new Map<string, string>();
+    for (const entry of capacity.capacity.settlements) {
+      if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
+        liveBookingKind.set(entry.transactionCode, entry.kind);
+      }
+    }
     const action = bookingAction({
       economicRole: "vendor",
       transactionAmountMinor: ft.amount,
+      purchase: {
+        date: capacity.capacity.purchaseDate ?? activeTargetRow.date,
+        statedTotalMinor:
+          capacity.capacity.statedTotalMinor ?? activeTargetRow.statedTotal,
+        sourceCurrency:
+          capacity.capacity.sourceCurrency ?? activeTargetRow.sourceCurrency,
+        sourceStatedTotalMinor:
+          capacity.capacity.sourceStatedTotalMinor ??
+          activeTargetRow.sourceStatedTotalMinor,
+      },
+      allocations: capacity.capacity.settlements.map((entry) => ({
+        transactionCode: entry.transactionCode,
+        transactionKind: entry.kind,
+        amountMinor: entry.amountMinor,
+        live:
+          !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+      })),
       expenses: targetExpenses.map((line) => ({
         costMinor: line.cost,
         future: line.future,
         economicRole: line.economicRole,
         lineKind: line.lineKind,
+        date: line.date,
+        sourceCurrency: line.sourceCurrency,
+        sourceCostMinor: line.sourceCostMinor,
+        bookingTransactionCode: line.bookingTransactionCode,
+        bookingTransactionKind: line.bookingTransactionCode
+          ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+          : null,
+        claimDates: targetClaimDates.get(line.id) ?? [],
         carriedElsewhere: carriedElsewhere.has(line.id),
         refundPaired: isRefundPairedLine(
           {

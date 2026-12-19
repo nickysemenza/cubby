@@ -128,14 +128,45 @@ export function matchBankTransactionToPurchases(
     );
     if (available !== txInput.amountMinor) return false;
     const refundPairs = capacityRefundPairs(candidate.capacity);
+    const liveBookingKind = new Map<string, string>();
+    for (const entry of candidate.capacity.settlements) {
+      if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
+        liveBookingKind.set(entry.transactionCode, entry.kind);
+      }
+    }
     const action = bookingAction({
       economicRole: "vendor",
       transactionAmountMinor: txInput.amountMinor,
+      purchase: {
+        date: candidate.capacity.purchaseDate ?? candidate.date,
+        statedTotalMinor:
+          candidate.capacity.statedTotalMinor ?? candidate.statedTotal,
+        sourceCurrency: candidate.capacity.sourceCurrency ?? null,
+        sourceStatedTotalMinor:
+          candidate.capacity.sourceStatedTotalMinor ?? null,
+      },
+      allocations: candidate.capacity.settlements.map((entry) => ({
+        transactionCode: entry.transactionCode,
+        transactionKind: entry.kind,
+        amountMinor: entry.amountMinor,
+        live:
+          !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+      })),
       expenses: candidate.capacity.lines.map((line) => ({
         costMinor: line.costMinor,
         future: line.future,
         economicRole: line.economicRole,
         lineKind: line.lineKind,
+        date: line.date,
+        sourceCurrency: line.sourceCurrency,
+        sourceCostMinor: line.sourceCostMinor,
+        bookingTransactionCode: line.bookingTransactionCode,
+        bookingTransactionKind:
+          line.bookingTransactionKind ??
+          (line.bookingTransactionCode
+            ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+            : null),
+        claimDates: line.claimDates,
         carriedElsewhere: false,
         refundPaired: isRefundPairedLine(line, refundPairs),
       })),

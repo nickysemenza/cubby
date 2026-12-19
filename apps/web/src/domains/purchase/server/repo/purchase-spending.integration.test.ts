@@ -1,4 +1,5 @@
-import { eq, sql } from "drizzle-orm";
+import { financialBookingInput } from "@cubby/schemas/financial-booking";
+import { eq, isNull, and, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -8,6 +9,10 @@ import { vendorExpenseAggregate } from "~/domains/financial-transaction/server/r
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { partitionExpensesBySide } from "~/domains/fx/server/policy/fx-snap-policy";
 import { snapForeignPurchasesFxInTransaction } from "~/domains/fx/server/repo/fx-snap";
+import {
+  bookFinancialTransaction,
+  previewFinancialBooking,
+} from "~/domains/purchase-money/server/repo/financial-booking";
 import { getDb } from "~/server/db/helpers/core";
 import {
   expense,
@@ -538,5 +543,131 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       vendorTotal: 75,
       vendorRefundCount: 1,
     });
+  });
+
+  it("links a -$20 refund transaction via previewFinancialBooking and bookFinancialTransaction against a later-claimed -$20 adjustment without duplicating Expenses", async () => {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Booking Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic Summit Supply",
+    });
+
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-15",
+      statedTotal: 10_000n,
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      amount: 10_000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-01-15",
+      postedDate: "2026-01-16",
+      merchant: "Synthetic Summit Supply",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+
+    const itemLine = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-01-15",
+      name: "Synthetic parka",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const claimedAdjustment = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-01-15",
+      name: "Synthetic claimed adjustment",
+      cost: -2_000n,
+      costType: "materials",
+      lineKind: "other_adjustment",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({
+        slug: "synthetic-booking-claim",
+        label: "Synthetic booking claim",
+      })
+      .onConflictDoNothing();
+    await getDb(ctx.db)
+      .insert(ledgerSourceClaim)
+      .values({
+        expenseId: claimedAdjustment.id,
+        source: "synthetic-booking-claim",
+        sourceKey: "synthetic-booking-claim-1",
+        sourceKeyVersion: 1,
+        normalizedEvidence: {
+          amount: -20,
+          occurredOn: "2026-02-10",
+          description: "Synthetic return notice",
+          context: null,
+          disambiguator: null,
+        },
+        targetAmountMinor: -2_000n,
+        reconciliationDecision: "amounts_match",
+      });
+
+    const refundTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      amount: -2_000n,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-02-11",
+      postedDate: "2026-02-12",
+      merchant: "Synthetic Summit Supply",
+    });
+
+    const bookingInput = financialBookingInput.parse({
+      transactionId: refundTx.shortcode,
+      purchaseId: order.shortcode,
+      economicRole: "vendor",
+      costType: "materials",
+      trade: "other",
+    });
+
+    const preview = await previewFinancialBooking(ctx.db, bookingInput);
+    expect(preview).toMatchObject({
+      action: "link_existing",
+      existingBookedAmount: -20,
+      remainingBookedAmount: -20,
+    });
+
+    const booked = await bookFinancialTransaction(
+      ctx.db,
+      bookingInput,
+      ctx.actor,
+    );
+    expect(booked).toMatchObject({
+      purchaseId: order.shortcode,
+      expenseId: null,
+    });
+
+    // Zero duplicate Expense rows created: only the original $100 item and
+    // the existing -$20 claimed adjustment remain.
+    const liveExpenses = await getDb(ctx.db)
+      .select({ id: expense.id, cost: expense.cost })
+      .from(expense)
+      .where(and(eq(expense.purchaseId, order.id), isNull(expense.deletedAt)));
+    expect(liveExpenses).toHaveLength(2);
+    expect(liveExpenses).toEqual(
+      expect.arrayContaining([
+        { id: itemLine.id, cost: 10_000n },
+        { id: claimedAdjustment.id, cost: -2_000n },
+      ]),
+    );
   });
 });

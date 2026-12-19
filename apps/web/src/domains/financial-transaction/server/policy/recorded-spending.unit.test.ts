@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildPurchaseSpendingEvents } from "~/domains/purchase/server/repo/purchase-spending-events";
+
 import { bookingAction } from "./booking-action";
 import {
   availableSpendingMinor,
@@ -224,6 +226,72 @@ describe("recorded-spending capacity validation", () => {
       action: "link_existing",
       existingBookedMinor: -2_000n,
       remainingBookedMinor: -2_000n,
+    });
+  });
+
+  it("agrees on $80 across availableSpendingMinor, computeAuthoritativeOrderCapacity, bookingAction, and Calendar gross for a same-day $100 + -$20 principal order with $80 statedTotal", () => {
+    const sameDayNetOrder = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 8_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15", lineKind: "principal" }),
+        vendorLine(-2_000n, { date: "2026-01-15", lineKind: "principal" }),
+      ],
+      settlements: [],
+    };
+
+    expect(availableSpendingMinor(sameDayNetOrder, 8_000n)).toBe(8_000n);
+    expect(computeAuthoritativeOrderCapacity(sameDayNetOrder)).toEqual({
+      orderTotalMinor: 8_000,
+      settledMinor: 0,
+      remainingCapacityMinor: 8_000,
+    });
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: 8_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 8_000n },
+        expenses: sameDayNetOrder.lines.map((line) => ({
+          ...line,
+          carriedElsewhere: false,
+          refundPaired: false,
+        })),
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: 8_000n,
+      remainingBookedMinor: 8_000n,
+    });
+
+    const calendarEvents = buildPurchaseSpendingEvents(
+      { date: "2026-01-15", statedTotal: 80 },
+      [
+        {
+          id: "item",
+          cost: 100,
+          date: "2026-01-15",
+          lineKind: "principal",
+          future: false,
+          claimDates: [],
+        },
+        {
+          id: "credit",
+          cost: -20,
+          date: "2026-01-15",
+          lineKind: "principal",
+          future: false,
+          claimDates: [],
+        },
+      ],
+      [],
+    );
+    expect(calendarEvents).toHaveLength(1);
+    expect(calendarEvents[0]).toMatchObject({
+      occurrence: "original",
+      amount: 80,
+      ledgerAmount: 80,
     });
   });
 });

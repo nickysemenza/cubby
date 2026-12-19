@@ -84,19 +84,7 @@ function classifyCapacityLines(graph: CapacityRead) {
   });
   const byLine = new Map<CapacityRead["lines"][number], PurchaseExpenseSide>();
   for (const entry of adapted) {
-    let side = rawSides.get(entry) ?? "out_of_scope";
-    // When dates are absent on `CapacityRead`, an unbooked negative principal
-    // line is still a returned-item credit rather than a receipt discount.
-    if (
-      side === "charge" &&
-      entry.bookingTransactionCode === null &&
-      entry.costMinor !== null &&
-      entry.costMinor < 0n &&
-      entry.lineKind === "principal"
-    ) {
-      side = "refund";
-    }
-    byLine.set(entry.line, side);
+    byLine.set(entry.line, rawSides.get(entry) ?? "out_of_scope");
   }
   return byLine;
 }

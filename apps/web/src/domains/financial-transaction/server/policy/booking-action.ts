@@ -79,22 +79,7 @@ export function bookingAction(input: {
   });
   const targetSide: PurchaseExpenseSide = negative ? "refund" : "charge";
   const bookedMinor = adapted
-    .filter((entry) => {
-      let side = sides.get(entry) ?? "out_of_scope";
-      // When dates are absent on legacy callers, an unbooked negative principal
-      // line is still a returned-item credit rather than a receipt discount.
-      if (
-        side === "charge" &&
-        !entry.line.refundPaired &&
-        entry.bookingTransactionCode === null &&
-        entry.costMinor !== null &&
-        entry.costMinor < 0n &&
-        entry.lineKind === "principal"
-      ) {
-        side = "refund";
-      }
-      return side === targetSide;
-    })
+    .filter((entry) => sides.get(entry) === targetSide)
     .reduce((sum, entry) => sum + (entry.costMinor ?? 0n), 0n);
   const difference = bookedMinor - input.previouslySettledMinor;
   const remainingMinor = negative
