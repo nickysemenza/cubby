@@ -4263,6 +4263,111 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
+  it("keeps observed product links reachable after an account batch while enforcing the Run limit", async () => {
+    const { party, owned, vendor, account } = await paperAccount();
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    const url = "https://paper.example/orders";
+    const listing = "https://paper.example/products/notebook";
+    const target: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: "investigate",
+      vendorAccountId: account.id,
+      vendorAccountShortcode: account.shortcode,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      initialUrl: url,
+      allowedOrigins: ["paper.example"],
+    };
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: target,
+      })
+      .where(eq(run.id, owned.id));
+    const base = {
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "read",
+      kind: "read" as const,
+      url,
+      expectedHost: "paper.example",
+      expiresAt: new Date(Date.now() + 60000),
+    };
+    const failures = (n: number) =>
+      db.insert(browserAgentCommand).values(
+        Array.from({ length: n }, () => ({
+          ...base,
+          status: "expired" as const,
+        })),
+      );
+    await failures(7);
+    await db.insert(browserAgentCommand).values({
+      ...base,
+      status: "completed",
+      completedAt: new Date(),
+      observation: {
+        url,
+        finalUrl: url,
+        origin: new URL(url).origin,
+        title: "Order",
+        kind: "order",
+        headings: [],
+        text: "Notebook",
+        tables: [],
+        identifiers: {},
+        links: [
+          { href: listing, ref: "1", label: "Notebook", kind: "product" },
+        ],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    const follow = (href: string) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        generation,
+        piTaskId: "follow",
+        commandId: crypto.randomUUID(),
+        kind: "follow",
+        url: href,
+      });
+    expect(await follow(listing)).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("limit (8)"),
+    });
+    await db
+      .update(run)
+      .set({ input: { ...target, reconciliation: { mode: "refresh_all" } } })
+      .where(eq(run.id, owned.id));
+    expect(await follow(listing + "/unseen")).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("verified link"),
+    });
+    const queued = await follow(listing);
+    expect(queued).toMatchObject({ status: "queued" });
+    await failures(55);
+    expect(
+      await enqueueBrowserCommand(ctx.db, owned.id, {
+        generation,
+        piTaskId: "again",
+        commandId: crypto.randomUUID(),
+        kind: "reread",
+        url,
+      }),
+    ).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("limit (64)"),
+    });
+    expect(await follow(listing)).toEqual(queued);
+  });
+
   async function paperAccount() {
     const { party, env, owned, host } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

@@ -960,3 +960,17 @@ first-attempt validation, conflicts and settlement.
 J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.
 
 The settlement proof suite checks pending charges, competing orders and charges, split and unrelated allocations, changed order references, member decisions and withdrawal of a dismissal. A refusal inside the money transaction rolls back the match. The catalog test also checks the member’s unlink after commit. A delegated link leaves the posting’s proof tier and unrelated questions alone. When the member moves the payment to a different Purchase, the original unlink fails and the replacement stays in place. J9 still needs independent readback on a live Run.
+
+### Account reconciliation across browser batches
+
+J3 and J8 · In the PostgreSQL fixture, eight commands consumed the entire Run
+budget. A verified product link from the last order then failed before
+Chrome could open it. Keep the preview limit at eight pages per call.
+For account reconciliation only, allow up to 64 commands across calls.
+Check that an unseen URL still fails and that joining a pending visit at
+the limit creates no new command.
+
+For the live comparison, count distinct listings opened and unresolved
+lines checked against a SKU and variant. Compare detail coverage, challenges,
+elapsed time and charges on the same account selection. Opening more pages
+alone does not prove better matches.
