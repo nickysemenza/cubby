@@ -12,12 +12,14 @@ import {
   AssistantEntry,
   createRegistry,
   Harness,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
 
 import {
+  BrowserCommandSignal,
   browserRepairExtension,
   initialInspectionHook,
 } from "~/domains/purchase-agent/server/service/browser-tools";
@@ -204,7 +206,15 @@ export async function runInvestigation(
 }
 
 export async function investigateFixture(
-  label: string | { captureCase: string },
+  label:
+    | string
+    | {
+        captureCase: string;
+        archive?: Pick<
+          RunServices,
+          "enqueueBrowserCommand" | "readBrowserCommand"
+        > & { generation: string; count: number };
+      },
   listings: Listings,
   prompt: string,
   load: (
@@ -224,11 +234,13 @@ export async function investigateFixture(
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
     throw new Error("Local subscription only");
   const privateReplay = typeof label !== "string";
+  const archive = privateReplay ? label.archive : undefined;
+  const generation = archive?.generation ?? "fixture";
   if (
     privateReplay &&
     (repair || mcp || orderPage || listings.length || !preload)
   )
-    throw new Error("Capture replay requires a single read-only seed");
+    throw new Error("Capture replay requires an isolated read-only seed");
   const selectedModel = openAiChatModelSchema.parse(
     process.env.CUBBY_BROWSER_REPLAY_MODEL ?? STANDARD_MODEL,
   );
@@ -238,9 +250,11 @@ export async function investigateFixture(
       ? { url: orderUrl, text: orderPage }
       : orderPage;
   const replay = await startSubscriptionReplay({
-    ...(privateReplay ? label : { synthetic: true as const }),
+    ...(privateReplay
+      ? { captureCase: label.captureCase }
+      : { synthetic: true as const }),
     model: selectedModel,
-    maxTurns: privateReplay ? 1 : 9,
+    maxTurns: privateReplay ? 1 + (archive?.count ?? 0) : 9,
   });
   try {
     const models = createModels();
@@ -284,24 +298,38 @@ export async function investigateFixture(
       initialInspection: preload
         ? initialInspectionHook({
             root: (ctx) => pi.root(ctx),
-            generation: () => "fixture",
+            generation: () => generation,
             read: () => snapshotRead(),
           })
         : undefined,
       services: () =>
         fromPartial({
           ...repair,
-          enqueueBrowserCommand: async ({
-            url,
-            commandId,
-            kind,
-          }: {
-            url: string;
-            kind: string;
-            commandId: string;
-          }) => {
+          readBrowserCommand: archive?.readBrowserCommand,
+          enqueueBrowserCommand: async (
+            input: Parameters<RunServices["enqueueBrowserCommand"]>[0],
+          ) => {
+            const { url, kind, commandId } = input;
             requests.push(url);
             commands.push(kind);
+            if (archive) {
+              const queued = await archive.enqueueBrowserCommand(input);
+              if (queued.status === "queued") {
+                // Reproduce an early wake after the local database confirms
+                // the receipt and signal, before Pi parks the tool.
+                await pi.commit(
+                  (tx) =>
+                    tx.signal(
+                      Number(input.piTaskId) as TaskId,
+                      BrowserCommandSignal,
+                      queued.commandId,
+                      { commandId: queued.commandId, status: "completed" },
+                    ),
+                  context,
+                );
+              }
+              return queued;
+            }
             if (detail && url === detail.url) {
               return {
                 status: "already_completed",
@@ -349,13 +377,15 @@ export async function investigateFixture(
             };
           },
         }),
-      generationFor: async () => "fixture",
+      generationFor: async () => generation,
       loadContext: (_api, _context, selection) => snapshotRead(selection),
     });
     registry.install({
       ...browser,
       tools: browser.tools?.filter(
         (t) =>
+          (Boolean(archive) &&
+            ["browser_follow", "browser_read"].includes(t.name)) ||
           (!privateReplay &&
             ["inspect_target_purchase", "browser_read"].includes(t.name)) ||
           Boolean(repair && t.name === "propose_purchase_repair"),
@@ -405,6 +435,7 @@ export async function investigateFixture(
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,
           completed: replay.completed(),
+          refusals: replay.refusals(),
           subscriptionTurns: replay.measurements,
           selections: replay.selections(),
           requestedPages: requests.length,

@@ -97,6 +97,19 @@ A URL can suggest which page to visit. Verify the printed number on the
 detail page before relying on it. A truncated history only tests the
 captured links and cannot establish account coverage.
 
+To replay a short history end to end locally, add a top-level `details`
+array to the private copy. Include one `{ observation, expected }` pair per
+destination, using complete order cases from the same origin. Select this
+combined case only if every page is authorized for the provider. The
+starting page uses one slot of the ordinary observation budget.
+
+Pi can choose individual follows or group the observed URLs. A local
+worker claims each command and supplies the saved page to Cubby’s report
+handler. The replay checks the settled signal, wakes the in-memory Pi
+task and grades its answer against each order. Check `selections`,
+`requestedPages` and `subscriptionTurns` to distinguish browser visits
+from model turns. The replay fails on repeated or omitted visits.
+
 Live navigation, observation freshness and applying changes need separate
 checks. Keep logs outside the repository.
 
