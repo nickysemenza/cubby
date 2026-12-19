@@ -207,6 +207,28 @@ export function readCorpusHtml(
       `<select aria-label="${name}"${select.multiple ? " multiple" : ""}>${options.join("")}</select>`,
     );
   }
+  // Background tabs can stay on the transparent first frame of a reveal.
+  // Keep the rendered subtree only for a running, one-way fade to visible.
+  function fadingIn(node: HTMLElement): boolean {
+    return node.getAnimations().some((animation) => {
+      const effect = animation.effect;
+      if (
+        animation.playState !== "running" ||
+        animation.playbackRate <= 0 ||
+        !(effect instanceof KeyframeEffect) ||
+        effect.target !== node ||
+        effect.pseudoElement
+      )
+        return false;
+      const timing = effect.getTiming();
+      if (timing.direction !== "normal" || timing.iterations !== 1)
+        return false;
+      const frames = effect.getKeyframes();
+      return (
+        Number(frames[0]?.opacity) === 0 && Number(frames.at(-1)?.opacity) > 0
+      );
+    });
+  }
   function write(node: Node, depth: number): boolean {
     if (depth > 128) return false;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -227,7 +249,7 @@ export function readCorpusHtml(
     if (
       style.display === "none" ||
       style.visibility !== "visible" ||
-      style.opacity === "0" ||
+      (style.opacity === "0" && !fadingIn(node)) ||
       style.contentVisibility === "hidden"
     )
       return true;

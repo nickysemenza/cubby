@@ -261,3 +261,33 @@ test("corpus caps aggregate thumbnail wire bytes while retaining later order tex
   expect(result.html.match(/<img /gu)).toHaveLength(64);
   expect(result.html).toContain("<p>Order total</p>");
 });
+
+test("corpus keeps content fading in on a background tab", async ({ page }) => {
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <div id="enter"><h1>Sample kettle</h1><input value="SECRET"></div>
+    <div style="opacity:0">Invisible</div>
+    <div id="leave" style="opacity:0">Leaving</div>
+    <div id="paused" style="opacity:0">Paused</div>
+    <div aria-hidden="true"><div id="nested">Hidden</div></div>
+  </main>`,
+    }),
+  );
+  await page.goto(url);
+  await page.evaluate(() => {
+    for (const id of ["enter", "leave", "paused", "nested"]) {
+      const el = document.getElementById(id)!;
+      const animation = el.animate(
+        { opacity: id === "leave" ? [0, 0] : [0, 1] },
+        { delay: 1500, duration: 500, fill: "both" },
+      );
+      if (id === "paused") animation.pause();
+    }
+  });
+  const result = await read(page);
+  if (!("html" in result)) throw new Error("Expected snapshot");
+  expect(result.html).toContain("<h1>Sample kettle</h1>");
+  expect(result.html).not.toMatch(/SECRET|Invisible|Leaving|Paused|Hidden/);
+});
