@@ -110,7 +110,7 @@ function boundedReadCodeTool(
     description:
       `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls.` +
       (purpose === "purchase_repair"
-        ? " For repair_receipt batches, search each result.text inside the script. Return the Email shortcode and short exact excerpts around the requested facts, including conflicting evidence. Keep every source within the shared output limit. Do not print whole receipts or settled results." +
+        ? " For repair_receipt batches, read each Email once per page. Labels and values often span lines. Search result.text with whitespace collapsed, then return the Email shortcode and overlapping context around each requested label, including adjacent values and conflicting evidence. Merge nearby excerpts. Keep every source within the shared output limit. Do not print whole receipts or settled results." +
           ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.'
         : "") +
       ` Limits: ${callLimits[purpose]} calls, ${scriptWallMs / 1000} seconds and 2,000 output tokens.`,

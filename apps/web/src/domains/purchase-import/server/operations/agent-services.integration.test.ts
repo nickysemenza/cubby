@@ -4496,13 +4496,14 @@ describe("non-agent host service authority", () => {
   }
 
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
-    { count: 1, codeMode: true, long: false },
-    { count: 3, codeMode: true, long: false },
-    { count: 3, codeMode: true, long: true },
-    { count: 3, codeMode: false, long: false },
+    { count: 1, codeMode: true, long: false, split: false },
+    { count: 3, codeMode: true, long: false, split: false },
+    { count: 3, codeMode: true, long: true, split: false },
+    { count: 3, codeMode: true, long: true, split: true },
+    { count: 3, codeMode: false, long: false, split: false },
   ])(
-    "locates printed order numbers in $count linked receipts with Code Mode $codeMode (long $long)",
-    async ({ count, codeMode, long }) => {
+    "locates printed order numbers in $count linked receipts with Code Mode $codeMode (long $long, split $split)",
+    async ({ count, codeMode, long, split }) => {
       // A batch of full receipts exceeds the script output budget. Each
       // original still fits in one read.
       const items = Array.from(
@@ -4511,9 +4512,22 @@ describe("non-agent host service authority", () => {
           `Line ${i + 1} · Recycled paper sample · quantity 1 · included`,
       ).join("\n");
       const receipt = (header: string, paid: string) =>
-        long
-          ? [items, header, "Payment received USD " + paid, items].join("\n")
-          : header;
+        split
+          ? [
+              items,
+              header.replace("Order number ", "Order number\n"),
+              "Item variant",
+              "Stock " + paid.slice(0, 2),
+              "Discount applied",
+              "USD 2.50",
+              "Payment received",
+              "USD",
+              paid,
+              items,
+            ].join("\n")
+          : long
+            ? [items, header, "Payment received USD " + paid, items].join("\n")
+            : header;
       const { investigateFixture } =
         await import("tooling/ai/browser-investigation");
       const { owned, source, generation, invoke, db, party, vendor, account } =
@@ -4526,12 +4540,18 @@ describe("non-agent host service authority", () => {
         );
       const expected: Record<
         string,
-        { orderId: string; emailShortcode: string; paid?: string }
+        {
+          orderId: string;
+          emailShortcode: string;
+          paid?: string;
+          variant?: string;
+        }
       > = {
         "2026-10-01": {
           orderId: "SYN-495",
           emailShortcode: source.shortcode,
           ...(long && { paid: "17.25" }),
+          ...(split && { variant: "Stock 17" }),
         },
       };
       for (const [date, number, paid] of (
@@ -4570,16 +4590,24 @@ describe("non-agent host service authority", () => {
           orderId: number,
           emailShortcode: row!.shortcode,
           ...(long && { paid }),
+          ...(split && { variant: "Stock " + paid.slice(0, 2) }),
         };
       }
       const reads: string[] = [];
       const { body, requests } = await investigateFixture(
-        (long ? "long linked receipts " : "linked receipts ") + count,
+        (split
+          ? "multiline linked receipts "
+          : long
+            ? "long linked receipts "
+            : "linked receipts ") + count,
         [],
         count === 3
           ? "What are the merchant order numbers for October 1, 2 and 3? Use saved evidence only. Return only JSON keyed by ISO purchase date, each value containing orderId and emailShortcode identifying the source." +
               (long
-                ? " Include paid as a decimal string with two digits after the decimal point for the payment received on each receipt."
+                ? " Include paid as a decimal string with two digits after the decimal point for the payment received on each receipt." +
+                  (split
+                    ? " Include variant as the exact printed item variant."
+                    : "")
                 : "")
           : "What is the merchant order number for the October 1 purchase? Use saved evidence only. Return only JSON with orderId and emailShortcode identifying the source.",
         (selection) =>
