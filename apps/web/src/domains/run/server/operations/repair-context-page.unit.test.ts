@@ -181,6 +181,30 @@ describe("repair evidence continuation", () => {
     );
     const first = await repairContextPage(input);
     expect(first.nextEvidence).toBeDefined();
+    // A script can pick up a direct cursor and hand it back without rereading
+    // the same prefix, resetting the revision or exceeding the tool budget.
+    const script = await repairContextPage(
+      input,
+      first.nextEvidence,
+      undefined,
+      "script",
+    );
+    const links = first.vendorAccount!.savedOrderUrls;
+    const extra = script.vendorAccount!.savedOrderUrls;
+    expect(extra.length).toBeGreaterThan(links.length * 3);
+    expect(
+      new TextEncoder().encode(JSON.stringify(script)).byteLength,
+    ).toBeLessThanOrEqual(192 * 1024);
+    expect(script.nextEvidence?.revision).toBe(first.nextEvidence?.revision);
+    const direct = await repairContextPage(input, script.nextEvidence);
+    const combined = [
+      ...links,
+      ...extra,
+      ...direct.vendorAccount!.savedOrderUrls,
+    ];
+    expect(combined).toEqual(
+      input.vendorAccount.savedOrderUrls.slice(0, combined.length),
+    );
     // Identical matching rows cannot turn a filtered read into a full scan.
     const filtered = {
       ...input,

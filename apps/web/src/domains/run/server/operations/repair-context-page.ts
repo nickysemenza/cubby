@@ -6,7 +6,7 @@ import {
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
-import { repairPageBytes as pageBytes } from "~/domains/retailer-capture/server/policy/repair-account-index";
+import { repairPageBytes } from "~/domains/retailer-capture/server/policy/repair-account-index";
 import { createAppError } from "~/server/errors/app-error";
 
 type Context = z.output<typeof purchaseRepairContextMcpResult>;
@@ -77,7 +77,12 @@ export async function repairContextPage(
   raw: Context,
   cursor?: Cursor,
   afterPurchase?: string,
+  surface: "direct" | "script" = "direct",
 ): Promise<Context> {
+  // A script projects its own short answer. Fit more evidence in the existing
+  // tool budget without changing which purchases or cursor offsets it sees.
+  const pageBytes =
+    surface === "script" ? REPAIR_CONTEXT_MAX_BYTES : repairPageBytes;
   // Strip private IDs before measuring or hashing. Every continuation goes
   // through the normal Run authorization and current ownership checks.
   const context = purchaseRepairContextMcpResult.parse(raw);
