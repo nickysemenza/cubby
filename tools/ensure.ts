@@ -4,7 +4,6 @@
 // command running inside a task skips this, because the graph already ran the
 // task's prerequisites.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
@@ -21,15 +20,17 @@ import {
 } from "./lib/artifact-stamp.ts";
 import { spawnToExit } from "./lib/run.ts";
 import { ROOT } from "./rust-fingerprint.ts";
-import { CAPTURE_WEB_MODULE_FILE, WASM_MODULE_FILES } from "./wasm.ts";
+import {
+  CAPTURE_WEB_MODULE_FILE,
+  WASM_MODULE_FILES,
+  type WasmArtifactKeys,
+  hashWasmBuffers,
+} from "./wasm.ts";
 
 const usage =
   "Usage: ensure.ts web | generate [--force] | wasm [--keys|--build|--validate] | capture-web [--build] | apple-ffi [--build|--bindgen-fingerprint] | safari-extension";
 
 const TASKS_DIR = join(ROOT, ".cubby-tasks");
-const WASM_ROOTS_FILE = join(TASKS_DIR, "wasm-roots.json");
-const WASM_KEYS_STAMP = join(TASKS_DIR, "wasm-keys-stamp.json");
-const WASM_VALIDATED_STAMP = join(TASKS_DIR, "wasm-validated-stamp.json");
 const WEB_READY_STAMP = join(TASKS_DIR, "web-ready.json");
 const CAPTURE_WEB_READY_STAMP = join(TASKS_DIR, "capture-web-ready.json");
 
@@ -115,13 +116,51 @@ const PNPM_NODE_OPTIONS_HOOK =
 export function normalizeEnsureEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const raw = env.NODE_OPTIONS;
-  if (!raw || !raw.includes("isEntryPointUnknownToEsm")) return env;
-  const cleaned = raw.replace(PNPM_NODE_OPTIONS_HOOK, "").trim();
+  // Always return a snapshot copy so downstream env adjustments never perturb
+  // a caller's pre- and post-execution stamp digests.
   const next = { ...env };
+  const raw = next.NODE_OPTIONS;
+  if (!raw || !raw.includes("isEntryPointUnknownToEsm")) return next;
+  const cleaned = raw.replace(PNPM_NODE_OPTIONS_HOOK, "").trim();
   if (cleaned) next.NODE_OPTIONS = cleaned;
   else delete next.NODE_OPTIONS;
   return next;
+}
+
+function rustToolchainFiles(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const rustupHome = env.RUSTUP_HOME ?? join(homedir(), ".rustup");
+  const files: string[] = [join(rustupHome, "settings.toml")];
+  for (let current = root; ; current = dirname(current)) {
+    files.push(
+      join(current, "rust-toolchain"),
+      join(current, "rust-toolchain.toml"),
+    );
+    if (dirname(current) === current) break;
+  }
+  return files;
+}
+
+function readWasmToolchainMeta(
+  toolchainFile: string,
+): { readonly rustcBinary: string | null } | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(toolchainFile, "utf8"));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("rustcBinary" in parsed)
+    ) {
+      return null;
+    }
+    const { rustcBinary } = parsed as Record<string, unknown>;
+    if (rustcBinary !== null && typeof rustcBinary !== "string") return null;
+    return { rustcBinary };
+  } catch {
+    return null;
+  }
 }
 
 function cargoConfigFiles(
@@ -201,13 +240,16 @@ export function buildPrepareWebStampSpec(
       "LC_ALL",
       "NODE_OPTIONS",
       "CARGO_HOME",
+      "RUSTUP_HOME",
+      "RUSTUP_TOOLCHAIN",
     ],
     envPatterns: RUST_ENV_PATTERNS,
     envExclude: RUST_ENV_EXCLUDE,
     executables: WASM_EXECUTABLES,
     optionalFiles: [
       join(root, ".nvmrc"),
-      join(root, "rust-toolchain.toml"),
+      join(root, "README.md"),
+      ...rustToolchainFiles(root, env),
       ...cargoConfigFiles(root, env),
       // Non-src generator inputs traced from apps/web/generator/main.ts and publish.ts.
       join(root, "apps/web/cloudflare.config.ts"),
@@ -389,18 +431,21 @@ export function buildWasmKeysStampSpec(
 ): ArtifactStampSpec | null {
   const tasksDir = join(root, ".cubby-tasks");
   const rootsFile = join(tasksDir, "wasm-roots.json");
+  const toolchainFile = join(tasksDir, "wasm-toolchain.json");
   const externalRoots = readExternalCargoRoots(rootsFile, root);
   if (externalRoots === null) return null;
+  const toolchain = readWasmToolchainMeta(toolchainFile);
+  if (toolchain === null) return null;
   return {
     scope: "wasm-keys",
     repoRoot: root,
-    envNames: ["CARGO_HOME"],
+    envNames: ["CI", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
     envPatterns: RUST_ENV_PATTERNS,
     envExclude: RUST_ENV_EXCLUDE,
     executables: WASM_EXECUTABLES,
     optionalFiles: [
       join(root, "Cargo.lock"),
-      join(root, "rust-toolchain.toml"),
+      ...rustToolchainFiles(root, env),
       ...cargoConfigFiles(root, env),
     ],
     requiredFiles: [
@@ -413,25 +458,28 @@ export function buildWasmKeysStampSpec(
       join(tasksDir, "capture-web.key"),
       join(tasksDir, "wasm.key"),
       rootsFile,
+      toolchainFile,
+      ...(toolchain.rustcBinary ? [toolchain.rustcBinary] : []),
     ],
     trees: cargoTrees(root, externalRoots),
   };
 }
 
-function hashWasmModules(files: readonly string[]): string | null {
-  const hash = createHash("sha256");
+function hashWasmModulesFromDisk(files: readonly string[]): string | null {
+  const entries: (readonly [string, Buffer])[] = [];
   for (const file of files) {
     try {
-      hash.update(file).update("\0").update(readFileSync(file)).update("\0");
+      entries.push([file, readFileSync(file)] as const);
     } catch {
       return null;
     }
   }
-  return hash.digest("hex");
+  return hashWasmBuffers(entries);
 }
 
 export function buildWasmValidatedStampSpec(
   root = ROOT,
+  precomputedWasmSha256?: string,
 ): ArtifactStampSpec | null {
   const tasksDir = join(root, ".cubby-tasks");
   const wasmModules =
@@ -442,8 +490,10 @@ export function buildWasmValidatedStampSpec(
         );
   // Content-hash the 6 WASM binaries so `vp` cache restores (which rewrite
   // inodes/mtimes with identical bytes) stay hits while any missing, truncated,
-  // or mutated binary fails closed.
-  const wasmSha256 = hashWasmModules(wasmModules);
+  // or mutated binary fails closed. Post-validation callers pass the exact
+  // digest of the validated buffers to prevent TOCTOU re-reads.
+  const wasmSha256 =
+    precomputedWasmSha256 ?? hashWasmModulesFromDisk(wasmModules);
   if (!wasmSha256) return null;
   return {
     scope: "wasm-validated",
@@ -475,12 +525,12 @@ export function buildCaptureWebStampSpec(
   return {
     scope: "capture-web",
     repoRoot: root,
-    envNames: ["CARGO_HOME"],
+    envNames: ["CI", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
     envPatterns: RUST_ENV_PATTERNS,
     envExclude: RUST_ENV_EXCLUDE,
     executables: WASM_EXECUTABLES,
     optionalFiles: [
-      join(root, "rust-toolchain.toml"),
+      ...rustToolchainFiles(root, env),
       ...cargoConfigFiles(root, env),
     ],
     requiredFiles: [
@@ -583,6 +633,58 @@ function writeAtomicIfChanged(path: string, content: string) {
   renameSync(temp, path);
 }
 
+export async function ensureWasmKeys(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+  computeKeys?: (baseEnv: NodeJS.ProcessEnv) => Promise<WasmArtifactKeys>,
+): Promise<{ cached: boolean }> {
+  const tasksDir = join(root, ".cubby-tasks");
+  const stampPath = join(tasksDir, "wasm-keys-stamp.json");
+  const rootsFile = join(tasksDir, "wasm-roots.json");
+  const toolchainFile = join(tasksDir, "wasm-toolchain.json");
+  const stampEnv = normalizeEnsureEnv(env);
+  const existingSpec = buildWasmKeysStampSpec(root, stampEnv);
+  if (existingSpec && verifyArtifactStamp(stampPath, existingSpec, stampEnv)) {
+    return { cached: true };
+  }
+  const resolveKeys =
+    computeKeys ?? (await import("./wasm.ts")).wasmArtifactKeys;
+  mkdirSync(tasksDir, { recursive: true });
+  const { keys, localRoots, rustcBinary } = await resolveKeys(stampEnv);
+  for (const artifact of ["capture-web", "wasm"] as const) {
+    writeAtomicIfChanged(join(tasksDir, `${artifact}.key`), keys[artifact]);
+  }
+  writeAtomicIfChanged(rootsFile, `${JSON.stringify(localRoots)}\n`);
+  writeAtomicIfChanged(toolchainFile, `${JSON.stringify({ rustcBinary })}\n`);
+  const nextSpec = buildWasmKeysStampSpec(root, stampEnv);
+  if (nextSpec) writeArtifactStamp(stampPath, nextSpec, stampEnv);
+  else rmSync(stampPath, { force: true });
+  return { cached: false };
+}
+
+export async function ensureWasmValidated(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+  validate?: (baseEnv: NodeJS.ProcessEnv) => Promise<string>,
+): Promise<{ cached: boolean; wasmSha256?: string }> {
+  const tasksDir = join(root, ".cubby-tasks");
+  const stampPath = join(tasksDir, "wasm-validated-stamp.json");
+  const stampEnv = normalizeEnsureEnv(env);
+  const spec = buildWasmValidatedStampSpec(root);
+  if (spec && verifyArtifactStamp(stampPath, spec, stampEnv)) {
+    return { cached: true };
+  }
+  const runValidate =
+    validate ?? (await import("./wasm.ts")).validateWasmWithDigest;
+  const validatedSha256 = await runValidate(stampEnv);
+  // Stamp the exact SHA-256 of the buffers passed to WebAssembly.validate
+  // without re-reading `.wasm` files from disk (prevents TOCTOU).
+  const postSpec = buildWasmValidatedStampSpec(root, validatedSha256);
+  if (postSpec) writeArtifactStamp(stampPath, postSpec, stampEnv);
+  else rmSync(stampPath, { force: true });
+  return { cached: false, wasmSha256: validatedSha256 };
+}
+
 if (import.meta.main) {
   const [target, mode, ...extra] = process.argv.slice(2);
   if (extra.length > 0) throw new Error(usage);
@@ -595,26 +697,7 @@ if (import.meta.main) {
   ) {
     await runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
-    const stampEnv = normalizeEnsureEnv(process.env);
-    const existingSpec = buildWasmKeysStampSpec(ROOT, stampEnv);
-    if (
-      !existingSpec ||
-      !verifyArtifactStamp(WASM_KEYS_STAMP, existingSpec, stampEnv)
-    ) {
-      const { wasmArtifactKeys } = await import("./wasm.ts");
-      mkdirSync(TASKS_DIR, { recursive: true });
-      const { keys, localRoots } = await wasmArtifactKeys();
-      for (const artifact of ["capture-web", "wasm"] as const) {
-        writeAtomicIfChanged(
-          join(TASKS_DIR, `${artifact}.key`),
-          keys[artifact],
-        );
-      }
-      writeAtomicIfChanged(WASM_ROOTS_FILE, `${JSON.stringify(localRoots)}\n`);
-      const nextSpec = buildWasmKeysStampSpec(ROOT, stampEnv);
-      if (nextSpec) writeArtifactStamp(WASM_KEYS_STAMP, nextSpec, stampEnv);
-      else rmSync(WASM_KEYS_STAMP, { force: true });
-    }
+    await ensureWasmKeys(ROOT, process.env);
   } else if (
     (target === "wasm" &&
       (mode === undefined || mode === "--build" || mode === "--validate")) ||
@@ -623,16 +706,7 @@ if (import.meta.main) {
     if (mode === undefined)
       await runTarget(target === "wasm" ? "modules" : target);
     else if (target === "wasm" && mode === "--validate") {
-      const stampEnv = normalizeEnsureEnv(process.env);
-      const spec = buildWasmValidatedStampSpec(ROOT);
-      if (!spec || !verifyArtifactStamp(WASM_VALIDATED_STAMP, spec, stampEnv)) {
-        const { prepareWasm } = await import("./wasm.ts");
-        await prepareWasm(mode, target);
-        const postSpec = buildWasmValidatedStampSpec(ROOT);
-        if (postSpec)
-          writeArtifactStamp(WASM_VALIDATED_STAMP, postSpec, stampEnv);
-        else rmSync(WASM_VALIDATED_STAMP, { force: true });
-      }
+      await ensureWasmValidated(ROOT, process.env);
     } else {
       const { prepareWasm } = await import("./wasm.ts");
       await prepareWasm(mode, target);

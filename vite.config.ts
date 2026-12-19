@@ -331,6 +331,8 @@ const lintOtherCache = {
 const typecheckSchemasCache = {
   input: [
     "packages/schemas/**",
+    "packages/design-tokens/**",
+    "packages/tsconfig.package.json",
     "tools/tsc.ts",
     "{package,tsconfig}.json",
     "pnpm-{lock,workspace}.yaml",
@@ -358,6 +360,7 @@ const typecheckRootCache = {
   input: [
     "tools/**",
     "apps/apple/tooling/**",
+    "apps/web/generator/**",
     "apps/web/tooling/**",
     "apps/web/package.json",
     "packages/**",

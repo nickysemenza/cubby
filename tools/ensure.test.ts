@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
+  globSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -19,6 +23,8 @@ import {
   buildPrepareWebStampSpec,
   buildWasmKeysStampSpec,
   buildWasmValidatedStampSpec,
+  ensureWasmKeys,
+  ensureWasmValidated,
   normalizeEnsureEnv,
 } from "./ensure.ts";
 import {
@@ -30,7 +36,12 @@ import {
   sourceDigest,
   sourceInputs,
 } from "./rust-fingerprint.ts";
-import { wasmFingerprints } from "./wasm.ts";
+import {
+  WASM_MODULE_FILES,
+  hashWasmBuffers,
+  wasmBuildEnv,
+  wasmFingerprints,
+} from "./wasm.ts";
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-wasm-inputs-"));
@@ -184,9 +195,20 @@ test("wasmFingerprints matches standalone Cargo resolution for both artifacts", 
     }
   });
   const keys = await wasmFingerprints();
-  const tools = [command("wasm-pack", ["--version"])];
+  // Computing WASM keys must never mutate process.env.
+  for (const [key, value] of savedEnv) {
+    assert.equal(
+      process.env[key],
+      value,
+      `wasmFingerprints must not mutate process.env.${key}`,
+    );
+  }
+  const buildEnv = wasmBuildEnv(process.env);
+  assert.equal(wasmBuildEnv({}).CARGO_BUILD_JOBS, "3");
+  assert.equal(wasmBuildEnv({ CI: "1" }).CARGO_BUILD_JOBS, undefined);
+  const tools = [command("wasm-pack", ["--version"], buildEnv)];
   try {
-    tools.push(command("wasm-opt", ["--version"]));
+    tools.push(command("wasm-opt", ["--version"], buildEnv));
   } catch {
     tools.push("wasm-pack-managed optimizer");
   }
@@ -197,6 +219,7 @@ test("wasmFingerprints matches standalone Cargo resolution for both artifacts", 
     ["cubby-capture/wasm"],
     ["CARGO_TARGET_DIR"],
     true,
+    buildEnv,
   );
   const standaloneWasm = rustFingerprint(
     join(ROOT, "Cargo.toml"),
@@ -216,6 +239,7 @@ test("wasmFingerprints matches standalone Cargo resolution for both artifacts", 
     ],
     ["CARGO_TARGET_DIR"],
     true,
+    buildEnv,
   );
   assert.equal(keys["capture-web"], standaloneCaptureWeb);
   assert.equal(keys.wasm, standaloneWasm);
@@ -644,9 +668,18 @@ test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on
   write(join(root, "tools/lib/artifact-stamp.ts"), "// stamp\n");
   write(join(externalCrate, "Cargo.toml"), '[package]\nname = "ext"\n');
   write(join(externalCrate, "src/lib.rs"), "pub fn ext() {}\n");
+  const rustupHome = join(root, "rustup-home");
+  const realRustc = join(rustupHome, "toolchains/stable/bin/rustc");
+  write(join(rustupHome, "settings.toml"), 'default_toolchain = "stable"\n');
+  write(realRustc, "#!/bin/sh\necho 1.85.0\n");
+  chmodSync(realRustc, 0o755);
   write(
     join(root, ".cubby-tasks/wasm-roots.json"),
     `${JSON.stringify([join(root, "crates/cubby-capture"), externalCrate])}\n`,
+  );
+  write(
+    join(root, ".cubby-tasks/wasm-toolchain.json"),
+    `${JSON.stringify({ rustcBinary: realRustc })}\n`,
   );
   mkdirSync(binDir, { recursive: true });
   mkdirSync(shadowBinDir, { recursive: true });
@@ -656,7 +689,7 @@ test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on
     chmodSync(p, 0o755);
   }
 
-  const baseEnv: NodeJS.ProcessEnv = { PATH: binDir };
+  const baseEnv: NodeJS.ProcessEnv = { PATH: binDir, RUSTUP_HOME: rustupHome };
   const keysStamp = join(root, ".cubby-tasks/wasm-keys-stamp.json");
   const valStamp = join(root, ".cubby-tasks/wasm-validated-stamp.json");
 
@@ -731,6 +764,29 @@ test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on
       ".cubby-tasks/wasm.key",
       () => write(join(root, ".cubby-tasks/wasm.key"), "k3\n"),
     ],
+    [
+      "rustup settings.toml",
+      () =>
+        write(
+          join(rustupHome, "settings.toml"),
+          'default_toolchain = "nightly"\n',
+        ),
+    ],
+    [
+      "rust-toolchain.toml",
+      () =>
+        write(
+          join(root, "rust-toolchain.toml"),
+          '[toolchain]\nchannel = "1.86.0"\n',
+        ),
+    ],
+    [
+      "active rustc binary (past rustup shim)",
+      () => {
+        write(realRustc, "#!/bin/sh\necho 1.86.0\n");
+        chmodSync(realRustc, 0o755);
+      },
+    ],
   ];
   for (const [label, mutate] of keysInvalidators) {
     writeKeysStamp();
@@ -739,6 +795,16 @@ test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on
     assert.equal(keysHit(), false, `Expected wasm-keys miss after ${label}`);
   }
   writeKeysStamp();
+  assert.equal(
+    keysHit({ ...baseEnv, CI: "1" }),
+    false,
+    "Expected wasm-keys miss when CI changes",
+  );
+  assert.equal(
+    keysHit({ ...baseEnv, RUSTUP_TOOLCHAIN: "nightly" }),
+    false,
+    "Expected wasm-keys miss when RUSTUP_TOOLCHAIN changes",
+  );
   assert.equal(
     keysHit({ ...baseEnv, RUSTFLAGS: "-C target-cpu=native" }),
     false,
@@ -784,10 +850,135 @@ test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on
   assert.equal(valHit(), false);
 });
 
+test("ensureWasmKeys hits on back-to-back runs in an ordinary environment without mutating env", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-wasm-keys-b2b-"));
+  const binDir = join(root, "bin");
+  const rustupHome = join(root, "rustup");
+  const realRustc = join(rustupHome, "toolchains/stable/bin/rustc");
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  createSyntheticPrepareWebCheckout(root);
+  const write = (abs: string, content: string) => {
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  write(join(root, "Cargo.lock"), "version = 4\n");
+  write(join(root, "tools/ensure.ts"), "// ensure\n");
+  write(join(root, "tools/wasm.ts"), "// wasm\n");
+  write(join(root, "tools/rust-fingerprint.ts"), "// fp\n");
+  write(join(root, "tools/lib/tree-digest.ts"), "// digest\n");
+  write(join(root, "tools/lib/artifact-stamp.ts"), "// stamp\n");
+  write(join(rustupHome, "settings.toml"), 'default_toolchain = "stable"\n');
+  write(realRustc, "#!/bin/sh\necho 1.85.0\n");
+  chmodSync(realRustc, 0o755);
+  mkdirSync(binDir, { recursive: true });
+  for (const tool of ["rustc", "wasm-pack", "wasm-opt", "cargo"]) {
+    const p = join(binDir, tool);
+    writeFileSync(p, "#!/bin/sh\necho 1.0\n");
+    chmodSync(p, 0o755);
+  }
+  // Remove pre-existing keys/metadata so run 1 starts cold in an ordinary env.
+  rmSync(join(root, ".cubby-tasks"), { recursive: true, force: true });
+
+  const ordinaryEnv: NodeJS.ProcessEnv = {
+    PATH: binDir,
+    RUSTUP_HOME: rustupHome,
+  };
+  const envBefore = { ...ordinaryEnv };
+  let calls = 0;
+  const computeKeys = async (baseEnv: NodeJS.ProcessEnv) => {
+    calls++;
+    const effective = wasmBuildEnv(baseEnv);
+    assert.equal(effective.CARGO_BUILD_JOBS, baseEnv.CI ? undefined : "3");
+    assert.equal(effective.CARGO_PROFILE_RELEASE_LTO, "true");
+    return {
+      keys: { "capture-web": "cap-key-1\n", wasm: "wasm-key-1\n" },
+      localRoots: [join(root, "crates/cubby-capture")],
+      rustcBinary: realRustc,
+    };
+  };
+
+  const first = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
+  assert.equal(first.cached, false);
+  assert.equal(calls, 1);
+  assert.deepEqual(ordinaryEnv, envBefore);
+
+  const second = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
+  assert.equal(second.cached, true);
+  assert.equal(calls, 1);
+
+  // Toggling CI invalidates the stamp immediately.
+  const ciRun = await ensureWasmKeys(
+    root,
+    { ...ordinaryEnv, CI: "1" },
+    computeKeys,
+  );
+  assert.equal(ciRun.cached, false);
+  assert.equal(calls, 2);
+});
+
+test("ensureWasmValidated stamps the exact validated bytes instead of re-reading mutated disk files (TOCTOU)", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-wasm-toctou-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  createSyntheticPrepareWebCheckout(root);
+  const write = (abs: string, content: string) => {
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  write(join(root, "tools/ensure.ts"), "// ensure\n");
+  write(join(root, "tools/wasm.ts"), "// wasm\n");
+  write(join(root, "tools/lib/artifact-stamp.ts"), "// stamp\n");
+
+  const wasmModules = WASM_MODULE_FILES.map((file) =>
+    join(root, file.slice(ROOT.length + 1)),
+  );
+  const targetModule = wasmModules[0]!;
+  for (const file of wasmModules) write(file, "wasm-v1");
+
+  let validateCalls = 0;
+  const first = await ensureWasmValidated(root, {}, async () => {
+    validateCalls++;
+    const validatedDigest = hashWasmBuffers(
+      wasmModules.map((file) => [file, readFileSync(file)] as const),
+    );
+    // Simulate a concurrent writer mutating a .wasm file after validation
+    // succeeded but before the stamp is persisted.
+    writeFileSync(targetModule, "wasm-v2-unvalidated");
+    return validatedDigest;
+  });
+  assert.equal(first.cached, false);
+  assert.equal(validateCalls, 1);
+
+  // The stamp must record the validated v1 digest, so the next run sees the
+  // unvalidated v2 file on disk, misses, and re-validates.
+  const second = await ensureWasmValidated(root, {}, async () => {
+    validateCalls++;
+    return hashWasmBuffers(
+      wasmModules.map((file) => [file, readFileSync(file)] as const),
+    );
+  });
+  assert.equal(second.cached, false);
+  assert.equal(validateCalls, 2);
+
+  // Once disk bytes match the validated digest, run 3 hits cleanly.
+  const third = await ensureWasmValidated(root, {}, async () => {
+    validateCalls++;
+    return "should-not-run";
+  });
+  assert.equal(third.cached, true);
+  assert.equal(validateCalls, 2);
+});
+
 test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on snapshot, skill, missing, edited, extra, or CUBBY_FRESH changes", async (t) => {
-  const { buildContractsPublishStampSpec, publishContracts } =
-    await import("../apps/web/generator/publish.ts");
-  const { generatedHeader } =
+  const {
+    buildContractsPublishStampSpec,
+    discoverCleanupGlobTargets,
+    publishContracts,
+  } = await import("../apps/web/generator/publish.ts");
+  const { EXTRA_ARTIFACT_GLOBS, generatedHeader } =
     await import("../apps/web/generator/artifacts.ts");
   const { PLAYBOOK_SKILLS } =
     await import("../apps/web/generator/playbook-skills.ts");
@@ -824,10 +1015,15 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
     ".agents/skills/purchase-import/references/receipt-extraction.md",
     "Follow [discounts and tender](extraction.md#discounts-and-tender).\n",
   );
+  write("README.md", "# Cubby README v1\n\nSee [web](apps/web) for the app.\n");
   for (const skill of PLAYBOOK_SKILLS) {
+    const linked =
+      skill === "garden-plan-import"
+        ? "\nSee [Repo README](../../../README.md) for context.\n"
+        : "";
     write(
       `.agents/skills/${skill}/SKILL.md`,
-      `---\nname: ${skill}\ndescription: Synthetic ${skill}\n---\n# ${skill}\n`,
+      `---\nname: ${skill}\ndescription: Synthetic ${skill}\n---\n# ${skill}\n${linked}`,
     );
   }
   write("docs/guide/index.md", "# Guide\n");
@@ -916,5 +1112,88 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
     afterSkill.changed.includes(
       "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
     ),
+  );
+
+  // 10. Mutating a linked Markdown file outside .agents/skills (README.md)
+  // invalidates the stamp and updates playbooks.gen.ts.
+  const manifestData = JSON.parse(
+    readFileSync(
+      join(root, ".cubby-tasks/contracts-published-manifest.json"),
+      "utf8",
+    ),
+  ) as { playbookInputFiles: string[] };
+  assert.ok(manifestData.playbookInputFiles.includes("README.md"));
+  assert.equal((await publishContracts(root, {})).cached, true);
+  write("README.md", "# Cubby README v2\n");
+  const afterReadme = await publishContracts(root, {});
+  assert.equal(afterReadme.cached, false);
+  assert.ok(
+    afterReadme.changed.includes(
+      "apps/web/src/server/generated/playbooks.gen.ts",
+    ),
+  );
+
+  // 11. Stray generated files in retired nested schema/Apple directories
+  // matched by EXTRA_ARTIFACT_GLOBS invalidate the stamp and get pruned.
+  const retiredSchemaRel = "packages/schemas/src/generated/retired/old.gen.ts";
+  const retiredAppleRel = "apps/apple/Generated/Retired/Old.swift";
+  write(retiredSchemaRel, `${generatedHeader}export const old = 1;\n`);
+  write(retiredAppleRel, `${generatedHeader}public enum Old {}\n`);
+  assert.deepEqual(
+    discoverCleanupGlobTargets(root),
+    [
+      ...new Set(
+        globSync([...EXTRA_ARTIFACT_GLOBS], { cwd: root }).map((rel) =>
+          rel.replaceAll("\\", "/"),
+        ),
+      ),
+    ].sort(),
+  );
+  const afterRetired = await publishContracts(root, {});
+  assert.equal(afterRetired.cached, false);
+  assert.ok(afterRetired.removed.includes(retiredSchemaRel));
+  assert.ok(afterRetired.removed.includes(retiredAppleRel));
+  assert.equal(existsSync(join(root, retiredSchemaRel)), false);
+  assert.equal(existsSync(join(root, retiredAppleRel)), false);
+
+  // 12. TOCTOU: if contracts.json changes mid-publish after readSnapshot,
+  // the stamp records the consumed bytes (not the unread newer bytes), so
+  // the next publish misses and publishes the newer snapshot.
+  const snapshotA = JSON.stringify([
+    {
+      relativePath: artifactRel,
+      source: `${generatedHeader}export const sample = 4;\n`,
+    },
+  ]);
+  const snapshotB = JSON.stringify([
+    {
+      relativePath: artifactRel,
+      source: `${generatedHeader}export const sample = 5;\n`,
+    },
+  ]);
+  write(".cubby-tasks/contracts.json", snapshotA);
+  const toctouRun = await publishContracts(
+    root,
+    {},
+    {
+      onAfterReadSnapshot: () => {
+        write(".cubby-tasks/contracts.json", snapshotB);
+      },
+    },
+  );
+  assert.equal(toctouRun.cached, false);
+  assert.equal(
+    toctouRun.snapshotSha256,
+    createHash("sha256").update(snapshotA).digest("hex"),
+  );
+  assert.equal(
+    readFileSync(join(root, artifactRel), "utf8"),
+    `${generatedHeader}export const sample = 4;\n`,
+  );
+  const nextRun = await publishContracts(root, {});
+  assert.equal(nextRun.cached, false);
+  assert.equal(
+    readFileSync(join(root, artifactRel), "utf8"),
+    `${generatedHeader}export const sample = 5;\n`,
   );
 });

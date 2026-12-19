@@ -168,9 +168,13 @@ async function finalizeProductionOutput(): Promise<void> {
   );
   const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir);
   const configStripped = stripSourcemapsFromWorkerConfig();
+  // Attach noop rejection handlers to background promises that are awaited
+  // after `clientMapsReady` / `readChunksAsync` so an early failure never
+  // triggers Node's `unhandledRejection` while still rejecting `Promise.all`.
+  configStripped.catch(() => {});
 
   // Rewrite server map sources repo-relative while collecting each chunk's
-  // rewritten sources in memory so `checkServerClosureAsync` can overlap `.js`
+  // rewritten sources in memory so `checkServerClosure` can overlap `.js`
   // scanning with map rewriting and verify bans without re-reading `.map` files.
   const serverMapsRewritten = serverInjectedPromise.then(async () => {
     const bundleMaps = walkFiles(bundleDir).filter((file) =>
@@ -189,6 +193,7 @@ async function finalizeProductionOutput(): Promise<void> {
     });
     return rewrittenSources;
   });
+  serverMapsRewritten.catch(() => {});
 
   // Start Worker chunk reading + Faker/Orchestrion/closure graph tracing as
   // soon as server debug IDs are injected, overlapping with `rewriteMapSources`.
@@ -197,6 +202,7 @@ async function finalizeProductionOutput(): Promise<void> {
       mapSourcesPromise: serverMapsRewritten,
     }),
   );
+  serverClosureChecked.catch(() => {});
 
   const [clientInjected, serverInjected] = await Promise.all([
     clientMapsReady,

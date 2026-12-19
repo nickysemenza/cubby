@@ -315,6 +315,15 @@ const removeExtraArtifactsInScope = async (
 
 const generatedRoutes = "apps/web/src/routes/_authenticated/{,*/}*.tsx";
 
+export const EXTRA_ARTIFACT_GLOBS = [
+  "apps/web/src/**/*.gen.ts",
+  "apps/web/src/lib/generated/route-page-impls/*.gen.tsx",
+  generatedRoutes,
+  "packages/schemas/src/**/*.gen.ts",
+  "apps/apple/CubbyKit/Sources/**/*.gen.swift",
+  "apps/apple/Generated/**/*.swift",
+] as const;
+
 export const removeExtraRoutes = (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
@@ -330,15 +339,7 @@ export const removeExtraRoutes = (
 export const removeExtraArtifacts = (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
-) =>
-  removeExtraArtifactsInScope(root, artifacts, [
-    "apps/web/src/**/*.gen.ts",
-    "apps/web/src/lib/generated/route-page-impls/*.gen.tsx",
-    generatedRoutes,
-    "packages/schemas/src/**/*.gen.ts",
-    "apps/apple/CubbyKit/Sources/**/*.gen.swift",
-    "apps/apple/Generated/**/*.swift",
-  ]);
+) => removeExtraArtifactsInScope(root, artifacts, EXTRA_ARTIFACT_GLOBS);
 
 /** Cached snapshot published by the contracts task in the root vite.config.ts. */
 export const CONTRACT_SNAPSHOT = ".cubby-tasks/contracts.json";

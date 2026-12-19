@@ -37,6 +37,10 @@ interface PlaybookBundle {
   readonly skills: readonly PlaybookSkill[];
   /** Every served file by repository path, links rewritten. */
   readonly files: Readonly<Record<string, string>>;
+  /** Every repository Markdown file whose contents were read (including linked files like `README.md`). */
+  readonly inputFiles: readonly string[];
+  /** Non-content link targets whose existence `localTargets` verified (e.g. directories or non-Markdown files). */
+  readonly checkedTargets: readonly string[];
 }
 
 /** SKILL.md YAML frontmatter (single-line scalar fields), verbatim for SEP-2640. */
@@ -136,6 +140,7 @@ function sha256Resource(
  */
 async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
   const sources = new Map<string, string>();
+  const checkedTargets = new Set<string>();
   const rawSkills: {
     name: string;
     description: string;
@@ -177,6 +182,7 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
         file,
         sources.get(file) ?? "",
       )) {
+        checkedTargets.add(path);
         const skillsRootPrefix = `${SKILLS_ROOT}/`;
         if (path.startsWith(skillsRootPrefix)) {
           const linkedSkill =
@@ -218,8 +224,10 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
     const owner = owningSkillName(file);
     const ownerPrefix = owner ? `${SKILLS_ROOT}/${owner}/` : null;
     const fromRel = ownerPrefix ? file.slice(ownerPrefix.length) : null;
+    const resolvedTargets = localTargets(root, file, markdown);
+    for (const { path } of resolvedTargets) checkedTargets.add(path);
     const targets = new Map(
-      localTargets(root, file, markdown).map((target) => [target.raw, target]),
+      resolvedTargets.map((target) => [target.raw, target]),
     );
     files[file] = markdown.replaceAll(
       LINK,
@@ -281,24 +289,34 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
     };
   });
 
-  return { skills, files };
+  const inputFiles = [...sources.keys()].sort((a, b) => a.localeCompare(b));
+  const existenceTargets = [...checkedTargets]
+    .filter((target) => !sources.has(target))
+    .sort((a, b) => a.localeCompare(b));
+  return { skills, files, inputFiles, checkedTargets: existenceTargets };
 }
 
-export async function renderPlaybookArtifact(
-  root: string,
-): Promise<EntityArtifacts> {
+export async function renderPlaybookArtifact(root: string): Promise<{
+  readonly artifact: EntityArtifacts;
+  readonly inputFiles: readonly string[];
+  readonly checkedTargets: readonly string[];
+}> {
   const bundle = await collectPlaybooks(root);
   return {
-    relativePath: "apps/web/src/server/generated/playbooks.gen.ts",
-    source: tsModule({
-      consts: [
-        { name: "PLAYBOOK_SKILLS", value: bundle.skills },
-        {
-          name: "PLAYBOOK_FILES",
-          type: "Readonly<Record<string, string>>",
-          value: bundle.files,
-        },
-      ],
-    }),
+    artifact: {
+      relativePath: "apps/web/src/server/generated/playbooks.gen.ts",
+      source: tsModule({
+        consts: [
+          { name: "PLAYBOOK_SKILLS", value: bundle.skills },
+          {
+            name: "PLAYBOOK_FILES",
+            type: "Readonly<Record<string, string>>",
+            value: bundle.files,
+          },
+        ],
+      }),
+    },
+    inputFiles: bundle.inputFiles,
+    checkedTargets: bundle.checkedTargets,
   };
 }

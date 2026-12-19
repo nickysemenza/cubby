@@ -422,6 +422,10 @@ export async function checkServerClosure(
     >;
   } = {},
 ): Promise<void> {
+  // Attach a rejection handler up front so if `mapSourcesPromise` rejects
+  // while `readChunksAsync` / `verifyServerChunks` is still running (or if
+  // those throw before we `await` it), Node never emits `unhandledRejection`.
+  options.mapSourcesPromise?.catch(() => {});
   const serverRoot = getWorkerBundleDir(cwd);
   const chunks = await readChunksAsync(serverRoot);
   const report = verifyServerChunks(chunks, previewBuild);
