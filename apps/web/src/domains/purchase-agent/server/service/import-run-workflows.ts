@@ -151,6 +151,12 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        \`vendorAccount.knownOrderIds\` on every page. Both cover just one
        page. Follow \`nextSelection\` until absent. If history is
        incomplete, report the remaining work and never infer absence.
+       - Before reporting a missing order, compare the history and detail with
+         unassignedBookings from the unfiltered reconciliation scan, including
+         evidence continuations. A matching date and posted USD amount suggest
+         an existing Purchase. Report plausible candidates by shortcode for
+         review instead of offering an import. Never infer a match from amount
+         alone, count these as account orders or target them with actions.
        - **Missing orders on the store website not in Cubby**: report each one
          as a \`finding\` with \`severity: "gap"\`, verified \`sourceUrl\` (the
          exact detail URL paired with the printed ID in \`visibleOrders\`, or the
