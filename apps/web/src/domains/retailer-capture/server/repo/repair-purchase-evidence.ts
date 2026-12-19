@@ -6,10 +6,6 @@ import {
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
-import {
-  compareNetQuantities,
-  extractNetQuantities,
-} from "~/domains/product/server/repo/product-identity-variant-guards";
 import { verifiedPosting } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
@@ -42,7 +38,10 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
 import { orderListings, sellerListingCode } from "./order-listings";
-import { captureProductExpectedSql } from "./product-link-policy";
+import {
+  captureProductExpectedSql,
+  conflictingPackageSizes,
+} from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 
@@ -428,10 +427,7 @@ export async function repairPurchaseEvidence(
         const packageConflict = Boolean(
           linked &&
           row.productExpected &&
-          compareNetQuantities(
-            extractNetQuantities([row.title]),
-            extractNetQuantities([linked.name]),
-          ) === "different",
+          conflictingPackageSizes(row.title, linked.name),
         );
         if (linked && packageConflict) packageConflicts.add(linked.id);
         return {

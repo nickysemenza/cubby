@@ -1828,9 +1828,50 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("holds package conflicts for review without blocking independent metadata", async () => {
+    const { owned, db, blue, green, generation } = await parcelFixture(
+      "https://store.example/orders/TEST-495",
+      "repair",
+    );
+    await db
+      .update(product)
+      .set({ name: "Blue clay 1 kg" })
+      .where(eq(product.shortcode, blue.productId));
+    await db
+      .update(expense)
+      .set({ name: "Blue clay 500 g", lineBasis: "item_line" })
+      .where(eq(expense.shortcode, blue.expenseId));
+    const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+      generation,
+      proposalId: crypto.randomUUID(),
+      piTaskId: "metadata",
+      proposal: {
+        summary: "Check catalog metadata",
+        findings: [],
+        actions: [blue, green].map((item) => ({
+          kind: "update_product_metadata" as const,
+          id: item.productId,
+          label: "Save notes",
+          rationale: "Listing checked",
+          productShortcode: item.productId,
+          notes: "Listing checked",
+        })),
+      },
+    });
+    expect(result.pendingReviewActionIds).toEqual([blue.productId]);
+    expect(result.autoApprovedActionIds).toEqual([green.productId]);
+    expect(result.applyResult?.appliedCount).toBe(1);
+    const [held] = await db
+      .select({ notes: product.notes })
+      .from(product)
+      .where(eq(product.shortcode, blue.productId));
+    expect(held?.notes).toBeNull();
+  });
+
   it.each([
     "exact",
     "changed after save",
+    "package conflict",
     "other variant",
     "unvisited",
     "wrong code",
@@ -1841,7 +1882,15 @@ describe("non-agent host service authority", () => {
       const url = "https://store.example/products/blend";
       const { owned, db, blue, member, generation, order } =
         await parcelFixture(url, "repair");
-      const name = "Synthetic blend half cup bag";
+      if (scenario === "package conflict")
+        await db
+          .update(expense)
+          .set({ name: "Synthetic blend 500 g", lineBasis: "item_line" })
+          .where(eq(expense.shortcode, blue.expenseId));
+      const name =
+        scenario === "package conflict"
+          ? "Synthetic blend 1 kg"
+          : "Synthetic blend half cup bag";
       await db
         .update(product)
         .set({ name })

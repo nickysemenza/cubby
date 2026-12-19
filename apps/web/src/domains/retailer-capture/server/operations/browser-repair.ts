@@ -219,7 +219,10 @@ import {
   recordProductEvidence,
   repairProductSources,
 } from "../repo/product-evidence";
-import { captureProductExpectedSql } from "../repo/product-link-policy";
+import {
+  captureProductExpectedSql,
+  conflictingPackageSizes,
+} from "../repo/product-link-policy";
 import {
   currentRepairTarget,
   memberOwnsPurchase,
@@ -2535,7 +2538,7 @@ type PartitionPurchaseInfo = {
       kind: string;
       productExpected: boolean;
       productId: ProductId | null;
-      title: string;
+      name: string;
     }
   >;
 };
@@ -2614,7 +2617,7 @@ async function loadPartitionLookupMaps(
               kind: expense.lineKind,
               productExpected: captureProductExpectedSql(),
               productId: expense.productId,
-              title: expense.name,
+              name: expense.name,
             })
             .from(expense)
             .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense)))
@@ -2643,7 +2646,7 @@ async function loadPartitionLookupMaps(
         kind: e.kind,
         productExpected: e.productExpected,
         productId: e.productId,
-        title: e.title,
+        name: e.name,
       });
     }
     for (const p of pRows) {
@@ -3088,6 +3091,21 @@ async function supportsAutomaticOrderRepair(
   );
 }
 
+function linkedPackageConflict(
+  lines: Iterable<Pick<ApplyExpenseRow, "kind" | "productId" | "name">>,
+  item: { id: ProductId; name: string },
+) {
+  for (const line of lines) {
+    if (
+      line.productId === item.id &&
+      line.kind === expenseLineKindSchema.enum.principal &&
+      conflictingPackageSizes(line.name, item.name)
+    )
+      return true;
+  }
+  return false;
+}
+
 async function classifyActionAutoTier(
   db: Database,
   member: CaptureMember,
@@ -3098,6 +3116,20 @@ async function classifyActionAutoTier(
 ): Promise<1 | 2 | 3 | 4> {
   if (action.kind === "attach_parcel_line") return 3;
   if (action.kind === "note_financial_discrepancy") return 4;
+  const conflicts = (code: string) => {
+    const item = prodInfoByCode.get(code);
+    return (
+      pInfo &&
+      item &&
+      linkedPackageConflict(pInfo.expensesByCode.values(), item)
+    );
+  };
+  if (
+    (action.kind === "attach_product_cover" ||
+      action.kind === "update_product_metadata") &&
+    conflicts(action.productShortcode)
+  )
+    return 3;
 
   if (
     action.kind === "record_browser_evidence" ||
@@ -3107,6 +3139,7 @@ async function classifyActionAutoTier(
       action.kind === "record_browser_evidence" &&
       action.productEvidence?.some(
         (entry) =>
+          conflicts(entry.productShortcode) ||
           !supportsProductLocator(
             observedEvidence.pages,
             prodInfoByCode.get(entry.productShortcode)?.name,
@@ -3159,7 +3192,7 @@ async function classifyActionAutoTier(
     return classifyExistingProductLinkTier(
       db,
       member,
-      exp.title,
+      exp.name,
       action.existingProductShortcode,
       prodInfoByCode.get(action.existingProductShortcode),
       pInfo?.vendorId ?? null,
@@ -3171,7 +3204,7 @@ async function classifyActionAutoTier(
   if (!action.createProduct) return 3;
   return classifyCreateProductTier(
     db,
-    exp.title,
+    exp.name,
     principalCount,
     action.createProduct,
     pInfo?.vendorId ?? null,
@@ -5416,6 +5449,21 @@ async function applyLinkExpenseProductAction(
   };
 }
 
+// Recheck after locking the Product. The purchase's Expense rows are already locked.
+function checkAutomaticPackage(
+  ctx: ApplyRepairContext,
+  item: { id: ProductId; name: string },
+) {
+  if (
+    ctx.decisionSource === "auto" &&
+    linkedPackageConflict(ctx.expenseByShortcode.values(), item)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The order line and Product list different package sizes. Review the link first.",
+    );
+}
+
 async function applyUpdateProductMetadataAction(
   ctx: ApplyRepairContext,
   action: Extract<BrowserRepairAction, { kind: "update_product_metadata" }>,
@@ -5447,6 +5495,7 @@ async function applyUpdateProductMetadataAction(
   }
   const [existingProduct] = await repositoryQueries(ctx.db)
     .select({
+      id: product.id,
       name: product.name,
       brandId: product.brandId,
       notes: product.notes,
@@ -5455,6 +5504,7 @@ async function applyUpdateProductMetadataAction(
     .where(eq(product.id, parseEntityId("product", productUuid)))
     .for("no key update")
     .limit(1);
+  if (existingProduct) checkAutomaticPackage(ctx, existingProduct);
   const patch: Record<string, unknown> = {};
   if (action.name) {
     if (ctx.requireUnlinkedForAuto) {
@@ -5795,6 +5845,7 @@ async function applyRecordBrowserEvidenceAction(
           "The listing no longer identifies this Product.",
         );
       if (!current) continue;
+      checkAutomaticPackage(ctx, current);
       const normalizedUrl = verifiedPageUrl(parsed.toString());
       if (!normalizedUrl) continue;
       const inserted = await recordProductEvidence(ctx.db, ctx.member, {
@@ -5965,7 +6016,7 @@ async function applySingleRepairAction(
         };
       }
       const [lockedProd] = await repositoryQueries(ctx.db)
-        .select({ id: product.id })
+        .select({ id: product.id, name: product.name })
         .from(product)
         .where(
           and(
@@ -5985,6 +6036,7 @@ async function applySingleRepairAction(
           ...(ctx.tier ? { tier: ctx.tier } : {}),
         };
       }
+      checkAutomaticPackage(ctx, lockedProd);
       // Query displayable cover existence in a separate statement AFTER
       // acquiring the Product lock so any concurrent attachment committed
       // while waiting is visible under Read Committed isolation.
