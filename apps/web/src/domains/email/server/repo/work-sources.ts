@@ -69,7 +69,7 @@ export const emailWorkSources: WorkSource[] = [
         readGap,
         reason: classificationWaitReason(
           sql`${readGap.failed(relevance)} AND NOT ${readGap.failed(missingOriginal)}`,
-          sql`Waiting for mail import or retained source evidence.`,
+          sql`${"Waiting for mail import or retained source evidence."}`,
         ),
         where: and(
           baseWhere,
