@@ -12,6 +12,16 @@ export const BROWSER_EVIDENCE_MAX_PAGE = 20;
 export const BROWSER_EVIDENCE_LEASE_MS = 90_000;
 export const BROWSER_EVIDENCE_APPROVAL_MS = 14 * 86_400_000;
 
+// Elapsed milliseconds on one device. Never used for deadlines or authority.
+const phaseMs = z.number().int().nonnegative().max(300_000);
+export const browserCaptureMs = z.object({
+  load: phaseMs,
+  settle: phaseMs,
+  read: phaseMs,
+  images: phaseMs,
+});
+export type BrowserCaptureMs = z.infer<typeof browserCaptureMs>;
+
 const identityDigest = z.string().regex(/^[a-f0-9]{64}$/u);
 const ebayOrderNumber = /^\d{2}-\d{5}-\d{5}$/u;
 const amazonOrderNumber = /^\d{3}-\d{7}-\d{7}$/u;

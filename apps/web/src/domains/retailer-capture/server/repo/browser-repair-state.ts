@@ -1,4 +1,7 @@
-import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
+import {
+  browserCaptureMs,
+  type BrowserLiveState,
+} from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -46,6 +49,7 @@ export async function overlayLiveBrowserRepairState(
           task: browserAgentCommand.piTaskId,
           createdAt: browserAgentCommand.createdAt,
           completedAt: browserAgentCommand.completedAt,
+          phases: sql<unknown>`${browserAgentCommand.observation}->'captureMs'`,
           pickup: sql<unknown>`${browserAgentCommand.observation}->'pickupMs'`,
         })
         .from(browserAgentCommand)
@@ -188,12 +192,14 @@ export async function overlayLiveBrowserRepairState(
           createdAt,
           completedAt,
           pickup,
+          phases,
           ...command
         }) => {
           const elapsedMs =
             completedAt && completedAt >= createdAt && task !== "seed"
               ? completedAt.getTime() - createdAt.getTime()
               : undefined;
+          const capture = browserCaptureMs.safeParse(phases);
           const pickupMs =
             elapsedMs !== undefined &&
             typeof pickup === "number" &&
@@ -207,6 +213,8 @@ export async function overlayLiveBrowserRepairState(
             deviceLabel: browser ? await browserDisplayLabel(browser) : null,
             ...command,
             ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+            ...(elapsedMs !== undefined &&
+              capture.success && { captureMs: capture.data }),
             ...(pickupMs !== undefined ? { pickupMs } : {}),
             source:
               task === "seed"

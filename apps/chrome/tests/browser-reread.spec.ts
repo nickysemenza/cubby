@@ -582,7 +582,15 @@ test("Pi picks up sequential listing reads promptly after each report", async ()
       await expect
         .poll(() => mock.results.length, { intervals: [25] })
         .toBe(index + 1);
-      expect(mock.results[index]?.outcome).toBe("completed");
+      expect(mock.results[index]).toMatchObject({
+        outcome: "completed",
+        captureMs: {
+          load: expect.any(Number),
+          settle: expect.any(Number),
+          read: expect.any(Number),
+          images: 0,
+        },
+      });
     }
     // Allow one delayed pickup on loaded runners.
     expect(

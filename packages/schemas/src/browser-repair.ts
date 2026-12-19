@@ -1,3 +1,4 @@
+import { browserCaptureMs } from "./browser-evidence";
 import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
@@ -198,6 +199,7 @@ export const browserAgentCommandResultInput = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("completed"),
     claimToken: z.uuid(),
+    captureMs: browserCaptureMs.optional(),
     observation: browserCommandObservation,
   }),
   z.object({
@@ -635,6 +637,7 @@ export const browserLiveStateSchema = z.object({
         status: browserCommandStatus,
         source: z.enum(["Member", "Pi", "Capture"]),
         elapsedMs: z.number().int().nonnegative().optional(),
+        captureMs: browserCaptureMs.optional(),
         pickupMs: z.number().int().nonnegative().optional(),
         host: z.string(),
       }),

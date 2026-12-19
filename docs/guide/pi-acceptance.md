@@ -190,6 +190,13 @@ G3 and J5 · Disposable Chromium against a simulated Worker, based on `b7470610b
 
 The regression in `browser-reread.spec.ts` checks sequential pickup with no pending sibling at claim time. This sample measures browser scheduling only. No inference, household writes or paid calls ran. G3 stays open pending installed-client pickup, including commands that arrive after the early poll. Measure the extra requests on quiet Runs and the full time to a verified outcome.
 
+When a read takes longer than expected, open Evidence on the Run. Compare
+server time to claim and report with the device’s load, DOM settling, page
+read (including hydration retries) and image staging durations. Device phases
+exclude permission checks between steps and the report round trip. Older
+clients show only the server timings. Compare the same pages and verify
+that late content and challenges are still detected before shortening waits.
+
 ### Split parcel investigation
 
 J1, J2 and G3–G4 · Local subscription harness based on `32ca32b1b5`, with real inference and fictional records, browser and MCP responses. In the first pair the evaluator expected five product reads. Pi also visited the order page for parcel evidence, which the fixture refused. Both answers were correct but the request assertions failed.
