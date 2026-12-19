@@ -845,28 +845,15 @@ describe("MCP catalog schemas", () => {
       expect(listed.description).toContain(`- ${action}:`);
     }
 
-    const inputProps = schemaProperties(listed.inputSchema);
-    const actionProp = inputProps?.action;
-    if (!isJsonObject(actionProp ?? null))
-      throw new Error("Missing plot action schema");
-    expect(actionProp.enum).toEqual([...expectedActions, "describe"]);
-
-    const nestedInputProps = schemaProperties(inputProps?.input);
-    const describeActionsProp = nestedInputProps?.actions;
-    if (
-      !isJsonObject(describeActionsProp ?? null) ||
-      !isJsonObject(describeActionsProp.items ?? null)
-    ) {
-      throw new Error("Missing plot describe input.actions schema");
-    }
-    expect(describeActionsProp.items.enum).toEqual([...expectedActions]);
-
-    if (!listed.outputSchema) throw new Error("Missing plot outputSchema");
-    const outputSchema = parseJsonObject(listed.outputSchema);
-    expect(Array.isArray(outputSchema.anyOf)).toBe(true);
-    expect((outputSchema.anyOf as JSONType[]).length).toBe(
-      expectedActions.length + 1,
-    );
+    expect(listed.inputSchema).toMatchObject({
+      properties: {
+        action: { enum: [...expectedActions, "describe"] },
+        input: {
+          properties: { actions: { items: { enum: expectedActions } } },
+        },
+      },
+    });
+    expect(listed.outputSchema?.anyOf).toHaveLength(expectedActions.length + 1);
 
     const plot = compiledMcpTools(
       MCP_TOOL_BINDINGS,
@@ -885,26 +872,22 @@ describe("MCP catalog schemas", () => {
       return Object.keys(schemaProperties(entry.inputSchema) ?? {});
     };
 
-    expect(shapeOf("shipment_rows")).toEqual(
-      expect.arrayContaining([
-        "dateFrom",
-        "dateTo",
-        "basis",
-        "cursor",
-        "pageSize",
-      ]),
-    );
-    expect(shapeOf("shipment_rows")).not.toContain("page");
-    expect(shapeOf("expense_rows")).toEqual(
-      expect.arrayContaining([
-        "metric",
-        "dateFrom",
-        "dateTo",
-        "cursor",
-        "pageSize",
-      ]),
-    );
-    expect(shapeOf("expense_rows")).not.toContain("page");
+    for (const [action, field] of [
+      ["shipment_rows", "basis"],
+      ["expense_rows", "metric"],
+    ] as const) {
+      const keys = shapeOf(action);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          "dateFrom",
+          "dateTo",
+          field,
+          "cursor",
+          "pageSize",
+        ]),
+      );
+      expect(keys).not.toContain("page");
+    }
     expect(shapeOf("outings")).toEqual(
       expect.arrayContaining(["dateFrom", "dateTo", "report"]),
     );
