@@ -3,6 +3,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
 import {
+  claimOperation,
   completeOperation,
   failOperation,
   insertOperation,
@@ -53,20 +54,22 @@ export async function executeLeasedOperation<T extends object | null>(
   };
   const fingerprint = await sha256Hex(JSON.stringify(input.payload));
   const database = getDb(db);
-  const inserted = await insertOperation(
-    database,
-    { ...key, kind: input.kind, inputFingerprint: fingerprint },
-    { ifAbsent: true },
-  );
+  let leaseUpdatedAt = await claimOperation(database, {
+    ...key,
+    kind: input.kind,
+    inputFingerprint: fingerprint,
+  });
   let exactRetry = false;
-  if (!inserted) {
+  if (!leaseUpdatedAt) {
     const recorded = await readOperation(database, key);
     const takesOverFailed =
       recorded?.state === "failed" &&
+      recorded.kind === input.kind &&
       recorded.inputFingerprint !== fingerprint &&
       (await input.retryFailedWithChangedInput?.()) === true;
     if (
       !recorded ||
+      recorded.kind !== input.kind ||
       (recorded.inputFingerprint !== fingerprint && !takesOverFailed)
     )
       throw createAppError(
@@ -76,7 +79,7 @@ export async function executeLeasedOperation<T extends object | null>(
     exactRetry = recorded.inputFingerprint === fingerprint;
     if (recorded.state === "completed") {
       // SAFETY: the unique operation row is written only by this generic call
-      // with the same fingerprint, so its completed JSON has work's T shape.
+      // with the same kind and fingerprint, so its completed JSON has work's T shape.
       return recorded.result as T;
     }
     if (
@@ -84,18 +87,17 @@ export async function executeLeasedOperation<T extends object | null>(
       Date.now() - recorded.updatedAt.getTime() < LEASE_MS
     )
       throw new Error("Import operation is already in progress");
-    if (
-      !(await reclaimOperation(database, key, {
-        read: recorded,
-        inputFingerprint: fingerprint,
-      }))
-    )
+    const reclaimedAt = await reclaimOperation(database, key, {
+      read: recorded,
+      inputFingerprint: fingerprint,
+    });
+    if (!reclaimedAt)
       throw new Error("Import operation is already in progress");
+    leaseUpdatedAt = reclaimedAt;
   }
+  let result: T;
   try {
-    const result = await work({ exactRetry });
-    await completeOperation(database, key, result, fingerprint);
-    return result;
+    result = await work({ exactRetry });
   } catch (error) {
     await failOperation(
       database,
@@ -103,9 +105,33 @@ export async function executeLeasedOperation<T extends object | null>(
       error instanceof Error ? error.message : "unknown",
       undefined,
       fingerprint,
+      leaseUpdatedAt,
     );
     throw error;
   }
+  let completed: boolean;
+  try {
+    completed = await completeOperation(
+      database,
+      key,
+      result,
+      fingerprint,
+      leaseUpdatedAt,
+    );
+  } catch (error) {
+    await failOperation(
+      database,
+      key,
+      error instanceof Error ? error.message : "unknown",
+      undefined,
+      fingerprint,
+      leaseUpdatedAt,
+    );
+    throw error;
+  }
+  if (!completed)
+    throw new Error("Import operation lease was reclaimed by another attempt");
+  return result;
 }
 
 type LedgerClient = Parameters<typeof readOperation>[0];
@@ -169,7 +195,10 @@ export async function executeAtomicOperation<T>(
     async replay(client, schema, options) {
       const recorded = await readOperation(client, key, options);
       if (!recorded) return undefined;
-      if (recorded.inputFingerprint !== row.inputFingerprint)
+      if (
+        recorded.kind !== row.kind ||
+        recorded.inputFingerprint !== row.inputFingerprint
+      )
         throw createAppError(
           "RUN_OPERATION_REPLAY_CONFLICT",
           "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
