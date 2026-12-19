@@ -240,6 +240,23 @@ function chooseHandles(
       };
 }
 
+/** Build a human-readable edge label from node labels, never exposing raw IDs. */
+export function networkEdgeAriaLabel(
+  link: Pick<NetworkChartLink, "source" | "target" | "ariaLabel">,
+  nodeLabelById: ReadonlyMap<string, string>,
+): string {
+  const custom = link.ariaLabel?.trim();
+  if (custom) return custom;
+  const sourceLabel = nodeLabelById.get(link.source)?.trim();
+  const targetLabel = nodeLabelById.get(link.target)?.trim();
+  if (sourceLabel && targetLabel) {
+    return `${sourceLabel} to ${targetLabel}`;
+  }
+  if (sourceLabel) return `Connection from ${sourceLabel}`;
+  if (targetLabel) return `Connection to ${targetLabel}`;
+  return "Connection";
+}
+
 export function NetworkFlowCanvas({
   data,
   summary,
@@ -304,6 +321,15 @@ export function NetworkFlowCanvas({
     };
   }, [hoveredId, adjacency]);
 
+  const nodeLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of data.nodes) {
+      const label = node.label.trim();
+      if (label) map.set(node.id, label);
+    }
+    return map;
+  }, [data.nodes]);
+
   const flowNodes = useMemo<NetworkFlowNode[]>(
     () =>
       data.nodes.map((node) => {
@@ -340,6 +366,7 @@ export function NetworkFlowCanvas({
           id: `${link.source}->${link.target}:${index}`,
           source: link.source,
           target: link.target,
+          ariaLabel: networkEdgeAriaLabel(link, nodeLabelById),
           ...handles,
           selectable: false,
           focusable: false,
@@ -352,7 +379,7 @@ export function NetworkFlowCanvas({
           },
         };
       }),
-    [data.links, positions, hoveredId],
+    [data.links, nodeLabelById, positions, hoveredId],
   );
 
   const fitAll = useCallback(() => {

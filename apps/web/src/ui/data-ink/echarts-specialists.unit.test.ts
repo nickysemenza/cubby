@@ -4,6 +4,7 @@ import {
   createEChartSpecialistLoader,
   defaultEChartSpecialistLoader,
   detectEChartSpecialists,
+  snapshotLoadedSpecialists,
   type EChartSpecialistKey,
   type EChartsExtension,
   type SpecialistImportMap,
@@ -149,6 +150,10 @@ describe("createEChartSpecialistLoader", () => {
     expect(boxplotSpy).toHaveBeenCalledTimes(2);
     expect(loader.hasLoaded(["heatmap", "boxplot"])).toBe(true);
     expect(register).toHaveBeenCalledTimes(2);
+    expect([...snapshotLoadedSpecialists(loader)].sort()).toEqual([
+      "boxplot",
+      "heatmap",
+    ]);
   });
 });
 

@@ -1,5 +1,6 @@
 import {
   PLOT_FORMULA_STARTER_BY_ID,
+  PLOT_METRIC_BY_ID,
   plotSeriesRequestSchema,
   type PlotAggregation,
   type PlotBucket,
@@ -216,14 +217,10 @@ export function formatMetricMeta(desc: PlotMetricDescriptor): string {
 export function metricDateBasis(
   metric: PlotMetricDescriptor | PlotMetricId,
 ): ExploreDateBasis {
+  if (typeof metric !== "string" && metric.timeBasis)
+    return metric.timeBasis.basis;
   const id = typeof metric === "string" ? metric : metric.id;
-  if (id === "shipment.count") return "shipment_activity";
-  if (id.startsWith("shipment.")) return "shipment_delivery";
-  if (id.startsWith("expense.")) return "expense";
-  if (id.startsWith("health.")) return "health_day";
-  if (id.startsWith("coaching.")) return "coaching_day";
-  if (id.startsWith("ai.")) return "ai_usage";
-  return "entity_record";
+  return PLOT_METRIC_BY_ID.get(id)?.timeBasis?.basis ?? "entity_record";
 }
 
 /** Default breakdown for metrics whose only meaningful reading is per part. */

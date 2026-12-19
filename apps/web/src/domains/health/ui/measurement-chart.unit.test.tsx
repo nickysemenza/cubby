@@ -142,4 +142,45 @@ describe("MeasurementChart", () => {
     view.unmount();
     client.clear();
   });
+
+  it("memoizes chart option across rerenders and includes measurement label in ariaLabel", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const member = testShortcode("ledgerParty", "LPY-M103");
+    const today = householdLocalDate();
+    client.setQueryData(
+      health.series.queryKey({ type: "resting_heart_rate", member, days: 30 }),
+      {
+        label: "Resting HR",
+        unit: "bpm",
+        points: [{ day: today, value: 60 }],
+      },
+    );
+
+    const chartSpy = vi.spyOn(echart, "EChart");
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MeasurementChart type="resting_heart_rate" member={member} active />
+      </QueryClientProvider>,
+    );
+    const firstCall = chartSpy.mock.calls.at(-1)?.[0] as
+      | { option?: unknown; ariaLabel?: string }
+      | undefined;
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <MeasurementChart type="resting_heart_rate" member={member} active />
+      </QueryClientProvider>,
+    );
+    const secondCall = chartSpy.mock.calls.at(-1)?.[0] as
+      | { option?: unknown; ariaLabel?: string }
+      | undefined;
+
+    expect(firstCall?.ariaLabel).toBe("Resting HR daily measurements");
+    expect(secondCall?.option).toBe(firstCall?.option);
+
+    view.unmount();
+    client.clear();
+  });
 });

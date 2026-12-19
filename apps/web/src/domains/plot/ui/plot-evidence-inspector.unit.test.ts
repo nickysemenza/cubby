@@ -1,7 +1,8 @@
-import type {
-  PlotBucket,
-  PlotSeriesOut,
-  PlotSeriesRequest,
+import {
+  SHIPMENT_TIMING_METRICS,
+  type PlotBucket,
+  type PlotSeriesOut,
+  type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -219,6 +220,33 @@ describe("plot-evidence-inspector-model", () => {
     expect(stepEvidenceRowIndex(2, 1, 5)).toBe(3);
     expect(stepEvidenceRowIndex(0, 1, 0)).toBeNull();
   });
+
+  it.each([
+    ["spendingCategory", "unclassified", CAT_A],
+    ["spendingCategory", "uncategorized", CAT_B],
+    ["vendor", "unattributed", VND_A],
+    ["project", "__unassigned__", PRJ_A],
+    ["project", VND_B, PRJ_A],
+  ] as const)(
+    "links only real %s identifiers, not %s",
+    (dimension, synthetic, real) => {
+      for (const key of [synthetic, real]) {
+        const series = makeSeries({
+          path: [{ dimension, key, label: "Group" }],
+        });
+        const plan = resolvePlotEvidencePlan({
+          series,
+          bucket: null,
+          range: { start: "2030-01-01", end: "2030-03-31" },
+        });
+        const [chip] = describeActiveScopeChips(series, plan);
+        expect(chip?.value).toBe("Group");
+        expect(chip?.entityRef).toEqual(
+          key === real ? { entity: dimension, id: real } : undefined,
+        );
+      }
+    },
+  );
 
   it("plans expense bucket drills with server bucketKey and granularity", () => {
     const s = makeSeries({
@@ -514,6 +542,29 @@ describe("plot-evidence-inspector-model", () => {
     if (carrierPlan.kind !== "shipment_rows") return;
     expect(carrierPlan.basis).toBe("carrier");
     expect(carrierPlan.unit).toBe("hours");
+  });
+
+  it("maps every SHIPMENT_TIMING_METRICS entry to its shared basis and unit", () => {
+    for (const timing of SHIPMENT_TIMING_METRICS) {
+      const series = makeSeries({
+        metric: timing.id,
+        unit: timing.basis === "carrier" ? "hours" : "days",
+        drill: null,
+      });
+      expect(canInspectPlotSeries(series)).toBe(true);
+      expect(describeEvidenceTimeBasis(timing.id).label).toBe(
+        "Delivery date (household calendar)",
+      );
+      const plan = resolvePlotEvidencePlan({
+        series,
+        bucket: null,
+        range: { start: "2030-03-01", end: "2030-03-31" },
+      });
+      expect(plan.kind).toBe("shipment_rows");
+      if (plan.kind !== "shipment_rows") continue;
+      expect(plan.basis).toBe(timing.basis);
+      expect(plan.unit).toBe(timing.basis === "carrier" ? "hours" : "days");
+    }
   });
 
   it("keeps shipment.count on entity drill and gives actionable reasons when drill is null", () => {

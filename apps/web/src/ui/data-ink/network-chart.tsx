@@ -18,6 +18,8 @@ export interface NetworkChartLink {
   target: string;
   weight?: number;
   native?: boolean;
+  /** Accessible edge description; defaults to human node labels, never entity IDs. */
+  ariaLabel?: string;
 }
 
 const NetworkChartFallback = () => (

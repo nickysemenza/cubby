@@ -26,7 +26,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { RankingHowCalculated } from "./how-calculated";
+import { CalculationDisclosure } from "../calculation-disclosure";
 
 interface ClassifiedFavorite {
   item: PlotFoodFavoriteItem;
@@ -489,7 +489,7 @@ export function ForgottenFavoritesView({
         </div>
       ) : null}
 
-      <RankingHowCalculated
+      <CalculationDisclosure
         entries={[
           {
             term: "Criteria",

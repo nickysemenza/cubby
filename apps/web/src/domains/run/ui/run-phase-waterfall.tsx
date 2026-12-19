@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { ChartRange } from "~/ui/data-ink/chart-range";
 import { ProgressMeter } from "~/ui/primitives/progress-meter";
 
 import type { RunDetail } from "../run.contract";
@@ -333,8 +334,7 @@ export function RunPhaseWaterfall({
                   </span>
                   <div className="relative h-4 min-w-0 rounded-[2px] bg-muted focus-within:ring-2 focus-within:ring-ring">
                     {onSelectTime ? (
-                      <input
-                        type="range"
+                      <ChartRange
                         aria-label={`${label} timeline position`}
                         aria-valuetext={formatDuration(
                           Math.max(0, (cursorMs ?? start) - start),

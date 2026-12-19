@@ -336,5 +336,10 @@ describe("OUTING_REPORTS and OutingReport", () => {
     const highlighted = container.querySelectorAll('[data-highlighted="true"]');
     expect(highlighted).toHaveLength(1);
     expect(highlighted[0]?.textContent).toContain("Synthetic VIP Show");
+
+    const missingPriceDetail = screen.getByText(
+      "No ticket amount attributed to this attendee",
+    );
+    expect(missingPriceDetail.className).not.toContain("truncate");
   });
 });

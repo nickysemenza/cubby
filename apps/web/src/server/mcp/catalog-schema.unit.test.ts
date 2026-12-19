@@ -824,6 +824,81 @@ describe("MCP catalog schemas", () => {
     expect(events).not.toContain("attendedSetDates");
   });
 
+  it("advertises all eight plot actions and their shapes in tools/list", () => {
+    const expectedActions = [
+      "catalog",
+      "events",
+      "expense_rows",
+      "outings",
+      "query",
+      "rankings",
+      "shipment_rows",
+      "sparklines",
+    ] as const;
+
+    const listed = catalog.tools.find((tool) => tool.name === "plot");
+    if (!listed) throw new Error("Missing plot tool in tools/list");
+
+    expect(listed.annotations?.readOnlyHint).toBe(true);
+    expect(listed.description).toContain("Start with plot.catalog");
+    for (const action of expectedActions) {
+      expect(listed.description).toContain(`- ${action}:`);
+    }
+
+    expect(listed.inputSchema).toMatchObject({
+      properties: {
+        action: { enum: [...expectedActions, "describe"] },
+        input: {
+          properties: { actions: { items: { enum: expectedActions } } },
+        },
+      },
+    });
+    expect(listed.outputSchema?.anyOf).toHaveLength(expectedActions.length + 1);
+
+    const plot = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "plot");
+    if (!plot) throw new Error("Missing compiled plot tool");
+
+    const described = describeMcpActions(plot, expectedActions).actions;
+    expect(described.map((entry) => entry.action)).toEqual([
+      ...expectedActions,
+    ]);
+
+    const shapeOf = (name: (typeof expectedActions)[number]) => {
+      const entry = described.find((item) => item.action === name);
+      if (!entry) throw new Error(`Missing described action ${name}`);
+      return Object.keys(schemaProperties(entry.inputSchema) ?? {});
+    };
+
+    for (const [action, field] of [
+      ["shipment_rows", "basis"],
+      ["expense_rows", "metric"],
+    ] as const) {
+      const keys = shapeOf(action);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          "dateFrom",
+          "dateTo",
+          field,
+          "cursor",
+          "pageSize",
+        ]),
+      );
+      expect(keys).not.toContain("page");
+    }
+    expect(shapeOf("outings")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "report"]),
+    );
+    expect(shapeOf("events")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "member"]),
+    );
+    expect(shapeOf("rankings")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "scope"]),
+    );
+  });
+
   it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {
     const entityTool = compiledMcpTools(
       MCP_TOOL_BINDINGS,

@@ -737,26 +737,198 @@ export function sliceTimingTrendQuery(
 }
 
 /**
- * Named carrier shortcodes to exclude when drilling into `__other__` so the
- * server returns the exact complement of the top-N named carriers.
+ * Named carrier shortcodes from the delivery timing cohort (`timingByCarrier`)
+ * to exclude when drilling into delivery `Other` (`__other__`), without mixing
+ * in activity-only carriers or silently truncating past the server cap.
  */
 export function resolveOtherExcludeCarriers(
   timingByCarrier: ReadonlyMap<string, CarrierTimingStats>,
-  rankedRows: readonly Pick<RankedCarrierRow, "key" | "role">[],
 ): string[] {
-  const source = timingByCarrier.has(OTHER_CARRIER_KEY)
-    ? [...timingByCarrier.values()]
-    : rankedRows;
   const excluded: string[] = [];
   const seen = new Set<string>();
-  for (const entry of source) {
+  for (const entry of timingByCarrier.values()) {
     if (entry.role !== "named" || !isNamedCarrierKey(entry.key)) continue;
     if (seen.has(entry.key)) continue;
     seen.add(entry.key);
     excluded.push(entry.key);
-    if (excluded.length >= 20) break;
   }
   return excluded;
+}
+
+/**
+ * Named carrier shortcodes from an activity volume query (`shipment.count`),
+ * used as the exact complement when highlighting or filtering `Other · activity`.
+ */
+export function resolveVolumeOtherExcludeCarriers(
+  volumeData: PlotQueryOutput | undefined,
+): string[] {
+  if (!volumeData) return [];
+  const { plotted } = splitRollupSeries(volumeData.series);
+  const excluded: string[] = [];
+  const seen = new Set<string>();
+  for (const series of plotted) {
+    if (series.role !== "named" || series.breakdownKey === null) continue;
+    const key = normalizeCarrierKey(series.breakdownKey, series.role);
+    if (!isNamedCarrierKey(key) || seen.has(key)) continue;
+    seen.add(key);
+    excluded.push(key);
+  }
+  return excluded;
+}
+
+export interface HighlightedOtherFilterResolution {
+  canApply: boolean;
+  highlightExcludeCarriers: string[];
+  applyExcludeCarriers: string[];
+}
+
+/**
+ * Resolve highlight matching and "Filter report" eligibility for a highlighted
+ * `Other` row while keeping activity-cohort and delivery-cohort complements
+ * distinct and honoring the server exclusion cap without silent truncation.
+ */
+export function resolveHighlightedOtherFilter(params: {
+  highlightedCarrier: string | null;
+  timingByCarrier: ReadonlyMap<string, CarrierTimingStats>;
+  timingSettled: boolean;
+  volumeExcludeCarriers: readonly string[];
+  volumeSettled: boolean;
+}): HighlightedOtherFilterResolution {
+  if (!isOtherCarrierKey(params.highlightedCarrier)) {
+    return {
+      canApply: true,
+      highlightExcludeCarriers: [],
+      applyExcludeCarriers: [],
+    };
+  }
+
+  if (params.highlightedCarrier === OTHER_ACTIVITY_CARRIER_KEY) {
+    const validated = normalizeValidatedExcludeCarriers(
+      params.volumeExcludeCarriers,
+    );
+    return {
+      canApply: Boolean(params.volumeSettled && validated),
+      highlightExcludeCarriers: [...params.volumeExcludeCarriers],
+      applyExcludeCarriers: validated ?? [],
+    };
+  }
+
+  const timingExcludeCarriers = resolveOtherExcludeCarriers(
+    params.timingByCarrier,
+  );
+  const validated = normalizeValidatedExcludeCarriers(timingExcludeCarriers);
+  const timingHasOther = params.timingByCarrier.has(OTHER_CARRIER_KEY);
+
+  if (
+    params.highlightedCarrier === OTHER_DELIVERY_CARRIER_KEY ||
+    timingHasOther
+  ) {
+    return {
+      canApply: Boolean(params.timingSettled && validated),
+      highlightExcludeCarriers: timingExcludeCarriers,
+      // Delivery-derived Other omits explicit URL exclusions so
+      // resolveOtherComplementState derives fresh complements across
+      // delivery-range changes while explicit activity/URL exclusions stay intact.
+      applyExcludeCarriers: [],
+    };
+  }
+
+  // Generic __other__ when delivery timing settled without an Other bucket:
+  // omit explicit URL exclusions so resolveOtherComplementState resolves
+  // cleanly to proven or expected_empty without freezing delivery siblings.
+  return {
+    canApply: params.timingSettled,
+    highlightExcludeCarriers: timingExcludeCarriers,
+    applyExcludeCarriers: [],
+  };
+}
+
+export interface HighlightedBucket {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  dateBasis: ShipmentDateBasis;
+}
+
+/**
+ * Merge transient carrier and/or date-bucket highlights into report search
+ * state. Refuses partial date-only application when a highlighted `Other`
+ * carrier cannot be applied, keeps delivery-derived `Other` dynamic
+ * (`excludeCarriers: undefined`), and preserves explicit `Other` exclusions
+ * (activity-cohort or restored URL) across delivery-only changes.
+ */
+export function mergeHighlightIntoSearch(params: {
+  prev: ShipmentsInsightsSearch;
+  highlightedCarrier: string | null;
+  canApplyOtherCarrier: boolean;
+  highlightedOtherExcludeCarriers: readonly string[];
+  highlightedBucket: HighlightedBucket | null;
+  deliveryBounds: { from: string; to: string };
+  activityBounds: { from: string; to: string };
+}): ShipmentsInsightsSearch {
+  if (!params.highlightedCarrier && !params.highlightedBucket) {
+    return params.prev;
+  }
+  if (
+    isOtherCarrierKey(params.highlightedCarrier) &&
+    !params.canApplyOtherCarrier
+  ) {
+    return params.prev;
+  }
+
+  let validatedActivityExcludes: string[] | undefined;
+  if (params.highlightedCarrier === OTHER_ACTIVITY_CARRIER_KEY) {
+    validatedActivityExcludes = normalizeValidatedExcludeCarriers(
+      params.highlightedOtherExcludeCarriers,
+    );
+    if (!validatedActivityExcludes) {
+      return params.prev;
+    }
+  }
+
+  const next: ShipmentsInsightsSearch = { ...params.prev, page: 1 };
+  if (params.highlightedCarrier) {
+    if (isUnknownCarrierKey(params.highlightedCarrier)) {
+      next.carrier = UNKNOWN_CARRIER_KEY;
+      next.excludeCarriers = undefined;
+    } else if (params.highlightedCarrier === OTHER_ACTIVITY_CARRIER_KEY) {
+      next.carrier = OTHER_CARRIER_KEY;
+      next.excludeCarriers = validatedActivityExcludes;
+    } else if (isOtherCarrierKey(params.highlightedCarrier)) {
+      next.carrier = OTHER_CARRIER_KEY;
+      next.excludeCarriers = undefined;
+    } else {
+      next.carrier = params.highlightedCarrier;
+      next.excludeCarriers = undefined;
+    }
+  }
+  if (params.highlightedBucket?.dateBasis === "delivery") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.deliveryBounds,
+    );
+    if (clamped) {
+      next.deliveryFrom = clamped.start;
+      next.deliveryTo = clamped.end;
+    }
+  } else if (params.highlightedBucket?.dateBasis === "activity") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.activityBounds,
+    );
+    if (clamped) {
+      next.activityFrom = clamped.start;
+      next.activityTo = clamped.end;
+    }
+  }
+  return next;
 }
 
 export type OtherComplementResolution =
@@ -768,18 +940,16 @@ export type OtherComplementResolution =
 
 /**
  * Determine whether an applied `Other` carrier filter has a proven named
- * exclusion complement for the current window before issuing `plot.shipmentRows`
- * or offering a `shippingRows` handoff to Explore.
+ * exclusion complement for the current delivery cohort before issuing
+ * `plot.shipmentRows` or offering a `shippingRows` handoff to Explore.
  */
 export function resolveOtherComplementState(params: {
   appliedCarrier: string | null;
   excludeCarriers: readonly string[];
   explicitExcludeCarriers?: readonly string[];
   timingSettled: boolean;
-  volumeSettled: boolean;
   timingHasOther: boolean;
   timingError: unknown;
-  volumeError: unknown;
 }): OtherComplementResolution {
   if (!isOtherCarrierKey(params.appliedCarrier)) {
     return { status: "not_applicable" };
@@ -804,35 +974,43 @@ export function resolveOtherComplementState(params: {
     return { status: "error", error: params.timingError };
   }
 
-  // When delivery timing itself folds into Other, use fresh timing siblings as
-  // soon as timing settles so exclusions match the delivery cohort.
-  if (params.timingSettled && params.timingHasOther) {
-    if (params.excludeCarriers.length > 0) {
-      return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
-    }
+  if (!params.timingSettled) {
+    return { status: "pending" };
+  }
+
+  if (!params.excludeCarriers.every((key) => isNamedCarrierKey(key))) {
     return {
       status: "error",
       error: new Error(
-        "Cannot prove Other carrier complement without named sibling carriers.",
+        "Cannot prove Other carrier complement from invalid named sibling carriers.",
       ),
     };
   }
 
-  const volumeDone = params.volumeSettled || Boolean(params.volumeError);
-  if (!params.timingSettled || !volumeDone) {
-    return { status: "pending" };
+  const validated = normalizeValidatedExcludeCarriers(params.excludeCarriers);
+
+  // When delivery timing itself folds into Other, use fresh timing siblings
+  // within the server exclusion cap, failing closed otherwise.
+  if (params.timingHasOther) {
+    if (validated) {
+      return { status: "proven", excludeCarriers: validated };
+    }
+    return {
+      status: "error",
+      error: new Error(
+        "Cannot prove Other carrier complement from available named sibling carriers.",
+      ),
+    };
   }
 
-  if (params.excludeCarriers.length > 0) {
-    return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
+  // Delivery timing settled cleanly with no Other bucket.
+  // - 1..MAX_EXCLUDE_CARRIERS named delivery carriers: prove complement via server.
+  // - 0 or >MAX_EXCLUDE_CARRIERS valid named delivery carriers: delivery Other
+  //   is provably empty without truncating exclusions.
+  if (validated) {
+    return { status: "proven", excludeCarriers: validated };
   }
 
-  if (params.volumeError) {
-    return { status: "error", error: params.volumeError };
-  }
-
-  // Both ranking queries settled cleanly with zero named carriers: Other
-  // (named carriers only) is provably empty without issuing an unproven query.
   return { status: "expected_empty" };
 }
 
@@ -900,7 +1078,7 @@ export function buildShipmentRowsQueryInput(params: {
       params.excludeCarriers &&
       params.excludeCarriers.length > 0
     ) {
-      input.excludeCarriers = [...params.excludeCarriers].slice(0, 20);
+      input.excludeCarriers = [...params.excludeCarriers];
     }
   }
   if (params.exclusionReason) {

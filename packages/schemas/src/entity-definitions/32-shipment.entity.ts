@@ -1218,6 +1218,37 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Shipments",
+        shortLabel: "Shipments",
+        domain: "shipments",
+        description:
+          "Shipments by activity/delivery date, optionally grouped by carrier, status, or vendor.",
+        dateField: "activityDate",
+        value: "count",
+        defaultChart: "stacked_bar",
+        countNoun: ["shipment", "shipments"],
+        dimensions: [
+          { groupBy: "carrier", field: "carrierId", filterId: "carrierId" },
+          {
+            groupBy: "shipmentStatus",
+            field: "shipmentStatus",
+            filterId: "shipmentStatus",
+          },
+          {
+            groupBy: "vendor",
+            field: "merchantGroupId",
+            filterId: "merchantGroupId",
+          },
+        ],
+        filters: [{ key: "carrier", filterId: "carrierId" }],
+        supportsCompare: true,
+      },
+    ],
+  },
   extensions: {
     ports: {
       reports: true,

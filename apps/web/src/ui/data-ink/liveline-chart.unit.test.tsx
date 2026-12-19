@@ -202,14 +202,30 @@ describe("LivelineCard lifecycle and accessibility", () => {
     const slider = view.getByRole("slider", {
       name: "Token stream observations",
     });
+    const sliderDescId = slider.getAttribute("aria-describedby");
+    expect(sliderDescId).toBeTruthy();
+    const sliderDesc = document.getElementById(sliderDescId!);
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
     fireEvent.change(slider, { target: { value: "1" } });
     expect(slider.getAttribute("aria-valuetext")).toBe("t=105: 25ms");
+    expect(sliderDesc?.textContent).toBe("t=105: 25ms");
+    fireEvent.focus(slider);
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
+    fireEvent.blur(slider);
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
     fireEvent.keyDown(slider, { key: "Escape" });
-    expect(hovered).toEqual([{ time: 105, value: 25 }, null]);
+    expect(hovered).toEqual([
+      { time: 105, value: 25 },
+      { time: 105, value: 25 },
+      null,
+      null,
+    ]);
 
     const toggle = view.getByRole("button", { name: "Pause" });
     fireEvent.click(toggle);
     expect(pausedChanges).toEqual([true]);
+    fireEvent.focus(slider);
+    expect(sliderDesc).toHaveAttribute("aria-live", "polite");
     expect(card.getAttribute("data-streaming")).toBe("idle");
     expect(view.getByRole("button", { name: "Resume" })).toBeTruthy();
   });

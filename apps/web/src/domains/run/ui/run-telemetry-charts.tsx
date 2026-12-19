@@ -1,5 +1,6 @@
 import type { AiRunUsage } from "@cubby/schemas/ai";
-import { useMemo, useState } from "react";
+import { cn } from "cn";
+import { useId, useMemo, useState } from "react";
 
 import { TelemetryKey } from "~/domains/system/ui/telemetry-period-chart";
 import {
@@ -16,6 +17,7 @@ import {
   formatCount,
   formatPercent,
 } from "~/lib/number-format";
+import { ChartRange } from "~/ui/data-ink/chart-range";
 import { EChart } from "~/ui/data-ink/echarts";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
@@ -113,6 +115,7 @@ export function RunTelemetryCharts({
   onClear: () => void;
 }) {
   const tokens = useChartTokens();
+  const clockInputId = useId();
   const [internalPaused, setInternalPaused] = useState(false);
   const streamPaused = paused ?? internalPaused;
   const setStreamPaused = (next: boolean) => {
@@ -346,12 +349,15 @@ export function RunTelemetryCharts({
           Awaiting recorded context or operation timings.
         </p>
       )}
-      <label className={RUN_CLOCK_GRID}>
-        <span className="self-center text-2xs font-medium text-muted-foreground">
+      <div className={cn(RUN_CLOCK_GRID, "relative")}>
+        <label
+          htmlFor={clockInputId}
+          className="self-center text-2xs font-medium text-muted-foreground"
+        >
           Clock position
-        </span>
-        <input
-          type="range"
+        </label>
+        <ChartRange
+          id={clockInputId}
           aria-label="Clock position"
           min={0}
           max={CLOCK_STEPS}
@@ -373,7 +379,7 @@ export function RunTelemetryCharts({
         <span className="self-center text-right font-mono text-2xs text-muted-foreground">
           {formatDuration((samples[index]?.atMs ?? clock.end) - clock.start)}
         </span>
-      </label>
+      </div>
     </section>
   );
 }

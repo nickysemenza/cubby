@@ -1,9 +1,11 @@
+import type { RunHealth } from "@cubby/schemas/run-health";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 import * as echart from "~/ui/data-ink/echarts";
 
+import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { RunTelemetryCharts } from "./run-telemetry-charts";
 import { operationSamples, telemetrySamples } from "./run-telemetry-series";
 
@@ -130,5 +132,103 @@ describe("RunTelemetryCharts", () => {
     );
     expect(desc).toContain("T+");
     expect(desc).toContain("Context");
+
+    const clockSlider = screen.getByRole("slider", { name: "Clock position" });
+    expect(clockSlider.closest("label")).toBeNull();
+    const clockDescId = clockSlider.getAttribute("aria-describedby");
+    expect(clockDescId).toBeTruthy();
+    const clockDesc = document.getElementById(clockDescId!);
+    expect(clockDesc?.textContent).toBe(
+      clockSlider.getAttribute("aria-valuetext"),
+    );
+    expect(clockDesc).not.toHaveAttribute("aria-live");
+  });
+
+  it("exposes accessible descriptions on RunPhaseWaterfall lanes and only announces the focused lane", () => {
+    const health: RunHealth = {
+      verdict: "ended",
+      waitingOn: null,
+      heartbeatAgeS: null,
+      lastProgressAgeS: null,
+      lease: null,
+      nextWakeAt: null,
+      wakeSource: null,
+      lastTool: null,
+      stallReason: null,
+      lastWatchdogNudgeAt: null,
+      externalGate: null,
+      debug: { passes: [] },
+      cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
+      phases: [
+        {
+          phase: "fetch",
+          label: "Fetch",
+          startedAt: iso(0),
+          endedAt: iso(30_000),
+          durationMs: 30_000,
+          state: "completed",
+          waitCause: null,
+        },
+        {
+          phase: "review",
+          label: "Review",
+          startedAt: iso(30_000),
+          endedAt: iso(60_000),
+          durationMs: 30_000,
+          state: "completed",
+          waitCause: null,
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <RunPhaseWaterfall
+        health={health}
+        clock={clock}
+        now={clock.end}
+        waitUntil={null}
+        cursorMs={10_000}
+        onSelectTime={() => undefined}
+        onLockTime={() => undefined}
+      />,
+    );
+
+    const fetchSlider = screen.getByRole("slider", {
+      name: "Fetch timeline position",
+    });
+    const reviewSlider = screen.getByRole("slider", {
+      name: "Review timeline position",
+    });
+    const fetchDesc = document.getElementById(
+      fetchSlider.getAttribute("aria-describedby")!,
+    );
+    const reviewDesc = document.getElementById(
+      reviewSlider.getAttribute("aria-describedby")!,
+    );
+
+    expect(fetchDesc?.textContent).toBe("10.0s");
+    expect(reviewDesc?.textContent).toBe("10.0s");
+    expect(fetchDesc).not.toHaveAttribute("aria-live");
+    expect(reviewDesc).not.toHaveAttribute("aria-live");
+
+    fireEvent.focus(fetchSlider);
+    expect(fetchDesc).toHaveAttribute("aria-live", "polite");
+    expect(reviewDesc).not.toHaveAttribute("aria-live");
+
+    rerender(
+      <RunPhaseWaterfall
+        health={health}
+        clock={clock}
+        now={clock.end}
+        waitUntil={null}
+        cursorMs={25_000}
+        onSelectTime={() => undefined}
+        onLockTime={() => undefined}
+      />,
+    );
+    expect(fetchDesc?.textContent).toBe("25.0s");
+    expect(reviewDesc?.textContent).toBe("25.0s");
+    expect(fetchDesc).toHaveAttribute("aria-live", "polite");
+    expect(reviewDesc).not.toHaveAttribute("aria-live");
   });
 });

@@ -32,6 +32,7 @@ import {
   buildForgottenFavorites,
   buildMethodComparison,
   buildRankingEvolution,
+  rankingCoverageWarnings,
   computeSpearmanCorrelation,
   type RecipeCostFact,
   type RecipeMealPortionFact,
@@ -718,4 +719,21 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
     });
     expect(fullOutput.member.id).toBe(memberOne);
   });
+});
+
+it("only warns about empty recipe comparisons in recipe scope, once", () => {
+  const empty = { sessionCount: 0, windowSessionCount: 0 };
+  expect(
+    rankingCoverageWarnings(
+      "outing_sets:shows",
+      { sessionCount: 1, windowSessionCount: 1 },
+      0,
+    ),
+  ).toEqual([]);
+  expect(rankingCoverageWarnings("outing_sets:shows", empty, 0)).toEqual([
+    expect.stringContaining("pairwise comparisons"),
+  ]);
+  expect(rankingCoverageWarnings("recipes", empty, 0)).toEqual([
+    expect.stringContaining("recipe comparisons"),
+  ]);
 });

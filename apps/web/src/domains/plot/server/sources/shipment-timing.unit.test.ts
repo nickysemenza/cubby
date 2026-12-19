@@ -1,4 +1,7 @@
-import { plotShipmentRowsOutputSchema } from "@cubby/schemas/plot";
+import {
+  plotShipmentRowsOutputSchema,
+  SHIPMENT_TIMING_METRICS,
+} from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -1154,5 +1157,68 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
         pageSize: 25,
       }),
     ).toThrow(/excludeCarriers/i);
+  });
+
+  it("dispatches every SHIPMENT_TIMING_METRICS entry via the shared definition and warns on unknown metrics", async () => {
+    const facts = [
+      evaluateShipmentTiming(
+        makeShipment({
+          id: "timing-all-1",
+          purchaseDate: "2026-04-01",
+          observations: [
+            makeObs(
+              "ship1",
+              "vendor_shipped",
+              { kind: "date", value: "2026-04-02" },
+              "stated_event",
+            ),
+            makeObs(
+              "pos1",
+              "carrier_possession",
+              { kind: "instant", value: "2026-04-02T12:00:00Z" },
+              "stated_event",
+            ),
+            makeObs(
+              "del1",
+              "delivered",
+              { kind: "instant", value: "2026-04-04T12:00:00Z" },
+              "stated_event",
+            ),
+          ],
+        }),
+      ),
+    ];
+    const queryCache = new Map<string, Promise<unknown>>([
+      [
+        JSON.stringify(["shipment.timing", "2026-04-01", "2026-04-30", null]),
+        Promise.resolve(facts),
+      ],
+    ]);
+
+    for (const timing of SHIPMENT_TIMING_METRICS) {
+      const ctx = {
+        ...makePlotCtx(timing.id, {
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+        }),
+        queryCache,
+      };
+      const result = await runShipmentPlotSource(ctx);
+      expect(result.warnings).toEqual([]);
+      expect(result.series).toHaveLength(1);
+      expect(result.series[0]?.count).toBe(1);
+      expect(result.series[0]?.total).toBe(
+        timing.basis === "order" ? 3 : timing.basis === "notice" ? 2 : 48,
+      );
+    }
+
+    const unknownCtx = makePlotCtx(
+      "shipment.unsupported_metric" as PlotSourceContext["request"]["metric"],
+    );
+    const unknownResult = await runShipmentPlotSource(unknownCtx);
+    expect(unknownResult.series).toEqual([]);
+    expect(unknownResult.warnings).toEqual([
+      "Unsupported shipment metric: shipment.unsupported_metric.",
+    ]);
   });
 });

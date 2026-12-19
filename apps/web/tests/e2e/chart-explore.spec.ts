@@ -51,7 +51,8 @@ test("Explore starter switches presets, shows provenance, and resets cleanly", a
 
   // Switching starter in Focus mode resets the window to the preset default;
   // expand to All time so the 2024 synthetic cohort appears.
-  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect(search).toBeHidden();
+  await page.getByLabel("All", { exact: true }).click();
   await expect(page).toHaveURL(/from=all/);
   await expect(inspector).toContainText(dataset.vendors.carrierAlpha.name, {
     timeout: 15_000,
@@ -354,9 +355,14 @@ test("Explore supports keyboard chart scrubbing in dark theme at 1440px without 
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   await expect(scrubRange).toHaveAttribute("aria-valuetext", /locked/);
+  // Chromium can expose only the numeric range index as its platform value.
+  // The accessible description must still convey the actual selected period.
+  await expect(scrubRange).toHaveAccessibleDescription(/\d.*locked/);
 
   await page.keyboard.press("Escape");
   await expect(scrubRange).not.toHaveAttribute("aria-valuetext", /locked/);
+  await expect(scrubRange).toHaveAccessibleDescription(/\d/);
+  await expect(scrubRange).not.toHaveAccessibleDescription(/locked/);
 });
 
 test("Linked attendance report and event source survive reload and history navigation", async ({

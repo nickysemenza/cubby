@@ -133,6 +133,9 @@ describe("plot layout resolution", () => {
     });
     const negativeKeys = new Set(["awake"]);
     expect(canUseShareLayout([deep, awake], negativeKeys)).toBe(false);
+    expect(shareLayoutUnavailableReason([deep, awake], negativeKeys)).toContain(
+      "below zero",
+    );
     expect(resolveEffectiveLayout("donut", [deep, awake], negativeKeys)).toBe(
       "breakdown",
     );

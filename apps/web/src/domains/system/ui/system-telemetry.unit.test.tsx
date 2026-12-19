@@ -51,12 +51,19 @@ describe("System telemetry windows", () => {
     fireEvent.change(period, { target: { value: "0" } });
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 09:00 · No database operations recorded · partial",
+      "2026-07-30 09:00 · No database operations recorded · partial, locked",
     );
     fireEvent.change(period, { target: { value: "1" } });
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-30 10:00 · Operation p50 50ms, p95 90ms, p99 100ms · SQL active wall p50 5ms, p95 9ms, p99 10ms · 1 errors · 1 HTTP 429",
+      "2026-07-30 10:00 · Operation p50 50ms, p95 90ms, p99 100ms · SQL active wall p50 5ms, p95 9ms, p99 10ms · 1 errors · 1 HTTP 429, locked",
+    );
+    expect(period).toHaveAccessibleDescription(
+      period.getAttribute("aria-valuetext")!,
+    );
+    fireEvent.keyDown(period, { key: "Escape" });
+    expect(period).toHaveAccessibleDescription(
+      "2026-07-30 12:00 · No database operations recorded · partial",
     );
     expect(
       screen.getByText(/Route totals include HTTP 503 refusals/),
@@ -163,7 +170,7 @@ describe("System telemetry windows", () => {
     fireEvent.change(period, { target: { value: "2" } });
     expect(period).toHaveAttribute(
       "aria-valuetext",
-      "2026-07-03 · 0 OK · 2 Other outcomes · No measurable upstream latency",
+      "2026-07-03 · 0 OK · 2 Other outcomes · No measurable upstream latency, locked",
     );
     expect(time).toHaveAccessibleName(
       "Browser time by UTC day, 2026-07-03, 0ms",
@@ -222,7 +229,7 @@ describe("System telemetry windows", () => {
       expect(screen.getByText("2026-07-29 23:00 PT")).toBeVisible();
       expect(period).toHaveAttribute(
         "aria-valuetext",
-        "2026-07-29 23:00 PT · 0 daytime · 1 quiet interactive · 1 quiet routine",
+        "2026-07-29 23:00 PT · 0 daytime · 1 quiet interactive · 1 quiet routine, locked",
       );
     } finally {
       view.unmount();

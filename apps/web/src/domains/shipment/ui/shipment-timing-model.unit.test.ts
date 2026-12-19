@@ -33,13 +33,16 @@ import {
   hasShippingRowsScope,
   hasTimingSpecData,
   isNamedCarrierKey,
+  mergeHighlightIntoSearch,
   normalizeCarrierKey,
   OTHER_ACTIVITY_CARRIER_KEY,
   OTHER_CARRIER_KEY,
   OTHER_DELIVERY_CARRIER_KEY,
   parseShippingRowsParam,
+  resolveHighlightedOtherFilter,
   resolveOtherComplementState,
   resolveOtherExcludeCarriers,
+  resolveVolumeOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
   UNKNOWN_CARRIER_KEY,
@@ -425,11 +428,7 @@ describe("shipment-timing-model", () => {
       ],
     ]);
 
-    const excluded = resolveOtherExcludeCarriers(timingByCarrier, [
-      { key: testShortcode("vendor", "VND-AAA"), role: "named" },
-      { key: testShortcode("vendor", "VND-BBB"), role: "named" },
-      { key: OTHER_CARRIER_KEY, role: "other" },
-    ]);
+    const excluded = resolveOtherExcludeCarriers(timingByCarrier);
     expect(excluded).toEqual([testShortcode("vendor", "VND-AAA")]);
     expect(isNamedCarrierKey(testShortcode("vendor", "VND-AAA"))).toBe(true);
     expect(isNamedCarrierKey(OTHER_CARRIER_KEY)).toBe(false);
@@ -1293,10 +1292,8 @@ describe("shipment-timing-model", () => {
         appliedCarrier: null,
         excludeCarriers: [],
         timingSettled: false,
-        volumeSettled: false,
         timingHasOther: false,
         timingError: null,
-        volumeError: null,
       }),
     ).toEqual({ status: "not_applicable" });
 
@@ -1305,10 +1302,8 @@ describe("shipment-timing-model", () => {
         appliedCarrier: OTHER_CARRIER_KEY,
         excludeCarriers: [],
         timingSettled: false,
-        volumeSettled: false,
         timingHasOther: false,
         timingError: null,
-        volumeError: null,
       }),
     ).toEqual({ status: "pending" });
 
@@ -1317,10 +1312,8 @@ describe("shipment-timing-model", () => {
         appliedCarrier: OTHER_CARRIER_KEY,
         excludeCarriers: [carrierA],
         timingSettled: true,
-        volumeSettled: false,
         timingHasOther: true,
         timingError: null,
-        volumeError: null,
       }),
     ).toEqual({ status: "proven", excludeCarriers: [carrierA] });
 
@@ -1329,10 +1322,8 @@ describe("shipment-timing-model", () => {
         appliedCarrier: OTHER_CARRIER_KEY,
         excludeCarriers: [],
         timingSettled: true,
-        volumeSettled: true,
         timingHasOther: false,
         timingError: null,
-        volumeError: null,
       }),
     ).toEqual({ status: "expected_empty" });
 
@@ -1342,10 +1333,8 @@ describe("shipment-timing-model", () => {
         appliedCarrier: OTHER_CARRIER_KEY,
         excludeCarriers: [],
         timingSettled: false,
-        volumeSettled: true,
         timingHasOther: false,
         timingError: timingErr,
-        volumeError: null,
       }),
     ).toEqual({ status: "error", error: timingErr });
 
@@ -1360,10 +1349,8 @@ describe("shipment-timing-model", () => {
         excludeCarriers: all8,
         explicitExcludeCarriers: top7,
         timingSettled: true,
-        volumeSettled: true,
         timingHasOther: false,
         timingError: null,
-        volumeError: null,
       }),
     ).toEqual({ status: "proven", excludeCarriers: top7 });
 
@@ -1377,12 +1364,232 @@ describe("shipment-timing-model", () => {
           excludeCarriers: [top7[0]!, "not-a-shortcode"],
         }).excludeCarriers,
         timingSettled: true,
-        volumeSettled: true,
         timingHasOther: false,
         timingError: null,
-        volumeError: null,
       }).status,
     ).toBe("error");
+
+    // Malformed derived exclusions fail closed instead of inventing expected_empty
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA, "not-a-shortcode"],
+        timingSettled: true,
+        timingHasOther: false,
+        timingError: null,
+      }).status,
+    ).toBe("error");
+
+    // When exact-pivot delivery timing settled with >20 named carriers and NO
+    // Other bucket, delivery Other is provably empty (never truncated to 20).
+    const manyCarriers = Array.from({ length: 25 }, (_, i) =>
+      testShortcode("vendor", `VND-M${i + 1}`),
+    );
+    const makeTimingEntry = (
+      key: string,
+      role: CarrierTimingStats["role"] = "named",
+    ): CarrierTimingStats => ({
+      key,
+      label: key,
+      role,
+      p50: 3,
+      p90: 5,
+      sampleCount: 1,
+      cohortCount: 1,
+      coverageShare: 1,
+      exclusions: [],
+    });
+    const manyTimingMap = new Map<string, CarrierTimingStats>(
+      manyCarriers.map((key) => [key, makeTimingEntry(key)]),
+    );
+    expect(resolveOtherExcludeCarriers(manyTimingMap)).toEqual(manyCarriers);
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: manyCarriers,
+        timingSettled: true,
+        timingHasOther: false,
+        timingError: null,
+      }),
+    ).toEqual({ status: "expected_empty" });
+
+    // Divergent cohorts: >20 activity volume carriers never pollute delivery
+    // exclusions or falsely invent expected_empty when delivery has <=20 names.
+    const deliveryOnly3 = Array.from({ length: 3 }, (_, i) =>
+      testShortcode("vendor", `VND-D${i + 1}`),
+    );
+    const delivery3Map = new Map<string, CarrierTimingStats>(
+      deliveryOnly3.map((key) => [key, makeTimingEntry(key)]),
+    );
+    const volume25Data: PlotQueryOutput = {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      granularity: "month",
+      compare: "none",
+      compareRange: null,
+      buckets: [
+        {
+          key: "2026-04",
+          label: "Apr 2026",
+          start: "2026-04-01",
+          end: "2026-04-30",
+          isPartial: false,
+        },
+      ],
+      warnings: [],
+      series: [
+        ...manyCarriers.map((key) =>
+          makeSeries({
+            id: `vol:${key}`,
+            metric: "shipment.count",
+            label: key,
+            breakdownKey: key,
+            role: "named",
+            total: 2,
+          }),
+        ),
+        makeSeries({
+          id: "vol:other",
+          metric: "shipment.count",
+          label: "Other (2)",
+          breakdownKey: OTHER_CARRIER_KEY,
+          role: "other",
+          total: 3,
+        }),
+        makeSeries({
+          id: "vol:unknown",
+          metric: "shipment.count",
+          label: "Unknown",
+          breakdownKey: FILTER_NONE,
+          role: "unresolved",
+          total: 1,
+        }),
+      ],
+    };
+    expect(resolveOtherExcludeCarriers(delivery3Map)).toEqual(deliveryOnly3);
+    expect(resolveVolumeOtherExcludeCarriers(volume25Data)).toEqual(
+      manyCarriers,
+    );
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: resolveOtherExcludeCarriers(delivery3Map),
+        timingSettled: true,
+        timingHasOther: false,
+        timingError: null,
+      }),
+    ).toEqual({ status: "proven", excludeCarriers: deliveryOnly3 });
+
+    // When timing has Other with >20 named siblings, fail closed instead of
+    // silently truncating excludeCarriers at the server cap.
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: manyCarriers,
+        timingSettled: true,
+        timingHasOther: true,
+        timingError: null,
+      }).status,
+    ).toBe("error");
+
+    // Highlighting Other · activity preserves valid <=20 activity exclusions
+    // even when delivery timing has no Other bucket (!timingHasOther).
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        timingByCarrier: delivery3Map,
+        timingSettled: true,
+        volumeExcludeCarriers: top7,
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: true,
+      highlightExcludeCarriers: top7,
+      applyExcludeCarriers: top7,
+    });
+
+    // Highlighting Other · activity with >20 named activity carriers cannot be
+    // applied to plot.shipmentRows (never truncates or drops exclusions).
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        timingByCarrier: delivery3Map,
+        timingSettled: true,
+        volumeExcludeCarriers: manyCarriers,
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: false,
+      highlightExcludeCarriers: manyCarriers,
+      applyExcludeCarriers: [],
+    });
+
+    // Highlighting Other · delivery honors the server cap on delivery siblings.
+    const manyTimingWithOther = new Map<string, CarrierTimingStats>([
+      ...manyTimingMap.entries(),
+      [OTHER_CARRIER_KEY, makeTimingEntry(OTHER_CARRIER_KEY, "other")],
+    ]);
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+        timingByCarrier: manyTimingWithOther,
+        timingSettled: true,
+        volumeExcludeCarriers: top7,
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: false,
+      highlightExcludeCarriers: manyCarriers,
+      applyExcludeCarriers: [],
+    });
+
+    const delivery3WithOther = new Map<string, CarrierTimingStats>([
+      ...delivery3Map.entries(),
+      [OTHER_CARRIER_KEY, makeTimingEntry(OTHER_CARRIER_KEY, "other")],
+    ]);
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+        timingByCarrier: delivery3WithOther,
+        timingSettled: true,
+        volumeExcludeCarriers: manyCarriers,
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: true,
+      highlightExcludeCarriers: deliveryOnly3,
+      applyExcludeCarriers: [],
+    });
+
+    // Delivery-derived __other__ leaves applyExcludeCarriers empty so URL state
+    // stays dynamic across delivery-range changes while highlight matching keeps
+    // the current delivery siblings.
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_CARRIER_KEY,
+        timingByCarrier: delivery3Map,
+        timingSettled: true,
+        volumeExcludeCarriers: [],
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: true,
+      highlightExcludeCarriers: deliveryOnly3,
+      applyExcludeCarriers: [],
+    });
+    expect(
+      resolveHighlightedOtherFilter({
+        highlightedCarrier: OTHER_CARRIER_KEY,
+        timingByCarrier: manyTimingMap,
+        timingSettled: true,
+        volumeExcludeCarriers: [],
+        volumeSettled: true,
+      }),
+    ).toEqual({
+      canApply: true,
+      highlightExcludeCarriers: manyCarriers,
+      applyExcludeCarriers: [],
+    });
 
     const emptyOutput = buildEmptyShipmentRowsOutput({
       dateFrom: "2026-04-01",
@@ -1394,6 +1601,173 @@ describe("shipment-timing-model", () => {
     expect(plotShipmentRowsOutputSchema.parse(emptyOutput)).toEqual(
       emptyOutput,
     );
+  });
+
+  it("refuses partial date-only merges for unapplicable Other highlights and preserves explicit exclusions across delivery-only changes", () => {
+    const carrierA = testShortcode("vendor", "VND-ACTA");
+    const carrierB = testShortcode("vendor", "VND-ACTB");
+    const deliveryBounds = { from: "2026-03-01", to: "2026-03-31" };
+    const activityBounds = { from: "2026-03-01", to: "2026-03-31" };
+    const deliveryBucket = {
+      key: "2026-03-01..2026-03-15",
+      label: "Mar 1–15, 2026",
+      start: "2026-03-01",
+      end: "2026-03-15",
+      dateBasis: "delivery" as const,
+    };
+
+    // Unapplicable activity Other (>20 carriers) + delivery bucket must refuse
+    // partial date-only application instead of broadening to all carriers.
+    const baseSearch = { from: "2026-03-01", to: "2026-03-31", page: 2 };
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        canApplyOtherCarrier: false,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+        canApplyOtherCarrier: false,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+    // Activity Other with empty/malformed exclusions also fails closed.
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+
+    // Combined: activity Other (siblings [A]) + delivery bucket keeps [A].
+    const combined = mergeHighlightIntoSearch({
+      prev: { from: "2026-03-01", to: "2026-03-31" },
+      highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [carrierA],
+      highlightedBucket: deliveryBucket,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(combined).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA],
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
+
+    // Sequential: applying activity Other first, then delivery bucket alone,
+    // yields the exact same explicit exclusions [A] (never recomputing A,B).
+    const afterActivityOther = mergeHighlightIntoSearch({
+      prev: { from: "2026-03-01", to: "2026-03-31" },
+      highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [carrierA],
+      highlightedBucket: null,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(afterActivityOther).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA],
+      page: 1,
+    });
+    const sequential = mergeHighlightIntoSearch({
+      prev: afterActivityOther,
+      highlightedCarrier: null,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [],
+      highlightedBucket: deliveryBucket,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(sequential).toEqual(combined);
+
+    // Restored URL with explicit exclusions also preserves them across a
+    // delivery-only bucket merge.
+    const restoredUrlSearch = parseShipmentsInsightsSearch({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: `${carrierA},${carrierB}`,
+    });
+    expect(
+      mergeHighlightIntoSearch({
+        prev: restoredUrlSearch,
+        highlightedCarrier: null,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA, carrierB],
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
+
+    // Delivery-derived Other clears explicit URL exclusions so delivery-only
+    // changes continue recomputing fresh delivery complements.
+    const deliveryOther = mergeHighlightIntoSearch({
+      prev: afterActivityOther,
+      highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [],
+      highlightedBucket: null,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(deliveryOther).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: undefined,
+      page: 1,
+    });
+    expect(
+      mergeHighlightIntoSearch({
+        prev: deliveryOther,
+        highlightedCarrier: null,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: undefined,
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
   });
 
   it("fails closed on unproven Other in plot.shipmentRows schema and direct MCP inputs without blocking valid states", () => {

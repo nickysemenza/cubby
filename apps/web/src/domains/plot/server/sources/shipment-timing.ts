@@ -1,4 +1,8 @@
-import type { PlotSeriesOut } from "@cubby/schemas/plot";
+import type {
+  PlotSeriesOut,
+  ShipmentTimingBasis,
+  ShipmentTimingMetric,
+} from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import type { ShipmentPurpose } from "@cubby/schemas/shipment-fields";
 
@@ -15,7 +19,7 @@ import { plotSeries, round2, type PlotSourceContext } from "../types";
 export const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
 export const UNKNOWN_CARRIER_LABEL = "Unknown carrier";
 
-export type ShipmentTimingBasis = "order" | "notice" | "carrier";
+export type { ShipmentTimingBasis };
 
 export type ShipmentTimingExclusionReason =
   | "missing_purchase_link"
@@ -31,32 +35,6 @@ export type ShipmentTimingExclusionReason =
   | "conflicting_possession_time"
   | "coarse_possession_time"
   | "negative_duration";
-
-export type ShipmentTimingBasisInfo = {
-  basis: ShipmentTimingBasis;
-  quantile: 0.5 | 0.9;
-};
-
-export function parseTimingMetric(
-  metric: string,
-): ShipmentTimingBasisInfo | null {
-  switch (metric) {
-    case "shipment.order_to_delivery_p50_days":
-      return { basis: "order", quantile: 0.5 };
-    case "shipment.order_to_delivery_p90_days":
-      return { basis: "order", quantile: 0.9 };
-    case "shipment.notice_to_delivery_p50_days":
-      return { basis: "notice", quantile: 0.5 };
-    case "shipment.notice_to_delivery_p90_days":
-      return { basis: "notice", quantile: 0.9 };
-    case "shipment.transit_p50_hours":
-      return { basis: "carrier", quantile: 0.5 };
-    case "shipment.transit_p90_hours":
-      return { basis: "carrier", quantile: 0.9 };
-    default:
-      return null;
-  }
-}
 
 export interface ShipmentTimingObservationRecord {
   id: string;
@@ -702,7 +680,7 @@ export function buildShipmentTimingSeries(
   ctx: PlotSourceContext,
   facts: readonly EvaluatedShipmentTiming[],
   basis: ShipmentTimingBasis,
-  quantile: 0.5 | 0.9,
+  quantile: ShipmentTimingMetric["quantile"],
 ): PlotSeriesOut[] {
   const bucketCount = ctx.spine.buckets.length;
   const overall = createAccumulator(bucketCount);

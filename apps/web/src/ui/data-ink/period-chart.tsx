@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 
 import { silentAxisTooltip, useChartTokens } from "~/lib/chart-theme";
 
+import { ChartRange } from "./chart-range";
 import { EChart, type EChartProps } from "./echarts";
 import { useSeriesCursor } from "./series-cursor";
 
@@ -68,14 +69,13 @@ export function PeriodChart({
           }}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-x-2 text-xs tabular-nums">
-        <input
-          type="range"
+      <div className="relative flex flex-wrap items-center gap-x-2 text-xs tabular-nums">
+        <ChartRange
           min={0}
           max={periods.length - 1}
           value={index}
           aria-label={ariaLabel + " period"}
-          aria-valuetext={text}
+          aria-valuetext={locked ? `${text}, locked` : text}
           className="min-h-6 w-20 shrink-0 cursor-pointer accent-current pointer-coarse:min-h-11"
           onChange={(event) => {
             const key = periods[event.currentTarget.valueAsNumber];

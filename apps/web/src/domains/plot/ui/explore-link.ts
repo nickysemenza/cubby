@@ -7,6 +7,7 @@ import {
   decodeStarterUrlState,
   encodeStarterUrlState,
   plotCompareModeSchema,
+  plotDateBasisSchema,
   plotFormulaRequestSchema,
   plotGranularitySchema,
   plotLayoutModeSchema,
@@ -62,14 +63,7 @@ export const EXPLORE_GRANULARITY_LABELS: Record<PlotGranularity, string> = {
   month: "Month",
 };
 
-export type ExploreDateBasis =
-  | "expense"
-  | "shipment_activity"
-  | "shipment_delivery"
-  | "health_day"
-  | "coaching_day"
-  | "ai_usage"
-  | "entity_record";
+export type ExploreDateBasis = z.infer<typeof plotDateBasisSchema>;
 
 export interface ExplorePanelState {
   id: string;
@@ -377,8 +371,8 @@ function isValidPlainDate(value: string): boolean {
   );
 }
 
-function isHealthRestrictedMetric(metric: string): boolean {
-  return metric.startsWith("health.") || metric.startsWith("coaching.");
+function isHealthRestrictedMetric(metric: PlotMetricId): boolean {
+  return PLOT_METRIC_BY_ID.get(metric)?.requiresHealthAccess === true;
 }
 
 function normalizeExplicitSeriesKey(raw: unknown): string | undefined {
@@ -603,15 +597,7 @@ const serializedFilterSchema = z.object({
     .object({
       from: z.string(),
       to: z.string(),
-      basis: z.enum([
-        "expense",
-        "shipment_activity",
-        "shipment_delivery",
-        "health_day",
-        "coaching_day",
-        "ai_usage",
-        "entity_record",
-      ]),
+      basis: plotDateBasisSchema,
       label: z.string().min(1).max(80),
     })
     .optional(),

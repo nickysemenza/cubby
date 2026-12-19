@@ -398,6 +398,13 @@ describe("EChartClient rendering lifecycle", () => {
 
     const slider = view.getByRole("slider", { name: "Quarterly totals" });
     expect(slider.getAttribute("aria-valuetext")).toBe("Q2 value");
+    const sliderDescId = slider.getAttribute("aria-describedby");
+    expect(sliderDescId).toBeTruthy();
+    const sliderDesc = document.getElementById(sliderDescId!);
+    expect(sliderDesc?.textContent).toBe("Q2 value");
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
+    fireEvent.focus(slider);
+    expect(sliderDesc).toHaveAttribute("aria-live", "polite");
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     fireEvent.keyDown(slider, { key: "Home" });
     fireEvent.keyDown(slider, { key: "Enter" });
@@ -407,7 +414,7 @@ describe("EChartClient rendering lifecycle", () => {
     expect(cleared).toBe(1);
   });
 
-  it("keeps common canvas charts synchronous and loads specialist modules on demand before setOption without reinit", async () => {
+  it("keeps common canvas charts synchronous and recreates an existing instance once when upgrading to a newly registered specialist", async () => {
     const specialists = createControllableSpecialistLoader();
     const lineOption = {
       xAxis: { type: "category", data: ["Jan", "Feb"] },
@@ -435,11 +442,12 @@ describe("EChartClient rendering lifecycle", () => {
     // Common chart: synchronous init + setOption, zero specialist loads.
     expect(initCalls).toHaveLength(1);
     expect(specialists.loadCalls).toEqual([]);
-    const chart = instances[0]!;
-    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    const initialChart = instances[0]!;
+    expect(initialChart.setOption).toHaveBeenCalledTimes(1);
 
-    // Switch to heatmap + visualMap: waits for specialist load before setOption, no reinit.
-    chart.setOption.mockClear();
+    // Switch to heatmap + visualMap: waits for specialist load before replacing the
+    // stale Scheduler instance, then applies once.
+    initialChart.setOption.mockClear();
     view.rerender(
       <EChartClient
         initChart={initChart}
@@ -449,7 +457,8 @@ describe("EChartClient rendering lifecycle", () => {
       />,
     );
     expect(initCalls).toHaveLength(1);
-    expect(chart.setOption).not.toHaveBeenCalled();
+    expect(initialChart.dispose).not.toHaveBeenCalled();
+    expect(initialChart.setOption).not.toHaveBeenCalled();
     expect(specialists.loadCalls).toHaveLength(1);
     expect([...specialists.loadCalls[0]!].sort()).toEqual([
       "heatmap",
@@ -461,14 +470,16 @@ describe("EChartClient rendering lifecycle", () => {
       specialists.resolve("visualMap");
     });
 
-    expect(initCalls).toHaveLength(1);
-    expect(chart.setOption).toHaveBeenCalledTimes(1);
-    expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
+    expect(initialChart.dispose).toHaveBeenCalledTimes(1);
+    expect(initCalls).toHaveLength(2);
+    const upgradedChart = instances[1]!;
+    expect(upgradedChart.setOption).toHaveBeenCalledTimes(1);
+    expect(upgradedChart.setOption.mock.calls[0]![0]).toMatchObject({
       series: [{ type: "heatmap" }],
     });
 
-    // Subsequent heatmap update is synchronous with no additional specialist load.
-    chart.setOption.mockClear();
+    // Subsequent heatmap update is synchronous with no additional specialist load or reinit.
+    upgradedChart.setOption.mockClear();
     view.rerender(
       <EChartClient
         initChart={initChart}
@@ -477,9 +488,9 @@ describe("EChartClient rendering lifecycle", () => {
         ariaLabel="Matrix"
       />,
     );
-    expect(initCalls).toHaveLength(1);
+    expect(initCalls).toHaveLength(2);
     expect(specialists.loadCalls).toHaveLength(1);
-    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    expect(upgradedChart.setOption).toHaveBeenCalledTimes(1);
   });
 
   it("loads the SVG renderer specialist before initChart without reinitializing", async () => {
@@ -513,7 +524,7 @@ describe("EChartClient rendering lifecycle", () => {
     expect(instances[0]!.setOption).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves offscreen deferral and visibility pausing while loading specialists", async () => {
+  it("preserves offscreen deferral and visibility pausing while loading specialists before initChart", async () => {
     const io = createIntersectionObserverMock();
     vi.stubGlobal("IntersectionObserver", io.FakeIntersectionObserver);
     const specialists = createControllableSpecialistLoader();
@@ -534,12 +545,11 @@ describe("EChartClient rendering lifecycle", () => {
     expect(initCalls).toHaveLength(0);
     expect(specialists.loadCalls).toEqual([]);
 
-    // Enters viewport: initializes canvas chart and begins boxplot load.
+    // Enters viewport: begins boxplot load before calling initChart so the
+    // ECharts Scheduler snapshots boxplot's layout handler on first init.
     io.trigger(true);
-    expect(initCalls).toHaveLength(1);
+    expect(initCalls).toHaveLength(0);
     expect(specialists.loadCalls).toEqual([["boxplot"]]);
-    const chart = instances[0]!;
-    expect(chart.setOption).not.toHaveBeenCalled();
 
     // Document becomes hidden before boxplot finishes loading.
     Object.defineProperty(document, "visibilityState", {
@@ -553,10 +563,10 @@ describe("EChartClient rendering lifecycle", () => {
     await act(async () => {
       specialists.resolve("boxplot");
     });
-    // Must not call setOption while hidden.
-    expect(chart.setOption).not.toHaveBeenCalled();
+    // Must not initChart or call setOption while hidden.
+    expect(initCalls).toHaveLength(0);
 
-    // Tab becomes visible again: flushes synchronously with already-loaded specialist, no reinit.
+    // Tab becomes visible again: mounts once synchronously with already-loaded specialist.
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "visible",
@@ -565,6 +575,7 @@ describe("EChartClient rendering lifecycle", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(initCalls).toHaveLength(1);
+    const chart = instances[0]!;
     expect(chart.setOption).toHaveBeenCalledTimes(1);
     expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
       series: [{ type: "boxplot" }],
@@ -591,8 +602,7 @@ describe("EChartClient rendering lifecycle", () => {
         ariaLabel="Race chart"
       />,
     );
-    const chart = instances[0]!;
-    expect(chart.setOption).not.toHaveBeenCalled();
+    expect(initCalls).toHaveLength(0);
 
     // Switch to boxplot while heatmap is still pending.
     view.rerender(
@@ -604,10 +614,12 @@ describe("EChartClient rendering lifecycle", () => {
       />,
     );
 
-    // Boxplot resolves first -> renders boxplot.
+    // Boxplot resolves first -> initializes once and renders boxplot.
     await act(async () => {
       specialists.resolve("boxplot");
     });
+    expect(initCalls).toHaveLength(1);
+    const chart = instances[0]!;
     expect(chart.setOption).toHaveBeenCalledTimes(1);
     expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
       series: [{ type: "boxplot" }],
@@ -617,6 +629,7 @@ describe("EChartClient rendering lifecycle", () => {
     await act(async () => {
       specialists.resolve("heatmap");
     });
+    expect(initCalls).toHaveLength(1);
     expect(chart.setOption).toHaveBeenCalledTimes(1);
 
     // Switch to another unloaded specialist (sankey), then immediately to common line.
@@ -642,7 +655,8 @@ describe("EChartClient rendering lifecycle", () => {
         ariaLabel="Race chart"
       />,
     );
-    // Common line renders synchronously.
+    // Common line renders synchronously on the same instance without reinit.
+    expect(initCalls).toHaveLength(1);
     expect(chart.setOption).toHaveBeenCalledTimes(1);
     expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
       series: [{ type: "line" }],
@@ -652,9 +666,10 @@ describe("EChartClient rendering lifecycle", () => {
     await act(async () => {
       specialists.resolve("sankey");
     });
+    expect(initCalls).toHaveLength(1);
     expect(chart.setOption).toHaveBeenCalledTimes(1);
 
-    // Unmount while a new specialist (treemap) is in flight -> no throw, no setOption.
+    // Unmount while a new specialist (treemap) is in flight -> no throw, no reinit, no setOption.
     const treemapOption = {
       series: [{ type: "treemap", data: [] }],
     };
@@ -671,7 +686,83 @@ describe("EChartClient rendering lifecycle", () => {
     await act(async () => {
       specialists.resolve("treemap");
     });
+    expect(initCalls).toHaveLength(1);
     expect(chart.setOption).not.toHaveBeenCalled();
+  });
+
+  it("recreates a pre-existing instance when a sibling registered a specialist after its init and applies latest cursorLocked after async load", async () => {
+    const specialists = createControllableSpecialistLoader();
+    const lineOption = {
+      series: [{ type: "line", data: [1, 2] }],
+    };
+    const pieOption = {
+      series: [{ type: "pie", data: [{ name: "A", value: 1 }] }],
+    };
+
+    const view = render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={lineOption}
+        ariaLabel="Shared loader chart"
+        cursorLocked={false}
+      />,
+    );
+    expect(initCalls).toHaveLength(1);
+    const first = instances[0]!;
+
+    // Simulate another chart loading `pie` after this chart was initialized.
+    const siblingLoad = specialists.loader.load(["pie"]);
+    await act(async () => {
+      specialists.resolve("pie");
+      await siblingLoad;
+    });
+
+    // Now this chart switches to `pie`: already globally loaded, but NOT present
+    // when `first` was initialized, so it must recreate once.
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={pieOption}
+        ariaLabel="Shared loader chart"
+        cursorLocked={false}
+      />,
+    );
+    expect(first.dispose).toHaveBeenCalledTimes(1);
+    expect(initCalls).toHaveLength(2);
+    expect(instances[1]!.setOption).toHaveBeenCalledTimes(1);
+
+    // Cold specialist chart that toggles cursorLocked while loading applies the latest lock state.
+    const sankeyOption = {
+      series: [{ type: "sankey", data: [], links: [] }],
+    };
+    const coldView = render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={sankeyOption}
+        ariaLabel="Cold locked chart"
+        cursorLocked={false}
+      />,
+    );
+    expect(initCalls).toHaveLength(2);
+    coldView.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={sankeyOption}
+        ariaLabel="Cold locked chart"
+        cursorLocked={true}
+      />,
+    );
+    await act(async () => {
+      specialists.resolve("sankey");
+    });
+    expect(initCalls).toHaveLength(3);
+    expect(instances[2]!.setOption.mock.calls[0]![0]).toMatchObject({
+      axisPointer: { triggerOn: "none" },
+    });
   });
 
   it("renders an accessible fallback when a specialist fails to load and recovers cleanly without reinit", async () => {

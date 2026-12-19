@@ -40,7 +40,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { RankingHowCalculated } from "./how-calculated";
+import { CalculationDisclosure } from "../calculation-disclosure";
 
 type FoodSortKey =
   | "rank"
@@ -570,7 +570,7 @@ export function FoodFavoritesView({
         </Stack>
       </Panel>
 
-      <RankingHowCalculated
+      <CalculationDisclosure
         entries={[
           {
             term: "Preference scale",

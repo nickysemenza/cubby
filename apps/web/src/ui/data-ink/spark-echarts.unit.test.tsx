@@ -13,8 +13,9 @@ import {
 const PERIODS = ["2026-01", "2026-02", "2026-03"];
 
 type ChartProps = {
-  option: unknown;
+  option: { aria?: { enabled?: boolean } };
   renderer?: string;
+  ariaLabel?: string;
   activeBucketIndex?: number | null;
 };
 
@@ -45,6 +46,13 @@ describe("ECharts micro-charts", () => {
     expect(lastOptions(spy).every((props) => props.renderer === "svg")).toBe(
       true,
     );
+    expect(lastOptions(spy).map((props) => props.ariaLabel)).toEqual([
+      "Synthetic bars",
+      "Synthetic line",
+    ]);
+    expect(
+      lastOptions(spy).every((props) => props.option.aria?.enabled === false),
+    ).toBe(true);
     const bars = screen.getByRole("button", { name: /^Synthetic bars, / });
     fireEvent.keyDown(bars, { key: "Home" });
     const line = screen.getByRole("button", { name: /^Synthetic line, / });
@@ -63,7 +71,7 @@ describe("ECharts micro-charts", () => {
   });
 
   it("stay decorative without periods and label bullets and range pills as images", () => {
-    vi.spyOn(echart, "EChart").mockImplementation(() => <span />);
+    const spy = vi.spyOn(echart, "EChart").mockImplementation(() => <span />);
     render(
       <>
         <EChartSparkLine values={[1, 2]} label="Decorative" />
@@ -87,5 +95,13 @@ describe("ECharts micro-charts", () => {
     expect(screen.getByText("Synthetic pace")).toBeTruthy();
     const pill = screen.getByText("Synthetic range").parentElement;
     expect(pill?.querySelector("[data-outside]")).not.toBeNull();
+    expect(lastOptions(spy).map((props) => props.ariaLabel)).toEqual([
+      "Decorative",
+      "Synthetic pace",
+      "Synthetic range",
+    ]);
+    expect(
+      lastOptions(spy).every((props) => props.option.aria?.enabled === false),
+    ).toBe(true);
   });
 });

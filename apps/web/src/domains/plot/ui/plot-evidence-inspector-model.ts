@@ -3,6 +3,8 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   plotExpenseRowsFiltersSchema,
+  SHIPMENT_TIMING_METRIC_BY_ID,
+  PLOT_METRIC_BY_ID,
   type ExpensePlotDimension,
   type ExpensePlotMetricId,
   type PlotBucket,
@@ -16,6 +18,7 @@ import {
   type PlotSeriesRequest,
   type PlotShipmentRowsInput,
 } from "@cubby/schemas/plot";
+import { shortcodeSchema } from "@cubby/schemas/values/shortcode";
 import { humanize } from "@cubby/schemas/values/text-case";
 
 import { kgToLb } from "~/lib/body-weight";
@@ -507,19 +510,7 @@ export function extractCoachingEvidenceObservation(
 function resolveShipmentTimingBasis(
   metric: PlotMetricId,
 ): ShipmentTimingBasis | null {
-  switch (metric) {
-    case "shipment.order_to_delivery_p50_days":
-    case "shipment.order_to_delivery_p90_days":
-      return "order";
-    case "shipment.notice_to_delivery_p50_days":
-    case "shipment.notice_to_delivery_p90_days":
-      return "notice";
-    case "shipment.transit_p50_hours":
-    case "shipment.transit_p90_hours":
-      return "carrier";
-    default:
-      return null;
-  }
+  return SHIPMENT_TIMING_METRIC_BY_ID.get(metric)?.basis ?? null;
 }
 
 /**
@@ -981,13 +972,11 @@ function describeUnavailableDrillReason(series: PlotSeriesOut): string {
   if (series.role === "other") {
     return "Other combines the remaining groups outside the top N. A generic list filter cannot express an exact complement — select a named group or the total series to open matching records.";
   }
-  if (
-    series.metric.startsWith("health.") ||
-    series.metric.startsWith("coaching.")
-  ) {
+  const descriptor = PLOT_METRIC_BY_ID.get(series.metric);
+  if (descriptor?.requiresHealthAccess) {
     return "This measure is computed from synced health or coaching readings, so there is no browsable record list behind it.";
   }
-  if (series.metric.startsWith("ai.")) {
+  if (descriptor?.source === "ai") {
     return "This measure aggregates model usage telemetry and does not map to a single entity list.";
   }
   return "This slice cannot be expressed as a single filtered entity list. Select a named group or narrow the breakdown to inspect records.";
@@ -1288,36 +1277,23 @@ export function describeActiveScopeChips(
               ? `Other (excludes ${count} ${count === 1 ? "group" : "groups"})`
               : "Other",
         });
-      } else if (
-        seg.dimension === "spendingCategory" &&
-        !seg.key.startsWith("__")
-      ) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "spendingCategory", id: seg.key },
-        });
-      } else if (seg.dimension === "vendor" && !seg.key.startsWith("__")) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "vendor", id: seg.key },
-        });
-      } else if (seg.dimension === "project" && !seg.key.startsWith("__")) {
-        chips.push({
-          key: `path:${seg.dimension}:${seg.key}`,
-          label,
-          value: seg.label,
-          entityRef: { entity: "project", id: seg.key },
-        });
       } else {
-        chips.push({
+        const chip: EvidenceScopeChip = {
           key: `path:${seg.dimension}:${seg.key}`,
           label,
           value: seg.label,
-        });
+        };
+        const entity = seg.dimension;
+        if (
+          entity === "spendingCategory" ||
+          entity === "vendor" ||
+          entity === "project"
+        ) {
+          // Group keys can also be synthetic labels such as "unclassified".
+          const id = shortcodeSchema(entity).safeParse(seg.key);
+          if (id.success) chip.entityRef = { entity, id: id.data };
+        }
+        chips.push(chip);
       }
     }
   } else if (plan.kind === "shipment_rows") {
