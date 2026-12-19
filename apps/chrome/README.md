@@ -67,6 +67,9 @@ prior successes. Either date bound on an account is inclusive and excludes
 undated purchases. Setting a date also detaches the current page in the
 extension. On eligible pages, **Attach this page** supplies current page
 evidence and starts checked. Clear it to start without that attachment.
+On a shared store platform, attaching the exact store history lets Pi
+see the same paired order links as a direct read of that history.
+Links to another store on the platform do not qualify.
 Select **Use included credits and plan only** to prevent paid fallback for
 this reconciliation. Cubby skips the separate AI summary for these Runs.
 Identical requests join the active Run. The popup and side panel show the
@@ -283,7 +286,7 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
-  **Order rows with Pi links** compares `linkedOrderCount` with
+  For a direct read of the current URL, **Order rows with Pi links** compares `linkedOrderCount` with
   `visibleOrderCount`. It counts distinct rows that retain a navigation
   reference after filtering and the link limit, including orders whose
   detail URL uses a different identifier. It does not verify the buyer.

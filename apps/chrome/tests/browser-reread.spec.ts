@@ -1,4 +1,11 @@
-import { connect, fireAlarm, launch, quiet, type Harness } from "./harness.ts";
+import {
+  connect,
+  fireAlarm,
+  launch,
+  quiet,
+  visit,
+  type Harness,
+} from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
@@ -1494,7 +1501,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
         claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
       });
     }
-    await connect(harness);
+    const popup = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(2);
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing history");
@@ -1513,6 +1520,34 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       throw new Error("Missing unscoped history");
     expect(unscopedResult.observation.links).toEqual([]);
     expect(unscopedResult.observation.visibleOrders).toBeUndefined();
+
+    await visit(harness, url);
+    const attach = (requested: string) =>
+      popup.evaluate(
+        async ({ url, requested }) => {
+          const tab = (await chrome.tabs.query({})).find(
+            (item) => item.url === url,
+          );
+          if (!tab?.id) throw new Error("Missing history tab");
+          return chrome.runtime.sendMessage({
+            type: "investigate",
+            targetKind: "vendor_account",
+            shortcode: "VACCT-2ABC",
+            targetLabel: "Synthetic shop",
+            tabId: tab.id,
+            url: requested,
+          });
+        },
+        { url, requested },
+      );
+    await attach(unscopedUrl);
+    expect(mock.investigations).toHaveLength(1);
+    expect(mock.investigations[0]?.initialObservation).toBeUndefined();
+    await attach(url);
+    expect(mock.investigations).toHaveLength(2);
+    const seed = mock.investigations[1]?.initialObservation;
+    expect(seed?.links).toEqual(result.observation.links);
+    expect(seed?.visibleOrders).toEqual(result.observation.visibleOrders);
   } finally {
     await harness.cleanup();
   }
