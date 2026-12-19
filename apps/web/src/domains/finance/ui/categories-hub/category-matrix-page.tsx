@@ -398,17 +398,26 @@ function CategoryMatrixWorkspace() {
             }
 
             const amountLabel = formatCurrency(metric.netCents / 100, 0);
+            const hasDiverged = metric.divergedCount > 0;
+            const hasUnmapped = metric.unmappedCount > 0;
             const tone = col.data.isUncategorized
               ? "destructive"
-              : isMapped
-                ? "positive"
-                : "warning";
+              : hasDiverged || hasUnmapped
+                ? "warning"
+                : "positive";
+            const statusDetail = col.data.isUncategorized
+              ? "unclassified"
+              : hasDiverged
+                ? `${formatCount(metric.divergedCount)} override configured mapping`
+                : hasUnmapped
+                  ? `${formatCount(metric.unmappedCount)} from unmapped item categories`
+                  : "matches configured mapping";
 
             return {
               content: amountLabel,
               tone,
-              title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses)`,
-              ariaLabel: `${row.data.name} in ${col.data.name}: ${amountLabel}, ${isMapped ? "matches configured mapping" : col.data.isUncategorized ? "unclassified" : "spend override"}`,
+              title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${statusDetail})`,
+              ariaLabel: `${row.data.name} in ${col.data.name}: ${amountLabel}, ${statusDetail}`,
             };
           }}
           selection={selection}
