@@ -318,7 +318,7 @@ function serve(overview: SourcesOverview) {
         data: {
           selectedFields: party
             ? ["name"]
-            : ["displayName", "expenseTotal", "orderId"],
+            : ["displayCover", "displayName", "expenseTotal", "orderId"],
           items: party
             ? [{ id: "LPY-2345", name: "Fixture buyer", fields: {} }]
             : [
@@ -326,6 +326,7 @@ function serve(overview: SourcesOverview) {
                   id: "PUR-AAAA",
                   displayName: "Fixture Hardware · May 1",
                   orderId: null,
+                  displayCover: { image: null, count: 0, coverMode: "auto" },
                   fields: {},
                 },
               ],
