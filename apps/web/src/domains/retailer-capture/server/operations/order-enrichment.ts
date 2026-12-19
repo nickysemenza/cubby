@@ -23,8 +23,15 @@ import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import { sameStoreOrigin } from "../policy/domain-scope";
 import { pairMutuallyUnique } from "../policy/pair-lines";
+import {
+  matchesProductTitles,
+  titleEvidenceTokenSet,
+} from "../policy/repair-title-proof";
 import type { CaptureMember } from "../repo/grants";
-import { recordProductEvidence } from "../repo/product-evidence";
+import {
+  listingSkuConflict,
+  recordProductEvidence,
+} from "../repo/product-evidence";
 import {
   titlesMatch,
   type ClipPurchase,
@@ -35,7 +42,8 @@ type OrderLine = {
   expenseId: string;
   name: string;
   cost: bigint | null;
-  lineKind: string;
+  lineKind: typeof expense.$inferSelect.lineKind;
+  productName: string | null;
   productQuantity: number | null;
   productId: string | null;
   productShortcode: string | null;
@@ -98,6 +106,45 @@ function pairLines(
   );
 }
 
+// A shared listing or a previous Expense assignment can point at another
+// variant. Require the same order, line and catalog names for both paths.
+export async function matchesOrderVariant(
+  tx: Database,
+  member: CaptureMember,
+  productId: ProductId,
+  input: {
+    name: string;
+    rowTitle: string;
+    url: string | null;
+    sku: string | null;
+    vendorId: VendorId;
+  },
+) {
+  const [current] = await repositoryQueries(tx)
+    .select({ name: product.name })
+    .from(product)
+    .where(and(eq(product.id, productId), isNull(product.deletedAt)))
+    .for("share");
+  if (
+    !current ||
+    !matchesProductTitles(titleEvidenceTokenSet(input.rowTitle), [
+      input.name,
+      current.name,
+    ])
+  )
+    return false;
+  return (
+    !input.url ||
+    !input.sku ||
+    !(await listingSkuConflict(tx, member, {
+      productId,
+      vendorId: input.vendorId,
+      url: input.url,
+      sku: input.sku,
+    }))
+  );
+}
+
 /**
  * Enrich an itemized Purchase from browser-observed rows: each row paired to
  * exactly one existing line gives that line's Product a literal listing URL
@@ -125,6 +172,7 @@ export async function enrichOrderLines(
       productShortcode: string,
       uploadId: ImageShortcode,
       sourcePageUrl: string,
+      stillMatches: (tx: Database) => Promise<boolean>,
     ): Promise<ImageShortcode>;
     /**
      * Resolve an existing Product or create one and link `Expense.productId`
@@ -165,6 +213,7 @@ export async function enrichOrderLines(
       productQuantity: expense.productQuantity,
       productId: expense.productId,
       productShortcode: product.shortcode,
+      productName: product.name,
       hasCover: productHasDisplayableImageSql(sql.raw('"Expense"."productId"')),
     })
     .from(expense)
@@ -188,6 +237,7 @@ export async function enrichOrderLines(
     productQuantity: row.productQuantity,
     productId: row.productShortcode ? (row.productId as string | null) : null,
     productShortcode: row.productShortcode,
+    productName: row.productName,
     hasCover: !!row.hasCover,
   }));
   const { pairs, ambiguous, unmatched } = pairLines(input.lines, lines);
@@ -219,6 +269,16 @@ export async function enrichOrderLines(
       row.stagedMediaKey && row.imageUrl && verifiedPageUrl(row.imageUrl)
         ? row.stagedMediaKey
         : null;
+    if (
+      line.productName !== null &&
+      !matchesProductTitles(titleEvidenceTokenSet(row.title), [
+        line.name,
+        line.productName,
+      ])
+    ) {
+      extraAmbiguous++;
+      continue;
+    }
     let resolvedProductId: ProductId | null =
       line.productId && line.productShortcode
         ? parseEntityId("product", line.productId)
@@ -267,19 +327,55 @@ export async function enrichOrderLines(
       }
     }
 
-    productIds.add(resolvedProductId);
-    if (
-      storeUrl &&
-      (await deps.fenced((tx) =>
-        recordProductEvidence(tx, member, {
+    const productId = resolvedProductId;
+    const stillMatches = async (tx: Database) => {
+      const [current] = await repositoryQueries(tx)
+        .select({ cost: expense.cost })
+        .from(expense)
+        .where(
+          and(
+            eq(expense.id, parseEntityId("expense", line.expenseId)),
+            eq(
+              expense.purchaseId,
+              parseEntityId("purchase", input.purchase.id),
+            ),
+            eq(expense.productId, productId),
+            eq(expense.name, line.name),
+            eq(expense.lineKind, line.lineKind),
+            eq(expense.lineBasis, "item_line"),
+            isNull(expense.deletedAt),
+          ),
+        )
+        .for("share");
+      return (
+        !!current &&
+        current.cost === line.cost &&
+        matchesOrderVariant(tx, member, productId, {
+          name: line.name,
+          rowTitle: row.title,
           vendorId: input.vendor.vendorId,
-          productId: resolvedProductId,
           url: storeUrl,
           sku: row.sku ?? null,
-        }),
-      ))
-    )
-      enriched.add(resolvedProductId);
+        })
+      );
+    };
+    const saved = storeUrl
+      ? await deps.fenced(async (tx) => {
+          if (!(await stillMatches(tx))) return null;
+          return recordProductEvidence(tx, member, {
+            vendorId: input.vendor.vendorId,
+            productId,
+            url: storeUrl,
+            sku: row.sku ?? null,
+          });
+        })
+      : false;
+    if (saved === null) {
+      extraAmbiguous++;
+      continue;
+    }
+    productIds.add(productId);
+    if (saved) enriched.add(productId);
     if (
       stagedMediaKey &&
       !hasCover &&
@@ -292,6 +388,7 @@ export async function enrichOrderLines(
           parseShortcodeFor("product", resolvedShortcode),
           stagedMediaKey,
           input.pageUrl,
+          stillMatches,
         ),
       );
       covered.add(resolvedProductId);

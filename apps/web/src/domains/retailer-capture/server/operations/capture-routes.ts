@@ -180,7 +180,7 @@ import {
   lookupContext,
   matchProduct,
 } from "./context-lookup";
-import { enrichOrderLines } from "./order-enrichment";
+import { enrichOrderLines, matchesOrderVariant } from "./order-enrichment";
 import { compareStatementTransactionsForMember } from "./statement-diff";
 
 // The browser supplies Origin. Native bearer transport alone cannot
@@ -571,25 +571,35 @@ function clipPorts(
         {
           db,
           member,
-          attachCover: async (productShortcode, uploadId, sourcePageUrl) => {
-            const imageId = await attachStagedMedia(db, grant, actor, {
-              entityKind: "product",
-              entityId: productShortcode,
-              uploadId,
-              sourcePageUrl,
-            });
-            await withGrantFence(db, grant, (tx) =>
-              setEntityCoverPreference(tx, {
-                entity: {
-                  entityKind: "product",
-                  entityId: productShortcode,
-                },
-                mode: "pinned",
-                imageId,
-              }),
-            );
-            return imageId;
-          },
+          attachCover: (
+            productShortcode,
+            uploadId,
+            sourcePageUrl,
+            stillMatches,
+          ) =>
+            attachStagedMedia(
+              db,
+              grant,
+              actor,
+              {
+                entityKind: "product",
+                entityId: productShortcode,
+                uploadId,
+                sourcePageUrl,
+              },
+              async (tx, imageId) => {
+                if (!(await stillMatches(tx)))
+                  throw new ClipRefusal(
+                    "conflict",
+                    "The order line changed before the cover could be attached.",
+                  );
+                await setEntityCoverPreference(tx, {
+                  entity: { entityKind: "product", entityId: productShortcode },
+                  mode: "pinned",
+                  imageId,
+                });
+              },
+            ),
           linkLineProduct: async (lineInput) => {
             const trimmedName = lineInput.name.trim().slice(0, 250);
             if (!trimmedName) return { kind: "skipped" };
@@ -706,6 +716,11 @@ function clipPorts(
                 },
               );
               if (matched.kind === "ambiguous") return { kind: "ambiguous" };
+              if (
+                matched.kind === "matched" &&
+                !(await matchesOrderVariant(tx, member, matched.id, lineInput))
+              )
+                return { kind: "ambiguous" };
               let nextProductId =
                 matched.kind === "matched" ? matched.id : null;
               let nextShortcode =
