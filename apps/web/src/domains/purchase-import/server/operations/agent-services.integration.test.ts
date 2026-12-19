@@ -4452,6 +4452,144 @@ describe("non-agent host service authority", () => {
     },
   );
 
+  it("only reveals an unlinked receipt after observing its exact order on this dispatch", async () => {
+    const {
+      db,
+      owned,
+      party,
+      vendor,
+      member,
+      invoke,
+      generation,
+      action,
+      target,
+      order,
+    } = await receiptFixture();
+    const checksum = "a".repeat(64);
+    const seedReceipt = async (sender: string, checksum: string) => {
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "unassigned",
+        messageId: sender,
+        vendorId: vendor.id,
+        sender,
+        subject: "Order 70003",
+        receivedAt: new Date(),
+        rawChecksum: checksum,
+        content: {
+          bodyText: "Synthetic missing item",
+          bodyHtml: null,
+          snippet: null,
+        },
+      });
+      const [source] = await db
+        .update(emailTable)
+        .set({
+          classification: "related",
+          status: "unsettled",
+          orderKeys: ["70003"],
+          mailKeysChecksum: checksum,
+        })
+        .where(eq(emailTable.id, mail.emailId))
+        .returning();
+      if (!source) throw Error("Missing synthetic email");
+      return source;
+    };
+    const source = await seedReceipt("orders@paper.example", checksum);
+    const other = await seedReceipt("orders@another.example", "b".repeat(64));
+    const pair = { orderId: "70003", emailShortcode: source.shortcode };
+    const read = (extra = {}) =>
+      member("run_read", {
+        action,
+        input: { runId: owned.shortcode, ...pair, ...extra },
+      });
+    expect((await read()).isError).toBe(true);
+    const url = "https://paper.example/orders/70003";
+    await db.insert(browserAgentCommand).values({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "detail",
+      kind: "read",
+      url,
+      expectedHost: "paper.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url,
+        finalUrl: url,
+        origin: new URL(url).origin,
+        title: "Order",
+        kind: "order",
+        headings: [],
+        text: "Order #70003\nOrder date: 2026-10-05",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    const context = () =>
+      member("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+    expect((await context()).structuredContent).toMatchObject({
+      vendorAccount: { unlinkedReceipts: [pair] },
+    });
+    expect((await read()).structuredContent).toMatchObject({
+      ...pair,
+      text: "Synthetic missing item",
+    });
+    expect(
+      (
+        await invoke("run_read", {
+          action,
+          input: pair,
+          _runExecution: {
+            runId: owned.id,
+            generation,
+            operationId: "read:observed",
+          },
+        })
+      ).structuredContent,
+    ).toMatchObject({ ...pair, text: "Synthetic missing item" });
+    expect((await read({ purchaseShortcode: order.shortcode })).isError).toBe(
+      true,
+    );
+    const replaceScope = (
+      input: PurchaseRepairRunInput,
+      dispatchEventId = generation,
+    ) =>
+      db
+        .update(run)
+        .set({ input, dispatchEventId })
+        .where(eq(run.id, owned.id));
+    await replaceScope({
+      ...target,
+      reconciliation: { mode: "fill_gaps", from: "2026-10-06" },
+    });
+    expect((await read()).isError).toBe(true);
+    await replaceScope(target, crypto.randomUUID());
+    expect((await read()).isError).toBe(true);
+    await replaceScope(target);
+    expect((await read()).structuredContent).toMatchObject(pair);
+    expect((await read({ orderId: "700030" })).isError).toBe(true);
+    expect((await read({ emailShortcode: other.shortcode })).isError).toBe(
+      true,
+    );
+    await db
+      .update(emailTable)
+      .set({ mailKeysChecksum: null })
+      .where(eq(emailTable.id, source.id));
+    expect((await read()).isError).toBe(true);
+  });
+
   it("limits linked receipt text to the current member, active repair and order window", async () => {
     const {
       vendor,

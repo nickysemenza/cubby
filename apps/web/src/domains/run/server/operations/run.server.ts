@@ -359,6 +359,8 @@ export const runHandlers = implementOperationDomain(runContract, {
             active.member,
             active.input,
             request,
+            id,
+            dispatch,
           )),
         };
       }),

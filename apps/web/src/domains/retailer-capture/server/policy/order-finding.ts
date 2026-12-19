@@ -130,6 +130,7 @@ function documentOrder(page: BrowserCommandObservation) {
 // Review hint only. A parcel can be reused or carry several orders.
 export function observedParcelOrders(
   pages: readonly BrowserCommandObservation[],
+  window?: { from?: string; to?: string },
 ) {
   return pages.flatMap((page) => {
     if (
@@ -140,7 +141,18 @@ export function observedParcelOrders(
       page.url !== page.finalUrl
     )
       return [];
-    const key = documentOrder(page)?.key;
+    const evidence = documentOrder(page);
+    const key = evidence?.key;
+    const [date] = evidence?.dates ?? [];
+    if (
+      (window?.from || window?.to) &&
+      (!date ||
+        evidence?.dates.size !== 1 ||
+        !z.iso.date().safeParse(date).success ||
+        (window.from && date < window.from) ||
+        (window.to && date > window.to))
+    )
+      return [];
     const url = verifiedPageUrl(page.finalUrl);
     if (
       !key ||

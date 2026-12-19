@@ -62,6 +62,9 @@ function sliceEvidence(context: Context, start: number, end: number) {
       // Each purchase keeps its primary destination. Page the full set of
       // saved links alongside other evidence instead of repeating it.
       savedOrderUrls: take(account.savedOrderUrls),
+      ...(account.unlinkedReceipts && {
+        unlinkedReceipts: take(account.unlinkedReceipts),
+      }),
       ...(account.unassignedBookings && {
         unassignedBookings: take(account.unassignedBookings),
       }),

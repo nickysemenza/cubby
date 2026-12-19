@@ -367,9 +367,11 @@ export const runContract = defineContract(
     }),
     repairReceipt: query({
       description:
-        "Read one linked Email’s retained text for a purchase in an active private repair Run. Members supply runId. Delegated repairs omit it. Pass continuation with the same shortcodes until absent. Truncated text cannot prove absence.",
+        "In an active private repair read one retained Email by emailShortcode and exactly one of purchaseShortcode (linked) or orderId (from unlinkedReceipts). Members supply runId. Delegated repairs omit it. Pass continuation with the same shortcodes until absent. Truncated text cannot prove absence.",
       readPolicy: "strong",
-      input: repairReceiptRequest.extend({ runId: runShortcode.optional() }),
+      input: repairReceiptRequest.safeExtend({
+        runId: runShortcode.optional(),
+      }),
       output: repairReceiptResult,
     }),
     repairProducts: query({
