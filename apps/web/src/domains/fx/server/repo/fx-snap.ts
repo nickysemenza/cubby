@@ -111,7 +111,15 @@ async function executeForeignPurchaseFxSnap(
       lineBasis: expense.lineBasis,
       economicRole: expense.economicRole,
       date: expense.date,
+      bookingTransactionCode: expense.bookingTransactionCode,
       bookingTransactionKind: financialTransaction.kind,
+      claimDates: sql<string[]>`coalesce((
+        SELECT array_agg(claim."normalizedEvidence"->>'occurredOn')
+        FROM "LedgerSourceClaim" claim
+        WHERE claim."expenseId" = ${expense.id}
+          AND ${notDeleted("claim")}
+          AND (claim."normalizedEvidence"->>'occurredOn') IS NOT NULL
+      ), ARRAY[]::text[])`,
       hasSourceClaim: sql<boolean>`${exists(
         tx
           .select({ id: ledgerSourceClaim.id })
@@ -150,6 +158,7 @@ async function executeForeignPurchaseFxSnap(
   const allocations = await tx
     .select({
       purchaseId: financialTransactionAllocation.purchaseId,
+      transactionCode: financialTransaction.shortcode,
       amountMinor: financialTransactionAllocation.amountMinor,
       transactionStatus: financialTransaction.status,
       transactionKind: financialTransaction.kind,
@@ -190,7 +199,9 @@ async function executeForeignPurchaseFxSnap(
           lineBasis: line.lineBasis,
           economicRole: line.economicRole,
           date: line.date,
+          bookingTransactionCode: line.bookingTransactionCode,
           bookingTransactionKind: line.bookingTransactionKind,
+          claimDates: line.claimDates ?? [],
           productId: line.productId,
           canRetireLump:
             line.lineBasis === "allocation" &&

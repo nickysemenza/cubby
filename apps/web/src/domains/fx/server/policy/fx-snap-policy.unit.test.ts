@@ -729,6 +729,36 @@ describe("planForeignPurchaseFxSnap", () => {
     );
     expect(split).toEqual({ charge: [item], refund: [refundAdj] });
   });
+
+  it("partitions an exact refund-paired negative adjustment onto the refund side when bookingTransactionCode and allocation transactionCode match", () => {
+    const item = foreignLine("item", 10_000, "EUR", { costMinor: 11_000n });
+    const pairedAdj = foreignLine("paired-adj", -2_000, "EUR", {
+      costMinor: -2_200n,
+      lineKind: "other_adjustment",
+      bookingTransactionCode: "FTX-ADJ",
+      bookingTransactionKind: "adjustment",
+    });
+    const split = partitionExpensesBySide(
+      purchase({ date: "2026-01-15", sourceStatedTotalMinor: 10_000 }),
+      "EUR",
+      [item, pairedAdj],
+      [
+        {
+          transactionCode: "FTX-CHG",
+          amountMinor: 11_000n,
+          transactionStatus: "posted",
+          transactionKind: "purchase",
+        },
+        {
+          transactionCode: "FTX-ADJ",
+          amountMinor: -2_200n,
+          transactionStatus: "posted",
+          transactionKind: "adjustment",
+        },
+      ],
+    );
+    expect(split).toEqual({ charge: [item], refund: [pairedAdj] });
+  });
 });
 
 describe("isWithinSanityBand", () => {

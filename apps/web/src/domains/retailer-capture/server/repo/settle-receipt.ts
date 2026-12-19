@@ -9,9 +9,9 @@ import type {
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 
-import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
+import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { attachResidualOrderPayments } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
@@ -156,6 +156,9 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
       vendorAccountOwnerId: vendorAccount.ledgerPartyId,
       purchaserOverrideId: purchase.purchaserOverrideId,
       date: purchase.date,
+      statedTotal: purchase.statedTotal,
+      sourceCurrency: purchase.sourceCurrency,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
     })
     .from(purchase)
     .leftJoin(
@@ -171,11 +174,24 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     q
       .select({
         cost: expense.cost,
+        date: expense.date,
         booking: expense.bookingTransactionCode,
+        bookingTransactionKind: financialTransaction.kind,
         lineKind: expense.lineKind,
+        economicRole: expense.economicRole,
+        sourceCurrency: expense.sourceCurrency,
+        sourceCostMinor: expense.sourceCostMinor,
         future: expense.future,
       })
       .from(expense)
+      .leftJoin(
+        financialTransaction,
+        and(
+          eq(financialTransaction.shortcode, expense.bookingTransactionCode),
+          notDeleted(financialTransaction),
+          ne(financialTransaction.status, "void"),
+        ),
+      )
       .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense))),
     q
       .select({
@@ -202,22 +218,39 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         ),
       ),
   ]);
-  // Compare the original receipt with gross expenses. Exclude only a
-  // refund-paired credit (receipt- or statement-first). Discounts stay in the
-  // gross total.
-  const pairs = allocations.map((a) => ({
-    transactionCode: a.code,
-    amountMinor: a.amountMinor,
-    live: a.status !== "void",
+  // Compare the original receipt with vendor charge-side expenses via the
+  // shared classifier: discounts stay in the gross total while refund-side
+  // credits and non-vendor reimbursements (paired or unpaired) stay out.
+  const actualExpenses = expenses.filter((line) => !line.future);
+  const adapted = actualExpenses.map((line) => ({
+    line,
+    economicRole: line.economicRole,
+    lineKind: line.lineKind,
+    date: line.date,
+    costMinor: line.cost,
+    sourceCurrency: line.sourceCurrency,
+    sourceCostMinor: line.sourceCostMinor,
+    bookingTransactionCode: line.booking,
+    bookingTransactionKind: line.bookingTransactionKind,
   }));
-  const live = expenses.filter(
-    (line) =>
-      !line.future &&
-      !isRefundPairedLine(
-        { costMinor: line.cost, bookingTransactionCode: line.booking },
-        pairs,
-      ),
-  );
+  const sides = classifyPurchaseExpenseSides({
+    purchase: {
+      date: row.date,
+      statedTotalMinor: row.statedTotal,
+      sourceCurrency: row.sourceCurrency,
+      sourceStatedTotalMinor: row.sourceStatedTotalMinor,
+    },
+    expenses: adapted,
+    allocations: allocations.map((a) => ({
+      transactionCode: a.code,
+      transactionKind: a.kind,
+      amountMinor: a.amountMinor,
+      live: a.status !== "void",
+    })),
+  });
+  const live = adapted
+    .filter((entry) => sides.get(entry) === "charge")
+    .map((entry) => entry.line);
   return {
     ...row,
     expenseTotalMinor: live.some((line) => line.cost === null)

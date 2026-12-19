@@ -7,8 +7,14 @@ import { expenseMonthlySummary } from "~/domains/expense/server/repo/analytics";
 import { vendorExpenseAggregate } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { partitionExpensesBySide } from "~/domains/fx/server/policy/fx-snap-policy";
+import { snapForeignPurchasesFxInTransaction } from "~/domains/fx/server/repo/fx-snap";
 import { getDb } from "~/server/db/helpers/core";
-import { financialTransaction } from "~/server/db/schema";
+import {
+  expense,
+  externalSource,
+  financialTransaction,
+  ledgerSourceClaim,
+} from "~/server/db/schema";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { loadPurchaseSpending } from "./purchase-spending";
@@ -306,6 +312,229 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
     }>(vendorExpenseAggregate((id) => sql`${id} = ${order.id}`));
     expect(aggResult.rows[0]).toMatchObject({
       vendorGrossTotal: 100,
+      vendorTotal: 75,
+      vendorRefundCount: 1,
+    });
+  });
+
+  it("proves real fx-snap loader parity with Calendar and vendorExpenseAggregate for paired negative adjustment and later source-claim refunds", async () => {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Euro Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic Alpine Atelier",
+    });
+
+    // Case A: Foreign EUR Purchase with an exact refund-paired negative
+    // `adjustment` allocation (`bookingTransactionCode` = `adjTx.shortcode`,
+    // `kind = "adjustment"`, NOT `"refund"`). The real `fx-snap.ts` DB loader
+    // MUST load `bookingTransactionCode` + allocation `transactionCode` so
+    // `snapForeignPurchasesFxInTransaction` keeps the EUR item priced at the
+    // full $110 posted charge and leaves the paired -$22 adjustment on the
+    // refund side, matching Calendar and `vendorExpenseAggregate` SQL.
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-03-01",
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 10_000,
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      amount: 11_000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-03-01",
+      postedDate: "2026-03-02",
+      merchant: "Synthetic Alpine Atelier",
+    });
+    const pairedAdjustment = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      amount: -2_200n,
+      kind: "adjustment",
+      status: "posted",
+      transactionDate: "2026-03-10",
+      postedDate: "2026-03-11",
+      merchant: "Synthetic Alpine Atelier",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 11_000n,
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: pairedAdjustment.id,
+      purchaseId: order.id,
+      amountMinor: -2_200n,
+    });
+
+    const itemLine = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-03-01",
+      name: "Synthetic alpine sweater",
+      cost: null,
+      sourceCurrency: "EUR",
+      sourceCostMinor: 10_000,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const pairedAdjLine = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-03-01",
+      name: "Synthetic adjustment credit",
+      cost: -2_200n,
+      sourceCurrency: "EUR",
+      sourceCostMinor: -2_000,
+      costType: "materials",
+      lineKind: "other_adjustment",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+      bookingTransactionCode: pairedAdjustment.shortcode,
+    });
+
+    // Run REAL fx-snap DB loader + planner + writer against Postgres.
+    expect(await snapForeignPurchasesFxInTransaction(ctx.db, [order.id])).toBe(
+      1,
+    );
+
+    const snappedLines = await getDb(ctx.db)
+      .select({ id: expense.id, cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.purchaseId, order.id));
+    const costById = new Map(snappedLines.map((row) => [row.id, row.cost]));
+    // Item keeps the full $110.00 charge (not distorted by -$20 EUR credit);
+    // paired adjustment keeps -$22.00 on the refund side.
+    expect(costById.get(itemLine.id)).toBe(11_000n);
+    expect(costById.get(pairedAdjLine.id)).toBe(-2_200n);
+
+    // Calendar and SQL `vendorExpenseAggregate` agree on the same rows!
+    const calEvents = await loadPurchaseSpending(ctx.db, {
+      startDate: "2026-03-01",
+      endDateExclusive: "2026-04-01",
+    });
+    expect(
+      calEvents.map((event) => ({
+        occurrence: event.occurrence,
+        ledgerAmount: event.ledgerAmount,
+        lines: event.lines.map(({ line }) => line.id),
+      })),
+    ).toEqual([
+      {
+        occurrence: "original",
+        ledgerAmount: 110,
+        lines: [itemLine.shortcode],
+      },
+      {
+        occurrence: "refund",
+        ledgerAmount: -22,
+        lines: [pairedAdjLine.shortcode],
+      },
+    ]);
+
+    const aggA = await getDb(ctx.db).execute<{
+      vendorGrossTotal: number;
+      vendorTotal: number;
+      vendorRefundCount: number;
+    }>(vendorExpenseAggregate((id) => sql`${id} = ${order.id}`));
+    expect(aggA.rows[0]).toMatchObject({
+      vendorGrossTotal: 110,
+      vendorTotal: 88,
+      vendorRefundCount: 1,
+    });
+
+    // Case B: Unbooked negative line sharing purchase.date with a later
+    // `LedgerSourceClaim` `occurredOn` date (no refund allocation yet, no
+    // statedTotal): Calendar (`expense-side.ts`) and SQL `vendorExpenseAggregate`
+    // both classify it as refund-side.
+    const claimOrder = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-04-01",
+      statedTotal: null,
+    });
+    const claimItem = await insert(ctx.db, "expense", {
+      purchaseId: claimOrder.id,
+      date: "2026-04-01",
+      name: "Synthetic boots",
+      cost: 9_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const claimedReturn = await insert(ctx.db, "expense", {
+      purchaseId: claimOrder.id,
+      date: "2026-04-01",
+      name: "Synthetic partial credit",
+      cost: -1_500n,
+      costType: "materials",
+      lineKind: "other_adjustment",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({
+        slug: "synthetic-claim-source",
+        label: "Synthetic claim source",
+      })
+      .onConflictDoNothing();
+    await getDb(ctx.db)
+      .insert(ledgerSourceClaim)
+      .values({
+        expenseId: claimedReturn.id,
+        source: "synthetic-claim-source",
+        sourceKey: "synthetic-claim-return-1",
+        sourceKeyVersion: 1,
+        normalizedEvidence: {
+          amount: -15,
+          occurredOn: "2026-04-12",
+          description: "Synthetic return email",
+          context: null,
+          disambiguator: null,
+        },
+        targetAmountMinor: -1_500n,
+        reconciliationDecision: "amounts_match",
+      });
+
+    const claimCalEvents = await loadPurchaseSpending(ctx.db, {
+      startDate: "2026-04-01",
+      endDateExclusive: "2026-05-01",
+    });
+    expect(
+      claimCalEvents.map((event) => ({
+        occurrence: event.occurrence,
+        date: event.date,
+        ledgerAmount: event.ledgerAmount,
+        lines: event.lines.map(({ line }) => line.id),
+      })),
+    ).toEqual([
+      {
+        occurrence: "original",
+        date: "2026-04-01",
+        ledgerAmount: 90,
+        lines: [claimItem.shortcode],
+      },
+      {
+        occurrence: "refund",
+        date: "2026-04-12",
+        ledgerAmount: -15,
+        lines: [claimedReturn.shortcode],
+      },
+    ]);
+
+    const aggB = await getDb(ctx.db).execute<{
+      vendorGrossTotal: number;
+      vendorTotal: number;
+      vendorRefundCount: number;
+    }>(vendorExpenseAggregate((id) => sql`${id} = ${claimOrder.id}`));
+    expect(aggB.rows[0]).toMatchObject({
+      vendorGrossTotal: 90,
       vendorTotal: 75,
       vendorRefundCount: 1,
     });

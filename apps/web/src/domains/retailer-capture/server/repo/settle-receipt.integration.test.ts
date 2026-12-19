@@ -805,4 +805,37 @@ describe("settleCapturedReceipt", () => {
     expect(await transactionsOn(s.giftCard!.entityId)).toEqual([]);
     expect(await allocationsOf(pendingId)).toEqual(pendingBefore);
   });
+
+  it("excludes unpaired household reimbursement expenses from receipt gross total", async () => {
+    const s = await setup();
+    const first = await capture(s, order(s));
+    expect(first.status).toBe("settled");
+    expect(first.purchaseId).not.toBeNull();
+
+    // Add an unpaired reimbursement Expense (`economicRole: "reimbursement"`,
+    // no `bookingTransactionCode`): it must NOT reduce the vendor gross total
+    // when settling the receipt's gift card debit.
+    await repositoryTransaction(ctx.db, (tx) =>
+      insertPayloadWithIdentity(tx, expense, "expense", {
+        shortcode: generateShortcode("expense"),
+        purchaseId: first.purchaseId!,
+        name: "Synthetic roommate share",
+        date: "2026-03-11",
+        cost: -2500n,
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "reimbursement",
+        costType: "materials",
+        trade: "other",
+        future: false,
+      }),
+    );
+
+    const settled = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(settled).toMatchObject({
+      status: "settled",
+      order: { status: "replayed" },
+      giftCard: { status: "created" },
+    });
+  });
 });

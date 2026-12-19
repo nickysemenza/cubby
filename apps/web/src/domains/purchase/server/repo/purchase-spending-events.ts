@@ -297,29 +297,50 @@ function buildRefundPurchaseEvents<
     });
   };
 
-  // 1. One line, one allocation, equal signed cents (preferring direct booking link).
+  // Pass 1: reserve explicit `bookingTransactionCode` associations BEFORE any
+  // amount/date fallback so an earlier-sorted unlinked credit never steals a
+  // settlement explicitly booked to a later-sorted line.
+  const linesByBookingCode = new Map<string, L[]>();
   for (const line of refundLines) {
+    if (!line.bookingTransactionCode) continue;
+    const group = linesByBookingCode.get(line.bookingTransactionCode);
+    if (group) group.push(line);
+    else linesByBookingCode.set(line.bookingTransactionCode, [line]);
+  }
+  for (const [bookingCode, bookedLines] of linesByBookingCode) {
+    if (bookedLines.some((line) => line.cost === null)) continue;
+    const match = unconsumed().find(
+      ({ allocation }) => allocation.id === bookingCode,
+    );
+    if (!match) continue;
+    if (
+      sumCents(bookedLines.map((line) => line.cost ?? 0)) !==
+      cents(match.allocation.amount)
+    ) {
+      continue;
+    }
+    consumed.add(match.allocation);
+    for (const line of bookedLines) place(line, match.allocation, match.date);
+  }
+
+  // Pass 2: one remaining unplaced line, one remaining allocation, equal signed cents.
+  for (const line of refundLines) {
+    if (placements.has(line)) continue;
     if (line.cost === null || line.cost >= 0) continue;
     const lineCents = cents(line.cost);
     const candidates = unconsumed().filter(
       ({ allocation }) => cents(allocation.amount) === lineCents,
     );
     if (candidates.length === 0) continue;
-    const byBookingCode = line.bookingTransactionCode
-      ? candidates.find(
-          ({ allocation }) => allocation.id === line.bookingTransactionCode,
-        )
-      : undefined;
     const own = evidence.get(line);
     const onEvidenceDate = own
       ? candidates.find(({ date }) => date === own.date)
       : undefined;
     const singleDate = new Set(candidates.map(({ date }) => date)).size === 1;
-    const pick = byBookingCode ?? onEvidenceDate ?? candidates[0];
+    const pick = onEvidenceDate ?? candidates[0];
     if (!pick) continue;
     consumed.add(pick.allocation);
-    const resolved =
-      byBookingCode !== undefined || onEvidenceDate !== undefined || singleDate;
+    const resolved = onEvidenceDate !== undefined || singleDate;
     place(
       line,
       pick.allocation,

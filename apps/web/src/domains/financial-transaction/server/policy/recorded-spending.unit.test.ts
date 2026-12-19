@@ -138,4 +138,31 @@ describe("recorded-spending capacity validation", () => {
       6_000n,
     );
   });
+
+  it("delegates charge/refund side classification to classifyPurchaseExpenseSides for refund-booked adjustments, clawbacks, and unpaired reimbursements", () => {
+    const graphWithUnpairedReimbursement: AuthoritativeCapacityGraph = {
+      lines: [
+        vendorLine(10_000n),
+        vendorLine(-3_000n, {
+          economicRole: "reimbursement",
+          bookingTransactionCode: null,
+        }),
+      ],
+      settlements: [settlement("FTX-CHG", 4_000n)],
+    };
+    expect(
+      computeAuthoritativeOrderCapacity(graphWithUnpairedReimbursement),
+    ).toEqual({
+      orderTotalMinor: 10_000,
+      settledMinor: 4_000,
+      remainingCapacityMinor: 6_000,
+    });
+
+    const graphWithClawback: AuthoritativeCapacityGraph = {
+      lines: [vendorLine(10_000n), vendorLine(500n, { lineKind: "discount" })],
+      settlements: [],
+    };
+    expect(computeAuthoritativeOrderCapacity(graphWithClawback)).toBeNull();
+    expect(availableSpendingMinor(graphWithClawback, 10_000n)).toBe(10_000n);
+  });
 });

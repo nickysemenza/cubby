@@ -684,7 +684,7 @@ describe("matchRefundToPurchase", () => {
     purchaseId: id,
     purchaseShortcode: `PUR-${id}`,
     accountIds: ["card-1"],
-    chargeDate: "2026-03-01",
+    chargeDates: ["2026-03-01"],
     chargeAmountMinor: 25_000n,
     remainingChargeMinor: 25_000n,
     vendorName: "Harbor Outfitters",
@@ -702,12 +702,12 @@ describe("matchRefundToPurchase", () => {
     // cannot pick one order while another plausible partial return ($80 order)
     // remains in the window. Both stay held as unallocated.
     const exact = paidPurchase("EXACT", {
-      chargeDate: "2026-03-02",
+      chargeDates: ["2026-03-02"],
       chargeAmountMinor: 6_000n,
       remainingChargeMinor: 6_000n,
     });
     const larger = paidPurchase("LARGER", {
-      chargeDate: "2026-03-05",
+      chargeDates: ["2026-03-05"],
       chargeAmountMinor: 8_000n,
       remainingChargeMinor: 8_000n,
     });
@@ -727,7 +727,7 @@ describe("matchRefundToPurchase", () => {
     // When the other order cannot cover the refund ($40 < $60), only one
     // plausible candidate remains so the match is unique.
     const tooSmall = paidPurchase("SMALL", {
-      chargeDate: "2026-03-05",
+      chargeDates: ["2026-03-05"],
       chargeAmountMinor: 4_000n,
       remainingChargeMinor: 4_000n,
     });
@@ -749,8 +749,7 @@ describe("matchRefundToPurchase", () => {
     // $100 order settled by two $50 charges across card-1 and gift-card-2.
     const splitOrder = paidPurchase("SPLIT", {
       accountIds: ["card-1", "gift-card-2"],
-      chargeDate: "2026-03-01",
-      latestChargeDate: "2026-03-04",
+      chargeDates: ["2026-03-01", "2026-03-04"],
       chargeAmountMinor: 10_000n,
       remainingChargeMinor: 10_000n,
       vendorName: null,
@@ -777,6 +776,27 @@ describe("matchRefundToPurchase", () => {
     ).toEqual({ purchaseId: "SPLIT", purchaseShortcode: "PUR-SPLIT" });
   });
 
+  it("requires an actual charge leg within the refund window rather than matching a gap between far-apart legs", () => {
+    const gapOrder = paidPurchase("GAP", {
+      chargeDates: ["2026-01-01", "2026-07-01"],
+      chargeAmountMinor: 10_000n,
+      remainingChargeMinor: 10_000n,
+    });
+    // May 1 is 120 days after Jan 1 (> 90) and 61 days before Jul 1 (< -3).
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -6_000n,
+          date: "2026-05-01",
+          merchant: "Harbor Outfitters",
+          rawDescription: "HARBOR OUTFITTERS RETURN",
+        },
+        [gapOrder],
+      ),
+    ).toBeNull();
+  });
+
   it("links a unique partial return and refuses ambiguous or over-capacity matches", () => {
     const only = paidPurchase("ONLY", {
       chargeAmountMinor: 40_000n,
@@ -797,7 +817,7 @@ describe("matchRefundToPurchase", () => {
 
     // Two candidate orders for a partial refund stay manual.
     const second = paidPurchase("SECOND", {
-      chargeDate: "2026-03-10",
+      chargeDates: ["2026-03-10"],
       chargeAmountMinor: 35_000n,
       remainingChargeMinor: 35_000n,
     });

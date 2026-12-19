@@ -129,6 +129,14 @@ export const vendorExpenseAggregate = (
         (order_row."sourceCurrency" IS NOT NULL AND order_row."sourceStatedTotalMinor" IS NOT NULL) AS "foreignStated",
         booking.kind AS "bookingKind",
         EXISTS (
+          SELECT 1 FROM "LedgerSourceClaim" claim
+          WHERE claim."expenseId" = line.id
+            AND ${notDeleted("claim")}
+            AND (claim."normalizedEvidence"->>'occurredOn') IS NOT NULL
+            AND order_row.date IS NOT NULL
+            AND (claim."normalizedEvidence"->>'occurredOn') > order_row.date::text
+        ) AS "hasLaterClaimDate",
+        EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" paired_alloc
           WHERE paired_alloc."purchaseId" = order_row.id
             AND paired_alloc."transactionId" = booking.id
@@ -178,7 +186,7 @@ export const vendorExpenseAggregate = (
     ), refund_sides AS (
       SELECT lines.*, CASE
         WHEN lines.side <> 'deferred_negative' THEN lines.side
-        WHEN lines."hasRefundAllocation" OR ${datedAfterPurchase}
+        WHEN lines."hasRefundAllocation" OR ${datedAfterPurchase} OR lines."hasLaterClaimDate"
           OR (lines."receiptCost" IS NOT NULL AND ${covered})
           OR NOT (
             lines."hasInitialChargeLine"

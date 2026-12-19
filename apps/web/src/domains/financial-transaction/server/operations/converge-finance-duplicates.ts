@@ -783,12 +783,124 @@ export async function convergeP2pReimbursementsPage(
   );
 }
 
+async function loadRefundPurchaseCandidates(
+  db: Database,
+  window: { chargeFrom: string; chargeTo: string },
+): Promise<RefundPurchaseCandidate[]> {
+  const q = repositoryQueries(db);
+  const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
+  const voidStatus = sqlEnumConstant(financialTransactionStatus, "void");
+  const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
+  const activeDisposition = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    "active",
+  );
+  const candidateRows = await q.execute<{
+    purchase_id: string;
+    purchase_shortcode: string;
+    vendor_name: string | null;
+    charge_dates: string[] | null;
+    charge_amount_minor: string;
+    existing_refund_minor: string;
+    account_ids: string[] | null;
+    charge_descriptors:
+      | { merchant: string | null; rawDescription: string | null }[]
+      | null;
+  }>(sql`
+    WITH windowed_purchases AS (
+      SELECT DISTINCT fta."purchaseId" AS purchase_id
+      FROM "FinancialTransaction" ft
+      JOIN "FinancialTransactionAllocation" fta
+        ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
+      JOIN "Purchase" p
+        ON p.id = fta."purchaseId" AND ${notDeleted("p")}
+      WHERE ${notDeleted("ft")}
+        AND ft.status = ${postedStatus}
+        AND ft."ledgerTransferId" IS NULL
+        AND ft."amountMinor" > 0
+        AND fta."amountMinor" > 0
+        AND p."lifecycleDisposition" = ${activeDisposition}
+        AND coalesce(ft."postedDate", ft."transactionDate")
+            BETWEEN ${window.chargeFrom}::date AND ${window.chargeTo}::date
+    ),
+    posted_charges AS (
+      SELECT
+        p.id AS purchase_id,
+        p.shortcode AS purchase_shortcode,
+        v.name AS vendor_name,
+        array_agg(
+          DISTINCT coalesce(ft."postedDate", ft."transactionDate")::text
+          ORDER BY coalesce(ft."postedDate", ft."transactionDate")::text
+        ) FILTER (
+          WHERE coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
+        ) AS charge_dates,
+        sum(fta."amountMinor")::text AS charge_amount_minor,
+        array_agg(DISTINCT ft."accountId"::text) AS account_ids,
+        jsonb_agg(
+          jsonb_build_object(
+            'merchant', ft.merchant,
+            'rawDescription', ft."rawDescription"
+          )
+          ORDER BY coalesce(ft."postedDate", ft."transactionDate"), ft.id
+        ) AS charge_descriptors
+      FROM windowed_purchases wp
+      JOIN "Purchase" p ON p.id = wp.purchase_id
+      JOIN "FinancialTransactionAllocation" fta
+        ON fta."purchaseId" = p.id AND ${notDeleted("fta")}
+      JOIN "FinancialTransaction" ft
+        ON ft.id = fta."transactionId" AND ${notDeleted("ft")}
+      LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      WHERE ft.status = ${postedStatus}
+        AND ft."ledgerTransferId" IS NULL
+        AND ft."amountMinor" > 0
+        AND fta."amountMinor" > 0
+      GROUP BY p.id, p.shortcode, v.name
+    )
+    SELECT
+      pc.purchase_id,
+      pc.purchase_shortcode,
+      pc.vendor_name,
+      pc.charge_dates,
+      pc.charge_amount_minor,
+      pc.account_ids,
+      pc.charge_descriptors,
+      coalesce((
+        SELECT sum(abs(ref_fta."amountMinor"))
+        FROM "FinancialTransactionAllocation" ref_fta
+        JOIN "FinancialTransaction" ref_ft ON ref_ft.id = ref_fta."transactionId"
+        WHERE ref_fta."purchaseId" = pc.purchase_id
+          AND ${notDeleted("ref_fta")}
+          AND ${notDeleted("ref_ft")}
+          AND ref_ft.status <> ${voidStatus}
+          AND ref_ft."ledgerTransferId" IS NULL
+          AND ref_fta."amountMinor" < 0
+          AND ref_ft.kind = ${refundKind}
+      ), 0)::text AS existing_refund_minor
+    FROM posted_charges pc
+  `);
+
+  return candidateRows.rows.map((row) => {
+    const chargeAmount = BigInt(row.charge_amount_minor);
+    const existingRefund = BigInt(row.existing_refund_minor);
+    return {
+      purchaseId: row.purchase_id,
+      purchaseShortcode: row.purchase_shortcode,
+      accountIds: row.account_ids ?? [],
+      chargeDates: row.charge_dates ?? [],
+      chargeAmountMinor: chargeAmount,
+      remainingChargeMinor: chargeAmount - existingRefund,
+      vendorName: row.vendor_name,
+      chargeDescriptors: row.charge_descriptors ?? [],
+    };
+  });
+}
+
 /**
- * Bounded catch-up pass over unallocated posted `refund` rows. When a refund
- * uniquely matches one paid Purchase across all accounts (within the refund
- * window and remaining posted charge capacity), books it as a negative vendor
- * refund allocation onto that Purchase. Leaves ambiguous or unmatched refunds
- * untouched.
+ * Bounded catch-up pass over unallocated posted `refund` rows. Each refund
+ * candidate is re-verified inside `withMoneyLock` against live Purchase-level
+ * posted charge capacity across all accounts and strict uniqueness before
+ * booking, so concurrent sweeps and refused earlier bookings never over-allocate
+ * or falsely eliminate a competing Purchase.
  */
 export async function convergeRefundsPage(
   db: Database,
@@ -807,12 +919,7 @@ export async function convergeRefundsPage(
     : null;
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
-  const voidStatus = sqlEnumConstant(financialTransactionStatus, "void");
   const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
-  const activeDisposition = sqlEnumConstant(
-    purchaseLifecycleDisposition,
-    "active",
-  );
   const refunds = await q.execute<{
     id: string;
     shortcode: string;
@@ -861,154 +968,118 @@ export async function convergeRefundsPage(
     if (row.dt < minDate) minDate = row.dt;
     if (row.dt > maxDate) maxDate = row.dt;
   }
-  const chargeFrom = shiftPlainDate(minDate, -REFUND_MATCH_WINDOW.daysBefore);
-  const chargeTo = shiftPlainDate(maxDate, REFUND_MATCH_WINDOW.daysAfter);
+  const initialCandidates = await loadRefundPurchaseCandidates(db, {
+    chargeFrom: shiftPlainDate(minDate, -REFUND_MATCH_WINDOW.daysBefore),
+    chargeTo: shiftPlainDate(maxDate, REFUND_MATCH_WINDOW.daysAfter),
+  });
 
-  const candidateRows = await q.execute<{
-    purchase_id: string;
-    purchase_shortcode: string;
-    vendor_name: string | null;
-    earliest_charge_date: string;
-    latest_charge_date: string;
-    charge_amount_minor: string;
-    existing_refund_minor: string;
-    account_ids: string[] | null;
-    charge_descriptors:
-      | { merchant: string | null; rawDescription: string | null }[]
-      | null;
-  }>(sql`
-    WITH windowed_purchases AS (
-      SELECT DISTINCT fta."purchaseId" AS purchase_id
-      FROM "FinancialTransaction" ft
-      JOIN "FinancialTransactionAllocation" fta
-        ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
-      JOIN "Purchase" p
-        ON p.id = fta."purchaseId" AND ${notDeleted("p")}
-      WHERE ${notDeleted("ft")}
-        AND ft.status = ${postedStatus}
-        AND ft."ledgerTransferId" IS NULL
-        AND ft."amountMinor" > 0
-        AND fta."amountMinor" > 0
-        AND p."lifecycleDisposition" = ${activeDisposition}
-        AND coalesce(ft."postedDate", ft."transactionDate")
-            BETWEEN ${chargeFrom}::date AND ${chargeTo}::date
-    ),
-    posted_charges AS (
-      SELECT
-        p.id AS purchase_id,
-        p.shortcode AS purchase_shortcode,
-        v.name AS vendor_name,
-        min(coalesce(ft."postedDate", ft."transactionDate"))::text AS earliest_charge_date,
-        max(coalesce(ft."postedDate", ft."transactionDate"))::text AS latest_charge_date,
-        sum(fta."amountMinor")::text AS charge_amount_minor,
-        array_agg(DISTINCT ft."accountId"::text) AS account_ids,
-        jsonb_agg(
-          jsonb_build_object(
-            'merchant', ft.merchant,
-            'rawDescription', ft."rawDescription"
-          )
-          ORDER BY coalesce(ft."postedDate", ft."transactionDate"), ft.id
-        ) AS charge_descriptors
-      FROM windowed_purchases wp
-      JOIN "Purchase" p ON p.id = wp.purchase_id
-      JOIN "FinancialTransactionAllocation" fta
-        ON fta."purchaseId" = p.id AND ${notDeleted("fta")}
-      JOIN "FinancialTransaction" ft
-        ON ft.id = fta."transactionId" AND ${notDeleted("ft")}
-      LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
-      WHERE ft.status = ${postedStatus}
-        AND ft."ledgerTransferId" IS NULL
-        AND ft."amountMinor" > 0
-        AND fta."amountMinor" > 0
-      GROUP BY p.id, p.shortcode, v.name
-    )
-    SELECT
-      pc.purchase_id,
-      pc.purchase_shortcode,
-      pc.vendor_name,
-      pc.earliest_charge_date,
-      pc.latest_charge_date,
-      pc.charge_amount_minor,
-      pc.account_ids,
-      pc.charge_descriptors,
-      coalesce((
-        SELECT sum(abs(ref_fta."amountMinor"))
-        FROM "FinancialTransactionAllocation" ref_fta
-        JOIN "FinancialTransaction" ref_ft ON ref_ft.id = ref_fta."transactionId"
-        WHERE ref_fta."purchaseId" = pc.purchase_id
-          AND ${notDeleted("ref_fta")}
-          AND ${notDeleted("ref_ft")}
-          AND ref_ft.status <> ${voidStatus}
-          AND ref_ft."ledgerTransferId" IS NULL
-          AND ref_fta."amountMinor" < 0
-          AND ref_ft.kind = ${refundKind}
-      ), 0)::text AS existing_refund_minor
-    FROM posted_charges pc
-  `);
-
-  const candidates: RefundPurchaseCandidate[] = candidateRows.rows.map(
-    (row) => {
-      const chargeAmount = BigInt(row.charge_amount_minor);
-      const existingRefund = BigInt(row.existing_refund_minor);
-      return {
-        purchaseId: row.purchase_id,
-        purchaseShortcode: row.purchase_shortcode,
-        accountIds: row.account_ids ?? [],
-        chargeDate: row.earliest_charge_date,
-        latestChargeDate: row.latest_charge_date,
-        chargeAmountMinor: chargeAmount,
-        remainingChargeMinor: chargeAmount - existingRefund,
-        vendorName: row.vendor_name,
-        chargeDescriptors: row.charge_descriptors ?? [],
-      };
-    },
+  // Pre-filter without mutating or reserving capacity; authoritative capacity
+  // and uniqueness are re-checked per refund under `withMoneyLock` below.
+  const candidateRefunds = refunds.rows.filter(
+    (row) =>
+      matchRefundToPurchase(
+        {
+          accountId: row.account_id,
+          amountMinor: BigInt(row.amount_minor),
+          date: row.dt,
+          merchant: row.merchant,
+          rawDescription: row.raw_description,
+        },
+        initialCandidates,
+      ) !== null,
   );
 
-  // Track remaining Purchase-level capacity across the sweep so multiple
-  // partial refunds never exceed a Purchase's posted charge capacity.
-  const remainingByPurchase = new Map<string, bigint>(
-    candidates.map((candidate) => [
-      candidate.purchaseId,
-      candidate.remainingChargeMinor,
-    ]),
-  );
+  const page = financePage(maxBookings, stopAtMs);
+  const actor = systemActor();
+  for (const row of candidateRefunds) {
+    await page.attempt("vendor", creditKey(row), () =>
+      withMoneyLock(db, async (tx) => {
+        const lockedRefund = await repositoryQueries(tx).execute<{
+          id: string;
+          shortcode: string;
+          account_id: string;
+          amount_minor: string;
+          dt: string;
+          merchant: string | null;
+          raw_description: string | null;
+        }>(sql`
+          SELECT
+            ft.id,
+            ft.shortcode,
+            ft."accountId" AS account_id,
+            ft."amountMinor"::text AS amount_minor,
+            coalesce(ft."postedDate", ft."transactionDate")::text AS dt,
+            ft.merchant,
+            ft."rawDescription" AS raw_description
+          FROM "FinancialTransaction" ft
+          JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
+          WHERE ft.id = ${row.id}::uuid
+            AND ${notDeleted("ft")}
+            AND ${notDeleted("fa")}
+            AND ft.status = ${postedStatus}
+            AND ft.kind = ${refundKind}
+            AND ft."amountMinor" < 0
+            AND ft."ledgerTransferId" IS NULL
+            AND coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM "FinancialTransactionAllocation" fta
+              WHERE fta."transactionId" = ft.id AND ${notDeleted("fta")}
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM "Expense" e
+              WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
+            )
+        `);
+        const liveRefund = lockedRefund.rows[0];
+        if (!liveRefund) return false;
 
-  const matches: CreditMatch[] = [];
-  for (const row of refunds.rows) {
-    const amountMinor = BigInt(row.amount_minor);
-    const liveCandidates = candidates.map((candidate) => ({
-      ...candidate,
-      remainingChargeMinor:
-        remainingByPurchase.get(candidate.purchaseId) ??
-        candidate.remainingChargeMinor,
-    }));
-    const match = matchRefundToPurchase(
-      {
-        accountId: row.account_id,
-        amountMinor,
-        date: row.dt,
-        merchant: row.merchant,
-        rawDescription: row.raw_description,
-      },
-      liveCandidates,
+        const liveCandidates = await loadRefundPurchaseCandidates(tx, {
+          chargeFrom: shiftPlainDate(
+            liveRefund.dt,
+            -REFUND_MATCH_WINDOW.daysBefore,
+          ),
+          chargeTo: shiftPlainDate(
+            liveRefund.dt,
+            REFUND_MATCH_WINDOW.daysAfter,
+          ),
+        });
+        const liveMatch = matchRefundToPurchase(
+          {
+            accountId: liveRefund.account_id,
+            amountMinor: BigInt(liveRefund.amount_minor),
+            date: liveRefund.dt,
+            merchant: liveRefund.merchant,
+            rawDescription: liveRefund.raw_description,
+          },
+          liveCandidates,
+        );
+        if (!liveMatch) return false;
+
+        await bookFinancialTransaction(
+          tx,
+          financialBookingInput.parse({
+            transactionId: liveRefund.shortcode,
+            purchaseId: liveMatch.purchaseShortcode,
+            economicRole: "vendor",
+            costType: "materials",
+            trade: "other",
+          }),
+          actor,
+        );
+        return true;
+      }),
     );
-    if (match) {
-      const prev = remainingByPurchase.get(match.purchaseId) ?? 0n;
-      remainingByPurchase.set(match.purchaseId, prev + amountMinor);
-      matches.push({
-        key: creditKey(row),
-        txShortcode: row.shortcode,
-        purchaseShortcode: match.purchaseShortcode,
-      });
-    }
   }
 
-  return bookCredits(
-    db,
-    refunds.rows,
-    matches,
-    "vendor",
-    maxBookings,
-    stopAtMs,
-  );
+  const { applied, skipped, remaining, next } = page.result();
+  return {
+    booked: applied,
+    skipped,
+    remaining,
+    next:
+      next ??
+      (refunds.rows.length === CREDIT_PAGE_SIZE
+        ? creditKey(refunds.rows[refunds.rows.length - 1]!)
+        : null),
+  };
 }

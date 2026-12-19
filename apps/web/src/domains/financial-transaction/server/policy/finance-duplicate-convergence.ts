@@ -493,10 +493,8 @@ export type RefundPurchaseCandidate = {
   purchaseShortcode: string;
   /** Accounts that carry posted charge legs on this Purchase (informational). */
   accountIds: readonly string[];
-  /** Earliest posted charge date on this Purchase. */
-  chargeDate: string;
-  /** Latest posted charge date on this Purchase (defaults to `chargeDate`). */
-  latestChargeDate?: string;
+  /** Distinct posted/transaction dates of eligible positive charge legs on this Purchase. */
+  chargeDates: readonly string[];
   /** Total posted positive charge allocations across all legs/accounts (minor units). */
   chargeAmountMinor: bigint;
   /** Remaining un-refunded posted charge capacity on this Purchase (minor units). */
@@ -527,8 +525,9 @@ function refundMatchesPurchaseMerchant(
 
 /**
  * Matches one unallocated posted `refund` to a paid Purchase across all
- * accounts within `REFUND_MATCH_WINDOW` whose merchant/vendor matches and
- * whose remaining un-refunded posted charge capacity covers the refund.
+ * accounts with at least one eligible posted charge leg within
+ * `REFUND_MATCH_WINDOW`, matching merchant/vendor, and remaining un-refunded
+ * posted charge capacity covering the refund.
  *
  * Locked attribution-ambiguity rule: returns a match ONLY when exactly one
  * candidate Purchase fits. An exact amount alone cannot pick one order while
@@ -552,18 +551,14 @@ export function matchRefundToPurchase(
 
   const matching = candidates.filter((candidate) => {
     if (candidate.remainingChargeMinor < absAmount) return false;
-    const latestChargeDate = candidate.latestChargeDate ?? candidate.chargeDate;
-    const daysAfterEarliest = plainDateDaysBetween(
-      candidate.chargeDate,
-      refund.date,
-    );
-    const daysAfterLatest = plainDateDaysBetween(latestChargeDate, refund.date);
-    if (
-      daysAfterEarliest < -REFUND_MATCH_WINDOW.daysAfter ||
-      daysAfterLatest > REFUND_MATCH_WINDOW.daysBefore
-    ) {
-      return false;
-    }
+    const hasEligibleChargeDate = candidate.chargeDates.some((chargeDate) => {
+      const daysAfterCharge = plainDateDaysBetween(chargeDate, refund.date);
+      return (
+        daysAfterCharge >= -REFUND_MATCH_WINDOW.daysAfter &&
+        daysAfterCharge <= REFUND_MATCH_WINDOW.daysBefore
+      );
+    });
+    if (!hasEligibleChargeDate) return false;
     return refundMatchesPurchaseMerchant(refund, candidate);
   });
 
