@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c5ead1de-151c-4722-bdb5-f1a15f154d68",
+  "prevIds": [
+    "768b05b0-18d8-470b-a758-41cfd94ae0fe"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "namePrefixVector"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.namePrefixVector",
+        "n|col|public.SearchDocument.namePrefixVector",
+        "e|col|public.SearchDocument.namePrefixVector"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "namePrefixVector",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
