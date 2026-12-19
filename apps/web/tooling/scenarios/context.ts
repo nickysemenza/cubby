@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { Database } from "~/server/db";
 import { tracePool } from "~/server/db/db-pg-tracing";
-import { executeEntity } from "~/server/entity-kernel/execute";
+import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
 import {
   entityBrowserMutationCommandSchema,
   type EntityBrowserMutationCommand,
@@ -60,7 +60,10 @@ export async function createFixtureWithContext<Input>(
     entity,
     data: input,
   });
-  const result = await executeEntity(context, command);
+  if (command.action !== "create") {
+    throw new Error(`Fixture ${entity}.create parsed the wrong action`);
+  }
+  const result = await executeEntityMutationRead(context, command, ["id"]);
   if (result.action !== "create") {
     throw new Error(`Fixture ${entity}.create returned the wrong action`);
   }
