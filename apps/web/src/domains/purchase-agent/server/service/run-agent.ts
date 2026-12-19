@@ -687,6 +687,7 @@ export class PurchaseImportRunAgent
           this.primaryModel ?? manifest.model,
           this.agentEnv.fixedModel,
         ).modelId,
+      purpose,
     );
     const attempts =
       purpose === "mail_import"

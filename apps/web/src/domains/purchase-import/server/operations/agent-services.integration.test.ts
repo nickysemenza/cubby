@@ -616,9 +616,20 @@ describe("non-agent host service authority", () => {
     expect(readProgress).toHaveBeenCalledTimes(1);
   });
 
-  it("admits only current private repair context through the Run MCP transport", async () => {
+  it("admits only current private repair reads without HTTP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ purpose: "mail_import" })
+      .where(eq(run.id, owned.id));
+    await expect(
+      host.readRepair(
+        { action: "describe" },
+        "synthetic-model",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Unauthorized repair read");
     const target = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic repair target",
     });
@@ -642,9 +653,11 @@ describe("non-agent host service authority", () => {
         },
       })
       .where(eq(run.id, owned.id));
+    const transport = vi.spyOn(host, "mcpFetch");
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
+      "purchase_repair",
     );
     const read = {
       action: "repair_context",
@@ -655,6 +668,9 @@ describe("non-agent host service authority", () => {
         operationId: "read:synthetic",
       },
     };
+    await expect(
+      invoke("run_read", read, AbortSignal.abort()),
+    ).rejects.toMatchObject({ name: "AbortError" });
     await expect(
       loadPurchaseRepairMcpContext(invoke, owned.id, async () => generation),
     ).resolves.toMatchObject({
@@ -737,7 +753,7 @@ describe("non-agent host service authority", () => {
       }),
     ).resolves.toMatchObject({ isError: true });
 
-    // Refused tools are absent from the scoped server, regardless of what
+    // Refused tools are absent from the scoped client, regardless of what
     // the script wrapper publishes or permits.
     const forbidden: Array<{
       name: string;
@@ -785,6 +801,7 @@ describe("non-agent host service authority", () => {
       method: "tools/call",
       params,
     });
+    expect(transport).not.toHaveBeenCalled();
     const mixedBatch = await host.mcpFetch(
       new Request("https://cubby.internal/api/mcp", {
         method: "POST",
@@ -796,6 +813,14 @@ describe("non-agent host service authority", () => {
       "synthetic-model",
     );
     expect(mixedBatch.status).toBe(401);
+    const bypass = await host.mcpFetch(
+      new Request("https://cubby.internal/api/mcp", {
+        method: "POST",
+        body: JSON.stringify(rpc(3, { name: "run_read", arguments: read })),
+      }),
+      "synthetic-model",
+    );
+    expect(bypass.status).toBe(401);
 
     const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "guest",
@@ -4346,6 +4371,7 @@ describe("non-agent host service authority", () => {
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
+      "purchase_repair",
     );
     const observedUrls: string[] = [];
     const offsets: number[] = [];
@@ -5447,6 +5473,7 @@ describe("non-agent host service authority", () => {
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
+      "purchase_repair",
     );
     const read = () =>
       invoke("run_read", {
@@ -7388,6 +7415,7 @@ describe("non-agent host service authority", () => {
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
+      "purchase_repair",
     );
     const context = (selection = {}) =>
       loadPurchaseRepairMcpContext(
@@ -7862,6 +7890,7 @@ describe("non-agent host service authority", () => {
         runMcpClient(
           () => owner.host,
           () => "synthetic-model",
+          "purchase_repair",
         ),
         owner.runId,
         async () => owner.generation,
@@ -8192,6 +8221,7 @@ describe("non-agent host service authority", () => {
         runMcpClient(
           () => host,
           () => "synthetic-model",
+          "purchase_repair",
         ),
         purchase.runId,
         async () => scope.generation!,
