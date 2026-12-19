@@ -164,7 +164,7 @@ export function observedParcelOrders(
       !supportsOrderFinding(pages, url, { orderId: key }, "complete_detail")
     )
       return [];
-    return [{ key, text: page.text }];
+    return [{ key, text: page.text, url }];
   });
 }
 

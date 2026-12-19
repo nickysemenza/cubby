@@ -33,7 +33,11 @@ import {
   reviewOrderProposal,
 } from "../policy/order-finding";
 import type { CaptureMember } from "./grants";
-import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
+import {
+  memberOwnsPurchase,
+  purchaseWindow,
+  purchaseOrderKey,
+} from "./purchase-scope";
 
 // Review hints only. Never use these rows to authorize a Purchase read or write.
 export async function unassignedOrders(
@@ -46,7 +50,7 @@ export async function unassignedOrders(
     (order) => order.key,
   );
   if (!keys.length) return [];
-  const key = sql<string>`upper(regexp_replace(trim(${purchase.orderId}), '^#[[:space:]]*', ''))`;
+  const key = purchaseOrderKey;
   const rows = await repositoryQueries(db)
     .select({ orderId: key, shortcode: purchase.shortcode })
     .from(purchase)

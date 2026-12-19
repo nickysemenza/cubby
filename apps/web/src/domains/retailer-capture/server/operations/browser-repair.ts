@@ -214,6 +214,7 @@ import {
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
 } from "../repo/order-memory";
+import { addTrackingFindings } from "../repo/order-tracking";
 import {
   recordProductEvidence,
   repairProductSources,
@@ -3441,20 +3442,21 @@ export async function saveBrowserRepairProposal(
   const stagedEvidence = observedEvidence.stagedEvidence;
   const observedUrls = observedEvidence.urls;
 
+  const allowedSource = (url: string) => {
+    const parsed = parseVerifiedBrowserUrl(url);
+    return (
+      !!parsed &&
+      isOriginAllowedForRun(
+        parsed.hostname,
+        loaded.input.allowedOrigins,
+        settings,
+      )
+    );
+  };
   const listing = repairLabel(
     loaded.input,
     observedEvidence.observations,
-    (url) => {
-      const parsed = parseVerifiedBrowserUrl(url);
-      return (
-        !!parsed &&
-        isOriginAllowedForRun(
-          parsed.hostname,
-          loaded.input.allowedOrigins,
-          settings,
-        )
-      );
-    },
+    allowedSource,
   );
   validateProposalActionReferences(
     input.proposal.actions,
@@ -3523,13 +3525,21 @@ export async function saveBrowserRepairProposal(
     stagedEvidence,
     input.proposal.actions,
   );
+  const reviewed = await checkImportOffers(
+    db,
+    loaded.member,
+    loaded.input,
+    input.proposal,
+    observedEvidence.observations,
+  );
   const boundProposal = {
-    ...(await checkImportOffers(
+    ...(await addTrackingFindings(
       db,
       loaded.member,
       loaded.input,
-      input.proposal,
+      reviewed,
       observedEvidence.observations,
+      allowedSource,
     )),
     ...(Object.keys(stagedMediaDigests).length > 0
       ? { stagedMediaDigests }
