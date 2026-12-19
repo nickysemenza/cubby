@@ -7,7 +7,7 @@ import type { BreakdownDisplayMode } from "~/domains/plot/ui/plot-canvas";
 import { ALL_TIME_SEARCH_VALUE } from "~/domains/plot/ui/plot-window";
 
 const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-export const MAX_EXCLUDE_CARRIERS = 20;
+const MAX_EXCLUDE_CARRIERS = 20;
 
 /**
  * Validate and deduplicate an `excludeCarriers` list (comma-separated string or
