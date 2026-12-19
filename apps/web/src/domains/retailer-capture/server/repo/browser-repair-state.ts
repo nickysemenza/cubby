@@ -21,6 +21,7 @@ import { image as imageTable, run } from "~/server/db/schema";
 
 import { browserPageReference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
+import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { completedObservations } from "./repair-receipt";
 import { checkImportOffers } from "./unassigned-orders";
@@ -288,4 +289,61 @@ export async function reviewedProposal(
     proposal,
     observations,
   );
+}
+
+// Snapshot reads need only the current owner's findings. Keep action payloads,
+// page URLs, quotes and media in the review surface.
+export async function readRepairFindings(
+  db: Database,
+  runId: RunId,
+  member: CaptureMember,
+) {
+  const [saved] = await repositoryQueries(db)
+    .select({
+      generation: browserRepairProposal.generation,
+      status: browserRepairProposal.status,
+      proposal: browserRepairProposal.proposal,
+    })
+    .from(run)
+    .innerJoin(
+      browserRepairProposal,
+      and(
+        eq(browserRepairProposal.runId, run.id),
+        eq(browserRepairProposal.generation, run.dispatchEventId),
+        eq(browserRepairProposal.userId, run.actorUserId),
+        eq(browserRepairProposal.ledgerPartyId, run.ledgerPartyId),
+      ),
+    )
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, "purchase_repair"),
+        eq(run.actorUserId, member.userId),
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        isNull(run.deletedAt),
+        isNull(run.retiredAt),
+        currentRepairTarget(),
+      ),
+    )
+    .orderBy(
+      desc(browserRepairProposal.createdAt),
+      desc(browserRepairProposal.id),
+    )
+    .limit(1);
+  if (!saved) return undefined;
+  const { summary, findings } = await reviewedProposal(
+    db,
+    runId,
+    saved.generation,
+    saved.proposal,
+  );
+  return {
+    status: saved.status,
+    summary,
+    findings: findings.map(({ severity, title, detail }) => ({
+      severity,
+      title,
+      detail,
+    })),
+  };
 }
