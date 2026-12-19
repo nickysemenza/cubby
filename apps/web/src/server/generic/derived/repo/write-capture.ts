@@ -9,6 +9,7 @@ import {
   sweepMarker,
   tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryAfterCommit,
@@ -83,7 +84,7 @@ export async function requestDerivedRefresh(
       op = 'insert',
       columns = NULL,
       version = DEFAULT,
-      "dirtyAt" = clock_timestamp()`);
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   await repositoryAfterCommit(
     db,
     async () => {
@@ -110,7 +111,7 @@ export async function requestTargetSweep(
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       op = ${SWEEP},
       version = DEFAULT,
-      "dirtyAt" = clock_timestamp()`);
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   await enqueueBackgroundJob({
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "derived_target_sweep",
@@ -155,6 +156,205 @@ const capturedRow = z.object({
   dirtyAt: z.coerce.date(),
 });
 export type CapturedWrite = z.infer<typeof capturedRow>;
+
+/** Identity + monotonic version of one captured source row in `DerivedDirtyTarget`. */
+export type CapturedSourceRow = Pick<
+  CapturedWrite,
+  "compute" | "entityId" | "version"
+>;
+
+/**
+ * Source-revision snapshot captured before `compute()` / `prepare()` so the
+ * publish transaction can refuse stale values whenever a contributing source
+ * row, its table's broad sentinel, or any newer write on a contributing table
+ * advanced while compute ran.
+ */
+export type SourceRevisionFence = {
+  /** Exact captured source rows `(compute, entityId, version)` read before compute. */
+  readonly capturedRows: readonly CapturedSourceRow[];
+  /** Contributing `table:<TableName>` compute keys read by the declaration. */
+  readonly tableComputes: readonly string[];
+  /** Per-table max non-sweep `DerivedDirtyTarget.version` observed before compute (`"0"` if none). */
+  readonly tableMaxVersions: Readonly<Record<string, string>>;
+  /** Per-table broad sentinel (`DERIVED_BROAD_ENTITY_ID`) version observed before compute (`"0"` if absent). */
+  readonly broadSentinelVersions: Readonly<Record<string, string>>;
+};
+
+/** Current monotonic versions of all active table-wide broad sentinel rows. */
+export async function readBroadSentinelVersions(
+  db: RepositoryQueryInput,
+): Promise<ReadonlyMap<string, string>> {
+  const { rows } = await getDb(db).execute<{
+    compute: string;
+    version: string;
+  }>(sql`
+    SELECT d.compute, d.version::text AS version
+    FROM "DerivedDirtyTarget" d
+    WHERE d.compute LIKE ${`${TABLE_PREFIX}%`}
+      AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid
+      AND d.op <> ${SWEEP}`);
+  return new Map(rows.map((row) => [row.compute, row.version]));
+}
+
+/**
+ * Capture the source-revision watermark across all contributing source tables
+ * (and any explicitly observed captured rows) before running `compute()` or
+ * `prepare()` outside the publish transaction.
+ */
+export async function captureSourceRevisionFence(
+  db: RepositoryQueryInput,
+  contributingTables: readonly string[],
+  capturedRows: readonly CapturedSourceRow[] = [],
+  broadBaseline?: ReadonlyMap<string, string>,
+): Promise<SourceRevisionFence> {
+  const tableComputes = contributingTables.map(tableDirtyCompute);
+  const tableComputeSet = new Set(tableComputes);
+  const relevantCapturedRows = capturedRows.filter((row) =>
+    tableComputeSet.has(row.compute),
+  );
+  const computes = [
+    ...new Set([
+      ...tableComputes,
+      ...relevantCapturedRows.map((row) => row.compute),
+    ]),
+  ].sort();
+  if (!computes.length) {
+    return {
+      capturedRows: [],
+      tableComputes: [],
+      tableMaxVersions: {},
+      broadSentinelVersions: {},
+    };
+  }
+  const { rows } = await getDb(db).execute<{
+    compute: string;
+    maxVersion: string;
+    broadVersion: string;
+  }>(sql`
+    SELECT
+      d.compute,
+      coalesce(max(d.version), 0)::text AS "maxVersion",
+      coalesce(
+        max(d.version) FILTER (WHERE d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid),
+        0
+      )::text AS "broadVersion"
+    FROM "DerivedDirtyTarget" d
+    WHERE d.compute = ANY(${textArrayParam(computes)})
+      AND d.op <> ${SWEEP}
+    GROUP BY d.compute`);
+  const tableMaxVersions: Record<string, string> = {};
+  const broadSentinelVersions: Record<string, string> = {};
+  for (const compute of computes) {
+    tableMaxVersions[compute] = "0";
+    broadSentinelVersions[compute] = broadBaseline?.get(compute) ?? "0";
+  }
+  for (const row of rows) {
+    tableMaxVersions[row.compute] = row.maxVersion;
+    if (!broadBaseline) {
+      broadSentinelVersions[row.compute] = row.broadVersion;
+    } else {
+      const baseline = broadBaseline.get(row.compute) ?? "0";
+      broadSentinelVersions[row.compute] =
+        BigInt(baseline) < BigInt(row.broadVersion)
+          ? baseline
+          : row.broadVersion;
+    }
+  }
+  return {
+    capturedRows: relevantCapturedRows,
+    tableComputes: computes,
+    tableMaxVersions,
+    broadSentinelVersions,
+  };
+}
+
+/**
+ * Inside a publish transaction, verify that no captured source row, no
+ * contributing table's broad sentinel, and no contributing table watermark has
+ * advanced past `fence`. Locks checked PKs `FOR SHARE` in deterministic order
+ * so an in-flight `derived_capture` upsert must commit before inspection.
+ */
+export async function isSourceRevisionFresh(
+  tx: RepositoryQueryInput,
+  fence: SourceRevisionFence,
+): Promise<boolean> {
+  if (!fence.capturedRows.length && !fence.tableComputes.length) return true;
+
+  const expectedByKey = new Map<
+    string,
+    { compute: string; entityId: string; version: string }
+  >();
+  const register = (compute: string, entityId: string, version: string) => {
+    const key = `${compute}\0${entityId}`;
+    const existing = expectedByKey.get(key);
+    if (!existing || BigInt(version) < BigInt(existing.version)) {
+      expectedByKey.set(key, { compute, entityId, version });
+    }
+  };
+  for (const row of fence.capturedRows) {
+    register(row.compute, row.entityId, row.version);
+  }
+  for (const compute of fence.tableComputes) {
+    register(
+      compute,
+      DERIVED_BROAD_ENTITY_ID,
+      fence.broadSentinelVersions[compute] ?? "0",
+    );
+  }
+
+  const rowChecks = [...expectedByKey.values()].sort(
+    (a, b) =>
+      a.compute.localeCompare(b.compute) ||
+      a.entityId.localeCompare(b.entityId),
+  );
+  if (rowChecks.length > 0) {
+    const { rows } = await getDb(tx).execute<{
+      compute: string;
+      entityId: string;
+      version: string;
+    }>(sql`
+      SELECT d.compute, d."entityId"::text AS "entityId", d.version::text AS version
+      FROM "DerivedDirtyTarget" d
+      JOIN jsonb_to_recordset(${JSON.stringify(rowChecks)}::jsonb) AS seen(
+        compute text,
+        "entityId" uuid,
+        version bigint
+      )
+        ON d.compute = seen.compute
+       AND d."entityId" = seen."entityId"
+      WHERE d.op <> ${SWEEP}
+      ORDER BY d.compute, d."entityId"
+      FOR SHARE OF d`);
+    for (const row of rows) {
+      const expected = expectedByKey.get(`${row.compute}\0${row.entityId}`);
+      if (expected && BigInt(row.version) > BigInt(expected.version)) {
+        return false;
+      }
+    }
+  }
+
+  if (fence.tableComputes.length > 0) {
+    const tableChecks = fence.tableComputes.map((compute) => ({
+      compute,
+      maxVersion: fence.tableMaxVersions[compute] ?? "0",
+    }));
+    const { rows } = await getDb(tx).execute<{ stale: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1
+        FROM "DerivedDirtyTarget" d
+        JOIN jsonb_to_recordset(${JSON.stringify(tableChecks)}::jsonb) AS seen(
+          compute text,
+          "maxVersion" bigint
+        )
+          ON d.compute = seen.compute
+        WHERE d.op <> ${SWEEP}
+          AND d.version > seen."maxVersion"
+      ) AS stale`);
+    if (rows[0]?.stale === true) return false;
+  }
+
+  return true;
+}
 
 /** The oldest pending captured table dirty targets, ordered by numeric monotonic version. */
 export async function readCapturedWrites(

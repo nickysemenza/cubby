@@ -12,6 +12,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { withWorkContext } from "~/server/errors/work-errors";
+import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   acquireCronGateSlot,
   getCronGateStub,
@@ -238,6 +239,96 @@ const RECIPE_TOTAL_TABLES = new Set([
   "RecipeSectionIngredient",
   "RecipeSectionIngredientOption",
 ]);
+
+export type DerivedDrainObligationHooks = {
+  markMealStale?: typeof markMealRecipeDecisionTotalsStaleForWrite;
+  markCoachingDirty?: (
+    db: Database,
+    writes: readonly DerivedWrite[],
+    broadTables: readonly string[],
+  ) => Promise<boolean>;
+  requestCatchUp?: (db: Database) => Promise<boolean>;
+};
+
+/**
+ * Execute each idempotent post-refresh obligation (meal decision totals
+ * staleness, coaching replay dirty mark, and `derived_catch_up` wake) without
+ * letting one consumer's failure erase or skip another's durable state. Any
+ * failure rejects so `drainDerivedWrites` retains `DerivedDirtyTarget` rows
+ * for restart / next-drain recovery.
+ */
+export async function runDerivedDrainObligations(
+  db: Database,
+  writes: readonly DerivedWrite[],
+  broadTables: readonly string[],
+  hooks: DerivedDrainObligationHooks = {},
+): Promise<{
+  staleMealRecipes: number;
+  coachingDirty: boolean;
+  catchUpRequested: boolean;
+}> {
+  const markMealStale =
+    hooks.markMealStale ?? markMealRecipeDecisionTotalsStaleForWrite;
+  const markCoachingDirty =
+    hooks.markCoachingDirty ??
+    (async (database, batch, broad) => {
+      const { markCoachingReplayDirtyForTables } =
+        await import("~/domains/coaching/server/repo/coaching");
+      return markCoachingReplayDirtyForTables(database, batch, broad);
+    });
+  const requestCatchUp =
+    hooks.requestCatchUp ?? ((database) => requestDerivedCatchUp(database));
+
+  const errors: unknown[] = [];
+  let staleMealRecipes = 0;
+  let coachingDirty = false;
+  let catchUpRequested = false;
+
+  // A substitute ingredient sits outside its recipe's inputs, so its change
+  // reaches planned decision totals only through this match; recipe totals
+  // and decision totals drain in catch-up.
+  for (const write of writes) {
+    try {
+      staleMealRecipes += await markMealStale(
+        db,
+        write,
+        broadTables.includes(write.table),
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  try {
+    coachingDirty = await markCoachingDirty(db, writes, broadTables);
+  } catch (error) {
+    errors.push(error);
+  }
+
+  const needsCatchUp =
+    staleMealRecipes > 0 ||
+    coachingDirty ||
+    writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table));
+  if (needsCatchUp) {
+    try {
+      await requestCatchUp(db);
+      catchUpRequested = true;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw errors.length === 1
+      ? errors[0]
+      : new AggregateError(
+          errors,
+          "One or more derived drain follow-up obligations failed",
+        );
+  }
+
+  return { staleMealRecipes, coachingDirty, catchUpRequested };
+}
 
 type SingletonSweepPool =
   | "derived_conversions"
@@ -781,29 +872,7 @@ async function runBackgroundJobV4(
             },
           },
           afterRefresh: async (writes, broadTables) => {
-            // A substitute ingredient sits outside its recipe's inputs, so
-            // its change reaches planned decision totals only through this
-            // match; recipe totals and decision totals drain in catch-up.
-            let stale = 0;
-            for (const write of writes)
-              stale += await markMealRecipeDecisionTotalsStaleForWrite(
-                db,
-                write,
-                broadTables.includes(write.table),
-              );
-            const { markCoachingReplayDirtyForTables } =
-              await import("~/domains/coaching/server/repo/coaching");
-            const coachingDirty = await markCoachingReplayDirtyForTables(
-              db,
-              writes,
-              broadTables,
-            );
-            if (
-              stale > 0 ||
-              coachingDirty ||
-              writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table))
-            )
-              await requestDerivedCatchUp(db);
+            await runDerivedDrainObligations(db, writes, broadTables);
           },
         }),
       );

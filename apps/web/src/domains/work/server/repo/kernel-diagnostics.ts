@@ -32,8 +32,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   DRAIN_LAG_ERROR_MS,
-  DRAIN_LAG_WARNING_MS,
+  evaluateFreshnessHealth,
   formatWait,
+  isSearchSweepTarget,
+  pendingTableFreshnessLane,
   SWEEP_ERROR_MS,
   SWEEP_WARNING_MS,
 } from "~/server/generic/derived/repo/recompute-thresholds";
@@ -301,14 +303,16 @@ function summarizeDerivedRecompute(
   let health: WorkDiagnosticsRecompute["health"] = "ok";
   const parts: string[] = [];
   if (pendingWrites > 0) {
-    health = worseRecomputeHealth(
-      health,
-      ageRecomputeHealth(
-        oldestPendingAgeMs,
-        DRAIN_LAG_WARNING_MS,
-        DRAIN_LAG_ERROR_MS,
-      ),
-    );
+    for (const row of queue.pending) {
+      health = worseRecomputeHealth(
+        health,
+        evaluateFreshnessHealth({
+          oldestAgeMs: row.oldestAgeMs,
+          lane: pendingTableFreshnessLane(row.table),
+          errorMs: DRAIN_LAG_ERROR_MS,
+        }),
+      );
+    }
     parts.push(
       `${pendingWrites} captured ${pendingWrites === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestPendingAgeMs)}`,
     );
@@ -324,14 +328,22 @@ function summarizeDerivedRecompute(
       );
     }
     if (waitingSweepTargets.length > 0) {
-      health = worseRecomputeHealth(
-        health,
-        ageRecomputeHealth(
-          oldestWaitingSweepAgeMs,
-          SWEEP_WARNING_MS,
-          SWEEP_ERROR_MS,
-        ),
-      );
+      for (const sweep of waitingSweepTargets) {
+        health = worseRecomputeHealth(
+          health,
+          isSearchSweepTarget(sweep.target)
+            ? evaluateFreshnessHealth({
+                oldestAgeMs: sweep.oldestAgeMs,
+                lane: "search",
+                errorMs: SWEEP_ERROR_MS,
+              })
+            : ageRecomputeHealth(
+                sweep.oldestAgeMs,
+                SWEEP_WARNING_MS,
+                SWEEP_ERROR_MS,
+              ),
+        );
+      }
       parts.push(
         `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
       );

@@ -30,7 +30,11 @@ import {
   type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
+import {
+  isSourceRevisionFresh,
+  withoutDerivedCapture,
+  type SourceRevisionFence,
+} from "~/server/generic/derived/repo/write-capture";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -105,6 +109,33 @@ export function rebuildDeclarations(): readonly EntityStoredDerivedDeclaration[]
     for (const entry of declarations)
       if ((entry.rebuildPhase ?? "facts") === phase) visit(entry);
   return ordered;
+}
+
+/**
+ * Every captured source table `declaration` reads directly or transitively
+ * through `dependsOn` (excluding `capture: false` inputs and views).
+ */
+export function contributingCaptureTables(
+  declaration: EntityStoredDerivedDeclaration,
+): string[] {
+  if (declaration.snapshotSource?.view) return [];
+  const byTarget = new Map(
+    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+  );
+  const tables = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
+    if (!entry || seen.has(entry.target)) return;
+    seen.add(entry.target);
+    for (const input of entry.inputs) {
+      if (input.capture !== false) tables.add(input.table);
+    }
+    for (const dependency of entry.dependsOn) {
+      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
+    }
+  };
+  visit(declaration);
+  return [...tables].sort();
 }
 
 const workInputUnpublished = (
@@ -263,7 +294,18 @@ export async function publishRebuiltValues(
   declaration: EntityStoredDerivedDeclaration,
   ids: readonly string[],
   values: ReadonlyMap<string, DerivedComputed>,
+  options?: {
+    sourceRevisionFence?: SourceRevisionFence;
+    onFenced?: () => void;
+  },
 ): Promise<void> {
+  if (
+    options?.sourceRevisionFence &&
+    !(await isSourceRevisionFresh(db, options.sourceRevisionFence))
+  ) {
+    options.onFenced?.();
+    return;
+  }
   const rows = ids.flatMap((id) => {
     const raw = values.get(id);
     if (!raw) return [];

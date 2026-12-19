@@ -7,6 +7,7 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
+  contributingCaptureTables,
   enumerateSnapshotPage,
   publishRebuiltValues,
   publishSnapshotPage,
@@ -15,9 +16,12 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  captureSourceRevisionFence,
+  isSourceRevisionFresh,
   latestSweepMarker,
   requestTargetSweep,
   settleSweepMarkers,
+  type CapturedSourceRow,
 } from "~/server/generic/derived/repo/write-capture";
 import {
   BroadDerivedWrite,
@@ -40,34 +44,75 @@ const REFRESH_TARGET_LIMIT = 250;
 /** A check run inside each publish transaction before it writes. */
 type PublishFence = (tx: Database) => Promise<void>;
 
-/** Recompute and publish one declaration for exactly `ids`, a batch per transaction. */
+type SourceRevisionContext = {
+  readonly capturedRows: readonly CapturedSourceRow[];
+  readonly broadBaseline?: ReadonlyMap<string, string>;
+};
+
+type RefreshDeclarationResult = {
+  readonly publishedIds: readonly string[];
+  readonly fenced: boolean;
+  readonly contributingTables: readonly string[];
+};
+
+/** Recompute and publish one declaration for `ids`, a batch per transaction, fenced on source revisions. */
 async function refreshDeclaration(
   db: Database,
   computes: DerivedComputes,
   declaration: ReturnType<typeof rebuildDeclarations>[number],
   ids: readonly string[],
   fence?: PublishFence,
-): Promise<void> {
+  sourceRevision?: SourceRevisionContext,
+): Promise<RefreshDeclarationResult> {
   const compute = computes[declaration.compute];
   if (!compute)
     throw new Error(`Rebuild compute missing: ${declaration.compute}`);
+  const contributingTables = contributingCaptureTables(declaration);
   const size = preparationBatchSize(compute);
+  const publishedIds: string[] = [];
+  let fenced = false;
   for (let offset = 0; offset < ids.length; offset += size) {
     const chunk = ids.slice(offset, offset + size);
+    const revisionFence = await captureSourceRevisionFence(
+      db,
+      contributingTables,
+      sourceRevision?.capturedRows ?? [],
+      sourceRevision?.broadBaseline,
+    );
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
-      await publishSnapshotPage(db, async (tx) => {
+      const published = await publishSnapshotPage(db, async (tx) => {
         await fence?.(tx);
-        return compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
+        if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
+        await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
+        return true;
       });
+      if (!published) {
+        fenced = true;
+        break;
+      }
+      publishedIds.push(...chunk);
     } else {
       const values = await compute(db, chunk);
-      await publishSnapshotPage(db, async (tx) => {
+      const published = await publishSnapshotPage(db, async (tx) => {
         await fence?.(tx);
-        await publishRebuiltValues(tx, declaration, chunk, values);
+        let chunkFenced = false;
+        await publishRebuiltValues(tx, declaration, chunk, values, {
+          sourceRevisionFence: revisionFence,
+          onFenced: () => {
+            chunkFenced = true;
+          },
+        });
+        return !chunkFenced;
       });
+      if (!published) {
+        fenced = true;
+        break;
+      }
+      publishedIds.push(...chunk);
     }
   }
+  return { publishedIds, fenced, contributingTables };
 }
 
 /** Reconcilers by the name a declaration's `reconciler` gives, each taking record IDs. */
@@ -80,6 +125,10 @@ export type DerivedRefreshOutcome = {
   refreshed: number;
   /** Declarations whose dependents were too broad to resolve by ID. */
   broad: string[];
+  /** Declarations skipped because a contributing source row or broad sentinel advanced before publish. */
+  fenced: string[];
+  /** Source tables whose captured rows must stay queued because a declaration reading them was fenced. */
+  fencedTables: string[];
 };
 
 /**
@@ -102,10 +151,25 @@ export async function refreshDerivedForWrite(
     broadTables?: readonly string[];
     fence?: PublishFence;
     reconcilers?: DerivedReconcilers;
+    capturedRows?: readonly CapturedSourceRow[];
+    broadBaseline?: ReadonlyMap<string, string>;
   } = {},
 ): Promise<DerivedRefreshOutcome> {
   const broadTables = options.broadTables ?? [];
-  const outcome: DerivedRefreshOutcome = { refreshed: 0, broad: [] };
+  const outcome: DerivedRefreshOutcome = {
+    refreshed: 0,
+    broad: [],
+    fenced: [],
+    fencedTables: [],
+  };
+  const fencedTablesSet = new Set<string>();
+  const sourceRevision: SourceRevisionContext | undefined =
+    options.capturedRows || options.broadBaseline
+      ? {
+          capturedRows: options.capturedRows ?? [],
+          broadBaseline: options.broadBaseline,
+        }
+      : undefined;
   const declarations = rebuildDeclarations();
   const byTarget = new Map(declarations.map((entry) => [entry.target, entry]));
   const refreshedIds = new Map<string, readonly string[]>();
@@ -180,13 +244,30 @@ export async function refreshDerivedForWrite(
     }
     if (!ids.size) continue;
     const selected = [...ids];
-    await refreshDeclaration(
+    const result = await refreshDeclaration(
       db,
       computes,
       declaration,
       selected,
       options.fence,
+      sourceRevision,
     );
+    if (result.fenced) {
+      outcome.fenced.push(declaration.target);
+      for (const table of result.contributingTables) fencedTablesSet.add(table);
+      log.info(
+        "skipped stale derived publication after source revision advanced",
+        {
+          target: declaration.target,
+          tables: result.contributingTables,
+        },
+      );
+      if (result.publishedIds.length > 0) {
+        refreshedIds.set(declaration.target, result.publishedIds);
+        outcome.refreshed += result.publishedIds.length;
+      }
+      continue;
+    }
     refreshedIds.set(declaration.target, selected);
     outcome.refreshed += selected.length;
   }
@@ -229,6 +310,7 @@ export async function refreshDerivedForWrite(
       tables: writes.map((write) => write.table),
       targets: outcome.broad,
     });
+  outcome.fencedTables = [...fencedTablesSet].sort();
   return outcome;
 }
 
@@ -266,7 +348,26 @@ export async function sweepDerivedTargetPage(
     cursor.afterId,
     size,
   );
-  if (ids.length) await refreshDeclaration(db, computes, declaration, ids);
+  if (ids.length) {
+    const result = await refreshDeclaration(db, computes, declaration, ids);
+    if (result.fenced) {
+      log.info(
+        "retrying derived target sweep page after source revision advanced",
+        {
+          target,
+          afterId: cursor.afterId,
+        },
+      );
+      return {
+        cursor: {
+          afterId: cursor.afterId,
+          upTo,
+          processed: cursor.processed,
+        },
+        done: false,
+      };
+    }
+  }
   const last = ids.at(-1);
   const processed = cursor.processed + ids.length;
   if (ids.length === size && last)

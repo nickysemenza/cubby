@@ -1,7 +1,17 @@
+import {
+  entityStoredDerivedDeclarations,
+  type EntityStoredDerivedDeclaration,
+} from "~/server/db/derived-declarations";
+
 /** How long derived recompute work may wait before it reads as slow or stuck. */
+const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
-/** A captured write waiting this long means the drain is falling behind. */
-export const DRAIN_LAG_WARNING_MS = 2 * MINUTE_MS;
+/** Healthy pending search recompute work discloses freshness lag starting at 30 seconds. */
+export const SEARCH_FRESHNESS_WARNING_MS = 30 * SECOND_MS;
+/** Healthy pending analytics/aggregate recompute work discloses freshness lag starting at 5 minutes. */
+export const ANALYTICS_FRESHNESS_WARNING_MS = 5 * MINUTE_MS;
+/** Default captured-write lag warning threshold (analytics/aggregate lane). */
+export const DRAIN_LAG_WARNING_MS = ANALYTICS_FRESHNESS_WARNING_MS;
 /** A captured write waiting this long means the drain has stopped. */
 export const DRAIN_LAG_ERROR_MS = 15 * MINUTE_MS;
 /** A sweep request waiting this long is slow: a full sweep pages every record. */
@@ -13,6 +23,81 @@ export const SWEEP_ERROR_MS = 120 * MINUTE_MS;
  * (the chain failed past its retries), so the drain requests it again.
  */
 export const SWEEP_RECOVERY_MS = 10 * MINUTE_MS;
+
+export type FreshnessLane = "search" | "analytics";
+export type FreshnessHealth = "ok" | "warning" | "error";
+
+export function freshnessWarningMs(lane: FreshnessLane): number {
+  return lane === "search"
+    ? SEARCH_FRESHNESS_WARNING_MS
+    : ANALYTICS_FRESHNESS_WARNING_MS;
+}
+
+/**
+ * Evaluate freshness health from the oldest unserved dirty row age:
+ * - Known failures disclose immediately regardless of age.
+ * - Healthy pending search work discloses at 30s (`SEARCH_FRESHNESS_WARNING_MS`).
+ * - Healthy pending analytics work discloses at 5m (`ANALYTICS_FRESHNESS_WARNING_MS`).
+ */
+export function evaluateFreshnessHealth(params: {
+  oldestAgeMs: number;
+  lane: FreshnessLane;
+  hasKnownFailure?: boolean;
+  errorMs?: number;
+}): FreshnessHealth {
+  const ageMs = Math.max(0, params.oldestAgeMs);
+  const errorMs = params.errorMs ?? DRAIN_LAG_ERROR_MS;
+  if (ageMs >= errorMs) return "error";
+  if (params.hasKnownFailure) return "warning";
+  if (ageMs >= freshnessWarningMs(params.lane)) return "warning";
+  return "ok";
+}
+
+let cachedSearchMetadata: {
+  tables: ReadonlySet<string>;
+  targets: ReadonlySet<string>;
+} | null = null;
+
+function searchFreshnessMetadata() {
+  if (cachedSearchMetadata) return cachedSearchMetadata;
+  const declarations = entityStoredDerivedDeclarations();
+  const byTarget = new Map(declarations.map((entry) => [entry.target, entry]));
+  const tables = new Set<string>();
+  const targets = new Set<string>();
+  const seen = new Set<string>();
+  const collectTables = (entry: EntityStoredDerivedDeclaration | undefined) => {
+    if (!entry || seen.has(entry.target)) return;
+    seen.add(entry.target);
+    for (const input of entry.inputs) {
+      if (input.capture !== false) tables.add(input.table);
+    }
+    for (const dependency of entry.dependsOn) {
+      collectTables(byTarget.get(`${dependency.entity}.${dependency.key}`));
+    }
+  };
+  for (const declaration of declarations) {
+    if (declaration.rebuildPhase === "search") {
+      targets.add(declaration.target);
+      collectTables(declaration);
+    }
+  }
+  cachedSearchMetadata = { tables, targets };
+  return cachedSearchMetadata;
+}
+
+/** Whether a captured input table feeds a `search` derived declaration. */
+export function pendingTableFreshnessLane(table: string): FreshnessLane {
+  return searchFreshnessMetadata().tables.has(table) ? "search" : "analytics";
+}
+
+/** Whether a sweep target belongs to the search freshness lane. */
+export function isSearchSweepTarget(target: string): boolean {
+  return (
+    searchFreshnessMetadata().targets.has(target) ||
+    target.endsWith(".searchDocument") ||
+    target.startsWith("search.")
+  );
+}
 
 /** `42s`, `7m`, `2h 5m`: how long something has waited. */
 export function formatWait(ms: number): string {
