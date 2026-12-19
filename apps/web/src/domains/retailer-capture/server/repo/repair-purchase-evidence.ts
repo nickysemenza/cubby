@@ -17,6 +17,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityLink,
   entityExternalId,
+  externalSource,
   expense,
   product,
   financialTransaction,
@@ -34,7 +35,7 @@ import { orderCatalogChecks } from "~/server/generic/data-quality/repo/checks/pr
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
-import { orderListings } from "./order-listings";
+import { orderListings, sellerListingCode } from "./order-listings";
 import { captureProductExpectedSql } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
@@ -259,6 +260,9 @@ export async function repairPurchaseEvidence(
         purchaseId: expense.purchaseId,
         shortcode: expense.shortcode,
         title: expense.name,
+        listing: expense.url,
+        website: vendor.website,
+        issuer: externalSource.slug,
         amountMinor: expense.cost,
         future: expense.future,
         quantity: expense.productQuantity,
@@ -268,6 +272,17 @@ export async function repairPurchaseEvidence(
       })
       .from(expense)
       .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+      .leftJoin(
+        vendor,
+        and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
+      )
+      .leftJoin(
+        externalSource,
+        and(
+          eq(externalSource.vendorId, vendor.id),
+          eq(externalSource.issuer, true),
+        ),
+      )
       .where(and(scope, notDeleted(expense)))
       .orderBy(asc(expense.createdAt), asc(expense.id)),
     q
@@ -358,9 +373,18 @@ export async function repairPurchaseEvidence(
   const identifiersByProduct = groupBy(identifiers, (row) => String(row.id));
   const byId = new Map(products.map((row) => [row.id, row]));
   return {
-    unlinkedTitles: expenses.flatMap((row) =>
-      row.productExpected && !row.productId && row.title ? [row.title] : [],
-    ),
+    unlinkedItems: expenses.flatMap((row) => {
+      if (!row.productExpected || row.productId || !row.title) return [];
+      const code = sellerListingCode(row.website, row.listing);
+      return [
+        {
+          name: row.title,
+          ...(row.issuer && code
+            ? { externalIds: [{ source: row.issuer, externalId: code }] }
+            : {}),
+        },
+      ];
+    }),
     forPurchase(id: PurchaseId) {
       const lines = expenses.filter((row) => row.purchaseId === id);
       const direct = new Map(

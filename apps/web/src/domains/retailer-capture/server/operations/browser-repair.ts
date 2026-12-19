@@ -104,7 +104,10 @@ import {
   linkBoundImageUpload,
   releaseBoundImageUpload,
 } from "~/domains/image/server/repo/image-storage";
-import { lookupBulkProductCandidates } from "~/domains/product/server/repo/bulk-candidates";
+import {
+  lookupBulkProductCandidates,
+  productCandidateDedupKey,
+} from "~/domains/product/server/repo/bulk-candidates";
 import { findProductExternalIdCollisions } from "~/domains/product/server/repo/external-id-collisions";
 import {
   lookupProductIdentifierSources,
@@ -1152,17 +1155,21 @@ async function tryResolveBrandCode(
 
 async function loadRelevantCatalogCandidates(
   db: Database,
-  queries: readonly string[],
+  queries: Awaited<ReturnType<typeof repairPurchaseEvidence>>["unlinkedItems"],
 ) {
-  const seenTitles = new Set<string>();
-  const items: Array<{ name: string }> = [];
-  for (const raw of queries) {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length < 2) continue;
-    const key = trimmed.toLowerCase();
-    if (seenTitles.has(key)) continue;
-    seenTitles.add(key);
-    items.push({ name: trimmed.slice(0, 200) });
+  const seen = new Set<string>();
+  const items: typeof queries = [];
+  // Spend the bounded lookup on listing evidence before title-only guesses.
+  for (const query of queries.toSorted(
+    (a, b) => Number(!!b.externalIds) - Number(!!a.externalIds),
+  )) {
+    const name = query.name.trim().slice(0, 200);
+    if (name.length < 2 && !query.externalIds) continue;
+    const item = { ...query, name };
+    const key = productCandidateDedupKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
     if (items.length >= 15) break;
   }
   if (items.length === 0) return [];
@@ -1176,17 +1183,14 @@ async function loadRelevantCatalogCandidates(
     name: string;
     brand: string | null;
   }> = [];
-  for (const entry of bulk.entries) {
-    for (const c of flattenBulkEntryCandidates(entry)) {
-      if (candidateCodes.has(c.shortcode)) continue;
-      candidateCodes.add(c.shortcode);
-      ordered.push({
-        shortcode: c.shortcode,
-        name: c.name,
-        brand: c.brandName,
-      });
-      if (ordered.length >= 25) break;
-    }
+  const rank = { external_id: 0, exact_name: 1, lexical: 2 };
+  const candidates = bulk.entries
+    .flatMap(flattenBulkEntryCandidates)
+    .sort((a, b) => rank[a.matchReason] - rank[b.matchReason]);
+  for (const c of candidates) {
+    if (candidateCodes.has(c.shortcode)) continue;
+    candidateCodes.add(c.shortcode);
+    ordered.push({ shortcode: c.shortcode, name: c.name, brand: c.brandName });
     if (ordered.length >= 25) break;
   }
   if (ordered.length === 0) return [];
@@ -1709,7 +1713,7 @@ async function loadAccountRepairContextBranch(
   ]);
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
-    items.unlinkedTitles,
+    items.unlinkedItems,
   );
   const purchases = index.purchases.map((row) => {
     const lines = items.forPurchase(row.id);
@@ -1927,7 +1931,7 @@ export async function loadSavedOrderContext(
   const lines = items.forPurchase(purchaseId);
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
-    items.unlinkedTitles,
+    items.unlinkedItems,
   );
   const locatorDetailUrl = pages.get(purchaseId) ?? null;
   const orderUrl = locatorDetailUrl ?? verifiedInitialUrl;
