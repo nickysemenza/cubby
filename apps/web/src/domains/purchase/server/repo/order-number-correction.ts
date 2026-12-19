@@ -1,11 +1,13 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { receiptNumberPreview } from "@cubby/schemas/email-actions";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { PurchaseUpdateData } from "@cubby/schemas/purchase";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, isNull, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import {
   normalizeOrderKey,
@@ -15,6 +17,7 @@ import {
 import { currentOrderObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   email,
@@ -350,3 +353,35 @@ async function acceptedReceipt(tx: DrizzleTransaction, before: Row) {
     stale();
   return { snapshot, order, number, emailId: order.emailId };
 }
+
+/** Pre-check collisions because a failed unique statement poisons the transaction. */
+export const renameChargeOrderId = async (
+  tx: DrizzleTransaction,
+  id: PurchaseId,
+  orderId: string | null,
+  actor: ActorContext,
+): Promise<boolean> => {
+  const [self] = await tx
+    .select({ vendorId: purchase.vendorId })
+    .from(purchase)
+    .where(and(eq(purchase.id, id), notDeleted(purchase)))
+    .limit(1);
+  if (!self) return false;
+
+  if (orderId !== null) {
+    const clash = vendorOrderOwners(
+      await findVendorOrderOwner(tx, { vendorId: self.vendorId, orderId }),
+    ).some((row) => row.id !== id);
+    if (clash) return false;
+  }
+
+  await updatePurchaseEventWhere(
+    tx,
+    "purchase",
+    { orderId },
+    eq(purchase.id, id),
+    actor,
+  );
+
+  return true;
+};

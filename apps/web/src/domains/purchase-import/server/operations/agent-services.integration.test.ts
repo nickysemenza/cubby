@@ -100,6 +100,8 @@ import {
   device as deviceTable,
   email as emailTable,
   expense,
+  expenseShare,
+  expenseContribution,
   sourceOrderObservation,
   entityLink,
   orderMailEvent,
@@ -2407,6 +2409,190 @@ describe("non-agent host service authority", () => {
       })
       .parse(audit.structuredContent).entries;
   }
+
+  it.each([
+    "undo",
+    "drift",
+    "different buyer",
+    "wrong account",
+    "unbalanced",
+    "repeated",
+    "mixed",
+    "reassigned",
+    "changed review",
+    "pinned",
+  ])(
+    "keeps reviewed expense corrections together through member MCP (%s)",
+    async (scenario) => {
+      const { party } = await services();
+      const db = getDb(ctx.db);
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Rental",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+        orderId: "SYN-91",
+      });
+      if (scenario === "different buyer") {
+        const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+          kind: "member",
+          name: "Synthetic other buyer",
+        });
+        await db
+          .update(purchase)
+          .set({ purchaserOverrideId: other.id })
+          .where(eq(purchase.id, order.id));
+      }
+      const costs = [15, 15, -15, -15],
+        corrected = [12, 18, -12, -18];
+      const rows = await Promise.all(
+        costs.map((cost, index) =>
+          insertWithShortcode(ctx.db, "expense", {
+            name: "Rental " + index,
+            purchaseId: order.id,
+            lineKind: "principal",
+            cost: BigInt(cost * 100),
+            costType: "materials",
+            trade: "other",
+            date: "2026-01-02",
+          }),
+        ),
+      );
+      const invoke = memberClient();
+      const read = async () =>
+        (
+          await db
+            .select({ cost: expense.cost })
+            .from(expense)
+            .where(eq(expense.purchaseId, order.id))
+            .orderBy(expense.name)
+        ).map((r) => Number(r.cost) / 100);
+      const lines = rows.map((row, index) => ({
+        expenseId: row.shortcode,
+        name: "Rental " + index,
+        from: costs[index]!,
+        to: corrected[index]!,
+      }));
+      const change = (undoEntryKey?: string) =>
+        invoke("entity", {
+          action: "update",
+          input: z.json().parse({
+            entity: "purchase",
+            id: order.shortcode,
+            data: {
+              lineCostCorrection: {
+                vendorAccountId:
+                  scenario === "wrong account"
+                    ? "VACCT-ABCDE"
+                    : account.shortcode,
+                orderId: order.orderId,
+                lines,
+                ...(undoEntryKey ? { undoEntryKey } : {}),
+              },
+              ...(scenario === "mixed" ? { notes: "Also change this" } : {}),
+            },
+          }),
+        });
+      if (scenario === "unbalanced") {
+        lines[0]!.to++;
+        lines[2]!.to--;
+      }
+      if (scenario === "repeated") lines.push(...lines.slice(0, 2));
+      const pin = async (cost: number) =>
+        expect(
+          (
+            await invoke("entity", {
+              action: "update",
+              input: {
+                entity: "expense",
+                id: rows[0]!.shortcode,
+                data: { cost },
+              },
+            })
+          ).isError,
+        ).toBeFalsy();
+      if (scenario === "pinned") await pin(15);
+      const refused = [
+        "different buyer",
+        "wrong account",
+        "mixed",
+        "unbalanced",
+        "repeated",
+        "pinned",
+      ].includes(scenario);
+      const applied = await change();
+      expect(!!applied.isError).toBe(refused);
+      expect(await read()).toEqual(refused ? costs : corrected);
+      if (refused) return;
+      const verifyProjection = async (expected: number[]) => {
+        const shares = await db
+          .select()
+          .from(expenseShare)
+          .where(eq(expenseShare.purchaseId, order.id));
+        const contributions = await db
+          .select()
+          .from(expenseContribution)
+          .where(eq(expenseContribution.purchaseId, order.id));
+        for (const [index, line] of rows.entries()) {
+          const cents = BigInt(expected[index]! * 100);
+          expect(
+            shares
+              .filter((s) => s.expenseId === line.id)
+              .reduce((total, s) => total + (s.attributedCents ?? 0n), 0n),
+          ).toBe(cents);
+          for (const role of ["funder", "beneficiary"])
+            expect(
+              contributions
+                .filter((c) => c.expenseId === line.id && c.role === role)
+                .reduce((total, c) => total + c.amountCents, 0n),
+            ).toBe(cents);
+        }
+      };
+      await verifyProjection(corrected);
+      const entry = (
+        await memberAudit(invoke, "purchase", order.shortcode)
+      ).find((e) => e.changes?.lineCostCorrection);
+      if (!entry) throw new Error("Missing correction audit entry");
+      expect((await change()).isError).toBe(true);
+      if (scenario === "drift")
+        await db
+          .update(expense)
+          .set({ name: "Rental 9" })
+          .where(eq(expense.id, rows[3]!.id));
+      if (scenario === "reassigned") await pin(12);
+      if (scenario === "changed review") lines[0]!.from++;
+      const undo = await change(entry.entryKey);
+      const blocked = ["drift", "reassigned", "changed review"].includes(
+        scenario,
+      );
+      expect(!!undo.isError).toBe(blocked);
+      expect(await read()).toEqual(blocked ? corrected : costs);
+      await verifyProjection(blocked ? corrected : costs);
+      const bindings = await db
+        .select({ kind: decisionCurrentState.kind })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            inArray(
+              decisionCurrentState.subject,
+              rows.map((r) => "expense:" + r.id),
+            ),
+            eq(decisionCurrentState.channel, "assignment"),
+            eq(decisionCurrentState.slot, "cost"),
+          ),
+        );
+      expect(bindings.map((b) => b.kind)).toEqual(
+        rows.map(() => (blocked ? "set" : "release")),
+      );
+      expect((await change(entry.entryKey)).isError).toBe(true);
+    },
+  );
 
   it.each([
     "clean",

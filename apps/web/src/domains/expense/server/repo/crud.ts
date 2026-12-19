@@ -73,7 +73,7 @@ import {
   purchaseOwnerFor,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { foreignExpenseOriginSql } from "~/domains/purchase-money/server/repo/writer-policy";
-import { renameChargeOrderId } from "~/domains/purchase/server/repo/purchase";
+import { renameChargeOrderId } from "~/domains/purchase/server/repo/order-number-correction";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
   assertClassificationPolicies,
@@ -958,10 +958,26 @@ async function resolveExpenseEditRefs<
   return codes.map((code) => (code == null ? code : ids[index++]!));
 }
 
+// A reviewed correction is indivisible. Never fall back to individual edits.
+export async function writeReviewedExpenseCosts(
+  tx: DrizzleTransaction,
+  edits: readonly { id: ExpenseShortcode; data: { cost: number } }[],
+  actor: ActorContext,
+  undo: boolean,
+) {
+  const result = await writeExpenseSet(tx, edits, actor, undo);
+  if (!result || result.priceAffectedProductIds.length)
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "Review the expense lines and their source claims again.",
+    );
+}
+
 async function writeExpenseSet(
   tx: DrizzleTransaction,
   edits: readonly ExpenseEdit[],
   actor: ActorContext,
+  releaseExpenseCosts = false,
 ) {
   const ids = await resolveAllOrThrow(
     tx,
@@ -1193,6 +1209,7 @@ async function writeExpenseSet(
       values: expenseUpdateValues(update),
     })),
     actor,
+    { releaseExpenseCosts },
   );
 
   const afterSources = new Map(
