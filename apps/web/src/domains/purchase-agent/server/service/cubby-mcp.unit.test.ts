@@ -603,7 +603,20 @@ describe("Mail decisions on one prepared order", () => {
       source: order.source,
       evidenceChecksum: order.source.checksum,
       lineIds: [],
-      extraction: { status: "unreadable", detail: "Missing detail page" },
+      extraction: {
+        status: "needs_review",
+        reason: "missing_total",
+        detail: "Missing total",
+        candidate: {
+          orderId: null,
+          orderedAt: null,
+          merchant: null,
+          currency: "USD",
+          printedGrandTotal: null,
+          lines: [],
+          payments: [],
+        },
+      },
     };
     expect(
       validate({
@@ -613,6 +626,24 @@ describe("Mail decisions on one prepared order", () => {
         ],
       }),
     ).toBe(true);
+    expect(
+      validate({
+        orders: [
+          {
+            ...first,
+            extraction: { status: "unreadable", detail: "Missing detail page" },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(text).not.toContain("browserReviewHold");
+    expect(text).not.toContain("storedValueRefunds");
+    expect(text).not.toContain('"format":"date"');
+    expect(
+      validate({
+        orders: [{ ...first, source: { ...first.source, unlisted: true } }],
+      }),
+    ).toBe(false);
     for (const field of Object.keys(first)) {
       expect(validate({ orders: [{ ...first, [field]: undefined }] })).toBe(
         false,

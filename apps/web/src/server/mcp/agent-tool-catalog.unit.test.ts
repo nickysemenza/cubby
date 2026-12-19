@@ -51,6 +51,11 @@ describe("agent tool catalog", () => {
       "mail_resolve",
       "prepare",
     ]);
+    const description = purchaseAgentToolCatalog("mail_import").find(
+      (tool) => tool.name === "purchase_import",
+    )!.description;
+    expect(description).toContain("extractionRevision");
+    expect(description).not.toContain("Requires: _runExecution");
     expect(actions("shipments", "mail_import")).toEqual(["record"]);
     expect(actions("run", "photo_inventory")).toEqual([
       "lifecycle",

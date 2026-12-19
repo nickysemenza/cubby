@@ -945,7 +945,7 @@ Measure the gap between consecutive visits separately from page load time.
 
 Measure the UTF-8 text returned by a single `purchase_import.describe` for
 `prepare` without the optional output schema. The member description took
-51,445 bytes. The delegated Mail form took 20,702 bytes using shared schema
+51,445 bytes. The delegated Mail form took 20,407 bytes using shared schema
 references. The contract test checks the 50,000-byte ceiling, compiles the
 result, accepts two orders and rejects a missing revision or the wrong source.
 This measures discovery size. Check a fresh multi-order Run separately for

@@ -20,6 +20,7 @@ import {
   preparePurchaseImportInput,
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
+import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue as MemoValue } from "@earendil-works/chord/json";
@@ -480,6 +481,11 @@ const lineDecisions = z.strictObject({
 // accepts. The full member schema can exceed the harness result limit.
 function mailPrepareSchema() {
   const order = preparePurchaseImportInput.shape.orders.element.shape;
+  const [ready, review, unreadable] = order.extraction.options;
+  // The writer needs a candidate even when an original is unreadable.
+  const candidate = ready.shape.candidate
+    .omit({ storedValueRefunds: true, allShipmentsDelivered: true })
+    .extend({ shipments: z.array(shipmentEvidence).max(50).optional() });
   const fields = z.strictObject({
     stableOrderId: order.stableOrderId,
     itemOperationId: order.itemOperationId,
@@ -490,11 +496,26 @@ function mailPrepareSchema() {
     vendorId: order.vendorId,
     vendor: order.vendor.unwrap().pick({ name: true }).optional(),
     targetPurchaseId: order.targetPurchaseId,
-    extraction: order.extraction,
+    extraction: z.discriminatedUnion("status", [
+      ready.omit({ browserReviewHold: true }).extend({ candidate }),
+      review.omit({ browserReviewHold: true }).extend({
+        candidate,
+        reason: review.shape.reason.exclude(["browser_review_hold"]),
+      }),
+      unreadable.omit({ browserReviewHold: true }).extend({ candidate }),
+    ]),
   });
   return z.toJSONSchema(
     z.strictObject({ orders: z.array(fields).min(1).max(50) }),
-    { target: "draft-7", io: "input", reused: "ref" },
+    {
+      target: "draft-7",
+      io: "input",
+      reused: "ref",
+      override({ jsonSchema }) {
+        if (jsonSchema.properties) jsonSchema.additionalProperties = false;
+        if (jsonSchema.format === "date") delete jsonSchema.format;
+      },
+    },
   );
 }
 
@@ -504,7 +525,10 @@ function mailCommitSchema() {
     io: "input",
     override({ jsonSchema }) {
       // Only a member can assert a distinction against an existing Product.
-      if (jsonSchema.properties) delete jsonSchema.properties.distinctFrom;
+      if (jsonSchema.properties) {
+        jsonSchema.additionalProperties = false;
+        delete jsonSchema.properties.distinctFrom;
+      }
     },
   });
 }
