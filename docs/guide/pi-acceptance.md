@@ -777,10 +777,20 @@ the approved fill twice and undo it once. A member edit between approval and
 apply must survive, including a member entering the same number. Hold a fill
 that would also reconcile Mail because the action cannot undo that effect.
 
+Compare a focused investigation with a full reconciliation. Put the selected
+orders on the first page and unrelated purchases on later pages. Finish any
+evidence continuations for the selected orders and report each outcome before
+spending visits on unrelated orders. Only reconciliation requires the entire
+unfiltered scan. Record saved pages read, details verified and elapsed time.
+
 For a live comparison, use an authorized private Run with a missing fact and
 a linked receipt. Record time to the first verified fact, browser visits and
 any refusal. Count a receipt as useful only when its text settles the fact.
-A retained object pointer alone proves neither readability nor coverage.
+Check that a linked subject with stale evidence or cleared content stays
+visible with `receiptAvailable: false`. Pi should skip it. A true flag means
+the link and retained pointer passed the database checks. The read can still
+fail if the object is missing or the evidence changes. Verify that a failed
+read leaves other successful results available to Pi.
 
 To compare direct reads and Code Mode, use a local ChatGPT subscription with
 the synthetic PostgreSQL fixture. The regular integration suite skips these

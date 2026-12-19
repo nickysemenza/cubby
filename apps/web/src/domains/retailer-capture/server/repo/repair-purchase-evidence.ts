@@ -37,6 +37,7 @@ import type { CaptureMember } from "./grants";
 import { orderListings } from "./order-listings";
 import { captureProductExpectedSql } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
+import { repairReceiptSourcesSql } from "./repair-receipt";
 
 // Ownership of an order does not grant access to another member's bank
 // statement. Keep overall reconciliation with the domain financial aggregate.
@@ -129,10 +130,13 @@ async function repairSources(
       purchaseId: string;
       shortcode: string;
       subject: string | null;
+      receiptAvailable: boolean;
     }>(sql`
-SELECT source."purchaseId","Email".shortcode,left("Email".subject,240) AS subject
+SELECT source."purchaseId","Email".shortcode,left("Email".subject,240) AS subject,
+ receipt."emailId" IS NOT NULL AS "receiptAvailable"
 FROM (${purchaseEmailSourcesSql(requested)}) source
 JOIN "Email" ON "Email".id=source."emailId" AND ${notDeleted("Email")}
+LEFT JOIN (${repairReceiptSourcesSql(requested, member)}) receipt ON receipt."purchaseId"=source."purchaseId" AND receipt."emailId"=source."emailId"
 WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId} AND NOT ${historyHeldEmailSql()}
 ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
     q
@@ -192,7 +196,11 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
     linkedTransactions: settlements(id),
     emails: mail.rows
       .filter((row) => row.purchaseId === id)
-      .map(({ shortcode, subject }) => ({ shortcode, subject })),
+      .map(({ shortcode, subject, receiptAvailable }) => ({
+        shortcode,
+        subject,
+        receiptAvailable,
+      })),
     shopOrders: shop
       .filter((row) => row.purchaseId === id)
       .map(({ shortcode, source, name }) => ({ shortcode, source, name })),

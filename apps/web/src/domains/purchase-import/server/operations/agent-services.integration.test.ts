@@ -4252,6 +4252,32 @@ describe("non-agent host service authority", () => {
     expect((await direct({ emailShortcode: changed })).isError).toBe(true);
     const long = "Café ☕ ".repeat(14000) + "end";
     const longEmail = await linked(party.id, "long", long);
+    const { purchaseRepairContextMcpResult } =
+      await import("@cubby/schemas/purchase-agent-services");
+    const availability = async () => {
+      const response = await member("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+      const context = purchaseRepairContextMcpResult.parse(
+        response.structuredContent,
+      );
+      const emails = context.vendorAccount?.purchases.find(
+        (p) => p.shortcode === order.shortcode,
+      )?.emails;
+      return Object.fromEntries(
+        (emails ?? []).map((entry) => [
+          entry.shortcode,
+          entry.receiptAvailable,
+        ]),
+      );
+    };
+    // The stale subject is still useful. Foreign mail stays out of the list.
+    expect(await availability()).toEqual({
+      [source.shortcode]: true,
+      [longEmail]: true,
+      [changed]: false,
+    });
     const first = z
       .object({
         text: z.string(),
@@ -4377,6 +4403,7 @@ describe("non-agent host service authority", () => {
       .update(emailTable)
       .set({ contentClearedAt: new Date() })
       .where(eq(emailTable.id, source.id));
+    expect((await availability())[source.shortcode]).toBe(false);
     expect((await direct()).isError).toBe(true);
   });
 

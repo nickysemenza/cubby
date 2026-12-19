@@ -46,10 +46,13 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    (\`targetKind\`, \`purchase\` / \`vendorAccount\` / \`product\`, gaps, known URLs,
    and allowed origins). Use savedEvidence.initialPage refs directly when
    present. That page has already been read.
-   Read each page with Code Mode or \`inspect_target_purchase\`. For the next
-   call use the returned \`nextSelection\` object as the entire input until absent.
-   On drift, discard old counts and restart. For reconciliation, traverse all
-   purchases without a filter. Use vendorAccount.totalPurchases for scope. Report how many you verified,
+   When vendorAccount.focusPurchaseShortcodes or focusOrderIds are present
+   without reconciliation, verify those targets first. Finish their evidence
+   pages, check the relevant receipts and order details, then stop. Skip
+   unrelated account pages. Report each target verified or still open.
+   For reconciliation, traverse all purchases without a filter even with
+   focus targets. Pass nextSelection as the entire input until absent.
+   On drift, discard old counts and restart. Use vendorAccount.totalPurchases for scope. Report how many you verified,
    skipped or still need to check. Reading a page does not verify its orders.
    For fill_gaps, reuse fresh evidence and research missing, stale or conflicting
    facts. For refresh_all, revisit the original sources even after prior success.
@@ -59,7 +62,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    Compare linked payments, mail subjects, Shop orders, shipment scans and
    every line item before fetching more. Check each linked Product’s gaps,
    including explicit links and parcel contents without an expense.
-   Before opening a browser for a missing fact, check the relevant linked receipt.
+   Before opening a browser for a missing fact, check relevant linked receipts
+   with receiptAvailable=true. Use Promise.allSettled for independent receipts
+   so one failed read does not discard the others.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the same order’s shortcode and emails[].shortcode. Follow continuation
    with both shortcodes. For receipt evidence, cite the Email shortcode in the
@@ -202,7 +207,7 @@ export function workflowForRun(
             purchaseRepairWorkflow(options.includedOnly === true),
             ...(options.readCode
               ? [
-                  `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For subsequent calls use the returned nextSelection as input until absent. If nextEvidence is present, arrays are partial. Combine by shortcode and append Product identifiers, shipment events and items before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
+                  `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For subsequent pages pass nextSelection as input. If nextEvidence is present, arrays are partial. Combine by shortcode and append Product identifiers, shipment events and items before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
                 ]
               : []),
           ].join("\n\n"),
