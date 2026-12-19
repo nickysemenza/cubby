@@ -477,6 +477,9 @@ export const mediaOverrideExistsSql = (idExpr: SQL) => sql<boolean>`(
 export function liveChecksOverlaySql(
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
 ): SQL {
+  if (entry.liveChecksOverlay) {
+    return sql` || ${entry.liveChecksOverlay(entry.table)}`;
+  }
   const live = Object.entries(entry.liveChecks?.(entry.table) ?? {});
   return live.length
     ? sql` || jsonb_build_object(${sql.join(

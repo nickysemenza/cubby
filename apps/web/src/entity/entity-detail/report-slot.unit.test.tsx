@@ -129,9 +129,9 @@ describe("EntityReportSlot records", () => {
             empty: "No related records",
             rows: [
               {
-                entity: "email",
-                id: "EML-4K7M",
-                title: "Synthetic receipt",
+                entity: "expense",
+                id: "EXP-4K7M",
+                title: "Synthetic line item",
                 trailing: null,
                 paths: [
                   [
@@ -146,9 +146,9 @@ describe("EntityReportSlot records", () => {
                       label: "Synthetic order",
                     },
                     {
-                      entityKind: "email",
-                      entityId: "EML-4K7M",
-                      label: "Synthetic receipt",
+                      entityKind: "expense",
+                      entityId: "EXP-4K7M",
+                      label: "Synthetic line item",
                     },
                   ],
                 ],
@@ -167,7 +167,7 @@ describe("EntityReportSlot records", () => {
     );
     await waitFor(() => {
       for (const href of [
-        "/emails/EML-4K7M",
+        "/finance/expenses/EXP-4K7M",
         "/purchases/PUR-4K7M",
         "/vendors/VEN-4K7M",
       ]) {
@@ -182,7 +182,7 @@ describe("EntityReportSlot records", () => {
     expect(media).toHaveLength(1);
     expect(entityDisplayImagesInput.parse(media[0]!.input).refs).toEqual(
       expect.arrayContaining([
-        { entityKind: "email", entityId: "EML-4K7M" },
+        { entityKind: "expense", entityId: "EXP-4K7M" },
         { entityKind: "purchase", entityId: "PUR-4K7M" },
         { entityKind: "vendor", entityId: "VEN-4K7M" },
       ]),

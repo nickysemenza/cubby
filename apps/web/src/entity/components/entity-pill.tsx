@@ -42,7 +42,7 @@ export function EntityPill({
   state?: "deleted" | "current";
   /** The merged-away code this reference still holds; `id` is the survivor. */
   replaced?: string | null;
-  displayImage: ImageUrlSummary | null;
+  displayImage?: ImageUrlSummary | null;
   emoji?: string | null;
   fallback?: ReactNode;
   /**
@@ -54,9 +54,11 @@ export function EntityPill({
 }) {
   const slots = useRecordPillSlots();
   // An emoji replaces the image, so the pill never joins the image batch.
+  // Preserve explicit `null` so callers that already know a record has no
+  // cover never trigger a redundant `entityMedia.displayImages` lookup.
   const resolvedImage = useEntityDisplayImage(
     { entityKind: entity, entityId: id },
-    emoji ? null : (displayImage ?? undefined),
+    emoji ? null : displayImage,
   );
   const displayName = parent
     ? name

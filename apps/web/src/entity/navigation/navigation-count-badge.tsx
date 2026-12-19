@@ -1,13 +1,19 @@
 import {
+  dashboardCountsOut,
   dashboardLocalCounts,
   type DashboardCountsOut,
 } from "@cubby/schemas/dashboard";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useCallback } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import {
+  readShellBadgeSnapshot,
+  writeShellBadgeSnapshot,
+} from "~/lib/read-consistency";
 
 import {
   BadgeCount,
@@ -36,15 +42,35 @@ export type NavigationCount = { count?: number; stale?: boolean };
 export type NavigationCountFor = (item: NavItem) => NavigationCount;
 
 export function useNavigationCounts(): NavigationCountFor {
+  const hydrated = useHydrated();
   const options = dashboard.counts.queryOptions();
-  const { data, isError } = useQuery(options);
+  const snapshot = useMemo(
+    () => readShellBadgeSnapshot("dashboard.counts", dashboardCountsOut),
+    [],
+  );
+  const { data, isError, dataUpdatedAt } = useQuery({
+    ...options,
+    enabled: hydrated,
+    ...(snapshot
+      ? {
+          initialData: snapshot.data,
+          initialDataUpdatedAt: snapshot.updatedAt,
+        }
+      : {}),
+  });
+  useEffect(() => {
+    if (data && dataUpdatedAt > 0) {
+      writeShellBadgeSnapshot("dashboard.counts", data, dataUpdatedAt);
+    }
+  }, [data, dataUpdatedAt]);
   const behind = useBadgeMayBeStale(options.queryKey);
   return useCallback(
     (item) => {
+      if (!hydrated) return { count: undefined, stale: false };
       const count = navigationCount(data, item.entity);
       return { count, stale: isError || (behind && count !== undefined) };
     },
-    [data, isError, behind],
+    [hydrated, data, isError, behind],
   );
 }
 

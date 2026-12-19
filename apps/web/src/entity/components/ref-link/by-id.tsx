@@ -94,13 +94,15 @@ function renderNamedRecordChip({
 }) {
   const record = namedRecordSchema.safeParse(data);
   const survivor = survivorOf(entityId, data);
-  const fetchedImage = record.success
+  const fetchedImages = record.success
     ? readRecordField(
         record.data,
         "displayImages",
         z.array(imageUrlSummary).nullish(),
-      )?.[0]
+      )
     : undefined;
+  const fetchedImage =
+    fetchedImages !== undefined ? (fetchedImages?.[0] ?? null) : undefined;
   return (
     <ChipRefLink
       entity={entityKind}
@@ -255,7 +257,9 @@ export function ByIdRefLink({
         parent={parent}
         bare={bare}
         className={className}
-        displayImage={displayImage}
+        displayImage={
+          displayImage !== undefined ? displayImage : label?.displayImage
+        }
         fallback={fallback}
         emoji={emoji ?? label?.emoji ?? undefined}
         qualifier={qualifier ?? label?.qualifier}
@@ -324,7 +328,7 @@ export function ByIdRefLink({
         parent={parent}
         qualifier={qualifier}
         fact={fact}
-        displayImage={displayImage}
+        displayImage={displayImage ?? null}
         emoji={emoji}
         fallback={fallback}
         bare={bare}

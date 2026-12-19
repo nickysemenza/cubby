@@ -1311,12 +1311,18 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
     ),
     hasDocuments: sql`${purchaseDocumentCount} > 0`,
-    financialReconciliation: sql`CASE WHEN ${purchaseFinancialMismatch(purchaseId)} THEN ${purchaseFinancialReconciliation.enum.mismatch}::text END`,
-    reconciliation: purchaseSnapshotOrLiveSql(
-      purchaseId,
-      sql`NULLIF(prs."reconciliationStatus", ${WAIVED_RECONCILIATION_SENTINEL})`,
-      reconciliationSql(),
-    ),
+    financialReconciliation: {
+      sql: sql`CASE WHEN ${purchaseFinancialMismatch(purchaseId)} THEN ${purchaseFinancialReconciliation.enum.mismatch}::text END`,
+      projection: "binding",
+    },
+    reconciliation: {
+      sql: purchaseSnapshotOrLiveSql(
+        purchaseId,
+        sql`NULLIF(prs."reconciliationStatus", ${WAIVED_RECONCILIATION_SENTINEL})`,
+        reconciliationSql(),
+      ),
+      projection: "binding",
+    },
     effectivePurchaser: {
       value: purchaseSnapshotOrLiveSql(
         purchaseId,

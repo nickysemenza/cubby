@@ -99,7 +99,7 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
         parent={props.parent}
         qualifier={qualifier}
         fact={fact}
-        displayImage={props.displayImage ?? null}
+        displayImage={props.displayImage}
         emoji={props.emoji}
         fallback={props.fallback}
       />

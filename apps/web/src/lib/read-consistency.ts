@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { HYPERDRIVE_CACHE_POLICY } from "./hyperdrive-cache-policy";
 
 export function isShellBadgeRead(operation: string, input: unknown) {
@@ -37,8 +39,96 @@ let observedWriteCookie: string | undefined;
 const listeners = new Set<() => void>();
 const badgeReads = new WeakMap<object, number>();
 
+const SHELL_BADGE_STORAGE_PREFIX = "cubby:shell-badge:v1:";
+const SHELL_BADGE_SESSION_TTL_MS = 60_000;
+
+function currentMemberWriteCookie(): string {
+  if (typeof document === "undefined") return "";
+  return (
+    document.cookie
+      ?.split(";")
+      .map((part) => part.trimStart())
+      .find((part) => part.startsWith(MEMBER_WRITE_COOKIE + "=")) ?? ""
+  );
+}
+
+function clearShellBadgeSnapshots() {
+  if (typeof window === "undefined") return;
+  try {
+    const storage = window.sessionStorage;
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key?.startsWith(SHELL_BADGE_STORAGE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // SILENT: private browsing or restricted storage environments ignore persistence.
+  }
+}
+
+const storedShellBadgeEnvelopeSchema = z.object({
+  writeCookie: z.string(),
+  savedAt: z.number(),
+  data: z.unknown(),
+});
+
+export function readShellBadgeSnapshot<T>(
+  key: string,
+  schema: z.ZodType<T>,
+  maxAgeMs?: number | ((data: T) => number),
+): { data: T; updatedAt: number } | undefined {
+  if (typeof window === "undefined") return undefined;
+  observeBadgeWriteCookie();
+  try {
+    const raw = window.sessionStorage.getItem(
+      `${SHELL_BADGE_STORAGE_PREFIX}${key}`,
+    );
+    if (!raw) return undefined;
+    const envelope = storedShellBadgeEnvelopeSchema.safeParse(JSON.parse(raw));
+    if (!envelope.success) return undefined;
+    const { writeCookie, savedAt, data: rawData } = envelope.data;
+    if (writeCookie !== currentMemberWriteCookie()) return undefined;
+    const ageMs = Date.now() - savedAt;
+    if (ageMs < 0 || ageMs > SHELL_BADGE_SESSION_TTL_MS) return undefined;
+    if (freshReadAfter > savedAt) return undefined;
+    const parsed = schema.safeParse(rawData);
+    if (!parsed.success) return undefined;
+    const limitMs =
+      typeof maxAgeMs === "function"
+        ? maxAgeMs(parsed.data)
+        : (maxAgeMs ?? SHELL_BADGE_SESSION_TTL_MS);
+    if (ageMs > limitMs) return undefined;
+    return { data: parsed.data, updatedAt: savedAt };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeShellBadgeSnapshot(
+  key: string,
+  data: unknown,
+  updatedAt: number,
+) {
+  if (typeof window === "undefined" || updatedAt <= 0 || data === undefined)
+    return;
+  try {
+    window.sessionStorage.setItem(
+      `${SHELL_BADGE_STORAGE_PREFIX}${key}`,
+      JSON.stringify({
+        writeCookie: currentMemberWriteCookie(),
+        savedAt: updatedAt,
+        data,
+      }),
+    );
+  } catch {
+    // SILENT: quota or restricted storage never blocks live reads.
+  }
+}
+
 export function noteBadgeWrite() {
   freshReadAfter = Date.now() + cacheWindowMs;
+  clearShellBadgeSnapshots();
   for (const listener of listeners) listener();
 }
 

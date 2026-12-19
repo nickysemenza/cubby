@@ -41,11 +41,18 @@ function StepLink({ step }: { step: Step }) {
   const label = step.label || step.shortcode;
   if (step.isRoot || !entity || !isBrowserRoutedEntity(entity))
     return <span className="min-w-0 truncate text-foreground">{label}</span>;
+  // Pass a non-placeholder label when `step.label` is absent so `EntityRefLink`
+  // renders directly instead of issuing an extra `entity.list` title lookup.
+  const linkName =
+    step.label ||
+    (step.relation
+      ? `${step.relation} · ${step.shortcode}`
+      : `${STAGE_LABEL[step.stage]} · ${step.shortcode}`);
   return (
     <EntityRefLink
       entity={entity}
       id={step.shortcode}
-      name={label}
+      name={linkName}
       bare
       className="min-w-0 truncate"
     />

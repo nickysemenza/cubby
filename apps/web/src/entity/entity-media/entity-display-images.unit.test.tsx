@@ -1,15 +1,21 @@
-import type { EntityRef } from "@cubby/schemas/entity";
+import { entitySchema, type EntityRef } from "@cubby/schemas/entity";
+import {
+  imageDisplayPolicy,
+  shortcodeEntities,
+} from "@cubby/schemas/entity-manifest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+import { EntityPill } from "~/entity/components/entity-pill";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
 import {
   EntityDisplayImagesProvider,
   entityDisplayImageKey,
+  entitySupportsDisplayImage,
   extractSeededDisplayImages,
   useEntityDisplayImage,
   type EntityDisplayImageMap,
@@ -214,6 +220,87 @@ it("extracts seeded display images from a detail record and skips redundant RPCs
         },
       },
     ]);
+    view.unmount();
+  } finally {
+    restore();
+    client.clear();
+  }
+});
+
+it("skips entityMedia.displayImages RPCs for media-less entities, explicit null EntityPill displayImage, and seeded vendorLogo nulls", async () => {
+  const shortcodeSet = new Set<string>(shortcodeEntities);
+  const supplemental = new Set([
+    "ledgerParty",
+    "shipment",
+    "sourceTransactionRecord",
+  ]);
+  for (const entity of entitySchema.options) {
+    const expected =
+      shortcodeSet.has(entity) &&
+      (supplemental.has(entity) ||
+        imageDisplayPolicy[entity].storage !== false ||
+        imageDisplayPolicy[entity].displaySources.length > 0);
+    expect({
+      entity,
+      supported: entitySupportsDisplayImage(entity),
+    }).toEqual({
+      entity,
+      supported: expected,
+    });
+  }
+
+  const purchaseRecord = {
+    id: "PUR-AAAAA",
+    vendorId: "VEN-AAAAA",
+    vendorLogo: null,
+    displayCover: { image: null, count: 0, coverMode: "auto" },
+  };
+  const seeded = extractSeededDisplayImages("purchase", purchaseRecord);
+  expect(seeded).toEqual({
+    "purchase:PUR-AAAAA": null,
+    "vendor:VEN-AAAAA": null,
+  });
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const dispatched: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    dispatched.push({ operation, input });
+    return { ok: true, data: {} };
+  });
+  try {
+    const view = render(
+      <QueryClientProvider client={client}>
+        <EntityDisplayImagesProvider refs={emptyRefs} collectMountedRefs>
+          <EntityDisplayImagesProvider refs={emptyRefs} seeded={seeded}>
+            <Thumbnail
+              record={{ entityKind: "email", entityId: "EML-AAAAA" }}
+            />
+            <Thumbnail
+              record={{
+                entityKind: "spendingCategory",
+                entityId: "CAT-AAAAA",
+              }}
+            />
+            <Thumbnail
+              record={{ entityKind: "vendor", entityId: "VEN-AAAAA" }}
+            />
+            <EntityPill
+              entity="product"
+              id="PRD-NULL1"
+              name="No cover product"
+              displayImage={null}
+            />
+          </EntityDisplayImagesProvider>
+        </EntityDisplayImagesProvider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(dispatched).toEqual([]);
     view.unmount();
   } finally {
     restore();

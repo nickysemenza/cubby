@@ -44,7 +44,7 @@ export function GraphRecordLink({
         id={node.entityId}
         name={label}
         record={node.preview}
-        displayImage={node.image ?? null}
+        displayImage={node.image}
         // A missing cover still joins the page batch. A per-chip emoji lookup
         // would spend one request per path node.
         emoji={null}

@@ -47,6 +47,8 @@ export interface StoredEntityChecks<
     table: T,
     visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
+  /** Compact JSONB overlay SQL for snapshot reads; defaults to `liveChecks`. */
+  liveChecksOverlay?(table: T): SQL;
   prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
   /**
@@ -78,6 +80,7 @@ export function defineStoredEntityChecks<
     table: T,
     visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
+  liveChecksOverlay?(table: T): SQL;
   prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
   watchedColumns?: Readonly<Record<string, readonly string[]>>;
@@ -88,6 +91,7 @@ export function defineStoredEntityChecks<
     table: entry.table,
     rulesVersion: entry.rulesVersion,
     liveChecks: entry.liveChecks,
+    liveChecksOverlay: entry.liveChecksOverlay,
     prepareRelated: entry.prepareRelated,
     related: entry.related,
     watchedColumns: entry.watchedColumns,
