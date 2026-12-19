@@ -9,7 +9,7 @@ import { formatCount } from "~/lib/number-format";
 export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
 /** Suffixes PlotCanvas appends to derived ECharts series (compare, trend, gap bridge). */
-const AUX_SERIES_SUFFIX = /__(?:compare|trend|gap_bridge)$/;
+const AUX_SERIES_SUFFIX = /__(?:compare|trend|gap_bridge|trend_gap_bridge)$/;
 /** The dashed tail `splitPartialLineSeries` draws into a partial bucket. */
 const PARTIAL_SUFFIX = /:partial$/;
 /** Synthetic overlay series drawn on breakdown charts. */

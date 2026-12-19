@@ -67,8 +67,9 @@ const GAP_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: undefined, label: "Inherit" },
-  { value: "open", label: "Open" },
+  { value: "bridge_all", label: "Bridge gaps" },
   { value: "bridge_single", label: "Bridge 1-gap" },
+  { value: "open", label: "Open" },
 ];
 
 const COMPARE_OPTIONS: ReadonlyArray<{
@@ -103,7 +104,13 @@ function summarizeOverrides(entry: SeriesDisplayEntry | undefined): string[] {
     tags.push(labels[entry.scaleMode]);
   }
   if (entry.gapMode !== undefined) {
-    tags.push(entry.gapMode === "bridge_single" ? "Bridge 1-gap" : "Open gaps");
+    tags.push(
+      entry.gapMode === "bridge_all"
+        ? "Bridge gaps"
+        : entry.gapMode === "bridge_single"
+          ? "Bridge 1-gap"
+          : "Open gaps",
+    );
   }
   if (entry.showCompare !== undefined) {
     tags.push(entry.showCompare ? "Compare on" : "Compare off");
@@ -210,7 +217,7 @@ export function SeriesDisplayControls({
         : null;
 
   const gapNote =
-    entry?.gapMode === "bridge_single" &&
+    (entry?.gapMode === "bridge_all" || entry?.gapMode === "bridge_single") &&
     (isBarSeries || gapBridgeEligible === false)
       ? isBarSeries
         ? "Gap bridging is unavailable on bar series."

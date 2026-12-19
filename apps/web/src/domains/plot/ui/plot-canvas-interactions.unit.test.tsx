@@ -539,4 +539,75 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
       ),
     ).toBeTruthy();
   });
+
+  it("qualifies gap-jumping deltas, isolated state, rolling avg, and sample count in lane headers", () => {
+    const labels = [
+      "May '30",
+      "Jun '30",
+      "Jul '30",
+      "Aug '30",
+      "Sep '30",
+      "Oct '30",
+      "Nov '30",
+      "Dec '30",
+    ];
+    const buckets = labels.map((label, i) => ({
+      key: `2030-${String(i + 5).padStart(2, "0")}`,
+      label,
+      start: `2030-${String(i + 5).padStart(2, "0")}-01`,
+      end: `2030-${String(i + 5).padStart(2, "0")}-28`,
+      isPartial: false,
+    }));
+    const weight = makeSeries({
+      id: "w",
+      requestId: "req_w",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      countNoun: ["weigh-in", "weigh-ins"],
+      values: [166, null, null, null, 174.3, null, 186, 184],
+      total: 177.6,
+      meta: {
+        sampleCounts: [1, 0, 0, 0, 2, 0, 1, 20],
+      },
+    });
+    const plotData = {
+      ...makePlotData([weight]),
+      granularity: "month" as const,
+      buckets,
+      series: [weight],
+    };
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="lanes"
+        defaultTrendline="rolling"
+        title="Body trend"
+      />,
+    );
+
+    const laneChart = [...capturedCharts]
+      .reverse()
+      .find((c) => c.ariaLabel === "Scale weight timeline lane")!;
+
+    // Hover lone point after a 3-month gap: qualified delta vs May '30, isolated, 2 weigh-ins.
+    act(() => {
+      laneChart.onBucketFocus?.(4);
+    });
+    expect(screen.getByText("isolated")).toBeTruthy();
+    expect(screen.getByText(/\+8\.3 lb vs May '30/)).toBeTruthy();
+    expect(screen.getByText("2 weigh-ins")).toBeTruthy();
+
+    // Hover dense contiguous bucket: shows 3m avg and 20 weigh-ins without gap qualifier.
+    act(() => {
+      laneChart.onBucketFocus?.(7);
+    });
+    expect(screen.getByText(/3m avg 185 lb/)).toBeTruthy();
+    expect(screen.getByText("20 weigh-ins")).toBeTruthy();
+  });
 });
