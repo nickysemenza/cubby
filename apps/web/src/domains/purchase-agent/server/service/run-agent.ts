@@ -67,6 +67,7 @@ import {
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
 import {
   exhaustedFunding,
+  locallyRefusedFunding,
   piTokenUsage,
   type FundedStreamOptions,
 } from "~/server/ai/pi-providers";
@@ -1372,6 +1373,7 @@ export class PurchaseImportRunAgent
     message: AssistantMessage,
     operation: "agent.generation" | "agent.escalation" | "agent.web_research",
   ) {
+    if (locallyRefusedFunding(message)) return;
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
     try {
       await this.services().recordAgentUsage({

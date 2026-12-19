@@ -13,10 +13,10 @@ import {
 import type { AgentGateway } from "./environment";
 import { withHostedWebSearch } from "./web-research";
 
-const gateway = (run: AgentGateway["run"]): AgentGateway => ({
+const gateway = (send: AgentGateway["send"]): AgentGateway => ({
   id: "cubby",
   environment: "production",
-  run,
+  send,
 });
 
 const completedResponse = (headers: Record<string, string> = {}) =>
@@ -373,7 +373,7 @@ describe("createCubbyGatewayFetch", () => {
     const options = {
       gateway: () => gateway(run),
       subscription: async () => null,
-      subscriptionRequired: true,
+      funding: "subscription" as const,
     };
     const response = await createCubbyGatewayFetch("openai", options)(
       "https://api.openai.com/v1/responses",
@@ -382,10 +382,10 @@ describe("createCubbyGatewayFetch", () => {
         body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
       },
     );
-    // The cause reaches the transcript instead of the SDK's "Connection error.",
-    // as a final refusal: retrying cannot reconnect the plan.
-    expect(response.status).toBe(403);
-    expect(await response.text()).toMatch(/Required ChatGPT subscription/);
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      error: { code: "subscription_unavailable" },
+    });
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -441,8 +441,9 @@ describe("createCubbyGatewayFetch", () => {
       const paid = vi.fn(() =>
         completedResponse({ "cf-aig-log-id": "synthetic-paid-log" }),
       );
-      const run: AgentGateway["run"] = async ({ provider, headers }) => {
-        if (headers["cf-aig-byok-alias"] !== "subscriber-credit") return paid();
+      const run: AgentGateway["send"] = async (provider, { headers }) => {
+        if (headers.get("cf-aig-byok-alias") !== "subscriber-credit")
+          return paid();
         if (provider === "openai")
           return Response.json(
             { error: { code: "credit_balance_exhausted" } },

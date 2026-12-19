@@ -61,7 +61,7 @@ describe("Claude credit refusal", () => {
         const first = await instance.fetch(creditRequest());
         expect(first.status).toBe(400);
         expect(await first.text()).toBe(CONSOLE_LIMIT);
-        expect(await instance.creditRefusal()).toEqual({
+        expect((await instance.fundingRefusals()).credit).toEqual({
           until: NAMED_UNTIL,
           reason: CONSOLE_LIMIT,
         });
@@ -118,7 +118,8 @@ describe("Claude credit refusal", () => {
       try {
         const probe = async () => {
           // Recorded last window, so this window's request probes it.
-          await instance.noteCreditResponse(
+          await instance.noteFundingResponse(
+            "credit",
             400,
             CONSOLE_LIMIT,
             Date.now() - SIX_HOURS,
@@ -128,12 +129,12 @@ describe("Claude credit refusal", () => {
           await response.text();
         };
         await probe();
-        expect(await instance.creditRefusal()).toEqual({
+        expect((await instance.fundingRefusals()).credit).toEqual({
           until: aiBudgetWindow().end.getTime(),
           reason: LOW_BALANCE,
         });
         await probe();
-        expect(await instance.creditRefusal()).toBeNull();
+        expect((await instance.fundingRefusals()).credit).toBeNull();
         expect(upstream).toHaveBeenCalledTimes(2);
       } finally {
         upstream.mockRestore();
@@ -142,35 +143,34 @@ describe("Claude credit refusal", () => {
   });
 
   it.each([
-    { provider: "anthropic", status: 400, body: LOW_BALANCE },
+    { provider: "anthropic", source: "credit", status: 400, body: LOW_BALANCE },
     {
       provider: "openai",
+      source: "openaiCredit",
       status: 429,
       body: '{"error":{"code":"credit_balance_exhausted"}}',
     },
     {
       provider: "google-ai-studio",
+      source: "googleCredit",
       status: 402,
       body: '{"error":{"code":402,"message":"Your prepayment credits are depleted."}}',
     },
-  ])(
+  ] as const)(
     "holds a $provider refusal independently until the window ends",
-    async ({ provider, status, body }) => {
+    async ({ provider, source, status, body }) => {
       const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
       const now = Date.parse("2099-10-01T02:00:00Z");
       const bucket = `subscriber-credit:${provider}`;
-      await stub.noteCreditResponse(status, body, now, undefined, provider);
-      expect(
-        await stub.creditRefusal(
-          now,
-          provider === "openai" ? "anthropic" : "openai",
-        ),
-      ).toBeNull();
+      await stub.noteFundingResponse(source, status, body, now);
       expect((await stub.admit("unified", now)).kind).toBe("admitted");
       const end = aiBudgetWindow(new Date(now)).end.getTime();
-      expect(await stub.creditRefusal(now, provider)).toEqual({
-        until: end,
-        reason: body,
+      expect(await stub.fundingRefusals(now)).toEqual({
+        credit: null,
+        openaiCredit: null,
+        googleCredit: null,
+        paid: null,
+        [source]: { until: end, reason: body },
       });
       // Reopen populated storage with the v0 ledger: v1 must name receipts without replaying DDL.
       await runInDurableObject(stub, (_instance, state) => {
@@ -190,22 +190,27 @@ describe("Claude credit refusal", () => {
         until: end,
       });
       expect((await stub.admit(bucket, end)).kind).toBe("admitted");
-      expect(await stub.creditRefusal(end, provider)).toBeNull();
+      expect((await stub.fundingRefusals(end))[source]).toBeNull();
     },
   );
 
   it("never records a non-funding failure", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
-    await stub.noteCreditResponse(400, "tool_choice is invalid", now);
-    expect(await stub.creditRefusal(now)).toBeNull();
+    await stub.noteFundingResponse(
+      "credit",
+      400,
+      "tool_choice is invalid",
+      now,
+    );
+    expect((await stub.fundingRefusals(now)).credit).toBeNull();
     expect((await stub.admit(CREDIT, now)).kind).toBe("admitted");
   });
 
   it("lets exactly one probe through per window and clears on its success", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.parse("2099-10-01T02:00:00Z");
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now);
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
     expect((await stub.admit(CREDIT, now + 1)).kind).toBe("refused");
     const next = aiBudgetWindow(new Date(now)).end.getTime();
     const probe = await stub.admit(CREDIT, next + 1);
@@ -214,12 +219,14 @@ describe("Claude credit refusal", () => {
     if (probe.kind === "admitted")
       await stub.finish(probe.token, 400, null, next + 3);
     // Refused again: re-recorded, and the window's probe stays spent.
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, next + 3);
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, next + 3);
     expect((await stub.admit(CREDIT, next + 4)).kind).toBe("refused");
     const later = await stub.admit(CREDIT, next + SIX_HOURS);
     expect(later.kind).toBe("admitted");
-    await stub.noteCreditResponse(200, "", next + SIX_HOURS + 1);
-    expect(await stub.creditRefusal(next + SIX_HOURS + 1)).toBeNull();
+    await stub.noteFundingResponse("credit", 200, "", next + SIX_HOURS + 1);
+    expect(
+      (await stub.fundingRefusals(next + SIX_HOURS + 1)).credit,
+    ).toBeNull();
     expect((await stub.admit(CREDIT, next + SIX_HOURS + 2)).kind).toBe(
       "admitted",
     );
@@ -228,11 +235,11 @@ describe("Claude credit refusal", () => {
   it("clears on reset and never refuses unified traffic", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now);
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
     expect((await stub.admit("unified", now)).kind).toBe("admitted");
     expect((await stub.admit(CREDIT, now)).kind).toBe("refused");
     await stub.resetFundingRefusal();
-    expect(await stub.creditRefusal(now)).toBeNull();
+    expect((await stub.fundingRefusals(now)).credit).toBeNull();
     expect((await stub.admit(CREDIT, now)).kind).toBe("admitted");
   });
 });
@@ -257,7 +264,7 @@ describe("paid gateway refusal", () => {
         const first = await instance.fetch(egressRequest({}));
         expect(first.status).toBe(403);
         expect(await first.text()).toBe(GATEWAY_EMPTY);
-        expect(await instance.paidRefusal()).toEqual({
+        expect((await instance.fundingRefusals()).paid).toEqual({
           until: aiBudgetWindow(new Date()).end.getTime(),
           reason: GATEWAY_EMPTY,
         });
@@ -275,9 +282,9 @@ describe("paid gateway refusal", () => {
         expect(upstream).toHaveBeenCalledTimes(2);
 
         await instance.resetFundingRefusal("credit");
-        expect(await instance.paidRefusal()).not.toBeNull();
+        expect((await instance.fundingRefusals()).paid).not.toBeNull();
         await instance.resetFundingRefusal("paid");
-        expect(await instance.paidRefusal()).toBeNull();
+        expect((await instance.fundingRefusals()).paid).toBeNull();
         const probe = await instance.fetch(egressRequest({}));
         expect(await probe.text()).toBe("synthetic response");
         expect(upstream).toHaveBeenCalledTimes(3);
@@ -290,22 +297,28 @@ describe("paid gateway refusal", () => {
   it("clears on a paid success and ignores non-funding failures", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
-    await stub.notePaidResponse(403, '{"error":"synthetic forbidden"}', now);
+    await stub.noteFundingResponse(
+      "paid",
+      403,
+      '{"error":"synthetic forbidden"}',
+      now,
+    );
     // One provider's missing credential leaves the other paid providers usable.
-    await stub.notePaidResponse(
+    await stub.noteFundingResponse(
+      "paid",
       400,
       "Provider 'openai' has no BYOK credential named 'default'.",
       now,
     );
-    expect(await stub.paidRefusal(now)).toBeNull();
-    await stub.notePaidResponse(403, GATEWAY_EMPTY, now);
+    expect((await stub.fundingRefusals(now)).paid).toBeNull();
+    await stub.noteFundingResponse("paid", 403, GATEWAY_EMPTY, now);
     expect((await stub.admit("unified", now + 1, "paid:gateway")).kind).toBe(
       "refused",
     );
     // Unified traffic without the paid gate (Workers AI) is unaffected.
     expect((await stub.admit("unified", now + 1)).kind).toBe("admitted");
-    await stub.notePaidResponse(200, "", now + 2);
-    expect(await stub.paidRefusal(now + 2)).toBeNull();
+    await stub.noteFundingResponse("paid", 200, "", now + 2);
+    expect((await stub.fundingRefusals(now + 2)).paid).toBeNull();
   });
 });
 
@@ -319,8 +332,14 @@ describe("credit refusal observations", () => {
     const inFlight = await stub.admit(CREDIT, now);
     if (inFlight.kind !== "admitted") throw new Error("Expected admission");
     await stub.resetFundingRefusal();
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now + 1, inFlight.epoch);
-    expect(await stub.creditRefusal(now + 1)).toBeNull();
+    await stub.noteFundingResponse(
+      "credit",
+      400,
+      CONSOLE_LIMIT,
+      now + 1,
+      inFlight.epoch,
+    );
+    expect((await stub.fundingRefusals(now + 1)).credit).toBeNull();
   });
 
   it("keeps a refusal recorded after an older request was admitted", async () => {
@@ -330,17 +349,23 @@ describe("credit refusal observations", () => {
     const newer = await stub.admit(CREDIT, now);
     if (older.kind !== "admitted" || newer.kind !== "admitted")
       throw new Error("Expected admissions");
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now + 1, newer.epoch);
-    await stub.noteCreditResponse(200, "", now + 2, older.epoch);
-    expect(await stub.creditRefusal(now + 2)).not.toBeNull();
+    await stub.noteFundingResponse(
+      "credit",
+      400,
+      CONSOLE_LIMIT,
+      now + 1,
+      newer.epoch,
+    );
+    await stub.noteFundingResponse("credit", 200, "", now + 2, older.epoch);
+    expect((await stub.fundingRefusals(now + 2)).credit).not.toBeNull();
   });
 
   it("retains the whole refusal body and reads its date past 4 KB", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.parse("2099-10-01T02:00:00Z");
     const body = `${"x".repeat(5_000)} ${CONSOLE_LIMIT}`;
-    await stub.noteCreditResponse(400, body, now);
-    const refusal = await stub.creditRefusal(now);
+    await stub.noteFundingResponse("credit", 400, body, now);
+    const refusal = (await stub.fundingRefusals(now)).credit;
     expect(refusal).toEqual({ until: NAMED_UNTIL, reason: body });
   });
 });
@@ -638,7 +663,7 @@ describe("Workers AI daily usage", () => {
   it("migrates a populated baseline object", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.parse("2099-10-01T02:00:00Z");
-    await stub.noteCreditResponse(400, CONSOLE_LIMIT, now);
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec("DROP TABLE workers_ai_daily_neuron_claims");
       state.storage.sql.exec("DROP TABLE workers_ai_daily_neurons");
@@ -649,7 +674,7 @@ describe("Workers AI daily usage", () => {
       );
     });
     await evictDurableObject(stub);
-    expect(await stub.creditRefusal(now)).toEqual({
+    expect((await stub.fundingRefusals(now)).credit).toEqual({
       until: NAMED_UNTIL,
       reason: CONSOLE_LIMIT,
     });

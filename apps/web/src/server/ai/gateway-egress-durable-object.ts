@@ -1,8 +1,13 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
+import {
+  fundingRefusalSource,
+  type FundingRefusalSource,
+} from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
+  AI_FUNDING_SOURCES,
   CREDIT_SOURCE_IDS,
+  creditSourceFor,
   creditProvider,
 } from "@cubby/schemas/values/ai/funding";
 import { mapRecord } from "@cubby/schemas/values/record";
@@ -14,18 +19,17 @@ import { aiBudgetWindow } from "~/server/ai/budget-window";
 import {
   classifyFundingRefusal,
   type FundingRefusal,
-  paidFundingRefusal,
 } from "~/server/ai/funding-refusal";
 import {
   GATEWAY_EGRESS_LIMITS,
   isByokJevEndpoint,
   gatewayEgressInput,
   type GatewayAdmission,
+  type FundingRefusals,
 } from "~/server/ai/gateway-egress-contract";
 import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import {
   creditRefusedResponse,
-  creditFundingFor,
   isSubscriberCreditRequest,
   paidRefusedResponse,
   runProviderGateway,
@@ -55,7 +59,6 @@ const {
 
 const TYPESAFE_BUCKET = "byok:typesafe";
 const creditBucket = (provider: string) => `subscriber-credit:${provider}`;
-const CREDIT_BUCKET = creditBucket("anthropic");
 /** Paid Unified Billing's refusal: the gateway account has no balance. */
 const PAID_BUCKET = "paid:gateway";
 const CREDIT_BUCKETS = mapRecord(CREDIT_SOURCE_IDS, (id) =>
@@ -146,7 +149,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     void ctx.blockConcurrencyWhile(() => initializeGatewayEgress(ctx.storage));
   }
 
-  private creditEpoch(bucket = CREDIT_BUCKET) {
+  private creditEpoch(bucket: string) {
     return (
       this.db
         .select({ epoch: creditEpochs.epoch })
@@ -156,7 +159,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     );
   }
 
-  private bumpCreditEpoch(bucket = CREDIT_BUCKET) {
+  private bumpCreditEpoch(bucket: string) {
     this.db
       .insert(creditEpochs)
       .values({ bucket, epoch: 1 })
@@ -167,7 +170,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       .run();
   }
 
-  private activeCreditRefusal(now: number, bucket = CREDIT_BUCKET) {
+  private activeCreditRefusal(now: number, bucket: string) {
     this.db
       .delete(creditRefusals)
       .where(lte(creditRefusals.untilMs, now))
@@ -179,16 +182,17 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       .get();
   }
 
-  /** The selected provider credit refusal, if any. */
-  async creditRefusal(now = Date.now(), provider = "anthropic") {
-    const row = this.activeCreditRefusal(now, creditBucket(provider));
-    return row ? { until: row.untilMs, reason: row.reason } : null;
-  }
-
-  /** The recorded paid-gateway funding refusal, if any. */
-  async paidRefusal(now = Date.now()) {
-    const row = this.activeCreditRefusal(now, PAID_BUCKET);
-    return row ? { until: row.untilMs, reason: row.reason } : null;
+  async fundingRefusals(now = Date.now()): Promise<FundingRefusals> {
+    const active = this.db
+      .select()
+      .from(creditRefusals)
+      .where(gt(creditRefusals.untilMs, now))
+      .all();
+    const rows = new Map(active.map((row) => [row.bucket, row]));
+    return mapRecord(fundingRefusalSource.options, (source) => {
+      const row = rows.get(REFUSAL_BUCKETS[source]);
+      return row ? { until: row.untilMs, reason: row.reason } : null;
+    });
   }
 
   /** Retry one source now, or every source without one. */
@@ -256,90 +260,32 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     return this.providerGateState(now);
   }
 
-  private clearCreditRefusal(bucket = CREDIT_BUCKET) {
+  private clearCreditRefusal(bucket: string) {
     this.db
       .delete(creditRefusals)
       .where(eq(creditRefusals.bucket, bucket))
       .run();
   }
 
-  /**
-   * A credit response's effect on the refusal: success clears it; a
-   * recognized provider funding refusal records (or re-records) it with its
-   * raw body. `epoch` is the request's admission epoch; a response from
-   * before the latest reset or refusal is ignored.
-   */
-  async noteCreditResponse(
-    status: number,
-    body: string,
-    now = Date.now(),
-    epoch?: number,
-    provider = "anthropic",
-  ) {
-    this.noteCredit(status, body, now, epoch, provider);
-  }
-
-  /** `status` undefined: `body` is a stream's terminal error frame. */
-  private noteCredit(
+  /** Settle a funded response only against the refusal epoch it was admitted under. */
+  async noteFundingResponse(
+    source: FundingRefusalSource,
     status: number | undefined,
-    body: string,
-    now: number,
-    epoch: number | undefined,
-    provider: string,
-  ) {
-    this.noteFundingResponse(
-      creditBucket(provider),
-      status,
-      body,
-      now,
-      epoch,
-      classifyFundingRefusal(
-        {
-          status,
-          text: body,
-          funding: creditFundingFor(provider) ?? "subscriber_credit",
-        },
-        now,
-      ),
-    );
-  }
-
-  /**
-   * A paid Unified Billing response's effect on the gateway refusal, under the
-   * same epoch rule: success clears it; an empty gateway balance records it
-   * until the window ends. A missing BYOK credential is one provider's setup
-   * failure and must not refuse every paid provider, so it never records.
-   */
-  async notePaidResponse(
-    status: number,
     body: string,
     now = Date.now(),
     epoch?: number,
   ) {
-    const refusal = paidFundingRefusal(body, now);
-    this.noteFundingResponse(
-      PAID_BUCKET,
-      status,
-      body,
-      now,
-      epoch,
-      refusal?.kind === "gateway_balance_empty" ? refusal : null,
-    );
-  }
-
-  private noteFundingResponse(
-    bucket: string,
-    status: number | undefined,
-    body: string,
-    now: number,
-    epoch: number | undefined,
-    refusal: FundingRefusal | null,
-  ) {
+    const bucket = REFUSAL_BUCKETS[source];
     const currentEpoch = this.creditEpoch(bucket);
     if (epoch !== undefined && epoch !== currentEpoch) return;
     if (status !== undefined && status >= 200 && status < 300)
       return this.clearCreditRefusal(bucket);
-    if (!refusal) return;
+    const refusal = classifyFundingRefusal(
+      { status, text: body, funding: AI_FUNDING_SOURCES[source].funding },
+      now,
+    );
+    // A missing paid BYOK key must not hold every paid provider.
+    if (!refusal || refusal.kind === "byok_missing") return;
     // Raw diagnostics stay whole (AGENTS.md); only credentials are redacted.
     const reason = body;
     this.bumpCreditEpoch(bucket);
@@ -528,21 +474,19 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     const byokJev = isByokJevEndpoint(input.provider, input.endpoint);
     if (byokJev && !this.env.AI_GATEWAY_API_KEY)
       throw new Error("Jev BYOK requires the AI_GATEWAY_API_KEY Worker secret");
-    // Stored-key traffic does not consume Unified Billing's capacity window.
     const credit = isSubscriberCreditRequest(
       input.provider,
       new Headers(input.headers),
-    );
-    // Paid Unified Billing draws the gateway balance; Workers AI bills apart.
-    const paid = !byokJev && !credit && input.provider !== "workers-ai";
+    )
+      ? creditSourceFor(input.provider)
+      : undefined;
+    const source =
+      credit ?? (input.provider === "workers-ai" ? undefined : "paid");
+    const refusalBucket = source && REFUSAL_BUCKETS[source];
     const admitted = await this.admit(
-      byokJev
-        ? TYPESAFE_BUCKET
-        : credit
-          ? creditBucket(input.provider)
-          : "unified",
+      byokJev ? TYPESAFE_BUCKET : credit ? REFUSAL_BUCKETS[credit] : "unified",
       Date.now(),
-      credit ? creditBucket(input.provider) : paid ? PAID_BUCKET : undefined,
+      refusalBucket,
     );
     if (admitted.kind === "refused")
       return credit
@@ -564,6 +508,10 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         },
       );
     const { token, epoch } = admitted;
+    const settleFunding = async (status: number | undefined, body = "") => {
+      if (source)
+        await this.noteFundingResponse(source, status, body, Date.now(), epoch);
+    };
     const controller = new AbortController();
     const abort = () => controller.abort(request.signal.reason);
     request.signal.addEventListener("abort", abort, { once: true });
@@ -657,29 +605,19 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       // hold settles when it ends; any other 2xx is a complete answer.
       const streamed =
         response.ok &&
-        (credit || paid) &&
+        source !== undefined &&
         !!response.body &&
         !!response.headers.get("content-type")?.includes("text/event-stream");
-      if (credit && response.ok && !streamed)
-        await this.noteCreditResponse(200, "", Date.now(), epoch, provider);
-      if (paid && response.ok && !streamed)
-        await this.notePaidResponse(200, "", Date.now(), epoch);
+      if (source && response.ok && !streamed)
+        await settleFunding(response.status);
       if (
-        (credit && [400, 402, 429].includes(response.status)) ||
-        (paid && PAID_REFUSAL_STATUSES.includes(response.status))
+        source &&
+        (credit ? [400, 402, 429] : PAID_REFUSAL_STATUSES).includes(
+          response.status,
+        )
       ) {
-        // Refusal bodies are small JSON errors; read one to classify it.
         const text = await response.text();
-        if (credit)
-          await this.noteCreditResponse(
-            response.status,
-            text,
-            Date.now(),
-            epoch,
-            provider,
-          );
-        else
-          await this.notePaidResponse(response.status, text, Date.now(), epoch);
+        await settleFunding(response.status, text);
         await finish(response.status, response.headers.get("retry-after"));
         return new Response(text, {
           status: response.status,
@@ -697,37 +635,15 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       let tail = "";
       // Only a stream that ends settles its hold; an abort or read failure
       // leaves it as it was.
-      const settleStream = () => {
+      const settleStream = async () => {
         // A cancelled read can resolve as done; it is not a clean end.
         if (!streamed || controller.signal.aborted) return;
-        tail += decoder.decode();
-        const error = terminalStreamError(tail);
+        const error = terminalStreamError(tail + decoder.decode());
         if (error === undefined) return;
-        const now = Date.now();
         try {
-          if (credit)
-            this.noteCredit(
-              error === null ? 200 : undefined,
-              error ?? "",
-              now,
-              epoch,
-              provider,
-            );
-          else {
-            const refusal =
-              error === null ? null : paidFundingRefusal(error, now);
-            this.noteFundingResponse(
-              PAID_BUCKET,
-              error === null ? 200 : undefined,
-              error ?? "",
-              now,
-              epoch,
-              refusal?.kind === "gateway_balance_empty" ? refusal : null,
-            );
-          }
+          await settleFunding(error === null ? 200 : undefined, error ?? "");
         } catch (error) {
-          // SILENT: the answer already reached the caller; a hold left as it was
-          // is probed again next window.
+          // SILENT: the answer already reached the caller; the hold can be probed again.
           reportServerError(error, {
             operation: "gateway_egress.settle_stream",
           });
@@ -738,7 +654,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
           try {
             const next = await upstreamReader.read();
             if (next.done) {
-              settleStream();
+              await settleStream();
               await finish(response.status, null);
               stream.close();
             } else {

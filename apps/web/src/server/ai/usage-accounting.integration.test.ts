@@ -13,7 +13,6 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
-  type ModelsApiStreamOptions,
 } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -338,15 +337,11 @@ describe("AiUsage accounting", () => {
       callTarget: (_model, call) => ({
         model: faux.getModel(),
         // SAFETY: the faux provider accepts any API's stream options as an
-        // untyped bag; `options` already came from `chatCompletionOptionsFor`,
+        // untyped bag; `options` carries provider-neutral chat settings,
         // shaped for the real model's API.
         complete: (context, options) => {
           call.onTransport?.("gateway");
-          return fauxModels.complete(
-            faux.getModel(),
-            context,
-            options as ModelsApiStreamOptions<string>,
-          );
+          return fauxModels.complete(faux.getModel(), context, options);
         },
       }),
     };
@@ -741,6 +736,33 @@ describe("AiUsage accounting", () => {
     },
   );
 
+  it("skips usage when an exact subscription request is refused locally", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const { setCfEnv } = await import("~/server/cf-env");
+    const gateway = vi.fn(async () => new Response("unexpected gateway call"));
+    stubInferenceFetch(gateway);
+    setCfEnv(fromPartial<Env>(gatewayEgressEnv()));
+
+    await expect(
+      runStructuredFeature(
+        LOCATION_DESCRIPTION_FEATURE,
+        {
+          systemPrompts: ["frame"],
+          messages: [{ role: "user", content: "x" }],
+        },
+        {
+          db: ctx.db,
+          runId,
+          operation: "locationDescription",
+          funding: "subscription",
+        },
+      ),
+    ).rejects.toThrow(/subscription_unavailable/);
+
+    expect(gateway).not.toHaveBeenCalled();
+    expect(await usageRows()).toEqual([]);
+  });
+
   // Plan refusals were invisible: the failed row kept no body, so a rejected
   // request shape could not be identified without a deploy.
   it("records a ChatGPT plan refusal's body on its failed row", async () => {
@@ -809,11 +831,7 @@ describe("AiUsage accounting", () => {
         model: faux.getModel(),
         complete: (context, options) => {
           call.onTransport?.("gateway");
-          return fauxModels.complete(
-            faux.getModel(),
-            context,
-            options as ModelsApiStreamOptions<string>,
-          );
+          return fauxModels.complete(faux.getModel(), context, options);
         },
       }),
     };

@@ -187,9 +187,10 @@ describe("Mail import switch and discovery through MCP", () => {
       fromPartial<Env>({
         AI_GATEWAY_EGRESS: {
           getByName: () => ({
-            creditRefusal: async (_now?: number, provider?: string) =>
-              provider === "openai" ? null : creditRefusal,
-            paidRefusal: async () => paidRefusal,
+            fundingRefusals: async () => ({
+              credit: creditRefusal,
+              paid: paidRefusal,
+            }),
             resetFundingRefusal: async (source?: string) => {
               if (!source || source === "credit") creditRefusal = null;
               if (!source || source === "paid") paidRefusal = null;

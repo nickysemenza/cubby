@@ -51,11 +51,7 @@ export interface GatewayCallOptions
     GatewayResponseObservers,
     Pick<
       GatewayFetchRoutes,
-      | "subscriptionRequired"
-      | "beforePaidRequest"
-      | "beforePlanRequest"
-      | "funding"
-      | "flex"
+      "beforePaidRequest" | "beforePlanRequest" | "funding" | "flex"
     > {
   metadata: GatewayMetadata;
   collectPayload?: boolean;
@@ -186,7 +182,6 @@ export function gatewayFetch(
           }),
         options,
       ),
-    subscriptionRequired: opts.subscriptionRequired,
     flex: opts.flex,
     beforePaidRequest: (request) =>
       admission(async () => {

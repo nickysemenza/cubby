@@ -146,13 +146,17 @@ describe("AI funding availability", () => {
       const now = new Date(Date.now() + 1000);
       const waiting = { runs: 2, work: 0 };
       expect(await readFundingWaits(ctx.db, now)).toEqual(waiting);
-      const refuse = async () => ({
+      const refusal = {
         until: now.getTime() + 60_000,
         reason: "Synthetic funding refusal",
-      });
+      };
       const unavailable = await fundingSources.readAiFundingSources({
-        creditRefusal: refuse,
-        paidRefusal: refuse,
+        gatewayRefusals: async () => ({
+          credit: refusal,
+          openaiCredit: refusal,
+          googleCredit: refusal,
+          paid: refusal,
+        }),
         planAvailability: async () => null,
       });
       const sources = vi
@@ -254,13 +258,16 @@ describe("AI funding availability", () => {
           })
           .where(eq(run.id, id));
       const now = new Date(Date.now() + 1000);
-      const refuse = async () => ({
+      const refusal = {
         until: now.getTime() + 60_000,
         reason: "Synthetic included refusal",
-      });
+      };
       const paidOnly = await fundingSources.readAiFundingSources({
-        creditRefusal: refuse,
-        paidRefusal: async () => null,
+        gatewayRefusals: async () => ({
+          credit: refusal,
+          openaiCredit: refusal,
+          googleCredit: refusal,
+        }),
         planAvailability: async () => null,
       });
       const statusOf = async (id: typeof publicIncluded) =>
@@ -285,9 +292,11 @@ describe("AI funding availability", () => {
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 2, work: 0 });
 
       const includedAvailable = await fundingSources.readAiFundingSources({
-        creditRefusal: (id) =>
-          id === "googleCredit" ? Promise.resolve(null) : refuse(),
-        paidRefusal: refuse,
+        gatewayRefusals: async () => ({
+          credit: refusal,
+          openaiCredit: refusal,
+          paid: refusal,
+        }),
         planAvailability: async () => null,
       });
       const includedSpy = vi

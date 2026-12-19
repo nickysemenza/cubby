@@ -1,4 +1,9 @@
-import { FUNDING_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
+import {
+  AI_FUNDING_SOURCES,
+  allowsFunding,
+  FUNDING_SOURCE_IDS,
+  type FundingPolicy,
+} from "@cubby/schemas/values/ai/funding";
 /** Pure model Ask declarations, schemas, and admission shared by Ask definitions and runners. */
 import {
   openAiEffortSchema,
@@ -120,19 +125,21 @@ export function structuredModelInput<T>(
 
 /**
  * A chat-tier model Ask becomes sent only while one of its funding sources is
- * usable; `planAndPaidOnly` routes on the plan and paid rungs alone.
+ * usable under its funding policy.
  */
 export async function admitModel(
   db: Database,
   tier: AiFeature["tier"],
-  planAndPaidOnly = false,
+  funding?: FundingPolicy,
 ): Promise<void> {
   if (tier === "decision" || tier === "embedding" || tier === "extraction")
     return;
   const status = await readAiFundingStatus(db);
   if (
-    (planAndPaidOnly ? (["plan", "paid"] as const) : FUNDING_SOURCE_IDS).some(
-      (id) => status[id].availability.usable,
+    FUNDING_SOURCE_IDS.some(
+      (id) =>
+        status[id].availability.usable &&
+        allowsFunding(funding, AI_FUNDING_SOURCES[id].funding),
     )
   )
     return;
@@ -143,8 +150,12 @@ export const modelAskFeatureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
     : feature.feature;
-export const isHistoryFeature = (feature: AiFeature) =>
+const isHistoryFeature = (feature: AiFeature) =>
   historyFeatures.some((f) => f.feature === feature.feature);
+export const modelAskFunding = (
+  feature: AiFeature,
+): FundingPolicy | undefined =>
+  isHistoryFeature(feature) ? "plan-and-paid" : undefined;
 const isModelAskFeature = (feature: AiFeature) =>
   feature.tier !== "embedding" && feature.tier !== "extraction";
 
@@ -175,7 +186,7 @@ const modelAskSpecs = modelAskDeclarations.map((feature) => ({
       ? ("workers_ai" as const)
       : null,
   admit: (db: Database) =>
-    admitModel(db, feature.tier, isHistoryFeature(feature)),
+    admitModel(db, feature.tier, modelAskFunding(feature)),
 }));
 
 export function modelAskSpecFor(
@@ -192,7 +203,7 @@ export function modelAskSpecFor(
     ...found,
     promptVersion: feature.promptVersion,
     admit: (db: Database) =>
-      admitModel(db, feature.tier, isHistoryFeature(feature)),
+      admitModel(db, feature.tier, modelAskFunding(feature)),
     policy: {
       ...found.policy,
       tier: feature.tier,

@@ -1,5 +1,7 @@
 import {
   AI_FUNDING_SOURCES,
+  allowsFunding,
+  type FundingPolicy,
   FUNDING_SOURCE_IDS,
 } from "@cubby/schemas/values/ai/funding";
 import {
@@ -16,12 +18,14 @@ import {
   openAiDecisionModelSchema,
   supportedChatModelSchema,
   type SupportedChatModel,
+  type OpenAiEffort,
   workersAiDecisionModelSchema,
 } from "@cubby/schemas/values/ai/models";
 import {
   FLEX_RATE_MULTIPLIER,
   type AiCostEvidence,
 } from "@cubby/schemas/values/ai/pricing";
+import { recordKeys } from "@cubby/schemas/values/record";
 import {
   createProvider,
   isModelType,
@@ -50,7 +54,11 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { z } from "zod";
 
-import { classifyFundingRefusal, type FundingFailure } from "./funding-refusal";
+import {
+  classifyFundingRefusal,
+  type FundingFailure,
+  type FundingRefusal,
+} from "./funding-refusal";
 import {
   creditFundingFor,
   gatewayBaseURL,
@@ -170,9 +178,18 @@ function recordUsageEvidence(
   }
 }
 
+/** Provider-neutral controls for a structured chat answer. */
+export type StructuredChatOptions = ProviderStreamOptions & {
+  maxTokens: number;
+  structured: { toolName: string; effort?: OpenAiEffort };
+};
+
 function throughFetch(
   streams: ProviderStreams,
   fetchForCall: (onUnbilledResponse: () => void) => typeof fetch,
+  structuredOptions: (
+    options: StructuredChatOptions["structured"],
+  ) => ProviderStreamOptions,
 ): ProviderStreams {
   const run = (
     start: (fetchFn: typeof fetch) => AssistantMessageEventStream,
@@ -234,11 +251,20 @@ function throughFetch(
     return output;
   };
   return {
-    stream: (model, context, options) =>
-      run(
-        (fetch) => streams.stream(model, context, { ...options, fetch }),
+    stream: (
+      model,
+      context,
+      options?: StreamOptions &
+        Partial<Pick<StructuredChatOptions, "structured">>,
+    ) => {
+      const { structured, ...common } = options ?? {};
+      const selected = structured && structuredOptions(structured);
+      return run(
+        (fetch) =>
+          streams.stream(model, context, { ...common, ...selected, fetch }),
         model,
-      ),
+      );
+    },
     streamSimple: (model, context, options) =>
       run(
         (fetch) => streams.streamSimple(model, context, { ...options, fetch }),
@@ -443,48 +469,103 @@ export function cubbyPiClassifierProviders(
   ];
 }
 
+const chatAdapters: Record<
+  ChatGatewayProvider,
+  {
+    name: string;
+    catalog: () => Provider;
+    modelIds: readonly string[];
+    streams: () => ProviderStreams;
+    structuredOptions: (
+      options: StructuredChatOptions["structured"],
+    ) => ProviderStreamOptions;
+    path?: string;
+    creditOnly?: boolean;
+    hostedSearch?: false;
+    serialToolCalls?: boolean;
+    prepareFetch?: (fetch: typeof globalThis.fetch) => typeof globalThis.fetch;
+  }
+> = {
+  openai: {
+    name: "OpenAI",
+    catalog: openaiProvider,
+    modelIds: openAiChatModelSchema.options,
+    streams: openAIResponsesApi,
+    structuredOptions: ({ toolName, effort }) => ({
+      toolChoice: { type: "function", name: toolName },
+      reasoningEffort: effort,
+    }),
+    prepareFetch: withPdfInputFiles,
+  },
+  anthropic: {
+    name: "Anthropic",
+    catalog: anthropicProvider,
+    modelIds: anthropicChatModelSchema.options,
+    streams: anthropicMessagesApi,
+    // Claude rejects a forced tool choice while thinking.
+    structuredOptions: ({ effort }) => ({
+      toolChoice: "auto",
+      thinkingEnabled: true,
+      effort: effort === "none" || effort === "minimal" ? "low" : effort,
+    }),
+    prepareFetch: withAnthropicPdfDocuments,
+  },
+  "google-ai-studio": {
+    name: "Gemini",
+    catalog: googleProvider,
+    modelIds: geminiChatModelSchema.options,
+    streams: googleGenerativeAIApi,
+    structuredOptions: ({ effort }) => ({
+      toolChoice: "any",
+      thinking: {
+        enabled: true,
+        level:
+          effort === "medium"
+            ? "medium"
+            : effort === "high" || effort === "xhigh" || effort === "max"
+              ? "high"
+              : "low",
+      },
+    }),
+    path: "/v1beta",
+    creditOnly: true,
+    hostedSearch: false,
+    serialToolCalls: true,
+  },
+};
+
+function cubbyPiProvider(
+  route: ChatGatewayProvider,
+  fetchFor: GatewayFetchFor,
+): Provider {
+  const adapter = chatAdapters[route];
+  return createProvider({
+    id: route,
+    name: `${adapter.name} through Cubby AI Gateway`,
+    auth: gatewayAuth(route),
+    models: catalogModels(
+      adapter.catalog(),
+      adapter.modelIds,
+      gatewayBaseURL(route) + (adapter.path ?? ""),
+    ).map((model) => ({ ...model, provider: route })),
+    api: throughFetch(
+      adapter.streams(),
+      (unbilled) => {
+        const funding = adapter.creditOnly
+          ? creditFundingFor(route)
+          : undefined;
+        const fetch = fetchFor(route, unbilled, funding);
+        return adapter.prepareFetch?.(fetch) ?? fetch;
+      },
+      adapter.structuredOptions,
+    ),
+  });
+}
+
 export function cubbyPiProviders(fetchFor: GatewayFetchFor): Provider[] {
-  return [
-    createProvider({
-      id: "openai",
-      name: "OpenAI through Cubby AI Gateway",
-      auth: gatewayAuth("openai"),
-      models: catalogModels(
-        openaiProvider(),
-        openAiChatModelSchema.options,
-        gatewayBaseURL("openai"),
-      ),
-      api: throughFetch(openAIResponsesApi(), (onUnbilledResponse) =>
-        withPdfInputFiles(fetchFor("openai", onUnbilledResponse)),
-      ),
-    }),
-    createProvider({
-      id: "anthropic",
-      name: "Anthropic through Cubby AI Gateway",
-      auth: gatewayAuth("anthropic"),
-      models: catalogModels(
-        anthropicProvider(),
-        anthropicChatModelSchema.options,
-        gatewayBaseURL("anthropic"),
-      ),
-      api: throughFetch(anthropicMessagesApi(), (onUnbilledResponse) =>
-        withAnthropicPdfDocuments(fetchFor("anthropic", onUnbilledResponse)),
-      ),
-    }),
-    createProvider({
-      id: "google-ai-studio",
-      name: "Gemini through Cubby AI Gateway",
-      auth: gatewayAuth("google-ai-studio"),
-      models: catalogModels(
-        googleProvider(),
-        geminiChatModelSchema.options,
-        `${gatewayBaseURL("google-ai-studio")}/v1beta`,
-      ).map((model) => ({ ...model, provider: "google-ai-studio" })),
-      api: throughFetch(googleGenerativeAIApi(), (onUnbilledResponse) =>
-        fetchFor("google-ai-studio", onUnbilledResponse, "google_credit"),
-      ),
-    }),
-  ];
+  return recordKeys(chatAdapters).map((route) =>
+    cubbyPiProvider(route, fetchFor),
+  );
 }
 
 /**
@@ -492,10 +573,7 @@ export function cubbyPiProviders(fetchFor: GatewayFetchFor): Provider[] {
  * AI_FUNDING_SOURCES order. A pinned model runs on its own provider's sources.
  */
 function fundedChatAttempts(
-  policy: { paid: boolean } & (
-    | { tier: ChatTier }
-    | { model: SupportedChatModel }
-  ),
+  policy: { tier: ChatTier } | { model: SupportedChatModel },
 ): readonly {
   model: SupportedChatModel;
   funding: InferenceFunding;
@@ -506,19 +584,17 @@ function fundedChatAttempts(
     if (!credit) throw new Error(`Missing credit route for ${policy.model}`);
     const sources: InferenceFunding[] = [credit];
     if (route === "openai") sources.push("subscription");
-    if (policy.paid && route !== "google-ai-studio") sources.push("paid");
+    if (!chatAdapters[route].creditOnly) sources.push("paid");
     return sources.map((funding) => ({ model: policy.model, funding }));
   }
   const models = CHAT_TIER_MODELS[policy.tier];
-  return FUNDING_SOURCE_IDS.filter((id) => id !== "paid" || policy.paid).map(
-    (id) => {
-      const source = AI_FUNDING_SOURCES[id];
-      return {
-        model: models["provider" in source ? source.provider : "openai"],
-        funding: source.funding,
-      };
-    },
-  );
+  return FUNDING_SOURCE_IDS.map((id) => {
+    const source = AI_FUNDING_SOURCES[id];
+    return {
+      model: models["provider" in source ? source.provider : "openai"],
+      funding: source.funding,
+    };
+  });
 }
 
 /** Why a funding attempt ended without an answer. */
@@ -548,14 +624,10 @@ export function fundedCubbyPiProviders(
     attempt: RefusedAttempt,
   ) => Promise<void>,
   policy: {
-    paid: boolean | (() => boolean);
+    funding?: FundingPolicy | (() => FundingPolicy | undefined);
     pinned?: boolean;
-    planAndPaidOnly?: boolean;
     singleToolCall?: boolean;
-    funding?: InferenceFunding;
-  } = {
-    paid: true,
-  },
+  } = {},
 ): Provider[] {
   const base = cubbyPiProviders(fetchFor);
   return base.map((provider): Provider => {
@@ -571,24 +643,26 @@ export function fundedCubbyPiProviders(
         const tier = chatTierOf(requested);
         if (!tier && !policy.pinned)
           throw new Error(`${requested} names no chat tier`);
-        const paid =
-          typeof policy.paid === "function" ? policy.paid() : policy.paid;
+        const selectedFunding =
+          typeof policy.funding === "function"
+            ? policy.funding()
+            : policy.funding;
         const attempts = fundedChatAttempts(
-          tier && !policy.pinned ? { tier, paid } : { model: requested, paid },
+          tier && !policy.pinned ? { tier } : { model: requested },
         ).filter(
-          ({ funding }) =>
-            (!policy.funding || policy.funding === funding) &&
-            (funding !== "google_credit" || !options?.requiresHostedSearch) &&
-            (!policy.planAndPaidOnly ||
-              funding === "subscription" ||
-              funding === "paid"),
+          ({ funding, model }) =>
+            allowsFunding(selectedFunding, funding) &&
+            (!options?.requiresHostedSearch ||
+              chatAdapters[getChatModelConfig(model).gatewayProvider]
+                .hostedSearch !== false),
         );
         if (!attempts.length)
           throw new Error(`No eligible funding source for ${requested}`);
         for (const [index, attempt] of attempts.entries()) {
           let wireFailure: Omit<FundingFailure, "funding"> | undefined;
-          const providers = cubbyPiProviders((route, unbilled) => {
-            const fetch = fetchFor(route, unbilled, attempt.funding);
+          const route = getChatModelConfig(attempt.model).gatewayProvider;
+          const selected = cubbyPiProvider(route, (provider, unbilled) => {
+            const fetch = fetchFor(provider, unbilled, attempt.funding);
             return async (input, init) => {
               const response = await fetch(input, init);
               if (!response.ok) {
@@ -606,24 +680,15 @@ export function fundedCubbyPiProviders(
               });
             };
           });
-          const route = getChatModelConfig(attempt.model).gatewayProvider;
-          const selected = providers.find(
-            (candidate) => candidate.id === route,
-          );
           const target = selected
-            ?.getModels()
+            .getModels()
             .find((candidate) => candidate.id === attempt.model);
-          if (!selected || !target)
-            throw new Error(`Missing funded model ${attempt.model}`);
-          const stream = simple
-            ? selected.streamSimple(target, context, {
-                ...options,
-                maxRetries: 0,
-              })
-            : selected.stream(target, context, {
-                ...fundingOptions(options, route),
-                maxRetries: 0,
-              });
+          if (!target) throw new Error(`Missing funded model ${attempt.model}`);
+          const stream = (simple ? selected.streamSimple : selected.stream)(
+            target,
+            context,
+            { ...options, maxRetries: 0 },
+          );
           const events: AssistantMessageEvent[] = [];
           for await (const event of stream) events.push(event);
           const result = await stream.result();
@@ -645,13 +710,13 @@ export function fundedCubbyPiProviders(
             await onRefusedAttempt?.(result, { local: refusal.local });
             continue;
           }
-          if (refusal) exhaustedMessages.add(result);
+          if (refusal) exhaustedMessages.set(result, refusal);
           // Gemini may emit parallel calls. The coordinator needs a new turn
           // after its first call so a terminating tool can park immediately.
           let end = Infinity;
           if (
             !failed &&
-            route === "google-ai-studio" &&
+            chatAdapters[route].serialToolCalls &&
             policy.singleToolCall
           ) {
             const first = result.content.findIndex(
@@ -713,60 +778,14 @@ export function fundedCubbyPiProviders(
 }
 
 const creditMessages = new WeakSet<object>();
-const exhaustedMessages = new WeakSet<object>();
+const exhaustedMessages = new WeakMap<object, FundingRefusal>();
 
 /** Only explicit funding refusals can release a reserved public search. */
 export const exhaustedFunding = (message: object) =>
   exhaustedMessages.has(message);
 
-/** Keep forced tool selection while translating the two provider vocabularies. */
-function fundingOptions(
-  options: StreamOptions | undefined,
-  route: ChatGatewayProvider,
-): ProviderStreamOptions {
-  const parsed = z
-    .looseObject({
-      toolChoice: z
-        .union([z.string(), z.looseObject({ name: z.string() })])
-        .optional(),
-      reasoningEffort: z.string().optional(),
-      effort: z.string().optional(),
-    })
-    .parse(options ?? {});
-  const { toolChoice, reasoningEffort, effort, ...common } = parsed;
-  const name = typeof toolChoice === "object" ? toolChoice.name : undefined;
-  const requested = effort ?? reasoningEffort;
-  if (route === "google-ai-studio") {
-    return {
-      ...common,
-      ...(name ? { toolChoice: "any" } : {}),
-      thinking: {
-        enabled: true,
-        level:
-          requested === "xhigh" || requested === "max"
-            ? "high"
-            : requested === "high" || requested === "medium"
-              ? requested
-              : "low",
-      },
-    };
-  }
-  return route === "anthropic"
-    ? {
-        ...common,
-        // Claude's thinking models reject a forced tool_choice (400); the
-        // single respond tool still answers under "auto".
-        ...(name ? { toolChoice: "auto" } : {}),
-        // OpenAI's "none"/"minimal" have no Anthropic value; "low" is closest.
-        effort:
-          requested === "none" || requested === "minimal" ? "low" : requested,
-      }
-    : {
-        ...common,
-        ...(name ? { toolChoice: { type: "function", name } } : {}),
-        reasoningEffort: reasoningEffort ?? effort,
-      };
-}
+export const locallyRefusedFunding = (message: object) =>
+  exhaustedMessages.get(message)?.local === true;
 
 /** pi initializes zero counters before a provider responds. Preserve an
  * upstream failure without usage as unknown; a failed validation with

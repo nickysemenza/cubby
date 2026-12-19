@@ -18,7 +18,6 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
-  type ModelsApiStreamOptions,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -583,7 +582,7 @@ describe("cookbook-ai-transport.service", () => {
             const msg = await models.complete(
               faux.getModel(),
               context,
-              options as ModelsApiStreamOptions<string>,
+              options,
             );
             return {
               ...msg,

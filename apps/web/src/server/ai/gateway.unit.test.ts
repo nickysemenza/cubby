@@ -190,14 +190,19 @@ describe("gatewayFetch transport selection", () => {
 
   it("requires the connected subscription instead of falling back to paid API", async () => {
     const { runs, infer } = bindingWithPlan(false);
-    const options = { metadata, subscriptionRequired: true };
+    const options = { metadata, funding: "subscription" as const };
 
-    await expect(
-      gatewayFetch("openai", options)(`${gatewayBaseURL("openai")}/responses`, {
+    const response = await gatewayFetch("openai", options)(
+      `${gatewayBaseURL("openai")}/responses`,
+      {
         method: "POST",
         body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
-      }),
-    ).rejects.toThrow(/Required ChatGPT subscription/);
+      },
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      error: { code: "subscription_unavailable" },
+    });
 
     expect(infer).not.toHaveBeenCalled();
     expect(runs).toHaveLength(0);

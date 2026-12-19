@@ -542,7 +542,7 @@ describe("financial-only Email evidence", () => {
     expect(runFeature.runStructuredFeature).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ subscriptionRequired: true }),
+      expect.objectContaining({ funding: "included" }),
     );
     expect(
       await getDb(ctx.db).select().from(financialTransactionAllocation),

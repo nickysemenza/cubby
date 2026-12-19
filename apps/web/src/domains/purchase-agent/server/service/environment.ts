@@ -37,7 +37,7 @@ import type { AiGatewayEnvironment } from "~/server/ai/gateway-metadata";
 import type {
   ChatGptInference,
   GatewayFetchRequest,
-  UniversalGateway,
+  GatewayControls,
 } from "~/server/ai/gateway-request";
 
 import type { ProductResearchService } from "./product-research";
@@ -188,12 +188,12 @@ export interface RunServices {
   ): Promise<z.infer<typeof verifyStagedImageResult>>;
 }
 
-/** Cubby's AI Gateway as the model providers call it (`AiGateway.run`). */
-export interface AgentGateway extends UniversalGateway {
-  coordinatedFetch?: (
+/** Coordinated gateway transport for the Purchase agent. */
+export interface AgentGateway {
+  send: (
     provider: import("@cubby/schemas/values/ai/models").GatewayProvider,
     request: GatewayFetchRequest,
-    controls: import("~/server/ai/gateway-request").GatewayControls,
+    controls: GatewayControls,
   ) => Promise<Response>;
   readonly id: string;
   /** The runtime's `environment` label for every call's metadata. */
@@ -210,7 +210,7 @@ export interface PurchaseAgentEnvironment {
   readCodeSandbox?: () => Promise<
     import("@earendil-works/pi-codemode/portable").CodemodeSandboxBase
   >;
-  /** Cubby's AI Gateway through the Worker's AI binding. */
+  /** Cubby's gateway through the egress Durable Object. */
   gateway(): AgentGateway;
   /** Returns null only when the household has no ChatGPT plan connection. */
   chatGptInference?: ChatGptInference;

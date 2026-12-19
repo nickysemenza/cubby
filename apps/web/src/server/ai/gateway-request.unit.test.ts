@@ -195,12 +195,16 @@ describe("gateway required subscription", () => {
       const beforePaidRequest = vi.fn(async () => {});
       const send = gatewayFetchThrough({
         provider: "openai",
-        subscriptionRequired: true,
+        funding: "subscription",
         chatGpt: state === "disconnected" ? async () => null : undefined,
         beforePaidRequest,
         gateway,
       });
-      await expect(send(url, init)).rejects.toThrow(/subscription/i);
+      const response = await send(url, init);
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({
+        error: { code: "subscription_unavailable" },
+      });
       expect(gateway).not.toHaveBeenCalled();
       expect(beforePaidRequest).not.toHaveBeenCalled();
     },
@@ -212,7 +216,7 @@ describe("gateway required subscription", () => {
     const transports: string[] = [];
     const send = gatewayFetchThrough({
       provider: "openai",
-      subscriptionRequired: true,
+      funding: "subscription",
       chatGpt: async (_query, options) => {
         options?.onSelected?.();
         return new Response("subscription original");
@@ -232,7 +236,7 @@ describe("gateway required subscription", () => {
     const beforePaidRequest = vi.fn(async () => {});
     const send = gatewayFetchThrough({
       provider: "openai",
-      subscriptionRequired: true,
+      funding: "subscription",
       chatGpt: async () => {
         throw new Error("Synthetic connected-plan failure.");
       },

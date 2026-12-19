@@ -58,7 +58,7 @@ const CLAUDE_CREDIT =
 const CLAUDE_CREDIT_TERMINAL =
   /credit balance is too low|enforced_spend_limit_reached/iu;
 const LOCAL_REFUSAL =
-  /"type"\s*:\s*"cubby_(?:credit_refused|plan_budget_reached)"/u;
+  /"type"\s*:\s*"cubby_(?:credit_refused|plan_budget_reached|subscription_unavailable)"/u;
 const GATEWAY_BALANCE_EMPTY =
   /Insufficient unified billing balance|Insufficient balance; add money to your gateway or use BYOK/u;
 const BYOK_MISSING = /has no BYOK credential/u;

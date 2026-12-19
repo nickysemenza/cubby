@@ -3,18 +3,14 @@ import type {
   FundingAvailability,
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
-import {
-  CREDIT_SOURCE_IDS,
-  creditProvider,
-  type CreditSourceId,
-} from "@cubby/schemas/values/ai/funding";
+import { CREDIT_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
 import { mapRecord } from "@cubby/schemas/values/record";
 
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { getAiGatewayEgress } from "~/server/cf-env";
 
 import { chatGptPlanAvailability } from "./chatgpt/client";
-import type { CreditRefusal } from "./gateway-egress-contract";
+import type { CreditRefusal, FundingRefusals } from "./gateway-egress-contract";
 
 /** The refusal a plan call receives while the plan Durable Object holds a quota refusal. */
 export async function planPauseRefusal(): Promise<string | null> {
@@ -31,10 +27,8 @@ export interface FundingStatusPorts {
   now?: Date;
   /** The plan Durable Object's availability; null where no plan storage exists. */
   planAvailability?: (now: Date) => Promise<ChatGptPlanAvailability | null>;
-  /** The egress Durable Object's recorded credit refusal; null without one. */
-  creditRefusal?: (source: CreditSourceId) => Promise<CreditRefusal | null>;
-  /** The egress Durable Object's recorded paid-gateway refusal. */
-  paidRefusal?: () => Promise<CreditRefusal | null>;
+  /** One snapshot of the gateway's active funding holds. */
+  gatewayRefusals?: (now: Date) => Promise<FundingRefusals>;
 }
 
 /** The household's one egress object holds the credit refusal (ADR 0027). */
@@ -59,7 +53,7 @@ async function readChatGptPlanAvailability({
   );
 }
 
-const refusalState = (refusal: CreditRefusal | null) =>
+const refusalState = (refusal: CreditRefusal | null | undefined) =>
   refusal
     ? {
         state: "refused" as const,
@@ -98,48 +92,34 @@ const PLAN_BLOCKER = {
   FundingAvailability["blocker"]
 >;
 
-/** The egress worker owns each provider's refusal. */
-async function readCreditRefusal(source: CreditSourceId) {
-  return (
-    (await egress()?.creditRefusal(undefined, creditProvider(source))) ?? null
-  );
+async function readGatewayRefusals(now = new Date()): Promise<FundingRefusals> {
+  return (await egress()?.fundingRefusals(now.getTime())) ?? {};
 }
 
-export const readOpenAiCreditRefusal = () => readCreditRefusal("openaiCredit");
+export async function readOpenAiCreditRefusal() {
+  return (await readGatewayRefusals()).openaiCredit;
+}
 
 export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
-  const {
-    creditRefusal = readCreditRefusal,
-    paidRefusal = async () => (await egress()?.paidRefusal()) ?? null,
-  } = ports;
-  const [plan, paidRefused, credits]: [
-    ChatGptPlanAvailability,
-    CreditRefusal | null,
-    (CreditRefusal | null)[],
-  ] = await Promise.all([
-    readChatGptPlanAvailability(ports),
-    paidRefusal(),
-    Promise.all(CREDIT_SOURCE_IDS.map(creditRefusal)),
-  ]);
+  const { now = new Date(), gatewayRefusals = readGatewayRefusals } = ports;
+  const [plan, refusals]: [ChatGptPlanAvailability, FundingRefusals] =
+    await Promise.all([
+      readChatGptPlanAvailability({ ...ports, now }),
+      gatewayRefusals(now),
+    ]);
   const refusalAvailability = (
-    refusal: CreditRefusal | null,
+    refusal: CreditRefusal | null | undefined,
     blocker: NonNullable<FundingAvailability["blocker"]>,
   ) => ({
     ...refusalState(refusal),
-    availability: availability(
-      refusal && {
-        blocker,
-        until: new Date(refusal.until).toISOString(),
-      },
-    ),
+    availability: refusal
+      ? blocked(blocker, new Date(refusal.until).toISOString())
+      : USABLE,
   });
   const planBlocker = PLAN_BLOCKER[plan.state];
   return {
     ...mapRecord(CREDIT_SOURCE_IDS, (id) =>
-      refusalAvailability(
-        credits[CREDIT_SOURCE_IDS.indexOf(id)] ?? null,
-        "provider_refused",
-      ),
+      refusalAvailability(refusals[id], "provider_refused"),
     ),
     plan: {
       ...plan,
@@ -147,6 +127,6 @@ export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
         planBlocker ? { blocker: planBlocker, until: plan.until } : null,
       ),
     },
-    paid: refusalAvailability(paidRefused, "gateway_balance_empty"),
+    paid: refusalAvailability(refusals.paid, "gateway_balance_empty"),
   };
 }
