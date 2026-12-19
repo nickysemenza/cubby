@@ -242,3 +242,79 @@ it("keeps the draft on refusal, skips without the URL and resets for a new reque
     vi.unstubAllGlobals();
   }
 });
+
+it("wakes connected Chrome once per pending page across consecutive reads", async () => {
+  const client = new QueryClient();
+  const view = (
+    pageRef: string,
+    status: "running" | "completed" = "running",
+    stage:
+      | "waiting_for_chrome"
+      | "analyzing"
+      | "awaiting_member" = "waiting_for_chrome",
+    commandStatus: "pending" | "claimed" = "pending",
+  ) => (
+    <QueryClientProvider client={client}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          publicId: "RUN-ABCDE",
+          status,
+          startedAt: "2026-11-01T00:00:00Z",
+        })}
+        browserState={fromPartial({
+          stage,
+          visitedPages: [],
+          browserCommands: [
+            {
+              pageRef,
+              status: commandStatus,
+              host: "shop.example",
+              kind: "read",
+              source: "Pi",
+            },
+          ],
+        })}
+      />
+    </QueryClientProvider>
+  );
+  let wakes = 0;
+  const channel = vi
+    .spyOn(window, "postMessage")
+    .mockImplementation((message) => {
+      if (message.direction !== "web-to-ext") return;
+      if (message.command === "wakeAgentCommands") wakes++;
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window,
+          origin: window.location.origin,
+          data: {
+            ...message,
+            direction: "ext-to-web",
+            ok: true,
+            data: { connected: true },
+          },
+        }),
+      );
+    });
+  document.documentElement.dataset["cubbyCaptureVersion"] = "2.72.0";
+  try {
+    const { rerender } = render(view("first"));
+    expect(wakes).toBe(0);
+    await waitFor(() => expect(wakes).toBe(1));
+    rerender(view("first"));
+    rerender(view("first"));
+    expect(wakes).toBe(1);
+    rerender(view("second"));
+    expect(wakes).toBe(2);
+    rerender(view("second", "running", "waiting_for_chrome", "claimed"));
+    expect(wakes).toBe(2);
+    rerender(view("third", "running", "analyzing"));
+    expect(wakes).toBe(3);
+    rerender(view("fourth", "running", "awaiting_member"));
+    rerender(view("last", "completed"));
+    expect(wakes).toBe(3);
+  } finally {
+    channel.mockRestore();
+    delete document.documentElement.dataset["cubbyCaptureVersion"];
+  }
+});

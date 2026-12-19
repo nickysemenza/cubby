@@ -232,6 +232,11 @@ does not reset the three attempts per page or extend the approval.
   missing. Capture restores missing alarms on worker startup or a
   `wakeAgentCommands` request. That request polls for Pi commands immediately
   and leaves parcel and order checks on their regular schedule.
+  After starting a manual Run through MCP on this Mac, use
+  `pnpm --dir apps/chrome native-host:call '{"command":"wakeAgentCommands"}'`
+  to avoid waiting for the next minute alarm. If Pi spends longer than 30 seconds
+  analyzing a page, Capture also checks for pending commands when it checks
+  the retained tab’s Run status. These background checks respect quiet hours.
   A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.

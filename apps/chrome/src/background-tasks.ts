@@ -392,6 +392,20 @@ async function checkIdleRun(page: RunPage) {
     ) {
       page.lastConfirmed = Date.now();
       scheduleRunCheck(page);
+      // A long analysis can outlast the short polling window. Use this
+      // existing status read to pick up queued work before the next alarm.
+      if (
+        BROWSER_TARGET !== "safari" &&
+        burstUntil <= Date.now() &&
+        result.body.stage === "waiting_for_chrome" &&
+        result.body.steps?.some((step) => step.status === "pending")
+      ) {
+        await runAgentCommands(
+          3,
+          { type: "check-now", grantId: page.grantId },
+          "continuation",
+        ).catch(() => 0);
+      }
       return;
     }
     if (

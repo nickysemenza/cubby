@@ -1,4 +1,4 @@
-import { connect, fireAlarm, launch } from "./harness.ts";
+import { connect, fireAlarm, launch, quiet, type Harness } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
@@ -1098,4 +1098,284 @@ test("order cards respect block labels and diagnose unpaired numbers without exp
     hashOnly: 1,
   });
   expect(JSON.stringify(debug.navigationDiagnostics)).not.toContain("SYN-");
+});
+
+// Drive only the status, continuation and follow-up timers. Navigation
+// timeouts and Chrome alarms still run on the real clock.
+async function installWorkerTimers(harness: Harness) {
+  type Clock = typeof globalThis & {
+    runTimer: (delay: number, fire: boolean) => number;
+  };
+  await harness.worker.evaluate(() => {
+    const schedule = globalThis.setTimeout.bind(globalThis);
+    const cancel = globalThis.clearTimeout.bind(globalThis);
+    const timers = new Map<number, { delay: number; fire: () => void }>();
+    let nextId = -1;
+    globalThis.setTimeout = ((
+      handler: TimerHandler,
+      delay = 0,
+      ...args: unknown[]
+    ) => {
+      if (
+        typeof handler !== "function" ||
+        ![20_000, 2_500, 350].includes(delay)
+      )
+        return schedule(handler, delay, ...args);
+      const id = nextId--;
+      timers.set(id, { delay, fire: () => handler(...args) });
+      return id;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: number) => {
+      if (!timers.delete(Number(id))) cancel(id);
+    }) as typeof clearTimeout;
+    (globalThis as Clock).runTimer = (delay, fire) => {
+      const due = [...timers].filter(([, timer]) => timer.delay === delay);
+      if (fire)
+        for (const [id, timer] of due) {
+          timers.delete(id);
+          timer.fire();
+        }
+      return due.length;
+    };
+  });
+  const timers = (delay: number, fire: boolean) =>
+    harness.worker.evaluate(
+      ({ delay, fire }) => (globalThis as Clock).runTimer(delay, fire),
+      { delay, fire },
+    );
+  return {
+    count: (delay: number) => timers(delay, false),
+    flush: (delay: number) => timers(delay, true),
+    advance: (ms: number) =>
+      harness.worker.evaluate((delta) => {
+        const now = Date.now;
+        Date.now = () => now() + delta;
+      }, ms),
+  };
+}
+
+async function setupRetainedRunWithExpiredBurst(harness: Harness, url: string) {
+  const { mock, context } = harness;
+  const timers = await installWorkerTimers(harness);
+  const visits: string[] = [];
+  mock.setConfig((config) => {
+    config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+  });
+  await context.route("https://shop.example.com/**", (route) => {
+    if (!route.request().isNavigationRequest()) return route.abort();
+    visits.push(route.request().url());
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<title>Fixture</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p><script>document.write(sessionStorage.getItem("test") || "Fresh tab"); sessionStorage.setItem("test","Retained tab")</script></main>`,
+    });
+  });
+  const queue = (
+    kind: "read" | "reread" | "follow",
+    address: string,
+    run: string,
+  ) =>
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: run as MockCubby["commands"][number]["runShortcode"],
+      kind,
+      url: address,
+      expectedHost: "shop.example.com",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+    });
+  const setRunStatus = (
+    run: string,
+    stage: string | null,
+    steps: Array<{
+      id: string;
+      kind: string;
+      url: string;
+      title: string | null;
+      status: string;
+    }> = [],
+  ) => {
+    mock.runStatuses.set(run, {
+      runShortcode: run as MockCubby["commands"][number]["runShortcode"],
+      status: "running",
+      stage,
+      summary: null,
+      targetLabel: null,
+      targetShortcode: null,
+      steps,
+      pendingIntervention: null,
+      pendingProposal: null,
+      runUrl: "/runs/" + run,
+    });
+  };
+  const runner = () =>
+    harness.worker.evaluate(
+      async () =>
+        (await chrome.storage.session.get("runner")).runner as
+          | { tabId: number; taskId: string }
+          | undefined,
+    );
+  const waitForRunnerLock = () =>
+    harness.worker.evaluate(() =>
+      navigator.locks.request("cubby-runner", async () => {}),
+    );
+
+  setRunStatus("RUN-AAAA", "analyzing");
+  queue("read", url, "RUN-AAAA");
+  const page = await connect(harness);
+  await expect.poll(() => mock.results.length).toBe(1);
+  await expect.poll(async () => (await runner())?.taskId).toBe("between-turns");
+  await expect.poll(() => timers.count(20_000)).toBe(1);
+  await expect.poll(() => timers.count(2_500)).toBe(1);
+  await expect.poll(() => timers.count(350)).toBe(1);
+
+  // Prevent TASKS_ALARM from firing during the regression test.
+  await harness.worker.evaluate(
+    (when) => chrome.alarms.create("cubby-tasks", { when, periodInMinutes: 1 }),
+    Date.now() + 3_600_000,
+  );
+
+  // Drain the one-shot 350ms follow-up, then advance past the 30s burst window.
+  const pollsBeforeFollowUp = mock.callsTo("commands/next").length;
+  expect(await timers.flush(350)).toBe(1);
+  await expect
+    .poll(() => mock.callsTo("commands/next").length)
+    .toBe(pollsBeforeFollowUp + 1);
+  await waitForRunnerLock();
+
+  const pollsBeforeExpire = mock.callsTo("commands/next").length;
+  await timers.advance(31_000);
+  expect(await timers.flush(2_500)).toBe(1);
+  await expect
+    .poll(() => mock.callsTo("commands/next").length)
+    .toBe(pollsBeforeExpire + 1);
+  await waitForRunnerLock();
+  expect(await timers.count(2_500)).toBe(0);
+
+  return {
+    page,
+    timers,
+    visits,
+    queue,
+    setRunStatus,
+    runner,
+    waitForRunnerLock,
+  };
+}
+
+test("idle Run check resumes commands-only continuation after the 30s burst expires", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://shop.example.com/history";
+  try {
+    const { page, timers, visits, queue, setRunStatus, runner } =
+      await setupRetainedRunWithExpiredBurst(harness, url);
+    await harness.worker.evaluate(
+      (id) => chrome.storage.local.set({ [`parcelReview:${id}`]: ["usps"] }),
+      mock.config.grant.id,
+    );
+
+    // An idle check while the Run is still analyzing does not poll commands/next.
+    const statusBeforeIdle = mock.callsTo("runs/RUN-AAAA").length;
+    const pollsBeforeIdle = mock.callsTo("commands/next").length;
+    expect(await timers.flush(20_000)).toBe(1);
+    await expect
+      .poll(() => mock.callsTo("runs/RUN-AAAA").length)
+      .toBe(statusBeforeIdle + 1);
+    await expect.poll(() => timers.count(20_000)).toBe(1);
+    expect(mock.callsTo("commands/next").length).toBe(pollsBeforeIdle);
+
+    // Once the same running Run enters waiting_for_chrome with a pending step,
+    // checkIdleRun immediately runs a commands-only continuation pickup before
+    // another TASKS_ALARM fires.
+    setRunStatus("RUN-AAAA", "waiting_for_chrome", [
+      {
+        id: crypto.randomUUID(),
+        kind: "reread",
+        url,
+        title: null,
+        status: "pending",
+      },
+    ]);
+    queue("reread", url, "RUN-AAAA");
+    const statusBeforeResume = mock.callsTo("runs/RUN-AAAA").length;
+    const pollsBeforeResume = mock.callsTo("commands/next").length;
+    expect(await timers.flush(20_000)).toBe(1);
+    await expect
+      .poll(() => mock.callsTo("runs/RUN-AAAA").length)
+      .toBe(statusBeforeResume + 1);
+    await expect.poll(() => mock.results.length).toBe(2);
+    expect(mock.results[1]?.outcome).toBe("completed");
+    if (mock.results[1]?.outcome === "completed") {
+      expect(mock.results[1].observation.text).toContain("Fresh tab");
+    }
+    expect(visits).toEqual([url]);
+    const resumePolls = mock.callsTo("commands/next").slice(pollsBeforeResume);
+    expect(resumePolls.length).toBeGreaterThanOrEqual(1);
+    for (const call of resumePolls) expect(call.body).toEqual({});
+    await expect
+      .poll(async () => (await runner())?.taskId)
+      .toBe("between-turns");
+    await page.close();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("idle Run check respects quiet hours before resuming continuation", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://shop.example.com/history";
+  try {
+    const { page, timers, queue, setRunStatus, runner, waitForRunnerLock } =
+      await setupRetainedRunWithExpiredBurst(harness, url);
+    const hour = new Date().getUTCHours();
+    const endHour = (hour + 2) % 24;
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: hour, endHour };
+    });
+    await harness.worker.evaluate(
+      (when) => chrome.alarms.create("cubby-config", { when }),
+      Date.now() + 50,
+    );
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () => {
+          const { config } = (await chrome.storage.local.get("config")) as {
+            config?: {
+              config?: { quietHours?: { startHour: number; endHour: number } };
+            };
+          };
+          return config?.config?.quietHours;
+        }),
+      )
+      .toMatchObject({ startHour: hour, endHour });
+
+    setRunStatus("RUN-AAAA", "waiting_for_chrome", [
+      {
+        id: crypto.randomUUID(),
+        kind: "reread",
+        url,
+        title: null,
+        status: "pending",
+      },
+    ]);
+    queue("reread", url, "RUN-AAAA");
+    const statusBefore = mock.callsTo("runs/RUN-AAAA").length;
+    const pollsBefore = mock.callsTo("commands/next").length;
+    expect(await timers.flush(20_000)).toBe(1);
+    await expect
+      .poll(() => mock.callsTo("runs/RUN-AAAA").length)
+      .toBe(statusBefore + 1);
+    await expect.poll(() => timers.count(20_000)).toBe(1);
+    await waitForRunnerLock();
+    await quiet();
+    expect(mock.callsTo("commands/next").length).toBe(pollsBefore);
+    expect(mock.results.length).toBe(1);
+    expect(mock.commands.length).toBe(1);
+    expect((await runner())?.taskId).toBe("between-turns");
+    await page.close();
+  } finally {
+    await harness.cleanup();
+  }
 });
