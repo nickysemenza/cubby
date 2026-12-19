@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo, useState } from "react";
 
-import { isLonePoint } from "~/domains/plot/ui/plot-scale";
+import { isolatedReadingMarks } from "~/domains/plot/ui/plot-scale";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import {
   escapeTooltipHtml,
@@ -121,16 +121,8 @@ export function MeasurementChart({
           smooth: 0,
           connectNulls: false,
           showSymbol: false,
-          data: seriesValues.map((value, index) =>
-            value != null && isLonePoint(seriesValues, index)
-              ? {
-                  value,
-                  showSymbol: true,
-                  symbol: "circle",
-                  symbolSize: 6,
-                }
-              : value,
-          ),
+          data: seriesValues,
+          markPoint: isolatedReadingMarks(seriesValues, primary),
           symbol: "circle",
           symbolSize: 6,
           itemStyle: {

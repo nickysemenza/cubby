@@ -16,16 +16,8 @@ interface LineSeriesLike {
   showSymbol?: boolean;
   showAllSymbol?: boolean;
   symbol?: string;
-  data?: Array<
-    | number
-    | null
-    | {
-        value: number;
-        showSymbol?: boolean;
-        symbol?: string;
-        symbolSize?: number;
-      }
-  >;
+  data?: Array<number | null>;
+  markPoint?: { data: unknown[] };
 }
 
 function getLatestLineSeries(spy: ReturnType<typeof vi.spyOn>): LineSeriesLike {
@@ -141,14 +133,10 @@ describe("MeasurementChart", () => {
     const line = getLatestLineSeries(chartSpy);
     expect(line.showSymbol).toBe(false);
     expect(line.smooth).toBe(0);
-    expect(line.data).toEqual([
-      { value: 62, showSymbol: true, symbol: "circle", symbolSize: 6 },
-      null,
-      64,
-      65,
-      null,
-      { value: 61, showSymbol: true, symbol: "circle", symbolSize: 6 },
-      null,
+    expect(line.data).toEqual([62, null, 64, 65, null, 61, null]);
+    expect(line.markPoint?.data).toMatchObject([
+      { coord: [0, 62], symbol: "circle" },
+      { coord: [5, 61], symbol: "circle" },
     ]);
 
     view.unmount();
