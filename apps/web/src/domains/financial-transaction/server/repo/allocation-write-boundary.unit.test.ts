@@ -18,6 +18,16 @@ const LOW_LEVEL_PURCHASE_EVENT_MUTATIONS =
 const PURCHASE_EVENT_HELPER_NAME_RE =
   /^(?:create|update|delete|reject|restore|insert)PurchaseEvent\w*$/u;
 
+const TABLE_MUTATING_HELPER_NAMES = new Set([
+  "moneyPatchSql",
+  "insertAndReturn",
+  "updateAndReturn",
+  "touchUpdatedAt",
+  "insertPayloadWithIdentity",
+  "insertPayloadsWithIdentities",
+  "removeRows",
+]);
+
 const RAW_SQL_MUTATION_RE =
   /\b(?:INSERT\s+INTO|UPDATE(?:\s+ONLY)?|DELETE\s+FROM(?:\s+ONLY)?)\s+(?:(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)?"?FinancialTransactionAllocation"?)\b/iu;
 
@@ -32,7 +42,11 @@ type AstNode = Record<string, unknown> & {
 type BoundaryViolation = {
   file: string;
   line: number;
-  kind: "drizzle_mutation" | "purchase_event_mutation" | "raw_sql_mutation";
+  kind:
+    | "drizzle_mutation"
+    | "purchase_event_mutation"
+    | "table_helper_mutation"
+    | "raw_sql_mutation";
   excerpt: string;
 };
 
@@ -131,8 +145,48 @@ function findDirectAllocationMutationViolations(
 ): BoundaryViolation[] {
   const { program } = parseSync(relPath, source);
   const tableAliases = new Set<string>(["financialTransactionAllocation"]);
+  const tableMapAliases = new Set<string>(["purchaseEventTables"]);
+  const tableEntryAliases = new Set<string>();
   const helperAliases = new Set<string>();
+  const tableMutatingHelperAliases = new Set<string>(
+    TABLE_MUTATING_HELPER_NAMES,
+  );
   const entityLiteralAliases = new Set<string>();
+
+  const isTableMapExpr = (raw: unknown): boolean => {
+    const expr = unwrapExpression(raw);
+    if (!expr) return false;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      return tableMapAliases.has(expr.name);
+    }
+    if (expr.type === "MemberExpression") {
+      return (
+        staticPropertyName(expr.property, Boolean(expr.computed)) ===
+        "purchaseEventTables"
+      );
+    }
+    return false;
+  };
+
+  const isAllocationTableEntryExpr = (raw: unknown): boolean => {
+    const expr = unwrapExpression(raw);
+    if (!expr) return false;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      return tableEntryAliases.has(expr.name);
+    }
+    if (expr.type === "MemberExpression") {
+      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+      if (prop === "FinancialTransactionAllocation") return true;
+      if (
+        Boolean(expr.computed) &&
+        isTableMapExpr(expr.object) &&
+        isAllocationEntityLiteral(expr.property)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const isAllocationTableExpr = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
@@ -141,10 +195,11 @@ function findDirectAllocationMutationViolations(
       return tableAliases.has(expr.name);
     }
     if (expr.type === "MemberExpression") {
-      return (
-        staticPropertyName(expr.property, Boolean(expr.computed)) ===
-        "financialTransactionAllocation"
-      );
+      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+      if (prop === "financialTransactionAllocation") return true;
+      if (prop === "table" && isAllocationTableEntryExpr(expr.object)) {
+        return true;
+      }
     }
     return false;
   };
@@ -165,6 +220,19 @@ function findDirectAllocationMutationViolations(
     return false;
   };
 
+  const isTableMutatingHelperExpr = (raw: unknown): boolean => {
+    const expr = unwrapExpression(raw);
+    if (!expr) return false;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      return tableMutatingHelperAliases.has(expr.name);
+    }
+    if (expr.type === "MemberExpression") {
+      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+      return prop !== null && TABLE_MUTATING_HELPER_NAMES.has(prop);
+    }
+    return false;
+  };
+
   const isAllocationEntityLiteral = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
     if (!expr) return false;
@@ -172,6 +240,19 @@ function findDirectAllocationMutationViolations(
     if (str === "FinancialTransactionAllocation") return true;
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       return entityLiteralAliases.has(expr.name);
+    }
+    return false;
+  };
+
+  const containsAllocationTableArg = (raw: unknown): boolean => {
+    if (isAllocationTableExpr(raw)) return true;
+    const expr = unwrapExpression(raw);
+    if (expr?.type === "ObjectExpression" && Array.isArray(expr.properties)) {
+      return expr.properties.some((prop) => {
+        if (!isAstNode(prop) || prop.type !== "Property") return false;
+        const key = staticPropertyName(prop.key, Boolean(prop.computed));
+        return key === "table" && isAllocationTableExpr(prop.value);
+      });
     }
     return false;
   };
@@ -187,7 +268,8 @@ function findDirectAllocationMutationViolations(
   };
 
   // Pass 1: collect import aliases (e.g. `financialTransactionAllocation as alloc`,
-  // `createPurchaseEventRecord as createRec`).
+  // `createPurchaseEventRecord as createRec`, `moneyPatchSql as patchSql`,
+  // `purchaseEventTables as tables`).
   walkAst(program, (node) => {
     if (node.type !== "ImportDeclaration") return;
     const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
@@ -208,11 +290,86 @@ function findDirectAllocationMutationViolations(
       if (imported === "financialTransactionAllocation") {
         tableAliases.add(local);
       }
+      if (imported === "purchaseEventTables") {
+        tableMapAliases.add(local);
+      }
       if (PURCHASE_EVENT_HELPER_NAME_RE.test(imported)) {
         helperAliases.add(local);
       }
+      if (TABLE_MUTATING_HELPER_NAMES.has(imported)) {
+        tableMutatingHelperAliases.add(local);
+      }
     }
   });
+
+  const addAlias = (set: Set<string>, name: string): boolean => {
+    if (set.has(name)) return false;
+    set.add(name);
+    return true;
+  };
+
+  const propagateIdentifierAlias = (name: string, rhs: unknown): boolean => {
+    let updated = false;
+    if (isAllocationTableExpr(rhs)) updated ||= addAlias(tableAliases, name);
+    if (isTableMapExpr(rhs)) updated ||= addAlias(tableMapAliases, name);
+    if (isAllocationTableEntryExpr(rhs))
+      updated ||= addAlias(tableEntryAliases, name);
+    if (isPurchaseEventHelperExpr(rhs))
+      updated ||= addAlias(helperAliases, name);
+    if (isTableMutatingHelperExpr(rhs))
+      updated ||= addAlias(tableMutatingHelperAliases, name);
+    if (isAllocationEntityLiteral(rhs))
+      updated ||= addAlias(entityLiteralAliases, name);
+    return updated;
+  };
+
+  const patternLocalName = (target: AstNode | null): string | null => {
+    if (target?.type === "Identifier" && typeof target.name === "string") {
+      return target.name;
+    }
+    if (
+      target?.type === "AssignmentPattern" &&
+      isAstNode(target.left) &&
+      target.left.type === "Identifier" &&
+      typeof target.left.name === "string"
+    ) {
+      return target.left.name;
+    }
+    return null;
+  };
+
+  const propagateObjectPatternAliases = (
+    pattern: AstNode,
+    init: unknown,
+  ): boolean => {
+    if (!Array.isArray(pattern.properties)) return false;
+    let updated = false;
+    for (const prop of pattern.properties) {
+      if (!isAstNode(prop) || prop.type !== "Property") continue;
+      const keyName = staticPropertyName(prop.key, Boolean(prop.computed));
+      const localName = patternLocalName(
+        isAstNode(prop.value) ? prop.value : null,
+      );
+      if (!keyName || !localName) continue;
+      if (keyName === "financialTransactionAllocation") {
+        updated ||= addAlias(tableAliases, localName);
+      } else if (keyName === "table" && isAllocationTableEntryExpr(init)) {
+        updated ||= addAlias(tableAliases, localName);
+      } else if (
+        keyName === "FinancialTransactionAllocation" &&
+        isTableMapExpr(init)
+      ) {
+        updated ||= addAlias(tableEntryAliases, localName);
+      } else if (keyName === "purchaseEventTables") {
+        updated ||= addAlias(tableMapAliases, localName);
+      } else if (PURCHASE_EVENT_HELPER_NAME_RE.test(keyName)) {
+        updated ||= addAlias(helperAliases, localName);
+      } else if (TABLE_MUTATING_HELPER_NAMES.has(keyName)) {
+        updated ||= addAlias(tableMutatingHelperAliases, localName);
+      }
+    }
+    return updated;
+  };
 
   // Pass 2: propagate local variable / destructuring / assignment aliases to a fixed point
   // so chained aliases (`const a = financialTransactionAllocation; const b = a;`) are caught.
@@ -222,91 +379,23 @@ function findDirectAllocationMutationViolations(
     walkAst(program, (node) => {
       if (node.type === "VariableDeclarator") {
         const id = isAstNode(node.id) ? node.id : null;
-        const init = node.init;
-        if (!id || !init) return;
+        if (!id || !node.init) return;
         if (id.type === "Identifier" && typeof id.name === "string") {
-          if (isAllocationTableExpr(init) && !tableAliases.has(id.name)) {
-            tableAliases.add(id.name);
-            changed = true;
-          }
-          if (isPurchaseEventHelperExpr(init) && !helperAliases.has(id.name)) {
-            helperAliases.add(id.name);
-            changed = true;
-          }
-          if (
-            isAllocationEntityLiteral(init) &&
-            !entityLiteralAliases.has(id.name)
-          ) {
-            entityLiteralAliases.add(id.name);
-            changed = true;
-          }
-        } else if (
-          id.type === "ObjectPattern" &&
-          Array.isArray(id.properties)
-        ) {
-          for (const prop of id.properties) {
-            if (!isAstNode(prop) || prop.type !== "Property") continue;
-            const keyName = staticPropertyName(
-              prop.key,
-              Boolean(prop.computed),
-            );
-            const target = isAstNode(prop.value) ? prop.value : null;
-            const localName =
-              target?.type === "Identifier" && typeof target.name === "string"
-                ? target.name
-                : target?.type === "AssignmentPattern" &&
-                    isAstNode(target.left) &&
-                    target.left.type === "Identifier" &&
-                    typeof target.left.name === "string"
-                  ? target.left.name
-                  : null;
-            if (!keyName || !localName) continue;
-            if (
-              keyName === "financialTransactionAllocation" &&
-              !tableAliases.has(localName)
-            ) {
-              tableAliases.add(localName);
-              changed = true;
-            }
-            if (
-              PURCHASE_EVENT_HELPER_NAME_RE.test(keyName) &&
-              !helperAliases.has(localName)
-            ) {
-              helperAliases.add(localName);
-              changed = true;
-            }
-          }
+          changed ||= propagateIdentifierAlias(id.name, node.init);
+        } else if (id.type === "ObjectPattern") {
+          changed ||= propagateObjectPatternAliases(id, node.init);
         }
       } else if (node.type === "AssignmentExpression") {
         const left = isAstNode(node.left) ? node.left : null;
         if (left?.type === "Identifier" && typeof left.name === "string") {
-          if (
-            isAllocationTableExpr(node.right) &&
-            !tableAliases.has(left.name)
-          ) {
-            tableAliases.add(left.name);
-            changed = true;
-          }
-          if (
-            isPurchaseEventHelperExpr(node.right) &&
-            !helperAliases.has(left.name)
-          ) {
-            helperAliases.add(left.name);
-            changed = true;
-          }
-          if (
-            isAllocationEntityLiteral(node.right) &&
-            !entityLiteralAliases.has(left.name)
-          ) {
-            entityLiteralAliases.add(left.name);
-            changed = true;
-          }
+          changed ||= propagateIdentifierAlias(left.name, node.right);
         }
       }
     });
   }
 
-  // Pass 3: detect direct Drizzle mutations, purchase-event helper writes, and raw/interpolated SQL DML.
+  // Pass 3: detect direct Drizzle mutations, purchase-event helper writes,
+  // table-mutating SQL/CRUD helpers (e.g. moneyPatchSql), and raw/interpolated SQL DML.
   const violations: BoundaryViolation[] = [];
   const excerptFor = (node: AstNode) =>
     typeof node.start === "number" && typeof node.end === "number"
@@ -348,6 +437,18 @@ function findDirectAllocationMutationViolations(
           file: relPath,
           line: lineNumberAt(source, node.start ?? 0),
           kind: "purchase_event_mutation",
+          excerpt: excerptFor(node),
+        });
+      }
+      if (
+        callee &&
+        isTableMutatingHelperExpr(callee) &&
+        args.some((arg) => containsAllocationTableArg(arg))
+      ) {
+        violations.push({
+          file: relPath,
+          line: lineNumberAt(source, node.start ?? 0),
+          kind: "table_helper_mutation",
           excerpt: excerptFor(node),
         });
       }
@@ -446,7 +547,7 @@ describe("FinancialTransactionAllocation write boundary", () => {
     ).toEqual([]);
   });
 
-  it("catches direct, local-aliased, renamed-helper, interpolated-SQL, and schema-qualified bypasses", () => {
+  it("catches direct, local-aliased, purchaseEventTables, moneyPatchSql, renamed-helper, interpolated-SQL, and schema-qualified bypasses", () => {
     const bypassSamples = [
       // Direct Drizzle table mutations
       `await tx.insert(financialTransactionAllocation).values({ transactionId, purchaseId, amountMinor });`,
@@ -457,6 +558,16 @@ describe("FinancialTransactionAllocation write boundary", () => {
       `const alloc = financialTransactionAllocation;\nawait tx.insert(alloc).values({ transactionId, purchaseId, amountMinor });`,
       `const { financialTransactionAllocation: alloc } = schema;\nawait tx.delete(alloc).where(eq(alloc.id, id));`,
       `const first = schema.financialTransactionAllocation;\nconst second = first;\nawait tx.update(second).set({ purchaseId });`,
+      // purchaseEventTables table-registry lookups (direct, aliased, destructured)
+      `await tx.update(purchaseEventTables.FinancialTransactionAllocation.table).set({ confirmsMerchant: false });`,
+      `import { purchaseEventTables as tables } from "~/domains/financial-transaction/server/repo/purchase-event-records";\nawait tx.delete(tables["FinancialTransactionAllocation"].table).where(where);`,
+      `const { FinancialTransactionAllocation: entry } = purchaseEventTables;\nconst { table } = entry;\nawait tx.insert(table).values(row);`,
+      // Table-mutating SQL/CRUD helpers (moneyPatchSql, insertAndReturn, removeRows, etc.)
+      `await tx.execute(moneyPatchSql(financialTransactionAllocation, patches));`,
+      `import { moneyPatchSql as patchSql } from "~/domains/financial-transaction/server/repo/money-patches";\nawait tx.execute(patchSql(purchaseEventTables.FinancialTransactionAllocation.table, patches));`,
+      `await mp.moneyPatchSql(financialTransactionAllocation, patches);`,
+      `await updateAndReturn(tx, financialTransactionAllocation, { confirmsMerchant: false }, where);`,
+      `await removeRows(tx, { table: financialTransactionAllocation, where, mode: "soft" }, now);`,
       // Direct, renamed-import, local-alias, and namespace purchase-event helper mutations
       `await createPurchaseEventRecord(db, "FinancialTransactionAllocation", row, actor);`,
       `await updatePurchaseEventWhere(tx, "FinancialTransactionAllocation", { purchaseId }, where, actor);`,
@@ -468,6 +579,7 @@ describe("FinancialTransactionAllocation write boundary", () => {
       `await tx.execute(sql\`INSERT INTO \${financialTransactionAllocation} ("transactionId") VALUES (\${id})\`);`,
       `const alloc = financialTransactionAllocation;\nawait tx.execute(sql\`UPDATE \${alloc} SET "purchaseId" = \${id}\`);`,
       `await tx.execute(sql\`DELETE FROM \${schema.financialTransactionAllocation} WHERE id = \${id}\`);`,
+      `await tx.execute(sql\`UPDATE \${purchaseEventTables.FinancialTransactionAllocation.table} SET "purchaseId" = \${id}\`);`,
       // Raw & schema-qualified SQL DML
       `await tx.execute(sql\`UPDATE "FinancialTransactionAllocation" SET "purchaseId" = \${id}\`);`,
       `await tx.execute(sql\`DELETE FROM "FinancialTransactionAllocation" WHERE id = \${id}\`);`,
@@ -486,6 +598,7 @@ describe("FinancialTransactionAllocation write boundary", () => {
 
     const readOnlySamples = [
       `await tx.select().from(financialTransactionAllocation).where(notDeleted(financialTransactionAllocation));`,
+      `await tx.select().from(purchaseEventTables.FinancialTransactionAllocation.table);`,
       `await tx.execute(sql\`SELECT 1 FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id = a."purchaseId"\`);`,
       `await tx.execute(sql\`SELECT * FROM public."FinancialTransactionAllocation" WHERE "deletedAt" IS NULL\`);`,
       `// Never call tx.update(financialTransactionAllocation) outside the owner repo.`,

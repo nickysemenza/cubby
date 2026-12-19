@@ -30,9 +30,11 @@ import {
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity } from "~/server/db/retained-tables";
 import {
   auditLog,
   expense,
+  expenseAttribution,
   externalSource,
   financialTransactionAllocation,
   purchase,
@@ -1171,5 +1173,458 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     expect(allocAfterUndo?.purchaseId).toBe(lump.id);
     expect(allocAfterUndo?.deletedAt).toBeNull();
     expect(await allocationDefects()).toEqual([]);
+  });
+
+  it("un-retires a survivor USD lump expense retired by inline FX snap on grouped undo (Expense, Entity, and ExpenseAttribution)", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard("FxRetireUndo");
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Dolomite Gear",
+    });
+
+    // Survivor order has a priced foreign item line (€50.00 covering the full
+    // foreign stated total, initially $27.50) plus an existing replaceable USD
+    // lump expense ($27.50) with a beneficiary attribution (sum = $55.00).
+    // Settling the order triggers inline FX snap to re-price the foreign line
+    // to $55.00 AND retire the redundant USD lump expense via rejectPurchaseEventWhere.
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-04-14",
+        orderId: "SYN-EUR-RET-1",
+        statedTotal: 5500n,
+        sourceCurrency: "EUR",
+        sourceStatedTotalMinor: 5000,
+        fxStatus: "estimated",
+        fxRate: 1.09,
+        fxRateDate: "2026-04-14",
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    const foreignItem = await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: order.id,
+        name: "Synthetic merino shell",
+        cost: 2750n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 5000,
+        date: "2026-04-14",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+    const survivorUsdLump = await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: order.id,
+        name: "Synthetic Dolomite Gear",
+        cost: 2750n,
+        date: "2026-04-14",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+    const survivorLumpAttr = await createPurchaseEventRecord(
+      ctx.db,
+      "ExpenseAttribution",
+      {
+        expenseId: survivorUsdLump.id,
+        role: "beneficiary",
+        ledgerPartyId: member.id,
+        weight: 1,
+      },
+      ctx.actor,
+    );
+
+    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-04-15",
+      postedDate: "2026-04-15",
+      amount: 5500n,
+      merchant: store.name,
+      rawDescription: "SYNTHETIC DOLOMITE GEAR #EU",
+    });
+    const donorLump = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-04-15",
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: donorLump.id,
+        name: store.name,
+        cost: 5500n,
+        date: "2026-04-15",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+        bookingTransactionCode: lumpTx.shortcode,
+      },
+      ctx.actor,
+    );
+    const seeded = await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: lumpTx.id,
+          next: [
+            {
+              purchaseId: donorLump.id,
+              amountMinor: 5500n,
+              confirmsMerchant: false,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+    const origAllocId = seeded.allocationsByTransaction.get(lumpTx.id)![0]!.id;
+
+    const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    expect(group).toBeDefined();
+
+    const reconciled = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        candidateKey: group!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: group!.item.reviewDigest,
+      },
+    );
+
+    // Inline FX snap retired the redundant USD lump (Expense + Entity + ExpenseAttribution)
+    // and priced the foreign item line at $55.00.
+    const [retiredExpAfterFold] = await db
+      .select({ deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(eq(expense.id, survivorUsdLump.id));
+    expect(retiredExpAfterFold?.deletedAt).not.toBeNull();
+
+    const [retiredEntityAfterFold] = await db
+      .select({ deletedAt: entityIdentity.deletedAt })
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, survivorUsdLump.id));
+    expect(retiredEntityAfterFold?.deletedAt).not.toBeNull();
+
+    const [retiredAttrAfterFold] = await db
+      .select({ deletedAt: expenseAttribution.deletedAt })
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, survivorLumpAttr.id));
+    expect(retiredAttrAfterFold?.deletedAt).not.toBeNull();
+
+    const [pricedItemAfterFold] = await db
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.id, foreignItem.id));
+    expect(pricedItemAfterFold?.cost).toBe(5500n);
+
+    // Undo cleanly restores the retired USD lump (Expense, Entity, ExpenseAttribution),
+    // resets the foreign item line back to null cost, and restores the donor allocation.
+    const undone = await undoGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        reconcileId: reconciled.reconcileId,
+      },
+    );
+    expect(undone.restoredAllocations).toBe(1);
+
+    const liveOrderExpensesAfterUndo = await db
+      .select({ id: expense.id, cost: expense.cost })
+      .from(expense)
+      .where(and(eq(expense.purchaseId, order.id), notDeleted(expense)));
+    expect(liveOrderExpensesAfterUndo).toHaveLength(2);
+    expect(
+      liveOrderExpensesAfterUndo.find((e) => e.id === survivorUsdLump.id)?.cost,
+    ).toBe(2750n);
+    expect(
+      liveOrderExpensesAfterUndo.find((e) => e.id === foreignItem.id)?.cost,
+    ).toBe(2750n);
+    expect(
+      liveOrderExpensesAfterUndo.reduce((sum, e) => sum + (e.cost ?? 0n), 0n),
+    ).toBe(5500n);
+
+    const [restoredEntityAfterUndo] = await db
+      .select({ deletedAt: entityIdentity.deletedAt })
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, survivorUsdLump.id));
+    expect(restoredEntityAfterUndo?.deletedAt).toBeNull();
+
+    const [restoredAttrAfterUndo] = await db
+      .select({ deletedAt: expenseAttribution.deletedAt })
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, survivorLumpAttr.id));
+    expect(restoredAttrAfterUndo?.deletedAt).toBeNull();
+
+    const [allocAfterUndo] = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(eq(financialTransactionAllocation.id, origAllocId));
+    expect(allocAfterUndo?.purchaseId).toBe(donorLump.id);
+    expect(allocAfterUndo?.deletedAt).toBeNull();
+    expect(await allocationDefects()).toEqual([]);
+  });
+
+  it("refuses order-set fold undo when a subsequent manual FX-rate-only edit changed the survivor", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard("FxRateDrift");
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Timber Optics",
+    });
+
+    await db
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "synthetic-fx-rate-drift.csv",
+      fingerprint: sha256("synthetic-fx-rate-drift"),
+      dateKind: "posted",
+    });
+    const seedVerifiedTx = async (opts: {
+      amountMinor: bigint;
+      date: string;
+      providerId: string;
+      rawDescription: string;
+    }) => {
+      const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
+        accountId: account.id,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: opts.date,
+        postedDate: opts.date,
+        amount: opts.amountMinor,
+        merchant: store.name,
+        rawDescription: opts.rawDescription,
+      });
+      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
+      await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
+        id: strId,
+        eventId: strId,
+        source: "monarch",
+        batchId: importBatch.id,
+        identityScope: `monarch:${account.id}`,
+        identityKind: "provider",
+        providerIdentity: `${opts.providerId}:${strId}`,
+        providerTransactionId: opts.providerId,
+        accountId: account.id,
+        accountDescriptor: store.name,
+        statementDate: opts.date,
+        amount: opts.amountMinor,
+        providerAmount: opts.amountMinor,
+        rawDescription: opts.rawDescription,
+        providerStatus: "posted",
+        factFingerprint: `${opts.providerId}:${strId}`,
+        acceptedTransactionId: ft.id,
+      });
+      return ft;
+    };
+
+    const tx1 = await seedVerifiedTx({
+      amountMinor: 3000n,
+      date: "2026-08-02",
+      providerId: "syn-fxdrift-1",
+      rawDescription: "SYNTHETIC TIMBER OPTICS #1",
+    });
+    const lump1Result = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx1.id },
+      { actor: systemActor() },
+    );
+    expect(lump1Result.kind).toBe("created_from_transaction");
+
+    await seedVerifiedTx({
+      amountMinor: 2000n,
+      date: "2026-08-03",
+      providerId: "syn-fxdrift-2",
+      rawDescription: "SYNTHETIC TIMBER OPTICS #2",
+    });
+
+    // Pre-existing EUR order Purchase that the multi-charge fold converges onto.
+    const existingOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-08-01",
+        orderId: "SYN-FXDRIFT-300",
+        statedTotal: 5000n,
+        sourceCurrency: "EUR",
+        sourceStatedTotalMinor: 4500,
+        fxStatus: "estimated",
+        fxRate: 1.1,
+        fxRateDate: "2026-08-01",
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: existingOrder.id,
+        name: "Synthetic lens cap",
+        cost: 3000n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 2700,
+        date: "2026-08-01",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: existingOrder.id,
+        name: "Synthetic strap",
+        cost: 2000n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 1800,
+        date: "2026-08-01",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+
+    const obsId = randomUUID();
+    const obsRow = {
+      id: obsId,
+      vendorId: store.id,
+      orderKey: "SYN-FXDRIFT-300",
+      purchaseId: null,
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:fxdrift-300",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-FXDRIFT-300",
+          merchant: store.name,
+          orderedAt: "2026-08-01",
+          currency: "USD",
+          sourceEvent: "confirmation" as const,
+          printedGrandTotal: 50,
+          lines: [
+            { title: "Synthetic lens cap", amount: 30, lineKind: "principal" },
+            { title: "Synthetic strap", amount: 20, lineKind: "principal" },
+          ],
+          payments: [
+            {
+              amount: 30,
+              chargedAt: "2026-08-02T12:00:00.000Z",
+              cardLastFour: "4242",
+              tender: "card",
+              description: "Leg 1",
+            },
+            {
+              amount: 20,
+              chargedAt: "2026-08-03T12:00:00.000Z",
+              cardLastFour: "4242",
+              tender: "card",
+              description: "Leg 2",
+            },
+          ],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...obsRow,
+      checksum: sha256("fxdrift-300"),
+      contentFingerprint: sha256("fxdrift-300"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${obsId}`,
+        ...orderObservationFactKeys(obsRow),
+      ],
+    });
+
+    const folded = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obsId },
+      { actor: ctx.actor },
+    );
+    expect(folded.kind).toBe("merged_duplicate");
+    if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
+      throw new Error(`Expected settlement fold result, got ${folded.kind}`);
+    }
+    const survivorId = parseEntityId("purchase", folded.purchaseId);
+    expect(survivorId).toBe(existingOrder.id);
+
+    // Apply a subsequent manual FX-rate-only edit on the foreign-currency survivor
+    // (leaving statedTotal, sourceCurrency, sourceStatedTotalMinor, expenses, and allocations unchanged).
+    await db
+      .update(purchase)
+      .set({
+        fxStatus: "manual",
+        fxRate: 1.15,
+        fxRateDate: "2026-08-05",
+      })
+      .where(eq(purchase.id, survivorId));
+
+    // Order-set undo MUST detect the FX field change in the dependency digest,
+    // refuse undo, and leave the manual FX rate untouched.
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: survivorId, foldId: folded.settlementFoldId },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    const [survivorAfterRefusal] = await db
+      .select({
+        fxStatus: purchase.fxStatus,
+        fxRate: purchase.fxRate,
+        fxRateDate: purchase.fxRateDate,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, survivorId));
+    expect(survivorAfterRefusal).toEqual({
+      fxStatus: "manual",
+      fxRate: 1.15,
+      fxRateDate: "2026-08-05",
+    });
   });
 });

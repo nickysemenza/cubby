@@ -4529,6 +4529,7 @@ const groupedReconcileUndoReceiptSchema = z.object({
       z.object({
         id: z.uuid(),
         costMinor: z.string().nullable(),
+        attributionIds: z.array(z.string()).optional(),
       }),
     )
     .optional(),
@@ -4566,6 +4567,63 @@ const groupedReconcileUndoneReceiptSchema = z.object({
   undone: z.literal(true),
   result: groupedReconcileUndoneResultSchema,
 });
+
+type PreFoldSurvivorExpense = {
+  id: string;
+  costMinor: string | null;
+  attributionIds?: readonly string[];
+};
+
+/**
+ * Restore pre-fold survivor/order Expenses after undoing a fold whose inline
+ * FX snap may have re-priced foreign lines or retired redundant USD lump lines
+ * (via `rejectPurchaseEventWhere` -> `deleteByPolicy` on Expense, Entity,
+ * SearchDocument, and ExpenseAttribution).
+ */
+async function restorePreFoldSurvivorExpenses(
+  q: ReturnType<typeof repositoryQueries>,
+  priorExpenses: readonly PreFoldSurvivorExpense[],
+  now: Date,
+): Promise<void> {
+  if (priorExpenses.length === 0) return;
+  const expenseIds = priorExpenses.map((row) =>
+    parseEntityId("expense", row.id),
+  );
+  for (const prior of priorExpenses) {
+    await q
+      .update(expense)
+      .set({
+        cost: prior.costMinor === null ? null : BigInt(prior.costMinor),
+        deletedAt: null,
+        updatedAt: now,
+      })
+      .where(eq(expense.id, parseEntityId("expense", prior.id)));
+  }
+  await q
+    .update(entityIdentity)
+    .set({ deletedAt: null })
+    .where(inArray(entityIdentity.id, expenseIds));
+  await q
+    .update(searchDocument)
+    .set({ deletedAt: null })
+    .where(
+      and(
+        eq(searchDocument.entityKind, "expense"),
+        inArray(searchDocument.entityId, expenseIds),
+      ),
+    );
+  const attributionIds = priorExpenses.flatMap(
+    (row) => row.attributionIds ?? [],
+  );
+  if (attributionIds.length > 0) {
+    await q
+      .update(expenseAttribution)
+      .set({ deletedAt: null, updatedAt: now })
+      .where(
+        sql`${expenseAttribution.id} = ANY(${columnArrayParam(attributionIds)})`,
+      );
+  }
+}
 
 async function computeGroupedReconcileUndoDigest(
   tx: Database,
@@ -5352,9 +5410,29 @@ export async function applyGroupedDuplicateSettlementReconcile(
       fxRateDate: orderRow.fxRateDate,
     };
 
+    const orderExpenseIds = orderExpenses.map((row) => row.id);
+    const orderExpenseAttributions =
+      orderExpenseIds.length > 0
+        ? await q
+            .select({
+              id: expenseAttribution.id,
+              expenseId: expenseAttribution.expenseId,
+            })
+            .from(expenseAttribution)
+            .where(
+              and(
+                inArray(expenseAttribution.expenseId, orderExpenseIds),
+                notDeleted(expenseAttribution),
+              ),
+            )
+            .orderBy(asc(expenseAttribution.id))
+        : [];
     const orderExpensesBefore = orderExpenses.map((row) => ({
       id: row.id,
       costMinor: row.cost === null ? null : row.cost.toString(),
+      attributionIds: orderExpenseAttributions
+        .filter((attr) => attr.expenseId === row.id)
+        .map((attr) => attr.id),
     }));
     const reconcileId = randomUUID();
     const donorReceipts: z.infer<
@@ -5881,18 +5959,11 @@ export async function undoGroupedDuplicateSettlementReconcile(
         .where(eq(purchase.id, orderId));
 
       if (receipt.orderExpensesBefore?.length) {
-        for (const priorExpense of receipt.orderExpensesBefore) {
-          await innerQ
-            .update(expense)
-            .set({
-              cost:
-                priorExpense.costMinor === null
-                  ? null
-                  : BigInt(priorExpense.costMinor),
-              updatedAt: now,
-            })
-            .where(eq(expense.id, parseEntityId("expense", priorExpense.id)));
-        }
+        await restorePreFoldSurvivorExpenses(
+          innerQ,
+          receipt.orderExpensesBefore,
+          now,
+        );
       }
 
       await refreshPurchaseReadSnapshots(innerTx, [orderId, ...lumpIds]);
@@ -11482,6 +11553,7 @@ const settlementFoldReceiptSchema = z.object({
       z.object({
         id: z.string(),
         costMinor: z.string().nullable(),
+        attributionIds: z.array(z.string()).optional(),
       }),
     )
     .optional(),
@@ -11802,6 +11874,9 @@ async function computeSettlementFoldDependencyDigest(
           sourceCurrency: surv.sourceCurrency,
           sourceStatedTotalMinor:
             surv.sourceStatedTotalMinor?.toString() ?? null,
+          fxStatus: surv.fxStatus,
+          fxRate: surv.fxRate,
+          fxRateDate: surv.fxRateDate,
           notes: surv.notes,
           defaultTrade: surv.defaultTrade,
           defaultProjectId: surv.defaultProjectId,
@@ -12197,18 +12272,11 @@ export async function undoOrderSettlementSetFold(
         })
         .where(eq(purchase.id, survivorPurchaseId));
       if (receipt.survivorExpensesBefore?.length) {
-        for (const priorExpense of receipt.survivorExpensesBefore) {
-          await q
-            .update(expense)
-            .set({
-              cost:
-                priorExpense.costMinor === null
-                  ? null
-                  : BigInt(priorExpense.costMinor),
-              updatedAt: now,
-            })
-            .where(eq(expense.id, parseEntityId("expense", priorExpense.id)));
-        }
+        await restorePreFoldSurvivorExpenses(
+          q,
+          receipt.survivorExpensesBefore,
+          now,
+        );
       }
     }
 
@@ -12424,11 +12492,33 @@ async function applyBankOrderSetFold(
     createdNewSurvivor,
   } = survivor;
 
+  const survivorExpenseIdsBefore = createdNewSurvivor
+    ? []
+    : survivorExpenses.map((row) => row.id);
+  const survivorExpenseAttributionsBefore =
+    survivorExpenseIdsBefore.length > 0
+      ? await q
+          .select({
+            id: expenseAttribution.id,
+            expenseId: expenseAttribution.expenseId,
+          })
+          .from(expenseAttribution)
+          .where(
+            and(
+              inArray(expenseAttribution.expenseId, survivorExpenseIdsBefore),
+              notDeleted(expenseAttribution),
+            ),
+          )
+          .orderBy(asc(expenseAttribution.id))
+      : [];
   const survivorExpensesBefore = createdNewSurvivor
     ? undefined
     : survivorExpenses.map((row) => ({
         id: row.id,
         costMinor: row.cost === null ? null : row.cost.toString(),
+        attributionIds: survivorExpenseAttributionsBefore
+          .filter((attr) => attr.expenseId === row.id)
+          .map((attr) => attr.id),
       }));
 
   // 2. Read fold sources BEFORE retiring or folding any lump.
