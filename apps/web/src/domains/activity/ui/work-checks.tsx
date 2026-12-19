@@ -22,6 +22,12 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 
 type CheckGroup = WorkCauseQueueOutput["causes"][number];
 
+const checkStatus = {
+  evidence_wait: "Waiting",
+  agent_work: "Unresolved",
+  member_hold: "Needs you",
+} satisfies Record<CheckGroup["workClass"], string>;
+
 /** Keep the cross-domain summary off the path to the first decision. */
 export function WorkChecks() {
   const [open, setOpen] = useState(false);
@@ -117,11 +123,9 @@ function CheckGroups() {
               setSelected(selected === group.key ? undefined : group.key)
             }
           >
-            {group.label}{" "}
-            <span className="text-muted-foreground tabular-nums">
-              {group.count === null
-                ? "Count unavailable"
-                : formatCount(group.count)}
+            <span>{group.label}</span>{" "}
+            <span className="text-right text-muted-foreground tabular-nums">
+              {`${checkStatus[group.workClass]} · ${group.count === null ? "Count unavailable" : formatCount(group.count)}`}
             </span>
           </button>
           {selected === group.key && (
@@ -270,7 +274,7 @@ function CheckRecords({
         <EntityRefLink entity={row.entity} id={row.id} name={row.name} />
       )}
       <span className="text-xs text-muted-foreground">
-        {group.workClass === "evidence_wait" ? "Waiting" : "Unresolved"}
+        {checkStatus[group.workClass]}
       </span>
       {!recent && (
         <span className="min-w-0 flex-1 basis-48 text-muted-foreground">
