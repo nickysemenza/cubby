@@ -1834,12 +1834,31 @@ test("shared account entry and numeric pagination survive crowded histories", as
   expect.soft((await read(history)).links[0]?.href).toBe(history + "/page/2");
   const index = "https://platform.example/123456/account/orders";
   const detail = index + "/" + "a".repeat(32) + "/";
-  for (const url of [index + "/page/2", index + "?page=2"]) {
+  for (const [url, requested] of [
+    [index + "/page/2", index + "/page/2"],
+    [index + "?page=2", index + "?page=2"],
+    [index, index + "/page/1"],
+    [index + "/page/1", index],
+  ] as const) {
     await page.goto(url);
     await page.setContent(
       `<main><h1>Order history</h1><article><a href="${detail}?region_country=CA">Order #65001</a></article></main>`,
     );
-    expect.soft((await read(url)).links.map((l) => l.href)).toEqual([detail]);
+    expect
+      .soft((await read(requested)).links.map((l) => l.href))
+      .toEqual([detail]);
+    await page.setContent(
+      `<main><h1>Order history</h1><article><a href="${index}/987654321">View order</a></article></main>`,
+    );
+    expect.soft((await read(requested)).orderRows).toEqual([]);
+  }
+  expect((await read(index + "?page=2")).links).toEqual([]);
+  await page.goto(index + "?page=2");
+  await page.setContent(
+    `<main><a href="${index}/987654321">View order</a></main>`,
+  );
+  for (const otherPage of [index, index + "/page/1", index + "?page=3"]) {
+    expect((await read(otherPage)).links).toEqual([]);
   }
 });
 

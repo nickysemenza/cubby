@@ -626,6 +626,8 @@ test("an enrolled shared history cannot confirm another storefront's order", asy
       `<main><h1>Orders</h1><a href="${index}/detail?orderId=SO-4567">View order details</a></main>`,
     (index: string) =>
       `<main><h1>Orders</h1><a href="${index}/SO-4567">Order #SO-4567</a></main>`,
+    (index: string) =>
+      `<main><h1>Orders</h1><a href="${index}/v2?orderId=SO-4567">View order details</a></main>`,
     card,
   ]) {
     expect.soft(await read(render(history))).toMatchObject({
