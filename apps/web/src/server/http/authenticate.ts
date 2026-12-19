@@ -6,8 +6,6 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { DECISION_DEADLINE_MS } from "~/server/ai/policy/decision-deadline";
 import { AppError } from "~/server/errors/app-error";
 import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
-// Static on purpose, like request-context: a lazy auth import inside a Worker
-// request left the purchase agent's MCP tool calls unanswered (#2536).
 import { getAuth } from "~/server/http/auth";
 import {
   presentedSessionToken,
@@ -29,6 +27,10 @@ import {
 import { memberSessionAgent } from "~/server/lib/member-actor";
 import type { McpActor } from "~/server/mcp/auth-verifier";
 import { withTrace } from "~/server/observability/tracing";
+
+// Static on purpose, like request-context: a lazy auth import inside a Worker
+// request left the purchase agent's MCP tool calls unanswered (#2536).
+import { isCaptureExtensionOrigin } from "./capture-origin";
 
 /**
  * The one authentication step every client passes before it reaches an
@@ -61,6 +63,23 @@ export type AuthPolicy = {
 export const BROWSER_AUTH = {
   surface: "browser",
   credentials: ["cookie", "bearer"],
+} as const satisfies AuthPolicy;
+
+export function isCaptureCommandUpgrade(request: Request) {
+  const url = new URL(request.url);
+  return (
+    request.method === "GET" &&
+    url.pathname === DOORBELL_PATH &&
+    url.searchParams.get("topic") === "capture.commands" &&
+    request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+    isCaptureExtensionOrigin(request)
+  );
+}
+
+export const CAPTURE_COMMAND_AUTH = {
+  surface: "browser",
+  credentials: ["cookie"],
+  freshSession: true,
 } as const satisfies AuthPolicy;
 
 export const API_AUTH = {
@@ -524,7 +543,8 @@ export function createAuthenticator(ports: AuthPorts) {
     if (
       credential === "cookie" &&
       request.headers.has("cookie") &&
-      crossSiteCookieRequest(request)
+      crossSiteCookieRequest(request) &&
+      !(policy === CAPTURE_COMMAND_AUTH && isCaptureCommandUpgrade(request))
     )
       return FOREIGN_ORIGIN;
     const requestUrl = new URL(request.url);

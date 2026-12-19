@@ -5,6 +5,64 @@ import { describe, expect, it } from "vite-plus/test";
 import { doorbellFrame } from "~/lib/doorbell";
 
 describe("database notification Durable Object", () => {
+  it("rings only the command owner's socket and catches up a missed command", async () => {
+    const owner = env.DB_FRESHNESS.getByName("capture:" + crypto.randomUUID());
+    const other = env.DB_FRESHNESS.getByName("capture:" + crypto.randomUUID());
+    async function subscribe(since = "") {
+      const response = await owner.fetch(
+        new Request(
+          "https://example.test/api/doorbell?topic=capture.commands&since=" +
+            since,
+          { headers: { Upgrade: "websocket" } },
+        ),
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error("Missing socket");
+      const next = () =>
+        new Promise<string>((resolve) =>
+          socket.addEventListener(
+            "message",
+            (event: MessageEvent) => resolve(String(event.data)),
+            { once: true },
+          ),
+        );
+      const first = next();
+      socket.accept();
+      return {
+        socket,
+        next,
+        greeting: doorbellFrame.parse(JSON.parse(await first)),
+      };
+    }
+    const { socket, next, greeting } = await subscribe();
+    expect(greeting).toMatchObject({
+      type: "ready",
+      topic: "capture.commands",
+    });
+    const pong = next();
+    socket.send("ping");
+    expect(await pong).toBe("pong");
+    await evictDurableObject(owner);
+    const received = next();
+    await other.notifyCaptureCommands();
+    await owner.notifyCaptureCommands();
+    const ring = JSON.parse(await received);
+    expect(ring).toEqual({
+      type: "ring",
+      topic: "capture.commands",
+      revision: expect.any(String),
+    });
+    socket.close();
+    const resumed = await subscribe(ring.revision);
+    expect(resumed.greeting).toEqual({ ...ring, type: "ready" });
+    resumed.socket.close();
+    await owner.notifyCaptureCommands();
+    const missed = await subscribe(ring.revision);
+    expect(missed.greeting.type).toBe("ring");
+    expect(missed.greeting.revision).not.toEqual(ring.revision);
+    missed.socket.close();
+  });
+
   it("rings household.changed over a hibernating socket without a household freshness gate", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const response = await stub.fetch(

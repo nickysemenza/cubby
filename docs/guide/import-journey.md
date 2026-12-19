@@ -331,7 +331,9 @@ with mail and payment evidence [below](#evidence-intake). This path works
 without a Pi investigation. Product clips enrich photos, titles and
 identifiers. Recipe and PDF clips go to recipes and documents.
 
-**Investigate a Purchase.** Capture polls `/api/capture/commands/next` and
+**Investigate a Purchase.** When Pi queues a command, the server signals
+the member’s connected Chrome browsers. Capture requests work through
+`/api/capture/commands/next` with its browser grant and
 posts each result to `/api/capture/commands/{id}/result`. If the store asks
 for sign-in, the member handles it in Chrome. In **Investigate** mode the
 Run keeps the findings. In **Investigate & repair**, Cubby can apply a

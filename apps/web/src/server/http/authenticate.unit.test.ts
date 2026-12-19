@@ -6,6 +6,7 @@ import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import {
   BROWSER_AUTH,
+  CAPTURE_COMMAND_AUTH,
   API_AUTH,
   createAuthenticator,
   delegatedRunHolds,
@@ -13,6 +14,9 @@ import {
   MCP_AUTH,
   type Principal,
 } from "./authenticate";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "./capture-origin";
+import { handleDoorbellUpgrade } from "./doorbell";
+import { sessionTokenHash } from "./doorbell-session-cache";
 
 /**
  * The cases only the Auth step decides; the HTTP API tests cover API keys,
@@ -56,6 +60,29 @@ beforeEach(() => {
 });
 
 describe("the same-origin rule", () => {
+  it("accepts the pinned extension cookie only for the Capture command socket", async () => {
+    const socket = (origin: string, topic = "capture.commands") =>
+      new Request("https://cubby.example/api/doorbell?topic=" + topic, {
+        headers: { origin, upgrade: "websocket", cookie: "session=fixture" },
+      });
+    const pinned = PINNED_CHROME_EXTENSION_ORIGIN;
+    for (const req of [
+      socket("https://foreign.example"),
+      socket("chrome-extension://" + "a".repeat(32)),
+      socket(pinned, "household.changed"),
+    ]) {
+      expect(isChallenge(await authenticate(req, CAPTURE_COMMAND_AUTH))).toBe(
+        true,
+      );
+    }
+    expect(isChallenge(await authenticate(socket(pinned), BROWSER_AUTH))).toBe(
+      true,
+    );
+    expect(ports.getSession).not.toHaveBeenCalled();
+    expect(
+      isChallenge(await authenticate(socket(pinned), CAPTURE_COMMAND_AUTH)),
+    ).toBe(false);
+  });
   type RequestTraits = {
     method: string;
     origin?: string;
@@ -366,6 +393,50 @@ it("authenticates a quiet-hours pulse from a verified session without reading th
     expect(ports.verifyApiKey).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
+    setCfEnv(undefined);
+  }
+});
+
+it("routes a cached Capture socket by verified user, ignoring caller identity hints", async () => {
+  const sessions = new DatabaseFreshnessFake();
+  const capture = new DatabaseFreshnessFake();
+  const upgrade = vi
+    .spyOn(capture, "fetch")
+    .mockResolvedValue(new Response("subscribed"));
+  await sessions.putCachedDoorbellSession({
+    userId: "member-a",
+    sessionId: "session-a",
+    tokenHash: await sessionTokenHash("token.signature"),
+    expiresAtMs: null,
+    cachedUntilMs: Date.now() + 60000,
+  });
+  const namespace = sessions.namespace;
+  const getByName = vi
+    .spyOn(namespace, "getByName")
+    .mockImplementation((name: string) =>
+      name === "capture:member-a" ? capture : sessions,
+    );
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: namespace }));
+  try {
+    const open = (origin: string) =>
+      handleDoorbellUpgrade(
+        new Request(
+          "https://cubby.example/api/doorbell?topic=capture.commands&userId=member-b",
+          {
+            headers: {
+              origin,
+              upgrade: "websocket",
+              cookie:
+                "better-auth.session_token=token.signature; better-auth.session_data=untrusted",
+            },
+          },
+        ),
+      );
+    expect((await open("https://foreign.example")).status).toBe(403);
+    expect(getByName).not.toHaveBeenCalled();
+    expect((await open(PINNED_CHROME_EXTENSION_ORIGIN)).status).toBe(200);
+    expect(upgrade).toHaveBeenCalledTimes(1);
+  } finally {
     setCfEnv(undefined);
   }
 });

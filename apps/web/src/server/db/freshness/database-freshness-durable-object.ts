@@ -27,6 +27,8 @@ import type {
 } from "./rpc";
 import { DASHBOARD_COUNTS_SNAPSHOT_KEY } from "./snapshot-keys";
 
+declare const WebSocketRequestResponsePair: typeof import("@cloudflare/workers-types").WebSocketRequestResponsePair;
+
 const QUALITY_CATEGORIES = new Set([
   "cookbook",
   "dataException",
@@ -277,11 +279,32 @@ export class DatabaseFreshnessDurableObject
   async fetch(request: Request): Promise<Response> {
     // Only a subscriber that sent `since` can parse a greeting.
     const since = new URL(request.url).searchParams.get(DOORBELL_SINCE_PARAM);
+    if (new URL(request.url).searchParams.get("topic") === "capture.commands") {
+      this.ctx.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair("ping", "pong"),
+      );
+      const { revision } = this.lastChange();
+      return acceptDoorbell(this.ctx, request, {
+        type: since && since !== revision ? "ring" : "ready",
+        topic: "capture.commands",
+        revision,
+      });
+    }
     return acceptDoorbell(
       this.ctx,
       request,
       since === null ? undefined : this.greeting(since),
     );
+  }
+
+  async notifyCaptureCommands() {
+    const revision = crypto.randomUUID();
+    this.ctx.storage.kv.put(LAST_CHANGE, { revision });
+    ringDoorbell(this.ctx, {
+      type: "ring",
+      topic: "capture.commands",
+      revision,
+    });
   }
 
   async publishChanges(

@@ -90,7 +90,11 @@ import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  databaseForTransaction,
+} from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   email as emailTable,
@@ -126,6 +130,7 @@ import { requireActor } from "~/server/http/request-context";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { handleMcpRequest } from "~/server/mcp/server";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -370,8 +375,10 @@ describe("non-agent host service authority", () => {
     };
     const interventionId = "missing";
     const wake = vi.fn(() => Response.json({ ok: true }));
+    const notifications = new DatabaseFreshnessFake();
     setCfEnv({
       ...env,
+      DB_FRESHNESS: notifications.namespace,
       PURCHASE_IMPORT_RUN: fromPartial<Env["PURCHASE_IMPORT_RUN"]>({
         getByName: () =>
           fromPartial({
@@ -454,15 +461,33 @@ describe("non-agent host service authority", () => {
     await expect(resume(url)).resolves.toEqual({ delivered: true });
     expect(await stored()).toEqual({ ...input, initialUrl: url });
     expect(wake).toHaveBeenCalledTimes(1);
-    expect(
-      await enqueueBrowserCommand(ctx.db, owned.id, {
-        commandId: crypto.randomUUID(),
-        generation,
-        piTaskId: "1",
-        kind: "read",
-        url,
+    const command = {
+      commandId: crypto.randomUUID(),
+      generation,
+      piTaskId: "1",
+      kind: "read" as const,
+      url,
+    };
+    await expect(
+      withTransaction(ctx.db, async (tx) => {
+        expect(
+          await enqueueBrowserCommand(
+            databaseForTransaction(tx),
+            owned.id,
+            command,
+          ),
+        ).toMatchObject({ status: "queued" });
+        expect(notifications.captureNotifications).toBe(0);
+        throw new Error("discard test command");
       }),
+    ).rejects.toThrow("discard test command");
+    expect(notifications.captureNotifications).toBe(0);
+    expect(
+      await enqueueBrowserCommand(ctx.db, owned.id, command),
     ).toMatchObject({ status: "queued" });
+    expect(notifications.captureNotifications).toBe(1);
+    await enqueueBrowserCommand(ctx.db, owned.id, command);
+    expect(notifications.captureNotifications).toBe(1);
   });
 
   it("keeps savedOrders for completed vendor account Reconcile now Runs without leaking pendingIntervention or bypassing fences", async () => {

@@ -3,10 +3,13 @@ import {
   getDatabaseFreshnessNamespace,
   getImageProcessingNamespace,
 } from "~/server/cf-env";
+import { getCaptureCommandPort } from "~/server/db/freshness/client";
 import {
   type AuthPolicy,
   authenticate,
   BROWSER_AUTH,
+  CAPTURE_COMMAND_AUTH,
+  isCaptureCommandUpgrade,
   crossSiteCookieRequest,
   DEVICE_AUTH,
   isChallenge,
@@ -27,6 +30,10 @@ const topics = {
         locationHint: "wnam",
       }),
   },
+  "capture.commands": {
+    policy: CAPTURE_COMMAND_AUTH,
+    owner: getCaptureCommandPort,
+  },
   "imageProcessing.work": {
     policy: DEVICE_AUTH,
     owner: () => getImageProcessingNamespace()?.getByName("household"),
@@ -35,7 +42,9 @@ const topics = {
   DoorbellTopic,
   {
     policy: AuthPolicy;
-    owner: () => { fetch(request: Request): Promise<Response> } | undefined;
+    owner: (
+      userId: string,
+    ) => { fetch(request: Request): Promise<Response> } | undefined;
   }
 >;
 
@@ -58,20 +67,34 @@ export async function handleDoorbellUpgrade(
       { status: 400 },
     );
   const { policy, owner } = topics[topic.data];
-  const presented = presentedSessionToken(request.headers);
+  const capture = topic.data === "capture.commands";
+  if (capture && !isCaptureCommandUpgrade(request))
+    return new Response("Capture extension required", { status: 403 });
+  const presented = presentedSessionToken(
+    request.headers,
+    capture ? { ignoreSessionData: true } : undefined,
+  );
   // The cache skips only verification: the credential and origin rules hold.
   const tokenHash =
     presented &&
-    policy.credentials.includes(presented.credential) &&
-    !(presented.credential === "cookie" && crossSiteCookieRequest(request))
+    policy.credentials.some((value) => value === presented.credential) &&
+    !(
+      presented.credential === "cookie" &&
+      !capture &&
+      crossSiteCookieRequest(request)
+    )
       ? await sessionTokenHash(presented.token)
       : null;
-  if (!tokenHash || !(await readDoorbellSession(tokenHash))) {
+  let userId = tokenHash
+    ? (await readDoorbellSession(tokenHash))?.userId
+    : undefined;
+  if (!userId) {
     const authenticated = await authenticate(request, policy);
     if (isChallenge(authenticated))
       return new Response(authenticated.message, {
         status: authenticated.status,
       });
+    userId = authenticated.context.auth.userId;
     if (tokenHash && authenticated.session)
       await rememberDoorbellSession({
         tokenHash,
@@ -80,7 +103,7 @@ export async function handleDoorbellUpgrade(
         expiresAtMs: authenticated.session.expiresAt?.getTime() ?? null,
       });
   }
-  const stub = owner();
+  const stub = owner(userId);
   if (!stub) return new Response("Doorbell topic unavailable", { status: 503 });
   return stub.fetch(request);
 }

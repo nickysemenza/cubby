@@ -14,6 +14,10 @@ import type {
  * session caching; wake recovery and scheduling live in `HouseholdMachineryFake`.
  */
 export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
+  captureNotifications = 0;
+  async notifyCaptureCommands() {
+    this.captureNotifications++;
+  }
   readonly changes: DatabaseChanges[] = [];
 
   /** The `DB_FRESHNESS` binding for `setCfEnv`. */
