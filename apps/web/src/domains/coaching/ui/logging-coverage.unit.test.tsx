@@ -3,22 +3,19 @@ import {
   type CoachingDailyStateOut,
 } from "@cubby/schemas/coaching";
 import { render, screen } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 
 import { loggingCoverage, LoggingCoverageCalendar } from "./logging-coverage";
 
-beforeAll(() => {
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    })),
-  });
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
 });
 
 function makeDay(
