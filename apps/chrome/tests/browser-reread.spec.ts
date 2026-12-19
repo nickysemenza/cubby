@@ -1,4 +1,11 @@
-import { connect, fireAlarm, launch, quiet, type Harness } from "./harness.ts";
+import {
+  connect,
+  fireAlarm,
+  launch,
+  quiet,
+  visit,
+  type Harness,
+} from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
@@ -409,6 +416,46 @@ for (const host of ["books.example.com", "www.shop.app"])
       }
     },
   );
+
+test("a printed order must agree with the detail link’s explicit order key", async ({
+  page,
+}) => {
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>
+      <article>Order #SYN-1001 <a href="/order-details?orderId=SYN-1002">View order details</a></article>
+      <article>Order #SYN-1003 <a href="/details?order_number=SYN-10030">Details</a></article>
+      <article>Order #SYN-1004 <a href="/order-details?orderID=SYN-1004&amp;order_id=SYN-1005">View order details</a></article>
+      <article>Order #SYN-1009 <a href="/order-details?orderId=SYN-1009&amp;ref_=history&amp;route=extra">View details</a></article>
+      <article>Order #SYN-1007 <a href="/details?receipt_id=SYN-1008">Details</a></article>
+      <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006&amp;ref_=history">View order details</a>
+        <a href="/summary/print.html?orderId=SYN-1006">View invoice</a></article>
+    </main>`,
+    }),
+  );
+  await page.goto("https://store.example/order-history");
+  const read = await page.evaluate(compactPageBundle, {
+    mode: "evidence" as const,
+    text: 4000,
+    recipeHtml: 0,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(read.links.map((link) => link.href)).not.toContain(
+    "https://store.example/order-details?orderId=SYN-1009",
+  );
+  expect(read.orderRows.filter((row) => !row.conflictingDetail)).toEqual([
+    {
+      orderId: "SYN-1009",
+      detailUrl:
+        "https://store.example/order-details?orderId=SYN-1009&ref_=history&route=extra",
+    },
+    {
+      orderId: "SYN-1006",
+      detailUrl: "https://store.example/order-details?orderId=SYN-1006",
+    },
+  ]);
+});
 
 test("a repeated order must have one unambiguous destination in either direction", async () => {
   const harness = await launch("consented");
@@ -1470,6 +1517,8 @@ test("commanded shared commerce history scopes opaque detail keys to the request
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
    <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
    <tr><td><h2 id="order">Order #65004</h2><a href="${numeric}?region_country=US" aria-labelledby="order"></a></td><td>Delivered $10.00</td></tr>
+   <tr><td><a href="/654321/account/orders/5000000000002">#SYN-1241</a></td><td>Paid Fulfilled $15.00</td></tr>
+   <tr><td><a href="/654321/account/orders/5000000000003">View order details</a></td><td>Paid Fulfilled $17.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
    <tr><td><a href="${unscopedDetail}">#SYN-1236</a></td><td>Paid Fulfilled $16.00</td></tr>
    <tr><td><a href="${withQuery}">#SYN-1237</a></td><td>Paid Fulfilled $18.00</td></tr>
@@ -1494,7 +1543,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
         claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
       });
     }
-    await connect(harness);
+    const popup = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(2);
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing history");
@@ -1513,6 +1562,34 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       throw new Error("Missing unscoped history");
     expect(unscopedResult.observation.links).toEqual([]);
     expect(unscopedResult.observation.visibleOrders).toBeUndefined();
+
+    await visit(harness, url);
+    const attach = (requested: string) =>
+      popup.evaluate(
+        async ({ url, requested }) => {
+          const tab = (await chrome.tabs.query({})).find(
+            (item) => item.url === url,
+          );
+          if (!tab?.id) throw new Error("Missing history tab");
+          return chrome.runtime.sendMessage({
+            type: "investigate",
+            targetKind: "vendor_account",
+            shortcode: "VACCT-2ABC",
+            targetLabel: "Synthetic shop",
+            tabId: tab.id,
+            url: requested,
+          });
+        },
+        { url, requested },
+      );
+    await attach(unscopedUrl);
+    expect(mock.investigations).toHaveLength(1);
+    expect(mock.investigations[0]?.initialObservation).toBeUndefined();
+    await attach(url);
+    expect(mock.investigations).toHaveLength(2);
+    const seed = mock.investigations[1]?.initialObservation;
+    expect(seed?.links).toEqual(result.observation.links);
+    expect(seed?.visibleOrders).toEqual(result.observation.visibleOrders);
   } finally {
     await harness.cleanup();
   }
@@ -1570,7 +1647,13 @@ test("shared history strips only a single region hint from a paired child", asyn
   expect(
     result.orderRows?.find((row) => row.orderId === "60000")?.detailUrl,
   ).toBe(detail(0));
-  expect((await read(url.replace("123456", "654321"))).links ?? []).toEqual([]);
+  await page.setContent(
+    '<main><h1>Order history</h1><article><a href="/123456/account/orders/5000000000001">Order #65001</a></article></main>',
+  );
+  expect((await read(url)).links?.map((link) => link.href)).toEqual([numeric]);
+  const redirected = await read(url.replace("123456", "654321"));
+  expect(redirected.links).toEqual([]);
+  expect(redirected.orderRows).toEqual([]);
 });
 
 test("shared history diagnoses dropped queries without retaining their values or following redirects", async ({

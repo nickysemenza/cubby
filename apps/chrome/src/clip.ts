@@ -42,6 +42,7 @@ import { isDenied, syncConfig } from "./config-sync.ts";
 import {
   displayDomain,
   hostOf,
+  isSharedCommercePage,
   orderLinkDomain as orderLinkDomainForRead,
 } from "./deny-list.ts";
 import {
@@ -183,11 +184,7 @@ export async function readBundle(
   // A shared host identifies no store. Keep the requested history URL as
   // the boundary for paired direct children, including across redirects.
   const sharedHistory =
-    requestedPage &&
-    !orderLinkDomain &&
-    SHARED_COMMERCE_PLATFORM_DOMAINS.some(
-      (host) => host === displayDomain(requestedPage),
-    )
+    requestedPage && !orderLinkDomain && isSharedCommercePage(requestedPage)
       ? requestedPage
       : undefined;
   const [injected] = await chrome.scripting.executeScript({

@@ -201,12 +201,16 @@ function sameStore(left: string, right: string): boolean {
   return a !== null && a === storeSite(right);
 }
 
+export function isSharedCommercePage(page: string): boolean {
+  const domain = displayDomain(page);
+  return SHARED_COMMERCE_PLATFORM_DOMAINS.some((host) => host === domain);
+}
+
 /** A platform hosting unrelated shops cannot stand in for a store.
  * Marketplace order history can belong to the platform itself. */
 export function orderLinkDomain(page: string): string | undefined {
+  if (isSharedCommercePage(page)) return undefined;
   const domain = displayDomain(page);
-  if (SHARED_COMMERCE_PLATFORM_DOMAINS.some((host) => host === domain))
-    return undefined;
   return storeSite(domain) ||
     MARKETPLACE_DOMAINS.some((host) => host === domain)
     ? domain

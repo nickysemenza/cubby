@@ -69,6 +69,7 @@ import {
 import {
   displayDomain,
   hostOf,
+  isSharedCommercePage,
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
@@ -2267,7 +2268,19 @@ export async function buildSeedObservationForTab(
   ) {
     return null;
   }
-  const bundle = await readBundle(tabId, "evidence").catch(() => null);
+  // Only an exact attachment can supply a shared store's history path.
+  // Sibling-host discovery still requires a commanded read.
+  const history =
+    expectedUrl === tab.url && isSharedCommercePage(tab.url)
+      ? tab.url
+      : undefined;
+  const bundle = await readBundle(
+    tabId,
+    "evidence",
+    null,
+    undefined,
+    history,
+  ).catch(() => null);
   if (!bundle || bundle.challenge) return null;
   if (bundle.readiness && !bundle.readiness.ready) return null;
   const safeUrl = sanitizeObservedUrl(bundle.pageUrl);
