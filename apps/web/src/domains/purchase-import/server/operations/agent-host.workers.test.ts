@@ -17,6 +17,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
+import { PurchaseImportRunAgent } from "~/domains/purchase-agent/server/service/run-agent";
 import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 
@@ -485,5 +486,257 @@ it("releases a finished page when the queue caller never returns", async () => {
     expect(await gate.releaseSlot("coordinator", runId, "first")).toBe(false);
     expect((await acquire("third")).acquired).toBe(false);
     await gate.releaseSlot("coordinator", runId, "next");
+  });
+});
+
+describe("mail_import immediate idle settlement", () => {
+  const claim = (token: string) => ({
+    mode: "run_actor" as const,
+    token,
+    generation: "synthetic-generation",
+    sendBefore: Date.now() + 60_000,
+  });
+
+  type HostInternals = {
+    agent?: Promise<PurchaseImportRunAgent>;
+    agentServices?: Promise<unknown>;
+  };
+
+  type AgentInternals = {
+    settlement: RunSettlement & {
+      lifecycle: { jobs: { get: (id: string) => unknown } };
+    };
+  };
+
+  async function mountMailSettlementHost(
+    state: ConstructorParameters<typeof PurchaseImportRunAgent>[0],
+    instance: unknown,
+    options: {
+      runId: string;
+      operationId: string;
+      reconcileSettledRun: ReturnType<typeof vi.fn>;
+      pending: () => boolean;
+      onWaitUntilParked?: () => Promise<void>;
+    },
+  ) {
+    const agent = new PurchaseImportRunAgent(
+      state,
+      fromPartial({
+        services: {
+          reconcileSettledRun: options.reconcileSettledRun,
+          updateAgentProgress: vi.fn().mockResolvedValue(undefined),
+        },
+        settlementPollMs: 10_000,
+      }),
+    );
+    await agent.__unsafe_ensureInitialized();
+    // Clear PiHarness's startup wake job so only RunSettlement's job owns the DO alarm.
+    state.storage.sql.exec("DELETE FROM cf_agents_jobs WHERE id = 'pi-wake'");
+    await state.storage.deleteAlarm();
+    const sql = state.storage.sql;
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "identity",
+      JSON.stringify({ runId: options.runId, purpose: "mail_import" }),
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "latest_submission",
+      options.operationId,
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      `submission-generation:${options.operationId}`,
+      "synthetic-generation",
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "received_events",
+      JSON.stringify(["start-event"]),
+    );
+
+    agent.harness.pending = async () =>
+      options.pending()
+        ? [fromPartial({ operationId: options.operationId })]
+        : [];
+    agent.harness.wait = async () =>
+      fromPartial({ operationId: options.operationId, status: "done" });
+    agent.alarm = async () => {};
+    agent.waitUntilParked = async () => {
+      await options.onWaitUntilParked?.();
+      return { active: false };
+    };
+
+    const internals = agent as unknown as AgentInternals;
+    await internals.settlement.watch({ operationId: options.operationId });
+
+    const host = instance as HostInternals;
+    host.agent = Promise.resolve(agent);
+    host.agentServices = Promise.resolve(
+      fromPartial({
+        checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+        wakeWaitingDispatch: vi.fn().mockResolvedValue(undefined),
+      }),
+    );
+
+    return {
+      hasSettlementJob: () =>
+        Boolean(
+          internals.settlement.lifecycle.jobs.get(
+            `settle:${options.operationId}`,
+          ),
+        ),
+    };
+  }
+
+  it("settles immediately on idle before releasing the coordinator claim and cancels its settlement alarm job", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-immediate";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const admittedDuringSettle: Array<string | undefined> = [];
+      const reconcile = vi.fn(async () => {
+        admittedDuringSettle.push(
+          await state.storage.get<string>("cubby_admitted"),
+        );
+        return { reconciled: true, status: "completed" as const };
+      });
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+        },
+      );
+
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      const page = await instance.work(claim("claim-1"));
+
+      expect(page).toEqual({ state: "idle" });
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(admittedDuringSettle).toEqual(["claim-1"]);
+      expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+      expect(hasSettlementJob()).toBe(false);
+      expect(
+        state.storage.sql
+          .exec("SELECT id, capability, fn, time FROM cf_agents_jobs")
+          .toArray(),
+      ).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it.each([
+    [
+      "buffered prompt",
+      {
+        "cubby_pending_prompt:prompt:synthetic": "Synthetic follow-up",
+      },
+    ],
+    ["buffered abort", { cubby_abort_pending: true }],
+  ])(
+    "preserves the recovery alarm when %s arrives before idle settlement",
+    async (_label, bufferedEntries) => {
+      const runId = crypto.randomUUID();
+      const operationId = "mail-op-buffered";
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const reconcile = vi.fn().mockResolvedValue({
+          reconciled: true,
+          status: "completed",
+        });
+        const { hasSettlementJob } = await mountMailSettlementHost(
+          state,
+          instance,
+          {
+            runId,
+            operationId,
+            reconcileSettledRun: reconcile,
+            pending: () => false,
+            onWaitUntilParked: async () => {
+              await state.storage.put(bufferedEntries);
+            },
+          },
+        );
+
+        const page = await instance.work(claim("claim-buffered"));
+
+        expect(page).toEqual({ state: "idle" });
+        expect(reconcile).not.toHaveBeenCalled();
+        expect(hasSettlementJob()).toBe(true);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+        await state.storage.deleteAlarm();
+      });
+    },
+  );
+
+  it("preserves the recovery alarm through pending work and transient failure and reuses the same idempotent report", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-recovery";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      let pending = true;
+      const reconcile = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValue({ reconciled: true, status: "completed" });
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => pending,
+        },
+      );
+
+      // 1. Submission still pending: reportSettlement returns retry and keeps alarm.
+      expect(await instance.work(claim("claim-pending"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      // 2. Transient settlement failure: keeps recovery job and alarm intact.
+      pending = false;
+      expect(await instance.work(claim("claim-retry"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      // 3. Recovery reuses the exact same idempotent report and cancels the job.
+      expect(await instance.work(claim("claim-recover"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+      expect(reconcile.mock.calls[0]).toEqual(reconcile.mock.calls[1]);
+      expect(hasSettlementJob()).toBe(false);
+      expect(await state.storage.getAlarm()).toBeNull();
+
+      // 4. Subsequent idle work does not re-report after cancellation.
+      expect(await instance.work(claim("claim-done"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    });
   });
 });

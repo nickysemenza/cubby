@@ -1018,7 +1018,7 @@ class PurchaseImportRunAgentHost
             return paused;
           }
           if (wake && wake.at === undefined)
-            await agent.settleIdleRepair(
+            await agent.settleIdleRun(
               async () =>
                 !(await this.hasBufferedInput()) && !page.signal.aborted,
             );
