@@ -70,7 +70,7 @@ import {
   fallbackToolRefs,
   formatToolValue,
   toolPresentation,
-  toolRenderer,
+  traceTool,
   toolSummary,
   type ToolCall,
   type ToolCategory,
@@ -258,7 +258,7 @@ function messageMatchesFilter(
   if (filter === "tools") return message.parts.some((p) => p.type === "tool");
   if (filter === "errors")
     return message.parts.some(
-      (p) => p.type === "tool" && p.state === "output-error",
+      (p) => p.type === "tool" && traceTool(p).needsAttention,
     );
   if (filter === "writes")
     return message.parts.some((p) => {
@@ -737,7 +737,7 @@ function TranscriptMessage({
                   return <MessagePart key={segment.key} part={part} />;
                 }
                 if (filter === "thinking") return null;
-                if (filter === "errors" && part.state !== "output-error")
+                if (filter === "errors" && !traceTool(part).needsAttention)
                   return null;
                 if (filter === "writes") {
                   const cat = toolPresentation(
@@ -1025,20 +1025,10 @@ function ToolStep({
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
   const [showRaw, setShowRaw] = useState(false);
-  const actionName = displayToolAction(part.toolName, part.input);
-  const call: ToolCall = {
-    name: actionName,
-    input: part.input,
-    output: part.output,
-  };
-  const presentation = toolPresentation(actionName);
+  const { call, presentation, failed, pending, renderer, attention, headline } =
+    traceTool(part, live);
   const refs = useMemo(() => refsOfToolPart(part), [part]);
   const highlighted = refs.some((ref) => highlightedEntityIds?.has(ref.id));
-  const failed = part.state === "output-error";
-  const pending = part.state === "input-available";
-  const renderer =
-    part.state === "output-available" ? toolRenderer(call.name) : undefined;
-  const attention = renderer?.attention?.(call);
   const rendered = renderer?.render?.(call);
   const nested =
     call.name === "codemode"
@@ -1048,9 +1038,6 @@ function ToolStep({
   const summary = nested
     ? `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`
     : toolSummary(call);
-  const headline =
-    attention ??
-    (pending && live ? presentation.activeVerb : presentation.verb);
   const showRawToolName = headline !== call.name;
 
   return (
@@ -1100,10 +1087,6 @@ function ToolStep({
               <TraceDescription className="font-mono text-2xs">
                 {formatDuration(part.durationMs)}
               </TraceDescription>
-            ) : pending && !live ? (
-              <TraceDescription className="font-mono text-2xs">
-                no result
-              </TraceDescription>
             ) : null}
           </TraceLine>
         </TraceCollapsibleTrigger>
@@ -1116,7 +1099,7 @@ function ToolStep({
                 kind: "tool",
                 messageId,
                 part,
-                actionName,
+                actionName: call.name,
               })
             }
             className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"

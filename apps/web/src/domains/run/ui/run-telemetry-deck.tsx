@@ -50,10 +50,8 @@ import { displayToolAction } from "./agent-tool-names";
 import {
   fallbackToolRefs,
   formatToolValue,
-  toolPresentation,
-  toolRenderer,
+  traceTool,
   toolSummary,
-  type ToolCall,
 } from "./agent-tool-renderers";
 import {
   AgentTranscript,
@@ -104,7 +102,14 @@ interface DenseTraceRow {
   messageId: string;
   atMs: number;
   offsetMs: number;
-  kind: "thinking" | "tool" | "error" | "write" | "signal" | "text";
+  kind:
+    | "thinking"
+    | "tool"
+    | "error"
+    | "attention"
+    | "write"
+    | "signal"
+    | "text";
   label: string;
   detail: string;
   durationMs: number | null;
@@ -139,6 +144,7 @@ function buildDenseRows(
   messages: readonly AgentConversationMessage[],
   runStartMs: number,
   filter: TraceFilter,
+  active: boolean,
 ): DenseTraceRow[] {
   const rows: DenseTraceRow[] = [];
   for (const message of messages) {
@@ -190,18 +196,19 @@ function buildDenseRows(
         return;
       }
       if (part.type === "tool") {
-        const actionName = displayToolAction(part.toolName, part.input);
-        const pres = toolPresentation(actionName);
-        const isError = part.state === "output-error";
-        const isWrite = pres.category === "write" || pres.category === "photo";
         if (filter === "thinking") return;
-        if (filter === "errors" && !isError) return;
+        const {
+          call,
+          presentation: pres,
+          failed,
+          attention,
+          needsAttention,
+          headline,
+        } = traceTool(part, active);
+        const actionName = call.name;
+        const isWrite = pres.category === "write" || pres.category === "photo";
+        if (filter === "errors" && !needsAttention) return;
         if (filter === "writes" && !isWrite) return;
-        const call: ToolCall = {
-          name: actionName,
-          input: part.input,
-          output: part.output,
-        };
         const toolStartMs = part.startedAt ? Date.parse(part.startedAt) : atMs;
         const refs =
           part.refs && part.refs.length > 0
@@ -215,8 +222,14 @@ function buildDenseRows(
             0,
             (Number.isFinite(toolStartMs) ? toolStartMs : atMs) - runStartMs,
           ),
-          kind: isError ? "error" : isWrite ? "write" : "tool",
-          label: pres.verb,
+          kind: failed
+            ? "error"
+            : attention
+              ? "attention"
+              : isWrite
+                ? "write"
+                : "tool",
+          label: headline,
           detail: toolSummary(call) ?? actionName,
           durationMs: part.durationMs ?? null,
           refs,
@@ -290,15 +303,8 @@ function DeckInspector({
   usageSettled: boolean;
   onRefresh: () => void;
 }) {
-  const renderedTool =
-    selection?.kind === "tool" && selection.part.state === "output-available"
-      ? (toolRenderer(selection.actionName)?.render?.({
-          name: selection.actionName,
-          input: selection.part.input,
-          output: selection.part.output,
-        }) ?? null)
-      : null;
-
+  const tool = selection?.kind === "tool" ? traceTool(selection.part) : null;
+  const renderedTool = tool?.renderer?.render?.(tool.call);
   return (
     <aside
       aria-label="Live inspector"
@@ -577,7 +583,7 @@ function DeckInspector({
               </strong>
               <Badge
                 variant={
-                  selection.part.state === "output-error"
+                  tool?.needsAttention
                     ? "warning"
                     : selection.part.state === "output-available"
                       ? "positive"
@@ -585,7 +591,7 @@ function DeckInspector({
                 }
                 size="xs"
               >
-                {selection.part.state}
+                {tool?.attention ?? selection.part.state}
               </Badge>
             </div>
             {selection.part.durationMs !== undefined ? (
@@ -764,9 +770,10 @@ function RunTelemetryDeckBody({
     return true;
   });
 
+  const liveCalls = data.active && data.conversation?.status === "running";
   const denseRows = useMemo(
-    () => buildDenseRows(data.messages, runStartMs, filter),
-    [data.messages, runStartMs, filter],
+    () => buildDenseRows(data.messages, runStartMs, filter, liveCalls),
+    [data.messages, runStartMs, filter, liveCalls],
   );
   const {
     live,
@@ -1302,7 +1309,7 @@ function RunTelemetryDeckBody({
                 runId={run.publicId}
                 messages={messages}
                 settlements={settlements}
-                live={data.active && conversation?.status === "running"}
+                live={liveCalls}
                 generating={Boolean(conversation?.generating)}
                 staleHeartbeat={annunciator.staleHeartbeat}
                 now={data.now}
@@ -1355,13 +1362,21 @@ function RunTelemetryDeckBody({
                             "grid w-full grid-cols-[5rem_minmax(7rem,11rem)_minmax(0,1fr)_4.5rem] items-center gap-2 px-2 py-1 text-left transition-colors hover:bg-row-hover focus-visible:bg-row-hover focus-visible:outline-none",
                             (isSelected || isClockMatch) &&
                               "bg-row-selected/70",
-                            row.kind === "error" && "text-destructive",
                           )}
                         >
                           <span className="font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
                             +{formatDuration(row.offsetMs)}
                           </span>
-                          <span className="truncate font-medium text-foreground">
+                          <span
+                            className={cn(
+                              "truncate font-medium",
+                              row.kind === "attention"
+                                ? "text-warning"
+                                : row.kind === "error"
+                                  ? "text-destructive"
+                                  : "text-foreground",
+                            )}
+                          >
                             {row.label}
                           </span>
                           <span className="truncate text-muted-foreground">

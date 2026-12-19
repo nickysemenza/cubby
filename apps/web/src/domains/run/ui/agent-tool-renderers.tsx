@@ -1,3 +1,4 @@
+import type { AgentConversationPart } from "@cubby/schemas/agent-conversation";
 import type { AgentConversationEntityRef } from "@cubby/schemas/agent-conversation";
 import { dollars } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -14,6 +15,8 @@ import { formatCurrency } from "~/lib/number-format";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
+
+import { displayToolAction } from "./agent-tool-names";
 
 const jsonValue = z.json();
 type JsonValue = z.infer<typeof jsonValue>;
@@ -383,12 +386,47 @@ const RENDERERS = {
 } satisfies Record<string, ToolRenderer>;
 
 /** The renderer for `tool.action`, falling back to a `tool.*` registration. */
-export function toolRenderer(name: string): ToolRenderer | undefined {
+function toolRenderer(name: string): ToolRenderer | undefined {
   const key = [name, `${name.split(".")[0]}.*`].find((candidate) =>
     Object.hasOwn(RENDERERS, candidate),
   );
   // SAFETY: `Object.hasOwn` just proved `key` is one of the registry's keys.
   return key ? RENDERERS[key as keyof typeof RENDERERS] : undefined;
+}
+
+/** The tool transport can succeed while every order still needs review. */
+export function traceTool(
+  part: Extract<AgentConversationPart, { type: "tool" }>,
+  live = false,
+) {
+  const call: ToolCall = {
+    name: displayToolAction(part.toolName, part.input),
+    input: part.input,
+    output: part.output,
+  };
+  const presentation = toolPresentation(call.name);
+  const failed = part.state === "output-error";
+  const pending = part.state === "input-available";
+  const renderer =
+    part.state === "output-available" ? toolRenderer(call.name) : undefined;
+  const attention = renderer?.attention?.(call);
+  const headline = failed
+    ? "Call failed"
+    : pending
+      ? live
+        ? presentation.activeVerb
+        : "No result"
+      : (attention ?? presentation.verb);
+  return {
+    call,
+    presentation,
+    failed,
+    pending,
+    renderer,
+    attention,
+    headline,
+    needsAttention: failed || !!attention,
+  };
 }
 
 export function toolSummary(call: ToolCall): string | null {

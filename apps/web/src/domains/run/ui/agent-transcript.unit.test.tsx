@@ -309,6 +309,7 @@ it.each(["mcp__cubby__purchase_import", "import_extracted_order"])(
     render(
       <AgentTranscript
         live={false}
+        filter="errors"
         settlements={[]}
         messages={[
           {

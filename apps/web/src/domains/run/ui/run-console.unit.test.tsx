@@ -373,6 +373,78 @@ describe("RunConsoleSummary (Orchard Console)", () => {
 });
 
 describe("RunTelemetryDeck (Full Record)", () => {
+  it("shows blocked imports and failed attempts in the table and inspector", async () => {
+    currentRun = {
+      ...syntheticRun,
+      status: "failed",
+      endedAt: at(-5),
+      coordinatorModel: null,
+    };
+    const commit = {
+      type: "tool",
+      input: { action: "commit" },
+      toolName: "mcp__cubby__purchase_import",
+    };
+    const parts = [
+      {
+        ...commit,
+        toolCallId: "failed",
+        state: "output-error",
+        errorText: "Operation refused",
+      },
+      {
+        ...commit,
+        toolCallId: "blocked",
+        state: "output-available",
+        output: {
+          status: "running",
+          items: [
+            {
+              stableOrderId: "garden",
+              outcome: "conflict",
+              purchaseId: null,
+              findingCount: 0,
+            },
+            {
+              stableOrderId: "pond",
+              outcome: "created",
+              purchaseId: "PUR-4K7M",
+              findingCount: 0,
+            },
+          ],
+        },
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          ...syntheticConversation,
+          messages: [{ ...syntheticConversation.messages[0], parts }],
+        }),
+      ),
+    );
+    render(
+      <RunTelemetryDeck
+        entity="run"
+        record={runRecord}
+        onOpenSummary={vi.fn()}
+        fallbackRecordBody={null}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const blocked = await screen.findByRole("button", {
+      name: /Import needs attention/,
+    });
+    expect(screen.getByRole("button", { name: /Call failed/ })).toBeTruthy();
+    expect(screen.queryByText("Committed import")).toBeNull();
+    fireEvent.click(blocked);
+    const inspector = within(screen.getByTestId("telemetry-inspector"));
+    expect(await inspector.findByText("Import needs attention")).toBeTruthy();
+    expect(inspector.getByText("conflict garden")).toBeTruthy();
+    expect(inspector.getByText("created pond")).toBeTruthy();
+  });
+
   it("renders 8-tile ISA-18.2 annunciator with First-out badge, Clock Lock, and fallback record disclosure", async () => {
     const onOpenSummary = vi.fn();
     render(

@@ -611,7 +611,8 @@ export const runTimelineBlocks = (
 type PreparedOrder = RunDetail["preparedOrders"][number];
 type PreparedLine = PreparedOrder["lines"][number];
 
-const COMMITTED = "Prepared import approved and committed.";
+const SUBMITTED =
+  "Submission recorded. Check the order results for conflicts or missing evidence.";
 const APPROVE_BLOCKED =
   "Prepared orders can be approved only while their import run is running.";
 const TRADE_CHOICE_ID = "trade";
@@ -730,7 +731,7 @@ function preparedBatch(
     run.status !== "running" ||
     !runHasCapability(run.purpose, "commit_purchase_import");
   const disabledReason = committed
-    ? COMMITTED
+    ? SUBMITTED
     : blocked
       ? APPROVE_BLOCKED
       : null;
@@ -774,7 +775,7 @@ function preparedBatch(
       noun: "Product decision",
       completeText: "All Product decisions reviewed.",
       disabledReason,
-      doneText: COMMITTED,
+      doneText: SUBMITTED,
       command: {
         id: `commit:${prepareOperationId}`,
         label: "Approve and import",
