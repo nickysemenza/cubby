@@ -109,7 +109,7 @@ const optionalExcludeCarriers = z
   .optional()
   .catch(undefined);
 
-export const shipmentsInsightsSearchSchema = z.object({
+const shipmentsInsightsSearchSchema = z.object({
   from: optionalWindowFrom,
   to: optionalPlainDate,
   view: z
