@@ -947,27 +947,47 @@ export function compactPageBundle(limits: {
       atHistory &&
       limits.sharedHistory === location.href &&
       location.href === location.origin + location.pathname;
-    const directChild = (url: URL) =>
-      url.origin === location.origin &&
-      url.pathname.slice(0, url.pathname.lastIndexOf("/")) === historyPath;
+    const indexPath = (path: string) => path.replace(/\/page\/[1-9]\d*$/u, "");
+    const index = indexPath(historyPath);
+    const directChild = (url: URL) => {
+      const path = url.pathname.replace(/\/$/u, "");
+      return (
+        url.origin === location.origin &&
+        path.slice(0, path.lastIndexOf("/")) === index
+      );
+    };
     const historyChild = (url: URL) => scopedHistory && directChild(url);
-    // A redirect must not switch off the storefront boundary. Short routing
-    // keys pass generic URL checks even on another store's history.
-    const outsideHistory = (url: URL) =>
-      requested &&
-      (atHistory || historyIndex.test(requestedPath)) &&
-      (requested.origin !== location.origin ||
+    // Short routing keys pass generic URL checks. Keep ordinary links under
+    // the requested index, including on platform-wide order lists.
+    const isIndex = (path: string) =>
+      /\/(?:account\/)?orders$/iu.test(indexPath(path));
+    const accountPath = (path: string) =>
+      /^\/[\w-]+\/account(?=\/|$)/u.exec(path)?.[0];
+    const outsideHistory = (url: URL) => {
+      if (!requested) return false;
+      const account = accountPath(url.pathname);
+      if (
+        account &&
+        (account !== accountPath(requestedPath) ||
+          account !== accountPath(historyPath))
+      )
+        return true;
+      if (!isIndex(historyPath) && !isIndex(requestedPath)) return false;
+      return (
+        requested.origin !== location.origin ||
         requestedPath !== historyPath ||
+        url.origin !== location.origin ||
         (!directChild(url) &&
-          (url.origin !== location.origin ||
-            url.pathname.replace(/\/$/u, "") !== historyPath)));
+          indexPath(url.pathname.replace(/\/$/u, "")) !== index)
+      );
+    };
     return { scopedHistory, historyChild, outsideHistory };
   })();
-  // Keep row pairing and navigation on the same query-free child. No
-  // additional parameters, encoded values or fragments can be discarded.
-  const regionalDetails = new WeakMap<HTMLAnchorElement, string>();
+  // Use the same normalized destination when reserving navigation slots
+  // as when pairing printed order numbers with links.
+  const normalizedDetails = new WeakMap<HTMLAnchorElement, string>();
   const detailHref = (anchor: HTMLAnchorElement) =>
-    regionalDetails.get(anchor) ?? anchor.href;
+    normalizedDetails.get(anchor) ?? anchor.href;
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
@@ -1109,7 +1129,7 @@ export function compactPageBundle(limits: {
         return "otherOrigin";
       if (
         lostNonTrackingQueryParam(rawHref, href) &&
-        !(regionalDetails.get(anchor) === href && pairedDetails.has(href))
+        !(normalizedDetails.get(anchor) === href && pairedDetails.has(href))
       ) {
         // The printed number may occur only in the card, not in the URL.
         // Local diagnostics never include the destination or parameter values.
@@ -3026,7 +3046,7 @@ export function compactPageBundle(limits: {
       anchor.href === url.href
     ) {
       url.search = "";
-      regionalDetails.set(anchor, url.href);
+      normalizedDetails.set(anchor, url.href);
     }
     // Use the same destination as readLinks when only tracking tags
     // disappear. Never turn a discarded routing parameter into a match.
@@ -3043,8 +3063,10 @@ export function compactPageBundle(limits: {
           [...cleanUrl.searchParams.keys()].some((key) =>
             /^order_?(?:id|number)$/iu.test(key),
           )
-        )
+        ) {
+          normalizedDetails.set(anchor, cleanHref);
           return { url: cleanUrl, sibling, label };
+        }
       }
     }
     if (sibling) pairingStops?.set(anchor, "noLabel");

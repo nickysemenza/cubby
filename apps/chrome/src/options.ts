@@ -48,7 +48,7 @@ import {
   isKnownUrlOffline,
   syncConfig,
 } from "./config-sync.ts";
-import { displayDomain } from "./deny-list.ts";
+import { displayDomain, isSharedCommercePage } from "./deny-list.ts";
 import type { PageKind } from "./inspect.ts";
 import { sendToWorker, type DebugSnapshot, type Detected } from "./messages.ts";
 import {
@@ -1034,11 +1034,20 @@ async function proveOrderHistory(
       ? { accountIdentityDigest: existing.accountIdentityDigest }
       : {}),
   };
+  const proofArgs: Parameters<typeof readEvidenceDocument> = [
+    target.historyUrl,
+    proofRequest,
+    false,
+    false,
+    "",
+    false,
+    isSharedCommercePage(target.historyUrl) ? target.historyUrl : null,
+  ];
   const [proof] = await chrome.scripting
     .executeScript({
       target: { tabId },
       func: readEvidenceDocument,
-      args: [target.historyUrl, proofRequest],
+      args: proofArgs,
     })
     .catch(() => []);
   if (proof?.result?.kind !== "profile") {
@@ -1111,7 +1120,7 @@ async function proveOrderHistory(
         .executeScript({
           target: { tabId, documentIds: [proof.documentId] },
           func: readEvidenceDocument,
-          args: [target.historyUrl, proofRequest],
+          args: proofArgs,
         })
         .catch(() => []);
       return (
