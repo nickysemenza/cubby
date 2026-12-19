@@ -27,6 +27,13 @@ export const runChecks = defineStoredEntityChecks({
   table: run,
   rulesVersion: RUN_QUALITY_RULES_VERSION,
   load: loadRunQualityRecords,
+  prepareRelated: async () => {
+    if (!acceptedOrderLinesForObservations) {
+      const hooks = await loadRunQualityCheckHooks();
+      acceptedOrderLinesForObservations =
+        hooks.acceptedOrderLinesForObservationsSql;
+    }
+  },
   related: {
     expense: {
       // Retained observations can outlive import receipts. Only detail pays the

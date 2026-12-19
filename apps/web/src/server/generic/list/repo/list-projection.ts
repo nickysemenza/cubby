@@ -25,6 +25,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { inheritedFieldOfColumn } from "~/server/db/computed/effective-field";
 import { loadImageReadHooks } from "~/server/entity-kernel/plugins";
 import {
+  attachPreloadedEntityDisplayMedia,
   resolveEntityDisplayMedia,
   resolveEntityDisplayCovers,
   type EntityDisplayCovers,
@@ -722,10 +723,13 @@ export function listReadPlan<Row>(
                   ids.map((id) => ({ entityKind: entity, entityId: id })),
                   {
                     attachments:
-                      entityManifest[entity].imageStorage !== false &&
-                      attachmentMediaSchemaKeys.some((key) =>
-                        wantedSet.has(key),
-                      ),
+                      entityManifest[entity].imageStorage === false
+                        ? false
+                        : scope === "detail"
+                          ? "rows"
+                          : attachmentMediaSchemaKeys.some((key) =>
+                              wantedSet.has(key),
+                            ),
                   },
                 ),
               ),
@@ -983,7 +987,11 @@ export function listReadPlan<Row>(
         validated ??= { ...row };
         validated[field] = schema.shape[field].parse(row[field]);
       }
-      return validated ?? row;
+      const finalized = validated ?? row;
+      if ("displayImages" in media) {
+        attachPreloadedEntityDisplayMedia(finalized, media);
+      }
+      return finalized;
     });
   };
 
@@ -1047,23 +1055,22 @@ export function listReadPlan<Row>(
       const hasNonViaIds = nonViaBuckets.some(
         (bucket) => bucket.ids.length > 0,
       );
-      const readQualities =
-        qualitySource === "stored" ? loadPageDataQualities : loadDataQualities;
       const runBounded = <V>(fn: () => Promise<V>) => early.limiter.run(fn);
-      let qualities: Awaited<ReturnType<typeof readQualities>> | undefined;
+      let qualities: Map<string, DataQuality> | undefined;
       let media: EntityDisplayMedia | EntityDisplayCovers | undefined;
       try {
         [qualities, media] = await Promise.all([
           isScored(entity) && wantedSet.has("dataQuality")
-            ? runBounded(() =>
-                readQualities(
-                  db,
-                  entity,
-                  sources.map(({ identity }) =>
-                    parseEntityId(entity, identity.id),
-                  ),
-                ),
-              )
+            ? runBounded(() => {
+                const qualityIds = sources.map(({ identity }) =>
+                  parseEntityId(entity, identity.id),
+                );
+                return qualitySource === "stored"
+                  ? loadPageDataQualities(db, entity, qualityIds)
+                  : loadDataQualities(db, entity, qualityIds, "live", {
+                      stored: early.page.stored,
+                    });
+              })
             : undefined,
           early.media,
           hasNonViaIds

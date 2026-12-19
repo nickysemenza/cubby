@@ -17,14 +17,16 @@ import {
   qualityCompleteness,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
+import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { qualityBreakdown } from "@cubby/schemas/field-explanation";
 import { type EntityId } from "@cubby/schemas/identifiers";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { chunk, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -37,14 +39,27 @@ import {
   evaluateRow,
 } from "~/server/generic/data-quality/repo/presentation";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
+import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
 import { storedEntryFor } from "./entry";
 import { checksOf } from "./sql";
 import {
+  applyLiveExceptions,
   evaluateLiveQuality,
+  exceptionsJsonSubquerySql,
+  historyHoldMismatchSql,
+  liveChecksOverlaySql,
+  loadExceptionsBatch,
   loadPublishedQuality,
+  mediaOverrideExistsSql,
+  parseExceptionsJson,
+  qualityDirtyComputes,
+  qualityExceptionKey,
+  type QualityExceptionScope,
+  type RawQualityException,
   type StoredEvaluation,
 } from "./stored";
+import { visibleQualityChecksSql } from "./stored-sql";
 
 const exceptionOf = (
   recorded: readonly DataQualityException[],
@@ -187,25 +202,59 @@ type Evaluated = ReturnType<typeof evaluateRow>;
 const targetKey = (target: { targetType: string; targetId: string }) =>
   `${target.targetType}:${target.targetId}`;
 
-/**
- * Real, computed `DataQuality` for live rows of one entity, keyed by id. A
- * requested id that is deleted or unknown is absent from the map. Record
- * reads, including record-scoped Work strips, evaluate stored-mode checks
- * live; list pages and population Work queues pass `"stored"` so displayed
- * quality matches the published rows they sort by.
- */
-export const loadDataQualities = async <E extends ScoredEntity>(
+const scoredEntitySchema = z.enum(scoredEntities);
+const checkStateRecordSchema = z.record(z.string(), entityQualityCheckState);
+const storedSnapshotPayloadSchema = z.object({
+  rulesVersion: z.number().int(),
+  checks: checkStateRecordSchema,
+});
+
+const singleEntityProbeRowSchema = z.object({
+  id: z.string(),
+  shortcode: z.string(),
+  usable: z.boolean(),
+  checks: checkStateRecordSchema.nullable(),
+  exceptions: z.unknown(),
+});
+
+const overrideCheckRowSchema = z.object({
+  id: z.string(),
+  shortcode: z.string(),
+  hasMediaOverride: z.boolean(),
+  exceptions: z.unknown(),
+});
+
+const relatedPairRowSchema = z.object({
+  target: scoredEntitySchema,
+  ownerId: z.string(),
+  relatedId: z.string(),
+});
+
+const ownerAndRelatedProbeSchema = z.object({
+  owners: z.array(
+    z.object({
+      id: z.string(),
+      shortcode: z.string(),
+      usable: z.boolean(),
+      checks: checkStateRecordSchema.nullable(),
+    }),
+  ),
+  pairs: z.array(relatedPairRowSchema),
+  dirtyKinds: z.array(scoredEntitySchema),
+});
+
+const cleanRelatedBatchRowSchema = z.object({
+  kind: z.union([z.literal("exceptions"), scoredEntitySchema]),
+  id: z.string().nullable(),
+  shortcode: z.string().nullable(),
+  usable: z.boolean().nullable(),
+  payload: z.unknown(),
+});
+
+const withLiveTimeoutTransaction = async <T>(
   db: Database | DrizzleTransaction,
-  entity: E,
-  ids: readonly EntityId<E>[],
-  source: "stored" | "live" = "live",
-): Promise<Map<EntityId<E>, DataQuality>> => {
-  const uniqueIds = uniq(ids);
-  if (!uniqueIds.length) return new Map();
-  const hydrate = (reader: Database | DrizzleTransaction) =>
-    hydrateQualityRows(reader, entity, uniqueIds, source);
-  if (source === "stored" || !storedEntryFor(entity).related)
-    return hydrate(db);
+  fn: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> => {
   const client = unwrapDb(db);
   return client.transaction(async (tx) => {
     const nested = "rollback" in client;
@@ -216,13 +265,215 @@ export const loadDataQualities = async <E extends ScoredEntity>(
       FROM pg_settings WHERE name='statement_timeout'`,
       "objects",
     );
-    const result = await hydrate(tx);
+    const result = await fn(tx);
     if (nested && prior)
       await tx.execute(
         sql`SELECT set_config('statement_timeout', ${prior.previous}, true)`,
       );
     return result;
   });
+};
+
+/**
+ * Evaluate one entity live, reading its clean `QualitySnapshot` (with live
+ * overlays and live `DataException` receipts) when `DerivedDirtyTarget` is
+ * clean for all of its input tables and no display-image overrides exist.
+ */
+async function evaluateSingleEntityLiveWithSnapshotFastPath(
+  db: Database | DrizzleTransaction,
+  entity: ScoredEntity,
+  ids: readonly string[],
+  preloadedStored?: Promise<PageStoredMeta>,
+): Promise<StoredEvaluation[]> {
+  if (!ids.length) return [];
+  const entry = storedEntryFor(entity);
+  const t = entry.table;
+
+  // Reuse `loadStoredDerived` when the read plan already checked staleness and
+  // fetched the `QualitySnapshot` for this page, avoiding a second dirty check.
+  if (preloadedStored && !entry.liveChecks && entity !== "email") {
+    const storedMeta = await preloadedStored;
+    const cleanChecks = new Map<
+      string,
+      z.infer<typeof checkStateRecordSchema>
+    >();
+    let sawDirtyOrMissing = false;
+    for (const id of ids) {
+      const read = storedMeta.get(id)?.get("dataQuality");
+      if (!read) {
+        sawDirtyOrMissing = false;
+        cleanChecks.clear();
+        break;
+      }
+      if (read.stale || !read.resultExists) {
+        sawDirtyOrMissing = true;
+        break;
+      }
+      const parsed = storedSnapshotPayloadSchema.safeParse(read.value);
+      if (!parsed.success || parsed.data.rulesVersion !== entry.rulesVersion) {
+        sawDirtyOrMissing = true;
+        break;
+      }
+      cleanChecks.set(id, parsed.data.checks);
+    }
+    if (sawDirtyOrMissing) {
+      return evaluateLiveQuality(db, entry, ids);
+    }
+    if (cleanChecks.size === ids.length) {
+      const rows = z.array(overrideCheckRowSchema).parse(
+        await unwrapDb(db).execute(
+          sql`
+            WITH exc AS (
+              SELECT ${exceptionsJsonSubquerySql([{ kind: entity, ids }])} AS rows
+            )
+            SELECT ${t.id}::text AS id,
+                   ${t.shortcode} AS shortcode,
+                   ${mediaOverrideExistsSql(sql`${t.id}`)} AS "hasMediaOverride",
+                   (SELECT rows FROM exc) AS exceptions
+            FROM ${t}
+            WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
+              AND ${liveQualityRow(t)}`,
+          "objects",
+        ),
+      );
+      if (!rows.length) return [];
+      const exceptionsByKey = parseExceptionsJson(rows[0]!.exceptions);
+      const overrideIds = rows
+        .filter((row) => row.hasMediaOverride)
+        .map((row) => row.id);
+      const liveById = new Map(
+        (overrideIds.length
+          ? await evaluateLiveQuality(db, entry, overrideIds, exceptionsByKey)
+          : []
+        ).map((row) => [row.id, row]),
+      );
+      return rows.flatMap((row) => {
+        if (row.hasMediaOverride) {
+          const live = liveById.get(row.id);
+          return live ? [live] : [];
+        }
+        const checks = cleanChecks.get(row.id);
+        if (!checks) return [];
+        return [
+          applyLiveExceptions(
+            entity,
+            { id: row.id, shortcode: row.shortcode, checks },
+            exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
+            true,
+          ),
+        ];
+      });
+    }
+  }
+
+  const overlay = liveChecksOverlaySql(entry);
+  const rows = z.array(singleEntityProbeRowSchema).parse(
+    await unwrapDb(db).execute(
+      sql`
+        WITH dirty AS (
+          SELECT EXISTS (
+            SELECT 1 FROM "DerivedDirtyTarget" w
+            WHERE w.compute = ANY(${textArrayParam(qualityDirtyComputes(entity))})
+          ) AS stale
+        ),
+        exc AS (
+          SELECT ${exceptionsJsonSubquerySql([{ kind: entity, ids }])} AS rows
+        )
+        SELECT ${t.id}::text AS id,
+               ${t.shortcode} AS shortcode,
+               (
+                 NOT dirty.stale
+                 AND q."entityId" IS NOT NULL
+                 AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+                 AND NOT ${historyHoldMismatchSql(entity, t)}
+               ) AS usable,
+               CASE
+                 WHEN NOT dirty.stale
+                   AND q."entityId" IS NOT NULL
+                   AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+                   AND NOT ${historyHoldMismatchSql(entity, t)}
+                 THEN ${visibleQualityChecksSql(entity, t, sql`(q.checks${overlay})`)}
+                 ELSE NULL
+               END AS checks,
+               (SELECT rows FROM exc) AS exceptions
+        FROM ${t}
+        CROSS JOIN dirty
+        LEFT JOIN "QualitySnapshot" q
+          ON q."entityId" = ${t.id}
+         AND q.kind = ${entity}
+         AND q."rulesVersion" = ${entry.rulesVersion}
+        WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
+          AND ${liveQualityRow(t)}`,
+      "objects",
+    ),
+  );
+  if (!rows.length) return [];
+  const exceptionsByKey = parseExceptionsJson(rows[0]!.exceptions);
+  const needsLiveIds = rows
+    .filter((row) => !row.usable || row.checks === null)
+    .map((row) => row.id);
+  const liveById = new Map(
+    (needsLiveIds.length
+      ? await evaluateLiveQuality(db, entry, needsLiveIds, exceptionsByKey)
+      : []
+    ).map((row) => [row.id, row]),
+  );
+  return rows.flatMap((row) => {
+    if (row.usable && row.checks !== null) {
+      return [
+        applyLiveExceptions(
+          entity,
+          { id: row.id, shortcode: row.shortcode, checks: row.checks },
+          exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
+          true,
+        ),
+      ];
+    }
+    const live = liveById.get(row.id);
+    return live ? [live] : [];
+  });
+}
+
+/**
+ * Real, computed `DataQuality` for live rows of one entity, keyed by id. A
+ * requested id that is deleted or unknown is absent from the map. Record
+ * reads, including record-scoped Work strips, evaluate stored-mode checks
+ * live (reading clean snapshots with live waivers/overlays when no input table
+ * is dirty); list pages and population Work queues pass `"stored"` so displayed
+ * quality matches the published rows they sort by.
+ */
+export const loadDataQualities = async <E extends ScoredEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  ids: readonly EntityId<E>[],
+  source: "stored" | "live" = "live",
+  options?: { stored?: Promise<PageStoredMeta> },
+): Promise<Map<EntityId<E>, DataQuality>> => {
+  const uniqueIds = uniq(ids);
+  if (!uniqueIds.length) return new Map();
+  if (source === "stored") {
+    return hydrateStoredQualityRows(db, entity, uniqueIds);
+  }
+  const entry = storedEntryFor(entity);
+  if (!entry.related) {
+    const rows = await evaluateSingleEntityLiveWithSnapshotFastPath(
+      db,
+      entity,
+      uniqueIds,
+      options?.stored,
+    );
+    const result = new Map<EntityId<E>, DataQuality>();
+    for (const row of rows) {
+      // SAFETY: the row was selected by `id = ANY(ids)` from the entity's table.
+      result.set(row.id as EntityId<E>, {
+        ...evaluateRow(entity, row),
+        relatedGaps: [],
+        relatedExceptions: [],
+      });
+    }
+    return result;
+  }
+  return hydrateLiveRelatedQualityRows(db, entity, uniqueIds);
 };
 
 /**
@@ -247,49 +498,12 @@ export const loadPageDataQualities = async <E extends ScoredEntity>(
   return result;
 };
 
-const hydrateQualityRows = async <E extends ScoredEntity>(
-  db: Database | DrizzleTransaction,
+const assembleQualityMap = <E extends ScoredEntity>(
   entity: E,
-  ids: readonly EntityId<E>[],
-  source: "stored" | "live",
-) => {
+  rows: readonly StoredEvaluation[],
+  related: ReadonlyMap<string, Evaluated[]>,
+): Map<EntityId<E>, DataQuality> => {
   const result = new Map<EntityId<E>, DataQuality>();
-  const rows = await loadEvaluations(db, entity, ids, source);
-  // One hop only. The owner evaluation excludes missing and deleted owners.
-  const ownerIds = rows.map((row) => row.id);
-  const related = new Map<string, Evaluated[]>();
-  const links = storedEntryFor(entity).related;
-  if (links && ownerIds.length)
-    for (const target of scoredEntities) {
-      const link = links[target];
-      if (!link || (link.detailOnly && source === "stored")) continue;
-      const pairs = await unwrapDb(db).execute<{
-        ownerId: string;
-        relatedId: string;
-      }>(
-        link.pairs(
-          (ownerId) => sql`${ownerId} = ANY(${uuidArrayParam(ownerIds)})`,
-        ),
-        "objects",
-      );
-      if (!pairs.length) continue;
-      const evaluations = await loadEvaluations(
-        db,
-        target,
-        uniq(pairs.map((pair) => pair.relatedId)),
-        source,
-      );
-      const byId = new Map(
-        evaluations.map((row) => [row.id, evaluateRow(target, row)]),
-      );
-      for (const pair of pairs) {
-        const quality = byId.get(pair.relatedId);
-        if (!quality) continue;
-        const values = related.get(pair.ownerId) ?? [];
-        values.push(quality);
-        related.set(pair.ownerId, values);
-      }
-    }
   for (const row of rows) {
     const relatives = related.get(row.id) ?? [];
     // SAFETY: the row was selected by `id = ANY(ids)` from the entity's table.
@@ -306,4 +520,411 @@ const hydrateQualityRows = async <E extends ScoredEntity>(
     });
   }
   return result;
+};
+
+const hydrateStoredQualityRows = async <E extends ScoredEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  ids: readonly EntityId<E>[],
+): Promise<Map<EntityId<E>, DataQuality>> => {
+  const entry = storedEntryFor(entity);
+  const links = entry.related;
+  const activeLinks = links
+    ? scoredEntities.flatMap((target) => {
+        const link = links[target];
+        return link && !link.detailOnly ? [[target, link] as const] : [];
+      })
+    : [];
+  if (activeLinks.length === 0) {
+    const rows = await loadPublishedQuality(db, entity, ids);
+    return assembleQualityMap(entity, rows, new Map());
+  }
+  const pairUnionSql = sql.join(
+    activeLinks.map(
+      ([target, link]) => sql`
+        SELECT ${target}::text AS target, p."ownerId"::text AS "ownerId", p."relatedId"::text AS "relatedId"
+        FROM (${link.pairs((ownerId) => sql`${ownerId} = ANY(${uuidArrayParam(ids)})`)}) p`,
+    ),
+    sql` UNION ALL `,
+  );
+  const pairs = z
+    .array(relatedPairRowSchema)
+    .parse(await unwrapDb(db).execute(pairUnionSql, "objects"));
+  const targetIdsByKind = new Map<ScoredEntity, string[]>();
+  for (const [target] of activeLinks) {
+    const targetIds = uniq(
+      pairs
+        .filter((pair) => pair.target === target)
+        .map((pair) => pair.relatedId),
+    );
+    if (targetIds.length) targetIdsByKind.set(target, targetIds);
+  }
+  const exceptionScopes: QualityExceptionScope[] = [
+    { kind: entity, ids },
+    ...[...targetIdsByKind].map(([kind, targetIds]) => ({
+      kind,
+      ids: targetIds,
+    })),
+  ];
+  const exceptionsByKey = await loadExceptionsBatch(db, exceptionScopes);
+  const [ownerRows, ...relatedEntries] = await Promise.all([
+    loadPublishedQuality(db, entity, ids, exceptionsByKey),
+    ...[...targetIdsByKind].map(
+      async ([target, targetIds]) =>
+        [
+          target,
+          await loadPublishedQuality(db, target, targetIds, exceptionsByKey),
+        ] as const,
+    ),
+  ]);
+  const ownerIdSet = new Set(ownerRows.map((row) => row.id));
+  const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>(
+    relatedEntries.map(([target, evaluations]) => [
+      target,
+      new Map(evaluations.map((row) => [row.id, evaluateRow(target, row)])),
+    ]),
+  );
+  const related = new Map<string, Evaluated[]>();
+  for (const pair of pairs) {
+    if (!ownerIdSet.has(pair.ownerId)) continue;
+    const quality = evaluatedByTarget.get(pair.target)?.get(pair.relatedId);
+    if (!quality) continue;
+    const values = related.get(pair.ownerId) ?? [];
+    values.push(quality);
+    related.set(pair.ownerId, values);
+  }
+  return assembleQualityMap(entity, ownerRows, related);
+};
+
+const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  ids: readonly EntityId<E>[],
+): Promise<Map<EntityId<E>, DataQuality>> => {
+  const entry = storedEntryFor(entity);
+  await entry.prepareRelated?.();
+  const links = entry.related;
+  const activeLinks = links
+    ? scoredEntities.flatMap((target) => {
+        const link = links[target];
+        return link ? [[target, link] as const] : [];
+      })
+    : [];
+  const hasDetailOnlyLink = activeLinks.some(([, link]) => link.detailOnly);
+
+  const runProbeAndHydrate = async (
+    reader: Database | DrizzleTransaction,
+    inTimeoutTx: boolean,
+  ): Promise<Map<EntityId<E>, DataQuality>> => {
+    const t = entry.table;
+    const ownerOverlay = liveChecksOverlaySql(entry);
+    const dirtyTargetsList: ScoredEntity[] = [
+      entity,
+      ...activeLinks.map(([target]) => target),
+    ];
+    const dirtyValuesSql = sql.join(
+      dirtyTargetsList.map(
+        (kind) =>
+          sql`(${kind}::text, ${textArrayParam(qualityDirtyComputes(kind))})`,
+      ),
+      sql`, `,
+    );
+    const pairBranchesSql: SQL = activeLinks.length
+      ? sql.join(
+          activeLinks.map(
+            ([target, link]) => sql`
+              SELECT ${target}::text AS target, p."ownerId"::text AS "ownerId", p."relatedId"::text AS "relatedId"
+              FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`,
+          ),
+          sql` UNION ALL `,
+        )
+      : sql`SELECT NULL::text AS target, NULL::text AS "ownerId", NULL::text AS "relatedId" WHERE false`;
+
+    // Query 1: check dirty flags for owner + related entities, probe owner's
+    // clean snapshot, and resolve all related `(target, ownerId, relatedId)`
+    // pairs in one statement.
+    const [probeRaw] = await unwrapDb(reader).execute(
+      sql`
+        WITH dirty_flags AS MATERIALIZED (
+          SELECT declared.kind,
+                 EXISTS (
+                   SELECT 1 FROM "DerivedDirtyTarget" w
+                   WHERE w.compute = ANY(declared.computes)
+                 ) AS stale
+          FROM (VALUES ${dirtyValuesSql}) AS declared(kind, computes)
+        ),
+        owner_dirty AS (
+          SELECT COALESCE(bool_or(stale), false) AS stale
+          FROM dirty_flags WHERE kind = ${entity}
+        ),
+        owner_rows AS MATERIALIZED (
+          SELECT ${t.id} AS id,
+                 ${t.shortcode} AS shortcode,
+                 (
+                   NOT owner_dirty.stale
+                   AND q."entityId" IS NOT NULL
+                   AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+                   AND NOT ${historyHoldMismatchSql(entity, t)}
+                 ) AS usable,
+                 CASE
+                   WHEN NOT owner_dirty.stale
+                     AND q."entityId" IS NOT NULL
+                     AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+                     AND NOT ${historyHoldMismatchSql(entity, t)}
+                   THEN ${visibleQualityChecksSql(entity, t, sql`(q.checks${ownerOverlay})`)}
+                   ELSE NULL
+                 END AS checks
+          FROM ${t}
+          CROSS JOIN owner_dirty
+          LEFT JOIN "QualitySnapshot" q
+            ON q."entityId" = ${t.id}
+           AND q.kind = ${entity}
+           AND q."rulesVersion" = ${entry.rulesVersion}
+          WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
+            AND ${liveQualityRow(t)}
+        ),
+        pair_rows AS (
+          ${pairBranchesSql}
+        )
+        SELECT
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+              'id', o.id::text,
+              'shortcode', o.shortcode,
+              'usable', o.usable,
+              'checks', o.checks
+            )) FROM owner_rows o),
+            '[]'::json
+          ) AS owners,
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+              'target', p.target,
+              'ownerId', p."ownerId",
+              'relatedId', p."relatedId"
+            )) FROM pair_rows p),
+            '[]'::json
+          ) AS pairs,
+          COALESCE(
+            (SELECT json_agg(d.kind) FROM dirty_flags d WHERE d.stale),
+            '[]'::json
+          ) AS "dirtyKinds"`,
+      "objects",
+    );
+    const probe = ownerAndRelatedProbeSchema.parse(probeRaw);
+    if (!probe.owners.length) return new Map();
+
+    const ownerIds = probe.owners.map((row) => row.id);
+    const dirtyKinds = new Set(probe.dirtyKinds);
+    const ownerNeedsLive = probe.owners
+      .filter((row) => !row.usable || row.checks === null)
+      .map((row) => row.id);
+
+    const relatedIdsByTarget = new Map<ScoredEntity, string[]>();
+    for (const [target] of activeLinks) {
+      const targetIds = uniq(
+        probe.pairs
+          .filter((pair) => pair.target === target)
+          .map((pair) => pair.relatedId),
+      );
+      if (targetIds.length) relatedIdsByTarget.set(target, targetIds);
+    }
+
+    const exceptionScopes: QualityExceptionScope[] = [
+      { kind: entity, ids: ownerIds },
+      ...[...relatedIdsByTarget].map(([kind, targetIds]) => ({
+        kind,
+        ids: targetIds,
+      })),
+    ];
+
+    const cleanTargetEntries = [...relatedIdsByTarget].filter(
+      ([target]) => !dirtyKinds.has(target),
+    );
+    const dirtyTargetEntries = [...relatedIdsByTarget].filter(([target]) =>
+      dirtyKinds.has(target),
+    );
+
+    let exceptionsByKey: Map<string, RawQualityException[]> | undefined;
+    const cleanRelatedRaw = new Map<
+      ScoredEntity,
+      Map<
+        string,
+        {
+          id: string;
+          shortcode: string;
+          checks: z.infer<typeof checkStateRecordSchema>;
+        }
+      >
+    >();
+    const targetNeedsLive = new Map<ScoredEntity, string[]>();
+
+    for (const [target, targetIds] of dirtyTargetEntries) {
+      targetNeedsLive.set(target, targetIds);
+    }
+
+    // Query 2 (fast path): when any entity can use clean snapshots, fetch all
+    // clean related snapshots + all live `DataException` rows in one query.
+    if (cleanTargetEntries.length > 0 || ownerNeedsLive.length === 0) {
+      const snapshotBranches = cleanTargetEntries.map(([target, targetIds]) => {
+        const targetEntry = storedEntryFor(target);
+        const rt = targetEntry.table;
+        const overlay = liveChecksOverlaySql(targetEntry);
+        return sql`
+          SELECT ${target}::text AS kind,
+                 ${rt.id}::text AS id,
+                 ${rt.shortcode} AS shortcode,
+                 (
+                   q."entityId" IS NOT NULL
+                   AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
+                   AND NOT ${historyHoldMismatchSql(target, rt)}
+                 ) AS usable,
+                 CASE
+                   WHEN q."entityId" IS NOT NULL
+                     AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
+                     AND NOT ${historyHoldMismatchSql(target, rt)}
+                   THEN ${visibleQualityChecksSql(target, rt, sql`(q.checks${overlay})`)}
+                   ELSE NULL
+                 END::jsonb AS payload
+          FROM ${rt}
+          LEFT JOIN "QualitySnapshot" q
+            ON q."entityId" = ${rt.id}
+           AND q.kind = ${target}
+           AND q."rulesVersion" = ${targetEntry.rulesVersion}
+          WHERE ${rt.id} = ANY(${uuidArrayParam(targetIds)})
+            AND ${liveQualityRow(rt)}`;
+      });
+      const batchSql = sql.join(
+        [
+          sql`
+            SELECT 'exceptions'::text AS kind,
+                   NULL::text AS id,
+                   NULL::text AS shortcode,
+                   NULL::boolean AS usable,
+                   (${exceptionsJsonSubquerySql(exceptionScopes)})::jsonb AS payload`,
+          ...snapshotBranches,
+        ],
+        sql` UNION ALL `,
+      );
+      const batchRows = z
+        .array(cleanRelatedBatchRowSchema)
+        .parse(await unwrapDb(reader).execute(batchSql, "objects"));
+      for (const row of batchRows) {
+        if (row.kind === "exceptions") {
+          exceptionsByKey = parseExceptionsJson(row.payload);
+          continue;
+        }
+        if (row.id === null || row.shortcode === null) continue;
+        if (row.usable && row.payload !== null) {
+          const map = cleanRelatedRaw.get(row.kind) ?? new Map();
+          map.set(row.id, {
+            id: row.id,
+            shortcode: row.shortcode,
+            checks: checkStateRecordSchema.parse(row.payload),
+          });
+          cleanRelatedRaw.set(row.kind, map);
+        } else {
+          const list = targetNeedsLive.get(row.kind) ?? [];
+          list.push(row.id);
+          targetNeedsLive.set(row.kind, list);
+        }
+      }
+      exceptionsByKey ??= new Map();
+    }
+
+    const needsAnyLive = ownerNeedsLive.length > 0 || targetNeedsLive.size > 0;
+
+    let liveOwnerById = new Map<string, StoredEvaluation>();
+    const liveRelatedByTarget = new Map<
+      ScoredEntity,
+      Map<string, StoredEvaluation>
+    >();
+
+    if (needsAnyLive) {
+      const runLiveFallback = async (tx: Database | DrizzleTransaction) => {
+        const exc =
+          exceptionsByKey ?? (await loadExceptionsBatch(tx, exceptionScopes));
+        exceptionsByKey = exc;
+        if (ownerNeedsLive.length > 0) {
+          const evaluatedOwners = await evaluateLiveQuality(
+            tx,
+            entry,
+            ownerNeedsLive,
+            exc,
+          );
+          liveOwnerById = new Map(evaluatedOwners.map((row) => [row.id, row]));
+        }
+        for (const [target, liveIds] of targetNeedsLive) {
+          if (!liveIds.length) continue;
+          const evaluated = await evaluateLiveQuality(
+            tx,
+            storedEntryFor(target),
+            liveIds,
+            exc,
+          );
+          liveRelatedByTarget.set(
+            target,
+            new Map(evaluated.map((row) => [row.id, row])),
+          );
+        }
+      };
+      if (inTimeoutTx) {
+        await runLiveFallback(reader);
+      } else {
+        await withLiveTimeoutTransaction(reader, runLiveFallback);
+      }
+    }
+
+    const resolvedExceptions = exceptionsByKey ?? new Map();
+    const ownerEvaluations: StoredEvaluation[] = probe.owners.flatMap((row) => {
+      if (row.usable && row.checks !== null) {
+        return [
+          applyLiveExceptions(
+            entity,
+            { id: row.id, shortcode: row.shortcode, checks: row.checks },
+            resolvedExceptions.get(qualityExceptionKey(entity, row.id)) ?? [],
+            true,
+          ),
+        ];
+      }
+      const live = liveOwnerById.get(row.id);
+      return live ? [live] : [];
+    });
+
+    const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>();
+    for (const [target] of relatedIdsByTarget) {
+      const byId = new Map<string, Evaluated>();
+      for (const [id, clean] of cleanRelatedRaw.get(target) ?? []) {
+        byId.set(
+          id,
+          evaluateRow(
+            target,
+            applyLiveExceptions(
+              target,
+              clean,
+              resolvedExceptions.get(qualityExceptionKey(target, id)) ?? [],
+              true,
+            ),
+          ),
+        );
+      }
+      for (const [id, live] of liveRelatedByTarget.get(target) ?? []) {
+        byId.set(id, evaluateRow(target, live));
+      }
+      evaluatedByTarget.set(target, byId);
+    }
+
+    const related = new Map<string, Evaluated[]>();
+    for (const pair of probe.pairs) {
+      const quality = evaluatedByTarget.get(pair.target)?.get(pair.relatedId);
+      if (!quality) continue;
+      const values = related.get(pair.ownerId) ?? [];
+      values.push(quality);
+      related.set(pair.ownerId, values);
+    }
+    return assembleQualityMap(entity, ownerEvaluations, related);
+  };
+
+  return hasDetailOnlyLink
+    ? withLiveTimeoutTransaction(db, (tx) => runProbeAndHydrate(tx, true))
+    : runProbeAndHydrate(db, false);
 };

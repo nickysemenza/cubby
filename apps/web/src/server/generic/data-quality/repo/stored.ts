@@ -8,11 +8,20 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, getTableName, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  entityStoredDerivedDeclarations,
+  type EntityStoredDerivedDeclaration,
+  storedDerived,
+} from "~/server/db/derived-declarations";
+import {
+  sweepMarker,
+  tableDirtyCompute,
+} from "~/server/db/derived-write-schema";
 import { invalidateQualityOverview } from "~/server/db/freshness/client";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -20,6 +29,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   isResearchOutcome,
   researchDuplicateReason,
@@ -51,6 +61,133 @@ export type StoredEvaluation = QualityEvaluation & {
 
 type ResearchWait = Pick<z.infer<typeof dataException>, "check" | "reason">;
 
+const rawQualityExceptionSchema = z.object({
+  entityKind: z.enum(scoredEntities),
+  entityId: z.string(),
+  check: z.string(),
+  reason: z.string(),
+  note: z.string().nullable(),
+  recordedAt: z.string(),
+  waitCurrent: z.boolean(),
+});
+
+export type RawQualityException = z.infer<typeof rawQualityExceptionSchema>;
+
+export type QualityExceptionScope = {
+  kind: ScoredEntity;
+  ids: readonly string[];
+};
+
+const dirtyComputesCache = new Map<ScoredEntity, readonly string[]>();
+
+/**
+ * Every `DerivedDirtyTarget.compute` key (captured input tables and sweeps)
+ * that can invalidate `quality.<entity>`. Matches `loadStoredDerived`.
+ */
+export function qualityDirtyComputes(entity: ScoredEntity): readonly string[] {
+  const cached = dirtyComputesCache.get(entity);
+  if (cached) return cached;
+  const declaration = storedDerived(entity, "dataQuality");
+  if (!declaration) return [];
+  const byTarget = new Map(
+    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+  );
+  const computes = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
+    if (!entry || seen.has(entry.target)) return;
+    seen.add(entry.target);
+    computes.add(sweepMarker(entry.target));
+    for (const input of entry.inputs)
+      if (input.capture !== false) computes.add(tableDirtyCompute(input.table));
+    for (const dependency of entry.dependsOn)
+      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
+  };
+  visit(declaration);
+  const sorted = [...computes].sort();
+  dirtyComputesCache.set(entity, sorted);
+  return sorted;
+}
+
+export const qualityExceptionKey = (kind: ScoredEntity, id: string) =>
+  `${kind}:${id}`;
+
+const groupExceptionsByKey = (
+  rows: readonly RawQualityException[],
+): Map<string, RawQualityException[]> => {
+  const byKey = new Map<string, RawQualityException[]>();
+  for (const row of rows) {
+    const key = qualityExceptionKey(row.entityKind, row.entityId);
+    const list = byKey.get(key);
+    if (list) list.push(row);
+    else byKey.set(key, [row]);
+  }
+  return byKey;
+};
+
+/** SQL predicate selecting live `DataException` rows across multiple entity scopes. */
+const exceptionsScopesWhere = (scopes: readonly QualityExceptionScope[]) => {
+  const active = scopes.filter((scope) => scope.ids.length > 0);
+  if (active.length === 0) return null;
+  const branches = active.map(({ kind, ids }) =>
+    and(
+      eq(dataExceptionRecord.entityKind, kind),
+      sql`${dataExceptionRecord.entityId} = ANY(${uuidArrayParam(ids)})`,
+      sql`${dataExceptionRecord.check} = ANY(${textArrayParam([...dataChecksByEntity[kind].options])})`,
+    ),
+  );
+  return branches.length === 1 ? branches[0]! : or(...branches)!;
+};
+
+/** Scalar JSON subquery reading live `DataException` rows across scopes in one statement. */
+export function exceptionsJsonSubquerySql(
+  scopes: readonly QualityExceptionScope[],
+): SQL {
+  const predicate = exceptionsScopesWhere(scopes);
+  if (!predicate) return sql`'[]'::json`;
+  return sql`COALESCE((
+    SELECT json_agg(json_build_object(
+      'entityKind', ${dataExceptionRecord.entityKind},
+      'entityId', ${dataExceptionRecord.entityId}::text,
+      'check', ${dataExceptionRecord.check},
+      'reason', ${dataExceptionRecord.reason},
+      'note', ${dataExceptionRecord.note},
+      'recordedAt', to_char(${dataExceptionRecord.updatedAt}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'waitCurrent', ${currentQualityException()}
+    ))
+    FROM "DataException"
+    WHERE ${predicate}
+  ), '[]'::json)`;
+}
+
+export function parseExceptionsJson(
+  raw: unknown,
+): Map<string, RawQualityException[]> {
+  return groupExceptionsByKey(z.array(rawQualityExceptionSchema).parse(raw));
+}
+
+/** Load live `DataException` rows for multiple `(entity, ids)` scopes in one query. */
+export async function loadExceptionsBatch(
+  db: ReaderDb,
+  scopes: readonly QualityExceptionScope[],
+): Promise<Map<string, RawQualityException[]>> {
+  const predicate = exceptionsScopesWhere(scopes);
+  if (!predicate) return new Map();
+  const rows = await unwrapDb(db)
+    .select({
+      entityKind: dataExceptionRecord.entityKind,
+      entityId: dataExceptionRecord.entityId,
+      check: dataExceptionRecord.check,
+      reason: dataExceptionRecord.reason,
+      note: dataExceptionRecord.note,
+      recordedAt: sql<string>`to_char(${dataExceptionRecord.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      waitCurrent: currentQualityException(),
+    })
+    .from(dataExceptionRecord)
+    .where(predicate);
+  return groupExceptionsByKey(z.array(rawQualityExceptionSchema).parse(rows));
+}
+
 async function loadExceptions(
   db: ReaderDb,
   kind: ScoredEntity,
@@ -71,10 +208,8 @@ async function loadExceptions(
     .where(
       and(
         eq(dataExceptionRecord.entityKind, kind),
-        inArray(dataExceptionRecord.entityId, [...ids]),
-        inArray(dataExceptionRecord.check, [
-          ...dataChecksByEntity[kind].options,
-        ]),
+        sql`${dataExceptionRecord.entityId} = ANY(${uuidArrayParam(ids)})`,
+        sql`${dataExceptionRecord.check} = ANY(${textArrayParam([...dataChecksByEntity[kind].options])})`,
         researchOnly
           ? inArray(dataExceptionRecord.reason, [
               ...researchWaitReasons,
@@ -86,46 +221,123 @@ async function loadExceptions(
     );
 }
 
+/** Overlay live `DataException` waiver states onto raw or clean-snapshot checks. */
+export function applyLiveExceptions(
+  kind: ScoredEntity,
+  row: QualityEvaluation,
+  own: readonly Pick<
+    RawQualityException,
+    "check" | "reason" | "note" | "recordedAt" | "waitCurrent"
+  >[],
+  fromSnapshot = false,
+): StoredEvaluation {
+  const recorded = own.map((exception) => dataException.parse(exception));
+  const waived = new Set(
+    recorded
+      .filter(
+        (e, index) => dataCheckExemptible[e.check] && own[index]?.waitCurrent,
+      )
+      .map((e) => e.check),
+  );
+  const keys = fromSnapshot
+    ? dataChecksByEntity[kind].options
+    : (Object.keys(row.checks) as Array<keyof typeof row.checks>);
+  return {
+    ...row,
+    exceptions: recorded,
+    researchWaits: recorded.filter(
+      (e) =>
+        isResearchOutcome(e.reason) &&
+        waived.has(e.check) &&
+        (row.checks[e.check] === "gap" ||
+          (fromSnapshot && row.checks[e.check] === "waived")),
+    ),
+    checks: Object.fromEntries(
+      keys.map((key) => {
+        const state = row.checks[key] ?? "not_applicable";
+        if (state === "gap" && waived.has(dataCheck.parse(key)))
+          return [key, "waived" as const];
+        // A clean snapshot stores "waived" only when the underlying check was "gap".
+        // If its receipt expired or was removed, the live state returns to "gap".
+        if (
+          fromSnapshot &&
+          state === "waived" &&
+          !waived.has(dataCheck.parse(key))
+        )
+          return [key, "gap" as const];
+        return [key, state];
+      }),
+    ),
+  };
+}
+
 /** Apply each receipt only while its evidence still holds. */
 export async function evaluateLiveQuality(
   db: ReaderDb,
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
   ids: readonly string[],
+  preloadedExceptions?: ReadonlyMap<string, RawQualityException[]>,
 ): Promise<StoredEvaluation[]> {
   if (!ids.length) return [];
+  if (preloadedExceptions) {
+    const rows = await entry.evaluate(db, ids);
+    return rows.map((row) =>
+      applyLiveExceptions(
+        entry.entity,
+        row,
+        preloadedExceptions.get(qualityExceptionKey(entry.entity, row.id)) ??
+          [],
+      ),
+    );
+  }
   const [rows, exceptions] = await Promise.all([
     entry.evaluate(db, ids),
     loadExceptions(db, entry.entity, ids),
   ]);
-  return rows.map((row) => {
-    const own = exceptions.filter((exception) => exception.entityId === row.id);
-    const recorded = own.map((exception) => dataException.parse(exception));
-    const waived = new Set(
-      recorded
-        .filter(
-          (e, index) => dataCheckExemptible[e.check] && own[index]?.waitCurrent,
-        )
-        .map((e) => e.check),
-    );
-    return {
-      ...row,
-      exceptions: recorded,
-      researchWaits: recorded.filter(
-        (e) =>
-          isResearchOutcome(e.reason) &&
-          waived.has(e.check) &&
-          row.checks[e.check] === "gap",
-      ),
-      checks: Object.fromEntries(
-        Object.entries(row.checks).map(([key, state]) => [
-          key,
-          state === "gap" && waived.has(dataCheck.parse(key))
-            ? "waived"
-            : state,
-        ]),
-      ),
-    };
-  });
+  return rows.map((row) =>
+    applyLiveExceptions(
+      entry.entity,
+      row,
+      exceptions.filter((exception) => exception.entityId === row.id),
+    ),
+  );
+}
+
+/** Whether a record carries display-image overrides not captured in `DerivedDirtyTarget`. */
+export const mediaOverrideExistsSql = (idExpr: SQL) => sql<boolean>`(
+  EXISTS (SELECT 1 FROM "EntityImagePreference" dq_img_pref WHERE dq_img_pref."entityId" = ${idExpr})
+  OR EXISTS (SELECT 1 FROM "EntityHiddenImage" dq_img_hidden WHERE dq_img_hidden."entityId" = ${idExpr})
+)`;
+
+/** Overlay `liveChecks` onto a published snapshot JSONB column, if declared. */
+export function liveChecksOverlaySql(
+  entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
+): SQL {
+  const live = Object.entries(entry.liveChecks?.(entry.table) ?? {});
+  return live.length
+    ? sql` || jsonb_build_object(${sql.join(
+        live.flatMap(([key, expression]) => [sql`${key}::text`, expression]),
+        sql`, `,
+      )})`
+    : sql``;
+}
+
+/** Email snapshots published under history-hold must re-evaluate live if the switch turned off. */
+export function historyHoldMismatchSql(
+  kind: ScoredEntity,
+  t: ScoredTable,
+): SQL {
+  if (kind !== "email") return sql`false`;
+  const notApplicable = sqlEnumConstant(
+    entityQualityCheckState,
+    entityQualityCheckState.enum.not_applicable,
+  );
+  return sql`(NOT (${historyHeldEmailSql(getTableName(t))}) AND (${sql.join(
+    heldHistoryChecks.map(
+      (check) => sql`q.checks->>${check} = ${notApplicable}`,
+    ),
+    sql` OR `,
+  )}))`;
 }
 
 /** Missing publications are unassessed, never synchronously repaired by a read. */
@@ -133,29 +345,29 @@ export async function loadPublishedQuality(
   db: ReaderDb,
   kind: ScoredEntity,
   ids: readonly string[],
+  preloadedExceptions?: ReadonlyMap<string, RawQualityException[]>,
 ): Promise<StoredEvaluation[]> {
   if (!ids.length) return [];
   const entry = storedEntryFor(kind);
   const t = entry.table;
   const live = Object.entries(entry.liveChecks?.(t) ?? {});
-  const overlay = live.length
-    ? sql` || jsonb_build_object(${sql.join(
-        live.flatMap(([key, expression]) => [sql`${key}::text`, expression]),
-        sql`, `,
-      )})`
-    : sql``;
-  const [result, exceptions] = await Promise.all([
+  const overlay = liveChecksOverlaySql(entry);
+  const querySnapshots = () =>
     unwrapDb(db).execute(
       sql`SELECT ${t.id}::text AS id, ${t.shortcode} AS shortcode,
       ${visibleQualityChecksSql(kind, t, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${overlay} END)`)} AS checks
       FROM ${t} LEFT JOIN "QualitySnapshot" q ON q."entityId" = ${t.id} AND q.kind = ${kind} AND q."rulesVersion" = ${entry.rulesVersion}
       WHERE ${t.id} = ANY(${uuidArrayParam(ids)}) AND ${liveQualityRow(t)}`,
       "objects",
-    ),
-    loadExceptions(db, kind, ids),
-  ]);
+    );
+  const [result, ownMap] = preloadedExceptions
+    ? [await querySnapshots(), preloadedExceptions]
+    : await Promise.all([
+        querySnapshots(),
+        loadExceptionsBatch(db, [{ kind, ids }]),
+      ]);
   return publishedQualityRows.parse(result).map((row) => {
-    const own = exceptions.filter((exception) => exception.entityId === row.id);
+    const own = ownMap.get(qualityExceptionKey(kind, row.id)) ?? [];
     const checks = { ...row.checks };
     for (const exception of own) {
       if (

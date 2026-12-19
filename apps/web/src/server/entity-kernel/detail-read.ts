@@ -1,3 +1,4 @@
+import { detailBreadcrumbSchema } from "@cubby/schemas/entity-detail-summary";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import {
   ENTITY_LABEL,
@@ -6,7 +7,10 @@ import {
 import { z } from "zod";
 
 import { listReadRowSchema } from "~/entity/model/list-read-fields";
-import { withUniversalEntityMedia } from "~/server/entity-kernel/repo/entity-display-image";
+import {
+  getPreloadedEntityDisplayMedia,
+  withUniversalEntityMedia,
+} from "~/server/entity-kernel/repo/entity-display-image";
 import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
 import {
   describeUnresolvableCode,
@@ -126,36 +130,55 @@ export function defineEntityGet<
         `Entity ${binding.entity} detail read returned a non-object record`,
       );
     }
-    // The breadcrumb reads reference and placement fields, which media
-    // never changes, so both start together and share round trips. The
-    // page's field contexts carry the storage id media would otherwise resolve.
-    const [[item], breadcrumb] = await Promise.all([
-      withUniversalEntityMedia(
-        context.db,
-        binding.entity,
-        [record],
-        true,
-        found.fieldReads,
-      ),
-      detailBreadcrumb(context.db, binding.entity, record),
-    ]);
-    const media = {
-      ...item,
-      ...(breadcrumb === undefined ? {} : { breadcrumb }),
-    };
-    const [enveloped] = await publicFieldEnvelopeRows({
-      db: context.db,
-      entity: binding.entity,
-      schema: binding.schemas.detail,
-      rows: [media],
-      contexts: found.fieldReads,
+    // The breadcrumb reads reference and placement fields, which media and field
+    // envelopes never change, so start it immediately and overlap it with both
+    // media hydration and field-envelope loading. When the repository read plan
+    // already resolved display media and direct attachments for this row,
+    // `withUniversalEntityMedia` reuses them without a second DB round trip.
+    const preloadedMedia = getPreloadedEntityDisplayMedia(found.row);
+    const breadcrumbPromise = detailBreadcrumb(
+      context.db,
+      binding.entity,
+      record,
+    );
+    breadcrumbPromise.catch(() => {
+      // SILENT: surfaced when `Promise.all` awaits `breadcrumbPromise` below;
+      // only prevents an unhandled rejection if `withUniversalEntityMedia` throws first.
     });
+    const [item] = await withUniversalEntityMedia(
+      context.db,
+      binding.entity,
+      [record],
+      true,
+      found.fieldReads,
+      preloadedMedia,
+    );
+    const [[enveloped], breadcrumb] = await Promise.all([
+      publicFieldEnvelopeRows({
+        db: context.db,
+        entity: binding.entity,
+        schema: binding.schemas.detail,
+        rows: [item],
+        contexts: found.fieldReads,
+      }),
+      breadcrumbPromise,
+    ]);
+    const result =
+      enveloped === undefined
+        ? null
+        : breadcrumb === undefined
+          ? enveloped
+          : {
+              ...enveloped,
+              breadcrumb: detailBreadcrumbSchema.parse(breadcrumb),
+            };
     // SAFETY: `publicFieldEnvelopeRows` validated the enveloped record against
-    // `binding.schemas.detail`; re-parsing here would repeat that full validation.
+    // `binding.schemas.detail`; `breadcrumb` is validated above against
+    // `detailBreadcrumbSchema` (matching the detail schema's optional breadcrumb).
     return {
       action: "get",
       entity: binding.entity,
-      item: (enveloped ?? null) as z.output<S["detail"]> | null,
+      item: result as z.output<S["detail"]> | null,
     };
   };
 }
@@ -191,6 +214,7 @@ export async function getEntityFields(
   if (found === null) {
     return { action: "get", entity: binding.entity, item: null };
   }
+  const preloadedMedia = getPreloadedEntityDisplayMedia(found.row);
   const emojiField = entityKernelFacts[binding.entity].recordEmojiField;
   const rows = projection.some((field) => DETAIL_MEDIA_FIELDS.has(field))
     ? listReadRowsSchema.parse(
@@ -200,6 +224,7 @@ export async function getEntityFields(
           [found.row],
           true,
           found.fieldReads,
+          preloadedMedia,
         ),
       )
     : emojiField && projection.includes(emojiField)

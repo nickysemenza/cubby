@@ -12,6 +12,10 @@ import {
   entityRefKey,
   entitySchema,
 } from "@cubby/schemas/entity";
+import {
+  entityAttachmentRoleValues,
+  type EntityAttachmentRole,
+} from "@cubby/schemas/entity-attachment";
 import type { RelationshipPathStep } from "@cubby/schemas/entity-integrity";
 import {
   allEntities,
@@ -924,12 +928,74 @@ const rankedImageSchema = z.object({
   hidden: z.boolean(),
 });
 
+const utcTimestampSchema = z.string().transform((value) => new Date(value));
+const nullableUtcTimestampSchema = utcTimestampSchema.nullable();
+
+const directAttachmentJsonRowSchema = z.object({
+  attachmentRole: z.enum(entityAttachmentRoleValues),
+  derivativeKey: z.string().nullable(),
+  shortcode: z.string(),
+  key: z.string(),
+  filename: z.string(),
+  size: z.number(),
+  contentType: z.string(),
+  status: z.enum(["PENDING", "UPLOADED", "FAILED"]),
+  width: z.number().nullable(),
+  height: z.number().nullable(),
+  detectedContentType: z.string().nullable(),
+  sha256: z.string().nullable(),
+  renderStatus: z.enum(["unverified", "verified", "failed"]).nullable(),
+  storageStatus: z
+    .enum(["unverified", "available", "missing", "metadata_mismatch"])
+    .nullable(),
+  verifiedAt: nullableUtcTimestampSchema,
+  source: z.enum(["own", "catalog", "unknown", "screenshot"]).nullable(),
+  sourcePageUrl: z.string().nullable(),
+  sourceAssetUrl: z.string().nullable(),
+  sourceName: z.string().nullable(),
+  useOriginal: z.boolean(),
+  capturedAt: nullableUtcTimestampSchema,
+  capturedAtOffsetMinutes: z.number().nullable(),
+  captureLocation: z
+    .object({
+      lat: z.number(),
+      lng: z.number(),
+      altitude: z.number().optional(),
+      horizontalAccuracy: z.number().optional(),
+    })
+    .nullable(),
+  capturePlaceName: z.string().nullable(),
+  captureDeviceLabel: z.string().nullable(),
+  capturedByPartyId: z.string().nullable(),
+  captureAttribution: z
+    .enum(["none", "derived", "ambiguous", "confirmed"])
+    .nullable(),
+  provenanceEvidence: z
+    .object({
+      basis: z.enum([
+        "manual",
+        "sighting",
+        "import-url",
+        "exif",
+        "analysis",
+        "filename",
+      ]),
+      ruleId: z.string().optional(),
+      detail: z.string().optional(),
+    })
+    .nullable(),
+  sourceEvidence: z.unknown(),
+  createdAt: utcTimestampSchema,
+  updatedAt: utcTimestampSchema,
+});
+
 const displayImageRowSchema = z.object({
   entityKind: entitySchema,
   entityId: z.string(),
   refKey: z.string(),
   coverMode: entityImageCoverMode,
   representations: z.array(imageRepresentationRow).optional(),
+  attachmentRows: z.array(directAttachmentJsonRowSchema).optional(),
   images: z.array(rankedImageSchema),
 });
 const displayImageRowsSchema = z.array(displayImageRowSchema);
@@ -1096,13 +1162,14 @@ async function resolveRankedDisplayMedia(
   db: Database | DrizzleTransaction,
   refsSql: SQL,
   sourceTypes: ReadonlySet<Entity>,
-  includeAttachments = false,
+  includeAttachments: boolean | "rows" = false,
   mode: "full" | "cover" | "chain" = "full",
 ): Promise<{
   ranked: Map<string, RankedDisplayImage[]>;
   counts: Map<string, number>;
   coverModes: Map<string, EntityImageCoverMode>;
   representations: Map<string, ImageRepresentations>;
+  attachments?: Map<string, RawEntityAttachmentRead[]>;
 }> {
   const [
     branchesList,
@@ -1262,12 +1329,70 @@ async function resolveRankedDisplayMedia(
     SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs."refKey",
            COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")})::text AS "coverMode",
     ${selectedMedia} ${
-      includeAttachments
+      includeAttachments === "rows"
         ? sql`, (
+      SELECT COALESCE(
+        json_agg(
+          json_build_object(
+            'attachmentRole', ea."role",
+            'derivativeKey', att_derivative.key,
+            'shortcode', att_image."shortcode",
+            'key', att_image."key",
+            'filename', att_image."filename",
+            'size', att_image."size",
+            'contentType', att_image."contentType",
+            'status', att_image."status",
+            'width', att_image."width",
+            'height', att_image."height",
+            'detectedContentType', att_image."detectedContentType",
+            'sha256', att_image."sha256",
+            'renderStatus', att_image."renderStatus",
+            'storageStatus', att_image."storageStatus",
+            'verifiedAt', to_char(att_image."verifiedAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'source', att_image."source",
+            'sourcePageUrl', att_image."sourcePageUrl",
+            'sourceAssetUrl', att_image."sourceAssetUrl",
+            'sourceName', att_image."sourceName",
+            'useOriginal', att_image."useOriginal",
+            'capturedAt', to_char(att_image."capturedAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'capturedAtOffsetMinutes', att_image."capturedAtOffsetMinutes",
+            'captureLocation', att_image."captureLocation",
+            'capturePlaceName', att_image."capturePlaceName",
+            'captureDeviceLabel', att_image."captureDeviceLabel",
+            'capturedByPartyId', att_image."capturedByPartyId"::text,
+            'captureAttribution', att_image."captureAttribution",
+            'provenanceEvidence', att_image."provenanceEvidence",
+            'sourceEvidence', att_image."sourceEvidence",
+            'createdAt', to_char(att_image."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'updatedAt', to_char(att_image."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+          )
+          ORDER BY ea."sortOrder" ASC, ea."createdAt" ASC, att_image.id ASC
+        ),
+        '[]'::json
+      )
+      FROM "EntityAttachment" ea
+      JOIN "Image" att_image
+        ON att_image.id = ea."imageId" AND ${notDeleted("att_image")}
+      LEFT JOIN LATERAL (
+        SELECT d.key
+        FROM "ImageDerivative" d
+        WHERE d."imageId" = att_image.id
+          AND d.purpose = ${transparentDerivative}
+          AND d."sourceContentHash" = att_image.sha256
+          AND d."processorRevision" IN (${compatibleRevisionsSql})
+          AND d.status = ${readyDerivative}
+        ORDER BY d."processorRevision" DESC, d."createdAt" DESC
+        LIMIT 1
+      ) att_derivative ON true
+      WHERE ea."entityId" = refs."entityId"
+        AND ${notDeleted("ea")}
+    ) AS "attachmentRows"`
+        : includeAttachments
+          ? sql`, (
       SELECT COALESCE(json_agg(attachment), '[]'::json)
       FROM (${imageRepresentationRowsSql({ attachedTo: sql`refs."entityId"` }, compatibleSubjectLiftOutputs)}) attachment
     ) AS representations`
-        : sql``
+          : sql``
     }
     FROM refs
     LEFT JOIN "EntityImagePreference" pref ON pref."entityId" = refs."entityId"
@@ -1352,6 +1477,29 @@ async function resolveRankedDisplayMedia(
       ];
     }),
   );
+  if (includeAttachments === "rows") {
+    const flatAttachmentRows = rows.flatMap((row) =>
+      (row.attachmentRows ?? []).map((attachment) => ({
+        ...attachment,
+        entityId: row.entityId,
+      })),
+    );
+    const representations = imageRepresentationsFromRows(
+      flatAttachmentRows.map((row) => ({
+        shortcode: row.shortcode,
+        key: row.key,
+        useOriginal: row.useOriginal,
+        derivativeKey: row.derivativeKey,
+      })),
+    );
+    return {
+      ranked,
+      counts,
+      coverModes,
+      representations,
+      attachments: groupAttachments(flatAttachmentRows, representations),
+    };
+  }
   return {
     ranked,
     counts,
@@ -1367,6 +1515,24 @@ export interface EntityDisplayMedia {
   readonly displayFallbacks: ReadonlyMap<string, DisplayImageSummary[]>;
   readonly displayCovers: ReadonlyMap<string, DisplayCover>;
   readonly representations: ReadonlyMap<string, ImageRepresentations>;
+  readonly attachments?: ReadonlyMap<string, RawEntityAttachmentRead[]>;
+}
+
+const preloadedEntityDisplayMedia = new WeakMap<object, EntityDisplayMedia>();
+
+/** Attach a page's already-resolved display media so detail-read avoids re-querying it. */
+export function attachPreloadedEntityDisplayMedia(
+  row: object,
+  media: EntityDisplayMedia,
+): void {
+  preloadedEntityDisplayMedia.set(row, media);
+}
+
+/** Retrieve display media preloaded by the repository read plan for this row, if any. */
+export function getPreloadedEntityDisplayMedia(
+  row: object,
+): EntityDisplayMedia | undefined {
+  return preloadedEntityDisplayMedia.get(row);
 }
 
 function displayMediaRefs(refs: readonly EntityDisplayImageRef[]) {
@@ -1393,7 +1559,7 @@ function displayMediaRefs(refs: readonly EntityDisplayImageRef[]) {
 export async function resolveEntityDisplayMedia(
   db: Database | DrizzleTransaction,
   refs: readonly EntityDisplayImageRef[],
-  options: { attachments?: boolean } = {},
+  options: { attachments?: boolean | "rows" } = {},
 ): Promise<EntityDisplayMedia> {
   const scope = displayMediaRefs(refs);
   if (scope === null)
@@ -1402,12 +1568,13 @@ export async function resolveEntityDisplayMedia(
       displayFallbacks: new Map(),
       displayCovers: new Map(),
       representations: new Map(),
+      ...(options.attachments === "rows" ? { attachments: new Map() } : {}),
     };
   const resolved = await resolveRankedDisplayMedia(
     db,
     scope.refsSql,
     scope.sourceTypes,
-    options.attachments === true,
+    options.attachments ?? false,
   );
   const displayImages = new Map<string, DisplayImageSummary[]>();
   const displayFallbacks = new Map<string, DisplayImageSummary[]>();
@@ -1426,6 +1593,7 @@ export async function resolveEntityDisplayMedia(
     displayFallbacks,
     displayCovers,
     representations: resolved.representations,
+    ...(resolved.attachments ? { attachments: resolved.attachments } : {}),
   };
 }
 
@@ -1616,8 +1784,15 @@ const directAttachmentRows = (
       asc(image.id),
     );
 
+type DirectAttachmentRowInput = Parameters<typeof mapImages>[0] extends
+  | Array<infer Row>
+  | undefined
+  | null
+  ? Row & { entityId: string; attachmentRole: EntityAttachmentRole }
+  : never;
+
 const groupAttachments = (
-  rows: Awaited<ReturnType<typeof directAttachmentRows>>,
+  rows: DirectAttachmentRowInput[],
   representations: ReadonlyMap<string, ImageRepresentations>,
 ): Map<string, RawEntityAttachmentRead[]> => {
   const attachments = new Map<string, RawEntityAttachmentRead[]>();
@@ -1697,6 +1872,7 @@ export async function withUniversalEntityMedia<
   rows: readonly unknown[],
   detail: boolean,
   contexts?: PageFieldReadContexts,
+  preloadedMedia?: EntityDisplayMedia,
 ): Promise<
   Array<
     PublicEntityRow & {
@@ -1729,16 +1905,36 @@ export async function withUniversalEntityMedia<
     detail &&
     entityManifest[entityKind].imageStorage !== false &&
     entityIds.length > 0;
-  const [media, attachmentRows, { hydrateImageReadProjection }] =
-    await Promise.all([
-      resolveEntityDisplayMedia(db, refs, { attachments: attach }),
-      attach ? directAttachmentRows(db, entityIds) : Promise.resolve([]),
-      loadDisplayImageDomainHooks(),
-    ]);
+  const canReuseMedia =
+    preloadedMedia !== undefined &&
+    (!attach || preloadedMedia.attachments !== undefined) &&
+    refs.every((ref) =>
+      preloadedMedia.displayImages.has(
+        entityRefKey(ref.entityKind, ref.entityId),
+      ),
+    );
+  const [media, { hydrateImageReadProjection }] = await Promise.all([
+    canReuseMedia
+      ? Promise.resolve(preloadedMedia)
+      : resolveEntityDisplayMedia(db, refs, {
+          attachments: attach ? "rows" : false,
+        }),
+    loadDisplayImageDomainHooks(),
+  ]);
   const lists = media.displayImages;
   const fallbacks = media.displayFallbacks;
   const covers = media.displayCovers;
-  const attachments = groupAttachments(attachmentRows, media.representations);
+  const attachments = attach
+    ? (media.attachments ?? new Map<string, RawEntityAttachmentRead[]>())
+    : new Map<string, RawEntityAttachmentRead[]>();
+  const representations = new Map(media.representations);
+  for (const [code, value] of resolvedImageRepresentations(
+    lists,
+    fallbacks,
+    attachments,
+  )) {
+    representations.set(code, value);
+  }
   return hydrateImageReadProjection(
     db,
     publicRows.map((row) => {
@@ -1765,7 +1961,7 @@ export async function withUniversalEntityMedia<
         ? { ...projected, images: projected.attachments }
         : projected;
     }),
-    resolvedImageRepresentations(lists, fallbacks, attachments),
+    representations,
   );
 }
 

@@ -45,6 +45,7 @@ export interface StoredEntityChecks<
     table: T,
     visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
+  prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
 }
 
@@ -63,6 +64,7 @@ export function defineStoredEntityChecks<
     table: T,
     visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
+  prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
 }): StoredEntityChecks<E, T> {
   return {
@@ -70,6 +72,7 @@ export function defineStoredEntityChecks<
     table: entry.table,
     rulesVersion: entry.rulesVersion,
     liveChecks: entry.liveChecks,
+    prepareRelated: entry.prepareRelated,
     related: entry.related,
     evaluate: async (db, ids) =>
       (await entry.load(db, ids)).map((record) => ({
