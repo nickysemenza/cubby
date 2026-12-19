@@ -25,16 +25,6 @@ import type { AiGatewayMetadata } from "./gateway-metadata";
  * leaking a real request.
  */
 
-/** A request that must ride the ChatGPT plan found no connected plan; retrying cannot help. */
-export class SubscriptionRequiredError extends Error {
-  constructor() {
-    super(
-      "Required ChatGPT subscription is unavailable; reconnect before retrying.",
-    );
-    this.name = "SubscriptionRequiredError";
-  }
-}
-
 export function gatewayBaseURL(provider: string): string {
   return `https://ai-gateway.invalid/${provider}`;
 }
@@ -609,8 +599,6 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
     | undefined;
   /** The household plan, tried first for `openai/responses`. */
   chatGpt?: ChatGptInference;
-  /** A disconnected subscription must wait instead of using a paid chat route. */
-  subscriptionRequired?: boolean;
   /** Hosted tools can incur fees on a credit or plan route. */
   beforeHostedSearchRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /** Admission completes before each actual paid or synthetic-peer transmission. */
@@ -724,8 +712,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
     }
     const planRefusal =
       routes.chatGpt &&
-      routes.funding !== "paid" &&
-      routes.funding !== "openai_credit" &&
+      (routes.funding === undefined || routes.funding === "subscription") &&
       routes.provider === "openai" &&
       endpoint === "responses"
         ? ((await routes.beforePlanRequest?.(request)) ?? null)
@@ -756,6 +743,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         Response.json(
           {
             error: {
+              type: "cubby_subscription_unavailable",
               code: "subscription_unavailable",
               message:
                 "ChatGPT subscription is disconnected or unavailable in this runtime",
@@ -765,8 +753,6 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         ),
       );
     }
-    if (!routes.funding && routes.subscriptionRequired)
-      throw new SubscriptionRequiredError();
     request.signal?.throwIfAborted();
     if (!isCreditFunding(routes.funding))
       await routes.beforePaidRequest?.(request);
@@ -910,22 +896,6 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
   });
 }
 
-/** Cubby's AI Gateway as the Worker binding exposes it (`AiGateway.run`). */
-export interface UniversalGateway {
-  run(
-    request: {
-      provider: string;
-      endpoint: string;
-      headers: Record<string, string>;
-      query: unknown;
-    },
-    options: {
-      gateway: GatewayControls & { id?: string };
-      signal?: AbortSignal;
-    },
-  ): Promise<Response>;
-}
-
 /** The same credit identity owns native routing and shared capacity/cooldowns. */
 export function isSubscriberCreditRequest(
   provider: string,
@@ -994,22 +964,4 @@ export async function runProviderGateway(args: {
     body: JSON.stringify(body),
     signal: args.request.signal,
   });
-}
-
-/** A provider request over the binding's Universal endpoint. */
-export async function runUniversalGateway(
-  gateway: UniversalGateway,
-  provider: string,
-  request: GatewayFetchRequest,
-  controls: GatewayControls & { id?: string },
-): Promise<Response> {
-  return gateway.run(
-    {
-      provider,
-      endpoint: request.endpoint,
-      headers: Object.fromEntries(request.headers.entries()),
-      query: await request.query(),
-    },
-    { gateway: controls, signal: request.signal },
-  );
 }

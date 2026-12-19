@@ -196,18 +196,18 @@ function purchaseAgentEnvironment(
         options,
       ),
     gateway: () => {
-      const gateway = env.AI.gateway(aiGatewayId(gatewayEnvironment()));
+      const environment = gatewayEnvironment();
+      const id = aiGatewayId(environment);
       return {
-        id: aiGatewayId(gatewayEnvironment()),
-        coordinatedFetch: (provider, request, controls) =>
+        id,
+        environment,
+        send: (provider, request, controls) =>
           coordinatedGatewayRequest(
-            env.AI_GATEWAY_EGRESS.getByName(aiGatewayId(gatewayEnvironment())),
+            env.AI_GATEWAY_EGRESS.getByName(id),
             provider,
             request,
             controls,
           ).then(receivedGatewayResponse, failedGatewaySend),
-        environment: gatewayEnvironment(),
-        run: (data, options) => gateway.run(data, options),
       };
     },
     // pi's database work runs only under a live coordinator turn.

@@ -1,4 +1,5 @@
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import { allowsFunding } from "@cubby/schemas/values/ai/funding";
 import type { ChatTier, OpenAiEffort } from "@cubby/schemas/values/ai/models";
 import {
   getChatModelConfig,
@@ -50,12 +51,9 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
 import {
-  chatCompletionOptionsFor,
   piCallTarget,
-  type AnthropicEffort,
   type FundedCall,
   type PiCallTarget,
-  type SharedEffort,
 } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
@@ -72,7 +70,7 @@ import {
   type GatewayResponseInfo,
   type GatewayResponseWire,
 } from "~/server/ai/gateway-request";
-import { piTokenUsage } from "~/server/ai/pi-providers";
+import { locallyRefusedFunding, piTokenUsage } from "~/server/ai/pi-providers";
 import {
   MODEL_FOR_TIER,
   type AiChatRequest,
@@ -140,7 +138,7 @@ export interface StructuredRunPlan {
   model: SupportedChatModel;
   call: GatewayCallOptions;
   /** Present: the household funding ladder answers (`fundedChatAttempts`). */
-  funded?: Pick<FundedCall, "paid" | "planAndPaidOnly" | "funding">;
+  funded?: Omit<FundedCall, "onRefusedAttempt">;
 }
 
 export function planStructuredRun<T = unknown>(
@@ -159,15 +157,10 @@ export function planStructuredRun<T = unknown>(
 
   return {
     model: spec.model,
-    // A tier's declared model rides the funding ladder; a pinned model (an
-    // evaluation comparing models) stays fixed.
-    ...(spec.model === MODEL_FOR_TIER[spec.tier] && {
-      funded: {
-        ...(ctx.planAndPaidOnly && { planAndPaidOnly: true }),
-        funding: ctx.funding,
-        paid: !ctx.subscriptionRequired,
-      },
-    }),
+    // A pinned comparison keeps its model even when funding is restricted.
+    ...(spec.model === MODEL_FOR_TIER[spec.tier]
+      ? { funded: { funding: ctx.funding } }
+      : ctx.funding && { funded: { funding: ctx.funding, pinned: true } }),
     call: {
       ...(spec.cache
         ? cachedCall({ metadata, force: ctx.force })
@@ -176,7 +169,6 @@ export function planStructuredRun<T = unknown>(
       // No member waits on automatic work, so it takes the half-price tier.
       flex: !ctx.interactive,
       requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
-      subscriptionRequired: ctx.subscriptionRequired,
       beforePaidRequest: ctx.beforePaidRequest,
       beforePlanRequest: withPlanAvailability(
         ctx.db,
@@ -185,22 +177,6 @@ export function planStructuredRun<T = unknown>(
       ),
     },
   };
-}
-
-/**
- * The provider options for an arbitrary model, routed by the registry. For
- * the eval harness, which runs one feature's prompt across every model —
- * features go through {@link runStructuredFeature} instead.
- */
-export function modelOptionsFor(
-  model: SupportedChatModel,
-  args: { maxTokens: number; effort?: SharedEffort },
-) {
-  return chatCompletionOptionsFor(
-    model,
-    { maxTokens: args.maxTokens, effort: args.effort ?? "low" },
-    RESPOND_TOOL_NAME,
-  );
 }
 
 /** The one seam `run-feature.unit.test.ts` fakes: resolving a model and
@@ -674,7 +650,7 @@ async function placeStructuredCall<T>(args: {
   db?: Database;
   schema: z.ZodType<T>;
   maxTokens: number;
-  effort?: OpenAiEffort | AnthropicEffort;
+  effort?: OpenAiEffort;
   /** Receives the response before validation, which may still reject it. */
   onResponse: (message: AssistantMessage) => void;
 }): Promise<{ value: T; message: AssistantMessage }> {
@@ -690,19 +666,10 @@ async function placeStructuredCall<T>(args: {
     messages: await toPiMessages(args.request.messages, args.db),
     tools: [tool],
   };
-  const options = chatCompletionOptionsFor(
-    args.model,
-    { maxTokens: args.maxTokens, effort: args.effort },
-    tool.name,
-  );
-  const message = await target.complete(
-    context,
-    // SAFETY: `chatCompletionOptionsFor` returns the exact per-API option
-    // shape for `target.model`'s API (it is routed off the same registry
-    // row `piCallTarget` resolved `target.model` from); `ModelsApiStreamOptions<Api>`
-    // is the untyped dispatch shape `models.complete()` itself declares.
-    options,
-  );
+  const message = await target.complete(context, {
+    maxTokens: args.maxTokens,
+    structured: { toolName: tool.name, effort: args.effort },
+  });
   args.onResponse(message);
   if (message.stopReason === "error" || message.stopReason === "aborted") {
     throw new Error(
@@ -946,7 +913,10 @@ async function structuredFeature<T>(
       // plan's failure stays `chatgpt` even when no response ever arrived —
       // and a response the forced tool call or schema rejected was still
       // billed, so its usage stays on the row.
-      if (!isGatewayAdmissionWait(error) || response || gateway)
+      if (
+        !(response && locallyRefusedFunding(response)) &&
+        (!isGatewayAdmissionWait(error) || response || gateway)
+      )
         await recordFeatureUsage(
           { ...spec, model: answeredBy(response) },
           callCtx,
@@ -986,7 +956,7 @@ async function structuredFeature<T>(
       // window. Failing would release the Run's Emails to a pass that fails too.
       if (
         ctx.db &&
-        (!ctx.funding || ctx.funding === "paid") &&
+        allowsFunding(ctx.funding, "paid") &&
         paidFundingRefusal(failure.message)
       )
         throw await stopForFunding(ctx.db, ctx.runId, failure.message);

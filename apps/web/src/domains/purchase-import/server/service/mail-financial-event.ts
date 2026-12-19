@@ -131,7 +131,7 @@ export async function prepareMailFinancialEvent(
   const { mail } = source;
   const paymentNotice = !actor.runId && Boolean(actor.agentId || input.dryRun);
   const usage: AiRunContext = {
-    subscriptionRequired: paymentNotice,
+    ...(paymentNotice && { funding: "included" as const }),
     ...(input.dryRun ? { applicationCache: false } : { db }),
     ...aiCallOwner(actor),
     operation: "mail-financial-event",

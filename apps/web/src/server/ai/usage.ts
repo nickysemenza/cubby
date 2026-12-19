@@ -1,5 +1,6 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
 import {
   type ChatTier,
   providerFor,
@@ -69,7 +70,7 @@ const productionAiUsagePort: AiUsagePort = {
 /** What one call site supplies about *this* call. */
 export interface AiRunContext<T = unknown> extends Pick<
   GatewayCallOptions,
-  "subscriptionRequired" | "beforePaidRequest" | "beforePlanRequest"
+  "beforePaidRequest" | "beforePlanRequest"
 > {
   /**
    * Where the `AiUsage` row is written. Omit to run without usage accounting
@@ -85,8 +86,6 @@ export interface AiRunContext<T = unknown> extends Pick<
    * automatic work, which takes the flex tier.
    */
   interactive?: boolean;
-  /** Use only the household's plan and paid routes. */
-  planAndPaidOnly?: boolean;
   /** The code path placing the call — `suggestCategory`, `select`, … */
   operation: string;
   /** Correlates calls emitted while one durable job is executing. */
@@ -102,8 +101,8 @@ export interface AiRunContext<T = unknown> extends Pick<
   applicationCache?: boolean;
   /** The caller already owns durable Ask settlement for this inference. */
   ownAsk?: boolean;
-  /** Admit one funding source for the whole claim. */
-  funding?: GatewayCallOptions["funding"];
+  /** Restrict which funding sources can answer this call. */
+  funding?: FundingPolicy;
   /** Saved artifact metadata covered by the model Ask envelope. */
   answerRevision?: z.infer<ReturnType<typeof z.json>>;
   /**
@@ -177,7 +176,6 @@ export type UsageCallContext = Pick<
   | "job"
   | "entity"
   | "cacheStatus"
-  | "planAndPaidOnly"
   | "funding"
   | "ownAsk"
 >;
@@ -220,12 +218,16 @@ export async function recordFeatureUsage(
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
   if (!ctx.db) return;
+  const funding =
+    ctx.funding === "included" || ctx.funding === "plan-and-paid"
+      ? undefined
+      : ctx.funding;
   if (outcome.transport !== "cache")
     recordAskCallMetric({
       feature: spec.feature,
       tier: spec.tier ?? usageModelTier(spec.model),
       rung:
-        ctx.funding ??
+        funding ??
         (outcome.costEvidence?.billingReason === "subscriber_credit"
           ? (creditFundingFor(providerFor(spec.model)) ?? "unknown")
           : outcome.transport === "chatgpt"
@@ -254,7 +256,7 @@ export async function recordFeatureUsage(
       standardCost: outcome.standardCost ?? null,
       costEvidence:
         outcome.costEvidence ??
-        (isCreditFunding(ctx.funding) && outcome.status === "succeeded"
+        (isCreditFunding(funding) && outcome.status === "succeeded"
           ? {
               standard: null,
               charged: null,
@@ -273,7 +275,9 @@ export async function recordFeatureUsage(
       transport: outcome.transport,
       avoidedUsage: outcome.avoidedUsage ?? null,
     },
-    ctx.planAndPaidOnly || ctx.ownAsk ? inlineBudgetUsage : undefined,
+    ctx.funding === "plan-and-paid" || ctx.ownAsk
+      ? inlineBudgetUsage
+      : undefined,
   );
 }
 

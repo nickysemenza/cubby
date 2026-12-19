@@ -13,7 +13,6 @@ import {
   type AssistantMessage,
   type Context,
   type JsonObject,
-  type ModelsApiStreamOptions,
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -110,11 +109,7 @@ function fakePorts(responses: readonly AssistantMessage[]) {
       model: faux.getModel(),
       complete: async (context, options) => {
         calls.push({ model, call, context, options });
-        return models.complete(
-          faux.getModel(),
-          context,
-          options as ModelsApiStreamOptions<string>,
-        );
+        return models.complete(faux.getModel(), context, options);
       },
     }),
   };

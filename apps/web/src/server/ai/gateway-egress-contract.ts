@@ -69,6 +69,10 @@ export type CreditRefusal = Omit<
   Extract<GatewayAdmission, { kind: "refused" }>,
   "kind"
 >;
+export type FundingRefusals = Partial<
+  Record<FundingRefusalSource, CreditRefusal | null>
+>;
+
 export interface AiGatewayEgressRpc {
   fetch(request: Request): Promise<Response>;
   admit(
@@ -76,22 +80,8 @@ export interface AiGatewayEgressRpc {
     now?: number,
     refusalBucket?: string,
   ): Promise<GatewayAdmission>;
-  creditRefusal(now?: number, provider?: string): Promise<CreditRefusal | null>;
-  paidRefusal(now?: number): Promise<CreditRefusal | null>;
+  fundingRefusals(now?: number): Promise<FundingRefusals>;
   resetFundingRefusal(source?: FundingRefusalSource): Promise<void>;
-  noteCreditResponse(
-    status: number,
-    body: string,
-    now?: number,
-    epoch?: number,
-    provider?: string,
-  ): Promise<void>;
-  notePaidResponse(
-    status: number,
-    body: string,
-    now?: number,
-    epoch?: number,
-  ): Promise<void>;
   finish(
     token: string,
     status: number,

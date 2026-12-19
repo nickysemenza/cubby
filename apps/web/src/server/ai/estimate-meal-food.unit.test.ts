@@ -10,7 +10,6 @@ import {
   type Context,
   type ImageContent,
   type JsonObject,
-  type ModelsApiStreamOptions,
   type TextContent,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -69,11 +68,7 @@ function fakePorts(responses: readonly AssistantMessage[]) {
       model: faux.getModel(),
       complete: async (context, options) => {
         calls.push({ model, call, context });
-        return models.complete(
-          faux.getModel(),
-          context,
-          options as ModelsApiStreamOptions<string>,
-        );
+        return models.complete(faux.getModel(), context, options);
       },
     }),
   };

@@ -1,18 +1,14 @@
+import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
 import {
   getChatModelConfig,
-  type OpenAiEffort,
   type SupportedChatModel,
 } from "@cubby/schemas/values/ai/models";
 import {
   createModels,
   type Api,
-  type AnthropicOptions,
   type AssistantMessage,
   type Context,
-  type GoogleOptions,
   type Model,
-  type ModelsApiStreamOptions,
-  type OpenAIResponsesOptions,
 } from "@earendil-works/pi-ai";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -22,6 +18,7 @@ import {
   fundedCubbyPiProviders,
   type GatewayFetchFor,
   type RefusedAttempt,
+  type StructuredChatOptions,
 } from "~/server/ai/pi-providers";
 import { afterResponse, getOtlpExporter } from "~/server/cf-env";
 import { tracePiCompletion } from "~/server/observability/pi";
@@ -31,15 +28,14 @@ export interface PiCallTarget {
   model: Model<Api>;
   complete: (
     context: Context,
-    options: ModelsApiStreamOptions<Api>,
+    options: StructuredChatOptions,
   ) => Promise<AssistantMessage>;
 }
 
 /** The household funding ladder for one call (`fundedChatAttempts`). */
 export interface FundedCall {
-  funding?: GatewayCallOptions["funding"];
-  planAndPaidOnly?: boolean;
-  paid: boolean;
+  funding?: FundingPolicy;
+  pinned?: boolean;
   /** A refused attempt the ladder recovered from; it is not the answer. */
   onRefusedAttempt?: (
     message: AssistantMessage,
@@ -129,70 +125,4 @@ export function piCallTarget(
         },
       ),
   };
-}
-
-export type AnthropicEffort = NonNullable<AnthropicOptions["effort"]>;
-
-/**
- * The reasoning dial every route accepts — the intersection of the two
- * provider vocabularies, so a value typed this way is valid whichever tier a
- * caller (the eval harness) happens to route it to. OpenAI's `none`/`minimal`
- * and Anthropic's `max` are tier-specific and live on a feature record
- * instead.
- */
-export type SharedEffort = OpenAiEffort & AnthropicEffort;
-
-/**
- * pi-ai's per-API stream options for a forced tool call named `toolName`,
- * with the tier's token cap and reasoning dial mapped onto each provider's
- * own fields. Mirrors the effective parameters the old TanStack adapters
- * sent: OpenAI reasoning effort + an output cap, Anthropic adaptive
- * thinking/effort with no temperature.
- */
-export function chatCompletionOptionsFor(
-  model: SupportedChatModel,
-  args: {
-    maxTokens: number;
-    /** Whichever provider vocabulary `model`'s route takes — the caller's
-     * feature record is already tiered to the matching route, so this
-     * accepts either rather than only their (narrower) shared
-     * intersection. */
-    effort?: OpenAiEffort | AnthropicEffort;
-  },
-  toolName: string,
-): OpenAIResponsesOptions | AnthropicOptions | GoogleOptions {
-  switch (getChatModelConfig(model).gatewayProvider) {
-    case "openai": {
-      const options: OpenAIResponsesOptions = {
-        maxTokens: args.maxTokens,
-        toolChoice: { type: "function", name: toolName },
-      };
-      if (args.effort) {
-        // SAFETY: pi-ai's `reasoningEffort` type excludes "none"; the
-        // provider forwards it verbatim (see `openAiEffortSchema`).
-        options.reasoningEffort =
-          args.effort as OpenAIResponsesOptions["reasoningEffort"];
-      }
-      return options;
-    }
-    case "google-ai-studio":
-      return { maxTokens: args.maxTokens, toolChoice: "any" };
-    case "anthropic": {
-      // Thinking rejects a forced tool_choice (400); the single respond tool
-      // still answers under "auto".
-      const options: AnthropicOptions = {
-        maxTokens: args.maxTokens,
-        toolChoice: "auto",
-        thinkingEnabled: true,
-      };
-      if (args.effort) {
-        // SAFETY: `args.effort` is `OpenAiEffort | AnthropicEffort` (see this
-        // function's own comment) because the caller's feature record is
-        // already tiered to this route; on the Anthropic route it is always an
-        // `AnthropicEffort` value.
-        options.effort = args.effort as AnthropicEffort;
-      }
-      return options;
-    }
-  }
 }

@@ -19,11 +19,9 @@ import {
   type GatewayFetchRequest,
   type GatewayFetchRoutes,
   gatewayFetchThrough,
-  SubscriptionRequiredError,
   type GatewayResponseInfo,
   gatewayResponseInfo,
   requestUrl,
-  runUniversalGateway,
   type InferenceFunding,
 } from "~/server/ai/gateway-request";
 import {
@@ -203,10 +201,7 @@ const COORDINATOR_CALL = {
 
 type AgentTransportPolicy = Pick<
   GatewayFetchRoutes,
-  | "subscriptionRequired"
-  | "beforePaidRequest"
-  | "beforeHostedSearchRequest"
-  | "beforePlanRequest"
+  "beforePaidRequest" | "beforeHostedSearchRequest" | "beforePlanRequest"
 >;
 
 interface AgentFetchOptions extends AgentTransportPolicy {
@@ -242,7 +237,7 @@ interface AgentFetchOptions extends AgentTransportPolicy {
 }
 
 /**
- * Provider fetch through Cubby's binding-authenticated Universal Gateway, or
+ * Provider fetch through Cubby's coordinated AI Gateway, or
  * the workerd harness's deterministic model peer when it supplies one. That
  * peer binding is deliberately absent from the deployed Worker; a test
  * service binding cannot clone the provider's AbortSignal, so its request is
@@ -296,16 +291,13 @@ export function createCubbyGatewayFetch(
             environment: gateway.environment,
           }),
         };
-        return gateway.coordinatedFetch
-          ? gateway.coordinatedFetch(route, request, controls)
-          : runUniversalGateway(gateway, route, request, controls);
+        return gateway.send(route, request, controls);
       },
     });
   return async (input, init) => {
     const rejection = options.beforeTransmission?.();
     if (rejection) return rejection;
     const policy = {
-      subscriptionRequired: options.subscriptionRequired,
       beforePaidRequest: options.beforePaidRequest,
       beforeHostedSearchRequest: options.beforeHostedSearchRequest,
       beforePlanRequest: options.beforePlanRequest,
@@ -340,8 +332,6 @@ export function createCubbyGatewayFetch(
           ? transportFailure(refusal.error)
           : admissionRefusal(refusal.error);
       if (init?.signal?.aborted) throw error;
-      if (error instanceof SubscriptionRequiredError)
-        return admissionRefusal(error);
       return transportFailure(error);
     }
   };
@@ -394,7 +384,8 @@ export function cubbyAgentProviders(
     input.fundingFallback && !input.fixedModel
       ? (fetchFor: GatewayFetchFor, onRefused?: FundingRefusal) =>
           fundedCubbyPiProviders(fetchFor, onRefused, {
-            paid: input.allowPaid ?? true,
+            funding: () =>
+              input.allowPaid?.() === false ? "included" : undefined,
             pinned: input.pinnedModel,
             singleToolCall: true,
           })

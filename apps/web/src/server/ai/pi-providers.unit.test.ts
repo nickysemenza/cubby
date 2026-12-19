@@ -197,17 +197,17 @@ describe("a ladder that keeps the requested tier on every source", () => {
   it.each([
     [
       "gpt-6-luna",
-      { paid: () => false, pinned: true },
+      { funding: () => "included" as const, pinned: true },
       ["openai:openai_credit:gpt-6-luna"],
     ],
     [
       "claude-sonnet-5-5",
-      { paid: false, pinned: true },
+      { funding: "included", pinned: true },
       ["anthropic:subscriber_credit:claude-sonnet-5-5"],
     ],
     [
       "gpt-6-luna",
-      { paid: true, planAndPaidOnly: true },
+      { funding: "plan-and-paid" },
       ["openai:subscription:gpt-6-luna"],
     ],
   ] as const)(
@@ -369,7 +369,7 @@ it.each([
         });
       },
       undefined,
-      { paid: true, singleToolCall: true },
+      { singleToolCall: true },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", requested);
@@ -548,7 +548,7 @@ it.each([
         return Response.json(body, { status });
       },
       undefined,
-      { paid: true, planAndPaidOnly: true },
+      { funding: "plan-and-paid" },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6-luna");
@@ -608,7 +608,7 @@ it.each([
         return openAiCompleted();
       },
       undefined,
-      { paid },
+      { funding: paid ? undefined : "included" },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6-luna");
@@ -709,7 +709,7 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
       return new Response("synthetic stop", { status: 401 });
     },
     undefined,
-    { paid: false },
+    { funding: "included" },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6-luna");
@@ -726,15 +726,22 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
         },
       ],
     },
-    // SAFETY: the OpenAI-shaped options structured runs pass to the ladder.
     {
-      toolChoice: { type: "function", name: "respond" },
-      reasoningEffort: "medium",
+      maxTokens: 512,
+      structured: { toolName: "respond", effort: "medium" },
     },
   );
   expect(body).toMatchObject({
     model: "claude-haiku-5-5",
     tool_choice: { type: "auto" },
+    max_tokens: 512,
+    thinking: { type: "adaptive" },
+    messages: expect.arrayContaining([
+      expect.objectContaining({
+        role: "system",
+        output_config: { effort: "medium" },
+      }),
+    ]),
   });
 });
 

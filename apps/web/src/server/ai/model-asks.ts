@@ -11,7 +11,7 @@ import type { Database } from "~/server/db";
 import { runDecisionChoice } from "./decision-model";
 import {
   admitModel,
-  isHistoryFeature,
+  modelAskFunding,
   modelAskDeclarations,
   modelAskFeatureName,
   modelAskSpecFor,
@@ -104,7 +104,7 @@ export const modelAsks = modelAskDeclarations.map((feature) => ({
       input.request,
       {
         ...usage,
-        planAndPaidOnly: isHistoryFeature(feature),
+        funding: modelAskFunding(feature),
         onProduced: (response) => {
           details = response;
         },
@@ -136,7 +136,7 @@ export function modelAskFor(
     ...found,
     promptVersion: feature.promptVersion,
     admit: (db: Database) =>
-      admitModel(db, feature.tier, isHistoryFeature(feature)),
+      admitModel(db, feature.tier, modelAskFunding(feature)),
     policy: {
       ...found.policy,
       tier: feature.tier,

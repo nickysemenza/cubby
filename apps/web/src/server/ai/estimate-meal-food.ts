@@ -149,7 +149,7 @@ export async function estimateMealFood(
   input: MealFoodEstimateInput,
   ctx: Pick<
     AiRunContext<MealFoodEstimateModelOutput>,
-    "db" | "runId" | "interactive" | "funding" | "planAndPaidOnly"
+    "db" | "runId" | "interactive" | "funding"
   >,
   ports?: EstimateMealFoodPorts,
 ): Promise<MealFoodEstimateOut> {
@@ -173,7 +173,6 @@ export async function estimateMealFood(
       ? { runId: ctx.runId }
       : { interactive: ctx.interactive ?? true }),
     ...(ctx.funding ? { funding: ctx.funding } : {}),
-    ...(ctx.planAndPaidOnly ? { planAndPaidOnly: ctx.planAndPaidOnly } : {}),
     operation: "estimateMealFood",
     cacheStatus: "none",
     // Ephemeral one-time estimate: never upload personal photos to R2 via

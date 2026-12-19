@@ -35,6 +35,7 @@ export const gatewayEgressEnv = (
     getByName: () =>
       fromPartial<ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>>({
         claimWorkersAiNeurons,
+        fundingRefusals: async () => ({}),
         fetch: async (request: Request) => {
           const input = gatewayEgressInput.parse(await request.json());
           return runProviderGateway({

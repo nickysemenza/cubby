@@ -194,7 +194,6 @@ export async function describeOriginalImage(
       operation: "imageDescription",
       ownAsk: true,
       funding: input.funding ?? "openai_credit",
-      subscriptionRequired: input.funding !== "paid",
       job: { kind: "image_processing_attempt", id: input.attemptId },
       cacheStatus: "miss",
       entity: { entityKind: "image", entityId: source.id },

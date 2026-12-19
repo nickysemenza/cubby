@@ -38,7 +38,7 @@ export const CREDIT_SOURCE_IDS = FUNDING_SOURCE_IDS.filter(
   (id): id is CreditSourceId => "provider" in AI_FUNDING_SOURCES[id],
 );
 
-const creditSourceFor = (provider: string) =>
+export const creditSourceFor = (provider: string) =>
   CREDIT_SOURCE_IDS.find((id) => AI_FUNDING_SOURCES[id].provider === provider);
 
 export const isCreditFunding = (funding: InferenceFunding | undefined) =>
@@ -52,3 +52,16 @@ export const creditFundingFor = (provider: string) => {
 /** Provider lookup for the ladder and refusal buckets. */
 export const creditProvider = (source: CreditSourceId): ChatGatewayProvider =>
   AI_FUNDING_SOURCES[source].provider;
+
+/** An exact source or a named filter on the default funding order. */
+export type FundingPolicy = InferenceFunding | "included" | "plan-and-paid";
+
+export function allowsFunding(
+  policy: FundingPolicy | undefined,
+  source: InferenceFunding,
+): boolean {
+  if (policy === "included") return source !== "paid";
+  if (policy === "plan-and-paid")
+    return source === "subscription" || source === "paid";
+  return policy === undefined || policy === source;
+}
