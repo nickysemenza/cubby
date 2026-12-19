@@ -105,7 +105,7 @@ struct AppRouteDestinationView: View {
         case .designSystem(let layer):
             DesignSystemKitchenSinkView(
                 initialLayer: layer,
-                entityChromeEntries: KitchenSinkEntityChromeCatalog.entries
+                appEntries: KitchenSinkAppCatalog.entries
             )
         case .settings: SettingsView()
         case .calendar(let request): CalendarScreen(request: request, host: .pushed)
@@ -116,23 +116,30 @@ struct AppRouteDestinationView: View {
 /// Curated higher-module chrome (`CubbyRecordUI`, `CubbyAppCore`) injected into
 /// `DesignSystemKitchenSinkView` as standard `DesignSystemCatalogEntry` items so search, card
 /// chrome, counts, and Worst-case simulation stay unified with `CubbyDesignSystem`.
-private enum KitchenSinkEntityChromeCatalog {
-    static let entries: [DesignSystemCatalogEntry] = [
-        .entityChrome(
-            "entityRefPill",
-            title: "EntityRefPill",
-            files: ["CubbyRecordUI/Reference/EntityRefPill.swift"],
-            summary:
-                "Selectable record choice pill across domains with type codes, facts, badges, and disabled state."
-        ) { EntityRefPillSpecimen(config: $0) },
-        .entityChrome(
-            "openOnWebButton",
-            title: "OpenOnWebButton",
-            files: ["CubbyAppCore/AppShell/OpenOnWebButton.swift"],
-            summary:
-                "Reviewed web handoff control with Safari symbol, trailing arrow, and Copy link context menu."
-        ) { OpenOnWebButtonSpecimen(config: $0) },
-    ]
+private enum KitchenSinkAppCatalog {
+    static let entries: [DesignSystemCatalogEntry] =
+        [
+            .rendered(
+                "deliveryActivity", layer: .widgets, title: "Delivery Live Activity",
+                files: ["App/LiveActivity/Shared/DeliveryViews.swift"],
+                summary:
+                    "Lock Screen and Dynamic Island • out for delivery, delayed, mixed, delivered, overflow."
+            ) { DeliverySpecimen(worstCase: $0.worstCase) },
+            .rendered(
+                "entityRefPill", layer: .entityChrome,
+                title: "EntityRefPill",
+                files: ["CubbyRecordUI/Reference/EntityRefPill.swift"],
+                summary:
+                    "Selectable record choice pill across domains with type codes, facts, badges, and disabled state."
+            ) { EntityRefPillSpecimen(config: $0) },
+            .rendered(
+                "openOnWebButton", layer: .entityChrome,
+                title: "OpenOnWebButton",
+                files: ["CubbyAppCore/AppShell/OpenOnWebButton.swift"],
+                summary:
+                    "Reviewed web handoff control with Safari symbol, trailing arrow, and Copy link context menu."
+            ) { OpenOnWebButtonSpecimen(config: $0) },
+        ] + DeviceWorkSpecimens.entries + PulseSpecimens.entries + RecordSpecimens.entries
 }
 
 private struct EntityRefPillSpecimen: View {

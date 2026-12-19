@@ -229,7 +229,7 @@ package enum KitchenSinkFixtures {
         return context.makeImage()!
     }
 
-    static let samplePhotoOlive: CGImage = syntheticImage(
+    package static let samplePhotoOlive: CGImage = syntheticImage(
         top: (0.86, 0.89, 0.77), bottom: (0.47, 0.58, 0.36), accent: (0.29, 0.42, 0.24)
     )
     static let samplePhotoTerracotta: CGImage = syntheticImage(
@@ -242,7 +242,7 @@ package enum KitchenSinkFixtures {
         top: (0.79, 0.89, 0.88), bottom: (0.21, 0.49, 0.47), accent: (0.88, 0.94, 0.93)
     )
 
-    static let logoMarkImage: CGImage = {
+    package static let logoMarkImage: CGImage = {
         let size = 128
         let space = CGColorSpaceCreateDeviceRGB()
         let context = CGContext(

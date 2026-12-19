@@ -93,6 +93,7 @@ struct DesignSystemCatalogCompletenessTests {
         ("data-ink", .dataInk),
         ("machinery", .machinery),
         ("entity-chrome", .entityChrome),
+        ("widgets", .widgets),
         ("audit", .audit),
         ("unknown", .all),
     ])

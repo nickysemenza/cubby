@@ -15,6 +15,39 @@ struct RecordPeek: View {
     private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
 
     var body: some View {
+        RecordPeekContent(ref: ref, row: row, failed: failed)
+            .task(id: ref) { await load() }
+    }
+
+    private func load() async {
+        guard ref.entity.nativeReadKind != .unavailable else {
+            failed = true
+            return
+        }
+        do {
+            row = try await appModel.client.row(descriptor, id: ref.targetID)
+            if row == nil { failed = true }
+        } catch {
+            failed = true
+        }
+    }
+}
+
+/// The preview as rendered from the reference and the current result of its lazy read.
+package struct RecordPeekContent: View {
+    let ref: RecordReference
+    let row: EntityRow?
+    let failed: Bool
+
+    package init(ref: RecordReference, row: EntityRow?, failed: Bool) {
+        self.ref = ref
+        self.row = row
+        self.failed = failed
+    }
+
+    private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let relation { relation }
             identity
@@ -22,7 +55,6 @@ struct RecordPeek: View {
         }
         .padding(CubbyTokens.Space.md)
         .frame(minWidth: 280, idealWidth: 320, alignment: .topLeading)
-        .task(id: ref) { await load() }
     }
 
     /// "Vendor · $9.36": the link's own meaning comes before anything about the record itself.
@@ -119,18 +151,5 @@ struct RecordPeek: View {
     private var title: String {
         guard let row, row.title != row.id, !row.title.isEmpty else { return ref.label }
         return row.title
-    }
-
-    private func load() async {
-        guard ref.entity.nativeReadKind != .unavailable else {
-            failed = true
-            return
-        }
-        do {
-            row = try await appModel.client.row(descriptor, id: ref.targetID)
-            if row == nil { failed = true }
-        } catch {
-            failed = true
-        }
     }
 }

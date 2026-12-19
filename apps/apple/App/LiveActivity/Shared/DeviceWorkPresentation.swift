@@ -1,15 +1,9 @@
-import ActivityKit
 import Foundation
 
 // The widget extension compiles `CubbyIcon` from CubbyKit's source; the app imports it.
 #if !CUBBY_CONTROL_EXTENSION
     import CubbyKit
 #endif
-
-/// Photo imports, cooking and counting share a presentation, not an execution feed.
-nonisolated protocol DeviceWorkActivityAttributes: ActivityAttributes {
-    func presentation(for state: ContentState) -> DeviceWorkPresentation
-}
 
 nonisolated struct DeviceWorkPresentation {
     let title: String
@@ -22,7 +16,7 @@ nonisolated struct DeviceWorkPresentation {
     let url: URL?
 }
 
-extension PhotoRunActivityAttributes: DeviceWorkActivityAttributes {
+extension PhotoRunActivityAttributes {
     nonisolated func presentation(for state: ContentState) -> DeviceWorkPresentation {
         .init(
             title: state.title, detail: state.detail, systemName: state.symbol.systemName,

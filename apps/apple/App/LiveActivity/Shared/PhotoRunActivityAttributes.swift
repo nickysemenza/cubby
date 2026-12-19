@@ -1,4 +1,3 @@
-import ActivityKit
 import Foundation
 
 // The widget extension compiles `CubbyIcon` from CubbyKit's source; the app imports it.
@@ -6,7 +5,7 @@ import Foundation
     import CubbyKit
 #endif
 
-nonisolated struct PhotoRunActivityAttributes: ActivityAttributes {
+nonisolated struct PhotoRunActivityAttributes: Codable {
     nonisolated struct ContentState: Codable, Hashable {
         let phase: String
         let title: String

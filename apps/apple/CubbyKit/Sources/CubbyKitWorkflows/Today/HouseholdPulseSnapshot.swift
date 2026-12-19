@@ -29,6 +29,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var purchaseShortcode: String?
         public var vendorName: String
         public var carrier: String?
+        public var trackingSuffix: String?
         /// The carrier's expected household day (`yyyy-MM-dd`), when it gave one.
         public var etaDate: String?
         /// Displayable delivery time window for `etaDate` (e.g. "10:45 AM – 2:45 PM"), when known.
@@ -96,7 +97,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate, etaWindow
             case itemSummary, itemCount, imageURL, imageIsBrandMark, carrierImageURL, status, statusDay
             case delivered
-            case outForDelivery, delayed, etaFrom, itemNames, receivableCount
+            case outForDelivery, delayed, etaFrom, itemNames, receivableCount, trackingSuffix
         }
 
         public init(from decoder: any Decoder) throws {
@@ -122,6 +123,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
                     ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
             statusDay = try container.decodeIfPresent(String.self, forKey: .statusDay)
             etaFrom = try container.decodeIfPresent(String.self, forKey: .etaFrom)
+            trackingSuffix = try container.decodeIfPresent(String.self, forKey: .trackingSuffix)
             itemNames = try container.decodeIfPresent([String].self, forKey: .itemNames) ?? []
             receivableCount = try container.decodeIfPresent(Int.self, forKey: .receivableCount) ?? 0
         }
