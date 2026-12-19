@@ -824,6 +824,98 @@ describe("MCP catalog schemas", () => {
     expect(events).not.toContain("attendedSetDates");
   });
 
+  it("advertises all eight plot actions and their shapes in tools/list", () => {
+    const expectedActions = [
+      "catalog",
+      "events",
+      "expense_rows",
+      "outings",
+      "query",
+      "rankings",
+      "shipment_rows",
+      "sparklines",
+    ] as const;
+
+    const listed = catalog.tools.find((tool) => tool.name === "plot");
+    if (!listed) throw new Error("Missing plot tool in tools/list");
+
+    expect(listed.annotations?.readOnlyHint).toBe(true);
+    expect(listed.description).toContain("Start with plot.catalog");
+    for (const action of expectedActions) {
+      expect(listed.description).toContain(`- ${action}:`);
+    }
+
+    const inputProps = schemaProperties(listed.inputSchema);
+    const actionProp = inputProps?.action;
+    if (!isJsonObject(actionProp ?? null))
+      throw new Error("Missing plot action schema");
+    expect(actionProp.enum).toEqual([...expectedActions, "describe"]);
+
+    const nestedInputProps = schemaProperties(inputProps?.input);
+    const describeActionsProp = nestedInputProps?.actions;
+    if (
+      !isJsonObject(describeActionsProp ?? null) ||
+      !isJsonObject(describeActionsProp.items ?? null)
+    ) {
+      throw new Error("Missing plot describe input.actions schema");
+    }
+    expect(describeActionsProp.items.enum).toEqual([...expectedActions]);
+
+    if (!listed.outputSchema) throw new Error("Missing plot outputSchema");
+    const outputSchema = parseJsonObject(listed.outputSchema);
+    expect(Array.isArray(outputSchema.anyOf)).toBe(true);
+    expect((outputSchema.anyOf as JSONType[]).length).toBe(
+      expectedActions.length + 1,
+    );
+
+    const plot = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "plot");
+    if (!plot) throw new Error("Missing compiled plot tool");
+
+    const described = describeMcpActions(plot, expectedActions).actions;
+    expect(described.map((entry) => entry.action)).toEqual([
+      ...expectedActions,
+    ]);
+
+    const shapeOf = (name: (typeof expectedActions)[number]) => {
+      const entry = described.find((item) => item.action === name);
+      if (!entry) throw new Error(`Missing described action ${name}`);
+      return Object.keys(schemaProperties(entry.inputSchema) ?? {});
+    };
+
+    expect(shapeOf("shipment_rows")).toEqual(
+      expect.arrayContaining([
+        "dateFrom",
+        "dateTo",
+        "basis",
+        "cursor",
+        "pageSize",
+      ]),
+    );
+    expect(shapeOf("shipment_rows")).not.toContain("page");
+    expect(shapeOf("expense_rows")).toEqual(
+      expect.arrayContaining([
+        "metric",
+        "dateFrom",
+        "dateTo",
+        "cursor",
+        "pageSize",
+      ]),
+    );
+    expect(shapeOf("expense_rows")).not.toContain("page");
+    expect(shapeOf("outings")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "report"]),
+    );
+    expect(shapeOf("events")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "member"]),
+    );
+    expect(shapeOf("rankings")).toEqual(
+      expect.arrayContaining(["dateFrom", "dateTo", "scope"]),
+    );
+  });
+
   it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {
     const entityTool = compiledMcpTools(
       MCP_TOOL_BINDINGS,
