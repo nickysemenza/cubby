@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
+  decisionActorKind,
   decisionChannel,
   decisionKind,
   type AuditProvenance,
@@ -14355,11 +14356,29 @@ async function handleOrderCancellation(
       .where(and(eq(shipment.purchaseId, existingRow.id), notDeleted(shipment)))
       .limit(1),
     q
-      .select()
+      .select({ field: decision.field, slot: decision.slot })
       .from(decision)
       .where(
         and(
           eq(decision.actorKind, "member"),
+          // A subsequent writer can replace the current state without
+          // reviving an assignment its original member already released.
+          or(
+            ne(decision.channel, "assignment"),
+            and(
+              ne(decision.kind, "release"),
+              sql`NOT EXISTS (
+                SELECT 1 FROM ${decision} AS released
+                WHERE released.subject = ${decision.subject}
+                  AND released.channel = ${decisionChannel.enum.assignment}
+                  AND released.slot = ${decision.slot}
+                  AND released."actorKind" = ${decisionActorKind.enum.member}
+                  AND released."actorId" = ${decision.actorId}
+                  AND released.kind = ${decisionKind.enum.release}
+                  AND (released.at, released.id) > (${decision.at}, ${decision.id})
+              )`,
+            ),
+          ),
           inArray(decision.subject, [
             `purchase:${existingRow.id}`,
             ...existingExpenses.map((e) => `expense:${e.id}`),
