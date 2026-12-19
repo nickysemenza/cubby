@@ -17,6 +17,7 @@ import {
 import {
   commitPurchaseImportInput,
   commitPurchaseImportOut,
+  preparePurchaseImportInput,
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -475,19 +476,30 @@ const lineDecisions = z.strictObject({
     .max(500),
 });
 
-// MCP describes the direct member writer. Mail calls through this adapter,
-// which binds one order from its receipt and owns the execution envelope.
-function describeMailCommit(response: z.infer<typeof callResult>) {
-  const data = response.structuredContent;
-  if (response.isError || !isJsonObject(data) || !Array.isArray(data.actions))
-    return response;
-  if (
-    !data.actions.some(
-      (action) => isJsonObject(action) && action.action === "commit",
-    )
-  )
-    return response;
-  const inputSchema = z.toJSONSchema(lineDecisions, {
+// Discover the same source identity and writable fields checkPreparedSource
+// accepts. The full member schema can exceed the harness result limit.
+function mailPrepareSchema() {
+  const order = preparePurchaseImportInput.shape.orders.element.shape;
+  const fields = z.strictObject({
+    stableOrderId: order.stableOrderId,
+    itemOperationId: order.itemOperationId,
+    extractionRevision: order.extractionRevision,
+    source: order.source.extend({ kind: z.literal("mail_message") }),
+    evidenceChecksum: order.evidenceChecksum,
+    lineIds: order.lineIds,
+    vendorId: order.vendorId,
+    vendor: order.vendor.unwrap().pick({ name: true }).optional(),
+    targetPurchaseId: order.targetPurchaseId,
+    extraction: order.extraction,
+  });
+  return z.toJSONSchema(
+    z.strictObject({ orders: z.array(fields).min(1).max(50) }),
+    { target: "draft-7", io: "input", reused: "ref" },
+  );
+}
+
+function mailCommitSchema() {
+  return z.toJSONSchema(lineDecisions, {
     target: "draft-7",
     io: "input",
     override({ jsonSchema }) {
@@ -495,16 +507,35 @@ function describeMailCommit(response: z.infer<typeof callResult>) {
       if (jsonSchema.properties) delete jsonSchema.properties.distinctFrom;
     },
   });
-  const actions = data.actions.map((action) =>
-    isJsonObject(action) && action.action === "commit"
-      ? {
-          ...action,
-          description:
-            "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a Product when the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
-          inputSchema,
-        }
-      : action,
-  );
+}
+
+// MCP describes member writers. These forms are only for delegated Mail.
+function describeMailWriters(response: z.infer<typeof callResult>) {
+  const data = response.structuredContent;
+  if (response.isError || !isJsonObject(data) || !Array.isArray(data.actions))
+    return response;
+  let changed = false;
+  const actions = data.actions.map((action) => {
+    if (!isJsonObject(action)) return action;
+    if (action.action === "prepare") {
+      changed = true;
+      return {
+        ...action,
+        description:
+          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Copy the Email checksum into source.checksum and evidenceChecksum. Use the sender-proven Vendor only. Cubby supplies the Run. Commit with purchase_import.commit.",
+        inputSchema: mailPrepareSchema(),
+      };
+    }
+    if (action.action !== "commit") return action;
+    changed = true;
+    return {
+      ...action,
+      description:
+        "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a Product when the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
+      inputSchema: mailCommitSchema(),
+    };
+  });
+  if (!changed) return response;
   // Rebuild both views so the model and the structured result agree.
   return { ...response, content: [], structuredContent: { ...data, actions } };
 }
@@ -915,7 +946,7 @@ export function cubbyMcpExtension(
               !script &&
               tool.name === "purchase_import" &&
               args.action === "describe"
-              ? describeMailCommit(response)
+              ? describeMailWriters(response)
               : response,
             structured(tool.name),
             script ? false : (images ?? true),

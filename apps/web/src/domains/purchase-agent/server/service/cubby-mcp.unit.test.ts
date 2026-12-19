@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-codemode/discovery";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { discoveryCatalog } from "@earendil-works/pi-durable/codemode";
+import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -21,7 +22,13 @@ import {
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { createAppError } from "~/server/errors/app-error";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
+import {
+  MCP_TOOL_BINDINGS,
+  MCP_TOOL_DECLARATIONS,
+} from "~/server/mcp/tool-bindings";
+import { describeMcpActions } from "~/server/mcp/tools/progressive-disclosure";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
+import { compiledMcpTools } from "~/server/mcp/tools/tool-registration";
 
 import { BrowserCommandSignal, browserRepairExtension } from "./browser-tools";
 import {
@@ -542,6 +549,86 @@ describe("Mail decisions on one prepared order", () => {
         ),
     };
   }
+  it("fits delegated Mail preparation in one tool result and keeps the writer requirements", async () => {
+    const binding = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "purchase_import")!;
+    const canonical = describeMcpActions(binding, ["prepare"]);
+    const original = JSON.stringify(canonical);
+    const tool = cubbyMcpExtension(
+      purchaseAgentToolCatalog("mail_import").filter(
+        (tool) => tool.name === "purchase_import",
+      ),
+      async () => ({
+        content: [{ type: "text", text: original }],
+        structuredContent: canonical,
+      }),
+      async () => "generation",
+      "current-run",
+      true,
+      undefined,
+      undefined,
+      () => undefined,
+    ).tools![0]!;
+    const result = await tool.execute(
+      { action: "describe", input: { actions: ["prepare"] } },
+      fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+      BACKGROUND_CONTEXT,
+    );
+    const text = JSON.stringify(result.structuredOutput);
+    expect(result.output).toEqual([{ type: "text", text }]);
+    expect(JSON.stringify(canonical)).toBe(original);
+    const bytes = new TextEncoder().encode(text).length;
+    expect(bytes).toBeLessThan(50000);
+    expect(text).not.toContain("_runExecution");
+    expect(text).not.toContain("distinctFromPurchases");
+    expect(text).not.toContain("primaryDocumentImageId");
+    const {
+      actions: [action],
+    } = z
+      .object({
+        actions: z.tuple([
+          z.object({ inputSchema: z.record(z.string(), z.json()) }),
+        ]),
+      })
+      .parse(result.structuredOutput);
+    const validate = new Ajv({ strict: false, validateFormats: true }).compile(
+      action.inputSchema,
+    );
+    const first = {
+      stableOrderId: "garden",
+      itemOperationId: "item-1",
+      extractionRevision: "mail-extraction@2",
+      source: order.source,
+      evidenceChecksum: order.source.checksum,
+      lineIds: [],
+      extraction: { status: "unreadable", detail: "Missing detail page" },
+    };
+    expect(
+      validate({
+        orders: [
+          first,
+          { ...first, stableOrderId: "pond", itemOperationId: "item-2" },
+        ],
+      }),
+    ).toBe(true);
+    for (const field of Object.keys(first)) {
+      expect(validate({ orders: [{ ...first, [field]: undefined }] })).toBe(
+        false,
+      );
+    }
+    expect(
+      validate({
+        orders: [
+          { ...first, source: { ...first.source, kind: "vendor_export" } },
+        ],
+      }),
+    ).toBe(false);
+    expect(validate({ orders: [{ ...first, purchaser: {} }] })).toBe(false);
+    expect(text).toContain("sourceReferences");
+  });
+
   it("describes the same single-order decisions that the Mail host binds", async () => {
     const other = {
       action: "mail_resolve",

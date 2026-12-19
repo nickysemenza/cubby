@@ -207,16 +207,15 @@ recovery when Code Mode is unavailable.
      `read.content.links[].href` or omit it. Never reconstruct it from a
      product ID, web search or redirect.
 
-     Omitted content, attachments, supporting originals and multi-order sources use the exception
-     flow: `purchase_import` `prepare` the order from this Email
-     (`source.kind: "mail_message"`, `externalKey`
-     `gmail:<mailboxId>:<messageId>`, the read `checksum` as both source and
-     evidence checksum, and the extraction rules below; when the order lives
-     in an attachment, use `source.kind: "mail_attachment"`, `externalKey`
-     `gmail:<mailboxId>:<messageId>:attachment:<attachmentId>` with the
-     read's `attachmentId` (itself the attachment's key, which Cubby also
-     accepts alone) and that attachment's `checksum`). Then `commit` it with a
-     resolution for every principal line.
+     For multi-order Emails or omitted content, read the complete original
+     before preparing the orders together. On the Mail coordinator always use
+     `source.kind: "mail_message"`, the claimed Email's `externalKey`
+     (`gmail:<mailboxId>:<messageId>`) and its checksum for both
+     `source.checksum` and `evidenceChecksum`. Never substitute another
+     original or quote an attachment as message text. If only the attachment
+     proves the order, record the gap with `mail_resolve`. A member importing
+     the attachment directly can use `mail_attachment` with the attachment's
+     own key and checksum. Commit with a resolution for each principal line.
 
    - **Order update only.** Check the original, links and attachments for
      package evidence. If a shipping or delivery notice proves one order
@@ -380,9 +379,11 @@ inventing them.
 ## Preparation and validation recovery
 
 Mail `prepare` takes `input: { orders: [...] }` only. Omit `_runExecution`
-and `distinctFromPurchases` entirely, even empty arrays. Give each order
-a unique `itemOperationId` and `lineIds` beside `extraction`, one unique
-stable id per candidate line in order.
+and `distinctFromPurchases` entirely, even empty arrays. Each order needs its own
+`stableOrderId`, `itemOperationId`, `extractionRevision: "mail-extraction@2"`,
+`source`, `evidenceChecksum`, `extraction` and `lineIds` (one unique stable
+ID per candidate line in order). If naming a Vendor, use only the sender-proven
+`vendorId` or the exact sender-proven `vendor.name` alone.
 
 A returned public Run code is for reporting. On the Mail coordinator, the host
 supplies Run identity, generation and a stable operation id from the exact

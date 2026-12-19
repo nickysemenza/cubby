@@ -940,3 +940,13 @@ and after a coordinator page. It should never fetch earlier page observations
 or proposal bodies just to reconstruct a notification. Verify the original
 task and every joined waiter receive the same status and command ID.
 Measure the gap between consecutive visits separately from page load time.
+
+### Mail preparation discovery
+
+Measure the UTF-8 text returned by a single `purchase_import.describe` for
+`prepare` without the optional output schema. The member description took
+51,445 bytes. The delegated Mail form took 20,702 bytes using shared schema
+references. The contract test checks the 50,000-byte ceiling, compiles the
+result, accepts two orders and rejects a missing revision or the wrong source.
+This measures discovery size. Check a fresh multi-order Run separately for
+first-attempt validation, conflicts and settlement.
