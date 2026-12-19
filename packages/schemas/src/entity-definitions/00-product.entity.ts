@@ -2897,7 +2897,7 @@ Rules:
               },
             ],
           },
-          // A kit Purchase's cancellation/restoration changes its components' effective pricing.
+          // A kit Purchase's cancellation/restoration changes its nested components' effective pricing.
           {
             table: "Purchase",
             match: { id: "id" },
@@ -2909,6 +2909,7 @@ Rules:
                 from: "fromEntityId",
                 to: "toEntityId",
                 where: { kind: "productComponent" },
+                recursive: { maxDepth: 4 },
               },
             ],
           },

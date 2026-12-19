@@ -5,6 +5,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { attachProductComponents } from "~/domains/product/server/repo/product-components";
 import {
   findOrCreateVendor,
   readVendorById,
@@ -28,6 +29,7 @@ import {
   createInventoryFixture,
   createLocationFixture,
   createProductFixture,
+  createProductIdentityFixture,
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
@@ -678,6 +680,209 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     ).get(product.entityId);
     expect(restoredStored?.gaps.some((g) => g.check === "product_price")).toBe(
       false,
+    );
+  });
+
+  it("refreshes nested kit leaf Product pricing quality after incremental drain on outer kit Purchase cancel and restore", async () => {
+    const { vendorA, projectA } = await createFixture();
+    const db = getDb(ctx.db);
+
+    // Outer kit -> inner kit -> stocked leaf product (2 kit levels deep).
+    const outerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Outer Kit" }),
+      ctx.actor,
+    );
+    const innerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Inner Kit" }),
+      ctx.actor,
+    );
+    const leaf = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Nested Leaf" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      outerKit.entityId,
+      [{ productId: innerKit.entityId, quantity: 1 }],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      innerKit.entityId,
+      [{ productId: leaf.entityId, quantity: 2 }],
+      ctx.actor,
+    );
+
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic Nested Kit Shelf" }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: leaf.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    const kitPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorA.id,
+      defaultProjectId: projectA.id,
+      date: "2026-03-06",
+      orderId: "SYN-NESTED-KIT-1",
+      statedTotal: 40,
+    });
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Outer Kit Line",
+        date: "2026-03-06",
+        cost: 40,
+        purchaseId: kitPurchase.output.id,
+        projectId: projectA.id,
+        productId: outerKit.id,
+        productQuantity: 1,
+      }),
+    );
+    await drainStoredDerived(ctx.db);
+
+    const leafGaps = async (mode: "live" | "stored") =>
+      (await loadDataQualities(ctx.db, "product", [leaf.entityId], mode))
+        .get(leaf.entityId)
+        ?.gaps.map((g) => g.check) ?? [];
+
+    expect(await leafGaps("live")).not.toContain("product_price");
+    expect(await leafGaps("stored")).not.toContain("product_price");
+
+    // Cancel outer kit Purchase -> nested leaf loses derived price before and after incremental drain.
+    await db
+      .update(purchase)
+      .set({ lifecycleDisposition: "cancelled" })
+      .where(eq(purchase.id, kitPurchase.entityId));
+
+    expect(await isDirty("product")).toBe(true);
+    expect(await leafGaps("live")).toContain("product_price");
+
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("product")).toBe(false);
+    expect(await leafGaps("stored")).toContain("product_price");
+
+    // Restore outer kit Purchase -> nested leaf regains derived price before and after incremental drain.
+    await db
+      .update(purchase)
+      .set({ lifecycleDisposition: "active" })
+      .where(eq(purchase.id, kitPurchase.entityId));
+
+    expect(await isDirty("product")).toBe(true);
+    expect(await leafGaps("live")).not.toContain("product_price");
+
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("product")).toBe(false);
+    expect(await leafGaps("stored")).not.toContain("product_price");
+  });
+
+  it("refreshes both Purchase and Expense quality snapshots after incremental drain when Vendor default SpendingCategory.productExpectation changes", async () => {
+    const { req, projectA } = await createFixture();
+    const catCreated = await executeEntity(
+      req,
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "spendingCategory",
+        data: {
+          name: "Synthetic Vendor Default Policy Category",
+          itemizationExpectation: "required",
+          productExpectation: "required",
+        },
+      }),
+    );
+    if (catCreated.action !== "create")
+      throw new Error("Expected spendingCategory create");
+    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
+    const catEntityId = await resolveOrThrow(
+      ctx.db,
+      "spendingCategory",
+      catCode,
+    );
+
+    const vendorId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Inherited Policy Vendor",
+    );
+    const inheritedVendor = await readVendorById(ctx.db, vendorId);
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({
+        spendingProfile: "single_category",
+        defaultSpendingCategoryId: catEntityId,
+      })
+      .where(eq(vendor.id, vendorId));
+
+    // Purchase and Expense leave spendingCategoryId unset so both inherit via Vendor.
+    const pur = await createRepoEntity(ctx, "purchase", {
+      vendorId: inheritedVendor.id,
+      defaultProjectId: projectA.id,
+      itemizationExpectation: "required",
+      date: "2026-03-07",
+      orderId: "SYN-VEND-POL-1",
+      statedTotal: 30,
+    });
+    const exp = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Inherited Unlinked Principal",
+        date: "2026-03-07",
+        cost: 30,
+        purchaseId: pur.output.id,
+        projectId: projectA.id,
+        productId: null,
+      }),
+    );
+    await drainStoredDerived(ctx.db);
+
+    const purchaseGaps = async (mode: "live" | "stored") =>
+      (await loadDataQualities(ctx.db, "purchase", [pur.entityId], mode))
+        .get(pur.entityId)
+        ?.gaps.map((g) => g.check) ?? [];
+    const expenseGaps = async (mode: "live" | "stored") =>
+      (await loadDataQualities(ctx.db, "expense", [exp.entityId], mode))
+        .get(exp.entityId)
+        ?.gaps.map((g) => g.check) ?? [];
+
+    expect(await purchaseGaps("live")).toContain("purchase_itemization");
+    expect(await purchaseGaps("stored")).toContain("purchase_itemization");
+    expect(await expenseGaps("live")).toContain("expense_product_resolution");
+    expect(await expenseGaps("stored")).toContain("expense_product_resolution");
+
+    await executeEntityAs(req, "update", {
+      entity: "spendingCategory",
+      id: catCode,
+      data: { productExpectation: "not_expected" },
+    });
+
+    // Before drain: both Purchase and Expense are immediately stale and clear their gaps live.
+    expect(await isDirty("purchase")).toBe(true);
+    expect(await isDirty("expense")).toBe(true);
+    expect(await purchaseGaps("live")).not.toContain("purchase_itemization");
+    expect(await expenseGaps("live")).not.toContain(
+      "expense_product_resolution",
+    );
+
+    // After incremental drain: both Purchase and Expense stored QualitySnapshots converge.
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await isDirty("purchase")).toBe(false);
+    expect(await isDirty("expense")).toBe(false);
+    expect(await purchaseGaps("stored")).not.toContain("purchase_itemization");
+    expect(await expenseGaps("stored")).not.toContain(
+      "expense_product_resolution",
     );
   });
 });

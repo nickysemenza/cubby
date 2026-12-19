@@ -1726,9 +1726,16 @@ Rules:
           table: "SpendingCategory",
           match: { id: "id" },
           columns: ["deletedAt", "productExpectation"],
-          path: [
-            { table: "Purchase", from: "spendingCategoryId", to: "id" },
-            { table: "Expense", from: "purchaseId", to: "id" },
+          paths: [
+            [
+              { table: "Purchase", from: "spendingCategoryId", to: "id" },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
+            [
+              { table: "Vendor", from: "defaultSpendingCategoryId", to: "id" },
+              { table: "Purchase", from: "vendorId", to: "id" },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
           ],
         },
         {
