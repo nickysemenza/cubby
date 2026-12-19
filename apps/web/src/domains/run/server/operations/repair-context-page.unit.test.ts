@@ -1,3 +1,4 @@
+import { purchaseShortcode } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import { accountIndex } from "~/domains/retailer-capture/server/policy/repair-account-index";
@@ -153,6 +154,13 @@ describe("repair evidence continuation", () => {
           (_, i) =>
             "https://store.example/orders/" + i + "/" + "a".repeat(1750),
         ),
+        unassignedBookings: [
+          {
+            purchaseShortcode: purchaseShortcode.parse("PUR-ABCD"),
+            purchaseDate: "2026-02-01",
+            postedUsd: 27,
+          },
+        ],
         knownOrderIds: ["SYN-1234"],
         nextAfterPurchase: order.shortcode,
         purchases: [order],
@@ -226,6 +234,7 @@ describe("repair evidence continuation", () => {
     ).rejects.toThrow("The evidence changed");
     const rows = [];
     const destinations = [];
+    const bookings = [];
     let page = first;
     for (let i = 0; i < 24; i++) {
       const text = JSON.stringify(page);
@@ -233,6 +242,7 @@ describe("repair evidence continuation", () => {
       expect(new TextEncoder().encode(text).length).toBeLessThan(256 * 1024);
       expect(page.vendorAccount?.nextAfterPurchase).toBe(order.shortcode);
       destinations.push(...page.vendorAccount!.savedOrderUrls);
+      bookings.push(...(page.vendorAccount!.unassignedBookings ?? []));
       rows.push(...(page.vendorAccount?.purchases ?? []));
       if (!page.nextEvidence) break;
       page = await repairContextPage(input, page.nextEvidence);
@@ -240,6 +250,7 @@ describe("repair evidence continuation", () => {
     expect(page.nextEvidence).toBeUndefined();
     expect(page.nextSelection).toEqual({ afterPurchase: order.shortcode });
     expect(destinations).toEqual(input.vendorAccount.savedOrderUrls);
+    expect(bookings).toEqual(input.vendorAccount.unassignedBookings);
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);
     expect(

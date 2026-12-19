@@ -1377,6 +1377,7 @@ export async function reportBrowserCommandResult(
           loaded.input.allowedOrigins,
           settings,
         ),
+        ...(input.captureMs && { captureMs: input.captureMs }),
         // The last claim stamps updatedAt. Use server clocks so a device
         // clock offset cannot shift time between pickup and execution.
         pickupMs:

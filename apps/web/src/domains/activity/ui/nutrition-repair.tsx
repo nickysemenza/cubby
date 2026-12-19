@@ -75,14 +75,20 @@ function HighlightedTitleSnippet({
   pkg?: { value: number; unit: "oz" | "lb" | "g" | "kg" };
 }) {
   const parts = pkg ? highlightPackageUnitInTitle(title, pkg) : null;
-  if (!parts) return <span>“{title}”</span>;
+  if (!parts) {
+    return (
+      <span>
+        “<ShortcodeProse>{title}</ShortcodeProse>”
+      </span>
+    );
+  }
   return (
     <span>
-      “{parts.before}
+      “<ShortcodeProse>{parts.before}</ShortcodeProse>
       <mark className="rounded bg-warning-surface px-1 py-0.25 font-mono text-[11px] font-semibold text-warning-ink">
         {parts.match}
       </mark>
-      {parts.after}”
+      <ShortcodeProse>{parts.after}</ShortcodeProse>”
     </span>
   );
 }
@@ -161,25 +167,25 @@ function ProductSourceCell({ row }: { row: ProductRowModel }) {
         </p>
       ) : null}
       {parsed.quotedTitle ? (
-        <p className="text-xs break-words text-muted-foreground">
+        <div className="text-xs break-words text-muted-foreground">
           From title:{" "}
           <HighlightedTitleSnippet
             title={parsed.quotedTitle}
             pkg={change.packageAmount}
           />
           {parsed.verifyNetWeight ? " · Verify single-package net weight." : ""}
-        </p>
+        </div>
       ) : null}
       {filteredNotes.length > 0 ? (
-        <p className="text-xs break-words text-muted-foreground">
+        <div className="text-xs break-words text-muted-foreground">
           <ShortcodeProse>{filteredNotes.join(" · ")}</ShortcodeProse>
-        </p>
+        </div>
       ) : null}
       {change.label?.source?.startsWith("Package label ") &&
       change.label.source !== change.source ? (
-        <p className="text-xs break-words text-muted-foreground">
+        <div className="text-xs break-words text-muted-foreground">
           <ShortcodeProse>{change.label.source}</ShortcodeProse>
-        </p>
+        </div>
       ) : null}
     </div>
   );
@@ -436,7 +442,6 @@ export function NutritionRepair({
       {
         id: "include",
         header: "",
-        width: "36px",
         headClassName: "w-9 px-2.5",
         cellClassName: "w-9 px-2.5 align-top",
         cell: (row) => (
@@ -455,13 +460,13 @@ export function NutritionRepair({
       {
         id: "product",
         header: "Product & source",
-        cellClassName: "align-top",
+        cellClassName: "whitespace-normal break-words align-top",
         cell: (row) => <ProductSourceCell row={row} />,
       },
       {
         id: "change",
         header: "Proposed change",
-        cellClassName: "align-top",
+        cellClassName: "whitespace-normal break-words align-top",
         cell: (row) => <ProposedChangeCell row={row} />,
       },
     ];
@@ -469,7 +474,7 @@ export function NutritionRepair({
       cols.push({
         id: "impact",
         header: "Nutrition impact",
-        cellClassName: "align-top",
+        cellClassName: "whitespace-normal break-words align-top",
         cell: (row) => (
           <NutritionImpactCell
             row={row}
@@ -545,7 +550,12 @@ export function NutritionRepair({
 
   const { before, after } = data.coverage;
   const multiProduct = data.products.length > 1;
-  const allSelected = chosen.length === data.products.length;
+  const bulkSelectableIds = data.products
+    .filter((p) => !p.deliberateSelection)
+    .map((p) => p.id);
+  const allBulkSelected =
+    bulkSelectableIds.length > 0 &&
+    bulkSelectableIds.every((id) => chosenSet.has(id));
 
   return (
     <Stack gap="sm" className="text-sm">
@@ -642,14 +652,18 @@ export function NutritionRepair({
           </span>
           {multiProduct ? (
             <div className="flex items-center gap-1">
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={busy || allSelected}
-                onClick={() => setSelected(data.products.map((p) => p.id))}
-              >
-                Select all
-              </Button>
+              {bulkSelectableIds.length > 0 ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy || allBulkSelected}
+                  onClick={() =>
+                    setSelected([...new Set([...chosen, ...bulkSelectableIds])])
+                  }
+                >
+                  Select all
+                </Button>
+              ) : null}
               <Button
                 size="xs"
                 variant="ghost"

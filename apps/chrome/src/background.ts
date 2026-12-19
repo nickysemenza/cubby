@@ -838,7 +838,10 @@ async function detect(tabId: number): Promise<Detected | null> {
     ? bundle.compactText.replace(/\s+/gu, " ").trim().slice(0, 600)
     : "";
   const visibleOrderIds =
-    !multiRecord && inspection.kind === "order_list"
+    inspection.kind === "order_list" &&
+    (!multiRecord ||
+      (bundle.passiveContext?.orderGrid &&
+        inspection.visibleOrders.length >= 2))
       ? inspection.visibleOrders.map((row) => row.orderId).slice(0, 60)
       : [];
   return {

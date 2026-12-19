@@ -100,6 +100,7 @@ type BundlePassiveContext = {
   headings: string[];
   primaryOrderIds: string[];
   multiRecordView: boolean;
+  orderGrid?: boolean;
   coherentReceiptRegion: boolean;
   hasTransactionContext: boolean;
 };
@@ -631,7 +632,7 @@ export function compactPageBundle(limits: {
   };
 
   const BLOCK_SEPARATOR =
-    "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,header,footer,main,aside,a";
+    "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,[role='gridcell'],[role='cell'],[role='rowheader'],header,footer,main,aside,a";
 
   /**
    * An element's text without `PRIVATE` descendants; when `allowCollapsed` is
@@ -931,15 +932,25 @@ export function compactPageBundle(limits: {
         '[itemtype~="https://schema.org/Product"],[itemtype~="http://schema.org/Product"]',
       );
   };
-  // Reject opaque path segments before ranking, even on pagination links.
-  const linkPath = (url: URL) => {
+  // A store can pair a printed order number with an opaque detail key.
+  const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
+    const detailKey =
+      limits.orderLinkDomain &&
+      url.origin === location.origin &&
+      anchor.href === url.href &&
+      !url.search &&
+      pairedDetails.has(url.href)
+        ? /\/orders\/([a-f0-9]{32})$/iu.exec(url.pathname)?.[1]
+        : undefined;
     let index = !url.search;
-    for (const segment of url.pathname.split("/")) {
+    const segments = url.pathname.split("/");
+    for (const [i, segment] of segments.entries()) {
       const name = decodeStrict(segment)?.at(-1);
       if (
         name === undefined ||
         !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
-        secretValue(name)
+        (secretValue(name) &&
+          !(segment === detailKey && i === segments.length - 1))
       )
         return null;
       if (!/^[\p{L}-]*$/u.test(name)) index = false;
@@ -1062,7 +1073,7 @@ export function compactPageBundle(limits: {
       if (lostNonTrackingQueryParam(rawHref, href)) return "changedQuery";
       if (href === here) return "currentPage";
       if (navigation.has(href)) return "unranked";
-      const path = linkPath(parsed);
+      const path = linkPath(parsed, anchor);
       if (!path) return "unsafeUrl";
       const printed = clean(walkText(anchor, false, navigationVisible));
       const referenced =
@@ -2772,6 +2783,7 @@ export function compactPageBundle(limits: {
     const id = ORDER_DETAIL_PATH_ID.exec(url.pathname)?.[1] ?? "";
     if (
       id.length < 3 ||
+      /^[a-f0-9]{32}$/iu.test(id) ||
       !/\d/u.test(id) ||
       /^1Z[0-9A-Z]{16}$/iu.test(id) ||
       /^\d{20,}$/u.test(id) ||
@@ -2961,7 +2973,10 @@ export function compactPageBundle(limits: {
         ) {
           break;
         }
-        const rowText = sibling ? visibleRowText(row) : elementText(row);
+        const rowText =
+          sibling || row.matches("[role=row]")
+            ? visibleRowText(row)
+            : elementText(row);
         const labeled = labeledOrderIds(rowText);
         const ids =
           labeled.length > 0
@@ -3525,6 +3540,7 @@ export function compactPageBundle(limits: {
       headings: headings.slice(0, 12),
       primaryOrderIds,
       multiRecordView,
+      ...(!isInboxTitle && gridRows >= 5 ? { orderGrid: true } : {}),
       coherentReceiptRegion,
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
     };
