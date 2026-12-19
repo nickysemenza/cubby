@@ -1298,6 +1298,7 @@ export async function inspectUrlInBackground<
               guarded.tabId,
               documentId,
               href,
+              grantAllowsRead,
             );
             if (!archiveFile)
               return {
@@ -1944,36 +1945,23 @@ function buildObservedImages(
   rawImages: readonly string[],
   stagedKeys: readonly (string | null | undefined)[],
 ) {
-  const imageDims = new Map<string, { width: number; height: number }>();
-  for (const item of bundle.candidateImageDebug ?? []) {
-    const clean = bareUrl(item.url);
-    if (!clean) continue;
-    const w =
-      Number.isFinite(item.width) && item.width > 0
-        ? Math.round(item.width)
-        : 0;
-    const h =
-      Number.isFinite(item.height) && item.height > 0
-        ? Math.round(item.height)
-        : 0;
-    const prev = imageDims.get(clean);
-    if (!prev || w * h > prev.width * prev.height) {
-      imageDims.set(clean, { width: w, height: h });
-    }
-  }
   return rawImages
     .map((rawSrc, idx) => {
       const cleanSrc = bareUrl(rawSrc);
       if (!cleanSrc) return null;
-      const dims = imageDims.get(cleanSrc);
+      const dims =
+        bundle.candidateImageMetadata?.[
+          bundle.candidateImageUrls.indexOf(rawSrc)
+        ];
       return {
         ref: `i${idx + 1}`,
         src: cleanSrc,
         alt:
-          bundle.tableAssets?.find((asset) => asset.imageSrc === rawSrc)?.alt ??
+          bundle.tableAssets?.find((asset) => asset.imageSrc === rawSrc)?.alt ||
+          dims?.alt ||
           bundle.evidenceDoc?.images.find(
             (image) => bundle.evidenceImageSources?.[image.id] === rawSrc,
-          )?.alt ??
+          )?.alt ||
           "",
         width: dims?.width ?? 0,
         height: dims?.height ?? 0,

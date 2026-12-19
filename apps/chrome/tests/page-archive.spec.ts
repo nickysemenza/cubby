@@ -25,6 +25,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
                 p: unknown,
               ) => Promise<{
                 ok: boolean;
+                error?: string;
                 data: {
                   archive: { id: string; size: number };
                   chunk: string;
@@ -35,12 +36,25 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
           ).nativeCommand(command, payload),
         { command, payload },
       );
+    // Lose the first temporary file before its bytes are copied. A retry
+    // must still serialize the real rendered page in this same tab.
+    await harness.worker.evaluate(() => {
+      const capture = chrome.pageCapture.saveAsMHTML;
+      chrome.pageCapture.saveAsMHTML = (_details, callback) => {
+        chrome.pageCapture.saveAsMHTML = capture;
+        const missing = new Blob(["missing"]);
+        missing.arrayBuffer = async () => {
+          throw new DOMException("Temporary file gone", "NotFoundError");
+        };
+        callback(missing);
+      };
+    });
     const reply = await command("inspectUrl", {
       url,
       corpus: true,
       archive: true,
     });
-    expect(reply).toMatchObject({
+    expect(reply, reply.error).toMatchObject({
       ok: true,
       data: {
         archive: { size: expect.any(Number), images: { total: 1, loaded: 1 } },
@@ -51,7 +65,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
     const chunks: Buffer[] = [];
     while (offset < size) {
       const part = await command("archiveChunk", { id, offset });
-      expect(part).toMatchObject({ ok: true });
+      expect(part, part.error).toMatchObject({ ok: true });
       const { data } = part;
       const bytes = Buffer.from(data.chunk, "base64");
       expect(bytes.length).toBeGreaterThan(0);

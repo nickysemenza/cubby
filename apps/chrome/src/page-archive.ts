@@ -72,18 +72,40 @@ export async function savePageArchive(
   tabId: number,
   documentId: string,
   href: string,
+  allowed: Archive["allowed"],
 ) {
-  const [status] = await chrome.scripting.executeScript({
-    target: { tabId, documentIds: [documentId] },
-    func: settleImages,
-    args: [href],
+  // Only retry a missing temporary file. Pin every attempt to the same
+  // document and grant without reloading the page.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt && !(await allowed())) return null;
+    const [status] = await chrome.scripting.executeScript({
+      target: { tabId, documentIds: [documentId] },
+      func: settleImages,
+      args: [href],
+    });
+    if (status?.documentId !== documentId || !status.result) return null;
+    try {
+      const blob = await readArchive(tabId);
+      return blob ? { blob, images: status.result } : null;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "NotFoundError"))
+        throw error;
+    }
+  }
+  return null;
+}
+
+function readArchive(tabId: number) {
+  // Start reading inside Chrome's callback. By the time a promise resumes,
+  // the temporary MHTML file can already be gone.
+  return new Promise<Blob | null>((resolve) => {
+    chrome.pageCapture.saveAsMHTML({ tabId }, (file) => {
+      if (chrome.runtime.lastError || !file?.size) return resolve(null);
+      resolve(
+        file.arrayBuffer().then((bytes) => {
+          return bytes.byteLength === file.size ? new Blob([bytes]) : null;
+        }),
+      );
+    });
   });
-  if (status?.documentId !== documentId || !status.result) return null;
-  const blob = await chrome.pageCapture.saveAsMHTML({ tabId });
-  if (!blob?.size) return null;
-  // Read Chrome's temporary file before the inspection tab closes. Later
-  // native messages must not depend on the lifetime of its file handle.
-  const bytes = await blob.arrayBuffer();
-  if (bytes.byteLength !== blob.size) return null;
-  return { blob: new Blob([bytes]), images: status.result };
 }

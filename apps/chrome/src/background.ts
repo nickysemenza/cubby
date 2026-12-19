@@ -931,21 +931,20 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     })
     .join("\n")
     .slice(0, 6_000);
-  const rawImages =
-    bundle.candidateImageDebug && bundle.candidateImageDebug.length
-      ? bundle.candidateImageDebug
-      : bundle.candidateImageUrls.slice(0, 6).map((url) => ({
-          url,
-          width: 0,
-          height: 0,
-          source: "candidate",
-        }));
-  const images = rawImages
-    .map((img) => {
-      const safe = bareUrl(img.url);
-      return safe ? { ...img, url: safe } : null;
-    })
-    .filter((img): img is NonNullable<typeof img> => img !== null);
+  const images = bundle.candidateImageUrls.slice(0, 6).flatMap((raw, index) => {
+    const url = bareUrl(raw);
+    const meta = bundle.candidateImageMetadata?.[index];
+    return url
+      ? [
+          {
+            url,
+            width: meta?.width ?? 0,
+            height: meta?.height ?? 0,
+            source: meta?.source ?? "candidate",
+          },
+        ]
+      : [];
+  });
   return {
     ...evidenceAccess,
     title: bundle.title,
