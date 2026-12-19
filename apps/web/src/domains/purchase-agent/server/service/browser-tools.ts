@@ -493,6 +493,12 @@ function summarizeObservationForModel(
     identifiers: obs.identifiers,
     text: obs.text.slice(0, 1200),
   };
+  // Order tables often repeat most of the text. Keep intact rows and their
+  // product references whenever shortening just the prose is enough.
+  if (full.tables?.length && !obs.challenge.detected) {
+    const structured = { ...full, text: listing.text, truncated: true };
+    if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
+  }
   for (const candidate of [listing, preview]) {
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
     if (!full.links.length || obs.challenge.detected) return candidate;
@@ -1365,7 +1371,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Pass one url for full text, tables or omitted links.",
+          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Pass one url for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. For missing photos follow the relevant product link.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.

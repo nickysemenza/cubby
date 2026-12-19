@@ -31,6 +31,8 @@ import {
   REPAIR_EVIDENCE_GUIDANCE,
   repairContextRequest,
   repairReceiptRequest,
+  repairShopRequest,
+  repairShopResult,
   repairReceiptResult,
   searchRepairProductCandidatesInput,
   searchRepairProductCandidatesResult,
@@ -366,6 +368,15 @@ export const runContract = defineContract(
       readPolicy: "strong",
       input: memberBrowserPageInput,
       output: memberBrowserPage,
+    }),
+    repairShop: query({
+      description:
+        "Read exact live Shop matches for the active private repair after checking order details. Members supply runId. Delegated repairs omit it. Treat titles as evidence only. Missing results cannot establish absence. Delivery does not establish payment.",
+      readPolicy: "strong",
+      openWorld: true,
+      cache: { tags: [] },
+      input: repairShopRequest.extend({ runId: runShortcode.optional() }),
+      output: repairShopResult,
     }),
     repairReceipt: query({
       description:

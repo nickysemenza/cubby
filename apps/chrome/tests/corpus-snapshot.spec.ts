@@ -99,3 +99,165 @@ test("corpus refuses route drift and oversized encoded HTML without returning a 
   });
   expect(await read(page, url, 190)).toEqual({ error: "oversize" });
 });
+
+const imageFixture = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80">
+  <rect width="320" height="80" fill="teal"/>
+</svg>`;
+
+test("corpus preserves product markup and thumbnails only loaded origin-clean images", async ({
+  page,
+}) => {
+  const requests: string[] = [];
+  await page.route("**/*", (route) => {
+    const request = new URL(route.request().url());
+    requests.push(request.href);
+    if (request.pathname.endsWith(".svg"))
+      return route.fulfill({
+        contentType: "image/svg+xml",
+        body: imageFixture,
+        headers:
+          request.pathname === "/cors.svg"
+            ? { "access-control-allow-origin": "*" }
+            : {},
+      });
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html>
+        <table><tbody><tr>
+          <td data-label='Item &amp; part'>
+            <img src="https://cdn.example/tainted.svg?token=FIXTURE_TAINT_SECRET" alt="Packaging">
+            <a href="/products/kettle?token=FIXTURE_PRODUCT_SECRET"><img id="product" loading="lazy"
+              src="/kettle.svg?sig=FIXTURE_IMAGE_QUERY_SECRET#fragment" width="120" height="30"
+              alt='Kettle &amp; "lid" token=FIXTURE_ALT_SECRET'></a>
+            <img alt="Swatch" src="https://cdn.example/placeholder.svg" crossorigin="anonymous"
+              srcset="https://cdn.example/cors.svg?key=FIXTURE_SRCSET_SECRET 1x">
+            <img alt="Credential URL" src="https://member:FIXTURE_USERINFO_SECRET@cdn.example/item.svg">
+            <img alt="Credential route" src="https://cdn.example/token/FIXTURE_PATH_SECRET.svg">
+            <img alt="Hidden image" hidden src="/hidden.svg">
+            <img alt="Unloaded" loading="lazy" width="10" height="10" style="position:absolute;top:100000px" src="/unloaded.svg">
+          </td>
+          <td data-label="token=FIXTURE_LABEL_SECRET">
+            <time datetime="2026-12-19T14:10:00-08:00">Dec 19</time>
+            <time datetime="FIXTURE_DATETIME_SECRET">Shipping</time>
+            <select name="options[Color]">
+              <option selected>Red</option>
+              <option value="FIXTURE_VALUE_SECRET" label="Blue &amp; white">Internal label</option>
+            </select>
+          </td>
+        </tr></tbody></table>`,
+    });
+  });
+  await page.goto(url);
+  await page
+    .locator("#product")
+    .evaluate((image: HTMLImageElement) => image.decode());
+  await page
+    .locator('img[alt="Swatch"]')
+    .evaluate((image: HTMLImageElement) => image.decode());
+  await page.locator("select").evaluate((select: HTMLSelectElement) => {
+    select.selectedIndex = 1;
+  });
+  const before = [...requests];
+  const result = await read(page);
+  expect(requests).toEqual(before);
+  expect(requests.some((request) => request.endsWith("/unloaded.svg"))).toBe(
+    false,
+  );
+  if ("error" in result) throw new Error(result.error);
+  expect(result.html).toContain('<td data-label="Item &amp; part">');
+  expect(result.html).toContain(
+    '<time datetime="2026-12-19T14:10:00-08:00">Dec 19</time>',
+  );
+  expect(result.html).toContain("<time>Shipping</time>");
+  expect(result.html).toContain(
+    '<select aria-label="options[Color]"><option selected>Blue &amp; white</option></select>',
+  );
+  expect(result.html).toContain(
+    '<img alt="Packaging" src="https://cdn.example/tainted.svg" width="320" height="80">',
+  );
+  expect(result.html).toContain(
+    '<img alt="Unloaded" src="https://shop.example/unloaded.svg" width="10" height="10">',
+  );
+  expect(result.html).toContain('<img alt="Credential URL">');
+  expect(result.html).toMatch(
+    /<img alt="Credential route"(?: width="320" height="80")?>/u,
+  );
+  expect(result.html).not.toContain("Hidden image");
+  expect(result.html).not.toMatch(/FIXTURE_[A-Z_]+_SECRET|\bsrcset=/u);
+  expect(result.html).toMatch(
+    /<a href="https:\/\/shop\.example\/products\/kettle"><img alt="Kettle &amp; &quot;lid&quot; \[redacted\]" src="https:\/\/shop\.example\/kettle\.svg" width="120" height="30" data-cubby-thumbnail="data:image\/jpeg;base64,[^"]+"><\/a>/u,
+  );
+  expect(result.html).toContain(
+    '<img alt="Swatch" src="https://cdn.example/cors.svg" width="320" height="80" data-cubby-thumbnail=',
+  );
+  const thumbnails = [
+    ...result.html.matchAll(
+      /data-cubby-thumbnail="(data:image\/jpeg;base64,[^"]+)"/gu,
+    ),
+  ];
+  expect(thumbnails).toHaveLength(2);
+  for (const [, data] of thumbnails) {
+    expect(
+      await page.evaluate(async (src) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      }, data!),
+    ).toEqual([160, 40]);
+  }
+
+  const markupOnly = result.html.replace(/ data-cubby-thumbnail="[^"]+"/gu, "");
+  const wireBytes =
+    Buffer.byteLength(
+      JSON.stringify(markupOnly).replace(/[<>&\u2028\u2029]/gu, "______"),
+    ) - 2;
+  expect(await read(page, url, wireBytes)).toEqual({ html: markupOnly });
+});
+
+test("corpus caps aggregate thumbnail wire bytes while retaining later order text", async ({
+  page,
+}) => {
+  // A deterministic noise raster makes each encoded thumbnail large enough
+  // to hit the aggregate budget before reaching the candidate cap.
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 160;
+    const context = canvas.getContext("2d")!;
+    const pixels = context.createImageData(160, 160);
+    let seed = 42;
+    for (let index = 0; index < pixels.data.length; index += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      pixels.data[index] = seed >>> 24;
+      pixels.data[index + 1] = (seed >>> 16) & 255;
+      pixels.data[index + 2] = (seed >>> 8) & 255;
+      pixels.data[index + 3] = 255;
+    }
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await page.route("**/*", (route) =>
+    route.request().url().endsWith("/texture.png")
+      ? route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(png!, "base64"),
+        })
+      : route.fulfill({
+          contentType: "text/html",
+          body: `${'<img src="/texture.png">'.repeat(64)}<p>Order total</p>`,
+        }),
+  );
+  await page.goto(url);
+  const result = await read(page);
+  if ("error" in result) throw new Error(result.error);
+  const attrs = result.html.match(/ data-cubby-thumbnail="[^"]+"/gu) ?? [];
+  expect(attrs.length).toBeGreaterThan(0);
+  expect(attrs.length).toBeLessThan(64);
+  const wireBytes = Buffer.byteLength(attrs.join("")) + attrs.length * 2;
+  expect(wireBytes).toBeLessThanOrEqual(128 * 1024);
+  expect(wireBytes + Buffer.byteLength(attrs[0]!) + 2).toBeGreaterThan(
+    128 * 1024,
+  );
+  expect(result.html.match(/<img /gu)).toHaveLength(64);
+  expect(result.html).toContain("<p>Order total</p>");
+});

@@ -83,6 +83,17 @@ const browserCommandImage = z.object({
 export type BrowserCommandImage = z.infer<typeof browserCommandImage>;
 
 const browserCommandTable = z.object({
+  /** Zero-based rendered row. References are local to this observation. */
+  rowAssets: z
+    .array(
+      z.object({
+        row: z.int().min(0).max(59),
+        linkRefs: z.array(z.string().max(32)).max(8),
+        imageRef: z.string().max(32).optional(),
+      }),
+    )
+    .max(60)
+    .optional(),
   caption: z.string().max(200).optional(),
   rows: z.array(z.array(z.string().max(400)).max(20)).max(60),
 });

@@ -16,7 +16,10 @@ import {
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
-import { loadActivePurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-command-lifecycle";
+import {
+  loadActivePurchaseRepairRun,
+  isOriginAllowedForRun,
+} from "~/domains/retailer-capture/server/operations/browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
   readInitialBrowserPage,
@@ -33,6 +36,8 @@ import {
   repairReceiptSource,
   readRepairReceipt,
 } from "~/domains/retailer-capture/server/repo/repair-receipt";
+import { repairShopScope } from "~/domains/retailer-capture/server/repo/repair-shop";
+import { readMemberSettings } from "~/domains/retailer-capture/server/repo/settings";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -71,6 +76,8 @@ import {
   resolvePurchaseImportTarget,
 } from "~/domains/run/server/repo/run-target";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
+import { searchRepairShop } from "~/domains/shop/server/operations/repair-shop";
+import { repairShopMatches } from "~/domains/shop/server/policy/repair-matches";
 import { memberRecordStillOwed } from "~/domains/work/server/service/member-record-work";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
 import {
@@ -343,6 +350,58 @@ export const runHandlers = implementOperationDomain(runContract, {
     return withPrivateRepair(context, input.runId, (tx, id, dispatch) =>
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
+  },
+  repairShop: async (context, { runId }) => {
+    const scope = () =>
+      withPrivateRepair(context, runId, async (tx, id, dispatch) => {
+        const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
+        if (!dispatch || !active || active.input.targetKind === "product")
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "An active private order repair is required.",
+          );
+        const settings = await readMemberSettings(tx, active.member);
+        return repairShopScope(
+          tx,
+          active.member,
+          active.input,
+          id,
+          dispatch,
+          (host) =>
+            isOriginAllowedForRun(host, active.input.allowedOrigins, settings),
+        );
+      });
+    const initial = await scope();
+    if (!initial) return { status: "no_scope" as const, orders: [] };
+    // Release the Run lock during the provider request. Match against fresh evidence.
+    const result = await searchRepairShop(initial.partyId, initial.query);
+    const current = await scope();
+    if (
+      !current ||
+      current.partyId !== initial.partyId ||
+      current.dispatch !== initial.dispatch ||
+      current.query !== initial.query
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The private repair changed during the Shop read.",
+      );
+    if (!result) return { status: "unavailable" as const, orders: [] };
+    const orders = repairShopMatches(result.orders ?? [], current);
+    const page = result.pagination;
+    const complete =
+      page &&
+      typeof page === "object" &&
+      !Array.isArray(page) &&
+      page.has_next_page === false;
+    return {
+      status: !complete
+        ? ("partial" as const)
+        : orders.length
+          ? ("matched" as const)
+          : ("no_match" as const),
+      orders,
+    };
   },
   repairReceipt: async (context, { runId, ...request }) =>
     readRepairReceipt(request, () =>

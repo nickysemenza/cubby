@@ -67,7 +67,7 @@ describe("agent tool catalog", () => {
       expect(actions("run_read", purpose)).not.toContain("browser_page");
       for (const tool of purchaseAgentToolCatalog(purpose)) {
         expect(tool.description).not.toMatch(
-          /^- (mail_search|classify_mail|commit_group|repair_products|repair_receipt|repair_context|browser_page):/m,
+          /^- (mail_search|classify_mail|commit_group|repair_products|repair_shop|repair_receipt|repair_context|browser_page):/m,
         );
       }
     }
@@ -142,11 +142,15 @@ describe("agent tool catalog", () => {
     expect(tools[0]?.description).toContain("- repair_context:");
     expect(tools[0]?.description).toContain("- repair_products:");
     expect(tools[0]?.description).toContain("- repair_receipt:");
+    expect(tools[0]?.description).toContain("- repair_shop:");
     for (const purpose of [
       "purchase_repair",
       "mail_import",
       "photo_inventory",
     ] as const) {
+      expect(
+        scriptActionDisposition("mcp__cubby__run_read", "repair_shop", purpose),
+      ).toBe(purpose === "purchase_repair" ? "read" : "refused");
       expect(
         scriptActionDisposition(
           "mcp__cubby__run_read",

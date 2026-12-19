@@ -162,6 +162,13 @@ export type PageBundle = {
   kind: BundleKind;
   compactText: string;
   tables: BundleTable[];
+  tableAssets?: {
+    table: number;
+    row: number;
+    hrefs: string[];
+    imageSrc?: string;
+    alt?: string;
+  }[];
   jsonLd: unknown[];
   labelEvidenceComplete?: boolean;
   openGraph: Record<string, string>;
@@ -848,23 +855,67 @@ export function compactPageBundle(limits: {
     return lines.join("\n");
   };
 
+  const tableAssets: NonNullable<PageBundle["tableAssets"]> = [];
   const readTables = (): BundleTable[] => {
     const tables: BundleTable[] = [];
     for (const table of document.querySelectorAll("table")) {
       if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
         continue;
       const rows: string[][] = [];
-      for (const row of table.querySelectorAll("tr")) {
+      for (const row of table.rows) {
         if (rows.length >= 40) break;
-        const cells = [...row.querySelectorAll("th,td")]
-          .slice(0, 8)
-          .map((cell) =>
-            cell.closest(PRIVATE) ? "" : clean(walkText(cell)).slice(0, 200),
-          );
-        if (cells.some(Boolean)) rows.push(cells);
+        if (!visible(row)) continue;
+        // Responsive tables can interleave hidden copies of each column.
+        // Keep genuinely blank cells in place. Nested rows belong to their own table.
+        const cells = [...row.cells]
+          .filter(visible)
+          .slice(0, 20)
+          .map((cell) => sliceSafe(clean(walkText(cell)), 400));
+        if (!cells.some(Boolean)) continue;
+        const hrefs = new Set<string>();
+        for (const anchor of row.querySelectorAll<HTMLAnchorElement>(
+          "a[href]",
+        )) {
+          if (
+            anchor.closest("tr") !== row ||
+            !navigationVisible(anchor) ||
+            inactiveLink(anchor)
+          )
+            continue;
+          const raw = anchor.getAttribute("href");
+          const href = safeUrl(raw);
+          if (
+            raw &&
+            href &&
+            !lostNonTrackingQueryParam(raw, href) &&
+            links.some((link) => link.href === href)
+          )
+            hrefs.add(href);
+          if (hrefs.size === 8) break;
+        }
+        const imageSrc = row.querySelector("table")
+          ? undefined
+          : lineImage(row);
+        if (hrefs.size || imageSrc) {
+          const image = imageSrc
+            ? [...row.querySelectorAll("img")].find(
+                (img) =>
+                  visible(img) && (img.currentSrc || img.src) === imageSrc,
+              )
+            : undefined;
+          tableAssets.push({
+            table: tables.length,
+            row: rows.length,
+            hrefs: [...hrefs],
+            ...(imageSrc
+              ? { imageSrc, alt: sliceSafe(clean(image?.alt), 300) }
+              : {}),
+          });
+        }
+        rows.push(cells);
       }
       const caption = table.caption
-        ? clean(walkText(table.caption)).slice(0, 300)
+        ? sliceSafe(clean(walkText(table.caption)), 200)
         : "";
       if (rows.length) tables.push({ ...(caption ? { caption } : {}), rows });
     }
@@ -1020,6 +1071,9 @@ export function compactPageBundle(limits: {
         name === undefined ||
         !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
         (secretValue(name) &&
+          // A readable path slug may be long in aggregate. Keep opaque
+          // segments and query values subject to the original limit.
+          !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}(?:-\d{1,3})?$/u.test(name) &&
           !(segment === detailKey && i === segments.length - 1))
       )
         return null;
@@ -3835,6 +3889,7 @@ export function compactPageBundle(limits: {
     kind: pageKind,
     compactText,
     tables: mode === "evidence" ? readTables() : [],
+    ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,
     labelEvidenceComplete,
     openGraph,

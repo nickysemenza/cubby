@@ -64,6 +64,7 @@ import {
   syncCommandDoorbell,
 } from "./command-doorbell.ts";
 import { waitForStableDom } from "./compact-bundle.ts";
+import { archiveChunk } from "./page-archive.ts";
 import { MAX_NATIVE_FRAME_BYTES } from "./corpus-snapshot.ts";
 import {
   carrierEligibility,
@@ -1075,6 +1076,7 @@ async function handleBridgeLocalInspect(
     url,
     inspectDebug,
     data["corpus"] === true,
+    data["archive"] === true,
   );
   return result.ok
     ? { ok: true, data: result }
@@ -1227,6 +1229,12 @@ async function handleBridgeCommand(
       return bridgeCaptureUrl(data);
     }
 
+    case "archiveChunk": {
+      const chunk = senderOrigin === null ? await archiveChunk(data) : null;
+      return chunk
+        ? { ok: true, data: chunk }
+        : { ok: false, error: "Archive unavailable." };
+    }
     case "inspectChecks":
       return inspectChecks(senderOrigin);
 

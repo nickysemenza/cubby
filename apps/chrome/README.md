@@ -374,3 +374,19 @@ ID for a new observation. For offline comparisons, use the observation as
 input and keep expected results separate until scoring. The viewer displays
 HTML as text. Keep page content, URLs and reference data out of source control
 in this project.
+
+Search for `html` to find cases with rendered markup. Captured tables keep
+visible cells in order, including empty cells. Row numbers in `rowAssets`
+start at zero and refer to the links and images in that observation. Optional
+`thumbnails` map image references to embedded JPEG data URLs. The viewer
+does not contact stores to load images. An order may link to a product
+without displaying its photo. Capture the product page separately in that case.
+
+For offline testing with loaded resources, run
+`node apps/chrome/native-host/archive.mjs https://shop.example/orders /private/path/example.mhtml`
+with a new path outside the checkout. Chrome saves the rendered page after
+a bounded wait for lazy images. Check the returned loaded and total counts.
+Content behind interactions or outside a virtualized list can still be absent.
+This local archive may contain private data, embedded frames and signed URLs.
+Keep it private and out of the corpus viewer. Use the simplified HTML and
+reviewed thumbnails for shared development cases. Safari lacks this export.
