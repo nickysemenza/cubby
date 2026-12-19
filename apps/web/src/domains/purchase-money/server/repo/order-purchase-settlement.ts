@@ -8,7 +8,6 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
-import { isForeignCurrency } from "~/domains/purchase-money/server/policy/order-match";
 import { verifyDeletedPurchaseReimport } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import {
   orderEventKey,
@@ -214,7 +213,6 @@ export async function commitOrderEvidence(
   const explicitReceiptObservations = new Set(
     input.explicitReceiptObservationIds,
   );
-  const observationById = new Map(observations.map((row) => [row.id, row]));
   const capturedAccountInputs = outcomes.flatMap((row) =>
     row.status === "settled" &&
     row.purchaseId &&
@@ -227,21 +225,6 @@ export async function commitOrderEvidence(
       outcomes.flatMap((row) =>
         row.purchaseId ? [parseEntityId("purchase", row.purchaseId)] : [],
       ),
-    ),
-  ];
-  const maybeForeignPurchaseIds = [
-    ...new Set(
-      outcomes.flatMap((row) => {
-        if (!row.purchaseId) return [];
-        const observation = observationById.get(row.observationId);
-        if (
-          row.result.kind === "created_from_order" &&
-          observation &&
-          !isForeignCurrency(observation.extraction.candidate?.currency)
-        )
-          return [];
-        return [parseEntityId("purchase", row.purchaseId)];
-      }),
     ),
   ];
   const [, capturedAccounts, createdExpenses, foreignOrders] =
@@ -279,13 +262,13 @@ export async function commitOrderEvidence(
               ),
             )
         : Promise.resolve([]),
-      maybeForeignPurchaseIds.length > 0
+      settledPurchaseIds.length > 0
         ? getDb(database)
             .selectDistinct({ id: purchase.id })
             .from(purchase)
             .where(
               and(
-                inArray(purchase.id, maybeForeignPurchaseIds),
+                inArray(purchase.id, settledPurchaseIds),
                 isNotNull(purchase.sourceCurrency),
                 notDeleted(purchase),
               ),

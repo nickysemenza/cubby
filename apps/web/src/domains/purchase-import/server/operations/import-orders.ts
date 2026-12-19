@@ -164,10 +164,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
-import {
-  checkPiWriteScope,
-  hasPiWriteScope,
-} from "~/server/db/pi-write-context";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   expense,
   importPreparedLine,
@@ -2170,6 +2167,14 @@ async function commitInRun(
           "RUN_CONTROL_REFUSED",
           `Purchase import run is fenced in ${scope.status}`,
         );
+      // Enforce Pi write-scope precedence before any mail-source, R2, AI or Gmail
+      // profile read while overlapping the read-only preparation load behind it.
+      const [, preTxStored] = await Promise.all([
+        checkPiWriteScope(db),
+        loadPreparationOrEmpty(db, scope.runId, input.prepareOperationId),
+      ]);
+      if (preTxStored.length === 0)
+        throw new Error("Prepared import was not found");
       const preparedAttachments = new Map<
         string,
         PreparedMailAttachmentDecisions
@@ -2179,12 +2184,6 @@ async function commitInRun(
       const purchaserMailboxes = new Set<string>();
       const preTxMail = new Map<string, RetainedMail | null>();
       const preTxUniqueMails = new Map<string, RetainedMail>();
-      const preTxStored = await loadPreparationOrEmpty(
-        db,
-        scope.runId,
-        input.prepareOperationId,
-      );
-      let deferredSourceError: unknown = null;
       for (const { order } of preTxStored) {
         const source = {
           kind: importSourceKind.parse(order.sourceKind),
@@ -2193,31 +2192,20 @@ async function commitInRun(
         };
         const key = mailSourceCacheKey(source, order.evidenceChecksum);
         if (preTxMail.has(key)) continue;
-        try {
-          const mail = await retainedMailSource(
-            db,
-            scope,
-            source,
-            order.evidenceChecksum,
-          );
-          preTxMail.set(key, mail);
-          if (mail && !preTxUniqueMails.has(mail.id)) {
-            preTxUniqueMails.set(mail.id, mail);
-            purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
-            purchaserMailboxes.add(mail.mailboxId);
-          }
-        } catch (error) {
-          if (hasPiWriteScope() && error instanceof ImportSourceUnavailable) {
-            // Defer source refusal until after the authoritative in-TX Pi write scope check.
-            deferredSourceError = error;
-            break;
-          }
-          throw error;
+        const mail = await retainedMailSource(
+          db,
+          scope,
+          source,
+          order.evidenceChecksum,
+        );
+        preTxMail.set(key, mail);
+        if (mail && !preTxUniqueMails.has(mail.id)) {
+          preTxUniqueMails.set(mail.id, mail);
+          purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
+          purchaserMailboxes.add(mail.mailboxId);
         }
       }
-      const uniqueMails = deferredSourceError
-        ? []
-        : [...preTxUniqueMails.values()];
+      const uniqueMails = [...preTxUniqueMails.values()];
       const ownerContextPromise: Promise<MailOwnerContext | null> =
         uniqueMails.length
           ? readMailOwnerEvidence(db, {
@@ -2245,12 +2233,6 @@ async function commitInRun(
           if (list) list.push(row);
           else rowsByMailId.set(row.orderMailId, [row]);
         }
-        const mailsNeedingReview = uniqueMails.filter((mail) =>
-          (rowsByMailId.get(mail.id) ?? []).some(
-            (attachment) => attachment.imageId || attachment.pendingObjectKey,
-          ),
-        );
-        if (mailsNeedingReview.length > 0) await checkPiWriteScope(db);
         for (const mail of uniqueMails) {
           const rows = rowsByMailId.get(mail.id) ?? [];
           const hasEligible = rows.some(

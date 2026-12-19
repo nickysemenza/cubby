@@ -15,6 +15,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { withPiWriteScope } from "~/server/db/pi-write-context";
 import { email as emailTable } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 
 import { startMailImport } from "../repo/mail-import-run";
 import {
@@ -229,37 +230,89 @@ describe("Wave P3-Speed replay invariants", () => {
     ]);
     // One R2 read pre-TX, reused under the TX fence without a second R2 fetch.
     expect(r2Get).toHaveBeenCalledTimes(1);
-    // Single authoritative in-TX Pi write scope check when no attachments need AI review.
-    expect(piScopeChecks).toHaveBeenCalledTimes(1);
+    // Pre-TX check runs before mail/Gmail reads; in-TX check re-verifies under the write lock.
+    expect(piScopeChecks).toHaveBeenCalledTimes(2);
 
-    // Concurrent status change to excluded still fails closed under the in-TX fence.
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ status: "excluded" })
-      .where(eq(emailTable.id, mail.emailId));
+    // Mutate Email.status to excluded *between* pre-TX preloading and in-TX verification
+    // so pre-TX preload succeeds (caching the mail) and the in-TX fence must reject it.
+    r2Get.mockClear();
+    let midCommitCalls = 0;
     await expect(
-      commitPurchaseImport(
-        ctx.db,
-        commitPurchaseImportInput.parse({
-          _runExecution: {
-            runId: started.runId,
-            operationId: "speed-commit-after-exclude",
-          },
-          prepareOperationId: prepared.operationId,
-          resolutions: [
-            {
-              stableOrderId: "speed-order-1",
-              stableLineId: "line-1",
-              resolution: { kind: "new" },
-            },
-          ],
-        }),
-        runActor,
-        recipientDecision,
+      withPiWriteScope(
+        async (scopeDb) => {
+          midCommitCalls += 1;
+          if (midCommitCalls === 2) {
+            await getDb(scopeDb)
+              .update(emailTable)
+              .set({ status: "excluded" })
+              .where(eq(emailTable.id, mail.emailId));
+          }
+        },
+        () =>
+          commitPurchaseImport(
+            ctx.db,
+            commitPurchaseImportInput.parse({
+              _runExecution: {
+                runId: started.runId,
+                operationId: "speed-commit-mid-exclude",
+              },
+              prepareOperationId: prepared.operationId,
+              resolutions: [
+                {
+                  stableOrderId: "speed-order-1",
+                  stableLineId: "line-1",
+                  resolution: { kind: "new" },
+                },
+              ],
+            }),
+            runActor,
+            recipientDecision,
+          ),
       ),
     ).rejects.toThrow(
       "Purchase import must use the member's retained Email unchanged.",
     );
+    expect(midCommitCalls).toBe(2);
+    expect(r2Get).toHaveBeenCalledTimes(1);
+
+    // Pre-TX checkPiWriteScope preserves RUN_CONTROL_REFUSED precedence before any
+    // mail-source, R2, or Gmail profile read even when the Email is excluded.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "excluded" })
+      .where(eq(emailTable.id, mail.emailId));
+    r2Get.mockClear();
+    await expect(
+      withPiWriteScope(
+        async () => {
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "Refused before mail-source or Gmail reads.",
+          );
+        },
+        () =>
+          commitPurchaseImport(
+            ctx.db,
+            commitPurchaseImportInput.parse({
+              _runExecution: {
+                runId: started.runId,
+                operationId: "speed-commit-refused-precedence",
+              },
+              prepareOperationId: prepared.operationId,
+              resolutions: [
+                {
+                  stableOrderId: "speed-order-1",
+                  stableLineId: "line-1",
+                  resolution: { kind: "new" },
+                },
+              ],
+            }),
+            runActor,
+            recipientDecision,
+          ),
+      ),
+    ).rejects.toThrow("Refused before mail-source or Gmail reads.");
+    expect(r2Get).toHaveBeenCalledTimes(0);
     r2Get.mockRestore();
   });
 

@@ -2234,10 +2234,6 @@ function assertResolveMailPreconditions(input: {
     );
 }
 
-const includeResolveFinancialAssociations = (
-  kind: MailResolveInput["disposition"]["kind"],
-) => kind !== "unrelated" && kind !== "unresolved";
-
 export async function resolveMail(
   db: Database,
   rawInput: MailResolveInput,
@@ -2292,11 +2288,7 @@ export async function resolveMail(
   const replayOutput = async (recorded: z.infer<typeof recordedResolve>) =>
     mailResolveOut.parse({
       ...recorded,
-      financialAssociations: includeResolveFinancialAssociations(
-        recorded.disposition,
-      )
-        ? await financialAssociationsForMail(db, recorded)
-        : [],
+      financialAssociations: await financialAssociationsForMail(db, recorded),
     });
   // A recorded operation replays before any paid review.
   if (execution && fingerprint) {
@@ -2785,26 +2777,37 @@ export async function resolveMail(
   const { written } = settled;
   // Disposal runs after the disposition commits; a protected original (one a
   // reviewed decision or import already uses) is kept. A disposal lost here
-  // is retried by the daily catch-up (disposeUnrelatedOriginals).
-  if (disposition.kind === "unrelated")
-    await clearUnrelatedOriginal(
-      db,
-      {
-        ledgerPartyId: written.mail.ledgerPartyId,
-        mailboxId: written.mail.mailboxId,
-        messageId: written.mail.messageId,
-      },
-      storage,
-    );
-  const associationsStart = Date.now();
-  const financialAssociations = includeResolveFinancialAssociations(
-    disposition.kind,
-  )
-    ? await readEmailFinancialAssociations(
+  // is retried by the daily catch-up (disposeUnrelatedOriginals). Overlap
+  // disposal with reading current financial associations so neither blocks
+  // the other.
+  let disposalMs = 0;
+  let associationsMs = 0;
+  const [, financialAssociations] = await Promise.all([
+    disposition.kind === "unrelated"
+      ? (async () => {
+          const disposalStart = Date.now();
+          await clearUnrelatedOriginal(
+            db,
+            {
+              ledgerPartyId: written.mail.ledgerPartyId,
+              mailboxId: written.mail.mailboxId,
+              messageId: written.mail.messageId,
+            },
+            storage,
+          );
+          disposalMs = Date.now() - disposalStart;
+        })()
+      : Promise.resolve(),
+    (async () => {
+      const associationsStart = Date.now();
+      const rows = await readEmailFinancialAssociations(
         db,
         parseEntityId("email", written.mail.emailId),
-      )
-    : [];
+      );
+      associationsMs = Date.now() - associationsStart;
+      return rows;
+    })(),
+  ]);
   const finished = Date.now();
   if (actor.runId)
     memoryCheckpoint(
@@ -2816,8 +2819,8 @@ export async function resolveMail(
         // Both write and commit are included in lockHoldMs. A joined lock
         // belongs to the outer transaction, whose commit is still pending.
         ...(times.joined ? {} : { commitMs: released - callbackEnd }),
-        disposalMs: associationsStart - released,
-        associationsMs: finished - associationsStart,
+        disposalMs,
+        associationsMs,
         elapsedMs: finished - started,
       },
       actor.runId,
