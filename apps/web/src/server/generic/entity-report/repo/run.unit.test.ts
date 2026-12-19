@@ -351,7 +351,8 @@ describe("prepared orders", () => {
     expect(first).toMatchObject({
       noun: "Product decision",
       disabledReason: null,
-      doneText: "Prepared import approved and committed.",
+      doneText:
+        "Submission recorded. Check the order results for conflicts or missing evidence.",
     });
   });
 
@@ -360,7 +361,7 @@ describe("prepared orders", () => {
       "a committed batch",
       { committed: true },
       {},
-      "Prepared import approved and committed.",
+      "Submission recorded. Check the order results for conflicts or missing evidence.",
     ],
     [
       "a stopped run",

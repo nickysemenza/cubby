@@ -27,8 +27,7 @@ import {
   useAgentObservation,
   type AgentConversationObservationSnapshot,
 } from "./agent-observation";
-import { displayToolAction } from "./agent-tool-names";
-import { toolPresentation } from "./agent-tool-renderers";
+import { traceTool } from "./agent-tool-renderers";
 import { buildAnnunciatorTiles } from "./run-annunciator";
 import { clockTime, failedPasses, useSecondClock } from "./run-health-model";
 import { useRun } from "./run-lineage";
@@ -260,25 +259,23 @@ function deriveWaterfallMarkers(
     if (message.role !== "assistant") continue;
     const atMs = Date.parse(message.createdAt);
     if (!Number.isFinite(atMs)) continue;
-    const hasError = message.parts.some(
-      (p) => p.type === "tool" && p.state === "output-error",
+    const calls = message.parts
+      .filter((part) => part.type === "tool")
+      .map((part) => traceTool(part));
+    const hasError = calls.some((call) => call.needsAttention);
+    const hasWrite = calls.some(
+      ({ presentation }) =>
+        presentation.category === "write" || presentation.category === "photo",
     );
-    const hasWrite = message.parts.some((p) => {
-      if (p.type !== "tool") return false;
-      const cat = toolPresentation(
-        displayToolAction(p.toolName, p.input),
-      ).category;
-      return cat === "write" || cat === "photo";
-    });
-    const toolCount = message.parts.filter((p) => p.type === "tool").length;
+    const toolCount = calls.length;
     markers.push({
       id: message.id,
       atMs,
       kind: hasError ? "error" : hasWrite ? "outcome" : "turn",
       label: hasError
-        ? `Turn with tool error · ${clockTime(message.createdAt)}`
+        ? `Turn needs attention · ${clockTime(message.createdAt)}`
         : hasWrite
-          ? `Turn applied changes (${toolCount} tools) · ${clockTime(message.createdAt)}`
+          ? `Turn with write calls (${toolCount} tools) · ${clockTime(message.createdAt)}`
           : `Assistant turn (${toolCount} tools) · ${clockTime(message.createdAt)}`,
     });
   }
