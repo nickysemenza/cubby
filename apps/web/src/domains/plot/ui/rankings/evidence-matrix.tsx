@@ -8,20 +8,23 @@ import { useMemo, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import type { FlattenedMatrixRow } from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  RelationalMatrix,
+  type RelationalMatrixColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+export interface HeadToHeadMatrixTargetMeta {
+  id: string;
+  subtitle?: string | null;
+  date?: string | null;
+}
 
 function cellVisual(cell: PlotHeadToHeadCell): {
   label: string;
@@ -32,13 +35,13 @@ function cellVisual(cell: PlotHeadToHeadCell): {
     case "self":
       return {
         label: "—",
-        className: "bg-well/60 text-muted-foreground/50",
+        className: "bg-well/50 text-muted-foreground/50",
         description: "Same item",
       };
     case "unplayed":
       return {
         label: "·",
-        className: "bg-card text-muted-foreground/60 hover:bg-well/60",
+        className: "text-muted-foreground/60 hover:bg-well/60",
         description:
           cell.skips > 0 || cell.voids > 0
             ? `Unplayed (${cell.skips} skipped, ${cell.voids} voided)`
@@ -48,24 +51,34 @@ function cellVisual(cell: PlotHeadToHeadCell): {
       return {
         label: `${cell.wins}–${cell.losses}`,
         className:
-          "bg-positive/12 text-positive font-medium hover:bg-positive/20",
+          "bg-positive-surface text-positive font-medium hover:bg-positive/20",
         description: `Win (${cell.wins}–${cell.losses}–${cell.draws})`,
       };
     case "loss":
       return {
         label: `${cell.wins}–${cell.losses}`,
         className:
-          "bg-destructive/12 text-destructive font-medium hover:bg-destructive/20",
+          "bg-destructive-surface text-destructive font-medium hover:bg-destructive/20",
         description: `Loss (${cell.wins}–${cell.losses}–${cell.draws})`,
       };
     case "draw":
       return {
         label: `=${cell.draws > 1 ? cell.draws : ""}`,
         className:
-          "bg-chart-2/15 text-foreground font-medium hover:bg-chart-2/25",
+          "bg-warning-surface text-warning-ink font-medium hover:bg-warning/20",
         description: `Draw (${cell.wins}–${cell.losses}–${cell.draws})`,
       };
   }
+}
+
+function formatDisambiguator(
+  meta: HeadToHeadMatrixTargetMeta | undefined,
+): string | null {
+  if (!meta) return null;
+  const parts: string[] = [];
+  if (meta.subtitle?.trim()) parts.push(meta.subtitle.trim());
+  if (meta.date) parts.push(formatCalendarDay(meta.date, "dateShort"));
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /**
@@ -76,11 +89,14 @@ function cellVisual(cell: PlotHeadToHeadCell): {
 export function HeadToHeadEvidenceMatrix({
   items,
   cells,
+  targets,
   highlightedId,
   onHighlight,
 }: {
   items: readonly PlotHeadToHeadMatrixItem[];
   cells: readonly PlotHeadToHeadCell[];
+  /** Optional target metadata (event/venue subtitle and date) for duplicate labels. */
+  targets?: readonly HeadToHeadMatrixTargetMeta[];
   highlightedId: string | null;
   onHighlight: (id: string | null) => void;
 }) {
@@ -94,6 +110,22 @@ export function HeadToHeadEvidenceMatrix({
     () => new Map(items.map((item) => [item.id, item])),
     [items],
   );
+  const disambiguatorById = useMemo(() => {
+    const labelCounts = new Map<string, number>();
+    for (const item of items) {
+      const normalized = item.label.trim().toLowerCase();
+      labelCounts.set(normalized, (labelCounts.get(normalized) ?? 0) + 1);
+    }
+    const targetById = new Map((targets ?? []).map((t) => [t.id, t]));
+    const out = new Map<string, string>();
+    for (const item of items) {
+      const normalized = item.label.trim().toLowerCase();
+      if ((labelCounts.get(normalized) ?? 0) < 2) continue;
+      const meta = formatDisambiguator(targetById.get(item.id));
+      if (meta) out.set(item.id, meta);
+    }
+    return out;
+  }, [items, targets]);
 
   const selectedCell = selectedKey
     ? (cellByKey.get(selectedKey) ?? null)
@@ -153,6 +185,34 @@ export function HeadToHeadEvidenceMatrix({
     );
   }
 
+  const matrixRows: FlattenedMatrixRow<PlotHeadToHeadMatrixItem>[] = items.map(
+    (item) => ({
+      id: item.id,
+      depth: 0,
+      hasChildren: false,
+      childCount: 0,
+      expanded: false,
+      matched: true,
+      data: item,
+    }),
+  );
+
+  const matrixColumns: RelationalMatrixColumn<PlotHeadToHeadMatrixItem>[] =
+    items.map((col) => {
+      const disambig = disambiguatorById.get(col.id);
+      const label = disambig ? `${col.label} (${disambig})` : col.label;
+      return {
+        key: col.id,
+        title: `#${col.rank} ${label}`,
+        exportLabel: `#${col.rank} ${label}`,
+        headerClassName: cn(
+          "min-w-[44px] px-1 text-center font-mono text-2xs",
+          highlightedId === col.id && "text-foreground underline",
+        ),
+        data: col,
+      };
+    });
+
   return (
     <Panel
       tone="default"
@@ -173,7 +233,7 @@ export function HeadToHeadEvidenceMatrix({
               Head-to-head evidence matrix
             </h3>
             <p className="text-xs text-muted-foreground">
-              Row versus column verdict (latest active judgement).{" "}
+              Row versus column cumulative record (W–L).{" "}
               <span className="font-mono tabular-nums">
                 {formatCount(pairStats.playedPairs)}/
                 {formatCount(pairStats.totalPairs)}
@@ -204,129 +264,122 @@ export function HeadToHeadEvidenceMatrix({
           </Row>
         </Row>
 
-        <div className="overflow-x-auto">
-          <Table
-            className="w-full border-collapse text-xs"
-            aria-label="Head-to-head pairwise evidence matrix"
-          >
-            <TableHeader>
-              <TableRow>
-                <TableHead
-                  scope="col"
-                  className="sticky left-0 z-10 min-w-[160px] bg-card px-2 py-1.5 text-left font-medium text-muted-foreground"
+        <RelationalMatrix
+          caption="Head-to-head pairwise evidence matrix"
+          cornerLabel="Item (row vs col)"
+          rows={matrixRows}
+          columns={matrixColumns}
+          rowIndent={false}
+          columnHeaderLayout="horizontal"
+          hideToolbar
+          bareCells
+          surface="card"
+          className="rounded-none border-0 border-t border-hairline"
+          rowClassName={(row) =>
+            highlightedId === row.id ? "bg-well/45" : undefined
+          }
+          getRowExportLabel={(row) => {
+            const disambig = disambiguatorById.get(row.id);
+            return `#${row.data.rank} ${row.data.label}${disambig ? ` (${disambig})` : ""}`;
+          }}
+          renderColumnHeader={(col) => (
+            <button
+              type="button"
+              aria-label={`Highlight #${col.data.rank} ${col.exportLabel ?? col.data.label}`}
+              aria-pressed={highlightedId === col.data.id}
+              onClick={() =>
+                onHighlight(highlightedId === col.data.id ? null : col.data.id)
+              }
+              className="mx-auto block rounded-chip px-1 py-0.5 text-center font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              #{col.data.rank}
+            </button>
+          )}
+          renderRowHeader={(row) => {
+            const isRowHighlighted = highlightedId === row.id;
+            const disambig = disambiguatorById.get(row.id);
+            return (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label={`Highlight #${row.data.rank} ${row.data.label}${disambig ? ` (${disambig})` : ""}`}
+                  aria-pressed={isRowHighlighted}
+                  onClick={() => onHighlight(isRowHighlighted ? null : row.id)}
+                  className="shrink-0 rounded-chip font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  title={`Highlight ${row.data.label}`}
                 >
-                  Item (row vs col)
-                </TableHead>
-                {items.map((col) => (
-                  <TableHead
-                    key={col.id}
-                    scope="col"
-                    className={cn(
-                      "min-w-[44px] px-1 py-1.5 text-center font-mono text-2xs font-medium text-muted-foreground",
-                      highlightedId === col.id && "text-foreground underline",
-                    )}
-                    title={`#${col.rank} ${col.label}`}
+                  #{row.data.rank}
+                </button>
+                <span className="min-w-0 truncate">
+                  {row.data.entityRef ? (
+                    <EntityRefLink
+                      entity={row.data.entityKind}
+                      id={row.data.entityRef}
+                      name={row.data.label}
+                    />
+                  ) : (
+                    <span className="text-foreground">{row.data.label}</span>
+                  )}
+                </span>
+                {disambig && (
+                  <span
+                    className="shrink-0 truncate text-2xs text-muted-foreground"
+                    title={disambig}
                   >
-                    <button
-                      type="button"
-                      aria-label={`Highlight #${col.rank} ${col.label}`}
-                      aria-pressed={highlightedId === col.id}
-                      onClick={() =>
-                        onHighlight(highlightedId === col.id ? null : col.id)
-                      }
-                      className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      #{col.rank}
-                    </button>
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((row) => {
-                const isRowHighlighted = highlightedId === row.id;
-                return (
-                  <TableRow
-                    key={row.id}
-                    className={cn(
-                      "border-t border-hairline-soft",
-                      isRowHighlighted && "bg-well/40",
-                    )}
-                  >
-                    <TableHead
-                      scope="row"
-                      className="sticky left-0 z-10 max-w-[220px] truncate bg-card px-2 py-1.5 text-left font-normal"
-                    >
-                      <button
-                        type="button"
-                        aria-label={`Highlight #${row.rank} ${row.label}`}
-                        aria-pressed={isRowHighlighted}
-                        onClick={() =>
-                          onHighlight(isRowHighlighted ? null : row.id)
-                        }
-                        className="mr-1.5 rounded-chip font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        title={`Highlight ${row.label}`}
-                      >
-                        #{row.rank}
-                      </button>
-                      {row.entityRef ? (
-                        <EntityRefLink
-                          entity={row.entityKind}
-                          id={row.entityRef}
-                          name={row.label}
-                        />
-                      ) : (
-                        <span className="text-foreground">{row.label}</span>
-                      )}
-                    </TableHead>
-                    {items.map((col) => {
-                      const key = `${row.id}::${col.id}`;
-                      const cell = cellByKey.get(key) ?? {
-                        rowId: row.id,
-                        colId: col.id,
-                        state: row.id === col.id ? "self" : "unplayed",
-                        wins: 0,
-                        losses: 0,
-                        draws: 0,
-                        skips: 0,
-                        voids: 0,
-                        latestOutcome: null,
-                        latestAt: null,
-                      };
-                      const visual = cellVisual(cell);
-                      const isSelected = selectedKey === key;
+                    {disambig}
+                  </span>
+                )}
+              </span>
+            );
+          }}
+          getCell={(row, col) => {
+            const key = `${row.id}::${col.data.id}`;
+            const cell = cellByKey.get(key) ?? {
+              rowId: row.id,
+              colId: col.data.id,
+              state: row.id === col.data.id ? "self" : "unplayed",
+              wins: 0,
+              losses: 0,
+              draws: 0,
+              skips: 0,
+              voids: 0,
+              latestOutcome: null,
+              latestAt: null,
+            };
+            const visual = cellVisual(cell);
+            const isSelected = selectedKey === key;
+            const rowDisambig = disambiguatorById.get(row.id);
+            const colDisambig = disambiguatorById.get(col.data.id);
+            const rowName = rowDisambig
+              ? `${row.data.label} (${rowDisambig})`
+              : row.data.label;
+            const colName = colDisambig
+              ? `${col.data.label} (${colDisambig})`
+              : col.data.label;
 
-                      return (
-                        <TableCell
-                          key={col.id}
-                          className="border-l border-hairline-soft p-0.5 text-center"
-                        >
-                          <button
-                            type="button"
-                            disabled={cell.state === "self"}
-                            onClick={() =>
-                              setSelectedKey(isSelected ? null : key)
-                            }
-                            aria-label={`${row.label} versus ${col.label}: ${visual.description}`}
-                            aria-pressed={isSelected}
-                            className={cn(
-                              "flex h-8 w-full min-w-[40px] items-center justify-center rounded-sm font-mono text-2xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                              visual.className,
-                              isSelected && "ring-2 ring-foreground",
-                              cell.state === "self" && "cursor-default",
-                            )}
-                          >
-                            {visual.label}
-                          </button>
-                        </TableCell>
-                      );
-                    })}
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
+            return {
+              exportText: visual.label,
+              className: cn("p-0 text-center"),
+              content: (
+                <button
+                  type="button"
+                  disabled={cell.state === "self"}
+                  onClick={() => setSelectedKey(isSelected ? null : key)}
+                  aria-label={`${rowName} versus ${colName}: ${visual.description}`}
+                  aria-pressed={isSelected}
+                  className={cn(
+                    "flex h-7 w-full min-w-[40px] items-center justify-center font-mono text-2xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
+                    visual.className,
+                    isSelected && "ring-2 ring-foreground ring-inset",
+                    cell.state === "self" && "cursor-default",
+                  )}
+                >
+                  {visual.label}
+                </button>
+              ),
+            };
+          }}
+        />
 
         {selectedCell && selectedRowItem && selectedColItem ? (
           <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
@@ -344,6 +397,11 @@ export function HeadToHeadEvidenceMatrix({
                 ) : (
                   <span>{selectedRowItem.label}</span>
                 )}
+                {disambiguatorById.get(selectedRowItem.id) && (
+                  <span className="text-2xs font-normal text-muted-foreground">
+                    ({disambiguatorById.get(selectedRowItem.id)})
+                  </span>
+                )}
                 <span className="text-muted-foreground">vs</span>
                 <span className="font-mono text-2xs text-muted-foreground">
                   #{selectedColItem.rank}
@@ -356,6 +414,11 @@ export function HeadToHeadEvidenceMatrix({
                   />
                 ) : (
                   <span>{selectedColItem.label}</span>
+                )}
+                {disambiguatorById.get(selectedColItem.id) && (
+                  <span className="text-2xs font-normal text-muted-foreground">
+                    ({disambiguatorById.get(selectedColItem.id)})
+                  </span>
                 )}
               </span>
               <Row align="center" gap="xs" className="flex-wrap">

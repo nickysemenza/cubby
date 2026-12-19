@@ -425,6 +425,11 @@ export function RankingEvolutionView({
       <HeadToHeadEvidenceMatrix
         items={evolution.matrix.items}
         cells={evolution.matrix.cells}
+        targets={evolution.tracks.map((track) => ({
+          id: track.target.id,
+          subtitle: track.target.subtitle,
+          date: track.target.date,
+        }))}
         highlightedId={highlightedId}
         onHighlight={setHighlightedId}
       />

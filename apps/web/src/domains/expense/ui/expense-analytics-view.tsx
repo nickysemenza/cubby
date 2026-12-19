@@ -1,16 +1,24 @@
 import {
   type CostType,
+  type ExpenseCumulativePoint,
   type ExpenseFilters,
   expenseFiltersSchema,
+  type ExpenseProjectAggregate,
   type Trade,
 } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
+import { monthLabel } from "~/domains/project/ui/project-formatting";
+import {
+  RecordChartLabel,
+  useRecordEmojiById,
+} from "~/entity/components/record-mark";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import {
   buildFiltersFromManifest,
@@ -19,29 +27,32 @@ import {
 } from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { RankedBarBreakdown, SpendTrend } from "~/ui/data-ink/kit";
+import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 import {
   type IndexedSection,
   IndexedSections,
 } from "~/ui/data-ink/table/indexed-sections";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { BuildingIcon } from "~/ui/icons/building.gen";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
+import { TrendIcon } from "~/ui/icons/trend.gen";
+import { VendorIcon } from "~/ui/icons/vendor.gen";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { CostTypeDonut } from "./charts/cost-type-donut";
-import { CumulativeSpend } from "./charts/cumulative-spend";
 import { MoneyFlowSankey } from "./charts/money-flow-sankey";
 import { MonthlySpend } from "./charts/monthly-spend";
-import { ProjectBreakdown } from "./charts/project-breakdown";
+import { postingMonths } from "./charts/posting-months";
 import { SpendingCategoryBreakdown } from "./charts/spending-category-breakdown";
 import type { AggregateMatrixCell } from "./charts/trade-cost-aggregate";
 import {
   TradeBarsAggregate,
   TradeCostMatrixAggregate,
 } from "./charts/trade-cost-aggregate";
-import { VendorBreakdown } from "./charts/vendor-breakdown";
 import {
   DEFAULT_EXPENSE_ANALYZE_CONFIG,
   type ExpenseAnalyzeConfig,
@@ -386,14 +397,24 @@ function ExpenseAnalytics({
               description:
                 "Tax, shipping, and fees follow the items they were charged on.",
               content: (
-                <CostTypeDonut
-                  byCostType={byCostType}
-                  selected={selectedCostType}
-                  onSelect={(key) =>
+                <RankedBarBreakdown
+                  data={byCostType.map((row) => ({
+                    ...row,
+                    label: capitalize(row.costType),
+                  }))}
+                  valueKey="net"
+                  labelKey="label"
+                  idKey="costType"
+                  color={(row) => getCostTypeColor(row.costType)}
+                  tooltipDetail={(row) => countLabel(row.count, "expense")}
+                  selectedKey={selectedCostType ?? undefined}
+                  onClick={(row) =>
                     setSelectedCostType((current) =>
-                      current === key ? null : key,
+                      current === row.costType ? null : row.costType,
                     )
                   }
+                  emptyIcon={PurchasesIcon}
+                  emptyTitle="No expense data."
                 />
               ),
             },
@@ -448,7 +469,7 @@ function ExpenseAnalytics({
               id: "cumulative-spend",
               title: "Cumulative Spend",
               description: "Running net total across the filtered set.",
-              content: <CumulativeSpend cumulative={cumulative} />,
+              content: <CumulativeSpendTrend cumulative={cumulative} />,
             },
             {
               id: "money-flow",
@@ -468,7 +489,7 @@ function ExpenseAnalytics({
               count: byProject.length,
               title: "By Project",
               description: "Net spend per project.",
-              content: <ProjectBreakdown byProject={byProject} />,
+              content: <ProjectRankedBars byProject={byProject} />,
             },
             {
               id: "by-vendor",
@@ -477,7 +498,15 @@ function ExpenseAnalytics({
               title: "By Vendor",
               description:
                 "Net spend per vendor. Expenses with no vendor recorded are excluded, so these bars total less than Net above.",
-              content: <VendorBreakdown byVendor={byVendor} />,
+              content: (
+                <RankedBarBreakdown
+                  data={byVendor}
+                  valueKey="net"
+                  labelKey="vendorName"
+                  emptyIcon={VendorIcon}
+                  emptyTitle="No vendor-linked expenses."
+                />
+              ),
             },
           ]}
         />
@@ -518,6 +547,107 @@ function ExpenseAnalyticsSections({
       groups={[
         { id: "detail-group-analytics", title: "Expense analytics", sections },
       ]}
+    />
+  );
+}
+
+function CumulativeSpendTrend({
+  cumulative,
+}: {
+  cumulative: ExpenseCumulativePoint[];
+}) {
+  const points = useMemo(() => {
+    let running = 0;
+    return postingMonths(cumulative).map(({ month, row }) => {
+      if (row) running = row.cumulativeNet;
+      return { x: monthLabel(month), y: running };
+    });
+  }, [cumulative]);
+
+  if (points.length === 0) {
+    return (
+      <Visualization
+        state={{ status: "empty" }}
+        icon={TrendIcon}
+        message="No dated expense data."
+      />
+    );
+  }
+
+  const ys = points.map((p) => p.y);
+  const minY = Math.min(0, ...ys);
+  const maxY = Math.max(0, ...ys);
+
+  return (
+    <SpendTrend
+      data={[
+        {
+          id: "Cumulative net",
+          color: "var(--brand-domain-finance)",
+          data: points,
+        },
+      ]}
+      yMin={minY < 0 ? minY * 1.1 : 0}
+      yMax={Math.max(maxY * 1.1, 10)}
+      rows={[...cumulative].reverse().map((p) => ({
+        key: p.month,
+        label: monthLabel(p.month),
+        value: p.cumulativeNet,
+        color:
+          p.cumulativeNet < 0
+            ? "var(--positive)"
+            : "var(--brand-domain-finance)",
+      }))}
+      rowsLabel="Cumulative net spend by month"
+      total={null}
+    />
+  );
+}
+
+function ProjectRankedBars({
+  byProject,
+}: {
+  byProject: ExpenseProjectAggregate[];
+}) {
+  const { emojiById } = useRecordEmojiById("project");
+  const identityById = useMemo(
+    () =>
+      new Map<string, { name: string; emoji: string | null }>(
+        byProject.map((row) => [
+          row.projectId,
+          {
+            name: row.projectName,
+            emoji: emojiById.get(row.projectId) ?? null,
+          },
+        ]),
+      ),
+    [byProject, emojiById],
+  );
+
+  return (
+    <RankedBarBreakdown
+      data={byProject}
+      valueKey="net"
+      labelKey="projectName"
+      idKey="projectId"
+      margin={{ top: 10, right: 40, bottom: 32, left: 180 }}
+      formatAxisLabel={(row) => {
+        const emoji = identityById.get(row.projectId)?.emoji;
+        return emoji ? `${emoji} ${row.projectName}` : row.projectName;
+      }}
+      renderLabel={(row) => (
+        <RecordChartLabel
+          entity="project"
+          identity={
+            identityById.get(row.projectId) ?? {
+              name: row.projectName,
+              emoji: null,
+            }
+          }
+        />
+      )}
+      emptyIcon={BuildingIcon}
+      emptyTitle="No project-linked expenses."
     />
   );
 }

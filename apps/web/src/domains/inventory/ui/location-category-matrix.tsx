@@ -16,7 +16,6 @@ import { useLocationTree } from "~/entity/hooks/use-location-tree";
 import { LocationIcon } from "~/entity/presentation/location-icons";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
@@ -27,6 +26,7 @@ import {
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
 import {
+  type CrossTabFooterRow,
   RelationalMatrix,
   type RelationalMatrixColumn,
   type RelationalMatrixSelection,
@@ -561,123 +561,136 @@ export function LocationCategoryMatrix() {
         {isLoading ? (
           <Description>Loading location × category matrix…</Description>
         ) : (
-          <RelationalMatrix
-            surface="card"
-            caption="Locations hierarchy crossed with top-level Item categories"
-            cornerLabel="Location"
-            rows={rows}
-            columns={columns}
-            valueModeLabel={metricMode === "valuation" ? "$" : "#"}
-            hasActiveFilter={queryTerm.length > 0}
-            getRowExportLabel={(row) => row.data.name}
-            leadingColumns={[
-              {
-                key: "total",
-                header: "Total",
-                align: "right",
-                exportValue: (row) => {
-                  const metric = rollup.locationTotals.get(row.id);
-                  if (!metric || metric.entries === 0) return "";
-                  return metricMode === "valuation"
-                    ? formatCurrency(metric.valuationCents / 100, 0)
-                    : formatCount(metric.entries);
+          <Stack gap="xs">
+            <RelationalMatrix
+              surface="card"
+              caption="Locations hierarchy crossed with top-level Item categories"
+              cornerLabel="Location"
+              rows={rows}
+              columns={columns}
+              valueModeLabel={metricMode === "valuation" ? "$" : "#"}
+              hasActiveFilter={queryTerm.length > 0}
+              getRowExportLabel={(row) => row.data.name}
+              leadingColumns={[
+                {
+                  key: "total",
+                  header: metricMode === "valuation" ? "Total ($)" : "Total",
+                  align: "right",
+                  exportValue: (row) => {
+                    const metric = rollup.locationTotals.get(row.id);
+                    if (!metric || metric.entries === 0) return "";
+                    return metricMode === "valuation"
+                      ? formatCurrency(metric.valuationCents / 100, 0)
+                      : formatCount(metric.entries);
+                  },
+                  cell: (row) => {
+                    const metric = rollup.locationTotals.get(row.id);
+                    if (!metric || metric.entries === 0) {
+                      return (
+                        <span className="text-muted-foreground opacity-55">
+                          —
+                        </span>
+                      );
+                    }
+                    return metricMode === "valuation"
+                      ? formatCurrency(metric.valuationCents / 100, 0)
+                      : formatCount(metric.entries);
+                  },
                 },
-                cell: (row) => {
-                  const metric = rollup.locationTotals.get(row.id);
-                  if (!metric || metric.entries === 0) {
-                    return (
-                      <span className="text-muted-foreground opacity-55">
-                        —
-                      </span>
-                    );
-                  }
-                  return metricMode === "valuation"
-                    ? formatCurrency(metric.valuationCents / 100, 0)
+              ]}
+              renderRowHeader={(row) => (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <LocationRowMark location={row.data} />
+                  <span className="truncate">{row.data.name}</span>
+                </span>
+              )}
+              onToggleRowExpand={(id) =>
+                setExpandedOverrides((current) => {
+                  const next = new Map(current);
+                  const currentlyExpanded =
+                    current.get(id) ?? defaultExpandedIds.has(id);
+                  next.set(id, !currentlyExpanded);
+                  return next;
+                })
+              }
+              renderColumnHeader={(col) => (
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  {col.data.emoji && (
+                    <span aria-hidden="true">{col.data.emoji}</span>
+                  )}
+                  <span className="truncate">{col.data.name}</span>
+                </span>
+              )}
+              getCell={(row, col) => {
+                const metric = rollup.splitsByLocation
+                  .get(row.id)
+                  ?.get(col.key);
+                if (!metric || metric.entries === 0) return null;
+                const isUnvaluedOnly =
+                  metricMode === "valuation" && metric.valuationCents <= 0;
+                const label =
+                  metricMode === "valuation"
+                    ? isUnvaluedOnly
+                      ? "—"
+                      : formatCompactMatrixCurrency(metric.valuationCents / 100)
                     : formatCount(metric.entries);
-                },
-              },
-            ]}
-            renderRowHeader={(row) => (
-              <span className="flex min-w-0 items-center gap-1.5">
-                <LocationRowMark location={row.data} />
-                <span className="truncate">{row.data.name}</span>
-              </span>
+                const exportText =
+                  metricMode === "valuation"
+                    ? isUnvaluedOnly
+                      ? `${formatCount(metric.entries)} unvalued`
+                      : formatCurrency(metric.valuationCents / 100, 0)
+                    : formatCount(metric.entries);
+                const numericValue =
+                  metricMode === "valuation"
+                    ? metric.valuationCents / 100
+                    : metric.entries;
+                const bucket =
+                  col.data.isUncategorized || isUnvaluedOnly
+                    ? undefined
+                    : metricMode === "valuation"
+                      ? heatBucket(
+                          metric.valuationCents,
+                          rollup.maxValuationCents,
+                        )
+                      : heatBucket(metric.entries, rollup.maxEntries);
+                return {
+                  content: label,
+                  exportText,
+                  numericValue,
+                  tone: col.data.isUncategorized
+                    ? "warning"
+                    : isUnvaluedOnly
+                      ? "muted"
+                      : undefined,
+                  heatBucket: bucket,
+                  title: `${row.data.name} × ${col.data.name}: ${formatCount(metric.entries)} entries · ${formatCurrency(metric.valuationCents / 100, 2, { fixedCents: true })}${metric.unvalued > 0 ? ` (${formatCount(metric.unvalued)} unvalued)` : ""}`,
+                  ariaLabel: `${row.data.name} in ${col.data.name}: ${exportText}`,
+                };
+              }}
+              selection={selection}
+              onClearSelection={() => setSelection(null)}
+              onSelect={(next) =>
+                setSelection((current) =>
+                  current &&
+                  current.rowId === next.rowId &&
+                  current.columnKey === next.columnKey
+                    ? null
+                    : next,
+                )
+              }
+              footer={footer}
+              emptyMessage="No locations match the current filter."
+            />
+            {metricMode === "valuation" && rollup.grandTotal.unvalued > 0 && (
+              <p className="text-xs text-muted-foreground">
+                · none · — unvalued (excludes{" "}
+                <span className="font-mono tabular-nums">
+                  {formatCount(rollup.grandTotal.unvalued)}
+                </span>{" "}
+                unvalued)
+              </p>
             )}
-            onToggleRowExpand={(id) =>
-              setExpandedOverrides((current) => {
-                const next = new Map(current);
-                const currentlyExpanded =
-                  current.get(id) ?? defaultExpandedIds.has(id);
-                next.set(id, !currentlyExpanded);
-                return next;
-              })
-            }
-            renderColumnHeader={(col) => (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                {col.data.emoji && (
-                  <span aria-hidden="true">{col.data.emoji}</span>
-                )}
-                <span className="truncate">{col.data.name}</span>
-              </span>
-            )}
-            getCell={(row, col) => {
-              const metric = rollup.splitsByLocation.get(row.id)?.get(col.key);
-              if (!metric || metric.entries === 0) return null;
-              const isUnvaluedOnly =
-                metricMode === "valuation" && metric.valuationCents <= 0;
-              const label =
-                metricMode === "valuation"
-                  ? isUnvaluedOnly
-                    ? "—"
-                    : formatCompactMatrixCurrency(metric.valuationCents / 100)
-                  : formatCount(metric.entries);
-              const exportText =
-                metricMode === "valuation"
-                  ? isUnvaluedOnly
-                    ? `${formatCount(metric.entries)} unvalued`
-                    : formatCurrency(metric.valuationCents / 100, 0)
-                  : formatCount(metric.entries);
-              const numericValue =
-                metricMode === "valuation"
-                  ? metric.valuationCents / 100
-                  : metric.entries;
-              const bucket =
-                col.data.isUncategorized || isUnvaluedOnly
-                  ? undefined
-                  : metricMode === "valuation"
-                    ? heatBucket(
-                        metric.valuationCents,
-                        rollup.maxValuationCents,
-                      )
-                    : heatBucket(metric.entries, rollup.maxEntries);
-              return {
-                content: label,
-                exportText,
-                numericValue,
-                tone: col.data.isUncategorized
-                  ? "warning"
-                  : isUnvaluedOnly
-                    ? "muted"
-                    : undefined,
-                heatBucket: bucket,
-                title: `${row.data.name} × ${col.data.name}: ${formatCount(metric.entries)} entries · ${formatCurrency(metric.valuationCents / 100, 2, { fixedCents: true })}${metric.unvalued > 0 ? ` (${formatCount(metric.unvalued)} unvalued)` : ""}`,
-                ariaLabel: `${row.data.name} in ${col.data.name}: ${exportText}`,
-              };
-            }}
-            selection={selection}
-            onClearSelection={() => setSelection(null)}
-            onSelect={(next) =>
-              setSelection((current) =>
-                current &&
-                current.rowId === next.rowId &&
-                current.columnKey === next.columnKey
-                  ? null
-                  : next,
-              )
-            }
-            footer={footer}
-            emptyMessage="No locations match the current filter."
-          />
+          </Stack>
         )}
 
         {selection && (selection.rowId || selection.columnKey) && (

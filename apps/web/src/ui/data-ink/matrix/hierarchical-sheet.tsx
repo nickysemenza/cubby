@@ -39,6 +39,7 @@ export interface HierarchicalSheetProps<T> {
   rowClassName?: (row: FlattenedMatrixRow<T>) => string | undefined;
   footer?: ReactNode;
   emptyMessage?: ReactNode;
+  density?: "compact" | "default";
   ariaLabel?: string;
   className?: string;
 }
@@ -64,6 +65,7 @@ export function HierarchicalSheet<T>({
   rowClassName,
   footer,
   emptyMessage = "No matching rows.",
+  density = "compact",
   ariaLabel,
   className,
 }: HierarchicalSheetProps<T>) {
@@ -75,6 +77,7 @@ export function HierarchicalSheet<T>({
   return (
     <div
       data-slot="hierarchical-sheet"
+      data-table-density={density === "compact" ? "dense" : undefined}
       className={cn(
         "overflow-hidden rounded-sheet border border-border bg-sheet",
         className,
@@ -98,7 +101,7 @@ export function HierarchicalSheet<T>({
             ))}
           </colgroup>
         )}
-        <TableHeader className="bg-well/60">
+        <TableHeader className="relative z-20 bg-well/60">
           <TableRow className="hover:bg-transparent">
             <TableHead className="pl-3">{treeColumnHeader}</TableHead>
             {columns.map((column, index) => (
@@ -134,7 +137,7 @@ export function HierarchicalSheet<T>({
                     rowClassName?.(row),
                   )}
                 >
-                  <TableCell className="overflow-hidden pl-3">
+                  <TableCell className="overflow-visible pl-3 [[data-layout=fixed]_&]:overflow-visible">
                     <TreeNodeCell
                       depth={row.depth}
                       canExpand={row.hasChildren}
@@ -163,12 +166,12 @@ export function HierarchicalSheet<T>({
                   ))}
                 </TableRow>
                 {detail != null && (
-                  <TableRow className="bg-well/70 hover:bg-well/70">
+                  <TableRow className="relative z-10 bg-sheet hover:bg-sheet">
                     <TableCell
                       colSpan={totalColSpan}
                       className="h-auto p-0 whitespace-normal"
                     >
-                      <div className="border-t border-border/60 px-4 py-3 pl-8">
+                      <div className="border-t border-border/60 bg-well/70 px-4 py-3 pl-8">
                         {detail}
                       </div>
                     </TableCell>
@@ -192,7 +195,7 @@ export function HierarchicalSheet<T>({
       {footer != null && (
         <div
           data-slot="hierarchical-sheet-footer"
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-well/50 px-3 py-2 text-xs text-muted-foreground"
+          className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-well px-3 py-2 text-xs text-muted-foreground"
         >
           {footer}
         </div>

@@ -427,9 +427,26 @@ function SourcesOverviewTab({
 }) {
   const [selected, setSelected] = useState<SourceRowId | null>(null);
   const rows = useMemo(() => buildSourceRows(data), [data]);
+  const openGates = data.providerGates.filter(
+    (gate) => gate.status === "open",
+  ).length;
   const blockedGates = data.providerGates.filter((gate) =>
     isBlockedGate(gate),
   ).length;
+  const disconnectedGates = data.providerGates.filter(
+    (gate) => gate.status === "disconnected",
+  ).length;
+  const gateContext = [
+    blockedGates > 0 ? `${formatCount(openGates)} open` : null,
+    disconnectedGates > 0
+      ? `${formatCount(disconnectedGates)} disconnected`
+      : null,
+    blockedGates === 0 && disconnectedGates === 0
+      ? `${formatCount(data.providerGates.length)} total gates`
+      : `${formatCount(data.providerGates.length)} total`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const recoveryCents = data.orderRecoveryInbox.reduce(
     (sum, item) => sum + item.totalCents,
     0,
@@ -460,9 +477,14 @@ function SourcesOverviewTab({
               value:
                 blockedGates > 0
                   ? `${formatCount(blockedGates)} blocked`
-                  : `${formatCount(data.providerGates.length)} open`,
-              tone: blockedGates > 0 ? "warning" : "positive",
-              context: `${formatCount(data.providerGates.length)} total gates`,
+                  : `${formatCount(openGates)} open`,
+              tone:
+                blockedGates > 0
+                  ? "warning"
+                  : openGates > 0
+                    ? "positive"
+                    : "muted",
+              context: gateContext,
             },
             {
               id: "email-linked",

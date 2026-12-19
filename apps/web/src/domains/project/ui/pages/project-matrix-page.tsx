@@ -20,7 +20,6 @@ import { Page } from "~/entity/page/page";
 import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
@@ -32,6 +31,7 @@ import {
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
 import {
+  type CrossTabFooterRow,
   RelationalMatrix,
   type RelationalMatrixColumn,
   type RelationalMatrixSelection,
@@ -662,14 +662,21 @@ function ProjectMatrixWorkspace() {
               metric.netCents / 100,
             );
             const fullLabel = formatCurrency(metric.netCents / 100, 0);
-            const bucket = col.data.isUnassigned
-              ? undefined
-              : heatBucket(Math.abs(metric.netCents), rollup.maxAbsCellCents);
+            const isCredit = metric.netCents < 0;
+            const bucket =
+              col.data.isUnassigned || isCredit
+                ? undefined
+                : heatBucket(Math.abs(metric.netCents), rollup.maxAbsCellCents);
             return {
               content: compactLabel,
               exportText: fullLabel,
               numericValue: metric.netCents / 100,
-              tone: col.data.isUnassigned ? "warning" : undefined,
+              tone: isCredit
+                ? "positive"
+                : col.data.isUnassigned
+                  ? "warning"
+                  : undefined,
+              marker: col.data.isUnassigned ? "override" : undefined,
               heatBucket: bucket,
               title: `${row.data.name} × ${col.data.label}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses)`,
               ariaLabel: `${row.data.name} in ${col.data.label}: ${fullLabel}`,

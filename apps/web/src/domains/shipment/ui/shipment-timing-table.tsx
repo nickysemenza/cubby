@@ -17,6 +17,10 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import {
+  RangePillCell,
+  RangePillScaleHeader,
+} from "~/ui/data-ink/range-pill-cell";
 import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { Picker } from "~/ui/forms/picker";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
@@ -295,7 +299,15 @@ export function CarrierBreakdownTable({
               Change
             </TableHead>
             <TableHead scope="col" className="text-right">
-              {timingSpec.shortLabel} (delivery)
+              {timingScale > 0 ? (
+                <RangePillScaleHeader
+                  title={`${timingSpec.shortLabel} (delivery)`}
+                  minLabel={formatPlotValue(0, timingSpec.unit)}
+                  maxLabel={formatPlotValue(timingScale, timingSpec.unit)}
+                />
+              ) : (
+                `${timingSpec.shortLabel} (delivery)`
+              )}
             </TableHead>
             <TableHead scope="col" className="text-right">
               Coverage (delivery)
@@ -435,11 +447,9 @@ export function CarrierBreakdownTable({
                       —
                     </span>
                   ) : row.p50 !== null ? (
-                    <div
-                      className="inline-flex items-center justify-end gap-2"
+                    <RangePillCell
                       aria-label={timingDescription}
-                    >
-                      <span className="hidden md:inline-flex">
+                      pill={
                         <TimingRangePill
                           p50={row.p50}
                           p90={row.p90}
@@ -448,19 +458,21 @@ export function CarrierBreakdownTable({
                           ariaLabel={row.label}
                           color={row.color}
                         />
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        <span className="font-medium text-foreground-strong">
-                          {formatPlotValue(row.p50, timingSpec.unit)}
-                        </span>
-                        {row.p90 !== null ? (
-                          <span className="text-muted-foreground">
-                            {" "}
-                            · p90 {formatPlotValue(row.p90, timingSpec.unit)}
+                      }
+                      label={
+                        <>
+                          <span className="font-medium text-foreground-strong">
+                            {formatPlotValue(row.p50, timingSpec.unit)}
                           </span>
-                        ) : null}
-                      </span>
-                    </div>
+                          {row.p90 !== null ? (
+                            <span className="text-muted-foreground">
+                              {" "}
+                              · p90 {formatPlotValue(row.p90, timingSpec.unit)}
+                            </span>
+                          ) : null}
+                        </>
+                      }
+                    />
                   ) : (
                     <span className="text-muted-foreground">No sample</span>
                   )}
@@ -619,7 +631,7 @@ function ShipmentContributingRow({
       </TableCell>
       <TableCell
         className={cn(
-          "sticky left-0 z-10 max-w-[240px] truncate",
+          "sticky left-0 z-10 max-w-[300px] min-w-[220px] overflow-hidden",
           isHighlighted ? "bg-fill-1" : "bg-card",
         )}
       >
@@ -627,6 +639,7 @@ function ShipmentContributingRow({
           entity="shipment"
           id={row.shipmentId}
           name={row.shipmentName}
+          className="max-w-full truncate"
         />
       </TableCell>
       <TableCell className="whitespace-nowrap">
@@ -1020,7 +1033,10 @@ export function ShipmentContributingTable({
                   sortDir={sortDir}
                   onToggle={toggleSort}
                 />
-                <TableHead scope="col" className="sticky left-0 z-10 bg-card">
+                <TableHead
+                  scope="col"
+                  className="sticky left-0 z-10 max-w-[300px] min-w-[220px] bg-card"
+                >
                   Shipment
                 </TableHead>
                 <SortableHeaderCell

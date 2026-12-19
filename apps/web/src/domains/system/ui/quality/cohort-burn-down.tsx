@@ -2,13 +2,16 @@ import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-
 import {
-  TelemetryKey,
-  TelemetryPeriodChart,
-  telemetryAxes,
-  telemetryDelta,
-} from "../telemetry-period-chart";
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
+import {
+  PeriodChart,
+  periodAxes,
+  periodDelta,
+} from "~/ui/data-ink/period-chart";
+
 import type { QualityData } from "./shared";
 
 const SERIES = [
@@ -35,6 +38,7 @@ export function cohortHistory(cohorts: QualityData["cohortTrend"]) {
     periods.push(day);
   return { first, last, byDay, periods };
 }
+
 export function CohortBurnDown({
   history,
 }: {
@@ -44,12 +48,25 @@ export function CohortBurnDown({
   if (!history) return null;
   const { first, last, byDay, periods } = history;
   const change = last.totalOpen - first.totalOpen;
+  const rows: ChartRowsDatum[] = periods.map((day) => {
+    const snapshot = byDay.get(day);
+    return {
+      key: day,
+      label: formatCalendarDay(day, "dateShort"),
+      value: snapshot ? snapshot.totalOpen : null,
+      color: "var(--destructive)",
+      detail: snapshot
+        ? `${formatCount(snapshot.totalSatisfied)} satisfied · ${formatCount(snapshot.totalExcepted)} exempt`
+        : "No comparable snapshot",
+    };
+  });
   return (
-    <TelemetryPeriodChart
+    <PeriodChart
       sharedCursor
       title="Cohort burn-down · legacy rules"
+      ariaLabel="Cohort burn-down · legacy rules"
       delta={(index) =>
-        telemetryDelta(
+        periodDelta(
           byDay.get(periods[index]!)?.totalOpen,
           byDay.get(periods[index - 1]!)?.totalOpen,
           "open vs prior day",
@@ -68,13 +85,23 @@ export function CohortBurnDown({
             ).join(" · ")
           : "No comparable snapshot";
       }}
-      legend={SERIES.map(({ key, label, color }) => (
-        <TelemetryKey key={key} color={color}>
-          {label}
-        </TelemetryKey>
-      ))}
+      rows={rows}
+      rowsLabel="Open checks by snapshot date"
+      formatValue={(v) => formatCount(v)}
+      total={null}
+      legend={
+        <ChartInlineLegend
+          className="pt-0"
+          items={SERIES.map(({ key, label, color }) => ({
+            key,
+            label,
+            color,
+            swatch: "line" as const,
+          }))}
+        />
+      }
       option={{
-        ...telemetryAxes(tokens, periods, (day) =>
+        ...periodAxes(tokens, periods, (day) =>
           formatCalendarDay(day, "dateShort"),
         ),
         series: SERIES.map(({ key, label, color }) => {

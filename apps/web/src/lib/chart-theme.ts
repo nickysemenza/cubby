@@ -55,6 +55,12 @@ const FALLBACK_COLORS: Record<string, string> = {
   "var(--chart-6)": "rgb(39, 88, 173)",
   "var(--chart-7)": "rgb(106, 78, 199)",
   "var(--chart-8)": "rgb(100, 95, 86)",
+  "var(--series-1)": "rgb(15, 110, 232)",
+  "var(--series-2)": "rgb(223, 88, 16)",
+  "var(--series-3)": "rgb(138, 75, 211)",
+  "var(--series-5)": "rgb(209, 52, 91)",
+  "var(--series-6)": "rgb(196, 132, 16)",
+  "var(--category-7)": "rgb(31, 132, 146)",
   "var(--chart-seq-1)": "rgb(220, 235, 233)",
   "var(--chart-seq-2)": "rgb(181, 213, 208)",
   "var(--chart-seq-3)": "rgb(126, 181, 173)",
@@ -72,6 +78,29 @@ export const CHART_PALETTE_VARS = [
   "var(--chart-7)",
   "var(--chart-8)",
 ] as const;
+
+const PARTY_MEMBER_COLOR_VARS = [
+  "var(--series-3)", // Orchid (member 0)
+  "var(--series-6)", // Marigold (member 1)
+  "var(--category-7)", // Cerulean
+  "var(--series-5)", // Crimson
+  "var(--series-2)", // Persimmon
+] as const;
+
+/**
+ * Canonical Orchard color token per LedgerParty across all Finance & Plot views.
+ * Household anchors on Cobalt (`--series-1`); members step through Orchid
+ * (`--series-3`) then Marigold (`--series-6`), avoiding emerald positive state.
+ */
+export function resolvePartyColorVar(
+  kind: string | null | undefined,
+  memberIndex: number,
+): string {
+  if (kind === "household") return "var(--series-1)";
+  if (kind === "unattributed") return "var(--chart-gap)";
+  const safeIndex = Math.max(0, memberIndex);
+  return PARTY_MEMBER_COLOR_VARS[safeIndex % PARTY_MEMBER_COLOR_VARS.length]!;
+}
 
 const CHART_SEQ_VARS = [
   "var(--chart-seq-1)",

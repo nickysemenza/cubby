@@ -554,7 +554,7 @@ describe("NutritionTrend", () => {
       ),
     ).toBeTruthy();
     fireEvent.click(within(explanation).getByText("Update arithmetic"));
-    expect(within(explanation).getByText(/-385 kcal\/day/)).toBeTruthy();
+    expect(within(explanation).getByText(/−385 kcal\/day/)).toBeTruthy();
     expect(within(explanation).getByText(/gain 0.4/)).toBeTruthy();
 
     expect(screen.getByText("Configured goal pace")).toBeTruthy();

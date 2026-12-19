@@ -4,12 +4,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 
 import { copyText } from "~/lib/clipboard";
-import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import {
   type CrossTabColumn,
   groupColumnRuns,
@@ -51,6 +51,8 @@ type RelationalMatrixCellTone =
   | "info"
   | "muted";
 
+export type RelationalMatrixCellMarker = "override" | "unclassified";
+
 type RelationalMatrixHeaderLayout = "auto" | "angled" | "horizontal";
 
 const CELL_TONE_CLASSES: Record<RelationalMatrixCellTone, string> = {
@@ -63,32 +65,67 @@ const CELL_TONE_CLASSES: Record<RelationalMatrixCellTone, string> = {
 };
 
 const ANGLED_COLUMN_THRESHOLD = 6;
-const ANGLED_COL_WIDTH_REM = 2;
+const ANGLED_COL_WIDTH_REM = 2.375;
 const LEADING_COL_WIDTH_REM = 4.25;
+
+export interface CrossTabFooterRow {
+  key: string;
+  label: ReactNode;
+  labelTitle?: string;
+  cell: (columnKey: string, index: number) => ReactNode;
+  pinnedCell?: (pinnedKey: string) => ReactNode;
+  /** Applied to this row's body *and* pinned cells (a totals row is one tone). */
+  cellClassName?: string;
+  /** The first footer row carries the closing rule; extras render plain. */
+  emphasis?: "rule" | "plain";
+}
 
 export interface RelationalMatrixColumn<C> extends CrossTabColumn<C> {
   title?: string;
   /** Plain-text label used in sort chips, TSV export, and aria labels. */
   exportLabel?: string;
+  /** Optional className applied to this column's header cell. */
+  headerClassName?: string;
 }
 
-interface RelationalMatrixLeadingColumn<R> {
+export interface RelationalMatrixLeadingColumn<R> {
   key: string;
   header: ReactNode;
   align?: "left" | "right";
   cell: (row: FlattenedMatrixRow<R>) => ReactNode;
   exportValue?: (row: FlattenedMatrixRow<R>) => string;
+  headerClassName?: string;
   cellClassName?: string;
+  /** Optional CSS width override (e.g. `"6rem"`). */
+  width?: string;
 }
 
-interface RelationalMatrixCell {
+export interface RelationalMatrixTrailingColumn<R> {
+  key: string;
+  header: ReactNode;
+  align?: "left" | "right";
+  cell: (row: FlattenedMatrixRow<R>) => ReactNode;
+  exportValue?: (row: FlattenedMatrixRow<R>) => string;
+  headerClassName?: string;
+  cellClassName?: string;
+  /** Optional CSS width override (e.g. `"5.5rem"` or `"8rem"`). */
+  width?: string;
+  /** Optional Tailwind right-offset (e.g. `"right-0"`, `"right-32"`) to pin right. */
+  stickyRight?: string;
+}
+
+export interface RelationalMatrixCell {
   content: ReactNode;
   /** Raw numeric magnitude enabling `% Row`, `% Col`, and column sorting. */
   numericValue?: number | null;
   /** Optional plain-text cell value for TSV copy (falls back to `content` when string). */
   exportText?: string;
   tone?: RelationalMatrixCellTone;
+  /** Non-color corner indicator so override/unclassified cells never rely on color alone. */
+  marker?: RelationalMatrixCellMarker;
   heatBucket?: HeatBucket;
+  className?: string;
+  style?: CSSProperties;
   title?: string;
   ariaLabel?: string;
 }
@@ -103,11 +140,15 @@ export interface RelationalMatrixProps<R, C> {
   rows: readonly FlattenedMatrixRow<R>[];
   columns: readonly RelationalMatrixColumn<C>[];
   leadingColumns?: readonly RelationalMatrixLeadingColumn<R>[];
+  trailingColumns?: readonly RelationalMatrixTrailingColumn<R>[];
   renderRowHeader: (row: FlattenedMatrixRow<R>) => ReactNode;
   /** Plain-text row label for TSV export (falls back to `row.id`). */
   getRowExportLabel?: (row: FlattenedMatrixRow<R>) => string;
+  /** When false, renders flat row headers without `TreeNodeCell` chevron lane. */
+  rowIndent?: boolean;
   rowLeading?: (row: FlattenedMatrixRow<R>) => ReactNode;
   rowTrailing?: (row: FlattenedMatrixRow<R>) => ReactNode;
+  rowClassName?: (row: FlattenedMatrixRow<R>) => string | undefined;
   onToggleRowExpand?: (id: string) => void;
   renderColumnHeader: (column: RelationalMatrixColumn<C>) => ReactNode;
   renderGroupHeader?: (
@@ -118,6 +159,8 @@ export interface RelationalMatrixProps<R, C> {
     row: FlattenedMatrixRow<R>,
     column: RelationalMatrixColumn<C>,
   ) => RelationalMatrixCell | null;
+  /** Optional replacement content spanning all matrix columns for collapsed remainder rows. */
+  getCollapsedRowContent?: (row: FlattenedMatrixRow<R>) => ReactNode | null;
   selection?: RelationalMatrixSelection | null;
   onSelect?: (selection: RelationalMatrixSelection) => void;
   /** Optional callback for Escape key clearing selection (defaults to `onSelect({ rowId: null, columnKey: null })`). */
@@ -127,22 +170,66 @@ export interface RelationalMatrixProps<R, C> {
   density?: "default" | "compact";
   /** Column header orientation (`auto` uses 45° slanted headers when >6 columns). */
   columnHeaderLayout?: RelationalMatrixHeaderLayout;
+  /** Optional fixed column geometry (switches table to `table-fixed` + `<colgroup>`). */
+  fixedLayout?: { rowHeader: number; column: number; trailing?: number };
+  /** Drop cell padding on data and trailing cells when callers supply full-bleed buttons. */
+  bareCells?: boolean;
   /** Label for the raw value pill when `% Row` / `% Col` readout is available (e.g. `"$"` or `"#"`). */
   valueModeLabel?: string;
   /** When true, automatically hides columns that are empty across the currently visible rows. */
   hasActiveFilter?: boolean;
   /** Hide the built-in matrix utility bar (readout toggle, sort, empty cols, Copy TSV). */
   hideToolbar?: boolean;
+  /** Optional scroll-container class override. */
+  containerClassName?: string;
   emptyMessage?: ReactNode;
   caption?: ReactNode;
   className?: string;
 }
 
-function leadingStickyStyle(index: number) {
+function resolveCellMarker(
+  cell: RelationalMatrixCell | null,
+): RelationalMatrixCellMarker | null {
+  if (!cell) return null;
+  if (cell.marker) return cell.marker;
+  if (cell.tone === "destructive") return "unclassified";
+  if (cell.tone === "warning") return "override";
+  return null;
+}
+
+function CellMarkerCue({ marker }: { marker: RelationalMatrixCellMarker }) {
+  if (marker === "unclassified") {
+    return (
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0.5 right-0.5 size-1 rounded-full bg-destructive"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-0.5 right-0.5 size-1 rotate-45 bg-warning-ink"
+    />
+  );
+}
+
+function leadingStickyStyle(
+  index: number,
+  leadingColumns: readonly { width?: string }[],
+) {
+  const prevWidth = leadingColumns
+    .slice(0, index)
+    .reduce<string>(
+      (acc, col) => `${acc} + ${col.width ?? `${LEADING_COL_WIDTH_REM}rem`}`,
+      "0rem",
+    );
+  const selfWidth =
+    leadingColumns[index]?.width ?? `${LEADING_COL_WIDTH_REM}rem`;
   return {
-    left: `calc(var(--rm-row-w) + ${index * LEADING_COL_WIDTH_REM}rem)`,
-    width: `${LEADING_COL_WIDTH_REM}rem`,
-    minWidth: `${LEADING_COL_WIDTH_REM}rem`,
+    left: `calc(var(--rm-row-w) + ${prevWidth})`,
+    width: selfWidth,
+    minWidth: selfWidth,
   };
 }
 
@@ -315,6 +402,7 @@ function MatrixToolbar<C>({
 function MatrixHeader<R, C>({
   cornerLabel,
   leadingColumns,
+  trailingColumns,
   columns,
   runs,
   renderGroupHeader,
@@ -326,11 +414,14 @@ function MatrixHeader<R, C>({
   hoveredColKey,
   onHoverCol,
   sticky,
+  surfaceBg,
   isAngled,
   density,
+  hasFixedLayout,
 }: {
   cornerLabel: ReactNode;
   leadingColumns: readonly RelationalMatrixLeadingColumn<R>[];
+  trailingColumns: readonly RelationalMatrixTrailingColumn<R>[];
   columns: readonly RelationalMatrixColumn<C>[];
   runs: ReturnType<typeof groupColumnRuns<C>>;
   renderGroupHeader?: RelationalMatrixProps<R, C>["renderGroupHeader"];
@@ -342,8 +433,10 @@ function MatrixHeader<R, C>({
   hoveredColKey: string | null;
   onHoverCol: (columnKey: string | null) => void;
   sticky: string;
+  surfaceBg: string;
   isAngled: boolean;
   density: "default" | "compact";
+  hasFixedLayout: boolean;
 }) {
   const showGroupOnTop = Boolean(renderGroupHeader && !isAngled);
   const showGroupUnderAngled = Boolean(renderGroupHeader && isAngled);
@@ -373,7 +466,9 @@ function MatrixHeader<R, C>({
             aria-label="Row hierarchy"
             className={cn(
               sticky,
-              "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong bg-well px-3 py-1",
+              "z-30 border-r border-hairline-strong bg-well px-3 py-1",
+              !hasFixedLayout &&
+                "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
             )}
           />
           {leadingColumns.map((col, index) => (
@@ -381,7 +476,11 @@ function MatrixHeader<R, C>({
               key={col.key}
               scope="col"
               aria-label={typeof col.header === "string" ? col.header : col.key}
-              style={leadingStickyStyle(index)}
+              style={
+                hasFixedLayout
+                  ? undefined
+                  : leadingStickyStyle(index, leadingColumns)
+              }
               className="sticky z-30 border-r border-border bg-well px-2 py-1"
             />
           ))}
@@ -397,15 +496,33 @@ function MatrixHeader<R, C>({
                 : renderGroupHeader(run.groupKey, run.columns)}
             </th>
           ))}
+          {trailingColumns.map((col) => (
+            <th
+              key={col.key}
+              scope="col"
+              aria-label={typeof col.header === "string" ? col.header : col.key}
+              className={cn(
+                "border-l border-border bg-well px-2 py-1",
+                col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
+              )}
+            />
+          ))}
         </tr>
       )}
 
-      <tr className={cn(headRule, isAngled && "bg-sheet")}>
+      <tr
+        className={cn(
+          showGroupUnderAngled ? "eyebrow" : headRule,
+          isAngled && "bg-sheet",
+        )}
+      >
         <th
           scope="col"
           className={cn(
             sticky,
-            "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left align-bottom font-medium",
+            "z-30 border-r border-hairline-strong px-3 text-left align-bottom font-medium",
+            !hasFixedLayout &&
+              "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
             isAngled ? "bg-sheet py-2" : "bg-well",
             !isAngled && (density === "compact" ? "py-1.5" : "py-2"),
           )}
@@ -416,12 +533,17 @@ function MatrixHeader<R, C>({
           <th
             key={col.key}
             scope="col"
-            style={leadingStickyStyle(index)}
+            style={
+              hasFixedLayout
+                ? undefined
+                : leadingStickyStyle(index, leadingColumns)
+            }
             className={cn(
               "sticky z-30 border-r border-border px-2 align-bottom font-medium whitespace-nowrap",
               isAngled ? "bg-sheet py-2" : "bg-well",
               !isAngled && (density === "compact" ? "py-1.5" : "py-2"),
               col.align === "right" ? "text-right" : "text-left",
+              col.headerClassName,
             )}
           >
             {col.header}
@@ -451,7 +573,10 @@ function MatrixHeader<R, C>({
                 }
                 onMouseEnter={() => onHoverCol(column.key)}
                 onMouseLeave={() => onHoverCol(null)}
-                className="relative h-26 w-8 min-w-8 p-0 align-bottom font-medium"
+                className={cn(
+                  "relative h-26 w-9.5 min-w-9.5 p-0 align-bottom font-medium",
+                  column.headerClassName,
+                )}
               >
                 <div
                   aria-hidden="true"
@@ -508,15 +633,19 @@ function MatrixHeader<R, C>({
               title={
                 column.title
                   ? `${column.title} (Shift+click to sort)`
-                  : "Shift+click to sort"
+                  : onSelect
+                    ? "Shift+click to sort"
+                    : undefined
               }
               onMouseEnter={() => onHoverCol(column.key)}
               onMouseLeave={() => onHoverCol(null)}
               className={cn(
-                "min-w-20 border-l border-hairline-soft bg-well px-2 text-right align-bottom font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast)",
+                !hasFixedLayout && "min-w-20",
+                "border-l border-hairline-soft bg-well px-2 text-right align-bottom font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast)",
                 density === "compact" ? "py-1.5" : "py-2",
                 isHovered && "bg-fill-2",
                 colSelected && "bg-fill-3 text-foreground-strong",
+                column.headerClassName,
               )}
             >
               {onSelect ? (
@@ -539,16 +668,40 @@ function MatrixHeader<R, C>({
             </th>
           );
         })}
+
+        {trailingColumns.map((col) => (
+          <th
+            key={col.key}
+            scope="col"
+            style={
+              !hasFixedLayout && col.width
+                ? { width: col.width, minWidth: col.width }
+                : undefined
+            }
+            className={cn(
+              "border-l border-border px-2 align-bottom font-medium whitespace-nowrap",
+              isAngled ? "relative z-20 bg-sheet py-2" : "bg-well",
+              !isAngled && (density === "compact" ? "py-1.5" : "py-2"),
+              col.align === "right" ? "text-right" : "text-left",
+              col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
+              col.headerClassName,
+            )}
+          >
+            {col.header}
+          </th>
+        ))}
       </tr>
 
       {showGroupUnderAngled && renderGroupHeader && (
-        <tr className="border-b border-border bg-well/85">
+        <tr className={cn(headRule, "bg-well/85")}>
           <th
             scope="col"
             aria-label="Row hierarchy group band"
             className={cn(
               sticky,
-              "z-30 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong bg-well px-3 py-1",
+              "z-30 border-r border-hairline-strong bg-well px-3 py-1",
+              !hasFixedLayout &&
+                "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
             )}
           />
           {leadingColumns.map((col, index) => (
@@ -556,7 +709,11 @@ function MatrixHeader<R, C>({
               key={col.key}
               scope="col"
               aria-label={typeof col.header === "string" ? col.header : col.key}
-              style={leadingStickyStyle(index)}
+              style={
+                hasFixedLayout
+                  ? undefined
+                  : leadingStickyStyle(index, leadingColumns)
+              }
               className="sticky z-30 border-r border-border bg-well px-2 py-1"
             />
           ))}
@@ -567,17 +724,28 @@ function MatrixHeader<R, C>({
               colSpan={run.columns.length}
               className="border-l border-hairline-strong bg-well px-1 py-1 text-left text-2xs font-medium text-muted-foreground"
             >
-              <span
-                style={{
-                  maxWidth: `${Math.max(1.75, run.columns.length * ANGLED_COL_WIDTH_REM - 0.25)}rem`,
-                }}
-                className="block truncate"
-              >
-                {run.groupKey === undefined
-                  ? null
-                  : renderGroupHeader(run.groupKey, run.columns)}
-              </span>
+              {run.groupKey === undefined || run.columns.length === 1 ? null : (
+                <span
+                  style={{
+                    maxWidth: `${Math.max(1.75, run.columns.length * ANGLED_COL_WIDTH_REM - 0.5)}rem`,
+                  }}
+                  className="block truncate"
+                >
+                  {renderGroupHeader(run.groupKey, run.columns)}
+                </span>
+              )}
             </th>
+          ))}
+          {trailingColumns.map((col) => (
+            <th
+              key={col.key}
+              scope="col"
+              aria-label={typeof col.header === "string" ? col.header : col.key}
+              className={cn(
+                "border-l border-border bg-well px-2 py-1",
+                col.stickyRight && ["sticky z-30", col.stickyRight, surfaceBg],
+              )}
+            />
           ))}
         </tr>
       )}
@@ -597,14 +765,18 @@ export function RelationalMatrix<R, C>({
   rows,
   columns,
   leadingColumns = [],
+  trailingColumns = [],
   renderRowHeader,
   getRowExportLabel,
+  rowIndent = true,
   rowLeading,
   rowTrailing,
+  rowClassName,
   onToggleRowExpand,
   renderColumnHeader,
   renderGroupHeader,
   getCell,
+  getCollapsedRowContent,
   selection,
   onSelect,
   onClearSelection,
@@ -612,16 +784,21 @@ export function RelationalMatrix<R, C>({
   surface = "card",
   density = "compact",
   columnHeaderLayout = "auto",
+  fixedLayout,
+  bareCells = false,
   valueModeLabel = "$",
   hasActiveFilter = false,
   hideToolbar = false,
+  containerClassName,
   emptyMessage = "No matching rows.",
   caption,
   className,
 }: RelationalMatrixProps<R, C>) {
   const sticky = surface === "card" ? stickyRowHeaderCard : stickyRowHeaderPage;
+  const surfaceBg = surface === "card" ? "bg-card" : "bg-background";
   const valueCell = density === "compact" ? cellMonoDense : cellMono;
   const gridRef = useRef<HTMLDivElement>(null);
+  const hasFixedLayout = Boolean(fixedLayout);
 
   const [hoveredColKey, setHoveredColKey] = useState<string | null>(null);
   const [valueMode, setValueMode] = useState<MatrixValueMode>("raw");
@@ -741,7 +918,13 @@ export function RelationalMatrix<R, C>({
     columnHeaderLayout === "auto" && visibleColumns.length > 4;
 
   const runs = renderGroupHeader ? groupColumnRuns(visibleColumns) : [];
-  const totalCols = 1 + leadingColumns.length + visibleColumns.length;
+  const totalCols =
+    1 + leadingColumns.length + visibleColumns.length + trailingColumns.length;
+  const fixedTableWidth = fixedLayout
+    ? fixedLayout.rowHeader +
+      visibleColumns.length * fixedLayout.column +
+      trailingColumns.length * (fixedLayout.trailing ?? fixedLayout.column)
+    : undefined;
 
   const activeColumn = selection?.columnKey
     ? (visibleColumns.find((col) => col.key === selection.columnKey) ?? null)
@@ -779,36 +962,43 @@ export function RelationalMatrix<R, C>({
       leadingHeaders: leadingColumns.map(
         (col) => textOf(col.header) || col.key,
       ),
-      columnHeaders: visibleColumns.map(
-        (col) => col.exportLabel ?? col.title ?? col.key,
-      ),
+      columnHeaders: [
+        ...visibleColumns.map((col) => col.exportLabel ?? col.title ?? col.key),
+        ...trailingColumns.map((col) => textOf(col.header) || col.key),
+      ],
       rows: visibleRows.map((row) => ({
         depth: row.depth,
         label: getRowExportLabel?.(row) ?? row.id,
         leadingValues: leadingColumns.map(
           (col) => col.exportValue?.(row) ?? textOf(col.cell(row)),
         ),
-        cellValues: visibleColumns.map((col) => {
-          const cell = evaluated.cellMap.get(`${row.id}\0${col.key}`) ?? null;
-          if (!cell) return "";
-          if (valueMode !== "raw" && cell.numericValue != null) {
-            const denom =
-              valueMode === "row-pct"
-                ? (rowTotals.get(row.id) ?? 0)
-                : (colTotals.get(col.key) ?? 0);
-            return formatSharePercent(cell.numericValue, denom);
-          }
-          return cell.exportText ?? textOf(cell.content);
-        }),
+        cellValues: [
+          ...visibleColumns.map((col) => {
+            const cell = evaluated.cellMap.get(`${row.id}\0${col.key}`) ?? null;
+            if (!cell) return "";
+            if (valueMode !== "raw" && cell.numericValue != null) {
+              const denom =
+                valueMode === "row-pct"
+                  ? (rowTotals.get(row.id) ?? 0)
+                  : (colTotals.get(col.key) ?? 0);
+              return formatSharePercent(cell.numericValue, denom);
+            }
+            return cell.exportText ?? textOf(cell.content);
+          }),
+          ...trailingColumns.map(
+            (col) => col.exportValue?.(row) ?? textOf(col.cell(row)),
+          ),
+        ],
       })),
       footerRows: footer?.map((f) => ({
         label: textOf(f.label) || f.key,
         leadingValues: leadingColumns.map((col) =>
           textOf(f.pinnedCell?.(col.key)),
         ),
-        cellValues: visibleColumns.map((col, idx) =>
-          textOf(f.cell(col.key, idx)),
-        ),
+        cellValues: [
+          ...visibleColumns.map((col, idx) => textOf(f.cell(col.key, idx))),
+          ...trailingColumns.map((col) => textOf(f.pinnedCell?.(col.key))),
+        ],
       })),
     });
 
@@ -923,21 +1113,49 @@ export function RelationalMatrix<R, C>({
         )}
 
         <Table
+          layout={hasFixedLayout ? "fixed" : "content"}
           onKeyDown={handleGridKeyDown}
           containerClassName={cn(
             "max-h-[72vh] overflow-auto",
-            isAngled && "pr-28",
+            isAngled && trailingColumns.length === 0 && "pr-20",
+            containerClassName,
           )}
           className={cn(
-            "w-max border-collapse text-left",
-            !isAngled && "min-w-full",
+            "border-collapse text-left",
+            hasFixedLayout
+              ? "table-fixed"
+              : cn("w-max", !isAngled && "min-w-full"),
           )}
+          style={
+            fixedTableWidth != null ? { width: fixedTableWidth } : undefined
+          }
         >
           {caption && <caption className="sr-only">{caption}</caption>}
+
+          {fixedLayout && (
+            <colgroup>
+              <col style={{ width: fixedLayout.rowHeader }} />
+              {leadingColumns.map((col) => (
+                <col key={col.key} style={{ width: col.width }} />
+              ))}
+              {visibleColumns.map((col) => (
+                <col key={col.key} style={{ width: fixedLayout.column }} />
+              ))}
+              {trailingColumns.map((col) => (
+                <col
+                  key={col.key}
+                  style={{
+                    width: fixedLayout.trailing ?? fixedLayout.column,
+                  }}
+                />
+              ))}
+            </colgroup>
+          )}
 
           <MatrixHeader
             cornerLabel={cornerLabel}
             leadingColumns={leadingColumns}
+            trailingColumns={trailingColumns}
             columns={visibleColumns}
             runs={runs}
             renderGroupHeader={renderGroupHeader}
@@ -949,69 +1167,91 @@ export function RelationalMatrix<R, C>({
             hoveredColKey={hoveredColKey}
             onHoverCol={setHoveredColKey}
             sticky={sticky}
+            surfaceBg={surfaceBg}
             isAngled={isAngled}
             density={density}
+            hasFixedLayout={hasFixedLayout}
           />
 
           <tbody>
             {visibleRows.map((row, rowIdx) => {
               const rowSelected =
                 selection?.rowId === row.id && selection?.columnKey === null;
+              const collapsedContent = getCollapsedRowContent?.(row) ?? null;
+              const rowHeaderInner = onSelect ? (
+                <button
+                  type="button"
+                  data-matrix-cell={`${rowIdx}:-1`}
+                  onClick={() => onSelect({ rowId: row.id, columnKey: null })}
+                  aria-pressed={rowSelected}
+                  className={cn(
+                    "flex w-full min-w-0 items-center overflow-hidden rounded-chip px-1 py-0.5 text-left hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    row.depth === 0 && "font-medium",
+                  )}
+                >
+                  {renderRowHeader(row)}
+                </button>
+              ) : (
+                renderRowHeader(row)
+              );
+
               return (
                 <tr
                   key={row.id}
                   className={cn(
                     "group/row focus-within:bg-muted/20 hover:bg-muted/20",
                     bodyRule,
-                    row.depth === 0 && "font-medium",
+                    rowIndent && row.depth === 0 && "font-medium",
                     !row.matched && "text-muted-foreground",
+                    rowClassName?.(row),
                   )}
                 >
                   <th
                     scope="row"
                     className={cn(
                       sticky,
-                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) overflow-hidden border-r border-hairline-strong px-2.5 text-left font-normal",
+                      "z-10 overflow-hidden border-r border-hairline-strong px-2.5 text-left font-normal",
+                      !hasFixedLayout &&
+                        "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
                       density === "compact" ? "py-1 text-xs" : "py-1.5 text-sm",
                       "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                       rowSelected && "bg-fill-2 font-medium",
                     )}
                   >
-                    <TreeNodeCell
-                      depth={row.depth}
-                      canExpand={Boolean(onToggleRowExpand && row.hasChildren)}
-                      isExpanded={row.expanded}
-                      onToggle={() => onToggleRowExpand?.(row.id)}
-                      alignTopLevelLeaves
-                      dimmed={!row.matched}
-                      leading={rowLeading?.(row)}
-                      trailing={rowTrailing?.(row)}
-                    >
-                      {onSelect ? (
-                        <button
-                          type="button"
-                          data-matrix-cell={`${rowIdx}:-1`}
-                          onClick={() =>
-                            onSelect({ rowId: row.id, columnKey: null })
-                          }
-                          aria-pressed={rowSelected}
-                          className={cn(
-                            "flex min-w-0 items-center truncate rounded-chip px-1 py-0.5 text-left hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                            row.depth === 0 && "font-medium",
-                          )}
-                        >
-                          {renderRowHeader(row)}
-                        </button>
-                      ) : (
-                        renderRowHeader(row)
-                      )}
-                    </TreeNodeCell>
+                    {rowIndent ? (
+                      <TreeNodeCell
+                        depth={row.depth}
+                        canExpand={Boolean(
+                          onToggleRowExpand && row.hasChildren,
+                        )}
+                        isExpanded={row.expanded}
+                        onToggle={() => onToggleRowExpand?.(row.id)}
+                        alignTopLevelLeaves
+                        dimmed={!row.matched}
+                        leading={rowLeading?.(row)}
+                        trailing={rowTrailing?.(row)}
+                      >
+                        {rowHeaderInner}
+                      </TreeNodeCell>
+                    ) : (
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {rowLeading?.(row)}
+                        <div className="min-w-0 flex-1 overflow-hidden">
+                          {rowHeaderInner}
+                        </div>
+                        {rowTrailing?.(row)}
+                      </div>
+                    )}
                   </th>
 
                   {leadingColumns.map((col, index) => (
                     <td
                       key={col.key}
-                      style={leadingStickyStyle(index)}
+                      style={
+                        hasFixedLayout
+                          ? undefined
+                          : leadingStickyStyle(index, leadingColumns)
+                      }
                       className={cn(
                         sticky,
                         "z-10 border-r border-border px-1.5 whitespace-nowrap",
@@ -1025,84 +1265,146 @@ export function RelationalMatrix<R, C>({
                     </td>
                   ))}
 
-                  {visibleColumns.map((column, colIdx) => {
-                    const cell =
-                      evaluated.cellMap.get(`${row.id}\0${column.key}`) ?? null;
-                    const isSelected =
-                      selection?.rowId === row.id &&
-                      selection?.columnKey === column.key;
-                    const isHoveredCol = hoveredColKey === column.key;
-                    const toneClass = cell?.tone
-                      ? CELL_TONE_CLASSES[cell.tone]
-                      : "";
-                    const heatClass =
-                      cell?.heatBucket !== undefined
-                        ? HEAT_CLASSES[cell.heatBucket]
+                  {collapsedContent != null ? (
+                    <td
+                      colSpan={visibleColumns.length}
+                      className="border-l border-hairline-soft px-2 py-1 text-center text-xs text-muted-foreground"
+                    >
+                      {collapsedContent}
+                    </td>
+                  ) : (
+                    visibleColumns.map((column, colIdx) => {
+                      const cell =
+                        evaluated.cellMap.get(`${row.id}\0${column.key}`) ??
+                        null;
+                      const isSelected =
+                        selection?.rowId === row.id &&
+                        selection?.columnKey === column.key;
+                      const isHoveredCol = hoveredColKey === column.key;
+                      const toneClass = cell?.tone
+                        ? CELL_TONE_CLASSES[cell.tone]
                         : "";
-                    const display = renderCellDisplay(row.id, column.key, cell);
-                    const widthClass = isAngled ? "w-8 min-w-8" : "";
+                      const heatClass =
+                        cell?.heatBucket !== undefined
+                          ? HEAT_CLASSES[cell.heatBucket]
+                          : "";
+                      const marker = resolveCellMarker(cell);
+                      const display = renderCellDisplay(
+                        row.id,
+                        column.key,
+                        cell,
+                      );
+                      const widthClass = isAngled ? "w-9.5 min-w-9.5" : "";
 
-                    if (!onSelect) {
+                      if (!onSelect) {
+                        return (
+                          <td
+                            key={column.key}
+                            title={bareCells ? undefined : cell?.title}
+                            style={cell?.style}
+                            onMouseEnter={() => setHoveredColKey(column.key)}
+                            onMouseLeave={() => setHoveredColKey(null)}
+                            className={cn(
+                              "relative border-l border-hairline-soft",
+                              bareCells
+                                ? "p-0"
+                                : cn(
+                                    valueCell,
+                                    widthClass,
+                                    isAngled &&
+                                      "px-0.5 tracking-tight whitespace-nowrap",
+                                  ),
+                              cell == null
+                                ? emptyCell
+                                : cn(heatClass, toneClass),
+                              isHoveredCol && cell == null && "bg-fill-1",
+                              isSelected &&
+                                "ring-2 ring-foreground-strong ring-inset",
+                              cell?.className,
+                            )}
+                          >
+                            {marker && <CellMarkerCue marker={marker} />}
+                            {display}
+                          </td>
+                        );
+                      }
+
                       return (
                         <td
                           key={column.key}
-                          title={cell?.title}
+                          style={cell?.style}
                           onMouseEnter={() => setHoveredColKey(column.key)}
                           onMouseLeave={() => setHoveredColKey(null)}
                           className={cn(
-                            valueCell,
+                            "relative border-l border-hairline-soft p-0",
                             widthClass,
-                            isAngled &&
-                              "px-0.5 tracking-tight whitespace-nowrap",
-                            "border-l border-hairline-soft",
                             cell == null ? emptyCell : cn(heatClass, toneClass),
-                            isHoveredCol && cell == null && "bg-fill-1",
+                            isHoveredCol &&
+                              (cell == null
+                                ? "bg-fill-1"
+                                : "brightness-[0.97]"),
                             isSelected &&
                               "ring-2 ring-foreground-strong ring-inset",
+                            cell?.className,
                           )}
                         >
-                          {display}
+                          <button
+                            type="button"
+                            data-matrix-cell={`${rowIdx}:${colIdx}`}
+                            title={cell?.title}
+                            aria-label={cell?.ariaLabel}
+                            aria-pressed={isSelected}
+                            onClick={() =>
+                              onSelect({
+                                rowId: row.id,
+                                columnKey: column.key,
+                              })
+                            }
+                            className={cn(
+                              valueCell,
+                              isAngled &&
+                                "px-0.5 tracking-tight whitespace-nowrap",
+                              "relative block h-full w-full cursor-pointer transition-colors duration-(--brand-motion-fast) hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
+                              cell == null && "text-center",
+                            )}
+                          >
+                            {marker && <CellMarkerCue marker={marker} />}
+                            {display}
+                          </button>
                         </td>
                       );
-                    }
+                    })
+                  )}
 
-                    return (
-                      <td
-                        key={column.key}
-                        onMouseEnter={() => setHoveredColKey(column.key)}
-                        onMouseLeave={() => setHoveredColKey(null)}
-                        className={cn(
-                          widthClass,
-                          "border-l border-hairline-soft p-0",
-                          cell == null ? emptyCell : cn(heatClass, toneClass),
-                          isHoveredCol &&
-                            (cell == null ? "bg-fill-1" : "brightness-[0.97]"),
-                          isSelected &&
-                            "ring-2 ring-foreground-strong ring-inset",
-                        )}
-                      >
-                        <button
-                          type="button"
-                          data-matrix-cell={`${rowIdx}:${colIdx}`}
-                          title={cell?.title}
-                          aria-label={cell?.ariaLabel}
-                          aria-pressed={isSelected}
-                          onClick={() =>
-                            onSelect({ rowId: row.id, columnKey: column.key })
-                          }
-                          className={cn(
-                            valueCell,
-                            isAngled &&
-                              "px-0.5 tracking-tight whitespace-nowrap",
-                            "block h-full w-full cursor-pointer transition-colors duration-(--brand-motion-fast) hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
-                            cell == null && "text-center",
-                          )}
-                        >
-                          {display}
-                        </button>
-                      </td>
-                    );
-                  })}
+                  {trailingColumns.map((col) => (
+                    <td
+                      key={col.key}
+                      style={
+                        !hasFixedLayout && col.width
+                          ? { width: col.width, minWidth: col.width }
+                          : undefined
+                      }
+                      className={cn(
+                        "border-l border-border",
+                        bareCells
+                          ? "p-0"
+                          : cn(
+                              "px-2 whitespace-nowrap",
+                              col.align === "right" &&
+                                "text-right font-mono text-xs tabular-nums",
+                            ),
+                        col.stickyRight && [
+                          "sticky z-10",
+                          col.stickyRight,
+                          surfaceBg,
+                          "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
+                        ],
+                        col.cellClassName,
+                      )}
+                    >
+                      {col.cell(row)}
+                    </td>
+                  ))}
                 </tr>
               );
             })}
@@ -1130,7 +1432,9 @@ export function RelationalMatrix<R, C>({
                     title={f.labelTitle}
                     className={cn(
                       sticky,
-                      "z-10 w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w) border-r border-hairline-strong px-3 text-left font-medium",
+                      "z-10 border-r border-hairline-strong px-3 text-left font-medium",
+                      !hasFixedLayout &&
+                        "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
                       density === "compact" ? "py-1.5" : "py-2",
                     )}
                   >
@@ -1139,7 +1443,11 @@ export function RelationalMatrix<R, C>({
                   {leadingColumns.map((col, index) => (
                     <td
                       key={col.key}
-                      style={leadingStickyStyle(index)}
+                      style={
+                        hasFixedLayout
+                          ? undefined
+                          : leadingStickyStyle(index, leadingColumns)
+                      }
                       className={cn(
                         sticky,
                         valueCell,
@@ -1156,13 +1464,35 @@ export function RelationalMatrix<R, C>({
                       className={cn(
                         valueCell,
                         isAngled &&
-                          "w-8 min-w-8 px-0.5 tracking-tight whitespace-nowrap",
+                          "w-9.5 min-w-9.5 px-0.5 tracking-tight whitespace-nowrap",
                         "border-l border-hairline-soft",
                         hoveredColKey === column.key && "bg-fill-1",
                         f.cellClassName,
                       )}
                     >
                       {f.cell(column.key, index)}
+                    </td>
+                  ))}
+                  {trailingColumns.map((col) => (
+                    <td
+                      key={col.key}
+                      style={
+                        !hasFixedLayout && col.width
+                          ? { width: col.width, minWidth: col.width }
+                          : undefined
+                      }
+                      className={cn(
+                        valueCell,
+                        "border-l border-border",
+                        col.stickyRight && [
+                          "sticky z-10",
+                          col.stickyRight,
+                          surfaceBg,
+                        ],
+                        f.cellClassName,
+                      )}
+                    >
+                      {f.pinnedCell?.(col.key) ?? null}
                     </td>
                   ))}
                 </tr>

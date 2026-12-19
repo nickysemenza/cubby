@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatCompactCount,
+  formatCompactCurrency,
   formatCount,
   formatCurrency,
   formatCurrencyRange,
+  formatDecimal,
+  formatPercent,
+  formatSmallCurrency,
+  MINUS,
 } from "~/lib/number-format";
 
 // Cross-platform parity with Rust (`display_format.rs`) and Swift
@@ -15,11 +21,11 @@ describe("formatCurrency", () => {
   it("handles zero, negative zero, signs, and non-finite inputs", () => {
     expect(formatCurrency(0)).toBe("$0");
     expect(formatCurrency(-0)).toBe("$0");
-    expect(formatCurrency(-5)).toBe("-$5");
+    expect(formatCurrency(-5)).toBe(`${MINUS}$5`);
     expect(formatCurrency(1234.56)).toBe("$1,234.56");
     expect(formatCurrency(Number.NaN)).toBe("$NaN");
     expect(formatCurrency(Number.POSITIVE_INFINITY)).toBe("$∞");
-    expect(formatCurrency(Number.NEGATIVE_INFINITY)).toBe("-$∞");
+    expect(formatCurrency(Number.NEGATIVE_INFINITY)).toBe(`${MINUS}$∞`);
   });
 
   it("drops a whole-dollar .00 unless a column asks for fixed cents", () => {
@@ -31,15 +37,15 @@ describe("formatCurrency", () => {
 
   it("uses a signed threshold for nonzero sub-precision values and half-away-from-zero rounding", () => {
     expect(formatCurrency(0.004)).toBe("<$0.01");
-    expect(formatCurrency(-0.004)).toBe("-<$0.01");
+    expect(formatCurrency(-0.004)).toBe(`${MINUS}<$0.01`);
     expect(formatCurrency(0.005)).toBe("<$0.01");
-    expect(formatCurrency(-0.005)).toBe("-<$0.01");
+    expect(formatCurrency(-0.005)).toBe(`${MINUS}<$0.01`);
     expect(formatCurrency(0.0099)).toBe("<$0.01");
     expect(formatCurrency(0.01)).toBe("$0.01");
-    expect(formatCurrency(-0.01)).toBe("-$0.01");
+    expect(formatCurrency(-0.01)).toBe(`${MINUS}$0.01`);
     expect(formatCurrency(1.005)).toBe("$1.01");
     expect(formatCurrency(2.675)).toBe("$2.68");
-    expect(formatCurrency(-2.675)).toBe("-$2.68");
+    expect(formatCurrency(-2.675)).toBe(`${MINUS}$2.68`);
     expect(formatCurrency(1.995)).toBe("$2");
     expect(formatCurrency(9.995)).toBe("$10");
     expect(formatCurrency(99.995)).toBe("$100");
@@ -81,7 +87,34 @@ describe("formatCount", () => {
     expect(formatCount(-0.004, 2)).toBe("0");
     expect(formatCount(Number.NaN, 2)).toBe("NaN");
     expect(formatCount(Number.POSITIVE_INFINITY, 2)).toBe("∞");
-    expect(formatCount(Number.NEGATIVE_INFINITY, 2)).toBe("-∞");
+    expect(formatCount(Number.NEGATIVE_INFINITY, 2)).toBe(`${MINUS}∞`);
+  });
+});
+
+describe("formatDecimal", () => {
+  it("formats fixed decimals with typographic minus and no negative zero", () => {
+    expect(formatDecimal(0, 2)).toBe("0.00");
+    expect(formatDecimal(-0, 2)).toBe("0.00");
+    expect(formatDecimal(-0.004, 2)).toBe("0.00");
+    expect(formatDecimal(-1.2, 2)).toBe(`${MINUS}1.20`);
+    expect(formatDecimal(1.005, 2)).toBe("1.01");
+    expect(formatDecimal(12.6, 0)).toBe("13");
+    expect(formatDecimal(Number.NaN, 2)).toBe("NaN");
+    expect(formatDecimal(Number.POSITIVE_INFINITY, 2)).toBe("∞");
+    expect(formatDecimal(Number.NEGATIVE_INFINITY, 2)).toBe(`${MINUS}∞`);
+  });
+});
+
+describe("typographic minus in Intl-backed formatters", () => {
+  it("normalizes hyphen-minus to U+2212 across compact, small, and percent formatters", () => {
+    expect(formatSmallCurrency(-0.004)).toBe(`${MINUS}<$0.01`);
+    expect(formatCompactCurrency(-1200)).toBe(`${MINUS}$1.2K`);
+    expect(formatCompactCurrency(-0.004)).toBe(`${MINUS}<$0.01`);
+    expect(formatCompactCount(-1200)).toBe(`${MINUS}1.2K`);
+    expect(formatPercent(-0.123)).toBe(`${MINUS}12.3%`);
+    expect(formatPercent(-0.123, { signDisplay: "exceptZero" })).toBe(
+      `${MINUS}12.3%`,
+    );
   });
 });
 

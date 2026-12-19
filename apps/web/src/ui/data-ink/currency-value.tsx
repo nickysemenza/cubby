@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { formatCurrency, formatExactCurrency } from "~/lib/number-format";
-import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
+import type { ValuePolarity } from "~/ui/data-ink/spark-options";
 import { useCellSurface } from "~/ui/data-ink/table/cell-surface";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 

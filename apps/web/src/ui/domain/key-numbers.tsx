@@ -204,7 +204,6 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
       className={cn(
         "@container/cell",
         glance ? GLANCE_CELL_CLASS : CELL_CLASS,
-        item.money && !glance && "px-2 py-1.5",
         (item.onSelect || item.interactive) && "relative hover:bg-well",
         item.onSelect && "group/number cursor-pointer",
       )}
@@ -229,13 +228,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           // 6-7 figure currency amounts on one line inside dense strips.
           "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
           item.money ? "whitespace-nowrap" : "break-words",
-          glance
-            ? item.money
-              ? "text-lg/6"
-              : "text-base/5.5"
-            : item.money
-              ? "text-[clamp(1rem,9.5cqi,1.375rem)]/7"
-              : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
+          glance ? "text-base/5.5" : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}
@@ -272,7 +265,7 @@ function TallyNumber({ item }: { item: KeyNumber }) {
     >
       <span
         className={cn(
-          "flex items-center gap-1.5 font-mono text-sm/5.5 font-medium text-foreground-strong tabular-nums",
+          "flex items-center gap-1.5 font-mono text-sm/5.5 font-normal text-foreground-strong tabular-nums",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}
@@ -322,8 +315,7 @@ function InlineNumber({
       ) : null}
       <span
         className={cn(
-          "font-semibold text-foreground tabular-nums [&_.money]:font-mono",
-          item.money && "font-mono",
+          "font-mono font-normal text-foreground tabular-nums [&_.money]:font-mono",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}

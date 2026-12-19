@@ -12,8 +12,6 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 import { toggleInSet } from "~/lib/toggle-in-set";
-import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 import {
   cellMono,
@@ -21,6 +19,12 @@ import {
   emptyCell,
   totalCell,
 } from "~/ui/data-ink/matrix-chrome";
+import type { FlattenedMatrixRow } from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  RelationalMatrix,
+  type RelationalMatrixCell,
+  type RelationalMatrixColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Picker } from "~/ui/forms/picker";
@@ -180,13 +184,18 @@ export function EntityPivot({
   const records = (count: number) =>
     `${formatCount(count)} ${count === 1 ? recordLabel.one : recordLabel.other}`;
 
-  const columns: CrossTabColumn<PivotAxisValue>[] = model
+  const columns: RelationalMatrixColumn<PivotAxisValue>[] = model
     ? [
-        ...model.columns.map((column) => ({ key: column.key, data: column })),
+        ...model.columns.map((column) => ({
+          key: column.key,
+          exportLabel: column.label,
+          data: column,
+        })),
         ...(model.hidden.length
           ? [
               {
                 key: OTHER_COLUMN,
+                exportLabel: `+${model.hidden.length} more`,
                 data: {
                   key: OTHER_COLUMN,
                   label: `+${model.hidden.length} more`,
@@ -197,12 +206,25 @@ export function EntityPivot({
           : []),
       ]
     : [];
-  const entries: { key: string; data: Entry }[] = model
+  const entries: FlattenedMatrixRow<Entry>[] = model
     ? model.rows.flatMap((row) => [
-        { key: JSON.stringify([row.key]), data: { row, parent: undefined } },
+        {
+          id: JSON.stringify([row.key]),
+          depth: 0,
+          hasChildren: row.children.length > 0,
+          childCount: row.children.length,
+          expanded: open.has(row.key),
+          matched: true,
+          data: { row, parent: undefined },
+        },
         ...(open.has(row.key)
           ? row.children.map((child) => ({
-              key: JSON.stringify([row.key, child.key]),
+              id: JSON.stringify([row.key, child.key]),
+              depth: 1,
+              hasChildren: false,
+              childCount: 0,
+              expanded: false,
+              matched: true,
               data: { row: child, parent: row },
             }))
           : []),
@@ -270,9 +292,9 @@ export function EntityPivot({
   };
 
   const renderCell = (
-    entry: { key: string; data: Entry },
-    column: CrossTabColumn<PivotAxisValue>,
-  ) => {
+    entry: FlattenedMatrixRow<Entry>,
+    column: RelationalMatrixColumn<PivotAxisValue>,
+  ): RelationalMatrixCell => {
     const { row, parent } = entry.data;
     const count = row.cells.get(column.key) ?? 0;
     const rowIndex = entries.indexOf(entry);
@@ -344,30 +366,34 @@ export function EntityPivot({
     // Every cell is one roving tab stop; one that cannot open stays
     // focusable so its count and reason are still announced.
     const reason = count > 0 && !other && !drillable ? UNSUPPORTED : null;
-    return (
-      <button
-        type="button"
-        data-pivot-cell={position}
-        tabIndex={isActive ? 0 : -1}
-        aria-disabled={drillable ? undefined : true}
-        aria-label={
-          drillable
-            ? `${label}. Open in table`
-            : reason
-              ? `${label}. ${reason}`
-              : label
-        }
-        title={reason ?? undefined}
-        className={className}
-        onFocus={() => setActive([rowIndex, columnIndex])}
-        onKeyDown={onKeyDown}
-        onClick={() => {
-          if (drillable) onDrill(path);
-        }}
-      >
-        {content}
-      </button>
-    );
+    return {
+      numericValue: count === 0 ? null : count,
+      exportText: count === 0 ? "" : formatCount(count),
+      content: (
+        <button
+          type="button"
+          data-pivot-cell={position}
+          tabIndex={isActive ? 0 : -1}
+          aria-disabled={drillable ? undefined : true}
+          aria-label={
+            drillable
+              ? `${label}. Open in table`
+              : reason
+                ? `${label}. ${reason}`
+                : label
+          }
+          title={reason ?? undefined}
+          className={className}
+          onFocus={() => setActive([rowIndex, columnIndex])}
+          onKeyDown={onKeyDown}
+          onClick={() => {
+            if (drillable) onDrill(path);
+          }}
+        >
+          {content}
+        </button>
+      ),
+    };
   };
 
   const description = model
@@ -444,15 +470,18 @@ export function EntityPivot({
       >
         {model && (
           <div>
-            <CrossTabTable<Entry, PivotAxisValue>
+            <RelationalMatrix<Entry, PivotAxisValue>
               caption={description}
               surface="background"
+              rowIndent={false}
+              columnHeaderLayout="horizontal"
+              hideToolbar
               bareCells
-              rowHover
-              layout={
+              className="rounded-none border-0"
+              fixedLayout={
                 isMobile
-                  ? { rowHeader: 148, column: 88, pinned: 72 }
-                  : { rowHeader: 320, column: 112, pinned: 88 }
+                  ? { rowHeader: 148, column: 88, trailing: 72 }
+                  : { rowHeader: 320, column: 112, trailing: 88 }
               }
               cornerLabel={
                 <button
@@ -468,6 +497,9 @@ export function EntityPivot({
               }
               columns={columns}
               rows={entries}
+              getRowExportLabel={({ data: { row, parent } }) =>
+                parent ? `${parent.label} › ${row.label}` : row.label
+              }
               renderColumnHeader={(column) =>
                 column.key === OTHER_COLUMN ? (
                   <button
@@ -532,12 +564,13 @@ export function EntityPivot({
                   </span>
                 )
               }
-              renderCell={renderCell}
-              pinned={[
+              getCell={renderCell}
+              trailingColumns={[
                 {
                   key: TOTAL_COLUMN,
                   stickyRight: "right-0",
-                  label: (
+                  align: "right",
+                  header: (
                     <button
                       type="button"
                       className="inline-flex items-center gap-1"
@@ -548,24 +581,25 @@ export function EntityPivot({
                       {sortMark(TOTAL_COLUMN)}
                     </button>
                   ),
-                  className: totalCell,
+                  cellClassName: totalCell,
+                  exportValue: ({ data: { row } }) => formatCount(row.total),
+                  cell: ({ data: { row, parent } }) => (
+                    <span className={cn(cellMono, "block", totalCell)}>
+                      {selectedMetric ? (
+                        <ListMetricValue
+                          value={atMetric(
+                            parent ? [0, 2] : [0],
+                            parent ? [parent.key, row.key] : [row.key],
+                          )}
+                          format={selectedMetric.format ?? "integer"}
+                        />
+                      ) : (
+                        formatCount(row.total)
+                      )}
+                    </span>
+                  ),
                 },
               ]}
-              renderPinnedCell={({ data: { row, parent } }) => (
-                <span className={cn(cellMono, "block", totalCell)}>
-                  {selectedMetric ? (
-                    <ListMetricValue
-                      value={atMetric(
-                        parent ? [0, 2] : [0],
-                        parent ? [parent.key, row.key] : [row.key],
-                      )}
-                      format={selectedMetric.format ?? "integer"}
-                    />
-                  ) : (
-                    formatCount(row.total)
-                  )}
-                </span>
-              )}
               footer={
                 showFooter
                   ? [

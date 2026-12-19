@@ -1,5 +1,4 @@
 import type { EChartsCoreOption } from "echarts/core";
-import { sumBy } from "es-toolkit";
 import type { ReactNode } from "react";
 import { useCallback, useMemo } from "react";
 
@@ -18,20 +17,19 @@ import { formatCurrency } from "~/lib/number-format";
 import {
   ChartCard,
   type ChartRowsDatum,
-  ChartSwatch,
   negativeChartColor,
 } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
-import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
+import type { ValuePolarity } from "~/ui/data-ink/spark-options";
 import { Visualization } from "~/ui/data-ink/visualization";
 import type { Icon } from "~/ui/icon";
 import { Button } from "~/ui/primitives/button";
 
 // Shared building blocks behind Orchard charts: a "top-N by absolute value,
-// signed color" horizontal bar breakdown, a center-labeled donut, and a
-// currency line/area trend. Every chart sits in a `ChartCard`, so every one
-// flips to its exact rows (the Rows/Chart toggle) and draws hatched/dotted
-// decals for amounts that are not settled fact.
+// signed color" horizontal bar breakdown and a currency line/area trend. Every
+// chart sits in a `ChartCard`, so every one flips to its exact rows (the
+// Rows/Chart toggle) and draws hatched/dotted decals for amounts that are not
+// settled fact.
 
 // ── RankedBarBreakdown ───────────────────────────────────────────────────────
 
@@ -402,247 +400,6 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
       ) : (
         chart
       )}
-    </ChartCard>
-  );
-}
-
-// ── CategoryDonut ────────────────────────────────────────────────────────────
-
-interface CategoryDonutDatum {
-  id: string;
-  label: string;
-  value: number;
-  color: string;
-  /** A projected or unreconciled slice draws hatched. */
-  pattern?: SunroomPattern;
-}
-
-export interface CategoryDonutProps {
-  data: CategoryDonutDatum[];
-  height?: number;
-  /** Center number when nothing is selected (usually a true net). */
-  centerValue: number;
-  centerLabel: string;
-  selectedId?: string | null;
-  onSelect?: (id: string) => void;
-  /** Extra plain-text line appended under the value/percentage line in the tooltip. */
-  tooltipExtra?: (id: string) => string | null;
-  /** Value formatter; defaults to currency. */
-  formatValue?: (value: number) => string;
-  emptyIcon: Icon;
-  emptyTitle: string;
-  title?: ReactNode;
-  meta?: ReactNode;
-  controls?: ReactNode;
-}
-
-function distinctSliceColors(data: readonly CategoryDonutDatum[]): string[] {
-  const given = data.map((d) => d.color);
-  const distinct = given.every(Boolean) && new Set(given).size === given.length;
-  if (distinct) return given;
-  return data.map(
-    (_, index) =>
-      CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length] ?? "var(--chart-1)",
-  );
-}
-
-/**
- * Positive-arcs / net-center donut: the ring draws positive slices, the
- * center carries the true net across every bucket including negative ones,
- * and the side legend states every slice's value and share without hover.
- */
-export function CategoryDonut({
-  data: rawData,
-  height = 220,
-  centerValue,
-  centerLabel,
-  selectedId,
-  onSelect,
-  tooltipExtra,
-  formatValue = (v) => formatCurrency(v),
-  emptyIcon,
-  emptyTitle,
-  title,
-  meta,
-  controls,
-}: CategoryDonutProps) {
-  const tokens = useChartTokens();
-  const data = useMemo(() => {
-    const colors = distinctSliceColors(rawData);
-    return rawData.map((d, index) => ({
-      ...d,
-      color: colors[index] ?? d.color,
-    }));
-  }, [rawData]);
-  const total = useMemo(() => sumBy(data, (d) => d.value), [data]);
-
-  const selected =
-    selectedId != null ? data.find((d) => d.id === selectedId) : undefined;
-  const centerText = selected ? selected.label : centerLabel;
-  const shownCenterValue = selected?.value ?? centerValue;
-  const shareOf = useCallback(
-    (value: number) => (value / (total || 1)) * 100,
-    [total],
-  );
-
-  const option = useMemo((): EChartsCoreOption => {
-    return {
-      ...orchardBaseOption(tokens),
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "item",
-        formatter: (params: unknown) => {
-          const index =
-            typeof params === "object" &&
-            params !== null &&
-            "dataIndex" in params &&
-            typeof params.dataIndex === "number"
-              ? params.dataIndex
-              : -1;
-          const datum = data[index];
-          if (!datum) return "";
-          const resolvedColor = tokens.resolveColor(datum.color);
-          const extra = tooltipExtra?.(datum.id);
-          return [
-            `<div style="display:flex;align-items:center;gap:8px;">`,
-            tooltipSwatchHtml(resolvedColor, datum.pattern),
-            `<span style="font-weight:500;">${escapeTooltipHtml(datum.label)}</span>`,
-            `<strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatValue(datum.value))}</strong>`,
-            `</div>`,
-            `<div style="margin-top:2px;color:${tokens.mutedForeground};font-size:11px;">${shareOf(datum.value).toFixed(1)}% of ${escapeTooltipHtml(centerLabel.toLowerCase())}</div>`,
-            extra
-              ? `<div style="margin-top:2px;color:${tokens.mutedForeground};font-size:11px;">${escapeTooltipHtml(extra)}</div>`
-              : "",
-          ].join("");
-        },
-      },
-      series: [
-        {
-          type: "pie",
-          radius: ["64%", "90%"],
-          center: ["50%", "50%"],
-          padAngle: 3.5,
-          stillShowZeroSum: false,
-          emphasis: { scale: false },
-          label: { show: false },
-          labelLine: { show: false },
-          data: data.map((d) => {
-            const dimmed = selected != null && selected.id !== d.id;
-            const style = patternedItemStyle(d.color, d.pattern, tokens);
-            return {
-              name: d.label,
-              value: d.value,
-              itemStyle: {
-                ...style,
-                borderRadius: 6,
-                opacity: dimmed ? 0.28 : 1,
-              },
-            };
-          }),
-        },
-      ],
-    };
-  }, [tokens, data, selected, centerLabel, formatValue, tooltipExtra, shareOf]);
-
-  if (data.length === 0) {
-    return (
-      <Visualization
-        state={{ status: "empty" }}
-        icon={emptyIcon}
-        message={emptyTitle}
-      />
-    );
-  }
-
-  const rows: ChartRowsDatum[] = data.map((d) => ({
-    key: d.id,
-    label: d.label,
-    value: d.value,
-    color: d.color,
-    pattern: d.pattern,
-    detail: `${shareOf(d.value).toFixed(1)}% of the ring`,
-    onSelect: onSelect ? () => onSelect(d.id) : undefined,
-  }));
-
-  const legend = (
-    <ul
-      data-slot="donut-legend"
-      aria-label={`${centerLabel} by slice`}
-      className="flex min-w-0 flex-col gap-0.5 self-center"
-    >
-      {data.map((d) => {
-        const contents = (
-          <>
-            <ChartSwatch color={d.color} pattern={d.pattern} />
-            <span className="min-w-0 flex-1 truncate text-left">{d.label}</span>
-            <span className="font-mono text-xs text-foreground tabular-nums">
-              {formatValue(d.value)}
-            </span>
-            <span className="w-11 text-right font-mono text-2xs text-muted-foreground tabular-nums">
-              {Math.round(shareOf(d.value))}%
-            </span>
-          </>
-        );
-        const dimmed = selected != null && selected.id !== d.id;
-        return (
-          <li key={d.id} className={dimmed ? "opacity-55" : undefined}>
-            {onSelect ? (
-              <button
-                type="button"
-                aria-pressed={selected?.id === d.id}
-                onClick={() => onSelect(d.id)}
-                className="flex min-h-7 w-full items-center gap-2 rounded-control px-2 text-sm transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-fill-2 max-sm:min-h-11"
-              >
-                {contents}
-              </button>
-            ) : (
-              <div className="flex min-h-7 items-center gap-2 px-1.5 text-sm">
-                {contents}
-              </div>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  return (
-    <ChartCard
-      title={title}
-      meta={meta}
-      controls={controls}
-      rows={rows}
-      rowsLabel={centerLabel}
-      formatValue={formatValue}
-      total={centerValue}
-      totalLabel={centerLabel}
-    >
-      <div className="grid min-w-0 items-center gap-3 sm:grid-cols-[minmax(10rem,15rem)_minmax(0,1fr)]">
-        <div style={{ height }} className="relative min-w-0">
-          <EChart
-            option={option}
-            ariaLabel={`${centerLabel}: ${formatValue(shownCenterValue)}`}
-            interactive={Boolean(onSelect)}
-            onClick={
-              onSelect
-                ? (event) => {
-                    const datum = data[event.dataIndex];
-                    if (datum) onSelect(datum.id);
-                  }
-                : undefined
-            }
-          />
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="font-display text-xl font-[650] tracking-[-0.03em] text-foreground-strong tabular-nums">
-              {formatValue(shownCenterValue)}
-            </span>
-            <span className="max-w-[70%] truncate text-2xs text-muted-foreground">
-              {centerText}
-            </span>
-          </div>
-        </div>
-        {legend}
-      </div>
     </ChartCard>
   );
 }

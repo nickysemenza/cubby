@@ -7,21 +7,28 @@ import {
   PlotSeriesRoleBadge,
   seriesDisplayLabel,
 } from "~/domains/plot/ui/plot-legend";
-import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
-import { formatCurrency, formatPercent } from "~/lib/number-format";
+import {
+  resolvePartyColorVar,
+  resolvePlotSeriesStyle,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import {
+  formatCurrency,
+  formatDecimal,
+  formatPercent,
+} from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import type { FlattenedMatrixRow } from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  type CrossTabFooterRow,
+  RelationalMatrix,
+  type RelationalMatrixColumn,
+  type RelationalMatrixLeadingColumn,
+  type RelationalMatrixTrailingColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableFooter,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 
@@ -48,6 +55,15 @@ interface MatrixColumn {
 
 function formatTableMoney(cents: number): string {
   return formatCurrency(cents / 100, 2, { fixedCents: true });
+}
+
+/** Unitless fixed-cents money for interior matrix cells (boundary declares `$`). */
+function formatUnitlessTableMoney(cents: number): string {
+  return formatTableMoney(cents).replace("$", "");
+}
+
+function formatShareFixed(ratio: number): string {
+  return `${formatDecimal(ratio * 100, 1)}%`;
 }
 
 function heatCellStyle(
@@ -232,9 +248,10 @@ export function SpendingAttributionMatrix({
           label: meta?.label ?? info.label,
           colorVar:
             meta?.colorVar ??
-            (info.unresolved
-              ? "var(--chart-gap)"
-              : `var(--series-${(idx % 6) + 1})`),
+            resolvePartyColorVar(
+              info.unresolved ? "unattributed" : "member",
+              idx,
+            ),
           totalCents:
             (!hasFoldedPartyColumn
               ? authoritativePartyTotals?.get(key)
@@ -286,6 +303,179 @@ export function SpendingAttributionMatrix({
     (sum, r) => sum + r.totalCents,
     0,
   );
+  const effectiveSubtitle =
+    viewMode === "mosaic"
+      ? `Width = ${rowLabel.toLowerCase()} share · height = attribution split · click any block to inspect expenses`
+      : viewMode === "clustered"
+        ? "Shared scale across parties · click any bar to inspect matching expenses"
+        : subtitle;
+
+  const matrixRows: FlattenedMatrixRow<MatrixRow>[] = model.rows.map((row) => ({
+    id: row.key,
+    depth: 0,
+    hasChildren: false,
+    childCount: 0,
+    expanded: false,
+    matched: true,
+    data: row,
+  }));
+
+  const matrixColumns: RelationalMatrixColumn<MatrixColumn>[] =
+    model.columns.map((col) => ({
+      key: col.key,
+      title: col.label,
+      exportLabel: col.label,
+      data: col,
+    }));
+
+  const rowPositivePartyTotalFor = (row: MatrixRow) =>
+    model.columns.reduce(
+      (sum, col) => sum + Math.max(0, row.cells.get(col.key)?.total ?? 0),
+      0,
+    );
+
+  const positiveColumnTotalSum = model.columns.reduce(
+    (sum, col) => sum + Math.max(0, col.totalCents),
+    0,
+  );
+
+  const renderSplitBar = (
+    values: readonly { key: string; colorVar: string; cents: number }[],
+    positiveTotal: number,
+  ) =>
+    positiveTotal > 0 ? (
+      <div
+        aria-hidden="true"
+        className="flex h-2 w-20 gap-px overflow-hidden rounded-full bg-well"
+      >
+        {values.map((entry) => {
+          const val = Math.max(0, entry.cents);
+          if (val <= 0) return null;
+          const pct = (val / positiveTotal) * 100;
+          return (
+            <span
+              key={entry.key}
+              className="block h-full"
+              style={{
+                width: `${Math.max(2, pct)}%`,
+                backgroundColor: entry.colorVar,
+              }}
+            />
+          );
+        })}
+      </div>
+    ) : (
+      <span className="text-xs text-muted-foreground">—</span>
+    );
+
+  const leadingColumns: RelationalMatrixLeadingColumn<MatrixRow>[] = [
+    {
+      key: "total",
+      header: cellUnit === "dollars" ? "Total ($)" : "Total",
+      align: "right",
+      width: "6.5rem",
+      exportValue: (row) => formatTableMoney(row.data.totalCents),
+      cellClassName: "p-0",
+      cell: (row) => (
+        <button
+          type="button"
+          onClick={() => onInspectSeries(row.data.series, data)}
+          title={`Inspect ${row.data.label} (${formatTableMoney(row.data.totalCents)})`}
+          className={cn(
+            "block w-full rounded-xs px-2 py-1.5 text-right font-mono text-xs font-medium tabular-nums hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            row.data.totalCents < 0
+              ? "text-positive"
+              : "text-foreground-strong",
+            selectedSeriesKey === row.data.series.id &&
+              "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
+          )}
+        >
+          {cellUnit === "dollars"
+            ? formatUnitlessTableMoney(row.data.totalCents)
+            : formatTableMoney(row.data.totalCents)}
+        </button>
+      ),
+    },
+  ];
+
+  const trailingColumns: RelationalMatrixTrailingColumn<MatrixRow>[] = [
+    {
+      key: "split",
+      header: "Split",
+      align: "left",
+      width: "6.5rem",
+      cell: (row) =>
+        renderSplitBar(
+          model.columns.map((col) => ({
+            key: col.key,
+            colorVar: col.colorVar,
+            cents: row.data.cells.get(col.key)?.total ?? 0,
+          })),
+          rowPositivePartyTotalFor(row.data),
+        ),
+    },
+    {
+      key: "share",
+      header: "Share",
+      align: "right",
+      width: "4.5rem",
+      exportValue: (row) =>
+        model.positiveRowDenominator > 0 && row.data.totalCents > 0
+          ? formatShareFixed(row.data.totalCents / model.positiveRowDenominator)
+          : "",
+      cellClassName: "text-muted-foreground font-mono text-xs tabular-nums",
+      cell: (row) =>
+        model.positiveRowDenominator > 0 && row.data.totalCents > 0
+          ? formatShareFixed(row.data.totalCents / model.positiveRowDenominator)
+          : "—",
+    },
+  ];
+
+  const matrixFooter: CrossTabFooterRow[] = [
+    {
+      key: "total",
+      label: cellUnit === "dollars" ? "Total ($)" : "Total",
+      cellClassName: "font-semibold text-foreground-strong",
+      pinnedCell: (pinnedKey) => {
+        if (pinnedKey === "total") {
+          return cellUnit === "dollars"
+            ? formatUnitlessTableMoney(model.grandTotalCents)
+            : formatTableMoney(model.grandTotalCents);
+        }
+        if (pinnedKey === "split") {
+          return renderSplitBar(
+            model.columns.map((col) => ({
+              key: col.key,
+              colorVar: col.colorVar,
+              cents: col.totalCents,
+            })),
+            positiveColumnTotalSum,
+          );
+        }
+        if (pinnedKey === "share") {
+          return (
+            <span className="font-normal text-muted-foreground">
+              {model.positiveRowDenominator > 0 ? formatShareFixed(1) : "—"}
+            </span>
+          );
+        }
+        return null;
+      },
+      cell: (colKey) => {
+        const col = model.columns.find((c) => c.key === colKey);
+        if (!col) return "—";
+        if (cellUnit === "party_pct") {
+          return col.totalCents > 0 ? formatShareFixed(1) : "—";
+        }
+        if (cellUnit === "row_pct") {
+          return model.grandTotalCents > 0 && col.totalCents > 0
+            ? formatShareFixed(col.totalCents / model.grandTotalCents)
+            : "—";
+        }
+        return formatUnitlessTableMoney(col.totalCents);
+      },
+    },
+  ];
 
   return (
     <Panel tone="default" flush className="overflow-hidden">
@@ -294,7 +484,7 @@ export function SpendingAttributionMatrix({
           <h3 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
             {title}
           </h3>
-          <p className="text-xs text-muted-foreground">{subtitle}</p>
+          <p className="text-xs text-muted-foreground">{effectiveSubtitle}</p>
         </div>
 
         <Row gap="xs" align="center" className="flex-wrap">
@@ -354,11 +544,7 @@ export function SpendingAttributionMatrix({
             </p>
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  Width = {rowLabel.toLowerCase()} share · height = attribution
-                  split · click any block to inspect expenses
-                </span>
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
                 <Row gap="sm" align="center" className="flex-wrap">
                   {model.columns.map((col) => (
                     <span
@@ -459,11 +645,7 @@ export function SpendingAttributionMatrix({
         </div>
       ) : viewMode === "clustered" ? (
         <div className="space-y-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              Shared scale across parties · click any bar to inspect matching
-              expenses
-            </span>
+          <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
             <Row gap="sm" align="center" className="flex-wrap">
               {model.columns.map((col) => (
                 <span
@@ -555,284 +737,203 @@ export function SpendingAttributionMatrix({
           </div>
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="sticky left-0 z-10 bg-sheet">
-                  {rowLabel}
-                </TableHead>
-                <TableHead className="text-right">Total</TableHead>
-                {model.columns.map((col) => (
-                  <TableHead key={col.key} className="text-right">
-                    {onSoloParty ? (
-                      <button
-                        type="button"
-                        onClick={() => onSoloParty(col.key)}
-                        title={`Solo ${col.label}`}
-                        className="inline-flex items-center justify-end gap-1.5 hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="size-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: col.colorVar }}
-                        />
-                        <span>{col.label}</span>
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center justify-end gap-1.5">
-                        <span
-                          aria-hidden="true"
-                          className="size-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: col.colorVar }}
-                        />
-                        <span>{col.label}</span>
-                      </span>
-                    )}
-                  </TableHead>
-                ))}
-                <TableHead>Split</TableHead>
-                <TableHead className="text-right">Share</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {model.rows.map((row, rowIndex) => {
-                const isGapRow =
-                  row.series.role === "unresolved" ||
-                  row.key === "uncategorized" ||
-                  row.key === "unclassified" ||
-                  row.key.startsWith("__un");
-                const swatchSeries: PlotSeriesOut = isGapRow
-                  ? { ...row.series, role: "unresolved" }
-                  : row.series.role === "rollup"
-                    ? { ...row.series, role: "named", rank: rowIndex + 1 }
-                    : row.series;
-                const style = resolvePlotSeriesStyle(swatchSeries, tokens);
-                const drillable = canDrillRow?.(row.series) ?? false;
-                const rowShare =
-                  model.positiveRowDenominator > 0 && row.totalCents > 0
-                    ? row.totalCents / model.positiveRowDenominator
-                    : null;
-                const rowPositivePartyTotal = model.columns.reduce(
-                  (sum, col) =>
-                    sum + Math.max(0, row.cells.get(col.key)?.total ?? 0),
-                  0,
-                );
-                const showRoleBadge =
-                  row.series.role === "unresolved" ||
-                  (row.series.role === "other" &&
-                    !row.label.toLowerCase().startsWith("other"));
-                const isCollapsedOther =
-                  row.series.role === "other" && row.cells.size === 0;
-
-                return (
-                  <TableRow key={row.key} className="hover:bg-fill-1">
-                    <TableCell className="sticky left-0 z-10 bg-sheet">
-                      <Row gap="xs" align="center">
-                        <ChartSwatch
-                          color={style.color}
-                          pattern={style.pattern ?? undefined}
-                        />
-                        {drillable && onDrillRow ? (
-                          <button
-                            type="button"
-                            onClick={() => onDrillRow(row.series)}
-                            title={`Drill into ${row.label} subcategories`}
-                            className="inline-flex items-center gap-1 font-medium text-foreground-strong hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            <span>{row.label}</span>
-                            <ChevronRightIcon
-                              className="size-3 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onInspectSeries(row.series, data)}
-                            className="text-left font-medium text-foreground-strong hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            {row.label}
-                          </button>
-                        )}
-                        {showRoleBadge ? (
-                          <PlotSeriesRoleBadge series={row.series} />
-                        ) : null}
-                      </Row>
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right font-mono text-xs font-medium tabular-nums",
-                        row.totalCents < 0
-                          ? "text-positive"
-                          : "text-foreground-strong",
-                        selectedSeriesKey === row.series.id &&
-                          "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
-                      )}
+        <div>
+          {viewMode === "heat" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-well/40 px-4 py-1.5 text-2xs text-muted-foreground">
+              <span>
+                Heat shading:{" "}
+                {cellUnit === "row_pct"
+                  ? "share within each row"
+                  : cellUnit === "party_pct"
+                    ? "share within each party column"
+                    : "relative spend magnitude"}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span>Low</span>
+                <span aria-hidden="true" className="inline-flex gap-0.5">
+                  {[0.12, 0.35, 0.65, 1].map((ratio) => (
+                    <span
+                      key={ratio}
+                      className="block h-2.5 w-4 rounded-xs border border-hairline-soft"
+                      style={heatCellStyle(ratio, "var(--series-1)")}
+                    />
+                  ))}
+                </span>
+                <span>High</span>
+              </span>
+            </div>
+          )}
+          <RelationalMatrix
+            caption={title}
+            cornerLabel={rowLabel}
+            rows={matrixRows}
+            columns={matrixColumns}
+            leadingColumns={leadingColumns}
+            trailingColumns={trailingColumns}
+            rowIndent={false}
+            columnHeaderLayout="horizontal"
+            hideToolbar
+            bareCells
+            surface="card"
+            className="rounded-none border-0"
+            getRowExportLabel={(row) => row.data.label}
+            renderRowHeader={(row) => {
+              const rowIndex = matrixRows.findIndex((r) => r.id === row.id);
+              const isGapRow =
+                row.data.series.role === "unresolved" ||
+                row.data.key === "uncategorized" ||
+                row.data.key === "unclassified" ||
+                row.data.key.startsWith("__un");
+              const swatchSeries: PlotSeriesOut = isGapRow
+                ? { ...row.data.series, role: "unresolved" }
+                : row.data.series.role === "rollup"
+                  ? {
+                      ...row.data.series,
+                      role: "named",
+                      rank: Math.max(0, rowIndex),
+                    }
+                  : row.data.series;
+              const style = resolvePlotSeriesStyle(swatchSeries, tokens);
+              const drillable = canDrillRow?.(row.data.series) ?? false;
+              const showRoleBadge =
+                row.data.series.role === "unresolved" ||
+                (row.data.series.role === "other" &&
+                  !row.data.label.toLowerCase().startsWith("other"));
+              return (
+                <Row gap="xs" align="center" className="min-w-0">
+                  <ChartSwatch
+                    color={style.color}
+                    pattern={style.pattern ?? undefined}
+                  />
+                  {drillable && onDrillRow ? (
+                    <button
+                      type="button"
+                      onClick={() => onDrillRow(row.data.series)}
+                      title={`Drill into ${row.data.label} subcategories`}
+                      className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground-strong hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
-                      <button
-                        type="button"
-                        onClick={() => onInspectSeries(row.series, data)}
-                        title={`Inspect ${row.label} (${formatTableMoney(row.totalCents)})`}
-                        className="inline-block w-full rounded-xs text-right hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {formatTableMoney(row.totalCents)}
-                      </button>
-                    </TableCell>
-                    {isCollapsedOther ? (
-                      <TableCell
-                        colSpan={model.columns.length}
-                        className="text-center text-xs text-muted-foreground"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onInspectSeries(row.series, data)}
-                          className="rounded-xs text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          Collapsed remainder · inspect rows
-                        </button>
-                      </TableCell>
-                    ) : (
-                      model.columns.map((col) => {
-                        const cell = row.cells.get(col.key);
-                        const val = cell?.total ?? 0;
-                        const heatRatio =
-                          cellUnit === "row_pct"
-                            ? rowPositivePartyTotal > 0 && val > 0
-                              ? val / rowPositivePartyTotal
-                              : 0
-                            : cellUnit === "party_pct"
-                              ? col.totalCents > 0 && val > 0
-                                ? (val / col.totalCents) * 2.5
-                                : 0
-                              : val > 0
-                                ? val / model.maxPositiveCell
-                                : 0;
+                      <span className="truncate">{row.data.label}</span>
+                      <ChevronRightIcon
+                        className="size-3 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onInspectSeries(row.data.series, data)}
+                      className="min-w-0 truncate text-left font-medium text-foreground-strong hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      {row.data.label}
+                    </button>
+                  )}
+                  {showRoleBadge ? (
+                    <PlotSeriesRoleBadge series={row.data.series} />
+                  ) : null}
+                </Row>
+              );
+            }}
+            renderColumnHeader={(col) =>
+              onSoloParty ? (
+                <button
+                  type="button"
+                  onClick={() => onSoloParty(col.data.key)}
+                  title={`Solo ${col.data.label}`}
+                  className="inline-flex items-center justify-end gap-1.5 hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: col.data.colorVar }}
+                  />
+                  <span>{col.data.label}</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center justify-end gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: col.data.colorVar }}
+                  />
+                  <span>{col.data.label}</span>
+                </span>
+              )
+            }
+            getCollapsedRowContent={(row) =>
+              row.data.series.role === "other" && row.data.cells.size === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onInspectSeries(row.data.series, data)}
+                  className="rounded-xs text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  Collapsed remainder · inspect rows
+                </button>
+              ) : null
+            }
+            getCell={(row, col) => {
+              const cell = row.data.cells.get(col.data.key);
+              const val = cell?.total ?? 0;
+              const rowPositivePartyTotal = rowPositivePartyTotalFor(row.data);
+              const heatRatio =
+                cellUnit === "row_pct"
+                  ? rowPositivePartyTotal > 0 && val > 0
+                    ? val / rowPositivePartyTotal
+                    : 0
+                  : cellUnit === "party_pct"
+                    ? col.data.totalCents > 0 && val > 0
+                      ? (val / col.data.totalCents) * 2.5
+                      : 0
+                    : val > 0
+                      ? val / model.maxPositiveCell
+                      : 0;
 
-                        let text = formatTableMoney(val);
-                        if (cellUnit === "row_pct") {
-                          text =
-                            rowPositivePartyTotal > 0 && val > 0
-                              ? formatPercent(val / rowPositivePartyTotal, {
-                                  maximumFractionDigits: 1,
-                                })
-                              : "—";
-                        } else if (cellUnit === "party_pct") {
-                          text =
-                            col.totalCents > 0 && val > 0
-                              ? formatPercent(val / col.totalCents, {
-                                  maximumFractionDigits: 1,
-                                })
-                              : "—";
-                        }
+              let text = formatUnitlessTableMoney(val);
+              if (cellUnit === "row_pct") {
+                text =
+                  rowPositivePartyTotal > 0 && val > 0
+                    ? formatShareFixed(val / rowPositivePartyTotal)
+                    : "—";
+              } else if (cellUnit === "party_pct") {
+                text =
+                  col.data.totalCents > 0 && val > 0
+                    ? formatShareFixed(val / col.data.totalCents)
+                    : "—";
+              }
 
-                        const isSelectedCell =
-                          cell != null && selectedSeriesKey === cell.id;
+              const isSelectedCell =
+                cell != null && selectedSeriesKey === cell.id;
 
-                        return (
-                          <TableCell
-                            key={col.key}
-                            style={
-                              viewMode === "heat"
-                                ? heatCellStyle(heatRatio, col.colorVar)
-                                : undefined
-                            }
-                            className={cn(
-                              "text-right font-mono text-xs tabular-nums transition-colors",
-                              val === 0 && "text-muted-foreground/50",
-                              val < 0 && "text-positive",
-                              isSelectedCell &&
-                                "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
-                            )}
-                          >
-                            {cell ? (
-                              <button
-                                type="button"
-                                onClick={() => onInspectSeries(cell, data)}
-                                title={`${row.label} × ${col.label}: ${formatTableMoney(val)} · click to inspect expenses`}
-                                className="inline-block w-full rounded-xs text-right hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                              >
-                                {text}
-                              </button>
-                            ) : (
-                              <span>{text}</span>
-                            )}
-                          </TableCell>
-                        );
-                      })
-                    )}
-                    <TableCell>
-                      {rowPositivePartyTotal > 0 ? (
-                        <div
-                          aria-hidden="true"
-                          className="flex h-2 w-20 gap-px overflow-hidden rounded-full bg-well"
-                        >
-                          {model.columns.map((col) => {
-                            const val = Math.max(
-                              0,
-                              row.cells.get(col.key)?.total ?? 0,
-                            );
-                            if (val <= 0) return null;
-                            const pct = (val / rowPositivePartyTotal) * 100;
-                            return (
-                              <span
-                                key={col.key}
-                                className="block h-full"
-                                style={{
-                                  width: `${Math.max(2, pct)}%`,
-                                  backgroundColor: col.colorVar,
-                                }}
-                              />
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                      {rowShare !== null
-                        ? formatPercent(rowShare, { maximumFractionDigits: 1 })
-                        : "—"}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-            <TableFooter>
-              <TableRow>
-                <TableCell className="sticky left-0 z-10 bg-sheet font-medium text-foreground-strong">
-                  Total
-                </TableCell>
-                <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                  {formatTableMoney(model.grandTotalCents)}
-                </TableCell>
-                {model.columns.map((col) => (
-                  <TableCell
-                    key={col.key}
-                    className="text-right font-mono text-xs font-medium text-foreground-strong tabular-nums"
+              return {
+                numericValue: val / 100,
+                exportText:
+                  cellUnit === "dollars" ? formatTableMoney(val) : text,
+                style:
+                  viewMode === "heat"
+                    ? heatCellStyle(heatRatio, col.data.colorVar)
+                    : undefined,
+                className: cn(
+                  "text-right font-mono text-xs tabular-nums transition-colors",
+                  val === 0 && "text-muted-foreground/50",
+                  val < 0 && "text-positive",
+                  isSelectedCell &&
+                    "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
+                ),
+                content: cell ? (
+                  <button
+                    type="button"
+                    onClick={() => onInspectSeries(cell, data)}
+                    title={`${row.data.label} × ${col.data.label}: ${formatTableMoney(val)} · click to inspect expenses`}
+                    className="block w-full rounded-xs px-2 py-1.5 text-right hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    {cellUnit === "party_pct"
-                      ? col.totalCents > 0
-                        ? "100%"
-                        : "—"
-                      : cellUnit === "row_pct"
-                        ? model.grandTotalCents > 0 && col.totalCents > 0
-                          ? formatPercent(
-                              col.totalCents / model.grandTotalCents,
-                              { maximumFractionDigits: 1 },
-                            )
-                          : "—"
-                        : formatTableMoney(col.totalCents)}
-                  </TableCell>
-                ))}
-                <TableCell />
-                <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                  {model.positiveRowDenominator > 0 ? "100%" : "—"}
-                </TableCell>
-              </TableRow>
-            </TableFooter>
-          </Table>
+                    {text}
+                  </button>
+                ) : (
+                  <span className="block px-2 py-1.5 text-right">{text}</span>
+                ),
+              };
+            }}
+            footer={matrixFooter}
+          />
         </div>
       )}
     </Panel>

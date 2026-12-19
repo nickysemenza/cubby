@@ -467,8 +467,11 @@ function layoutSwapNote(
 ): string | null {
   if (requested === "auto" || requested === effective) return null;
   if (requested === "donut") {
-    const reason = shareLayoutUnavailableReason(plotted, negativeKeySet);
-    return `Donut unavailable: ${reason ?? "nothing to divide"}. Showing ${LAYOUT_NOUN[effective]}.`;
+    const reason = (
+      shareLayoutUnavailableReason(plotted, negativeKeySet) ??
+      "nothing to divide"
+    ).replace(/\.$/, "");
+    return `Share bars unavailable: ${reason}. Showing ${LAYOUT_NOUN[effective]}.`;
   }
   if (requested === "breakdown" && effective === "overlay") {
     return "These values do not add up, so they are drawn side by side instead of stacked.";

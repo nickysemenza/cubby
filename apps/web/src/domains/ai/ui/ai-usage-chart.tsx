@@ -21,13 +21,15 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 import {
+  ChartCard,
   ChartInlineLegend,
   type ChartInlineLegendItem,
+  type ChartRowsDatum,
   ChartSwatch,
   LineSwatch,
 } from "~/ui/data-ink/chart-card";
 import { LiveReadout } from "~/ui/data-ink/live-readout";
-import { PeriodChart } from "~/ui/data-ink/period-chart";
+import { PeriodChart, type PeriodChartPanel } from "~/ui/data-ink/period-chart";
 import {
   SeriesCursorProvider,
   useSeriesCursor,
@@ -53,17 +55,15 @@ export interface UsageChartSelection {
 
 const OTHER = "Other";
 const CHART_HEIGHT = 280;
+const STACKED_CHART_HEIGHT = 320;
 const LEGEND_HEIGHT = 20;
 const LEGEND_GAP = 12;
-const MAX_SERIES = 7;
+const MAX_SERIES = 4;
 const SERIES_COLORS = [
   "var(--chart-1)",
   "var(--chart-2)",
   "var(--chart-3)",
   "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-  "var(--chart-7)",
 ];
 
 const STANDARD_PARTS = [
@@ -351,7 +351,7 @@ function UsageLegend({
         );
         const valueNode =
           amount > 0 ? (
-            <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+            <span className="font-mono font-normal text-foreground-strong tabular-nums">
               {formatAiCost(amount)}
             </span>
           ) : null;
@@ -457,13 +457,51 @@ export function AiUsageChart({
     [selectable, selection, dimension],
   );
 
-  const option = useMemo((): EChartsCoreOption => {
+  const barSeries = useMemo(
+    () =>
+      keys.map((key, seriesIndex) => {
+        const cssColor = colors[key] ?? "var(--chart-neutral)";
+        return {
+          id: key,
+          name: label(key),
+          type: "bar",
+          stack: "ai-usage",
+          barMaxWidth: 28,
+          itemStyle: {
+            color: tokens.resolveColor(cssColor),
+            opacity: dimmed(key) ? 0.25 : 1,
+            borderColor: tokens.card,
+            borderWidth: 1.5,
+            borderRadius: [4, 4, 4, 4],
+          },
+          markLine: seriesIndex === 0 ? zeroLine(tokens) : undefined,
+          data: data.map((datum, index) => {
+            const value = Number(datum[key] ?? 0);
+            return index === partialIndex
+              ? {
+                  value,
+                  itemStyle: {
+                    opacity: dimmed(key) ? 0.2 : 0.5,
+                    borderColor: tokens.resolveColor(cssColor),
+                    borderWidth: 1,
+                    borderType: "dashed",
+                    borderRadius: [4, 4, 4, 4],
+                  },
+                }
+              : value;
+          }),
+        };
+      }),
+    [colors, data, dimmed, keys, label, partialIndex, tokens],
+  );
+
+  const singleOption = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
     const stride = Math.max(1, Math.ceil(data.length / 7));
 
     return {
       ...orchardBaseOption(tokens),
-      grid: { top: 10, right: hasCache ? 48 : 16, bottom: 32, left: 64 },
+      grid: { top: 10, right: 16, bottom: 32, left: 64 },
       xAxis: {
         type: "category",
         data: data.map((datum) => datum.day),
@@ -476,194 +514,153 @@ export function AiUsageChart({
           formatter: (value: string) => formatCalendarDay(value, "dateShort"),
         },
       },
-      yAxis: [
-        {
-          type: "value",
-          splitNumber: 5,
-          ...axis,
+      yAxis: {
+        type: "value",
+        splitNumber: 5,
+        ...axis,
+        axisLabel: {
+          ...axis.axisLabel,
+          formatter: (value: number) => formatAiCost(value),
+        },
+      },
+      series: barSeries,
+    };
+  }, [tokens, data, barSeries]);
+
+  const panels = useMemo<PeriodChartPanel[] | undefined>(() => {
+    if (!hasCache) return undefined;
+    const axis = orchardAxisStyle(tokens);
+    return [
+      {
+        id: "cost",
+        label: measure === "charged" ? "Charged cost ($)" : "Standard cost ($)",
+        height: 1.5,
+        yAxis: {
+          splitNumber: 3,
           axisLabel: {
             ...axis.axisLabel,
             formatter: (value: number) => formatAiCost(value),
           },
         },
-        ...(hasCache
-          ? [
-              {
-                ...axis,
-                type: "value",
-                min: 0,
-                max: 100,
-                splitNumber: 4,
-                splitLine: { show: false },
-                axisLabel: { ...axis.axisLabel, formatter: "{value}%" },
-              },
-            ]
-          : []),
-      ],
-      series: [
-        ...keys.map((key, seriesIndex) => {
-          const cssColor = colors[key] ?? "var(--chart-neutral)";
-          return {
-            id: key,
-            name: label(key),
-            type: "bar",
-            stack: "ai-usage",
-            barMaxWidth: 28,
-            itemStyle: {
-              color: tokens.resolveColor(cssColor),
-              opacity: dimmed(key) ? 0.25 : 1,
-              borderColor: tokens.card,
-              borderWidth: 1.5,
-              borderRadius: [4, 4, 4, 4],
-            },
-            markLine: seriesIndex === 0 ? zeroLine(tokens) : undefined,
-            data: data.map((datum, index) => {
-              const value = Number(datum[key] ?? 0);
-              return index === partialIndex
-                ? {
-                    value,
-                    itemStyle: {
-                      opacity: dimmed(key) ? 0.2 : 0.5,
-                      borderColor: tokens.resolveColor(cssColor),
-                      borderWidth: 1,
-                      borderType: "dashed",
-                      borderRadius: [4, 4, 4, 4],
-                    },
-                  }
-                : value;
-            }),
-          };
+        series: barSeries,
+      },
+      {
+        id: "cache",
+        label: "Cache read share (%)",
+        height: 1,
+        yAxis: {
+          min: 0,
+          max: 100,
+          splitNumber: 2,
+          axisLabel: { ...axis.axisLabel, formatter: "{value}%" },
+        },
+        series: splitPartialLineSeries(cacheShares, partialIndex, {
+          id: "cache-read-share",
+          name: "Cache read share",
+          type: "line",
+          showSymbol: false,
+          lineStyle: { color: tokens.palette[5], width: 1.5 },
         }),
-        ...(hasCache
-          ? splitPartialLineSeries(cacheShares, partialIndex, {
-              id: "cache-read-share",
-              name: "Cache read share",
-              type: "line",
-              yAxisIndex: 1,
-              showSymbol: false,
-              lineStyle: { color: tokens.palette[5], width: 1.5 },
-            })
-          : []),
-      ],
-    };
-  }, [
-    tokens,
-    data,
-    keys,
-    colors,
-    dimmed,
-    label,
-    hasCache,
-    cacheShares,
-    partialIndex,
-  ]);
+      },
+    ];
+  }, [barSeries, cacheShares, hasCache, measure, partialIndex, tokens]);
+
+  const tableRows = useMemo<ChartRowsDatum[]>(
+    () =>
+      periods.map((day, index) => {
+        const row = byDay.get(day);
+        const share = cacheShares[index];
+        const detail = [
+          row && row.calls > 0
+            ? `${formatCount(row.calls)} ${row.calls === 1 ? "call" : "calls"}`
+            : null,
+          row && row.missing > 0
+            ? `${formatCount(row.missing)} unpriced`
+            : null,
+          share != null ? `${formatPercent(share / 100)} cache read` : null,
+          index === partialIndex ? "partial" : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return {
+          key: day,
+          label: formatCalendarDay(day, "dateShort"),
+          value: row ? row.cost : null,
+          formatValue: (v) => (v == null ? "—" : formatAiCost(v)),
+          color: "var(--chart-1)",
+          detail: detail || undefined,
+        };
+      }),
+    [byDay, cacheShares, partialIndex, periods],
+  );
+
+  const totalCost = useMemo(
+    () => [...byDay.values()].reduce((sum, row) => sum + row.cost, 0),
+    [byDay],
+  );
+
+  const controls = (
+    <Row align="center" gap="sm" wrap>
+      <Picker
+        mode="segmented"
+        compact
+        label="Measure"
+        options={[
+          { value: "charged", label: "Charged" },
+          { value: "standard", label: "Standard" },
+        ]}
+        value={measure}
+        onValueChange={(value) => {
+          if (value === "charged" || value === "standard")
+            onMeasureChange(value);
+        }}
+      />
+      {selectable ? (
+        <Row gap="xs" align="center" wrap>
+          <span className="text-xs text-muted-foreground">Group by</span>
+          <Picker
+            mode="segmented"
+            compact
+            label="Group by"
+            options={recordKeys(usageChartDimensions).map((value) => ({
+              value,
+              label: usageChartDimensions[value],
+            }))}
+            value={dimension}
+            onValueChange={(value) => {
+              const next = recordKeys(usageChartDimensions).find(
+                (key) => key === value,
+              );
+              if (next) onDimensionChange(next);
+            }}
+          />
+        </Row>
+      ) : null}
+    </Row>
+  );
+
+  const empty = keys.length === 0 && !hasCache;
 
   return (
     <SeriesCursorProvider periods={periods}>
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <ChartCard
+        readout={
           <UsageReadout
             periods={periods}
             byDay={byDay}
             today={today}
             measure={measure}
           />
-          <Row align="center" gap="sm" wrap>
-            <Picker
-              mode="segmented"
-              compact
-              label="Measure"
-              options={[
-                { value: "charged", label: "Charged" },
-                { value: "standard", label: "Standard" },
-              ]}
-              value={measure}
-              onValueChange={(value) => {
-                if (value === "charged" || value === "standard")
-                  onMeasureChange(value);
-              }}
-            />
-            {selectable ? (
-              <Row gap="xs" align="center" wrap>
-                <span className="text-xs text-muted-foreground">Group by</span>
-                <Picker
-                  mode="segmented"
-                  compact
-                  label="Group by"
-                  options={recordKeys(usageChartDimensions).map((value) => ({
-                    value,
-                    label: usageChartDimensions[value],
-                  }))}
-                  value={dimension}
-                  onValueChange={(value) => {
-                    const next = recordKeys(usageChartDimensions).find(
-                      (key) => key === value,
-                    );
-                    if (next) onDimensionChange(next);
-                  }}
-                />
-              </Row>
-            ) : null}
-          </Row>
-        </div>
-        {keys.length === 0 && !hasCache ? (
-          <Visualization
-            state={{ status: "empty" }}
-            height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
-            icon={BreakdownIcon}
-            message={
-              measure === "charged"
-                ? "No charged cost in this window."
-                : "No priced comparison in this window."
-            }
-          />
-        ) : (
-          <>
-            <div style={{ height: CHART_HEIGHT }}>
-              <PeriodChart
-                option={option}
-                periods={periods}
-                formatPeriod={(day) => formatCalendarDay(day, "dateShort")}
-                describe={(index, day) => {
-                  const row = byDay.get(day);
-                  const share = cacheShares[index];
-                  return [
-                    row
-                      ? formatAiCostSubtotal(row.cost, row.missing, row.calls)
-                      : formatAiCost(0),
-                    share == null
-                      ? null
-                      : `${formatPercent(share / 100)} cache read share`,
-                    index === partialIndex ? "partial" : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                }}
-                source={(_, series) =>
-                  selectable &&
-                  series &&
-                  series !== OTHER &&
-                  keys.includes(series) ? (
-                    <button
-                      type="button"
-                      className="text-link hover:underline pointer-coarse:min-h-11"
-                      onClick={() => select(series)}
-                    >
-                      {selection?.dimension === dimension &&
-                      selection.value === series
-                        ? "Clear"
-                        : "Filter"}{" "}
-                      {label(series)}
-                    </button>
-                  ) : null
-                }
-                ariaLabel={`Daily ${measure} AI cost${
-                  selectable
-                    ? ` by ${usageChartDimensions[dimension].toLowerCase()}`
-                    : ""
-                }`}
-              />
-            </div>
+        }
+        controls={controls}
+        rows={tableRows}
+        rowsLabel={`Daily ${measure} AI cost`}
+        formatValue={(v) => formatAiCost(v)}
+        total={totalCost}
+        totalLabel="Known subtotal"
+        hideRowsToggle={empty}
+        legend={
+          empty ? undefined : (
             <UsageLegend
               periods={periods}
               data={data}
@@ -677,14 +674,81 @@ export function AiUsageChart({
               dimmed={dimmed}
               onSelectKey={select}
             />
+          )
+        }
+        footer={
+          empty ? undefined : (
             <p className="text-2xs text-muted-foreground">
               Household local days · USD. Today is partial (dashed outline).
               Unpriced calls are excluded from dollar totals and counted
               separately.
             </p>
-          </>
+          )
+        }
+      >
+        {empty ? (
+          <Visualization
+            state={{ status: "empty" }}
+            height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
+            icon={BreakdownIcon}
+            message={
+              measure === "charged"
+                ? "No charged cost in this window."
+                : "No priced comparison in this window."
+            }
+          />
+        ) : (
+          <div style={{ height: panels ? STACKED_CHART_HEIGHT : CHART_HEIGHT }}>
+            <PeriodChart
+              option={panels ? undefined : singleOption}
+              panels={panels}
+              panelLeft={64}
+              panelRight={16}
+              formatAxisLabel={(value) => formatCalendarDay(value, "dateShort")}
+              periods={periods}
+              formatPeriod={(day) => formatCalendarDay(day, "dateShort")}
+              describe={(index, day) => {
+                const row = byDay.get(day);
+                const share = cacheShares[index];
+                return [
+                  row
+                    ? formatAiCostSubtotal(row.cost, row.missing, row.calls)
+                    : formatAiCost(0),
+                  share == null
+                    ? null
+                    : `${formatPercent(share / 100)} cache read share`,
+                  index === partialIndex ? "partial" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+              }}
+              source={(_, series) =>
+                selectable &&
+                series &&
+                series !== OTHER &&
+                keys.includes(series) ? (
+                  <button
+                    type="button"
+                    className="text-link hover:underline pointer-coarse:min-h-11"
+                    onClick={() => select(series)}
+                  >
+                    {selection?.dimension === dimension &&
+                    selection.value === series
+                      ? "Clear"
+                      : "Filter"}{" "}
+                    {label(series)}
+                  </button>
+                ) : null
+              }
+              ariaLabel={`Daily ${measure} AI cost${
+                selectable
+                  ? ` by ${usageChartDimensions[dimension].toLowerCase()}`
+                  : ""
+              }`}
+            />
+          </div>
         )}
-      </div>
+      </ChartCard>
     </SeriesCursorProvider>
   );
 }
