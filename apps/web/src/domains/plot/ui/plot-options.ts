@@ -45,7 +45,7 @@ import { readSeriesBucketMeta } from "./plot-readout";
 import {
   findSingleInternalGaps,
   isGapBridgeEligible,
-  isLonePoint,
+  isolatedReadingMarks,
   isModeledTrendMetric,
   resolveYAxisScale,
   type FocusBounds,
@@ -197,28 +197,6 @@ function allValues(series: readonly PlotSeriesOut[]): Array<number | null> {
   return series.flatMap((s) => s.values);
 }
 
-/** Decorate line data so lone isolated points still draw a visible marker. */
-function decorateLonePointMarkers(
-  values: readonly (number | null)[],
-  allSeriesValues: readonly (number | null)[],
-): Array<
-  | number
-  | null
-  | { value: number; showSymbol: boolean; symbol: string; symbolSize: number }
-> {
-  return values.map((v, i) => {
-    if (
-      v !== null &&
-      v !== undefined &&
-      Number.isFinite(v) &&
-      isLonePoint(allSeriesValues, i)
-    ) {
-      return { value: v, showSymbol: true, symbol: "circle", symbolSize: 6 };
-    }
-    return v;
-  });
-}
-
 function buildGapBridgeSeries(opts: {
   series: PlotSeriesOut;
   color: string;
@@ -319,7 +297,7 @@ function buildFocusExtremeMarkPoint(opts: {
   color: string;
   tokens: ChartTokens;
   dimmed: boolean;
-}): Record<string, unknown> | undefined {
+}) {
   const { series, focusInfo, color, tokens, dimmed } = opts;
   if (!focusInfo || focusInfo.outOfBoundsPoints.length === 0) return undefined;
   const matches = focusInfo.outOfBoundsPoints.filter(
@@ -497,10 +475,10 @@ function buildSeriesEntries(
           : {}),
       }).map((segment, segIdx) => ({
         ...segment,
-        data: decorateLonePointMarkers(segment.data, s.values),
-        ...(segIdx === 0 && focusMarkPoint
-          ? { markPoint: focusMarkPoint }
-          : {}),
+        markPoint:
+          segIdx === 0
+            ? isolatedReadingMarks(s.values, color, lineOpacity, focusMarkPoint)
+            : undefined,
       }));
 
   if (opts.gapMode === "bridge_single" && isGapBridgeEligible(s, useBar)) {
@@ -948,9 +926,16 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
   });
   const drawn = eSeries.flatMap((series) =>
     splitPartialLineSeries(series.data, partialBucketIndex(data), series).map(
-      (segment) => ({
+      (segment, index) => ({
         ...segment,
-        data: decorateLonePointMarkers(segment.data, series.data),
+        markPoint:
+          index === 0
+            ? isolatedReadingMarks(
+                series.data,
+                series.itemStyle.color,
+                series.itemStyle.opacity,
+              )
+            : undefined,
       }),
     ),
   );
@@ -1049,6 +1034,11 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         name: s.label,
         type: "line",
         smooth: 0,
+        markPoint: isolatedReadingMarks(
+          s.values,
+          style.color,
+          dimmed ? 0.18 : 1,
+        ),
         showSymbol: false,
         symbolSize: 5,
         connectNulls: false,

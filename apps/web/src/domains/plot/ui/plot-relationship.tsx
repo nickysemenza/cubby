@@ -56,7 +56,7 @@ import {
 } from "./plot-format";
 import { seriesDisplayLabel } from "./plot-legend";
 import type { PlotSeriesStyle } from "./plot-options";
-import { isLonePoint } from "./plot-scale";
+import { isolatedReadingMarks } from "./plot-scale";
 import {
   analyzeRelationship,
   isSeriesObservationPartial,
@@ -619,21 +619,9 @@ export function buildPairedLaneOption(opts: {
   const rawValues = spine.map((slot) =>
     which === "x" ? slot.xValue : slot.yValue,
   );
-  const showAllSymbols = spine.length <= 24;
-  const values = rawValues.map((v, i) => {
-    const pairIndex = spine[i]?.pairIndex ?? null;
-    if (v === null) return null;
-    if (!showAllSymbols && isLonePoint(rawValues, i)) {
-      return {
-        value: v,
-        pairIndex,
-        showSymbol: true,
-        symbol: "circle",
-        symbolSize: 6,
-      };
-    }
-    return { value: v, pairIndex };
-  });
+  const values = rawValues.map((value, i) =>
+    value === null ? null : { value, pairIndex: spine[i]?.pairIndex ?? null },
+  );
   return {
     ...base,
     grid: {
@@ -696,7 +684,8 @@ export function buildPairedLaneOption(opts: {
         type: "line",
         smooth: 0,
         connectNulls: false,
-        showSymbol: showAllSymbols,
+        showSymbol: false,
+        markPoint: isolatedReadingMarks(rawValues, color),
         symbolSize: 5,
         lineStyle: { color, width: 2 },
         itemStyle: { color },

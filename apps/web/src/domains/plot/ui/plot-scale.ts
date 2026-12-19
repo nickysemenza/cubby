@@ -147,6 +147,33 @@ export function isLonePoint(
   return !hasPrev && !hasNext;
 }
 
+/** ECharts skips every line symbol when showSymbol is false, even item overrides.
+ * Explicit marks preserve isolated readings without drawing a dot at each sample. */
+export function isolatedReadingMarks(
+  values: readonly (number | null)[],
+  color: string,
+  opacity = 1,
+  extremes?: { data: readonly { coord: number[] }[] },
+) {
+  const clipped = new Set(extremes?.data.map((point) => point.coord[0]));
+  const data: object[] = [...(extremes?.data ?? [])];
+  values.forEach((value, index) => {
+    if (value === null || clipped.has(index) || !isLonePoint(values, index))
+      return;
+    data.push({
+      coord: [index, value],
+      value,
+      symbol: "circle",
+      symbolSize: 6,
+      label: { show: false },
+      itemStyle: { color, opacity },
+    });
+  });
+  return data.length
+    ? { silent: true, animation: false, ...extremes, data }
+    : undefined;
+}
+
 /**
  * Positive-only log scale check. Never forces positive logs when values include
  * zero, negatives, or fewer than 2 distinct positive readings.

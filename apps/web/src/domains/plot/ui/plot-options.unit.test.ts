@@ -569,3 +569,20 @@ describe("plot-options safeguards", () => {
     });
   });
 });
+
+it("renders an isolated observation even with line symbols disabled", () => {
+  const weight = makeSeries({
+    id: "isolated",
+    metric: "coaching.scale_weight",
+    unit: "pounds",
+    additive: false,
+    aggregation: "avg",
+    breakdownKey: null,
+    values: [null, 155, null],
+  });
+  const option = buildMain({ plotted: [weight] });
+  expect(option.series?.find((s) => s.id === weight.id)).toMatchObject({
+    showSymbol: false,
+    markPoint: { data: [{ coord: [1, 155], symbol: "circle" }] },
+  });
+});
