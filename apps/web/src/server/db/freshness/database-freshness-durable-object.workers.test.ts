@@ -49,8 +49,8 @@ describe("database notification Durable Object", () => {
     expect(await pong).toBe("pong");
     await evictDurableObject(owner);
     const received = next();
-    await other.notifyCaptureCommands();
-    await owner.notifyCaptureCommands();
+    expect(await other.notifyCaptureCommands()).toBe(0);
+    expect(await owner.notifyCaptureCommands()).toBe(1);
     const ring = JSON.parse(await received);
     expect(ring).toEqual({
       type: "ring",

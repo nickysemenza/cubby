@@ -21,6 +21,7 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
   captureNotifications = 0;
   async notifyCaptureCommands() {
     this.captureNotifications++;
+    return 0;
   }
   readonly changes: DatabaseChanges[] = [];
 

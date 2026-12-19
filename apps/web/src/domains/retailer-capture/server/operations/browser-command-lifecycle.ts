@@ -68,6 +68,7 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 
 import {
   effectiveDeniedDomains,
@@ -890,7 +891,13 @@ export async function enqueueBrowserCommand(
       updatedAt: now,
     });
 
-    await runAfterCommit(tx, () => notifyCaptureCommands(loaded.member.userId));
+    await runAfterCommit(tx, () =>
+      notifyCaptureCommands(
+        loaded.member.userId,
+        input.commandId,
+        now.getTime(),
+      ),
+    );
     return {
       status: "queued" as const,
       commandId: input.commandId,
@@ -1083,12 +1090,16 @@ export async function readBrowserCommand(
 
 // ---- Chrome claim & result reporting -------------------------------------
 
+const commandLog = createLogger("capture-command");
+
 export async function claimNextBrowserCommand(
   db: Database,
   grant: ActiveGrant,
   now = new Date(),
 ): Promise<BrowserAgentCommandClaimOut> {
-  return withGrantFence(db, grant, async (tx) => {
+  const startedAt = Date.now();
+  let pickupMs = 0;
+  const result = await withGrantFence(db, grant, async (tx) => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
     const q = repositoryQueries(tx);
 
@@ -1252,6 +1263,7 @@ export async function claimNextBrowserCommand(
           ),
         );
     }
+    pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
     return {
       command: {
         id: chosen.command.id,
@@ -1266,6 +1278,14 @@ export async function claimNextBrowserCommand(
       pendingCount: Math.max(0, valid.length - 1),
     };
   });
+  if (result.command) {
+    commandLog.info("Capture command claimed", {
+      commandId: result.command.id,
+      pickupMs,
+      claimMs: Date.now() - startedAt,
+    });
+  }
+  return result;
 }
 
 export async function reportBrowserCommandResult(
