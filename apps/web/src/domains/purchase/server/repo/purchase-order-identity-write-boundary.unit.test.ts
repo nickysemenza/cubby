@@ -700,10 +700,37 @@ const PATCH_GUARD_HELPER_EXPORTS = new Set([
 ]);
 
 type VerifiedGuardBindings = {
-  orderIdentityGuardNames: Set<string>;
-  guardObjectNames: Set<string>;
-  patchHelperNames: Set<string>;
+  orderIdentityGuards: WeakMap<Scope, Set<string>>;
+  guardObjects: WeakMap<Scope, Set<string>>;
+  patchHelpers: WeakMap<Scope, Set<string>>;
 };
+
+function addScopedBinding(
+  map: WeakMap<Scope, Set<string>>,
+  scope: Scope | null | undefined,
+  name: string,
+): void {
+  if (!scope) return;
+  let set = map.get(scope);
+  if (!set) {
+    set = new Set();
+    map.set(scope, set);
+  }
+  set.add(name);
+}
+
+function hasVerifiedScopedBinding(
+  ident: AstNode,
+  nodeScope: WeakMap<AstNode, Scope>,
+  map: WeakMap<Scope, Set<string>>,
+): boolean {
+  if (ident.type !== "Identifier" || typeof ident.name !== "string") {
+    return false;
+  }
+  const declaring = findDeclaringScope(nodeScope.get(ident), ident.name);
+  if (!declaring || declaring.mutated.has(ident.name)) return false;
+  return map.get(declaring)?.has(ident.name) ?? false;
+}
 
 function isOrderIdentityModuleSource(importSource: string): boolean {
   return /(?:^|\/)purchase-order-identity(?:\.ts)?$/u.test(importSource);
@@ -722,7 +749,8 @@ function importedSpecifierName(spec: AstNode): string | null {
 
 function isGuardLoaderCall(
   raw: unknown,
-  loaderNames: ReadonlySet<string>,
+  nodeScope: WeakMap<AstNode, Scope>,
+  guardLoaders: WeakMap<Scope, Set<string>>,
 ): boolean {
   let expr = unwrapExpression(raw);
   if (expr?.type === "AwaitExpression") {
@@ -731,29 +759,31 @@ function isGuardLoaderCall(
   if (expr?.type !== "CallExpression") return false;
   const callee = unwrapExpression(expr.callee);
   return Boolean(
-    callee?.type === "Identifier" &&
-    typeof callee.name === "string" &&
-    loaderNames.has(callee.name),
+    callee && hasVerifiedScopedBinding(callee, nodeScope, guardLoaders),
   );
 }
 
 /**
- * Collect local identifier names genuinely bound to the order-identity guard
+ * Collect lexically-scoped bindings genuinely bound to the order-identity guard
  * (`deferPurchaseVendorOrderIdentity` / `assertPurchaseVendorOrderIdentity` /
  * `patchPurchaseRowsWithOrderIdentity`) via verified imports from
  * `purchase-order-identity` or `loadPurchaseOrderIdentityGuard()` from
- * `entity-kernel/plugins`. Fake local stubs or comments are never included.
+ * `entity-kernel/plugins`. Bindings are keyed by their declaring `Scope` so a
+ * genuine binding in a sibling function or outer scope can never authenticate a
+ * shadowing local stub.
  */
 function collectVerifiedGuardBindings(
   nodes: readonly AstNode[],
+  nodeScope: WeakMap<AstNode, Scope>,
 ): VerifiedGuardBindings {
-  const orderIdentityGuardNames = new Set<string>();
-  const guardObjectNames = new Set<string>();
-  const patchHelperNames = new Set<string>();
-  const guardLoaderNames = new Set<string>();
+  const orderIdentityGuards = new WeakMap<Scope, Set<string>>();
+  const guardObjects = new WeakMap<Scope, Set<string>>();
+  const patchHelpers = new WeakMap<Scope, Set<string>>();
+  const guardLoaders = new WeakMap<Scope, Set<string>>();
 
   for (const node of nodes) {
     if (node.type !== "ImportDeclaration") continue;
+    const declScope = nodeScope.get(node);
     const importSource =
       isAstNode(node.source) && typeof node.source.value === "string"
         ? node.source.value
@@ -769,27 +799,28 @@ function collectVerifiedGuardBindings(
       if (!local || !imported) continue;
       if (isOrderIdentityModuleSource(importSource)) {
         if (ORDER_IDENTITY_GUARD_EXPORTS.has(imported)) {
-          orderIdentityGuardNames.add(local);
+          addScopedBinding(orderIdentityGuards, declScope, local);
         }
         if (PATCH_GUARD_HELPER_EXPORTS.has(imported)) {
-          patchHelperNames.add(local);
+          addScopedBinding(patchHelpers, declScope, local);
         }
       } else if (
         isEntityKernelPluginsSource(importSource) &&
         imported === "loadPurchaseOrderIdentityGuard"
       ) {
-        guardLoaderNames.add(local);
+        addScopedBinding(guardLoaders, declScope, local);
       }
     }
   }
 
   for (const node of nodes) {
     if (node.type !== "VariableDeclarator" || !node.init) continue;
-    if (!isGuardLoaderCall(node.init, guardLoaderNames)) continue;
+    if (!isGuardLoaderCall(node.init, nodeScope, guardLoaders)) continue;
+    const declScope = nodeScope.get(node);
     const id = isAstNode(node.id) ? node.id : null;
     if (!id) continue;
     if (id.type === "Identifier" && typeof id.name === "string") {
-      guardObjectNames.add(id.name);
+      addScopedBinding(guardObjects, declScope, id.name);
     } else if (id.type === "ObjectPattern" && Array.isArray(id.properties)) {
       for (const prop of id.properties) {
         if (!isAstNode(prop) || prop.type !== "Property") continue;
@@ -808,13 +839,13 @@ function collectVerifiedGuardBindings(
             ? valNode.name
             : null;
         if (keyName && localName && ORDER_IDENTITY_GUARD_EXPORTS.has(keyName)) {
-          orderIdentityGuardNames.add(localName);
+          addScopedBinding(orderIdentityGuards, declScope, localName);
         }
       }
     }
   }
 
-  return { orderIdentityGuardNames, guardObjectNames, patchHelperNames };
+  return { orderIdentityGuards, guardObjects, patchHelpers };
 }
 
 function walkAstSubtree(
@@ -836,20 +867,19 @@ function walkAstSubtree(
 
 function astSubtreeCallsVerifiedGuard(
   root: AstNode | null,
-  directNames: ReadonlySet<string>,
-  objectNames: ReadonlySet<string>,
+  nodeScope: WeakMap<AstNode, Scope>,
+  directBindings: WeakMap<Scope, Set<string>>,
+  objectBindings: WeakMap<Scope, Set<string>>,
   memberNames: ReadonlySet<string>,
 ): boolean {
   if (!root) return false;
-  if (directNames.size === 0 && objectNames.size === 0) return false;
   return walkAstSubtree(root, (node) => {
     if (node.type !== "CallExpression") return false;
     const callee = unwrapExpression(node.callee);
     if (!callee) return false;
     if (
       callee.type === "Identifier" &&
-      typeof callee.name === "string" &&
-      directNames.has(callee.name)
+      hasVerifiedScopedBinding(callee, nodeScope, directBindings)
     ) {
       return true;
     }
@@ -858,8 +888,7 @@ function astSubtreeCallsVerifiedGuard(
       const prop = unwrapExpression(callee.property);
       if (
         obj?.type === "Identifier" &&
-        typeof obj.name === "string" &&
-        objectNames.has(obj.name) &&
+        hasVerifiedScopedBinding(obj, nodeScope, objectBindings) &&
         prop?.type === "Identifier" &&
         typeof prop.name === "string" &&
         memberNames.has(prop.name)
@@ -894,7 +923,8 @@ function isEntityEqualsPurchaseTest(raw: unknown): boolean {
 function purchaseBranchGuardForNode(
   node: AstNode,
   parentMap: WeakMap<AstNode, AstNode | null>,
-  patchHelperNames: ReadonlySet<string>,
+  nodeScope: WeakMap<AstNode, Scope>,
+  patchHelpers: WeakMap<Scope, Set<string>>,
 ): "patch_helper" | "throw_or_return" | null {
   let child: AstNode = node;
   let parent = parentMap.get(child) ?? null;
@@ -910,8 +940,9 @@ function purchaseBranchGuardForNode(
       if (
         astSubtreeCallsVerifiedGuard(
           consequent,
-          patchHelperNames,
-          new Set(),
+          nodeScope,
+          patchHelpers,
+          new WeakMap(),
           PATCH_GUARD_HELPER_EXPORTS,
         )
       ) {
@@ -933,17 +964,67 @@ function purchaseBranchGuardForNode(
   return null;
 }
 
-function fileHasVerifiedOrderIdentityGuardCall(
+function findNamedFunctionNode(
+  nodes: readonly AstNode[],
+  parentMap: WeakMap<AstNode, AstNode | null>,
+  functionName: string,
+): AstNode | null {
+  for (const node of nodes) {
+    if (
+      node.type === "FunctionDeclaration" &&
+      isAstNode(node.id) &&
+      node.id.name === functionName
+    ) {
+      return node;
+    }
+    if (
+      (node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression") &&
+      parentMap.get(node)?.type === "VariableDeclarator"
+    ) {
+      const declarator = parentMap.get(node)!;
+      if (
+        isAstNode(declarator.id) &&
+        declarator.id.type === "Identifier" &&
+        declarator.id.name === functionName
+      ) {
+        return node;
+      }
+    }
+  }
+  return null;
+}
+
+const DELEGATED_ORDER_IDENTITY_GUARD_FUNCTIONS = [
+  {
+    file: "src/server/generic/merge/repo/core.ts",
+    functionName: "repointEdge",
+  },
+  {
+    file: "src/server/entity-kernel/repo/entity-patch.ts",
+    functionName: "patchEntityRows",
+  },
+  {
+    file: "src/server/entity-kernel/repo/entity-patch.ts",
+    functionName: "bulkPatchEntities",
+  },
+] as const;
+
+function functionHasVerifiedOrderIdentityGuardCall(
   relPath: string,
   source: string,
+  functionName: string,
 ): boolean {
   const { program } = parseSync(relPath, source);
-  const { nodes } = buildScopeTree(program);
-  const bindings = collectVerifiedGuardBindings(nodes);
+  const { nodes, parentMap, nodeScope } = buildScopeTree(program);
+  markMutatedBindings(nodes, nodeScope);
+  const bindings = collectVerifiedGuardBindings(nodes, nodeScope);
+  const fnNode = findNamedFunctionNode(nodes, parentMap, functionName);
   return astSubtreeCallsVerifiedGuard(
-    program as unknown as AstNode,
-    bindings.orderIdentityGuardNames,
-    bindings.guardObjectNames,
+    fnNode,
+    nodeScope,
+    bindings.orderIdentityGuards,
+    bindings.guardObjects,
     ORDER_IDENTITY_GUARD_EXPORTS,
   );
 }
@@ -1019,7 +1100,7 @@ function findDirectPurchaseIdentityMutationViolations(
   const { program } = parseSync(relPath, source);
   const { nodes, parentMap, nodeScope } = buildScopeTree(program);
   markMutatedBindings(nodes, nodeScope);
-  const guardBindings = collectVerifiedGuardBindings(nodes);
+  const guardBindings = collectVerifiedGuardBindings(nodes, nodeScope);
 
   const staticStringValue = (raw: unknown): string | null => {
     const expr = unwrapExpression(raw);
@@ -1830,8 +1911,9 @@ function findDirectPurchaseIdentityMutationViolations(
     }
     return astSubtreeCallsVerifiedGuard(
       target,
-      guardBindings.orderIdentityGuardNames,
-      guardBindings.guardObjectNames,
+      nodeScope,
+      guardBindings.orderIdentityGuards,
+      guardBindings.guardObjects,
       ORDER_IDENTITY_GUARD_EXPORTS,
     );
   };
@@ -1851,7 +1933,8 @@ function findDirectPurchaseIdentityMutationViolations(
       purchaseBranchGuard: purchaseBranchGuardForNode(
         node,
         parentMap,
-        guardBindings.patchHelperNames,
+        nodeScope,
+        guardBindings.patchHelpers,
       ),
       excerpt,
     });
@@ -1994,18 +2077,19 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       expect(files).toContain(site.file);
     }
 
-    // Verify delegated generic write helpers contain verified AST calls to
-    // `deferPurchaseVendorOrderIdentity` (not comments or fake local stubs).
-    for (const delegatedGuardFile of [
-      "src/server/generic/merge/repo/core.ts",
-      "src/server/entity-kernel/repo/entity-patch.ts",
-    ]) {
+    // Verify each required delegated generic write helper function individually
+    // invokes a lexically-verified `deferPurchaseVendorOrderIdentity` binding.
+    for (const {
+      file,
+      functionName,
+    } of DELEGATED_ORDER_IDENTITY_GUARD_FUNCTIONS) {
       expect(
-        fileHasVerifiedOrderIdentityGuardCall(
-          delegatedGuardFile,
-          readFileSync(join(WEB_ROOT, delegatedGuardFile), "utf8"),
+        functionHasVerifiedOrderIdentityGuardCall(
+          file,
+          readFileSync(join(WEB_ROOT, file), "utf8"),
+          functionName,
         ),
-        `Expected verified AST deferPurchaseVendorOrderIdentity() call in ${delegatedGuardFile}`,
+        `Expected lexically-verified AST deferPurchaseVendorOrderIdentity() call in ${file}#${functionName}`,
       ).toBe(true);
     }
 
@@ -2082,16 +2166,114 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       auditPurchaseOrderIdentityFile(shortcodeFile, fakeLocalGuardShortcode),
     ).toHaveLength(1);
 
-    // Mutation 2a (delegated helper): commenting out deferPurchaseVendorOrderIdentity in
-    // merge/repo/core.ts or entity-patch.ts fails the AST guard check.
+    // Mutation 2a (sibling-function real binding + local shadowing stub):
+    // a genuine binding in EntityInsertLayer.insert must NEVER authenticate a
+    // local shadowing stub inside insertManyWithShortcode.
+    const siblingRealPlusShadowStubShortcode = `
+      import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+      import { insertPayloadsWithIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
+      import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+      export async function insertManyWithShortcode(db, entity, rows) {
+        const table = SHORTCODE_TABLE[entity];
+        return repositorySavepoint(db, async (tx) => {
+          const inserted = await insertPayloadsWithIdentities(tx, table, entity, rows);
+          if (entity === "purchase" && inserted.length > 0) {
+            const deferPurchaseVendorOrderIdentity = async (..._args: unknown[]) => {};
+            await deferPurchaseVendorOrderIdentity(tx, inserted.map((r) => r.id));
+          }
+          return inserted;
+        });
+      }
+      export class EntityInsertLayer {
+        async insert(entity, rows) {
+          const table = SHORTCODE_TABLE[entity];
+          const stored = await tx.insert(table).values(rows).returning();
+          if (entity === "purchase" && stored.length > 0) {
+            const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
+            await deferPurchaseVendorOrderIdentity(tx, stored.map((r) => r.id));
+          }
+          return stored;
+        }
+      }
+    `;
     expect(
-      fileHasVerifiedOrderIdentityGuardCall(
+      auditPurchaseOrderIdentityFile(
+        shortcodeFile,
+        siblingRealPlusShadowStubShortcode,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        file: shortcodeFile,
+        enclosingFunction: "insertManyWithShortcode",
+        excerpt: expect.stringContaining(
+          "missing verified AST deferPurchaseVendorOrderIdentity() call",
+        ),
+      }),
+    ]);
+
+    // Mutation 2a (delegated helper): per-function checks catch commenting out
+    // repointEdge or removing either patchEntityRows OR bulkPatchEntities
+    // independently while the sibling function keeps its guard.
+    expect(
+      functionHasVerifiedOrderIdentityGuardCall(
         "src/server/generic/merge/repo/core.ts",
         `import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
-         export async function repointEdge() {
+         export const repointEdge = async () => {
            // const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
            // await deferPurchaseVendorOrderIdentity(tx, ids);
-         }`,
+         };`,
+        "repointEdge",
+      ),
+    ).toBe(false);
+
+    const entityPatchFile = "src/server/entity-kernel/repo/entity-patch.ts";
+    const entityPatchMissingPatchEntityRows = `
+      import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+      export async function patchEntityRows(tx, rows) {
+        return rows;
+      }
+      export async function bulkPatchEntities(tx, ids) {
+        const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
+        await deferPurchaseVendorOrderIdentity(tx, ids);
+      }
+    `;
+    expect(
+      functionHasVerifiedOrderIdentityGuardCall(
+        entityPatchFile,
+        entityPatchMissingPatchEntityRows,
+        "patchEntityRows",
+      ),
+    ).toBe(false);
+    expect(
+      functionHasVerifiedOrderIdentityGuardCall(
+        entityPatchFile,
+        entityPatchMissingPatchEntityRows,
+        "bulkPatchEntities",
+      ),
+    ).toBe(true);
+
+    const entityPatchMissingBulkPatch = `
+      import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+      export async function patchEntityRows(tx, rows) {
+        const { deferPurchaseVendorOrderIdentity } = await loadPurchaseOrderIdentityGuard();
+        await deferPurchaseVendorOrderIdentity(tx, rows);
+      }
+      export async function bulkPatchEntities(tx, ids) {
+        return ids;
+      }
+    `;
+    expect(
+      functionHasVerifiedOrderIdentityGuardCall(
+        entityPatchFile,
+        entityPatchMissingBulkPatch,
+        "patchEntityRows",
+      ),
+    ).toBe(true);
+    expect(
+      functionHasVerifiedOrderIdentityGuardCall(
+        entityPatchFile,
+        entityPatchMissingBulkPatch,
+        "bulkPatchEntities",
       ),
     ).toBe(false);
 
