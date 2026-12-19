@@ -1482,7 +1482,7 @@ export async function commitFinancialBooking(
           review.beneficiaries.map((share, index) => ({
             expenseId: createdExpense.id,
             role: "beneficiary" as const,
-            partyId: partyIds[index] ?? null,
+            ledgerPartyId: partyIds[index] ?? null,
             weight: share.weight,
           })),
           actor,

@@ -34,11 +34,11 @@ import {
   boundTransaction,
   databaseForTransaction,
   isTransaction,
-  withTransaction,
 } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -555,12 +555,14 @@ export type CommitSettlementAllocationsResult = {
 /**
  * Shared complete-set settlement allocation writer.
  *
- * Enforces Purchase-before-transaction lock ordering (`FOR SHARE` on target and
- * currently referenced Purchases, then `FOR UPDATE` on target transactions),
- * exact minor-unit (`bigint`) conservation via `assertAllocationSetValid`,
- * party/tender conflict checks via `refuseSettlementConflictsFor`, centralized
- * merchant-confirmation policy vs explicit reviewed authority, identity-preserving
- * writes via `writeAllocationSets`, normalized `financialTransaction` audit +
+ * Acquires or joins exclusive `cubby:money` (`withMoneyLock`) BEFORE taking
+ * row locks, then enforces Purchase-before-transaction lock ordering
+ * (`FOR SHARE` on target and currently referenced Purchases, then `FOR UPDATE`
+ * on target transactions), exact minor-unit (`bigint`) conservation via
+ * `assertAllocationSetValid`, party/tender conflict checks via
+ * `refuseSettlementConflictsFor`, centralized merchant-confirmation policy vs
+ * explicit reviewed authority, identity-preserving writes via
+ * `writeAllocationSets`, normalized `financialTransaction` audit +
  * `Purchase.updatedAt` via `applyAllocationChanges`, and post-commit foreign FX
  * snapping via `snapForeignPurchasesFxAfterCommit`.
  */
@@ -746,10 +748,19 @@ export async function commitSettlementAllocations(
     };
   };
 
-  if (isTransaction(dbOrTx)) return run(dbOrTx);
-  const openTx = boundTransaction(dbOrTx);
-  if (openTx) return run(openTx);
-  return withTransaction(dbOrTx, run);
+  // Acquire or join exclusive `cubby:money` BEFORE taking Purchase/transaction
+  // row locks so standalone callers cannot invert lock order with nested
+  // `purchase-event-mutations` money-locked writes.
+  const source = isTransaction(dbOrTx)
+    ? databaseForTransaction(dbOrTx)
+    : dbOrTx;
+  return withMoneyLock(source, async (lockedDb) => {
+    const tx = boundTransaction(lockedDb);
+    if (!tx) {
+      throw new Error("Expected an open transaction inside withMoneyLock");
+    }
+    return run(tx);
+  });
 }
 
 /**

@@ -7,9 +7,10 @@ import { plotExpenseRowsOutputSchema } from "@cubby/schemas/plot";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNull } from "drizzle-orm";
+import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -25,6 +26,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { householdContributionLedger } from "~/domains/household-contribution/server/repo/reports";
+import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { executePlotExpenseRows } from "~/domains/plot/server/expense-rows";
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
@@ -33,11 +35,14 @@ import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchan
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { MoneyLockUpgradeError, withMoneyScope } from "~/server/db/money-lock";
 import {
   auditLog,
+  decision,
   exchangeRate,
   expense,
   externalSource,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   purchasePaymentEvidence,
@@ -50,13 +55,17 @@ import {
   commitFinancialBooking,
   previewFinancialBooking,
 } from "./financial-booking";
+import {
+  commitFinancialBookingCorrection,
+  previewFinancialBookingCorrection,
+} from "./financial-booking-correction";
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import {
   CANCELLED_ORDER_WITHOUT_PURCHASE,
   reconcilePurchaseOrder,
   undoOrderSettlementSetFold,
 } from "./reconcile-purchase-order";
-import { settleOrderEvidence } from "./settle-order-evidence";
+import * as settleOrderEvidenceModule from "./settle-order-evidence";
 
 const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -836,17 +845,202 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ],
     });
   });
+
+  it("acquires exclusive money lock before row locks and triggers production financial-booking assertBefore when settleOrderEvidence introduces a split", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Lock Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Lock Vendor",
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Lock Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+    });
+    const [targetPurchase, siblingPurchase] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: "2026-09-14",
+          statedTotal: 5000n,
+          purchaserOverrideId: member.id,
+        },
+        {
+          vendorId: vendor.id,
+          date: "2026-09-14",
+          statedTotal: 2000n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-14",
+      amount: 5000n,
+      merchant: vendor.name,
+    });
+
+    // 1. Money lock ordering: calling commitSettlementAllocations inside a shared
+    // money scope rejects immediately with MoneyLockUpgradeError BEFORE taking row locks.
+    await expect(
+      withMoneyScope(ctx.db, [`purchase:${targetPurchase!.id}`], (scopedDb) =>
+        commitSettlementAllocations(
+          scopedDb,
+          [
+            {
+              transactionId: charge.id,
+              next: [{ purchaseId: targetPurchase!.id, amountMinor: 5000n }],
+            },
+          ],
+          ctx.actor,
+        ),
+      ),
+    ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+
+    // 2. Real production financial-booking.ts assertBefore guard:
+    // Bind an order observation to targetPurchase so commitFinancialBooking runs
+    // settleOrderEvidence AFTER preview snapshot validation passes, and simulate
+    // settleOrderEvidence creating a 2-way split on the transaction.
+    const boundObsId = randomUUID();
+    const boundObs = {
+      id: boundObsId,
+      vendorId: vendor.id,
+      orderKey: "SYN-POST-PREVIEW-SPLIT-1",
+      purchaseId: targetPurchase!.id,
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:post-preview-split",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-POST-PREVIEW-SPLIT-1",
+          merchant: vendor.name,
+          orderedAt: "2026-09-14",
+          currency: "USD",
+          printedGrandTotal: 50,
+          lines: [
+            {
+              title: "Synthetic split item",
+              amount: 50,
+              lineKind: "principal",
+            },
+          ],
+          payments: [],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...boundObs,
+      checksum: sha256("post-preview-split"),
+      contentFingerprint: sha256("post-preview-split"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${boundObsId}`,
+        ...orderObservationFactKeys(boundObs),
+      ],
+    });
+
+    const review = await previewFinancialBooking(
+      ctx.db,
+      financialBookingInput.parse({
+        transactionId: charge.shortcode,
+        purchaseId: targetPurchase!.shortcode,
+      }),
+    );
+
+    const spy = vi
+      .spyOn(settleOrderEvidenceModule, "settleOrderEvidence")
+      .mockImplementationOnce(async (database) => {
+        await commitSettlementAllocations(
+          database,
+          [
+            {
+              transactionId: charge.id,
+              next: [
+                { purchaseId: targetPurchase!.id, amountMinor: 3000n },
+                { purchaseId: siblingPurchase!.id, amountMinor: 2000n },
+              ],
+            },
+          ],
+          ctx.actor,
+        );
+        return [];
+      });
+
+    try {
+      await expect(
+        commitFinancialBooking(ctx.db, review, ctx.actor),
+      ).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringMatching(
+          /already has settlement allocations that differ from this booking/i,
+        ),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // The enclosing withMoneyLock transaction rolled back completely:
+    // no booking Decision, no aggregate Expense, and zero leaked allocations.
+    const [persistedAllocs, persistedExpenses, persistedDecisions] =
+      await Promise.all([
+        db
+          .select()
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.transactionId, charge.id),
+              notDeleted(financialTransactionAllocation),
+            ),
+          ),
+        db
+          .select()
+          .from(expense)
+          .where(
+            and(
+              eq(expense.bookingTransactionCode, charge.shortcode),
+              notDeleted(expense),
+            ),
+          ),
+        db
+          .select()
+          .from(decision)
+          .where(
+            and(
+              eq(decision.subject, `purchaseEvent:${charge.id}`),
+              eq(decision.field, "bookingReview"),
+            ),
+          ),
+      ]);
+    expect(persistedAllocs).toHaveLength(0);
+    expect(persistedExpenses).toHaveLength(0);
+    expect(persistedDecisions).toHaveLength(0);
+  });
 });
 
 describe("command recovery, replay idempotency, and dependency-tested undo", () => {
   const ctx = withTestDb();
 
-  it("replays lost-acknowledgement booking idempotently, rejects conflicting attempt IDs, and enforces dependency-checked undo", async () => {
+  it("replays lost-acknowledgement financialTransaction.commitBooking idempotently, rejects conflicting attempt IDs, and restores Expense/Purchase state on reversal", async () => {
     const db = getDb(ctx.db);
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Recovery Member",
       kind: "member",
       userId: ctx.actor.userId,
+    });
+    const recipient = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Transfer Recipient",
+      kind: "guest",
     });
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Recovery Vendor",
@@ -893,7 +1087,7 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       ctx.db,
       ctx.actor,
       {
-        operation: "finance.commit_booking",
+        operation: "financialTransaction.commitBooking",
         operationId: attemptId,
         input: review1,
         external: false,
@@ -901,13 +1095,14 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       (database) => commitFinancialBooking(database, review1, ctx.actor),
     );
     expect(first.replayed).toBe(false);
+    expect(first.expenseId).not.toBeNull();
 
     // Lost-acknowledgement retry with identical operationId + payload returns original receipt with zero duplicates.
     const retried = await recordSessionOperation(
       ctx.db,
       ctx.actor,
       {
-        operation: "finance.commit_booking",
+        operation: "financialTransaction.commitBooking",
         operationId: attemptId,
         input: review1,
         external: false,
@@ -953,7 +1148,7 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
         ctx.db,
         ctx.actor,
         {
-          operation: "finance.commit_booking",
+          operation: "financialTransaction.commitBooking",
           operationId: attemptId,
           input: review2,
           external: false,
@@ -962,13 +1157,90 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       ),
     ).rejects.toMatchObject({ reason: "RUN_OPERATION_REPLAY_CONFLICT" });
 
-    // Settlement unlink (undo) restores empty state and refuses stale replay.
-    const unlinkInput = {
+    // Full booking reversal via commitFinancialBookingCorrection (convert_to_transfer):
+    // retires the booking Expense, removes the settlement allocation, and restores
+    // Spending & Contributions readback to $0.00 (and refuses when dependent Expense changed).
+    const transfer = await createLedgerTransfer(
+      ctx.db,
+      buildEntity("ledgerTransfer", {
+        fromPartyId: member.shortcode,
+        toPartyId: recipient.output.id,
+        amount: 64,
+        date: "2026-09-15",
+      }),
+      ctx.actor,
+    );
+    const correctionPreview = await previewFinancialBookingCorrection(ctx.db, {
       transactionId: parseShortcodeFor("financialTransaction", tx1.shortcode),
+      action: { kind: "convert_to_transfer", transferId: transfer.output.id },
+    });
+    const reversed = await commitFinancialBookingCorrection(
+      ctx.db,
+      correctionPreview,
+      ctx.actor,
+    );
+    expect(reversed.retiredExpenseIds).toEqual([first.expenseId]);
+    const [retiredExpense] = await db
+      .select()
+      .from(expense)
+      .where(eq(expense.shortcode, first.expenseId!));
+    expect(retiredExpense!.deletedAt).not.toBeNull();
+    const [convertedTx] = await db
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, tx1.id));
+    expect(convertedTx!.kind).toBe("account_transfer");
+    expect(
+      await db
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, tx1.id),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+    ).toHaveLength(0);
+    const ledgerAfterReversal = await householdContributionLedger(ctx.db, {
+      since: "2026-09-01",
+      asOf: "2026-09-30",
+    });
+    expect(ledgerAfterReversal.checks.expenseTotal).toBe(0);
+    expect(ledgerAfterReversal.checks.fundedTotal).toBe(0);
+
+    // Book tx2, mutate its booked Expense, and prove correction refuses cleanly.
+    const booked2 = await commitFinancialBooking(ctx.db, review2, ctx.actor);
+    const transfer2 = await createLedgerTransfer(
+      ctx.db,
+      buildEntity("ledgerTransfer", {
+        fromPartyId: member.shortcode,
+        toPartyId: recipient.output.id,
+        amount: 21,
+        date: "2026-09-16",
+      }),
+      ctx.actor,
+    );
+    const staleCorrection = await previewFinancialBookingCorrection(ctx.db, {
+      transactionId: parseShortcodeFor("financialTransaction", tx2.shortcode),
+      action: { kind: "convert_to_transfer", transferId: transfer2.output.id },
+    });
+    await updateExpense(
+      ctx.db,
+      booked2.expenseId!,
+      { notes: "Synthetic dependent edit blocking reversal" },
+      ctx.actor,
+    );
+    await expect(
+      commitFinancialBookingCorrection(ctx.db, staleCorrection, ctx.actor),
+    ).rejects.toThrow(/original booking was edited/i);
+
+    // Settlement unlink (undo) restores empty allocations and refuses stale replay.
+    const unlinkInput = {
+      transactionId: parseShortcodeFor("financialTransaction", tx2.shortcode),
       priorAllocations: [
         {
-          purchaseId: first.purchaseId,
-          amount: 64,
+          purchaseId: booked2.purchaseId,
+          amount: 21,
           confirmsMerchant: true,
         },
       ],
@@ -1807,7 +2079,8 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     expect(afterFoldLedger.checks.expenseTotal).toBe(180);
     expect(afterFoldLedger.checks.fundedTotal).toBe(180);
 
-    // Clean undo restores both bank lumps and preserves exact $180.00 total.
+    // Clean undo restores both bank lumps (Purchase + Expense + Allocation) and soft-deletes
+    // the converged Purchase + Expenses while preserving the exact $180.00 total.
     const undoClean = await undoOrderSettlementSetFold(
       ctx.db,
       { purchaseId: survivorId, foldId },
@@ -1815,6 +2088,42 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     );
     expect(undoClean.replayed).toBe(false);
     expect(undoClean.restoredLumpPurchaseIds).toHaveLength(2);
+    expect(undoClean.restoredLumpExpenseIds).toHaveLength(2);
+    const [restoredLumpPurchases, restoredLumpExpenses, deletedSurvivorRows] =
+      await Promise.all([
+        db
+          .select()
+          .from(purchase)
+          .where(
+            and(
+              inArray(
+                purchase.id,
+                undoClean.restoredLumpPurchaseIds.map((id) =>
+                  parseEntityId("purchase", id),
+                ),
+              ),
+              notDeleted(purchase),
+            ),
+          ),
+        db
+          .select()
+          .from(expense)
+          .where(
+            and(
+              inArray(
+                expense.id,
+                undoClean.restoredLumpExpenseIds.map((id) =>
+                  parseEntityId("expense", id),
+                ),
+              ),
+              notDeleted(expense),
+            ),
+          ),
+        db.select().from(purchase).where(eq(purchase.id, survivorId)),
+      ]);
+    expect(restoredLumpPurchases).toHaveLength(2);
+    expect(restoredLumpExpenses).toHaveLength(2);
+    expect(deletedSurvivorRows[0]!.deletedAt).not.toBeNull();
     const afterUndoPlot = await readSpendingCents("2026-12-01", "2026-12-31");
     expect(afterUndoPlot.contributions.summary.allocatedNetCents).toBe(18000);
 
@@ -1996,7 +2305,7 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
         ...orderObservationFactKeys(cancelledObs),
       ],
     });
-    const [cancelOutcome] = await settleOrderEvidence(
+    const [cancelOutcome] = await settleOrderEvidenceModule.settleOrderEvidence(
       ctx.db,
       [
         (
@@ -2280,5 +2589,553 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
         }),
       ),
     ).rejects.toThrow(/already settles another Purchase/i);
+  });
+
+  it("#5355 second arrival order: bank posting -> final receipt -> late estimate converges to one exact spend contribution", async () => {
+    const db = getDb(ctx.db);
+    const grocer = "Synthetic Corner Market Two";
+    const orderNumber = "SYN-EST-5355-B";
+    const orderDate = "2026-05-10";
+    const postDate = "2026-05-11";
+
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Market Buyer Two",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: grocer,
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Market Card Two",
+      identity: { kind: "credit_card", network: "amex" },
+      ledgerPartyId: member.id,
+      cardNumbers: [
+        {
+          last4: "5544",
+          kind: "primary",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+    });
+
+    // 1. Bank posting arrives FIRST ($44.50) and is booked as a replaceable bank lump.
+    const bankCharge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      merchant: grocer,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: orderDate,
+      postedDate: postDate,
+      amount: 4450n,
+    });
+    const lumpBooking = await commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: bankCharge.shortcode,
+          vendorId: vendor.shortcode,
+        }),
+      ),
+      ctx.actor,
+    );
+
+    // 2. Final receipt arrives SECOND ($44.50) -> enriches the bank lump in place.
+    const finalObsId = randomUUID();
+    const finalObs = {
+      id: finalObsId,
+      vendorId: vendor.id,
+      orderKey: orderNumber,
+      purchaseId: null,
+      sourceKind: "mail_message" as const,
+      sourceExternalKey: "synthetic:5355b-final",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: orderNumber,
+          merchant: grocer,
+          orderedAt: postDate,
+          currency: "USD",
+          printedGrandTotal: 44.5,
+          lines: [
+            {
+              title: "Synthetic produce bundle",
+              amount: 30.5,
+              lineKind: "principal",
+            },
+            {
+              title: "Synthetic pantry staples",
+              amount: 14,
+              lineKind: "principal",
+            },
+          ],
+          payments: [
+            {
+              amount: 44.5,
+              chargedAt: `${postDate}T12:00:00.000Z`,
+              cardLastFour: "5544",
+              tender: "card",
+            },
+          ],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...finalObs,
+      checksum: sha256("5355b-final"),
+      contentFingerprint: sha256("5355b-final"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${finalObsId}`,
+        ...orderObservationFactKeys(finalObs),
+      ],
+    });
+    const enriched = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: finalObsId },
+      { actor: ctx.actor },
+    );
+    expect(enriched.kind).toBe("enriched_bank_purchase");
+    if (enriched.kind !== "enriched_bank_purchase") {
+      throw new Error(
+        "Expected enriched_bank_purchase for final-first receipt",
+      );
+    }
+    const [enrichedPurchase] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, parseEntityId("purchase", enriched.purchaseId)));
+    expect(enrichedPurchase!.shortcode).toBe(lumpBooking.purchaseId);
+
+    // 3. Stale estimate confirmation arrives LATE ($42.00) -> does NOT create a second Purchase
+    // or clobber the settled $44.50 final receipt!
+    const lateEstimateId = randomUUID();
+    const lateEstimate = {
+      id: lateEstimateId,
+      vendorId: vendor.id,
+      orderKey: orderNumber,
+      purchaseId: null,
+      sourceKind: "mail_message" as const,
+      sourceExternalKey: "synthetic:5355b-late-estimate",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: orderNumber,
+          merchant: grocer,
+          orderedAt: orderDate,
+          currency: "USD",
+          printedGrandTotal: 42,
+          lines: [
+            {
+              title: "Synthetic produce bundle",
+              amount: 28,
+              lineKind: "principal",
+            },
+            {
+              title: "Synthetic pantry staples",
+              amount: 14,
+              lineKind: "principal",
+            },
+          ],
+          payments: [],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...lateEstimate,
+      checksum: sha256("5355b-late-est"),
+      contentFingerprint: sha256("5355b-late-est"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${lateEstimateId}`,
+        ...orderObservationFactKeys(lateEstimate),
+      ],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: lateEstimateId },
+      { actor: ctx.actor },
+    );
+
+    const liveMayPurchases = await db
+      .select()
+      .from(purchase)
+      .where(and(eq(purchase.vendorId, vendor.id), notDeleted(purchase)));
+    expect(liveMayPurchases).toHaveLength(1);
+    expect(liveMayPurchases[0]!.statedTotal).toBe(4450n);
+
+    // Independent Spending & Contributions readback matches estimate-first order to the cent ($44.50).
+    const { contributions, expenses } = await readSpendingCents(
+      "2026-05-01",
+      "2026-05-31",
+    );
+    expect(contributions.summary.allocatedNetCents).toBe(4450);
+    expect(expenses.distinctExpenseCount).toBe(2);
+    const ledger = await householdContributionLedger(ctx.db, {
+      since: "2026-05-01",
+      asOf: "2026-05-31",
+    });
+    expect(ledger.checks.expenseTotal).toBe(44.5);
+    expect(ledger.checks.fundedTotal).toBe(44.5);
+    expect(ledger.unattributed.funding).toBe(0);
+    expect(
+      ledger.parties.find((p) => p.party.id === member.shortcode)
+        ?.initiallyOutlaid,
+    ).toBe(44.5);
+  });
+
+  it("neon-run.md matrix: partial exchange & replacement, storefront/funder/beneficiary separation, and ambiguous line link held open", async () => {
+    const db = getDb(ctx.db);
+
+    // (a) Partial exchange & replacement:
+    // Original order ($80 + $40 = $120) + partial return refund (-$40) + replacement ($45) = exact $125.00 net.
+    const exchangeMember = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Exchange Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const apparelVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Apparel Co",
+    });
+    const exchangeCard = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Exchange Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: exchangeMember.id,
+    });
+    const origPurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: apparelVendor.id,
+        date: "2026-04-02",
+        statedTotal: 12000n,
+        orderId: "SYN-EXCH-100",
+        purchaserOverrideId: exchangeMember.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: origPurchase.id,
+          name: "Synthetic coat",
+          cost: 8000n,
+          date: "2026-04-02",
+          costType: "materials",
+          trade: "other",
+          lineKind: "principal",
+          lineBasis: "item_line",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: origPurchase.id,
+          name: "Synthetic sweater (returned)",
+          cost: 4000n,
+          date: "2026-04-02",
+          costType: "materials",
+          trade: "other",
+          lineKind: "principal",
+          lineBasis: "item_line",
+          economicRole: "vendor",
+        },
+      ],
+      ctx.actor,
+    );
+    const origCharge = await seedBankTransaction(ctx.db, {
+      accountId: exchangeCard.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-04-02",
+      postedDate: "2026-04-02",
+      amount: 12000n,
+      merchant: apparelVendor.name,
+    });
+    await commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: origCharge.shortcode,
+          purchaseId: origPurchase.shortcode,
+        }),
+      ),
+      ctx.actor,
+    );
+    const partialRefund = await seedBankTransaction(ctx.db, {
+      accountId: exchangeCard.id,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-04-06",
+      postedDate: "2026-04-06",
+      amount: -4000n,
+      merchant: apparelVendor.name,
+    });
+    await commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: partialRefund.shortcode,
+          purchaseId: origPurchase.shortcode,
+        }),
+      ),
+      ctx.actor,
+    );
+    const replacementCharge = await seedBankTransaction(ctx.db, {
+      accountId: exchangeCard.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-04-07",
+      postedDate: "2026-04-07",
+      amount: 4500n,
+      merchant: apparelVendor.name,
+    });
+    await commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: replacementCharge.shortcode,
+          vendorId: apparelVendor.shortcode,
+        }),
+      ),
+      ctx.actor,
+    );
+
+    const aprilPlot = await readSpendingCents("2026-04-01", "2026-04-30");
+    expect(aprilPlot.contributions.summary).toMatchObject({
+      allocatedGrossCents: 16500,
+      allocatedCreditsCents: 4000,
+      allocatedNetCents: 12500,
+    });
+    const aprilLedger = await householdContributionLedger(ctx.db, {
+      since: "2026-04-01",
+      asOf: "2026-04-30",
+    });
+    expect(aprilLedger.checks.expenseTotal).toBe(125);
+    expect(aprilLedger.checks.fundedTotal).toBe(125);
+    expect(aprilLedger.unattributed.funding).toBe(0);
+
+    // (b) Merchant storefront / account identity separation from funder and beneficiary:
+    // Storefront VendorAccount belongs to Member A; card funded by Member B (with Member A
+    // authorized to spend); beneficiary is Member C.
+    const storefrontOwner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Storefront Owner A",
+      kind: "member",
+    });
+    const cardFunder = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Card Funder B",
+      kind: "member",
+    });
+    const beneficiary = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Beneficiary C",
+      kind: "member",
+    });
+    const storefrontVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Online Mart",
+    });
+    const vendorAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: storefrontVendor.id,
+      ledgerPartyId: storefrontOwner.id,
+    });
+    const sharedFundedCard = await insertFieldsFixture(
+      ctx.db,
+      "financialAccount",
+      {
+        name: "Synthetic Funder B Shared Card",
+        identity: { kind: "credit_card", network: "mastercard" },
+        ledgerPartyId: cardFunder.id,
+        authorizedUsers: [
+          {
+            ledgerPartyId: storefrontOwner.shortcode,
+            validFrom: "2026-01-01",
+            validTo: null,
+          },
+        ],
+      },
+    );
+    const sepPurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: storefrontVendor.id,
+        vendorAccountId: vendorAccount.id,
+        date: "2026-03-10",
+        statedTotal: 7200n,
+      },
+      ctx.actor,
+    );
+    const sepCharge = await seedBankTransaction(ctx.db, {
+      accountId: sharedFundedCard.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-03-10",
+      postedDate: "2026-03-10",
+      amount: 7200n,
+      merchant: storefrontVendor.name,
+    });
+    await commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: sepCharge.shortcode,
+          purchaseId: sepPurchase.shortcode,
+          beneficiaries: [{ partyId: beneficiary.shortcode, weight: 1 }],
+        }),
+      ),
+      ctx.actor,
+    );
+
+    const marchLedger = await householdContributionLedger(ctx.db, {
+      since: "2026-03-01",
+      asOf: "2026-03-31",
+    });
+    expect(marchLedger.checks.expenseTotal).toBe(72);
+    expect(marchLedger.checks.fundedTotal).toBe(72);
+    expect(
+      marchLedger.parties.find((p) => p.party.id === storefrontOwner.shortcode)
+        ?.initiallyOutlaid ?? 0,
+    ).toBe(0);
+    expect(
+      marchLedger.parties.find((p) => p.party.id === storefrontOwner.shortcode)
+        ?.consumed ?? 0,
+    ).toBe(0);
+    expect(
+      marchLedger.parties.find((p) => p.party.id === cardFunder.shortcode),
+    ).toMatchObject({
+      initiallyOutlaid: 72,
+      consumed: 0,
+    });
+    expect(
+      marchLedger.parties.find((p) => p.party.id === beneficiary.shortcode),
+    ).toMatchObject({
+      initiallyOutlaid: 0,
+      consumed: 72,
+    });
+
+    // (c) Ambiguous line link held open:
+    // Purchase already holds two identical recorded lines ($24.00 each); incoming order
+    // observation with one matching line holds open with a decision gap rather than guessing.
+    const lineVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Ceramics Studio",
+    });
+    const ambLinePurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: lineVendor.id,
+        date: "2026-02-14",
+        orderId: "SYN-AMB-LINE-1",
+        statedTotal: 4800n,
+        purchaserOverrideId: exchangeMember.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: ambLinePurchase.id,
+          name: "Synthetic ceramic bowl",
+          cost: 2400n,
+          date: "2026-02-14",
+          costType: "materials",
+          trade: "other",
+          lineKind: "principal",
+          lineBasis: "item_line",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: ambLinePurchase.id,
+          name: "Synthetic ceramic bowl",
+          cost: 2400n,
+          date: "2026-02-14",
+          costType: "materials",
+          trade: "other",
+          lineKind: "principal",
+          lineBasis: "item_line",
+          economicRole: "vendor",
+        },
+      ],
+      ctx.actor,
+    );
+    const ambLineObsId = randomUUID();
+    const ambLineObs = {
+      id: ambLineObsId,
+      vendorId: lineVendor.id,
+      orderKey: "SYN-AMB-LINE-1",
+      purchaseId: null,
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:amb-line-1",
+      sourceClaimId: null,
+      ledgerPartyId: exchangeMember.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: "SYN-AMB-LINE-1",
+          merchant: lineVendor.name,
+          orderedAt: "2026-02-14",
+          currency: "USD",
+          printedGrandTotal: 48,
+          lines: [
+            {
+              title: "Synthetic ceramic bowl",
+              amount: 24,
+              lineKind: "principal",
+            },
+            {
+              title: "Synthetic ceramic plate",
+              amount: 24,
+              lineKind: "principal",
+            },
+          ],
+          payments: [],
+        } satisfies ExtractedOrderCandidate,
+      },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...ambLineObs,
+      checksum: sha256("amb-line-1"),
+      contentFingerprint: sha256("amb-line-1"),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${ambLineObsId}`,
+        ...orderObservationFactKeys(ambLineObs),
+      ],
+    });
+    const ambLineResult = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: ambLineObsId },
+      { actor: ctx.actor },
+    );
+    expect(ambLineResult).toMatchObject({
+      kind: "conflict",
+      reason: "which recorded item is this order line",
+      gaps: expect.arrayContaining([
+        expect.objectContaining({
+          kind: "decision",
+          cause: "purchaseEvent.order.which-recorded-item-order-line",
+        }),
+      ]),
+    });
+    // Still exactly the 2 original recorded lines — zero guessed link or fabricated 3rd line.
+    const liveBowls = await db
+      .select()
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, ambLinePurchase.id), notDeleted(expense)),
+      );
+    expect(liveBowls).toHaveLength(2);
   });
 });
