@@ -780,6 +780,18 @@ describe("Work quality coverage", () => {
       { count: null, partialReason: "incomplete_sources" },
     ]);
     expect(stale.coverage.incompleteSources).toMatchObject([{ count: 1 }]);
+    const partialPage = await page(cause);
+    expect(partialPage.partialReason).toBe("incomplete_sources");
+    expect(partialPage.coverage.incompleteSources).toEqual(
+      stale.coverage.incompleteSources,
+    );
+    expect(partialPage.items).toHaveLength(1);
+    expect(partialPage.nextCursor).toBeTruthy();
+    const continuation = await page(cause, partialPage.nextCursor!);
+    expect(continuation.coverage.incompleteSources).toEqual(
+      stale.coverage.incompleteSources,
+    );
+    expect(continuation.nextCursor).toBeNull();
     const claim: DirectPageClaim = {
       deadline: new Date(Date.now() + 60_000),
       signal: new AbortController().signal,
@@ -804,6 +816,7 @@ describe("Work quality coverage", () => {
     if (!next.publish) throw new Error("Expected a quality publication");
     await claim.fenced(next.publish);
     expect((await page()).causes).toMatchObject([{ count: 3 }]);
+    expect((await page(cause)).partialReason).toBeUndefined();
     expect((await refresh()).cursor).toMatchObject({ processed: 0 });
     // A concurrent publication can win between selection and preparation.
     const id = rows[0]!.id;
@@ -850,5 +863,16 @@ describe("Work quality coverage", () => {
         phase: "search",
       });
     }
+    for (const row of rows)
+      await getDb(ctx.db)
+        .update(qualitySnapshot)
+        .set({ rulesVersion: 0 })
+        .where(eq(qualitySnapshot.entityId, row.id));
+    expect(await page(cause)).toMatchObject({
+      items: [],
+      nextCursor: null,
+      partialReason: "incomplete_sources",
+      coverage: { incompleteSources: [{ count: 3 }] },
+    });
   });
 });
