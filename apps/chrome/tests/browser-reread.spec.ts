@@ -422,6 +422,8 @@ test("a repeated order must have one unambiguous destination in either direction
     const rows = [
       ["SYN-1001", "a1"],
       ["SYN-1002", "b2"],
+      ["SYN-1005", "e5"],
+      ["SYN-1006", "f6"],
       ["SYN-1003", "c3"],
       ...Array.from({ length: 100 }, (_, i) => [`SYN-${3000 + i}`, "c3"]),
       ["SYN-1001", "d4"],
@@ -431,7 +433,11 @@ test("a repeated order must have one unambiguous destination in either direction
     await harness.serve(
       url,
       `<title>Order history</title><main><h1>Orders</h1>
-      ${rows.map(([id, slug]) => `<article>Order #${id} <a href="/orders/${slug}">View order details</a></article>`).join("")}</main>`,
+      ${rows.map(([id, slug]) => `<article>Order #${id} <a href="/orders/${slug}">View order details</a></article>`).join("")}
+      <article>Order #SYN-1005
+        <a href="/orders/e5">View order details</a>
+        <a href="/orders/f6">View order details</a>
+      </article></main>`,
     );
     mock.commands.push({
       id: crypto.randomUUID(),

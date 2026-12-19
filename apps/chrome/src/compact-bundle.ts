@@ -2895,18 +2895,23 @@ export function compactPageBundle(limits: {
       if (ambiguous.has(row) || orderId.length > 64) continue;
       const chosen =
         links.length === 1 ? links : links.filter((link) => link.strong);
-      if (chosen.length !== 1) continue;
-      const detailUrl = chosen[0]!.href;
       // Match browserOrderKey. Hyphens distinguish AB-123 from AB123.
       const key = orderId.trim().replace(/^#\s*/u, "").toUpperCase();
+      // A card with competing detail links cannot prove a match, but it
+      // can contradict both an order and a URL claimed on other cards.
+      if (chosen.length > 1) conflicts.add(key);
+      for (const { href } of chosen) {
+        const other = orderByUrl.get(href);
+        if (other !== undefined && other !== key) {
+          conflicts.add(other);
+          conflicts.add(key);
+        }
+        orderByUrl.set(href, key);
+      }
+      if (chosen.length !== 1) continue;
+      const detailUrl = chosen[0]!.href;
       const previous = pairs.get(key);
       if (previous && previous.detailUrl !== detailUrl) conflicts.add(key);
-      const other = orderByUrl.get(detailUrl);
-      if (other !== undefined && other !== key) {
-        conflicts.add(other);
-        conflicts.add(key);
-      }
-      orderByUrl.set(detailUrl, key);
       if (!previous) pairs.set(key, { orderId, detailUrl });
     }
     // Keep the list shape even if none of its links can identify an order.
