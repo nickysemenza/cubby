@@ -90,6 +90,7 @@ type MockDoorbell = {
   receivedMessages: string[];
   ring(revision?: string): number;
   advanceRevision(revision?: string): string;
+  holdTicketsUntil(gate: Promise<void>): void;
   setRejectStatus(status: number | null): void;
 };
 
@@ -645,6 +646,7 @@ export async function startMockCubby(): Promise<MockCubby> {
           state.revokedBy
         )
           return send(403);
+        if (ticketGate) await ticketGate;
         const ticket = randomUUID();
         tickets.add("cubby.capture." + ticket);
         return send(200, { ticket });
@@ -736,6 +738,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     })();
   });
+  let ticketGate: Promise<void> | undefined;
   let doorbellRevision: string = randomUUID();
   let doorbellRejectStatus: number | null = null;
   const doorbellAttempts: MockDoorbellAttempt[] = [];
@@ -908,6 +911,9 @@ export async function startMockCubby(): Promise<MockCubby> {
       advanceRevision(revision = randomUUID()) {
         doorbellRevision = revision;
         return doorbellRevision;
+      },
+      holdTicketsUntil(gate) {
+        ticketGate = gate;
       },
       setRejectStatus(status) {
         doorbellRejectStatus = status;

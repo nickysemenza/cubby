@@ -127,7 +127,17 @@ function subscribe(channel: Subscription, socket: WebSocket) {
       const now = Date.now();
       const rapid = now - (channel.lastExpiry ?? 0) < 10_000;
       channel.lastExpiry = now;
-      if (!rapid) return retry(channel, true);
+      if (!rapid) {
+        // The server discovers expiry while delivering a command. Claim
+        // through the grant-checked endpoint while the socket renews.
+        // Keep the old cursor so a failed claim still gets a catch-up ring.
+        if (
+          event.reason === "Reconnect to authenticate again" &&
+          channel.revision
+        )
+          void wake(channel);
+        return retry(channel, true);
+      }
     }
     retry(channel);
   });
