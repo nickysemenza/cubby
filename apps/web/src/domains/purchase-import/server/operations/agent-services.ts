@@ -59,6 +59,7 @@ import { recordAiUsage } from "~/server/ai/usage";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { db, withInvocationDb } from "~/server/db";
+import { warmCaptureCommands } from "~/server/db/freshness/client";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -346,17 +347,28 @@ export function agentModelTurn(
   ctx: HostContext,
   rawRunId: string,
   input: { generation: string; request: z.JSONType; recovery?: "unknown" },
-  send: () => Promise<Response>,
+  send: (warm: () => void) => Promise<Response>,
   fence: (db: Database) => Promise<void>,
 ): Promise<Response> {
   return withHostDatabase(env, ctx, async (db, service) => {
     const scope = await service.loadRunScope(db, runEntityId.parse(rawRunId));
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
+    function warmPrivateCapture() {
+      if (scope.public.purpose !== "purchase_repair") return;
+      const repair = purchaseRepairRunInput.safeParse(scope.repairInput).data;
+      if (repair?.allowedOrigins.length && !publicResearchScope(repair))
+        ctx.waitUntil(warmCaptureCommands(scope.actorUserId));
+    }
     return withExternalOAuthMember(
       async () => scope.ledgerPartyId,
       () =>
-        runAgentTurn(db, { runId: rawRunId, ...input }, send, () => fence(db)),
+        runAgentTurn(
+          db,
+          { runId: rawRunId, ...input },
+          () => send(warmPrivateCapture),
+          () => fence(db),
+        ),
     );
   });
 }

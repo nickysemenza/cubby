@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setCfEnv } from "~/server/cf-env";
 
-import { notifyCaptureCommands, notifyDatabaseChanges } from "./client";
+import {
+  notifyCaptureCommands,
+  notifyDatabaseChanges,
+  warmCaptureCommands,
+} from "./client";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -11,6 +15,23 @@ afterEach(() => {
   setCfEnv(undefined);
 });
 describe("change notification failure policy", () => {
+  it("keeps a failed warmup local to the command owner and never rings", async () => {
+    const notifyCaptureCommands = vi.fn();
+    const warm = vi
+      .fn()
+      .mockRejectedValue(new Error("Synthetic cold start failure"));
+    const getByName = vi.fn(() => ({
+      warmCaptureCommands: warm,
+      notifyCaptureCommands,
+    }));
+    setCfEnv(fromPartial<Env>({ DB_FRESHNESS: { getByName } }));
+    await expect(warmCaptureCommands("owner")).resolves.toBeUndefined();
+    expect(getByName).toHaveBeenCalledWith("capture:owner", {
+      locationHint: "wnam",
+    });
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(notifyCaptureCommands).not.toHaveBeenCalled();
+  });
   it("never rejects an already committed write when its notification fails", async () => {
     setCfEnv(
       fromPartial<Env>({

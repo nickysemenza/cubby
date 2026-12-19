@@ -142,6 +142,7 @@ function purchaseAgentEnvironment(
     CUBBY_PURCHASE_AGENT_COORDINATOR_MODELS?: string;
     CUBBY_PURCHASE_AGENT_READ_CODE?: string;
   };
+  let firstSend = true;
   return {
     modelTurn: async (request, send, signal) => {
       for (;;) {
@@ -153,9 +154,13 @@ function purchaseAgentEnvironment(
             ctx,
             runId,
             request,
-            async () => {
+            async (warm) => {
               if (shouldYield())
                 throw refusedBeforeSending(new TurnBoundaryReached());
+              if (firstSend) {
+                firstSend = false;
+                warm();
+              }
               return send();
             },
             fence,
