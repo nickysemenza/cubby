@@ -233,9 +233,11 @@ function showsPositivePayment(text: string) {
   return false;
 }
 
-export function reviewOrderPayments(
+export function reviewOrderFindings(
   findings: BrowserRepairProposalPayload["findings"],
   pages: readonly BrowserCommandObservation[],
+  orders: readonly { orderId: string; purchaseShortcode: string }[] = [],
+  parcels: readonly string[] = [],
 ): BrowserRepairProposalPayload["findings"] {
   return findings.map((finding) => {
     const { missingOrder, ...review } = finding;
@@ -254,12 +256,33 @@ export function reviewOrderPayments(
         evidence.key === browserOrderKey(missingOrder.orderId)
       );
     });
-    if (!conflict) return finding;
+    const key = browserOrderKey(missingOrder.orderId);
+    const matches = orders.filter((o) => o.orderId === key);
+    const reasons = [
+      ...(conflict
+        ? ["The page shows a zero total and a positive payment."]
+        : []),
+      ...matches.map(
+        (m) =>
+          m.purchaseShortcode +
+          " has this vendor and order number but no assigned buyer or account.",
+      ),
+      ...(parcels.includes(key)
+        ? ["An existing purchase shares this tracking number."]
+        : []),
+    ];
+    if (!reasons.length) return finding;
     return {
       ...review,
+      ...(matches.length || parcels.includes(key)
+        ? {
+            title:
+              "Review existing purchase for order #" + missingOrder.orderId,
+          }
+        : {}),
       severity: "warning",
       detail: (
-        `Check order #${missingOrder.orderId} before importing. The page shows a zero total and a positive payment. ` +
+        `Check order #${missingOrder.orderId} before importing. ${reasons.join(" ")} ` +
         review.detail
       ).slice(0, 2000),
     };

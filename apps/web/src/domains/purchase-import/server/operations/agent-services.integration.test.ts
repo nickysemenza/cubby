@@ -3702,7 +3702,7 @@ describe("non-agent host service authority", () => {
             to: "2026-10-31",
           },
           initialUrl: null,
-          allowedOrigins: [],
+          allowedOrigins: ["store.example"],
         },
       })
       .where(eq(run.id, owned.id));
@@ -3759,6 +3759,7 @@ describe("non-agent host service authority", () => {
             totalPurchases: z.number(),
             purchases: z.array(z.unknown()),
             unassignedBookings: z.array(z.unknown()).optional(),
+            unassignedOrders: z.array(z.unknown()).optional(),
           }),
         })
         .parse(result.structuredContent).vendorAccount;
@@ -3850,7 +3851,11 @@ describe("non-agent host service authority", () => {
           title: "Order",
           kind: "order",
           headings: [],
-          text: "Order #" + number + "\nTracking " + tracking,
+          text:
+            "Order #" +
+            number +
+            "\nOrder date: 2026-10-05\nTracking " +
+            tracking,
           tables: [],
           identifiers: {},
           links: [],
@@ -3888,6 +3893,131 @@ describe("non-agent host service authority", () => {
       { ...cost, parcelOrderIds: ["70003", "70004"] },
       posted,
     ]);
+    const empty = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "70005",
+    });
+    await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "70006",
+      purchaserOverrideId: other.id,
+    });
+    const unrelated = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Unrelated paper supplier",
+    });
+    await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: unrelated.id,
+      orderId: "70005",
+    });
+    await detail("70005", "OLD", crypto.randomUUID());
+    expect((await read()).unassignedOrders).toBeUndefined();
+    await detail("70005", "UNRELATED1");
+    await detail("70006", "UNRELATED2");
+    const match = { orderId: "70005", purchaseShortcode: empty.shortcode };
+    expect((await read()).unassignedOrders).toEqual([match]);
+    expect(
+      (await read({ orderNumbers: ["70005"] })).unassignedOrders,
+    ).toBeUndefined();
+
+    // A model can overlook a booking. Preserve its finding for review
+    // without offering another import. A prefix alone is not a match.
+    const proposalId = crypto.randomUUID();
+    await saveBrowserRepairProposal(ctx.db, owned.id, {
+      generation,
+      proposalId,
+      piTaskId: "review",
+      proposal: {
+        summary: "Review possible missing orders",
+        actions: [],
+        findings: ["70001", "70003", "70004", "70005"].map((orderId) => ({
+          id: "order-" + orderId,
+          severity: "gap" as const,
+          title: "Order",
+          detail: "Check original.",
+          sourceUrl: "https://store.example/orders/" + orderId,
+          missingOrder: { orderId, orderDate: "2026-10-05" },
+        })),
+      },
+    });
+    const [stored] = await db
+      .select({ proposal: browserRepairProposal.proposal })
+      .from(browserRepairProposal)
+      .where(eq(browserRepairProposal.id, proposalId));
+    const findings = stored?.proposal.findings;
+    expect(findings?.map((f) => f.missingOrder?.orderId)).toEqual([
+      "70001",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(findings?.[3]?.detail).toContain(empty.shortcode);
+    expect(findings?.[3]?.severity).toBe("warning");
+    // Simulate a saved finding from before the duplicate check.
+    await db
+      .update(browserRepairProposal)
+      .set({
+        proposal: {
+          ...stored!.proposal,
+          findings: [
+            {
+              ...findings![3]!,
+              detail: "Check original.",
+              severity: "gap",
+              missingOrder: { orderId: "70005", orderDate: "2026-10-05" },
+            },
+          ],
+        },
+      })
+      .where(eq(browserRepairProposal.id, proposalId));
+    const review = async () => {
+      const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+        observationsUsed: 1,
+        maxObservations: 8,
+        visitedPages: [],
+        pendingIntervention: null,
+        latestProposal: null,
+      });
+      const chrome = await readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: crypto.randomUUID(),
+          deviceLabel: "Companion",
+          memberName: "Member",
+          member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+        },
+        owned.shortcode,
+      );
+      return [
+        web.latestProposal?.proposal.findings[0],
+        chrome?.pendingProposal?.findings[0],
+      ];
+    };
+    const projected = await review();
+    for (const finding of projected)
+      expect(finding?.detail).toContain(empty.shortcode);
+    expect(projected[0]).not.toHaveProperty("missingOrder");
+    expect(projected[1]).toMatchObject({ missingOrderId: null });
+    await db
+      .update(run)
+      .set({ dispatchEventId: crypto.randomUUID() })
+      .where(eq(run.id, owned.id));
+    for (const finding of await review())
+      expect(finding?.detail).toBe("Check original.");
+    await db
+      .update(run)
+      .set({ dispatchEventId: generation })
+      .where(eq(run.id, owned.id));
+    await db
+      .update(purchase)
+      .set({ purchaserOverrideId: other.id })
+      .where(eq(purchase.id, empty.id));
+    expect((await read()).unassignedOrders).toBeUndefined();
+    for (const finding of await review())
+      expect(finding?.detail).toBe("Check original.");
+    for (const finding of findings!.slice(1, 3)) {
+      expect(finding.severity).toBe("warning");
+      expect(finding.detail).toContain("tracking number");
+    }
     await db
       .update(shipment)
       .set({ purpose: "return" })

@@ -70,6 +70,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    with both shortcodes. For receipt evidence, cite the Email shortcode in the
    action rationale or finding detail. Explain which facts match the purchase.
    After reading missing order details, refresh the first unfiltered repair_context.
+   Report each vendorAccount.unassignedOrders match by order number and Purchase shortcode for review. Never import, assign, merge or target it with an action.
    For vendorAccount.unlinkedReceipts call repair_receipt with the exact
    orderId and emailShortcode pair instead of purchaseShortcode. Compare
    lines and payment before reporting a duplicate. Never assume a link.
