@@ -377,6 +377,20 @@ test("reads an order path only with an independently printed matching number", a
       other + '<a class="pagination__next" href="?page=2">&rsaquo;</a>',
     ),
   ).toMatchObject({ nextPageUrl: url + "?page=2" });
+  for (const row of [
+    "<table><tr><td>#PO-<span>8321</span></td></tr></table>",
+    "<article>Order PO-8321. Details unavailable</article>",
+    '<p>PO-8321</p><a href="?page=2">Next</a>',
+    '<li>PO-8321 <a href="/details/opaque">View details</a></li>',
+  ]) {
+    expect(await observe(other + row), row).toEqual({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
+  expect(
+    await observe(other + "<p>PO-83210</p><span hidden>PO-8321</span>"),
+  ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
   const numbered = (controls: string) =>
     other +
     '<nav aria-label="Order pages"><span aria-current="page">1</span>' +

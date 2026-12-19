@@ -2891,6 +2891,16 @@ function renderDebugBody() {
           ] as [string, string],
         ]
       : []),
+    ...(snap.kind === "order_list"
+      ? [
+          [
+            "Order rows with Pi links",
+            snap.visibleOrderCount
+              ? `${snap.linkedOrderCount} of ${snap.visibleOrderCount}`
+              : "No unique row links",
+          ] as [string, string],
+        ]
+      : []),
     ...(refs
       ? [
           ["Order numbers in text", String(refs.printed)] as [string, string],

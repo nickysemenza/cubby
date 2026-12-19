@@ -1,6 +1,13 @@
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 import * as echart from "~/ui/data-ink/echarts";
@@ -9,16 +16,13 @@ import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { RunTelemetryCharts } from "./run-telemetry-charts";
 import { operationSamples, telemetrySamples } from "./run-telemetry-series";
 
-beforeAll(() => {
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    })),
-  });
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
 });
 
 const clock = { start: 0, end: 60_000 };

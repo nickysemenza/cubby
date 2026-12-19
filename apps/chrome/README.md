@@ -147,9 +147,10 @@ A filtered list can still confirm a matching order or provide a next page.
 If Capture detects an active search, a date or status filter, or a partial
 result count, it leaves an unmatched order unresolved at the end of the list.
 A miss on an unfiltered enrolled history means only that Capture did
-not find the order on the pages it checked. A saved sign-in limited to a
-single preview leaves misses unresolved. Capture never sends the sought
-order number as a search query.
+not find the order on the pages it checked. If the history shows the number
+but Capture cannot verify the matching order, the check stays unresolved.
+A saved sign-in limited to a single preview leaves misses unresolved.
+Capture never sends the sought order number as a search query.
 
 When the order number is part of a detail link’s path, Capture checks
 the number printed on the link or in a heading on the same card or table
@@ -282,6 +283,10 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
+  **Order rows with Pi links** compares `linkedOrderCount` with
+  `visibleOrderCount`. It counts distinct rows that retain a navigation
+  reference after filtering and the link limit, including orders whose
+  detail URL uses a different identifier. It does not verify the buyer.
   When the text labels order numbers, `orderReferences` counts distinct
   printed numbers and visible links containing one as a whole path segment
   or query value. Multiple links may refer to one order. For references

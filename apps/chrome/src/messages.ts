@@ -84,6 +84,7 @@ export type DebugSnapshot = {
   conflictingOrderIds: boolean;
   identifiers: ProductIdentifier[];
   visibleOrderCount: number;
+  linkedOrderCount: number;
   lineEvidenceCount: number;
   compactTextChars: number;
   evidenceBlockCount: number;

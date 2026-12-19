@@ -811,6 +811,11 @@ test("a store order grid uses the host and visible order numbers and exposes Rec
       ask.getByRole("checkbox", { name: /Attach this page/u }),
     ).toHaveCount(0);
 
+    await options.locator("#debug-drawer > summary").click();
+    const paired = options.locator(
+      '#debug-meta dt:text-is("Order rows with Pi links") + dd',
+    );
+    await expect(paired).toHaveText("6 of 6");
     await quiet();
 
     await options.locator("#settings > summary").click();
@@ -844,6 +849,29 @@ test("a store order grid uses the host and visible order numbers and exposes Rec
       expect(serializedCalls).not.toContain(row.opaque);
       expect(serializedCalls).not.toContain(row.total);
     }
+
+    // A longer history can exceed the final navigation budget even when
+    // every detail URL was paired locally.
+    await history.locator('[role="grid"]').evaluate((grid) => {
+      const first = grid.querySelector('[role="row"]')!;
+      for (let i = 6; i < 41; i++) {
+        const clone = first.cloneNode(true) as HTMLElement;
+        clone.querySelector('[role="gridcell"]')!.textContent =
+          "#" + (601231 + i);
+        clone.querySelector("a")!.href =
+          "/account/orders/" + String(2001 + i).padStart(32, "b");
+        grid.append(clone);
+      }
+    });
+    await options.locator("#debug-refresh").click();
+    await expect(paired).toHaveText("40 of 41");
+
+    await history.locator('[role="grid"] a').evaluateAll((links) => {
+      for (const link of links)
+        link.setAttribute("href", "/account/orders/shared");
+    });
+    await options.locator("#debug-refresh").click();
+    await expect(paired).toHaveText("No unique row links");
   } finally {
     await harness.cleanup();
   }
