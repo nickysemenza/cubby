@@ -393,6 +393,10 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
     expect(mutMetrics.queryCount).toBeLessThanOrEqual(8);
 
     // Verify immediate strong readback + SQL counts (dirty interactive & non-interactive).
+    // With sound column/predicate-scoped quality freshness, preloaded reference
+    // shortcodes, and single-query related quality hydration, updating `notes`
+    // hits the exact clean snapshot fast path: 5 SQL / 2 busy intervals
+    // (15 SQL / 5 busy intervals with local per-query statement_timeout wrappers).
     const { detail: dirtyDetail, metrics: dirtyInteractive } =
       await withOperationReadBudget(true, 10_000, () =>
         withDatabaseOperationMetrics(async (metrics) => {
@@ -405,8 +409,18 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
         }),
       );
     expect(dirtyDetail.item?.notes).toBe("budget-note-1");
-    expect(dirtyInteractive.queryCount).toBeLessThanOrEqual(30);
-    expect(dirtyInteractive.queryBusyIntervals).toBeLessThanOrEqual(9);
+    expect(dirtyDetail.item?.fields.vendorId.result).toMatchObject({
+      kind: "live",
+      decision: { outcome: { kind: "value", value: purA.output.vendorId } },
+    });
+    expect(dirtyDetail.item?.fields.defaultProjectId.result).toMatchObject({
+      kind: "live",
+      decision: {
+        outcome: { kind: "value", value: purA.output.defaultProjectId },
+      },
+    });
+    expect(dirtyInteractive.queryCount).toBeLessThanOrEqual(16);
+    expect(dirtyInteractive.queryBusyIntervals).toBeLessThanOrEqual(5);
 
     const { metrics: dirtyNonInteractive } = await withDatabaseOperationMetrics(
       async (metrics) => {
@@ -418,7 +432,8 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
         return { metrics };
       },
     );
-    expect(dirtyNonInteractive.queryCount).toBeLessThanOrEqual(16);
+    expect(dirtyNonInteractive.queryCount).toBeLessThanOrEqual(6);
+    expect(dirtyNonInteractive.queryBusyIntervals).toBeLessThanOrEqual(3);
 
     // Clean interactive readback after drain.
     await drainStoredDerived(ctx.db);
@@ -435,8 +450,8 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
           return { metrics };
         }),
     );
-    expect(cleanInteractive.queryCount).toBeLessThanOrEqual(22);
-    expect(cleanInteractive.queryBusyIntervals).toBeLessThanOrEqual(6);
+    expect(cleanInteractive.queryCount).toBeLessThanOrEqual(16);
+    expect(cleanInteractive.queryBusyIntervals).toBeLessThanOrEqual(5);
 
     // 2. Idempotent repeat: same value writes Decision, emits no duplicate AuditLog,
     //    and leaves updatedAt unchanged.

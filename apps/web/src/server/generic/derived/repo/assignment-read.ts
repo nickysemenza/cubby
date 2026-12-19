@@ -33,6 +33,41 @@ const identityRows = z.array(
   z.object({ id: z.string(), shortcode: z.string() }),
 );
 
+/**
+ * Physical FK columns whose scaffold SELECT already fetches the exact
+ * referenced row's shortcode alongside the raw UUID column. Only 1:1 physical
+ * lookups (`WHERE target.id = table.<fk>`) belong here — never effective or
+ * inherited fallbacks. When a helper column is absent or null (e.g. a
+ * soft-deleted reference filtered by `notDeleted`, or a narrowed projection),
+ * resolution falls back to `"Entity"`.
+ */
+const PRELOADED_REFERENCE_SHORTCODE_COLUMNS: Partial<
+  Record<ShortcodeEntity, Readonly<Record<string, string>>>
+> = {
+  purchase: {
+    vendorId: "vendorShortcode",
+    vendorAccountId: "vendorAccountShortcode",
+    spendingCategoryId: "spendingCategoryShortcode",
+    defaultProjectId: "defaultProjectShortcode",
+    defaultOutingId: "defaultOutingShortcode",
+  },
+};
+
+function preloadedReferenceShortcode(
+  entity: ShortcodeEntity,
+  rawRow: CurrentReadFacts | undefined,
+  fieldKey: string,
+  targetEntity: string,
+): string | null {
+  if (!rawRow) return null;
+  const helperKey = PRELOADED_REFERENCE_SHORTCODE_COLUMNS[entity]?.[fieldKey];
+  if (!helperKey || !Object.hasOwn(rawRow, helperKey)) return null;
+  const candidate = rawRow[helperKey];
+  if (typeof candidate !== "string") return null;
+  const parsed = parseShortcode(candidate);
+  return parsed?.type === targetEntity ? parsed.shortcode : null;
+}
+
 /** Hydration may replace a stored value; page facts retain the assignment before that projection. */
 export async function loadCurrentAssignmentFacts(
   db: RepositoryQueryInput,
@@ -66,10 +101,12 @@ export async function loadCurrentAssignmentFacts(
       return value ? [{ key, value, specialized: storage?.specialized }] : [];
     });
   const stored = new Map<string, Record<string, unknown>>();
+  const physicalFromRow = new Map<string, Set<string>>();
   const missingIds = new Set<string>();
   const missingSlots = new Set<(typeof slots)[number]>();
   for (const [id, row] of rawRows) {
     const saved: Record<string, unknown> = {};
+    const fromRow = new Set<string>();
     const has = (key: string) =>
       (physicalColumns === "all" || physicalColumns?.has(key)) &&
       Object.hasOwn(row, key);
@@ -80,6 +117,7 @@ export async function loadCurrentAssignmentFacts(
           const value = row[`${key}Value`];
           saved[key] =
             value === null ? null : { value, unit: row[`${key}Unit`] };
+          fromRow.add(key);
           continue;
         }
       } else if (has(key)) {
@@ -90,12 +128,14 @@ export async function loadCurrentAssignmentFacts(
             : value instanceof Date
               ? value.toISOString()
               : value;
+        fromRow.add(key);
         continue;
       }
       missingSlots.add(slot);
       missingIds.add(id);
     }
     stored.set(id, saved);
+    physicalFromRow.set(id, fromRow);
   }
   if (missingIds.size) {
     const columns = [...missingSlots].flatMap(({ key, value }) => [
@@ -123,11 +163,31 @@ export async function loadCurrentAssignmentFacts(
       (requested === undefined || requested.includes(field.key)),
   );
   const referenceIds = new Set<string>();
-  for (const fact of facts)
+  for (const fact of facts) {
+    const fromRow = physicalFromRow.get(fact.id);
+    const callerRow = rawRows.get(fact.id);
     for (const field of references) {
       const value = fact.raw[field.key];
       if (value == null) continue;
       const physical = Object.hasOwn(stored.get(fact.id) ?? {}, field.key);
+      if (
+        !Array.isArray(value) &&
+        typeof value === "string" &&
+        !parseShortcode(value) &&
+        fromRow?.has(field.key) &&
+        field.reference
+      ) {
+        const preloaded = preloadedReferenceShortcode(
+          entity,
+          callerRow,
+          field.key,
+          field.reference.entity,
+        );
+        if (preloaded !== null) {
+          fact.raw[field.key] = preloaded;
+          continue;
+        }
+      }
       for (const valueId of Array.isArray(value) ? value : [value]) {
         const id = physical ? referenceIdSchema.parse(valueId) : valueId;
         if (typeof id !== "string" || parseShortcode(id)) continue;
@@ -136,6 +196,7 @@ export async function loadCurrentAssignmentFacts(
         else if (parsed.success) referenceIds.add(parsed.data);
       }
     }
+  }
   if (referenceIds.size) {
     const identities = await repositoryQueries(db).execute(
       sql`

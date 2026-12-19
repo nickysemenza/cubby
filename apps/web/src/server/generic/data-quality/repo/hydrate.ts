@@ -1,6 +1,7 @@
 import {
   type DataCheck,
   dataCheck,
+  dataChecksByEntity,
   type DataQuality,
   type DataQualityException,
   dataCheckFacet,
@@ -29,6 +30,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { dataExceptionRecord } from "~/server/db/retained-tables";
 import {
   exceptionReasonsFor,
   isWaitingQualityReason,
@@ -42,21 +44,21 @@ import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
 import { storedEntryFor } from "./entry";
-import { checksOf } from "./sql";
+import { checksOf, currentQualityException } from "./sql";
 import {
   applyLiveExceptions,
   evaluateLiveQuality,
   exceptionsJsonSubquerySql,
+  hasScopedDirtyChecks,
   historyHoldMismatchSql,
   liveChecksOverlaySql,
   loadExceptionsBatch,
   loadPublishedQuality,
   mediaOverrideExistsSql,
   parseExceptionsJson,
-  qualityDirtyComputes,
+  qualityDirtyExistsSql,
   qualityExceptionKey,
   type QualityExceptionScope,
-  type RawQualityException,
   type StoredEvaluation,
 } from "./stored";
 import { visibleQualityChecksSql } from "./stored-sql";
@@ -241,14 +243,16 @@ const ownerAndRelatedProbeSchema = z.object({
   ),
   pairs: z.array(relatedPairRowSchema),
   dirtyKinds: z.array(scoredEntitySchema),
-});
-
-const cleanRelatedBatchRowSchema = z.object({
-  kind: z.union([z.literal("exceptions"), scoredEntitySchema]),
-  id: z.string().nullable(),
-  shortcode: z.string().nullable(),
-  usable: z.boolean().nullable(),
-  payload: z.unknown(),
+  cleanRelated: z.array(
+    z.object({
+      kind: scoredEntitySchema,
+      id: z.string(),
+      shortcode: z.string(),
+      usable: z.boolean(),
+      checks: checkStateRecordSchema.nullable(),
+    }),
+  ),
+  exceptions: z.unknown(),
 });
 
 const withLiveTimeoutTransaction = async <T>(
@@ -305,7 +309,18 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
         cleanChecks.clear();
         break;
       }
-      if (read.stale || !read.resultExists) {
+      if (!read.resultExists) {
+        sawDirtyOrMissing = true;
+        break;
+      }
+      if (read.stale) {
+        if (hasScopedDirtyChecks(entity)) {
+          // Coarse `loadStoredDerived` checks table presence without column or
+          // predicate scoping; fall through to the scoped probe below.
+          sawDirtyOrMissing = false;
+          cleanChecks.clear();
+          break;
+        }
         sawDirtyOrMissing = true;
         break;
       }
@@ -371,10 +386,7 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
     await unwrapDb(db).execute(
       sql`
         WITH dirty AS (
-          SELECT EXISTS (
-            SELECT 1 FROM "DerivedDirtyTarget" w
-            WHERE w.compute = ANY(${textArrayParam(qualityDirtyComputes(entity))})
-          ) AS stale
+          SELECT ${qualityDirtyExistsSql(entity)} AS stale
         ),
         exc AS (
           SELECT ${exceptionsJsonSubquerySql([{ kind: entity, ids }])} AS rows
@@ -624,8 +636,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     ];
     const dirtyValuesSql = sql.join(
       dirtyTargetsList.map(
-        (kind) =>
-          sql`(${kind}::text, ${textArrayParam(qualityDirtyComputes(kind))})`,
+        (kind) => sql`(${kind}::text, ${qualityDirtyExistsSql(kind)})`,
       ),
       sql`, `,
     );
@@ -633,25 +644,80 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       ? sql.join(
           activeLinks.map(
             ([target, link]) => sql`
-              SELECT ${target}::text AS target, p."ownerId"::text AS "ownerId", p."relatedId"::text AS "relatedId"
+              SELECT ${target}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
               FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`,
           ),
           sql` UNION ALL `,
         )
-      : sql`SELECT NULL::text AS target, NULL::text AS "ownerId", NULL::text AS "relatedId" WHERE false`;
+      : sql`SELECT NULL::text AS target, NULL::uuid AS "ownerId", NULL::uuid AS "relatedId" WHERE false`;
+    const relatedRowsSql: SQL = activeLinks.length
+      ? sql.join(
+          activeLinks.map(([target]) => {
+            const targetEntry = storedEntryFor(target);
+            const rt = targetEntry.table;
+            const overlay = liveChecksOverlaySql(targetEntry);
+            return sql`
+              SELECT ${target}::text AS kind,
+                     ${rt.id}::text AS id,
+                     ${rt.shortcode} AS shortcode,
+                     (
+                       q."entityId" IS NOT NULL
+                       AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
+                       AND NOT ${historyHoldMismatchSql(target, rt)}
+                     ) AS usable,
+                     CASE
+                       WHEN q."entityId" IS NOT NULL
+                         AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
+                         AND NOT ${historyHoldMismatchSql(target, rt)}
+                       THEN ${visibleQualityChecksSql(target, rt, sql`(q.checks${overlay})`)}
+                       ELSE NULL
+                     END AS checks
+              FROM (
+                SELECT DISTINCT p."relatedId" AS id
+                FROM pair_rows p
+                WHERE p.target = ${target}
+                  AND NOT COALESCE((SELECT d.stale FROM dirty_flags d WHERE d.kind = ${target}), false)
+              ) clean_ids
+              JOIN ${rt} ON ${rt.id} = clean_ids.id AND ${liveQualityRow(rt)}
+              LEFT JOIN "QualitySnapshot" q
+                ON q."entityId" = ${rt.id}
+               AND q.kind = ${target}
+               AND q."rulesVersion" = ${targetEntry.rulesVersion}`;
+          }),
+          sql` UNION ALL `,
+        )
+      : sql`SELECT NULL::text AS kind, NULL::text AS id, NULL::text AS shortcode, NULL::boolean AS usable, NULL::jsonb AS checks WHERE false`;
+    const excTargetsSql: SQL = sql.join(
+      [
+        sql`
+          SELECT ${entity}::text AS kind,
+                 o.id AS "entityId",
+                 ${textArrayParam([...dataChecksByEntity[entity].options])} AS checks
+          FROM owner_rows o`,
+        ...activeLinks.map(
+          ([target]) => sql`
+            SELECT ${target}::text AS kind,
+                   r.id AS "entityId",
+                   ${textArrayParam([...dataChecksByEntity[target].options])} AS checks
+            FROM (
+              SELECT DISTINCT p."relatedId" AS id
+              FROM pair_rows p
+              WHERE p.target = ${target}
+            ) r`,
+        ),
+      ],
+      sql` UNION ALL `,
+    );
 
-    // Query 1: check dirty flags for owner + related entities, probe owner's
-    // clean snapshot, and resolve all related `(target, ownerId, relatedId)`
-    // pairs in one statement.
+    // Single-query fast path: check scoped dirty flags for owner + related
+    // entities, probe owner's clean snapshot, resolve related pairs, probe
+    // clean related snapshots, and load all live `DataException` rows in one
+    // statement. Falls back to live evaluation only for dirty or missing rows.
     const [probeRaw] = await unwrapDb(reader).execute(
       sql`
         WITH dirty_flags AS MATERIALIZED (
-          SELECT declared.kind,
-                 EXISTS (
-                   SELECT 1 FROM "DerivedDirtyTarget" w
-                   WHERE w.compute = ANY(declared.computes)
-                 ) AS stale
-          FROM (VALUES ${dirtyValuesSql}) AS declared(kind, computes)
+          SELECT declared.kind, declared.stale
+          FROM (VALUES ${dirtyValuesSql}) AS declared(kind, stale)
         ),
         owner_dirty AS (
           SELECT COALESCE(bool_or(stale), false) AS stale
@@ -683,8 +749,14 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
           WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
             AND ${liveQualityRow(t)}
         ),
-        pair_rows AS (
+        pair_rows AS MATERIALIZED (
           ${pairBranchesSql}
+        ),
+        related_rows AS (
+          ${relatedRowsSql}
+        ),
+        exc_targets AS (
+          ${excTargetsSql}
         )
         SELECT
           COALESCE(
@@ -699,21 +771,47 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
           COALESCE(
             (SELECT json_agg(json_build_object(
               'target', p.target,
-              'ownerId', p."ownerId",
-              'relatedId', p."relatedId"
+              'ownerId', p."ownerId"::text,
+              'relatedId', p."relatedId"::text
             )) FROM pair_rows p),
             '[]'::json
           ) AS pairs,
           COALESCE(
             (SELECT json_agg(d.kind) FROM dirty_flags d WHERE d.stale),
             '[]'::json
-          ) AS "dirtyKinds"`,
+          ) AS "dirtyKinds",
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+              'kind', r.kind,
+              'id', r.id,
+              'shortcode', r.shortcode,
+              'usable', r.usable,
+              'checks', r.checks
+            )) FROM related_rows r),
+            '[]'::json
+          ) AS "cleanRelated",
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+              'entityKind', ${dataExceptionRecord.entityKind},
+              'entityId', ${dataExceptionRecord.entityId}::text,
+              'check', ${dataExceptionRecord.check},
+              'reason', ${dataExceptionRecord.reason},
+              'note', ${dataExceptionRecord.note},
+              'recordedAt', to_char(${dataExceptionRecord.updatedAt}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+              'waitCurrent', ${currentQualityException()}
+            ))
+            FROM exc_targets et
+            JOIN "DataException"
+              ON ${dataExceptionRecord.entityId} = et."entityId"
+             AND ${dataExceptionRecord.entityKind} = et.kind
+             AND ${dataExceptionRecord.check} = ANY(et.checks)),
+            '[]'::json
+          ) AS exceptions`,
       "objects",
     );
     const probe = ownerAndRelatedProbeSchema.parse(probeRaw);
     if (!probe.owners.length) return new Map();
 
-    const ownerIds = probe.owners.map((row) => row.id);
     const dirtyKinds = new Set(probe.dirtyKinds);
     const ownerNeedsLive = probe.owners
       .filter((row) => !row.usable || row.checks === null)
@@ -729,22 +827,11 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       if (targetIds.length) relatedIdsByTarget.set(target, targetIds);
     }
 
-    const exceptionScopes: QualityExceptionScope[] = [
-      { kind: entity, ids: ownerIds },
-      ...[...relatedIdsByTarget].map(([kind, targetIds]) => ({
-        kind,
-        ids: targetIds,
-      })),
-    ];
-
-    const cleanTargetEntries = [...relatedIdsByTarget].filter(
-      ([target]) => !dirtyKinds.has(target),
-    );
     const dirtyTargetEntries = [...relatedIdsByTarget].filter(([target]) =>
       dirtyKinds.has(target),
     );
 
-    let exceptionsByKey: Map<string, RawQualityException[]> | undefined;
+    const exceptionsByKey = parseExceptionsJson(probe.exceptions);
     const cleanRelatedRaw = new Map<
       ScoredEntity,
       Map<
@@ -761,74 +848,20 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     for (const [target, targetIds] of dirtyTargetEntries) {
       targetNeedsLive.set(target, targetIds);
     }
-
-    // Query 2 (fast path): when any entity can use clean snapshots, fetch all
-    // clean related snapshots + all live `DataException` rows in one query.
-    if (cleanTargetEntries.length > 0 || ownerNeedsLive.length === 0) {
-      const snapshotBranches = cleanTargetEntries.map(([target, targetIds]) => {
-        const targetEntry = storedEntryFor(target);
-        const rt = targetEntry.table;
-        const overlay = liveChecksOverlaySql(targetEntry);
-        return sql`
-          SELECT ${target}::text AS kind,
-                 ${rt.id}::text AS id,
-                 ${rt.shortcode} AS shortcode,
-                 (
-                   q."entityId" IS NOT NULL
-                   AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
-                   AND NOT ${historyHoldMismatchSql(target, rt)}
-                 ) AS usable,
-                 CASE
-                   WHEN q."entityId" IS NOT NULL
-                     AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
-                     AND NOT ${historyHoldMismatchSql(target, rt)}
-                   THEN ${visibleQualityChecksSql(target, rt, sql`(q.checks${overlay})`)}
-                   ELSE NULL
-                 END::jsonb AS payload
-          FROM ${rt}
-          LEFT JOIN "QualitySnapshot" q
-            ON q."entityId" = ${rt.id}
-           AND q.kind = ${target}
-           AND q."rulesVersion" = ${targetEntry.rulesVersion}
-          WHERE ${rt.id} = ANY(${uuidArrayParam(targetIds)})
-            AND ${liveQualityRow(rt)}`;
-      });
-      const batchSql = sql.join(
-        [
-          sql`
-            SELECT 'exceptions'::text AS kind,
-                   NULL::text AS id,
-                   NULL::text AS shortcode,
-                   NULL::boolean AS usable,
-                   (${exceptionsJsonSubquerySql(exceptionScopes)})::jsonb AS payload`,
-          ...snapshotBranches,
-        ],
-        sql` UNION ALL `,
-      );
-      const batchRows = z
-        .array(cleanRelatedBatchRowSchema)
-        .parse(await unwrapDb(reader).execute(batchSql, "objects"));
-      for (const row of batchRows) {
-        if (row.kind === "exceptions") {
-          exceptionsByKey = parseExceptionsJson(row.payload);
-          continue;
-        }
-        if (row.id === null || row.shortcode === null) continue;
-        if (row.usable && row.payload !== null) {
-          const map = cleanRelatedRaw.get(row.kind) ?? new Map();
-          map.set(row.id, {
-            id: row.id,
-            shortcode: row.shortcode,
-            checks: checkStateRecordSchema.parse(row.payload),
-          });
-          cleanRelatedRaw.set(row.kind, map);
-        } else {
-          const list = targetNeedsLive.get(row.kind) ?? [];
-          list.push(row.id);
-          targetNeedsLive.set(row.kind, list);
-        }
+    for (const row of probe.cleanRelated) {
+      if (row.usable && row.checks !== null) {
+        const map = cleanRelatedRaw.get(row.kind) ?? new Map();
+        map.set(row.id, {
+          id: row.id,
+          shortcode: row.shortcode,
+          checks: row.checks,
+        });
+        cleanRelatedRaw.set(row.kind, map);
+      } else {
+        const list = targetNeedsLive.get(row.kind) ?? [];
+        list.push(row.id);
+        targetNeedsLive.set(row.kind, list);
       }
-      exceptionsByKey ??= new Map();
     }
 
     const needsAnyLive = ownerNeedsLive.length > 0 || targetNeedsLive.size > 0;
@@ -841,15 +874,12 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
 
     if (needsAnyLive) {
       const runLiveFallback = async (tx: Database | DrizzleTransaction) => {
-        const exc =
-          exceptionsByKey ?? (await loadExceptionsBatch(tx, exceptionScopes));
-        exceptionsByKey = exc;
         if (ownerNeedsLive.length > 0) {
           const evaluatedOwners = await evaluateLiveQuality(
             tx,
             entry,
             ownerNeedsLive,
-            exc,
+            exceptionsByKey,
           );
           liveOwnerById = new Map(evaluatedOwners.map((row) => [row.id, row]));
         }
@@ -859,7 +889,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
             tx,
             storedEntryFor(target),
             liveIds,
-            exc,
+            exceptionsByKey,
           );
           liveRelatedByTarget.set(
             target,
@@ -874,14 +904,13 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       }
     }
 
-    const resolvedExceptions = exceptionsByKey ?? new Map();
     const ownerEvaluations: StoredEvaluation[] = probe.owners.flatMap((row) => {
       if (row.usable && row.checks !== null) {
         return [
           applyLiveExceptions(
             entity,
             { id: row.id, shortcode: row.shortcode, checks: row.checks },
-            resolvedExceptions.get(qualityExceptionKey(entity, row.id)) ?? [],
+            exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
             true,
           ),
         ];
@@ -901,7 +930,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
             applyLiveExceptions(
               target,
               clean,
-              resolvedExceptions.get(qualityExceptionKey(target, id)) ?? [],
+              exceptionsByKey.get(qualityExceptionKey(target, id)) ?? [],
               true,
             ),
           ),

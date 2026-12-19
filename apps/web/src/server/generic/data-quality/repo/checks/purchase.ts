@@ -1,4 +1,5 @@
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
+import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -6,13 +7,18 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { cents } from "@cubby/schemas/values/money";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
+} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
@@ -21,6 +27,64 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 
 /** Bump when the rules or their declared scoring metadata change. */
 const PURCHASE_QUALITY_RULES_VERSION = 12;
+
+/**
+ * Every physical SQL column of `"Purchase"` read by `loadPurchaseQualityRecords`
+ * and its SQL helpers (`vendorExpenseAggregate`, `purchaseMembersSql`,
+ * `purchasePayingAccountIdsSql`, `purchaseItemizationExpectationSql`,
+ * `purchaseHasItemizationSql`, `entityDisplayImagePresenceSql`).
+ * Annotation-only fields (`notes`, `displayLabel`, `defaultOutingId`) and
+ * FX metadata (`fxStatus`, `fxRate`, `fxRateDate`) never affect Purchase checks.
+ */
+const PURCHASE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
+  "deletedAt",
+  "shortcode",
+  "vendorId",
+  "vendorAccountId",
+  "purchaserOverrideId",
+  "date",
+  "orderId",
+  "statedTotalMinor",
+  "sourceCurrency",
+  "sourceStatedTotalMinor",
+  "spendingCategoryId",
+  "spendingCategoryOrigin",
+  "itemizationExpectation",
+  "lifecycleDisposition",
+] as const;
+
+const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
+  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
+);
+
+/**
+ * Purchase quality reads `Decision` only through:
+ * - `emailLinkDecisionsForPurchasesSql` (`channel = 'assignment'`, `field LIKE 'link:%'`, or `value ? 'purchaseId'`)
+ * - `acceptedOrdersBoundToSql` (`channel = 'assignment'`, `field = 'reimport-purchase'`)
+ * - `acceptedOrderLineBindings` inside `purchaseHasReceiptItemsSql` (`channel = 'assignment'`, `slot LIKE 'line-record:%'`)
+ * Field-assignment decisions (e.g. `notes`, `displayLabel`, `defaultOutingId`) do not affect Purchase quality.
+ * Non-insert ops (`delete`/`update`), broad markers, and missing rows conservatively invalidate.
+ */
+const purchaseDecisionDirtyPredicate = (alias: string): SQL => {
+  const w = sql.identifier(alias);
+  return sql`(
+    ${w}.op <> ${sqlEnumConstant(derivedWriteOpSchema, derivedWriteOpSchema.enum.insert)}
+    OR ${w}."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
+    OR NOT EXISTS (SELECT 1 FROM "Decision" dq_dec WHERE dq_dec.id = ${w}."entityId")
+    OR EXISTS (
+      SELECT 1 FROM "Decision" dq_dec
+      WHERE dq_dec.id = ${w}."entityId"
+        AND dq_dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
+        AND (
+          (jsonb_typeof(dq_dec.value) = 'object' AND dq_dec.value ? 'purchaseId')
+          OR dq_dec.field LIKE 'link:%'
+          OR dq_dec.field = 'reimport-purchase'
+          OR dq_dec.slot LIKE 'line-record:%'
+        )
+    )
+  )`;
+};
+
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -35,6 +99,12 @@ export const purchaseChecks = defineStoredEntityChecks({
   table: purchase,
   rulesVersion: PURCHASE_QUALITY_RULES_VERSION,
   load: loadPurchaseQualityRecords,
+  watchedColumns: {
+    Purchase: PURCHASE_QUALITY_WATCHED_PURCHASE_COLUMNS,
+  },
+  dirtyPredicates: {
+    Decision: purchaseDecisionDirtyPredicate,
+  },
   related: {
     expense: {
       pairs: (

@@ -29,6 +29,8 @@ export type StoredQualityEntries = {
   [E in ScoredEntity]: StoredEntityChecks<E, ScoredTable>;
 };
 
+export type QualityDirtyPredicate = (dirtyAlias: string) => SQL;
+
 /** One scored entity's versioned, batch-loaded TypeScript evaluator. */
 export interface StoredEntityChecks<
   E extends ScoredEntity,
@@ -47,6 +49,18 @@ export interface StoredEntityChecks<
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
+  /**
+   * Physical SQL column names per captured table whose `op = 'update'` changes
+   * can affect this evaluator's output. Every column read by `load` (including
+   * helpers) must be listed; `INSERT`, `DELETE`, `columns IS NULL`, and broad
+   * dirty markers always invalidate regardless of this list.
+   */
+  watchedColumns?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Sound per-table SQL predicates over a `DerivedDirtyTarget` row alias
+   * returning `true` iff the dirty target can affect this evaluator.
+   */
+  dirtyPredicates?: Readonly<Record<string, QualityDirtyPredicate>>;
 }
 
 /** A loader owns all source reads for its ID page; functions only inspect its records. */
@@ -66,6 +80,8 @@ export function defineStoredEntityChecks<
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   prepareRelated?(): Promise<void>;
   related?: RelatedQualityLinks;
+  watchedColumns?: Readonly<Record<string, readonly string[]>>;
+  dirtyPredicates?: Readonly<Record<string, QualityDirtyPredicate>>;
 }): StoredEntityChecks<E, T> {
   return {
     entity: entry.entity,
@@ -74,6 +90,8 @@ export function defineStoredEntityChecks<
     liveChecks: entry.liveChecks,
     prepareRelated: entry.prepareRelated,
     related: entry.related,
+    watchedColumns: entry.watchedColumns,
+    dirtyPredicates: entry.dirtyPredicates,
     evaluate: async (db, ids) =>
       (await entry.load(db, ids)).map((record) => ({
         id: record.id,
