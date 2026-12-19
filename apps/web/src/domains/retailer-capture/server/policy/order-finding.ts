@@ -177,32 +177,35 @@ export function supportsOrderFinding(
   proof: "history_or_detail" | "complete_detail" = "history_or_detail",
 ) {
   const expected = browserOrderKey(finding.orderId);
-  if (!expected) return false;
+  const targetUrl = verifiedPageUrl(source);
+  if (!expected || !targetUrl) return false;
   let paired = false;
   let detail = false;
   for (const page of pages) {
     const landed = verifiedPageUrl(page.finalUrl);
     if (page.incomplete || page.challenge.detected || !landed) continue;
-    if (landed !== source && verifiedPageUrl(page.url) === source) return false;
-    if (page.kind === "order_list") {
-      for (const row of page.visibleOrders ?? []) {
+    if (landed !== targetUrl && verifiedPageUrl(page.url) === targetUrl)
+      return false;
+    if (page.kind === "order_list" && page.visibleOrders?.length) {
+      const tokens = new Set(page.text.toUpperCase().split(/[^A-Z0-9_.-]+/u));
+      for (const row of page.visibleOrders) {
         const links = page.links.filter((link) => link.ref === row.linkRef);
-        if (!links.some((link) => verifiedPageUrl(link.href) === source))
-          continue;
-        if (links.length !== 1 || browserOrderKey(row.orderId) !== expected)
-          return false;
+        const matchesSource = links.some(
+          (link) => verifiedPageUrl(link.href) === targetUrl,
+        );
+        const matchesOrder = browserOrderKey(row.orderId) === expected;
+        if (!matchesSource && !matchesOrder) continue;
+        if (links.length !== 1 || !matchesSource || !matchesOrder) return false;
         // An opaque URL path can be a navigation hint. Require the
         // full printed number in the retained document as well.
-        if (
-          page.text
-            .toUpperCase()
-            .split(/[^A-Z0-9_.-]+/u)
-            .includes(expected)
-        )
-          paired = true;
+        if (tokens.has(expected)) paired = true;
       }
     }
-    if (landed !== source) continue;
+    if (landed !== targetUrl) {
+      if (page.kind === "order" && documentOrder(page)?.key === expected)
+        return false;
+      continue;
+    }
     if (page.kind !== "order") return false;
     const evidence = documentOrder(page);
     if (!evidence) return false;

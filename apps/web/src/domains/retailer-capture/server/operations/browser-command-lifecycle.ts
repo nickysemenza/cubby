@@ -27,6 +27,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
@@ -138,20 +139,54 @@ export function scopeObservationLinks(
   allowedOrigins: readonly string[],
   settings: Awaited<ReturnType<typeof readMemberSettings>>,
 ): BrowserCommandObservation {
+  const byRef = new Map<string, URL[]>();
+  const duplicateRefs = new Set<string>();
+  for (const link of observation.links) {
+    const parsed = parseVerifiedBrowserUrl(link.href);
+    if (byRef.has(link.ref)) duplicateRefs.add(link.ref);
+    else byRef.set(link.ref, []);
+    if (parsed) byRef.get(link.ref)!.push(parsed);
+  }
+  const allowed = new Map<string, string>();
   const sanitizedLinks = observation.links.flatMap((link) => {
-    const parsedLink = parseVerifiedBrowserUrl(link.href);
+    const parsed = byRef.get(link.ref)?.[0];
     if (
-      !parsedLink ||
-      !isOriginAllowedForRun(parsedLink.hostname, allowedOrigins, settings)
-    ) {
+      duplicateRefs.has(link.ref) ||
+      !parsed ||
+      !isOriginAllowedForRun(parsed.hostname, allowedOrigins, settings)
+    )
       return [];
-    }
-    return [{ ...link, href: parsedLink.toString() }];
+    allowed.set(link.ref, parsed.href);
+    return [{ ...link, href: parsed.href }];
   });
-  const validLinkRefs = new Set(sanitizedLinks.map((link) => link.ref));
-  const sanitizedVisibleOrders = observation.visibleOrders?.filter((entry) =>
-    validLinkRefs.has(entry.linkRef),
-  );
+
+  // Filtering a rival destination out of scope must not turn the remaining
+  // link into proof. Null marks a conflict even if a later row repeats it.
+  const destination = new Map<string, string | null>();
+  const owner = new Map<string, string | null>();
+  for (const row of observation.visibleOrders ?? []) {
+    const key = browserOrderKey(row.orderId);
+    const href = allowed.get(row.linkRef);
+    if (!key || !href) {
+      destination.set(key, null);
+      for (const url of byRef.get(row.linkRef) ?? []) owner.set(url.href, null);
+      continue;
+    }
+    destination.set(
+      key,
+      destination.has(key) && destination.get(key) !== href ? null : href,
+    );
+    owner.set(href, owner.has(href) && owner.get(href) !== key ? null : key);
+  }
+  const sanitizedVisibleOrders = observation.visibleOrders?.filter((row) => {
+    const key = browserOrderKey(row.orderId);
+    const href = allowed.get(row.linkRef);
+    return (
+      href !== undefined &&
+      destination.get(key) === href &&
+      owner.get(href) === key
+    );
+  });
   return {
     ...observation,
     links: sanitizedLinks,
