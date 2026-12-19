@@ -1,4 +1,5 @@
 import type { AgentConversationEntityRef } from "@cubby/schemas/agent-conversation";
+import { dollars } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   PUBLIC_SHORTCODE_PREFIXES,
@@ -9,6 +10,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { formatCurrency } from "~/lib/number-format";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -45,6 +47,7 @@ export type ToolCall = {
 };
 
 type ToolRenderer = {
+  attention?: (call: ToolCall) => string | null;
   /** The collapsed line's text after the tool name. */
   summary?: (call: ToolCall) => string | null;
   /** Replaces the JSON payloads for a successful call; the raw JSON stays one click away. */
@@ -276,6 +279,12 @@ const entityReads: ToolRenderer = {
 
 // ── purchase_import.commit ──────────────────────────────────────────────
 
+const receiptCents = z
+  .string()
+  .regex(/^-?\d{1,15}$/u)
+  .transform((value) =>
+    formatCurrency(dollars(Number(value)), 2, { fixedCents: true }),
+  );
 const commitOutput = z.object({
   status: z.string(),
   items: z.array(
@@ -284,13 +293,39 @@ const commitOutput = z.object({
       outcome: z.string(),
       purchaseId: z.string().nullable(),
       findingCount: z.number(),
+      totalMismatch: z
+        .object({ printedMinor: receiptCents, linesMinor: receiptCents })
+        .optional()
+        .catch(undefined),
     }),
   ),
 });
 
+const extractionCommit = z.object({
+  kind: z.literal("commit_result"),
+  result: commitOutput,
+});
+function blockedOrder(item: { outcome: string }) {
+  return item.outcome === "conflict" || item.outcome === "waiting";
+}
+
+function importReceipt(call: ToolCall) {
+  const output = parseToolValue(call.output);
+  if (call.name === "import_extracted_order") {
+    // Successful extractions can carry the next Email. Keep that handoff visible.
+    const receipt = extractionCommit.safeParse(output).data?.result;
+    return receipt?.items.some(blockedOrder) ? receipt : undefined;
+  }
+  return commitOutput.safeParse(output).data;
+}
 const purchaseCommit: ToolRenderer = {
-  summary: ({ input, output }) => {
-    const result = commitOutput.safeParse(parseToolValue(output)).data;
+  attention: (call) =>
+    importReceipt(call)?.items.some(blockedOrder)
+      ? "Import needs attention"
+      : null,
+  summary: (call) => {
+    const { input } = call;
+    const result = importReceipt(call);
     if (!result) {
       const resolutions = z
         .object({ resolutions: z.array(z.unknown()) })
@@ -306,18 +341,26 @@ const purchaseCommit: ToolRenderer = {
       result.status,
     ].join(" · ");
   },
-  render: ({ output }) => {
-    const result = commitOutput.safeParse(parseToolValue(output)).data;
+  render: (call) => {
+    const result = importReceipt(call);
     if (!result) return null;
     return (
-      <ResultList label="Committed orders">
+      <ResultList label="Order results">
         {result.items.map((item) => (
           <ResultRow
             key={item.stableOrderId}
-            ok={item.outcome !== "conflict"}
+            ok={
+              item.outcome === "waiting"
+                ? undefined
+                : item.outcome !== "conflict"
+            }
+            wrap={!!item.totalMismatch}
             primary={`${item.outcome} ${item.stableOrderId}`}
             secondary={[
               item.purchaseId,
+              item.totalMismatch && item.outcome === "conflict"
+                ? `Printed ${item.totalMismatch.printedMinor} · Lines ${item.totalMismatch.linesMinor}`
+                : null,
               item.findingCount
                 ? countLabel(item.findingCount, "finding")
                 : null,
@@ -336,6 +379,7 @@ const RENDERERS = {
   "entity_read.list": entityReads,
   "entity_read.search": entityReads,
   "purchase_import.commit": purchaseCommit,
+  import_extracted_order: purchaseCommit,
 } satisfies Record<string, ToolRenderer>;
 
 /** The renderer for `tool.action`, falling back to a `tool.*` registration. */
@@ -654,14 +698,22 @@ function ResultRow({
   ok,
   primary,
   secondary,
+  wrap,
 }: {
+  wrap?: boolean;
   ok?: boolean;
   primary: string;
   secondary: ReadonlyArray<string | null | undefined>;
 }) {
   const detail = secondary.filter(Boolean).join(" · ");
   return (
-    <li className="flex min-w-0 items-baseline gap-1.5">
+    <li
+      className={
+        wrap
+          ? "flex min-w-0 flex-wrap items-baseline gap-1.5"
+          : "flex min-w-0 items-baseline gap-1.5"
+      }
+    >
       {ok === undefined ? null : ok ? (
         <CheckIcon
           aria-label="Succeeded"
@@ -673,9 +725,23 @@ function ResultRow({
           className="size-3 shrink-0 self-center text-destructive"
         />
       )}
-      <span className="shrink-0 font-medium text-foreground">{primary}</span>
+      <span
+        className={
+          wrap
+            ? "min-w-0 font-medium break-all text-foreground"
+            : "shrink-0 font-medium text-foreground"
+        }
+      >
+        {primary}
+      </span>
       {detail ? (
-        <span className="min-w-0 truncate text-muted-foreground">
+        <span
+          className={
+            wrap
+              ? "min-w-0 text-muted-foreground"
+              : "min-w-0 truncate text-muted-foreground"
+          }
+        >
           <ShortcodeProse>{detail}</ShortcodeProse>
         </span>
       ) : null}

@@ -4,6 +4,7 @@ import { vi, it, expect } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 
+import type { ToolCall } from "./agent-tool-renderers";
 import { AgentTranscript } from "./agent-transcript";
 
 it("keeps nested Code Mode reads visible after a script error", async () => {
@@ -283,3 +284,65 @@ it("links the full Agent trace and keeps the invocation IDs separate", async () 
   expect(screen.queryByText(/\(sampled\)/)).toBeNull();
   expect(screen.getByText("synthetic-conversation")).toBeTruthy();
 });
+
+it.each(["mcp__cubby__purchase_import", "import_extracted_order"])(
+  "shows the blocked order breakdown for %s without claiming a booking",
+  async (toolName) => {
+    const receipt: ToolCall["output"] = {
+      status: "running",
+      items: [
+        {
+          stableOrderId: "garden",
+          outcome: "conflict",
+          purchaseId: null,
+          findingCount: 0,
+          totalMismatch: { printedMinor: "1100", linesMinor: "1000" },
+        },
+        {
+          stableOrderId: "pond",
+          outcome: "waiting",
+          purchaseId: null,
+          findingCount: 0,
+        },
+      ],
+    };
+    render(
+      <AgentTranscript
+        live={false}
+        settlements={[]}
+        messages={[
+          {
+            id: "receipt",
+            role: "assistant",
+            purpose: "coordinator",
+            display: "Today",
+            createdAt: "2026-09-01T00:00:00Z",
+            parts: [
+              {
+                type: "tool",
+                toolName,
+                toolCallId: "commit",
+                input:
+                  toolName === "import_extracted_order"
+                    ? {}
+                    : { action: "commit" },
+                state: "output-available",
+                output:
+                  toolName === "import_extracted_order"
+                    ? { kind: "commit_result", result: receipt }
+                    : receipt,
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByText("Committed import")).toBeNull();
+    expect(await screen.findByText("Import needs attention")).toBeTruthy();
+    expect(
+      await screen.findByText(/Printed \$11\.00 · Lines \$10\.00/),
+    ).toBeTruthy();
+    expect(screen.getByText("waiting pond")).toBeTruthy();
+    expect(screen.queryByLabelText("Succeeded")).toBeNull();
+  },
+);
