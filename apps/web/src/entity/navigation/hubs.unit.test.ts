@@ -46,4 +46,13 @@ describe("Settings, Finance, and Categories hubs", () => {
     expect(findActiveTo("/product-categories/CAT-4K7M")).toBe("/categories");
     expect(findActiveTo("/spending-categories/SPC-4K7M")).toBe("/categories");
   });
+  it("exposes the Matrix tab under the Projects hub", () => {
+    const hub = HUBS.find((entry) => entry.id === "projects");
+    expect(hub?.tabs.map((tab) => tab.to)).toEqual([
+      "/projects",
+      "/projects/matrix",
+      "/projects/graph",
+    ]);
+    expect(hubTabForPath("/projects/matrix")?.hub.id).toBe("projects");
+  });
 });

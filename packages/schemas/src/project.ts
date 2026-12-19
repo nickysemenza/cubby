@@ -509,6 +509,7 @@ export const expenseAnalyzeColumnDimensionSchema = z.enum([
   "trade",
   "costType",
   "month",
+  "vendor",
 ]);
 export type ExpenseAnalyzeColumnDimension = z.infer<
   typeof expenseAnalyzeColumnDimensionSchema

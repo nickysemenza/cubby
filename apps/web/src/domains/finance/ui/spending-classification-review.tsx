@@ -546,18 +546,38 @@ function ClassificationReview({
 
 export function ProductCategoryClassification({
   record,
+  suggestedCategory,
 }: {
   record: ProductCategoryOut;
+  suggestedCategory?: {
+    id: SpendingCategoryShortcode;
+    name?: string | null;
+    emoji?: string | null;
+  } | null;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata("spendingCategory");
   const effectiveRecordSpendingCategoryId = fieldValueOf(
     record.fields.spendingCategoryId,
   );
+  const useSuggestion = Boolean(
+    suggestedCategory &&
+    (record.spendingCategoryMode !== "mapped" ||
+      effectiveRecordSpendingCategoryId !== suggestedCategory.id),
+  );
+  const initialCategoryId = useSuggestion
+    ? (suggestedCategory?.id ?? null)
+    : effectiveRecordSpendingCategoryId;
+  const initialCategoryName = useSuggestion
+    ? (suggestedCategory?.name ?? null)
+    : record.spendingCategoryName;
+  const initialCategoryEmoji = useSuggestion
+    ? (suggestedCategory?.emoji ?? null)
+    : record.spendingCategoryEmoji;
 
   return (
     <ClassificationReview
-      key={record.id}
+      key={`${record.id}:${useSuggestion ? (suggestedCategory?.id ?? "") : ""}`}
       initialParent={
         record.parentId
           ? {
@@ -567,11 +587,11 @@ export function ProductCategoryClassification({
           : null
       }
       initialCategory={
-        effectiveRecordSpendingCategoryId
+        initialCategoryId
           ? buildRecordComboboxItem(queryClient, "spendingCategory", {
-              id: effectiveRecordSpendingCategoryId,
-              name: record.spendingCategoryName,
-              emoji: record.spendingCategoryEmoji,
+              id: initialCategoryId,
+              name: initialCategoryName,
+              emoji: initialCategoryEmoji,
             })
           : null
       }
@@ -579,9 +599,12 @@ export function ProductCategoryClassification({
         // Only the parent picker adds parentId; mapping edits must not restore stale topology.
         action: "productCategory",
         productCategoryId: record.id,
-        spendingCategoryMode: record.spendingCategoryMode,
-        spendingCategoryId:
-          record.spendingCategoryMode === "mapped"
+        spendingCategoryMode: useSuggestion
+          ? "mapped"
+          : record.spendingCategoryMode,
+        spendingCategoryId: useSuggestion
+          ? (suggestedCategory?.id ?? null)
+          : record.spendingCategoryMode === "mapped"
             ? effectiveRecordSpendingCategoryId
             : null,
       }}
@@ -631,14 +654,36 @@ export function PurchaseDefaultReview({
 export function ExpenseItemDetailReview({
   canReset,
   expenseIds,
+  suggestedCategory,
 }: {
   canReset: boolean;
   expenseIds: ExpenseShortcode[];
+  suggestedCategory?: {
+    id: SpendingCategoryShortcode;
+    name?: string | null;
+    emoji?: string | null;
+  } | null;
 }) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("spendingCategory");
   return (
     <ClassificationReview
+      key={`${expenseIds.join(",")}:${suggestedCategory?.id ?? ""}`}
       canReset={canReset}
-      initial={{ action: "expenses", expenseIds, spendingCategoryId: null }}
+      initialCategory={
+        suggestedCategory
+          ? buildRecordComboboxItem(queryClient, "spendingCategory", {
+              id: suggestedCategory.id,
+              name: suggestedCategory.name ?? null,
+              emoji: suggestedCategory.emoji ?? null,
+            })
+          : null
+      }
+      initial={{
+        action: "expenses",
+        expenseIds,
+        spendingCategoryId: suggestedCategory?.id ?? null,
+      }}
     />
   );
 }

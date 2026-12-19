@@ -1,5 +1,9 @@
 import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
 import {
+  locationShortcode,
+  productCategoryShortcode,
+} from "@cubby/schemas/identifiers";
+import {
   inventoryBulkAddOut,
   inventoryBulkAddPayload,
   inventoryBulkDiscardOut,
@@ -138,6 +142,22 @@ export const inventoryContract = defineContract(
         }),
       ),
       cache: { tags: [["inventory"]] },
+    }),
+    locationCategoryMatrix: query({
+      exposure: "view",
+      input: z.object({}),
+      output: z.array(
+        z.object({
+          locationId: locationShortcode,
+          productCategoryId: productCategoryShortcode.nullable(),
+          entries: z.number(),
+          valuation: z.number().nullable(),
+          unvalued: z.number(),
+        }),
+      ),
+      cache: {
+        tags: [["inventory"], ["location"], ["product"], ["productCategory"]],
+      },
     }),
     locationSnapshot: query({
       native: true,

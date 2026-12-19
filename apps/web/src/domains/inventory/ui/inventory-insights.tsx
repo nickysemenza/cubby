@@ -6,6 +6,7 @@ import { Grid } from "~/ui/surfaces/grid";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { LocationCategoryMatrix } from "./location-category-matrix";
 import { StockCohorts } from "./stock-cohorts";
 
 /**
@@ -44,6 +45,7 @@ function InventoryInsights() {
           <HierarchySunburst entity="location" />
         </Section>
       </Grid>
+      <LocationCategoryMatrix />
     </Stack>
   );
 }
