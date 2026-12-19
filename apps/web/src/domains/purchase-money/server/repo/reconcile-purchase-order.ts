@@ -258,6 +258,7 @@ import { hasNewerOrderSource } from "~/server/db/helpers/order-source-revision";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
+import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -2010,6 +2011,7 @@ async function allocateBankTransactionToPurchase(
     targetShortcode: string;
     actor: ActorContext;
     confirmsMerchant: boolean;
+    linkOnly?: boolean;
     acknowledgeSettlementConflicts?: boolean;
     shipmentProof?: {
       observationId: string;
@@ -2071,9 +2073,12 @@ async function allocateBankTransactionToPurchase(
         },
       },
     }),
-    dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
+    // Unlinking this payment cannot restore a dismissed question or proof tier.
+    input.linkOnly
+      ? undefined
+      : dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
   ]);
-  if (!shipmentProof)
+  if (!shipmentProof && !input.linkOnly)
     await promoteOrderProvenTransactions(tx, {
       purchaseId: targetPurchaseId,
       transactions: [ft],
@@ -4314,18 +4319,31 @@ function openGroupedReviewForOrder(orderPurchaseId: string) {
   );
 }
 
+function isDelegatedSettlement(actor: ActorContext) {
+  return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
+}
+
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
 async function refreshAllocatedOrderReview(
   tx: Database,
   orderPurchaseId: string,
+  directOnly = false,
 ) {
   const [open] = await repositoryQueries(tx)
     .select({ id: needsYouQuestion.id })
     .from(needsYouQuestion)
     .where(openGroupedReviewForOrder(orderPurchaseId))
     .limit(1);
-  if (open) await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
+  if (!open) return;
+  // A Mail claim cannot decide which competing payments funded the order.
+  // Refuse inside the money transaction so the allocation rolls back too.
+  if (directOnly)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Review the competing payments before linking this charge.",
+    );
+  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
 }
 
 async function dismissOpenGroupedDuplicateReviewsForOrder(
@@ -6583,28 +6601,12 @@ async function createStandaloneBankPurchaseOrHoldRefund(
   });
 }
 
-async function reconcileBankTransactionTarget(
+async function bankSettlementContext(
   tx: Database,
-  transactionId: string,
+  ft: typeof financialTransaction.$inferSelect,
   actor: ActorContext,
-  windowDays: number,
-  settlementReview?: ReconcilePurchaseOrderOptions["settlementReview"],
-): Promise<ReconcilePurchaseOrderResult> {
+) {
   const q = repositoryQueries(tx);
-  const txId = parseEntityId("financialTransaction", transactionId);
-  const [ft] = await q
-    .select()
-    .from(financialTransaction)
-    .where(
-      and(eq(financialTransaction.id, txId), notDeleted(financialTransaction)),
-    )
-    .limit(1);
-
-  const skipReason = bankTransactionSkipReason(ft);
-  if (skipReason || !ft)
-    return { kind: "noop", reason: skipReason ?? "missing_transaction" };
-  const txDate = txEffectiveDate(ft)!;
-
   const [
     allocationHistory,
     existingBookedExpenses,
@@ -6638,6 +6640,59 @@ async function reconcileBankTransactionTarget(
     identityDecisions.distinctAtById,
   );
 
+  // A delegated receipt proves one link. Never replay a different receipt,
+  // restore a cancelled order or create spending to make that link fit.
+  const directOnly = isDelegatedSettlement(actor);
+  const blocked =
+    directOnly &&
+    !!(
+      allocationHistory.length ||
+      existingBookedExpenses.length ||
+      bookingDecisions.purchaseChoice ||
+      identityDecisions.sameIds.size ||
+      identityDecisions.distinctIds.size
+    );
+  return {
+    allocationHistory,
+    existingBookedExpenses,
+    bookingDecisions,
+    identityDecisions,
+    directOnly,
+    blocked,
+  };
+}
+
+async function reconcileBankTransactionTarget(
+  tx: Database,
+  transactionId: string,
+  actor: ActorContext,
+  windowDays: number,
+  settlementReview?: ReconcilePurchaseOrderOptions["settlementReview"],
+): Promise<ReconcilePurchaseOrderResult> {
+  const q = repositoryQueries(tx);
+  const txId = parseEntityId("financialTransaction", transactionId);
+  const [ft] = await q
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(eq(financialTransaction.id, txId), notDeleted(financialTransaction)),
+    )
+    .limit(1);
+
+  const skipReason = bankTransactionSkipReason(ft);
+  if (skipReason || !ft)
+    return { kind: "noop", reason: skipReason ?? "missing_transaction" };
+  const txDate = txEffectiveDate(ft)!;
+
+  const {
+    allocationHistory,
+    existingBookedExpenses,
+    bookingDecisions,
+    identityDecisions,
+    directOnly,
+    blocked,
+  } = await bankSettlementContext(tx, ft, actor);
+  if (blocked) return { kind: "noop", reason: "settlement_context_changed" };
   const existingAllocs = allocationHistory.filter((row) => !row.deletedAt);
   const existingOutcome = await checkExistingBankAllocation(tx, {
     ft,
@@ -6707,7 +6762,7 @@ async function reconcileBankTransactionTarget(
   const orderRef =
     ft.kind === "purchase" ? statementOrderReference(ft.rawDescription) : null;
   if (
-    settlementReview &&
+    (settlementReview || directOnly) &&
     (orderRef || samePurchaseIds.size === 1 || unlinkedObservationIds.length)
   )
     return { kind: "noop", reason: "settlement_context_changed" };
@@ -6728,6 +6783,7 @@ async function reconcileBankTransactionTarget(
   // try reconciling that observation first (it will apply the bank-proven
   // revision and allocate this transaction atomically if merchant & amount prove it).
   const revAllocated =
+    !directOnly &&
     !settlementReview &&
     (await tryReconcileUnlinkedObservationForBankTx(tx, {
       unlinkedObservationIds,
@@ -6764,6 +6820,7 @@ async function reconcileBankTransactionTarget(
     if (!row) throw new Error("Selected settlement is missing its purchase");
     if (row.lifecycleDisposition === "cancelled") {
       if (
+        directOnly ||
         settlementReview ||
         target.lifecycleDisposition === "cancelled" ||
         ft.status !== "posted"
@@ -6810,7 +6867,8 @@ async function reconcileBankTransactionTarget(
       targetPurchaseId: row.id,
       targetShortcode: row.shortcode,
       actor,
-      confirmsMerchant,
+      confirmsMerchant: directOnly ? false : confirmsMerchant,
+      linkOnly: directOnly,
       acknowledgeSettlementConflicts: samePurchaseIds.has(row.id),
     });
   };
@@ -6857,6 +6915,10 @@ async function reconcileBankTransactionTarget(
           windowDays,
         );
 
+    if (directOnly)
+      return match.kind === "unique"
+        ? allocateSelected(match.purchase)
+        : { kind: "noop", reason: "settlement_no_match" };
     const reviewChoices = await settlementReviewChoices(
       tx,
       match,
@@ -6906,6 +6968,7 @@ async function reconcileBankTransactionTarget(
     }
   }
 
+  if (directOnly) return { kind: "noop", reason: "settlement_no_match" };
   if (!settlementReview) {
     const multiLegOutcome = await tryConvergeUnallocatedBankTxForMultiLegOrder(
       tx,
@@ -18782,7 +18845,11 @@ export async function reconcilePurchaseOrder(
         result.kind === "allocated_existing" &&
         !options?.settlementReview?.probe
       ) {
-        await refreshAllocatedOrderReview(tx, result.purchaseId);
+        await refreshAllocatedOrderReview(
+          tx,
+          result.purchaseId,
+          isDelegatedSettlement(actor),
+        );
       }
       return result;
     }

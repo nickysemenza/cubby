@@ -1,13 +1,13 @@
-import type {
-  EmailId,
-  FinancialTransactionId,
+import {
+  parseShortcodeFor,
+  type EmailId,
+  type FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
-import { orderEvidence } from "./order-evidence";
 import { orderProofDependencies } from "./payment-match";
 
 /** Only retained order and bank evidence establish a destination. */
@@ -15,16 +15,29 @@ export async function provenEmailSettlement(
   db: Database,
   emailId: EmailId,
   postingId: FinancialTransactionId,
+  phase: "admission" | "publication" = "admission",
 ) {
-  const orders = (await readEmailAcceptedSourceOrders(db, emailId)).filter(
-    (row) => !row.purchaseDeleted,
+  const orders = (await readEmailAcceptedSourceOrders(db, emailId)).flatMap(
+    (row) =>
+      !row.purchaseDeleted && row.purchaseId
+        ? [
+            {
+              ...row,
+              purchaseId: parseShortcodeFor("purchase", row.purchaseId),
+            },
+          ]
+        : [],
   );
+  if (new Set(orders.map((row) => row.sourceOrderId)).size !== orders.length)
+    return undefined;
   const needs = await orderProofDependencies(
     repositoryQueries(db),
-    orders.map((row) => ({
-      fact: { kind: orderEvidence.kind, id: row.sourceOrderId },
-      to: postingId,
+    orders.map(({ sourceOrderId, purchaseId }) => ({
+      sourceOrderId,
+      purchaseId,
+      postingId,
     })),
+    phase,
   );
   const proven = orders.filter(
     (row) => needs.get(row.sourceOrderId)?.length === 0,

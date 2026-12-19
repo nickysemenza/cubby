@@ -950,3 +950,9 @@ references. The contract test checks the 50,000-byte ceiling, compiles the
 result, accepts two orders and rejects a missing revision or the wrong source.
 This measures discovery size. Check a fresh multi-order Run separately for
 first-attempt validation, conflicts and settlement.
+
+### Mail settlement under an active claim
+
+J9 · Local PostgreSQL. An accepted receipt and a unique posted charge used to fail the order check because it compared a Purchase event with a transaction ID. The MCP catalog test now calls both `finance.allocate_settlement` and `finance.converge` through a delegated Mail claim and reads the saved allocation independently. The Run cannot request merchant confirmation.
+
+The settlement proof suite checks pending charges, competing orders and charges, split and unrelated allocations, changed order references, member decisions and withdrawal of a dismissal. A refusal inside the money transaction rolls back the match. The catalog test also checks the member’s unlink after commit. A delegated link leaves the posting’s proof tier and unrelated questions alone. When the member moves the payment to a different Purchase, the original unlink fails and the replacement stays in place. J9 still needs independent readback on a live Run.
