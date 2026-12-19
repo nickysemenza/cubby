@@ -1,7 +1,10 @@
 import { PLOT_METRIC_BY_ID } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
-import { apportionSharesAcrossParties } from "~/domains/expense/server/repo/flow-sankey";
+import {
+  allocateExpensePartyTotals,
+  apportionSharesAcrossParties,
+} from "~/domains/expense/server/repo/flow-sankey";
 import {
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
@@ -1298,5 +1301,29 @@ describe("expense pivot engine", () => {
       [3n, 2n],
       [0n, 0n],
     ]);
+  });
+
+  it("redistributes only Household's awarded cents on effective split without shifting guest rounding", () => {
+    const rawParties = [
+      { key: "LPY-GUEST", label: "Guest", kind: "guest", weight: 8n },
+      { key: "LPY-HH", label: "Household", kind: "household", weight: 7n },
+    ];
+    const members = [
+      { key: "LPY-A", label: "Alex" },
+      { key: "LPY-B", label: "Blair" },
+    ];
+
+    // 3¢ split 8:7 awards Guest 2¢ and Household 1¢.
+    const recorded = allocateExpensePartyTotals(3n, rawParties, []);
+    expect(recorded.find((p) => p.key === "LPY-GUEST")?.absCents).toBe(2n);
+    expect(recorded.find((p) => p.key === "LPY-HH")?.absCents).toBe(1n);
+
+    // Expanding Household across 2 members keeps Guest at 2¢ and visible household at 1¢.
+    const effective = allocateExpensePartyTotals(3n, rawParties, members);
+    expect(effective.find((p) => p.key === "LPY-GUEST")?.absCents).toBe(2n);
+    const visibleHousehold = effective
+      .filter((p) => p.kind !== "guest")
+      .reduce((sum, p) => sum + p.absCents, 0n);
+    expect(visibleHousehold).toBe(1n);
   });
 });

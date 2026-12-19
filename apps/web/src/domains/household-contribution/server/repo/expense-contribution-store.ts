@@ -488,9 +488,9 @@ export async function checkDirtyExpenseContributions(
 }
 
 /**
- * True when at least one live `guest` LedgerParty has any recorded or derived
- * contribution row for `role`. Used by expense reports to avoid running the
- * attribution CTE when no guest shares exist to exclude.
+ * True when at least one `guest` LedgerParty (live or soft-deleted) has any
+ * recorded or derived contribution row for `role`. Used by expense reports to
+ * avoid running the attribution CTE when no guest shares exist to exclude.
  */
 export async function hasGuestExpenseAttribution(
   db: Database | DrizzleTransaction,
@@ -502,11 +502,11 @@ export async function hasGuestExpenseAttribution(
     ledgerPartyKind.enum.guest,
   );
   const result = await unwrapDb(db).execute<{ hasGuestRows: boolean }>(sql`
+    -- includes-deleted: retained attributions for soft-deleted guests must still trigger exclusion
     SELECT EXISTS (
       SELECT 1
       FROM "LedgerParty" lp
       WHERE lp.kind = ${guestKindSql}
-        AND ${notDeleted("lp")}
         AND (
           EXISTS (
             SELECT 1
@@ -528,14 +528,39 @@ export async function hasGuestExpenseAttribution(
 }
 
 /**
- * Stored-or-live SQL subquery yielding
+ * Active household members ordered deterministically by shortcode for
+ * largest-remainder redistribution of already-allocated Household cents.
+ */
+export function activeHouseholdMembersSql(): SQL {
+  const memberKindSql = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.member,
+  );
+  return sql`
+    SELECT
+      m.shortcode AS _member_key,
+      m.name AS _member_label,
+      row_number() OVER (ORDER BY m.shortcode ASC) AS _member_rank,
+      count(*) OVER ()::bigint AS _member_count
+    FROM "LedgerParty" m
+    WHERE m.kind = ${memberKindSql}
+      AND ${notDeleted("m")}
+  `;
+}
+
+/**
+ * Stored-or-live SQL subquery yielding raw integer weights
  * `(expenseId, partyKey, partyLabel, partyKind, weight)` for one contribution
  * role (`beneficiary` or `funder`).
  *
- * When `effectiveHouseholdSplit` is true, any row attributed to a `household`
- * party is redistributed evenly across all live `member` parties using exact
- * integer weights (no floating point) before downstream largest-remainder cent
- * allocation.
+ * Soft-deleted `guest` parties retain their shortcode and `"guest"` kind so
+ * callers apportion across all recorded weights and drop guest shares instead
+ * of collapsing them into the unattributed bucket.
+ *
+ * Callers implementing `effectiveHouseholdSplit` must allocate cents across
+ * these raw parties first, then redistribute only Household's awarded cents
+ * across {@link activeHouseholdMembersSql} so expanding Household can never
+ * shift rounded cents away from a guest or direct member share.
  */
 export function buildExpenseContributionWeightsSql(params: {
   role: ContributionRole;
@@ -543,24 +568,12 @@ export function buildExpenseContributionWeightsSql(params: {
   dirty: { isBroad: boolean; dirtyIds: readonly ExpenseId[] };
   unattributedKey: string;
   unattributedLabel: string;
-  effectiveHouseholdSplit?: boolean;
 }): SQL {
-  const {
-    role,
-    scope,
-    dirty,
-    unattributedKey,
-    unattributedLabel,
-    effectiveHouseholdSplit = false,
-  } = params;
+  const { role, scope, dirty, unattributedKey, unattributedLabel } = params;
   const roleSql = sqlEnumConstant(contributionRole, role);
-  const memberKindSql = sqlEnumConstant(
+  const guestKindSql = sqlEnumConstant(
     ledgerPartyKind,
-    ledgerPartyKind.enum.member,
-  );
-  const householdKindSql = sqlEnumConstant(
-    ledgerPartyKind,
-    ledgerPartyKind.enum.household,
+    ledgerPartyKind.enum.guest,
   );
   const condition = storedScopeCondition(scope);
 
@@ -661,87 +674,27 @@ export function buildExpenseContributionWeightsSql(params: {
           ${unpricedExplicitSource}
         `;
 
-  if (!effectiveHouseholdSplit) {
-    return sql`
-      SELECT
-        raw."expenseId",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.shortcode
-          ELSE ${unattributedKey}
-        END AS "partyKey",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.name
-          ELSE ${unattributedLabel}
-        END AS "partyLabel",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.kind::text
-          ELSE NULL::text
-        END AS "partyKind",
-        sum(raw.weight)::bigint AS weight
-      FROM (${rawSource}) raw
-      LEFT JOIN "LedgerParty" lp
-        ON lp.id = raw."ledgerPartyId"
-       AND ${notDeleted("lp")}
-      GROUP BY 1, 2, 3, 4
-    `;
-  }
-
+  const isResolvedOrGuest = sql`lp.id IS NOT NULL AND ((NOT raw."partyDeleted" AND ${notDeleted("lp")}) OR lp.kind = ${guestKindSql})`;
   return sql`
-    WITH active_members AS MATERIALIZED (
-      SELECT m.shortcode, m.name
-      FROM "LedgerParty" m
-      WHERE m.kind = ${memberKindSql}
-        AND ${notDeleted("m")}
-    ), member_count AS MATERIALIZED (
-      SELECT count(*)::bigint AS cnt FROM active_members
-    ), resolved AS (
-      SELECT
-        raw."expenseId",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.shortcode
-          ELSE ${unattributedKey}
-        END AS "partyKey",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.name
-          ELSE ${unattributedLabel}
-        END AS "partyLabel",
-        CASE
-          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.kind
-          ELSE NULL
-        END AS "partyKind",
-        raw.weight
-      FROM (${rawSource}) raw
-      LEFT JOIN "LedgerParty" lp
-        ON lp.id = raw."ledgerPartyId"
-       AND ${notDeleted("lp")}
-    ), expanded AS (
-      SELECT
-        r."expenseId",
-        am.shortcode AS "partyKey",
-        am.name AS "partyLabel",
-        ${memberKindSql}::text AS "partyKind",
-        r.weight::numeric AS weight
-      FROM resolved r
-      CROSS JOIN active_members am
-      WHERE r."partyKind" = ${householdKindSql}
-      UNION ALL
-      SELECT
-        r."expenseId",
-        r."partyKey",
-        r."partyLabel",
-        r."partyKind"::text AS "partyKind",
-        (r.weight::numeric * greatest(1, (SELECT cnt FROM member_count))) AS weight
-      FROM resolved r
-      WHERE r."partyKind" IS DISTINCT FROM ${householdKindSql}
-         OR (SELECT cnt FROM member_count) = 0
-    )
+    -- includes-deleted: soft-deleted guests keep their kind so callers exclude their shares
     SELECT
-      "expenseId",
-      "partyKey",
-      "partyLabel",
-      "partyKind",
-      sum(weight)::numeric AS weight
-    FROM expanded
+      raw."expenseId",
+      CASE
+        WHEN ${isResolvedOrGuest} THEN lp.shortcode
+        ELSE ${unattributedKey}
+      END AS "partyKey",
+      CASE
+        WHEN ${isResolvedOrGuest} THEN lp.name
+        ELSE ${unattributedLabel}
+      END AS "partyLabel",
+      CASE
+        WHEN ${isResolvedOrGuest} THEN lp.kind::text
+        ELSE NULL::text
+      END AS "partyKind",
+      sum(raw.weight)::bigint AS weight
+    FROM (${rawSource}) raw
+    LEFT JOIN "LedgerParty" lp
+      ON lp.id = raw."ledgerPartyId"
     GROUP BY 1, 2, 3, 4
   `;
 }

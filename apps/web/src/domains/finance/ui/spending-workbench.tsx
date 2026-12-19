@@ -1192,7 +1192,7 @@ export function SpendingWorkbench({
       ? undefined
       : () => openLedger({ cost: "none", future: "false" }),
     onInspectGross: () =>
-      hasAttributionScope && totalSeries
+      totalSeries
         ? inspectSeries({
             ...totalSeries,
             metric: "expense.spending_gross",
@@ -1202,7 +1202,7 @@ export function SpendingWorkbench({
           })
         : openLedger({ costSign: "positive", future: "false" }),
     onInspectCredits: () =>
-      hasAttributionScope && totalSeries
+      totalSeries
         ? inspectSeries({
             ...totalSeries,
             metric: "expense.spending_credits",

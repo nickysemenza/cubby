@@ -1577,5 +1577,152 @@ describe("executePlotExpenseRows", () => {
     expect(byFunder.series.find((s) => s.role === "rollup")?.total).toBe(20000);
     expect(Math.round(sankeyFunder.totals.linked * 100)).toBe(20000);
     expect(sankeyFunder.nodes.some((n) => n.id.includes(guest.id))).toBe(false);
+
+    // Exact-category sparklines exclude guest shares in both default beneficiary
+    // and unfiltered funder roles (reconciling with anomalies and Spending).
+    const [sparkBeneficiary, sparkFunder] = await Promise.all([
+      executePlotSparklines(
+        context,
+        plotSparklinesInputSchema.parse({
+          metric: "expense.spending_net",
+          dimension: "spendingCategory",
+          categoryMode: "exact",
+          ids: [cat.shortcode],
+          dateFrom,
+          dateTo,
+          granularity: "month",
+        }),
+      ),
+      executePlotSparklines(
+        context,
+        plotSparklinesInputSchema.parse({
+          metric: "expense.spending_net",
+          dimension: "spendingCategory",
+          categoryMode: "exact",
+          ids: [cat.shortcode],
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          filters: { attributionRole: "funder" },
+        }),
+      ),
+    ]);
+    expect(sparkBeneficiary.seriesById[cat.shortcode]?.values).toEqual([15000]);
+    expect(sparkFunder.seriesById[cat.shortcode]?.values).toEqual([20000]);
+
+    // Finance anomalies keeps an unrelated unsettled purchase with no priced
+    // expenses even when guest exclusion activates.
+    const vendorRow = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Unsettled Vendor",
+    });
+    const unsettledPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendorRow.id,
+      date: "2026-07-01",
+    });
+    const anomalies = await readFinanceAnomalies(
+      ctx.db,
+      new Date("2026-08-15T12:00:00Z"),
+    );
+    expect(
+      anomalies.unsettledPurchases.some(
+        (p) => p.purchaseShortcode === unsettledPurchase.shortcode,
+      ),
+    ).toBe(true);
+
+    // 3¢ expense with Guest weight 8 and Household weight 7: effective Household
+    // split across two members must keep visible household at 1¢ (never 2¢).
+    await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Member Blair",
+      kind: "member",
+    });
+    const catPenny = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic Penny Split",
+    });
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic 3-cent split",
+      cost: 0.03,
+      date: "2026-07-20",
+      costType: "services",
+      trade: "other",
+      spendingCategoryId: catPenny.shortcode,
+      funders: [{ partyId: household.id, weight: 1 }],
+      beneficiaries: [
+        { partyId: guest.id, weight: 8 },
+        { partyId: household.id, weight: 7 },
+      ],
+    });
+    const [pennyRecorded, pennyEffective, pennySparkEffective, pennySankeyEff] =
+      await Promise.all([
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "rec",
+                metric: "expense.spending_net",
+                groupBy: "beneficiary",
+                filters: { spendingCategory: catPenny.shortcode },
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "eff",
+                metric: "expense.spending_net",
+                groupBy: "beneficiary",
+                filters: {
+                  spendingCategory: catPenny.shortcode,
+                  effectiveHouseholdSplit: true,
+                },
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotSparklines(
+          context,
+          plotSparklinesInputSchema.parse({
+            metric: "expense.spending_net",
+            dimension: "spendingCategory",
+            categoryMode: "exact",
+            ids: [catPenny.shortcode],
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            filters: { effectiveHouseholdSplit: true },
+          }),
+        ),
+        expenseFlowSankey(ctx.db, {
+          dateFrom,
+          dateTo,
+          future: false,
+          attributionRole: "beneficiary",
+          effectiveHouseholdSplit: true,
+          spendingCategoryId: catPenny.shortcode,
+        }),
+      ]);
+    expect(pennyRecorded.series.find((s) => s.role === "rollup")?.total).toBe(
+      1,
+    );
+    expect(pennyEffective.series.find((s) => s.role === "rollup")?.total).toBe(
+      1,
+    );
+    expect(pennySparkEffective.seriesById[catPenny.shortcode]?.values).toEqual([
+      1,
+    ]);
+    expect(Math.round(pennySankeyEff.totals.linked * 100)).toBe(1);
   });
 });

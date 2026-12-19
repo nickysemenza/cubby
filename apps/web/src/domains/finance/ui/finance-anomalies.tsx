@@ -300,13 +300,23 @@ export function FinanceAnomalies({
   scopeLabel?: string;
 } = {}) {
   const read = useQuery(financeAnomaliesQueryOptions(attribution));
+  const hasParties = Boolean(
+    attribution?.attributionParties &&
+    attribution.attributionParties.length > 0,
+  );
   const sparkFilters: PlotSeriesRequest["filters"] =
-    attribution?.attributionParties && attribution.attributionParties.length > 0
+    hasParties ||
+    attribution?.attributionRole === "funder" ||
+    attribution?.effectiveHouseholdSplit
       ? {
-          ...(attribution.attributionRole === "funder"
-            ? { funders: attribution.attributionParties }
-            : { beneficiaries: attribution.attributionParties }),
-          ...(attribution.effectiveHouseholdSplit
+          ...(hasParties
+            ? attribution?.attributionRole === "funder"
+              ? { funders: attribution.attributionParties }
+              : { beneficiaries: attribution?.attributionParties }
+            : attribution?.attributionRole === "funder"
+              ? { attributionRole: "funder" as const }
+              : {}),
+          ...(attribution?.effectiveHouseholdSplit
             ? { effectiveHouseholdSplit: true }
             : {}),
         }

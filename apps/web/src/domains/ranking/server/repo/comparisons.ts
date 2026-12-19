@@ -51,7 +51,9 @@ export async function resolveRankingMember(
   db: Db,
   requested: LedgerPartyShortcode | undefined,
   actor: RankingActor,
+  options: { membersOnly?: boolean } = {},
 ): Promise<RankingMember> {
+  const membersOnly = options.membersOnly ?? true;
   const shortcode = requested ?? actor.actorLedgerPartyShortcode;
   if (!shortcode)
     throw createAppError(
@@ -73,10 +75,12 @@ export async function resolveRankingMember(
       "LEDGER_PARTY_NOT_FOUND",
       `Ledger party not found: ${shortcode}`,
     );
-  if (row.kind !== "member")
+  if (membersOnly ? row.kind !== "member" : row.kind === "household")
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "Rankings are personal to household members: pass a member's ledger party, not the household or a guest. Use ranking.consensus for the household view.",
+      membersOnly
+        ? "Rankings are personal to household members: pass a member's ledger party, not the household or a guest. Use ranking.consensus for the household view."
+        : "Rankings are personal: pass a person's ledger party, not the household. Use ranking.consensus for the household view.",
     );
   return {
     id: row.id,
@@ -250,7 +254,9 @@ export async function recordRankingComparison(
   actor: RankingActor,
   now: Date = new Date(),
 ): Promise<RankingComparisonOut> {
-  const member = await resolveRankingMember(db, input.ledgerPartyId, actor);
+  const member = await resolveRankingMember(db, input.ledgerPartyId, actor, {
+    membersOnly: false,
+  });
   const existing = await findByIdempotencyKey(
     db,
     member.id,
@@ -315,7 +321,9 @@ export async function undoRankingComparison(
   actor: RankingActor,
   now: Date = new Date(),
 ): Promise<RankingComparisonOut> {
-  const member = await resolveRankingMember(db, input.ledgerPartyId, actor);
+  const member = await resolveRankingMember(db, input.ledgerPartyId, actor, {
+    membersOnly: false,
+  });
   let target: ComparisonRow | undefined;
   if (input.comparisonId) {
     [target] = await repositoryQueries(db)

@@ -450,6 +450,7 @@ export const plotSparklinesInputSchema = z
     const exactCategoryAllowedFilters = new Set([
       "beneficiaries",
       "funders",
+      "attributionRole",
       "effectiveHouseholdSplit",
     ]);
     if (

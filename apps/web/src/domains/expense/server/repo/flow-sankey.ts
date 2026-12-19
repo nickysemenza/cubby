@@ -1,4 +1,5 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
   type ExpenseFlowSankeyInput,
   type ExpenseFlowSankeyLink,
@@ -6,7 +7,7 @@ import {
   type ExpenseFlowSankeyOut,
   HOUSEHOLD_PROJECT_SHORTCODE,
 } from "@cubby/schemas/project";
-import { and, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedReadSql } from "~/domains/expense/server/repo/expense-derived-read";
@@ -19,7 +20,7 @@ import {
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, project } from "~/server/db/schema";
+import { expense, ledgerParty, project } from "~/server/db/schema";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 
 import {
@@ -77,16 +78,14 @@ const splitCents = (cents: bigint, weights: readonly bigint[]) => {
 };
 
 /**
- * Split one Expense's complete set of shares across its parties using
- * Proportional Floor + Residual Interval Overlap — mathematically identical
- * to `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`:
- *   - Every share sums to its original `shares[j]` cents.
- *   - Every party sums to its exact whole-expense largest-remainder total.
- *   - Every cell preserves the expense sign (never manufactures opposite-sign cents).
+ * Apportion one Expense's shares given precomputed non-negative per-party
+ * absolute totals whose sum equals `|sum(shares)|`, using Proportional Floor +
+ * Residual Interval Overlap — mathematically identical to
+ * `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`.
  */
-export const apportionSharesAcrossParties = (
+const apportionSharesWithPartyTotals = (
   shares: readonly bigint[],
-  weights: readonly bigint[],
+  absPartyTotals: readonly bigint[],
 ): bigint[][] => {
   const total = shares.reduce((sum, cents) => sum + cents, 0n);
   const sign = total < 0n ? -1n : 1n;
@@ -98,9 +97,8 @@ export const apportionSharesAcrossParties = (
     );
   const absTotal = total * sign;
   if (absTotal === 0n) {
-    return shares.map(() => weights.map(() => 0n));
+    return shares.map(() => absPartyTotals.map(() => 0n));
   }
-  const absPartyTotals = splitCents(absTotal, weights);
   const absShares = shares.map((cents) => cents * sign);
   const bases = absShares.map((s) =>
     absPartyTotals.map((p) => (s * p) / absTotal),
@@ -135,6 +133,91 @@ export const apportionSharesAcrossParties = (
       return (bases[j]![i]! + extra) * sign;
     }),
   );
+};
+
+/**
+ * Allocate whole-expense cents across raw recorded parties first, then (when
+ * `effectiveMembers` is non-empty) redistribute only Household's awarded cents
+ * evenly across active members in shortcode order. Guarantees toggling
+ * effective Household split never changes any guest or visible-household total.
+ */
+export const allocateExpensePartyTotals = <
+  T extends { key: string; label: string; kind: string | null; weight: bigint },
+>(
+  absTotal: bigint,
+  rawParties: readonly T[],
+  effectiveMembers: readonly { key: string; label: string }[],
+): Array<{
+  key: string;
+  label: string;
+  kind: string | null;
+  absCents: bigint;
+}> => {
+  const rawTotals = splitCents(
+    absTotal,
+    rawParties.map((party) => party.weight),
+  );
+  if (effectiveMembers.length === 0) {
+    return rawParties.map((party, index) => ({
+      key: party.key,
+      label: party.label,
+      kind: party.kind,
+      absCents: rawTotals[index] ?? 0n,
+    }));
+  }
+  const memberOnes = effectiveMembers.map(() => 1n);
+  const merged = new Map<
+    string,
+    { key: string; label: string; kind: string | null; absCents: bigint }
+  >();
+  const add = (
+    key: string,
+    label: string,
+    kind: string | null,
+    absCents: bigint,
+  ) => {
+    const existing = merged.get(key);
+    if (existing) {
+      existing.absCents += absCents;
+      return;
+    }
+    merged.set(key, { key, label, kind, absCents });
+  };
+  rawParties.forEach((party, index) => {
+    const cents = rawTotals[index] ?? 0n;
+    if (party.kind === ledgerPartyKind.enum.household) {
+      const memberShares = splitCents(cents, memberOnes);
+      effectiveMembers.forEach((member, memberIndex) => {
+        add(
+          member.key,
+          member.label,
+          ledgerPartyKind.enum.member,
+          memberShares[memberIndex] ?? 0n,
+        );
+      });
+      return;
+    }
+    add(party.key, party.label, party.kind, cents);
+  });
+  return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
+};
+
+/**
+ * Split one Expense's complete set of shares across its parties using
+ * Proportional Floor + Residual Interval Overlap — mathematically identical
+ * to `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`:
+ *   - Every share sums to its original `shares[j]` cents.
+ *   - Every party sums to its exact whole-expense largest-remainder total.
+ *   - Every cell preserves the expense sign (never manufactures opposite-sign cents).
+ */
+export const apportionSharesAcrossParties = (
+  shares: readonly bigint[],
+  weights: readonly bigint[],
+): bigint[][] => {
+  const total = shares.reduce((sum, cents) => sum + cents, 0n);
+  const absTotal = total < 0n ? -total : total;
+  const absPartyTotals = splitCents(absTotal, weights);
+  return apportionSharesWithPartyTotals(shares, absPartyTotals);
 };
 
 const dollars = (cents: bigint) => Number(cents) / 100;
@@ -244,6 +327,25 @@ export async function expenseFlowSankey(
   const unattributedLabel =
     attributionRole === "beneficiary" ? "Unattributed" : "Unknown funder";
 
+  const effectiveMembers: Array<{ key: string; label: string }> =
+    effectiveHouseholdSplit && expenseIds.length > 0
+      ? (
+          await unwrapDb(db)
+            .select({
+              key: ledgerParty.shortcode,
+              label: ledgerParty.name,
+            })
+            .from(ledgerParty)
+            .where(
+              and(
+                eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+                notDeleted(ledgerParty),
+              ),
+            )
+            .orderBy(asc(ledgerParty.shortcode))
+        ).map((member) => ({ key: member.key, label: member.label }))
+      : [];
+
   const fundersByExpense = new Map<string, Funder[]>();
   if (expenseIds.length > 0) {
     const scope = { expenseIds, includeFuture: true };
@@ -254,7 +356,6 @@ export async function expenseFlowSankey(
       dirty,
       unattributedKey: unattributedSentinel,
       unattributedLabel,
-      effectiveHouseholdSplit,
     });
     const weightRows = await unwrapDb(db).execute<{
       expenseId: string;
@@ -325,14 +426,22 @@ export async function expenseFlowSankey(
     const funders = (fundersByExpense.get(expenseId) ?? []).filter(
       (funder) => funder.weight > 0n,
     );
-    const split = funders.length > 0 ? funders : [unknownFunder];
-    const parts = apportionSharesAcrossParties(
-      expenseShares.map((share) => BigInt(share.cents)),
-      split.map((funder) => funder.weight),
+    const rawSplit = funders.length > 0 ? funders : [unknownFunder];
+    const shareCents = expenseShares.map((share) => BigInt(share.cents));
+    const total = shareCents.reduce((sum, cents) => sum + cents, 0n);
+    const absTotal = total < 0n ? -total : total;
+    const allocatedParties = allocateExpensePartyTotals(
+      absTotal,
+      rawSplit,
+      effectiveMembers,
+    );
+    const parts = apportionSharesWithPartyTotals(
+      shareCents,
+      allocatedParties.map((party) => party.absCents),
     );
     expenseShares.forEach((share, shareIndex) => {
       if (!share.inScope) return;
-      split.forEach((funderOf, funderIndex) => {
+      allocatedParties.forEach((funderOf, funderIndex) => {
         if (funderOf.kind === "guest") return;
         if (!partyAllowed(funderOf.key)) return;
         const part = parts[shareIndex]?.[funderIndex] ?? 0n;

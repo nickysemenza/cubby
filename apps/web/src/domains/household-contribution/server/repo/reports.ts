@@ -72,15 +72,18 @@ type PartyDirectory = {
 async function loadPartyDirectory(
   db: Database | DrizzleTransaction,
 ): Promise<PartyDirectory> {
+  // Include soft-deleted guests in `guestPartyIds` so retained attributions or
+  // transfers referencing a deleted guest remain excluded rather than falling
+  // back into unattributed totals or counterparty lookups.
   const rows = await unwrapDb(db)
     .select({
       id: ledgerParty.id,
       shortcode: ledgerParty.shortcode,
       name: ledgerParty.name,
       kind: ledgerParty.kind,
+      deletedAt: ledgerParty.deletedAt,
     })
-    .from(ledgerParty)
-    .where(notDeleted(ledgerParty));
+    .from(ledgerParty);
 
   const parties = new Map<LedgerPartyId, Party>();
   const guestPartyIds = new Set<LedgerPartyId>();
@@ -89,6 +92,7 @@ async function loadPartyDirectory(
       guestPartyIds.add(row.id);
       continue;
     }
+    if (row.deletedAt !== null) continue;
     parties.set(row.id, {
       id: parseShortcodeFor("ledgerParty", row.shortcode),
       name: row.name,

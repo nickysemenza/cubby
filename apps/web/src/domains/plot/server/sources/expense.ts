@@ -23,6 +23,7 @@ import {
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
 import {
+  activeHouseholdMembersSql,
   buildExpenseContributionWeightsSql,
   checkDirtyExpenseContributions,
   hasGuestExpenseAttribution,
@@ -143,7 +144,6 @@ export async function prepareExpenseAttribution(params: {
           dirty,
           unattributedKey: UNATTRIBUTED_BENEFICIARY_BUCKET,
           unattributedLabel: "Unattributed",
-          effectiveHouseholdSplit,
         })
       : undefined,
     funderWeightsSql: needFunder
@@ -153,7 +153,6 @@ export async function prepareExpenseAttribution(params: {
           dirty,
           unattributedKey: UNATTRIBUTED_FUNDER_BUCKET,
           unattributedLabel: "Unknown funder",
-          effectiveHouseholdSplit,
         })
       : undefined,
   };
@@ -190,6 +189,71 @@ export function expenseAllocationRelationWithAttribution(
   if (!attribution) {
     return prepared.allocations;
   }
+
+  const householdKind = ledgerPartyKind.enum.household;
+  const memberKind = ledgerPartyKind.enum.member;
+  const effectiveMembersCte = attribution.effectiveHouseholdSplit
+    ? sql`effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),`
+    : sql``;
+
+  // Redistribute only Household's already-allocated `_abs_party_cents` across
+  // active members so toggling `effectiveHouseholdSplit` never changes any
+  // guest or total visible-household cent rounding.
+  const wrapEffectivePartyAlloc = (
+    rawAlias: string,
+    finalAlias: string,
+    rawSelectSql: SQL,
+  ): SQL =>
+    attribution.effectiveHouseholdSplit
+      ? sql`
+        ${sql.raw(rawAlias)} AS (${rawSelectSql}),
+        ${sql.raw(finalAlias)} AS (
+          SELECT
+            "expenseId",
+            max(_exp_total) AS _exp_total,
+            bool_or(_exp_unpriced) AS _exp_unpriced,
+            _party_key,
+            min(_party_label) AS _party_label,
+            min(_party_kind) AS _party_kind,
+            CASE
+              WHEN bool_or(_exp_unpriced) THEN NULL::bigint
+              ELSE sum(_abs_party_cents)::bigint
+            END AS _abs_party_cents
+          FROM (
+            SELECT
+              a."expenseId",
+              a._exp_total,
+              a._exp_unpriced,
+              a._party_key,
+              a._party_label,
+              a._party_kind,
+              a._abs_party_cents
+            FROM ${sql.raw(rawAlias)} a
+            WHERE a._party_kind IS DISTINCT FROM ${householdKind}
+               OR NOT EXISTS (SELECT 1 FROM effective_members)
+            UNION ALL
+            SELECT
+              a."expenseId",
+              a._exp_total,
+              a._exp_unpriced,
+              em._member_key AS _party_key,
+              em._member_label AS _party_label,
+              ${memberKind}::text AS _party_kind,
+              CASE
+                WHEN a._abs_party_cents IS NULL THEN NULL::bigint
+                ELSE (
+                  (a._abs_party_cents / em._member_count)
+                  + CASE WHEN em._member_rank <= (a._abs_party_cents % em._member_count) THEN 1 ELSE 0 END
+                )::bigint
+              END AS _abs_party_cents
+            FROM ${sql.raw(rawAlias)} a
+            CROSS JOIN effective_members em
+            WHERE a._party_kind = ${householdKind}
+          ) expanded
+          GROUP BY "expenseId", _party_key
+        )
+      `
+      : sql`${sql.raw(finalAlias)} AS (${rawSelectSql})`;
 
   const stage1 = attribution.needBeneficiary
     ? sql`
@@ -228,7 +292,10 @@ export function expenseAllocationRelationWithAttribution(
           END AS _p_rem
         FROM b_party_seed ps
       ),
-      b_party_alloc AS (
+      ${wrapEffectivePartyAlloc(
+        "b_party_alloc_raw",
+        "b_party_alloc",
+        sql`
         SELECT
           pb."expenseId",
           pb._exp_total,
@@ -251,7 +318,8 @@ export function expenseAllocationRelationWithAttribution(
             ) AS _p_rank
           FROM b_party_based b
         ) pb
-      ),
+      `,
+      )},
       b_cells AS (
         SELECT
           s.*,
@@ -416,7 +484,10 @@ export function expenseAllocationRelationWithAttribution(
           END AS _p_rem
         FROM f_party_seed ps
       ),
-      f_party_alloc AS (
+      ${wrapEffectivePartyAlloc(
+        "f_party_alloc_raw",
+        "f_party_alloc",
+        sql`
         SELECT
           pb."expenseId",
           pb._exp_total,
@@ -439,7 +510,8 @@ export function expenseAllocationRelationWithAttribution(
             ) AS _p_rank
           FROM f_party_based b
         ) pb
-      ),
+      `,
+      )},
       f_cells AS (
         SELECT
           s.*,
@@ -596,7 +668,7 @@ export function expenseAllocationRelationWithAttribution(
       : sql``;
 
   return sql`(
-    WITH base_shares AS (
+    WITH ${effectiveMembersCte} base_shares AS (
       SELECT
         row_number() OVER (
           PARTITION BY allocation."expenseId"
@@ -1473,10 +1545,70 @@ export async function readExactCategorySparklineBuckets(
   const selectedParties = attribution.needFunder
     ? attribution.funders
     : attribution.beneficiaries;
+  const guestKind = ledgerPartyKind.enum.guest;
+  const householdKind = ledgerPartyKind.enum.household;
+  const memberKind = ledgerPartyKind.enum.member;
   const partyFilter =
     selectedParties && selectedParties.length > 0
-      ? sql`WHERE a.party_key = ANY(${textArrayParam(selectedParties)})`
-      : sql``;
+      ? sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind} AND a.party_key = ANY(${textArrayParam(selectedParties)})`
+      : sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind}`;
+
+  const effectiveAllocCtes = attribution.effectiveHouseholdSplit
+    ? sql`
+    effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),
+    allocated AS (
+      SELECT
+        category_key,
+        bucket_day,
+        party_key,
+        min(party_kind) AS party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * sum(abs_party_cents)
+        )::bigint AS attributed_cents
+      FROM (
+        SELECT
+          r.expense_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          r.party_key,
+          r.party_kind,
+          r.abs_party_cents
+        FROM raw_allocated r
+        WHERE r.party_kind IS DISTINCT FROM ${householdKind}
+           OR NOT EXISTS (SELECT 1 FROM effective_members)
+        UNION ALL
+        SELECT
+          r.expense_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          em._member_key AS party_key,
+          ${memberKind}::text AS party_kind,
+          (
+            (r.abs_party_cents / em._member_count)
+            + CASE WHEN em._member_rank <= (r.abs_party_cents % em._member_count) THEN 1 ELSE 0 END
+          )::bigint AS abs_party_cents
+        FROM raw_allocated r
+        CROSS JOIN effective_members em
+        WHERE r.party_kind = ${householdKind}
+      ) expanded
+      GROUP BY expense_id, category_key, bucket_day, cost_cents, party_key
+    )`
+    : sql`
+    allocated AS (
+      SELECT
+        category_key,
+        bucket_day,
+        party_key,
+        party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * abs_party_cents
+        )::bigint AS attributed_cents
+      FROM raw_allocated
+    )`;
 
   const rows = await unwrapDb(db).execute<{
     key: string;
@@ -1509,6 +1641,7 @@ export async function readExactCategorySparklineBuckets(
         m.bucket_day,
         m.cost_cents,
         coalesce(w."partyKey", ${unattributedKey}) AS party_key,
+        w."partyKind" AS party_kind,
         coalesce(w.weight::numeric, 1::numeric) AS weight,
         sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY m.expense_id) AS total_weight
       FROM matched m
@@ -1521,15 +1654,15 @@ export async function readExactCategorySparklineBuckets(
         mod(abs(s.cost_cents)::numeric * s.weight, s.total_weight) AS rem
       FROM seeded s
     ),
-    allocated AS (
+    raw_allocated AS (
       SELECT
+        b.expense_id,
         b.category_key,
         b.bucket_day,
+        b.cost_cents,
         b.party_key,
-        (
-          CASE WHEN b.cost_cents < 0 THEN -1 ELSE 1 END
-          * (b.base_cents + CASE WHEN b.r <= abs(b.cost_cents) - b.assigned THEN 1 ELSE 0 END)
-        )::bigint AS attributed_cents
+        b.party_kind,
+        (b.base_cents + CASE WHEN b.r <= abs(b.cost_cents) - b.assigned THEN 1 ELSE 0 END)::bigint AS abs_party_cents
       FROM (
         SELECT
           based.*,
@@ -1540,7 +1673,8 @@ export async function readExactCategorySparklineBuckets(
           ) AS r
         FROM based
       ) b
-    )
+    ),
+    ${effectiveAllocCtes}
     SELECT
       a.category_key AS key,
       a.bucket_day AS day,

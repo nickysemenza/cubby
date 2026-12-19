@@ -166,13 +166,20 @@ async function loadEntertainmentSpendingData(args: {
   queryDb: OutingsQueryDb;
   concurrency: number;
   dataset: OutingsAnalyticsDataset;
+  guestPartyIds: ReadonlySet<LedgerPartyId>;
   loadAllOutings: () => Promise<OutingsAnalyticsDataset["outings"]>;
   loadPlacesByIds: (
     placeIds: readonly PlaceId[],
   ) => Promise<OutingsAnalyticsDataset["places"]>;
 }) {
-  const { queryDb, concurrency, dataset, loadAllOutings, loadPlacesByIds } =
-    args;
+  const {
+    queryDb,
+    concurrency,
+    dataset,
+    guestPartyIds,
+    loadAllOutings,
+    loadPlacesByIds,
+  } = args;
   const outingRows = await loadAllOutings();
   const outingIds: OutingId[] = outingRows.map((o) => o.id);
   const projectIds: ProjectId[] = [
@@ -486,7 +493,7 @@ async function loadEntertainmentSpendingData(args: {
 
   dataset.entertainmentExpenses = entertainmentExpenseRows
     .filter((row) => row.costMinor !== null)
-    .map((row): RawEntertainmentExpense => {
+    .flatMap((row): RawEntertainmentExpense[] => {
       const baseCents = row.costMinor!;
       const adjustmentCents =
         row.economicRole !== expenseEconomicRoleSchema.enum.reimbursement &&
@@ -501,6 +508,7 @@ async function loadEntertainmentSpendingData(args: {
         explicit && explicit.length > 0
           ? explicit
           : contribsByExpense.get(row.id);
+      let householdCostCents = totalCents;
       if (beneficiaries && beneficiaries.length > 0) {
         const ordered = beneficiaries.toSorted((a, b) =>
           compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
@@ -509,14 +517,23 @@ async function loadEntertainmentSpendingData(args: {
           totalCents,
           ordered.map((e) => BigInt(e.weight)),
         );
+        let guestCents = 0n;
+        let hasNonGuestBeneficiary = false;
         ordered.forEach((entry, idx) => {
+          const share = splits[idx] ?? 0n;
+          if (entry.ledgerPartyId && guestPartyIds.has(entry.ledgerPartyId)) {
+            guestCents += share;
+            return;
+          }
+          hasNonGuestBeneficiary = true;
           if (!entry.ledgerPartyId) return;
           shareMap.set(
             entry.ledgerPartyId,
-            (shareMap.get(entry.ledgerPartyId) ?? 0) +
-              Number(splits[idx] ?? 0n),
+            (shareMap.get(entry.ledgerPartyId) ?? 0) + Number(share),
           );
         });
+        if (!hasNonGuestBeneficiary) return [];
+        householdCostCents = totalCents - guestCents;
       }
 
       const proj = row.projectId ? projectById.get(row.projectId) : null;
@@ -525,27 +542,29 @@ async function loadEntertainmentSpendingData(args: {
         ? spendingCategoryById.get(row.spendingCategoryId)
         : null;
 
-      return {
-        id: row.id,
-        shortcode: parseShortcodeFor("expense", row.shortcode),
-        name: row.name,
-        date: row.date,
-        costCents: Number(totalCents),
-        outingId: row.outingId,
-        projectId: row.projectId,
-        projectShortcode: proj
-          ? parseShortcodeFor("project", proj.shortcode)
-          : null,
-        projectName: proj?.name ?? null,
-        purchaseShortcode: purch
-          ? parseShortcodeFor("purchase", purch.shortcode)
-          : null,
-        spendingCategoryShortcode: cat
-          ? parseShortcodeFor("spendingCategory", cat.shortcode)
-          : null,
-        spendingCategoryName: cat?.name ?? null,
-        memberShareCentsByParty: shareMap.size > 0 ? shareMap : undefined,
-      };
+      return [
+        {
+          id: row.id,
+          shortcode: parseShortcodeFor("expense", row.shortcode),
+          name: row.name,
+          date: row.date,
+          costCents: Number(householdCostCents),
+          outingId: row.outingId,
+          projectId: row.projectId,
+          projectShortcode: proj
+            ? parseShortcodeFor("project", proj.shortcode)
+            : null,
+          projectName: proj?.name ?? null,
+          purchaseShortcode: purch
+            ? parseShortcodeFor("purchase", purch.shortcode)
+            : null,
+          spendingCategoryShortcode: cat
+            ? parseShortcodeFor("spendingCategory", cat.shortcode)
+            : null,
+          spendingCategoryName: cat?.name ?? null,
+          memberShareCentsByParty: shareMap.size > 0 ? shareMap : undefined,
+        },
+      ];
     });
 }
 
@@ -790,22 +809,34 @@ export async function executePlotOutings(
   const report: OutingReportId = input.report ?? "year_in_music";
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
 
-  // Step 1: Load live household members first for member validation.
-  const memberRows = await queryDb
+  // Step 1: Load live household members (for validation/display) and all guests
+  // (including soft-deleted guests, so their shares are excluded from spending).
+  const partyRows = await queryDb
     .select({
       id: ledgerParty.id,
       shortcode: ledgerParty.shortcode,
       name: ledgerParty.name,
+      kind: ledgerParty.kind,
+      deletedAt: ledgerParty.deletedAt,
     })
     .from(ledgerParty)
-    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+    .where(inArray(ledgerParty.kind, ["member", "guest"]))
     .orderBy(asc(ledgerParty.name));
 
-  const members: OutingsAnalyticsDataset["members"] = memberRows.map((m) => ({
-    id: m.id,
-    shortcode: parseShortcodeFor("ledgerParty", m.shortcode),
-    name: m.name,
-  }));
+  const members: Array<OutingsAnalyticsDataset["members"][number]> = [];
+  const guestPartyIds = new Set<LedgerPartyId>();
+  for (const p of partyRows) {
+    if (p.kind === "guest") {
+      guestPartyIds.add(p.id);
+      continue;
+    }
+    if (p.deletedAt !== null) continue;
+    members.push({
+      id: p.id,
+      shortcode: parseShortcodeFor("ledgerParty", p.shortcode),
+      name: p.name,
+    });
+  }
   const memberByShortcode = new Map(members.map((m) => [m.shortcode, m]));
 
   // Reject unknown (or household) member filters before running any fact queries.
@@ -1582,6 +1613,7 @@ export async function executePlotOutings(
         queryDb,
         concurrency,
         dataset,
+        guestPartyIds,
         loadAllOutings,
         loadPlacesByIds,
       });

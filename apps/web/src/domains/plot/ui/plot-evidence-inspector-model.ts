@@ -646,7 +646,12 @@ export function describeEvidenceTimeBasis(
   return { label: "Plotted period" };
 }
 
-/** Find the originating `PlotSeriesRequest["filters"]` matching a series `requestId`. */
+/**
+ * Find the originating `PlotSeriesRequest["filters"]` matching a series
+ * `requestId`, preserving `attributionRole: "funder"` when a funder-grouped
+ * request has no explicit party filter so rollup/intermediate drills do not
+ * fall back to beneficiary accounting.
+ */
 export function findRequestFiltersForSeries(
   requests: readonly PlotSeriesRequest[] | undefined,
   requestId: string,
@@ -655,7 +660,24 @@ export function findRequestFiltersForSeries(
   const match = requests.find(
     (req, index) => (req.seriesKey ?? `s${index}`) === requestId,
   );
-  return match?.filters;
+  if (!match) return undefined;
+  const reqDimensions =
+    match.dimensions && match.dimensions.length > 0
+      ? match.dimensions
+      : match.groupBy
+        ? [match.groupBy]
+        : [];
+  const funderOnlyRequest =
+    reqDimensions.includes("funder") &&
+    !reqDimensions.includes("beneficiary") &&
+    !match.filters?.beneficiaries?.length &&
+    !match.filters?.funders?.length &&
+    !match.filters?.attributionRole;
+  if (!funderOnlyRequest) return match.filters;
+  return {
+    ...match.filters,
+    attributionRole: "funder",
+  };
 }
 
 /**
@@ -889,6 +911,16 @@ export function inferExpenseRowsFilters(
     if (byId.get("future") !== false) {
       candidate.includeFuture = true;
     }
+  }
+
+  const hasFunderSibling = sameRequest?.some((s) =>
+    s.path?.some((seg) => seg.dimension === "funder"),
+  );
+  const hasBeneficiarySibling = sameRequest?.some((s) =>
+    s.path?.some((seg) => seg.dimension === "beneficiary"),
+  );
+  if (hasFunderSibling && !hasBeneficiarySibling) {
+    candidate.attributionRole = "funder";
   }
 
   if (Object.keys(candidate).length === 0) return undefined;

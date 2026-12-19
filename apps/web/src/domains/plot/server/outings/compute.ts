@@ -1057,6 +1057,7 @@ export function computePlotOutings(
           dataset,
           input,
           selectedPartyId,
+          memberById,
           memberScopeLabel,
           outingById,
           setById,
@@ -2468,6 +2469,10 @@ function computeTasteOverTime(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberById: ReadonlyMap<
+    LedgerPartyId,
+    OutingsAnalyticsDataset["members"][number]
+  >;
   memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   setById: Map<OutingSetId, RawOutingSet>;
@@ -2484,6 +2489,7 @@ function computeTasteOverTime(args: {
   >();
 
   for (const sa of args.dataset.setAttendances) {
+    if (!args.memberById.has(sa.ledgerPartyId)) continue;
     if (selectedPartyId && sa.ledgerPartyId !== selectedPartyId) continue;
     if (sa.rating === null) continue;
     const s = args.setById.get(sa.outingSetId);
