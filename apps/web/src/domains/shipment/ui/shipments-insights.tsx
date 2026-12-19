@@ -784,15 +784,23 @@ function resolveCarrierDisplayLabel(
   carrierKey: string | null,
   rankedRows: readonly RankedCarrierRow[],
   rows: readonly { carrierId: string | null; carrierName: string }[],
+  options?: {
+    otherExcludedCount?: number;
+    preferGenericOtherLabel?: boolean;
+  },
 ): string | null {
   if (!carrierKey) return null;
   if (isUnknownCarrierKey(carrierKey)) return "Unknown carrier";
   if (isOtherCarrierKey(carrierKey)) {
-    return (
-      rankedRows.find((r) => r.key === carrierKey)?.label ??
-      rankedRows.find((r) => isOtherCarrierKey(r.key))?.label ??
-      "Other carriers"
-    );
+    const baseLabel = options?.preferGenericOtherLabel
+      ? "Other carriers"
+      : (rankedRows.find((r) => r.key === carrierKey)?.label ??
+        rankedRows.find((r) => isOtherCarrierKey(r.key))?.label ??
+        "Other carriers");
+    const excludedCount = options?.otherExcludedCount ?? 0;
+    return excludedCount > 0
+      ? `${baseLabel} (excluding ${formatCount(excludedCount)} top named)`
+      : baseLabel;
   }
   return (
     rankedRows.find((r) => r.key === carrierKey)?.label ??
@@ -805,6 +813,9 @@ function parseSearchState(search: ShipmentsInsightsSearch) {
   const timingView: ShipmentTimingViewId = search.view ?? "order";
   const breakdownMode: BreakdownDisplayMode = search.breakdown ?? "amount";
   const appliedCarrier = search.carrier ?? null;
+  const explicitExcludeCarriers = isOtherCarrierKey(appliedCarrier)
+    ? search.excludeCarriers
+    : undefined;
   const appliedDeliveryRange =
     search.deliveryFrom && search.deliveryTo
       ? { from: search.deliveryFrom, to: search.deliveryTo }
@@ -822,6 +833,7 @@ function parseSearchState(search: ShipmentsInsightsSearch) {
     timingView,
     breakdownMode,
     appliedCarrier,
+    explicitExcludeCarriers,
     appliedDeliveryRange,
     appliedActivityRange,
     exclusionFilter,
@@ -874,6 +886,7 @@ function mergeHighlightIntoSearch(params: {
   prev: ShipmentsInsightsSearch;
   highlightedCarrier: string | null;
   canApplyOtherCarrier: boolean;
+  highlightedOtherExcludeCarriers: readonly string[];
   highlightedBucket: HighlightedBucket | null;
   deliveryBounds: { from: string; to: string };
   activityBounds: { from: string; to: string };
@@ -882,12 +895,18 @@ function mergeHighlightIntoSearch(params: {
   if (params.highlightedCarrier) {
     if (isUnknownCarrierKey(params.highlightedCarrier)) {
       next.carrier = UNKNOWN_CARRIER_KEY;
+      next.excludeCarriers = undefined;
     } else if (isOtherCarrierKey(params.highlightedCarrier)) {
       if (params.canApplyOtherCarrier) {
         next.carrier = OTHER_CARRIER_KEY;
+        next.excludeCarriers =
+          params.highlightedOtherExcludeCarriers.length > 0
+            ? [...params.highlightedOtherExcludeCarriers]
+            : undefined;
       }
     } else {
       next.carrier = params.highlightedCarrier;
+      next.excludeCarriers = undefined;
     }
   }
   if (params.highlightedBucket?.dateBasis === "delivery") {
@@ -901,6 +920,8 @@ function mergeHighlightIntoSearch(params: {
     if (clamped) {
       next.deliveryFrom = clamped.start;
       next.deliveryTo = clamped.end;
+      // Delivery range changed: prior carrier exclusions are stale for the new cohort.
+      next.excludeCarriers = undefined;
     }
   } else if (params.highlightedBucket?.dateBasis === "activity") {
     const clamped = clampDateRangeToBounds(
@@ -1009,6 +1030,7 @@ export function ShipmentsInsights({
         ...prev,
         from: nextWindow.from,
         to: nextWindow.to,
+        excludeCarriers: undefined,
         deliveryFrom: undefined,
         deliveryTo: undefined,
         activityFrom: undefined,
@@ -1024,6 +1046,7 @@ export function ShipmentsInsights({
     timingView,
     breakdownMode,
     appliedCarrier,
+    explicitExcludeCarriers,
     appliedDeliveryRange,
     appliedActivityRange,
     exclusionFilter,
@@ -1251,6 +1274,7 @@ export function ShipmentsInsights({
   const otherComplement = resolveOtherComplementState({
     appliedCarrier,
     excludeCarriers: otherExcludeCarriers,
+    explicitExcludeCarriers,
     timingSettled: Boolean(matchedTimingData && !timingQuery.isPlaceholderData),
     volumeSettled: Boolean(
       carrierVolumeQuery.data && !carrierVolumeQuery.isPlaceholderData,
@@ -1352,6 +1376,13 @@ export function ShipmentsInsights({
     appliedCarrier,
     rankedCarriers.rows,
     resolvedRows,
+    {
+      otherExcludedCount:
+        otherComplement.status === "proven"
+          ? otherComplement.excludeCarriers.length
+          : undefined,
+      preferGenericOtherLabel: explicitExcludeCarriers !== undefined,
+    },
   );
 
   const highlightCompatibility = useMemo(
@@ -1381,6 +1412,7 @@ export function ShipmentsInsights({
         prev,
         highlightedCarrier,
         canApplyOtherCarrier: otherExcludeCarriers.length > 0,
+        highlightedOtherExcludeCarriers: otherExcludeCarriers,
         highlightedBucket,
         deliveryBounds: {
           from: displayedDeliveryFrom,
@@ -1399,6 +1431,7 @@ export function ShipmentsInsights({
     commitSearch((prev) => ({
       ...prev,
       carrier: undefined,
+      excludeCarriers: undefined,
       deliveryFrom: undefined,
       deliveryTo: undefined,
       activityFrom: undefined,
@@ -1552,11 +1585,17 @@ export function ShipmentsInsights({
             appliedActivityRange={clampedAppliedActivityRange}
             exclusionFilter={exclusionFilter}
             onClearCarrier={() =>
-              commitSearch((prev) => ({ ...prev, carrier: undefined, page: 1 }))
+              commitSearch((prev) => ({
+                ...prev,
+                carrier: undefined,
+                excludeCarriers: undefined,
+                page: 1,
+              }))
             }
             onClearDelivery={() =>
               commitSearch((prev) => ({
                 ...prev,
+                excludeCarriers: undefined,
                 deliveryFrom: undefined,
                 deliveryTo: undefined,
                 page: 1,
@@ -1602,6 +1641,7 @@ export function ShipmentsInsights({
               commitSearch((prev) => ({
                 ...prev,
                 view: nextView,
+                excludeCarriers: undefined,
                 exclusion: undefined,
                 page: 1,
               }))
@@ -1736,6 +1776,7 @@ export function ShipmentsInsights({
               commitSearch((prev) => ({
                 ...prev,
                 carrier: undefined,
+                excludeCarriers: undefined,
                 page: 1,
               }))
             }

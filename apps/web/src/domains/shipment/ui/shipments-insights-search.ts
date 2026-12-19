@@ -7,6 +7,44 @@ import type { BreakdownDisplayMode } from "~/domains/plot/ui/plot-canvas";
 import { ALL_TIME_SEARCH_VALUE } from "~/domains/plot/ui/plot-window";
 
 const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_EXCLUDE_CARRIERS = 20;
+
+/**
+ * Validate and deduplicate an `excludeCarriers` list (comma-separated string or
+ * string array) into canonical vendor shortcodes. Fails closed (returns
+ * `undefined`) if any entry is invalid or exceeds the server cap, avoiding
+ * partial filtering that would silently broaden an `Other` cohort.
+ */
+export function normalizeValidatedExcludeCarriers(
+  raw: unknown,
+): string[] | undefined {
+  if (raw === undefined) return undefined;
+  let items: readonly string[];
+  if (typeof raw === "string") {
+    if (raw.length === 0) return undefined;
+    items = raw.split(",");
+  } else if (Array.isArray(raw)) {
+    if (raw.length === 0) return undefined;
+    if (!raw.every((entry): entry is string => typeof entry === "string")) {
+      return undefined;
+    }
+    items = raw;
+  } else {
+    return undefined;
+  }
+
+  if (items.length > MAX_EXCLUDE_CARRIERS) return undefined;
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!vendorShortcode.safeParse(item).success) return undefined;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    deduped.push(item);
+  }
+  return deduped.length > 0 ? deduped : undefined;
+}
 
 const EXCLUSION_REASONS = [
   "missing_purchase_link",
@@ -65,6 +103,12 @@ const optionalCarrier = z
   .optional()
   .catch(undefined);
 
+const optionalExcludeCarriers = z
+  .unknown()
+  .transform((value) => normalizeValidatedExcludeCarriers(value))
+  .optional()
+  .catch(undefined);
+
 export const shipmentsInsightsSearchSchema = z.object({
   from: optionalWindowFrom,
   to: optionalPlainDate,
@@ -85,6 +129,7 @@ export const shipmentsInsightsSearchSchema = z.object({
     .optional()
     .catch(undefined),
   carrier: optionalCarrier,
+  excludeCarriers: optionalExcludeCarriers,
   deliveryFrom: optionalPlainDate,
   deliveryTo: optionalPlainDate,
   activityFrom: optionalPlainDate,
@@ -154,6 +199,14 @@ export function compactShipmentsInsightsSearch(
     next.carrier =
       search.carrier === FILTER_NONE ? "__unknown_carrier__" : search.carrier;
   }
+  if (next.carrier === "__other__" && search.excludeCarriers !== undefined) {
+    const validatedExcluded = normalizeValidatedExcludeCarriers(
+      search.excludeCarriers,
+    );
+    if (validatedExcluded) {
+      next.excludeCarriers = validatedExcluded;
+    }
+  }
 
   if (
     search.deliveryFrom &&
@@ -197,7 +250,9 @@ export function buildShipmentsInsightsUrl(
   const compact = compactShipmentsInsightsSearch(search);
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(compact)) {
-    if (value !== undefined) params.set(key, String(value));
+    if (value !== undefined) {
+      params.set(key, Array.isArray(value) ? value.join(",") : String(value));
+    }
   }
   const qs = params.toString();
   return qs ? `${pathname}?${qs}` : pathname;

@@ -21,6 +21,10 @@ import {
   UNKNOWN_CARRIER_KEY,
 } from "./shipment-timing-model";
 import { ShipmentsInsights } from "./shipments-insights";
+import {
+  parseShipmentsInsightsSearch,
+  type ShipmentsInsightsSearch,
+} from "./shipments-insights-search";
 
 function buildSyntheticRowsOutput(
   input: PlotShipmentRowsInput,
@@ -549,5 +553,257 @@ describe("ShipmentsInsights Other complement proof", () => {
     });
     expect(rowRequests).toHaveLength(0);
     expect(screen.queryByRole("link", { name: /Open in Explore/i })).toBeNull();
+  });
+
+  it("preserves exact top-7-of-8 Other membership across Explore return and reload without excluding the 8th carrier", async () => {
+    const eightCarriers = Array.from({ length: 8 }, (_, idx) => ({
+      key: testShortcode("vendor", `VND-C${idx + 1}`),
+      label: `Carrier ${idx + 1}`,
+    }));
+    const top7Keys = eightCarriers.slice(0, 7).map((c) => c.key);
+    const eighthCarrier = eightCarriers[7]!;
+
+    const exploreRowsInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "order",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7Keys,
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        // Exact-pivot queries return all 8 named carriers with no Other row.
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(
+            input as PlotQueryInput,
+            eightCarriers,
+          ),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        const typed = input as PlotShipmentRowsInput;
+        rowRequests.push(typed);
+        const excluded = new Set(typed.excludeCarriers ?? []);
+        const eighthExcluded = excluded.has(eighthCarrier.key);
+        const base = buildSyntheticRowsOutput(typed);
+        if (eighthExcluded) {
+          return {
+            ok: true,
+            data: {
+              ...base,
+              totalCohort: 0,
+              eligibleCount: 0,
+              excludedCount: 0,
+              filteredTotal: 0,
+              rows: [],
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            ...base,
+            rows: base.rows.map((r) => ({
+              ...r,
+              shipmentName: "Synthetic Parcel 8",
+              carrierId: eighthCarrier.key,
+              carrierName: eighthCarrier.label,
+            })),
+          },
+        };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    const Wrapper = harness.wrapper;
+    const exploreView = render(
+      <Wrapper>
+        <ShipmentExploreEvidence
+          encoded={encodeShippingRowsInput(exploreRowsInput)!}
+          onChange={() => {}}
+        />
+      </Wrapper>,
+    );
+
+    const returnLink = await screen.findByRole("link", {
+      name: /Open Shipment insights/i,
+    });
+    const returnHref = returnLink.getAttribute("href") ?? "";
+    expect(returnHref).toContain("/shipments/insights?");
+    const reloadedSearch = parseShipmentsInsightsSearch(
+      Object.fromEntries(
+        new URL(returnHref, "https://example.test").searchParams,
+      ),
+    );
+    expect(reloadedSearch).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7Keys,
+    });
+    exploreView.unmount();
+
+    // Simulate reload / direct navigation to the returned Shipment insights URL.
+    rowRequests.length = 0;
+    render(
+      <Wrapper>
+        <ShipmentsInsights search={reloadedSearch} onSearchChange={() => {}} />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Synthetic Parcel 8")).toBeTruthy();
+    });
+    expect(rowRequests.length).toBeGreaterThanOrEqual(1);
+    for (const req of rowRequests) {
+      expect(req.carrier).toBe(OTHER_CARRIER_KEY);
+      expect(req.excludeCarriers).toEqual(top7Keys);
+    }
+    expect(
+      screen.getAllByText(/Carrier: Other carriers \(excluding 7 top named\)/i)
+        .length,
+    ).toBeGreaterThan(0);
+
+    const exploreAgainLink = await screen.findByRole("link", {
+      name: /Open in Explore/i,
+    });
+    const exploreAgainHref = exploreAgainLink.getAttribute("href") ?? "";
+    const shippingRowsParam = new URL(
+      exploreAgainHref,
+      "https://example.test",
+    ).searchParams.get("shippingRows");
+    expect(shippingRowsParam).toBeTruthy();
+    const unwrapped =
+      typeof JSON.parse(shippingRowsParam!) === "string"
+        ? (JSON.parse(shippingRowsParam!) as string)
+        : shippingRowsParam!;
+    const roundTripped = parseShippingRowsParam(unwrapped);
+    expect(roundTripped?.carrier).toBe(OTHER_CARRIER_KEY);
+    expect(roundTripped?.excludeCarriers).toEqual(top7Keys);
+  });
+
+  it("resets stale excludeCarriers when scope changes without silently broadening plot.shipmentRows", async () => {
+    const eightCarriers = Array.from({ length: 8 }, (_, idx) => ({
+      key: testShortcode("vendor", `VND-S${idx + 1}`),
+      label: `Carrier ${idx + 1}`,
+    }));
+    const top7Keys = eightCarriers.slice(0, 7).map((c) => c.key);
+    const newScopeCarriers = [
+      { key: testShortcode("vendor", "VND-N1"), label: "New Carrier 1" },
+      { key: testShortcode("vendor", "VND-N2"), label: "New Carrier 2" },
+    ];
+
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const searchHistory: ShipmentsInsightsSearch[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        const typed = input as PlotQueryInput;
+        const isInitialWindow =
+          typed.dateFrom === "2026-03-01" && typed.dateTo === "2026-03-31";
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(
+            typed,
+            isInitialWindow ? eightCarriers : newScopeCarriers,
+          ),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        const typed = input as PlotShipmentRowsInput;
+        rowRequests.push(typed);
+        return { ok: true, data: buildSyntheticRowsOutput(typed) };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    function StatefulInsights({
+      initialSearch,
+    }: {
+      initialSearch: ShipmentsInsightsSearch;
+    }) {
+      const [search, setSearch] =
+        useState<ShipmentsInsightsSearch>(initialSearch);
+      return (
+        <ShipmentsInsights
+          search={search}
+          onSearchChange={(next) => {
+            searchHistory.push(next);
+            setSearch(next);
+          }}
+        />
+      );
+    }
+
+    const Wrapper = harness.wrapper;
+    render(
+      <Wrapper>
+        <StatefulInsights
+          initialSearch={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: OTHER_CARRIER_KEY,
+            excludeCarriers: top7Keys,
+          }}
+        />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(rowRequests).toHaveLength(1);
+    });
+    expect(rowRequests[0]?.excludeCarriers).toEqual(top7Keys);
+
+    // Change date window (scope change): stale top-7 exclusions must be reset.
+    fireEvent.click(screen.getByRole("button", { name: /^90D$/i }));
+
+    await waitFor(() => {
+      expect(searchHistory.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(searchHistory.at(-1)?.carrier).toBe(OTHER_CARRIER_KEY);
+    expect(searchHistory.at(-1)?.excludeCarriers).toBeUndefined();
+
+    await waitFor(() => {
+      expect(
+        rowRequests.some(
+          (req) =>
+            req.dateFrom !== "2026-03-01" &&
+            req.excludeCarriers?.length === newScopeCarriers.length,
+        ),
+      ).toBe(true);
+    });
+
+    // No plot.shipmentRows request ever ran with empty/missing excludeCarriers
+    // or carried the stale top-7 list into the new window.
+    for (const req of rowRequests) {
+      expect(req.carrier).toBe(OTHER_CARRIER_KEY);
+      expect(req.excludeCarriers?.length).toBeGreaterThan(0);
+    }
+    const newWindowRequests = rowRequests.filter(
+      (req) => req.dateFrom !== "2026-03-01",
+    );
+    expect(newWindowRequests.length).toBeGreaterThanOrEqual(1);
+    for (const req of newWindowRequests) {
+      expect(req.excludeCarriers).toEqual(newScopeCarriers.map((c) => c.key));
+    }
+
+    // Switching timing view also clears explicit excludeCarriers.
+    fireEvent.click(screen.getByRole("button", { name: /Notice → delivery/i }));
+    await waitFor(() => {
+      expect(searchHistory.at(-1)?.view).toBe("notice");
+    });
+    expect(searchHistory.at(-1)?.excludeCarriers).toBeUndefined();
   });
 });

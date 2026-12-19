@@ -32,6 +32,7 @@ import { formatCount, formatPercent } from "~/lib/number-format";
 
 import {
   compactShipmentsInsightsSearch,
+  normalizeValidatedExcludeCarriers,
   type ShipmentsInsightsSearch,
 } from "./shipments-insights-search";
 
@@ -773,6 +774,7 @@ export type OtherComplementResolution =
 export function resolveOtherComplementState(params: {
   appliedCarrier: string | null;
   excludeCarriers: readonly string[];
+  explicitExcludeCarriers?: readonly string[];
   timingSettled: boolean;
   volumeSettled: boolean;
   timingHasOther: boolean;
@@ -781,6 +783,21 @@ export function resolveOtherComplementState(params: {
 }): OtherComplementResolution {
   if (!isOtherCarrierKey(params.appliedCarrier)) {
     return { status: "not_applicable" };
+  }
+
+  if (params.explicitExcludeCarriers !== undefined) {
+    const validated = normalizeValidatedExcludeCarriers(
+      params.explicitExcludeCarriers,
+    );
+    if (validated) {
+      return { status: "proven", excludeCarriers: validated };
+    }
+    return {
+      status: "error",
+      error: new Error(
+        "Cannot prove Other carrier complement from invalid carrier exclusions.",
+      ),
+    };
   }
 
   if (params.timingError) {
@@ -1152,6 +1169,9 @@ export function buildShipmentsInsightsSearchFromRowsInput(
     to: input.dateTo,
     view: input.basis,
     carrier: input.carrier,
+    excludeCarriers: isOtherCarrierKey(input.carrier)
+      ? input.excludeCarriers
+      : undefined,
     inclusion: input.inclusion,
     exclusion: input.exclusionReason,
     sortBy: input.sortBy,

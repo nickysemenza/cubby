@@ -559,6 +559,47 @@ describe("shipment-timing-model", () => {
     expect(parseShipmentsInsightsSearch({ carrier: FILTER_NONE })).toEqual({
       carrier: UNKNOWN_CARRIER_KEY,
     });
+
+    const top7 = Array.from({ length: 7 }, (_, i) =>
+      testShortcode("vendor", `VND-T${i + 1}`),
+    );
+    const otherUrl = buildShipmentsInsightsUrl("/shipments/insights", {
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7,
+    });
+    const otherRoundTripped = parseShipmentsInsightsSearch(
+      Object.fromEntries(
+        new URL(otherUrl, "https://example.test").searchParams,
+      ),
+    );
+    expect(otherRoundTripped).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7,
+    });
+
+    // Reject partial/malformed excludeCarriers without silently keeping a subset,
+    // and drop excludeCarriers when carrier is not Other.
+    expect(
+      parseShipmentsInsightsSearch({
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: `${top7[0]},not-a-shortcode`,
+      }),
+    ).toEqual({ carrier: OTHER_CARRIER_KEY });
+    expect(
+      parseShipmentsInsightsSearch({
+        carrier: top7[0],
+        excludeCarriers: top7.slice(1),
+      }),
+    ).toEqual({ carrier: top7[0] });
+    expect(
+      parseShipmentsInsightsSearch({
+        excludeCarriers: top7,
+      }),
+    ).toEqual({});
   });
 
   it("normalizes __none__ (volume) and __unknown_carrier__ (timing) into one unresolved carrier row", () => {
@@ -1219,6 +1260,29 @@ describe("shipment-timing-model", () => {
       sortDir: "asc",
       page: 2,
     });
+
+    const top7 = Array.from({ length: 7 }, (_, i) =>
+      testShortcode("vendor", `VND-TOP${i + 1}`),
+    );
+    const otherTop7Input = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "order",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7,
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+    expect(buildShipmentsInsightsSearchFromRowsInput(otherTop7Input)).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: top7,
+    });
   });
 
   it("resolves Other complement proof states across loading, proven, expected-empty, and error", () => {
@@ -1284,6 +1348,38 @@ describe("shipment-timing-model", () => {
         volumeError: null,
       }),
     ).toEqual({ status: "error", error: timingErr });
+
+    // Explicit exclusions from Explore override exact-pivot ranking (e.g. top 7 of 8)
+    const all8 = Array.from({ length: 8 }, (_, i) =>
+      testShortcode("vendor", `VND-C${i + 1}`),
+    );
+    const top7 = all8.slice(0, 7);
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: all8,
+        explicitExcludeCarriers: top7,
+        timingSettled: true,
+        volumeSettled: true,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "proven", excludeCarriers: top7 });
+
+    // Invalid explicit exclusions fail closed rather than silently broadening
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: all8,
+        explicitExcludeCarriers: [top7[0]!, "not-a-shortcode"],
+        timingSettled: true,
+        volumeSettled: true,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }).status,
+    ).toBe("error");
 
     const emptyOutput = buildEmptyShipmentRowsOutput({
       dateFrom: "2026-04-01",
