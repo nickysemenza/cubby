@@ -254,11 +254,21 @@ recovery when Code Mode is unavailable.
      linked call above instead of recording twice. Otherwise record through
      `shipments.record` with the read's EML- `id`, checksum and
      `purchaseId: null` unless already linked, then resolve the Email.
+     For a complete carrier-only notice with no retained attachments,
+     use `mail_resolve` with `expected` from the read's `state` and
+     `disposition: {kind: "shipment", shipmentId}` naming a recorded parcel.
+     Retained attachments block this route. If no other resolution is
+     proved, leave the Email unresolved and name the attachment review.
+
      Here is one packet for the inner `shipments` array. Replace the
      example with the original's actual facts. The outer event describes
      the Email. The observation describes the parcel. Use the printed
      event date when stated, otherwise the notification date with
-     `notification_received`. A delivery estimate stays an estimate.
+     `notification_received`. Record a forecast separately, even when it
+     is the only observation. “Expected today” uses the notification day.
+     Only a forecast uses `estimateBounds`, `kind: "delivered"` and
+     `timeBasis: "estimate"` together. Date it at `until` or, if absent,
+     `from`. This never confirms delivery.
 
      ```json
      {
@@ -277,6 +287,18 @@ recovery when Code Mode is unavailable.
            "time": { "kind": "date", "value": "2026-01-14" },
            "timeBasis": "stated_event",
            "rawStatus": "In transit",
+           "location": null,
+           "carrierId": null,
+           "carrierName": "Example Express",
+           "trackingNumber": "EXAMPLE-42"
+         },
+         {
+           "sourceEventKey": null,
+           "kind": "delivered",
+           "time": { "kind": "date", "value": "2026-01-15" },
+           "timeBasis": "estimate",
+           "estimateBounds": { "from": "2026-01-15", "until": "2026-01-15" },
+           "rawStatus": "Expected January 15",
            "location": null,
            "carrierId": null,
            "carrierName": "Example Express",

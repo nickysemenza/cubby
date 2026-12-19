@@ -2245,6 +2245,34 @@ describe("public mail tool", () => {
       return { party, mail, attachment, originals, reads, input, bytes };
     }
 
+    it("explains why retained attachments prevent standalone shipment settlement", async () => {
+      const { mail } = await fixture();
+      const session = {
+        ...ctx.actor,
+        oauthClientId: "synthetic-session",
+        agentId: "member-session:synthetic-session",
+      };
+      const shipment = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic package",
+      });
+      const ref = { mailboxId, messageId: mail.messageId };
+      const { state } = await readMail(ctx.db, ref, session);
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: mail.rawChecksum,
+            expected: state,
+            _runExecution: { operationId: "session:attachment" },
+            disposition: { kind: "shipment", shipmentId: shipment.shortcode },
+          },
+          session,
+        ),
+      ).rejects.toThrow(/retained attachments/);
+      expect((await readMail(ctx.db, ref, session)).state).toEqual(state);
+    });
+
     it("reads retained Email while another transaction holds a share lock", async () => {
       const { mail } = await fixture();
 
