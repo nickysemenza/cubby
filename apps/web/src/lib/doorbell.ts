@@ -15,6 +15,7 @@ export const doorbellTopic = z.enum([
   "household.changed",
   /** Image-processing work may be claimable; the companion calls `imageProcessing.pull`. */
   "imageProcessing.work",
+  "capture.commands",
 ]);
 export type DoorbellTopic = z.infer<typeof doorbellTopic>;
 
@@ -91,7 +92,8 @@ export type DoorbellGreeting = z.infer<typeof doorbellGreeting>;
  */
 const doorbellReady = z.object({
   type: z.literal("ready"),
-  topic: z.literal("imageProcessing.work"),
+  topic: z.enum(["imageProcessing.work", "capture.commands"]),
+  revision: doorbellRevision.optional(),
 });
 
 export const doorbellFrame = z.discriminatedUnion("type", [

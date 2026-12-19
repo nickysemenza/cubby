@@ -75,6 +75,7 @@ import {
   isExpectedAppError,
 } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
+import { isCaptureExtensionOrigin } from "~/server/http/capture-origin";
 
 import {
   browserBaseLabel,
@@ -88,10 +89,7 @@ import {
   type GrantLookup,
 } from "../repo/grants";
 import { ClipRefusal } from "./clip-handler";
-
-/** Pinned Chrome extension ID (`apps/chrome/manifest.json` `key`). */
-export const PINNED_CHROME_EXTENSION_ORIGIN =
-  "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
+export { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
 export const BROWSER_GRANT_HEADER = "x-cubby-browser-grant";
 const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
@@ -216,12 +214,6 @@ const STATUS_BY_CODE: Record<BrowserCompanionErrorCode, number> = {
   payload_too_large: 413,
 };
 
-function isLoopbackHost(hostname: string): boolean {
-  return (
-    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]"
-  );
-}
-
 /**
  * Only the pinned Cubby Capture Chrome extension or Cubby itself may send
  * credentialed browser capture requests. Loopback dev/test servers additionally
@@ -236,16 +228,9 @@ function isLoopbackHost(hostname: string): boolean {
  */
 function isAllowedCorsOrigin(request: Request, origin: string | null): boolean {
   if (!origin) return false;
-  if (origin === PINNED_CHROME_EXTENSION_ORIGIN) return true;
-  const requestUrl = new URL(request.url);
-  if (origin === requestUrl.origin) return true;
-  if (
-    isLoopbackHost(requestUrl.hostname) &&
-    /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
-  ) {
-    return true;
-  }
-  return false;
+  return (
+    origin === new URL(request.url).origin || isCaptureExtensionOrigin(request)
+  );
 }
 
 /**

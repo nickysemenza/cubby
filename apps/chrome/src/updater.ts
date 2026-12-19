@@ -26,9 +26,30 @@ export type UpdaterStatus = {
 type NativeCmd = "status" | "check" | "activate" | "reset_to_release";
 
 let updateActivating = false;
+const activatingListeners = new Set<(activating: boolean) => void>();
+
 /** True during the brief atomic-swap + reload window so new captures defer cleanly. */
 export function isUpdateActivating(): boolean {
   return updateActivating;
+}
+
+/** Notifies worker subsystems whenever update activation starts or ends. */
+export function onUpdateActivatingChange(
+  listener: (activating: boolean) => void,
+): void {
+  activatingListeners.add(listener);
+}
+
+function setUpdateActivating(next: boolean): void {
+  if (updateActivating === next) return;
+  updateActivating = next;
+  for (const listener of activatingListeners) {
+    try {
+      listener(next);
+    } catch {
+      // A listener failure must not prevent activation cleanup.
+    }
+  }
 }
 
 function callHost(cmd: NativeCmd): Promise<UpdaterStatus | null> {
@@ -140,7 +161,7 @@ export async function tryActivateStagedUpdate(
         };
       }
 
-      updateActivating = true;
+      setUpdateActivating(true);
       try {
         if (isBusy() || (await hasActiveRun())) {
           return { ok: false, deferred: true, message: "Busy." };
@@ -157,7 +178,7 @@ export async function tryActivateStagedUpdate(
         chrome.runtime.reload();
         return { ok: true };
       } finally {
-        updateActivating = false;
+        setUpdateActivating(false);
       }
     },
   );

@@ -4,6 +4,9 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { getAppOrigin, getAuthBindings, withCfEnv } from "~/server/cf-env";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
+import { sessionTokenHash } from "~/server/http/doorbell-session-cache";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import { handleHttpRequest } from "./http";
 import { FORWARD_ID_HEADER, forwardToPlaced } from "./placed";
@@ -589,5 +592,99 @@ describe("Worker event composition", () => {
         fromPartial<Env>({ CF_VERSION_METADATA: version }),
       ),
     ).rejects.toThrow("Unexpected cron trigger");
+  });
+
+  it("routes POST and GET /api/doorbell?topic=capture.commands through the Worker HTTP entry", async () => {
+    const RealResponse = globalThis.Response;
+    class Fake101Response extends RealResponse {
+      constructor(
+        body?: BodyInit | null,
+        init?: ResponseInit & { webSocket?: unknown },
+      ) {
+        if (init?.status === 101) {
+          super(null, {
+            status: 200,
+            ...(init.headers ? { headers: init.headers } : {}),
+          });
+          Object.defineProperties(this, {
+            status: { value: 101 },
+            webSocket: { value: init.webSocket },
+          });
+          return;
+        }
+        super(body, init);
+      }
+    }
+    vi.stubGlobal("Response", Fake101Response);
+    try {
+      const sessions = new DatabaseFreshnessFake();
+      const capture = new DatabaseFreshnessFake();
+      const fakeSocket = { id: "worker-capture-socket" };
+      const captureFetch = vi
+        .spyOn(capture, "fetch")
+        .mockImplementation(
+          async () =>
+            new Fake101Response(null, { status: 101, webSocket: fakeSocket }),
+        );
+      await sessions.putCachedDoorbellSession({
+        userId: "member-a",
+        sessionId: "session-a",
+        tokenHash: await sessionTokenHash("token.signature"),
+        expiresAtMs: null,
+        cachedUntilMs: Date.now() + 60_000,
+      });
+      const namespace = sessions.namespace;
+      vi.spyOn(namespace, "getByName").mockImplementation((name: string) =>
+        name === "capture:member-a" ? capture : sessions,
+      );
+      const env = fromPartial<Env>({
+        CF_VERSION_METADATA: version,
+        HYPERDRIVE: { connectionString: "postgres://unused" },
+        HYPERDRIVE_CACHED: { connectionString: "postgres://unused" },
+        DB_FRESHNESS: namespace,
+      });
+
+      const post = await handleHttpRequest(
+        new Request(
+          "https://fixture.example/api/doorbell?topic=capture.commands",
+          {
+            method: "POST",
+            headers: {
+              origin: PINNED_CHROME_EXTENSION_ORIGIN,
+              cookie: "better-auth.session_token=token.signature",
+            },
+          },
+        ),
+        env,
+        context,
+      );
+      expect(post.status).toBe(200);
+      expect(post.headers.get("cache-control")).toBe("no-store");
+      const { ticket } = (await post.json()) as { ticket: string };
+      const protocol = `cubby.capture.${ticket}`;
+
+      const upgrade = await handleHttpRequest(
+        new Request(
+          "https://fixture.example/api/doorbell?topic=capture.commands",
+          {
+            headers: {
+              origin: PINNED_CHROME_EXTENSION_ORIGIN,
+              upgrade: "websocket",
+              "sec-websocket-protocol": protocol,
+            },
+          },
+        ),
+        env,
+        context,
+      );
+      expect(upgrade.status).toBe(101);
+      expect((upgrade as Response & { webSocket?: unknown }).webSocket).toBe(
+        fakeSocket,
+      );
+      expect(upgrade.headers.get("sec-websocket-protocol")).toBe(protocol);
+      expect(captureFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

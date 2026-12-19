@@ -54,7 +54,9 @@ import {
   browserCompanionGrant,
   browserOrderLocator,
 } from "~/server/db/browser-companion-schema";
+import { notifyCaptureCommands } from "~/server/db/freshness/client";
 import {
+  runAfterCommit,
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
@@ -888,6 +890,7 @@ export async function enqueueBrowserCommand(
       updatedAt: now,
     });
 
+    await runAfterCommit(tx, () => notifyCaptureCommands(loaded.member.userId));
     return {
       status: "queued" as const,
       commandId: input.commandId,

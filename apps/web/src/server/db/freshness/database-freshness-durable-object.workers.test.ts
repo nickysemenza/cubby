@@ -3,8 +3,71 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 
 import { doorbellFrame } from "~/lib/doorbell";
+import {
+  CAPTURE_DOORBELL_TICKET_TTL_MS,
+  captureDoorbellTicketHash,
+  sessionTokenHash,
+} from "~/server/http/doorbell-session-cache";
 
 describe("database notification Durable Object", () => {
+  it("rings only the command owner's socket and catches up a missed command", async () => {
+    const owner = env.DB_FRESHNESS.getByName("capture:" + crypto.randomUUID());
+    const other = env.DB_FRESHNESS.getByName("capture:" + crypto.randomUUID());
+    async function subscribe(since = "") {
+      const response = await owner.fetch(
+        new Request(
+          "https://example.test/api/doorbell?topic=capture.commands&since=" +
+            since,
+          { headers: { Upgrade: "websocket" } },
+        ),
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error("Missing socket");
+      const next = () =>
+        new Promise<string>((resolve) =>
+          socket.addEventListener(
+            "message",
+            (event: MessageEvent) => resolve(String(event.data)),
+            { once: true },
+          ),
+        );
+      const first = next();
+      socket.accept();
+      return {
+        socket,
+        next,
+        greeting: doorbellFrame.parse(JSON.parse(await first)),
+      };
+    }
+    const { socket, next, greeting } = await subscribe();
+    expect(greeting).toMatchObject({
+      type: "ready",
+      topic: "capture.commands",
+    });
+    const pong = next();
+    socket.send("ping");
+    expect(await pong).toBe("pong");
+    await evictDurableObject(owner);
+    const received = next();
+    await other.notifyCaptureCommands();
+    await owner.notifyCaptureCommands();
+    const ring = JSON.parse(await received);
+    expect(ring).toEqual({
+      type: "ring",
+      topic: "capture.commands",
+      revision: expect.any(String),
+    });
+    socket.close();
+    const resumed = await subscribe(ring.revision);
+    expect(resumed.greeting).toEqual({ ...ring, type: "ready" });
+    resumed.socket.close();
+    await owner.notifyCaptureCommands();
+    const missed = await subscribe(ring.revision);
+    expect(missed.greeting.type).toBe("ring");
+    expect(missed.greeting.revision).not.toEqual(ring.revision);
+    missed.socket.close();
+  });
+
   it("rings household.changed over a hibernating socket without a household freshness gate", async () => {
     const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const response = await stub.fetch(
@@ -111,6 +174,94 @@ describe("database notification Durable Object", () => {
     expect(await stub.getCachedDoorbellSession(phone!)).toBeNull();
     await stub.invalidateDoorbellSessions({ userId: "synthetic-member" });
     expect(await stub.getCachedDoorbellSession(laptop!)).toBeNull();
+  });
+
+  it("caps Capture doorbell tickets at 30s, isolates their hash namespace, consumes once and honors revocation", async () => {
+    const stub = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const now = Date.now();
+    const ticketA = crypto.randomUUID();
+    const ticketB = crypto.randomUUID();
+    const ticketC = crypto.randomUUID();
+    const hashA = await captureDoorbellTicketHash(ticketA);
+    const hashB = await captureDoorbellTicketHash(ticketB);
+    const hashC = await captureDoorbellTicketHash(ticketC);
+
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashA,
+      userId: "synthetic-member",
+      sessionId: "session-a",
+      expiresAtMs: null,
+      cachedUntilMs: now + 60 * 60_000,
+    });
+    // Distinct namespace: raw session hashes cannot read a Capture ticket.
+    expect(
+      await stub.getCachedDoorbellSession(await sessionTokenHash(ticketA)),
+    ).toBeNull();
+    expect(
+      await stub.getCachedDoorbellSession(
+        await sessionTokenHash(`capture-ticket:${ticketA}`),
+      ),
+    ).toBeNull();
+    // DO caps Capture tickets at 30s regardless of a longer caller TTL.
+    expect(
+      await stub.getCachedDoorbellSession(
+        hashA,
+        now + CAPTURE_DOORBELL_TICKET_TTL_MS + 60_000,
+      ),
+    ).toBeNull();
+
+    // Ticket expiry is also capped at the underlying session expiry.
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashB,
+      userId: "synthetic-member",
+      sessionId: "session-b",
+      expiresAtMs: now + 10_000,
+      cachedUntilMs: now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    expect(await stub.getCachedDoorbellSession(hashB, now + 10_000)).toBeNull();
+
+    // Consume-once: first read returns the session, second read returns null.
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashA,
+      userId: "synthetic-member",
+      sessionId: "session-a",
+      expiresAtMs: now + 60_000,
+      cachedUntilMs: now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    expect(await stub.getCachedDoorbellSession(hashA)).toEqual({
+      userId: "synthetic-member",
+      sessionId: "session-a",
+      expiresAtMs: now + 60_000,
+    });
+    expect(await stub.getCachedDoorbellSession(hashA)).toBeNull();
+
+    // Session and user invalidation revoke unconsumed tickets and block writes.
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashB,
+      userId: "synthetic-member",
+      sessionId: "session-b",
+      expiresAtMs: null,
+      cachedUntilMs: now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashC,
+      userId: "synthetic-member",
+      sessionId: "session-c",
+      expiresAtMs: null,
+      cachedUntilMs: now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    await stub.invalidateDoorbellSessions({ sessionId: "session-b" });
+    expect(await stub.getCachedDoorbellSession(hashB)).toBeNull();
+    await stub.putCachedDoorbellSession({
+      tokenHash: hashB,
+      userId: "synthetic-member",
+      sessionId: "session-b",
+      expiresAtMs: null,
+      cachedUntilMs: now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    expect(await stub.getCachedDoorbellSession(hashB)).toBeNull();
+    await stub.invalidateDoorbellSessions({ userId: "synthetic-member" });
+    expect(await stub.getCachedDoorbellSession(hashC)).toBeNull();
   });
 
   it("retains snapshots through eviction, dirty marking and out-of-order writers", async () => {

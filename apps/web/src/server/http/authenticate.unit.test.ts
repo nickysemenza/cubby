@@ -6,6 +6,7 @@ import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import {
   BROWSER_AUTH,
+  CAPTURE_COMMAND_AUTH,
   API_AUTH,
   createAuthenticator,
   delegatedRunHolds,
@@ -13,6 +14,13 @@ import {
   MCP_AUTH,
   type Principal,
 } from "./authenticate";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "./capture-origin";
+import { handleDoorbellUpgrade } from "./doorbell";
+import {
+  CAPTURE_DOORBELL_TICKET_TTL_MS,
+  captureDoorbellTicketHash,
+  sessionTokenHash,
+} from "./doorbell-session-cache";
 
 /**
  * The cases only the Auth step decides; the HTTP API tests cover API keys,
@@ -56,6 +64,58 @@ beforeEach(() => {
 });
 
 describe("the same-origin rule", () => {
+  it("accepts the pinned extension cookie only for the Capture command ticket POST", async () => {
+    const ticketRequest = (origin: string, topic = "capture.commands") =>
+      new Request("https://cubby.example/api/doorbell?topic=" + topic, {
+        method: "POST",
+        headers: { origin, cookie: "session=fixture" },
+      });
+    const pinned = PINNED_CHROME_EXTENSION_ORIGIN;
+    for (const req of [
+      ticketRequest("https://foreign.example"),
+      ticketRequest("chrome-extension://" + "a".repeat(32)),
+      ticketRequest(pinned, "household.changed"),
+      new Request("https://cubby.example/api/doorbell?topic=capture.commands", {
+        headers: {
+          origin: pinned,
+          upgrade: "websocket",
+          cookie: "session=fixture",
+        },
+      }),
+    ]) {
+      expect(await authenticate(req, CAPTURE_COMMAND_AUTH)).toMatchObject({
+        status: 403,
+        code: "FORBIDDEN",
+      });
+    }
+    expect(
+      await authenticate(ticketRequest(pinned), BROWSER_AUTH),
+    ).toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(
+      await authenticate(
+        new Request(
+          "https://cubby.example/api/doorbell?topic=capture.commands",
+          {
+            method: "POST",
+            headers: {
+              origin: pinned,
+              authorization: "Bearer token.signature",
+            },
+          },
+        ),
+        CAPTURE_COMMAND_AUTH,
+      ),
+    ).toMatchObject({ status: 401, code: "UNAUTHORIZED" });
+    expect(ports.getSession).not.toHaveBeenCalled();
+    expect(
+      isChallenge(
+        await authenticate(ticketRequest(pinned), CAPTURE_COMMAND_AUTH),
+      ),
+    ).toBe(false);
+    expect(ports.getSession.mock.calls[0]?.[0].query.disableCookieCache).toBe(
+      true,
+    );
+  });
   type RequestTraits = {
     method: string;
     origin?: string;
@@ -364,6 +424,159 @@ it("authenticates a quiet-hours pulse from a verified session without reading th
     });
     expect(ports.getSession).toHaveBeenCalledTimes(1);
     expect(ports.verifyApiKey).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    setCfEnv(undefined);
+  }
+});
+
+it("binds Capture tickets to the session and keeps other doorbell topics separate", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-18T12:00:00Z"));
+  const sessions = new DatabaseFreshnessFake();
+  const capture = new DatabaseFreshnessFake();
+  const imageProcessing = {
+    fetch: vi.fn().mockResolvedValue(new Response("device-subscribed")),
+  };
+  const captureUpgrade = vi
+    .spyOn(capture, "fetch")
+    .mockResolvedValue(new Response("subscribed"));
+  const householdUpgrade = vi
+    .spyOn(sessions, "fetch")
+    .mockResolvedValue(new Response("household-subscribed"));
+  await sessions.putCachedDoorbellSession({
+    userId: "member-a",
+    sessionId: "session-a",
+    tokenHash: await sessionTokenHash("token.signature"),
+    expiresAtMs: null,
+    cachedUntilMs: Date.now() + 600_000,
+  });
+  const namespace = sessions.namespace;
+  const getByName = vi
+    .spyOn(namespace, "getByName")
+    .mockImplementation((name: string) =>
+      name === "capture:member-a" ? capture : sessions,
+    );
+  setCfEnv(
+    fromPartial<Env>({
+      DB_FRESHNESS: namespace,
+      IMAGE_PROCESSING: fromPartial({ getByName: () => imageProcessing }),
+    }),
+  );
+  try {
+    const pinned = PINNED_CHROME_EXTENSION_ORIGIN;
+    const cookie =
+      "better-auth.session_token=token.signature; better-auth.session_data=untrusted";
+    const request = (
+      query: string,
+      headers: Record<string, string>,
+      method = "GET",
+    ) =>
+      handleDoorbellUpgrade(
+        new Request("https://cubby.example/api/doorbell?topic=" + query, {
+          method,
+          headers,
+        }),
+      );
+    const issue = (origin = pinned) =>
+      request("capture.commands", { origin, cookie }, "POST");
+    const protocolFor = async () => {
+      const response = await issue();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("access-control-allow-origin")).toBe(pinned);
+      expect(response.headers.get("access-control-allow-credentials")).toBe(
+        "true",
+      );
+      const { ticket } = (await response.json()) as { ticket: string };
+      expect(ticket).toMatch(/^[a-f0-9-]{36}$/iu);
+      expect(
+        sessions.doorbellSessions.has(await captureDoorbellTicketHash(ticket)),
+      ).toBe(true);
+      return "cubby.capture." + ticket;
+    };
+    const upgrade = (
+      protocol: string,
+      headers: Record<string, string> = {},
+      extra = "",
+    ) =>
+      request("capture.commands" + extra, {
+        origin: pinned,
+        upgrade: "websocket",
+        "sec-websocket-protocol": protocol,
+        ...headers,
+      });
+    const foreign = "https://foreign.example";
+    const bearer = { authorization: "Bearer token.signature" };
+    expect(
+      (await request("household.changed", { origin: pinned, cookie }, "POST"))
+        .status,
+    ).toBe(405);
+    for (const origin of [
+      foreign,
+      "https://cubby.example",
+      "chrome-extension://" + "a".repeat(32),
+    ]) {
+      expect((await issue(origin)).status).toBe(403);
+    }
+    expect(getByName).not.toHaveBeenCalled();
+    expect(
+      (await request("capture.commands", { origin: pinned, ...bearer }, "POST"))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await request("capture.commands", {
+          origin: pinned,
+          cookie,
+          upgrade: "websocket",
+        })
+      ).status,
+    ).toBe(401);
+
+    const protocol = await protocolFor();
+    expect((await upgrade(protocol, { origin: foreign })).status).toBe(403);
+    expect((await upgrade(protocol, { upgrade: "" })).status).toBe(426);
+    expect((await upgrade(protocol, {}, "&ticket=bad")).status).toBe(400);
+    expect(
+      (await upgrade(protocol, { cookie }, "&since=rev-1&userId=member-b"))
+        .status,
+    ).toBe(200);
+    expect(captureUpgrade).toHaveBeenCalledTimes(1);
+    const forwarded = captureUpgrade.mock.calls[0]?.[0];
+    expect(forwarded?.url).toBe(
+      "https://cubby.example/api/doorbell?topic=capture.commands&since=rev-1",
+    );
+    expect(forwarded?.headers.get("sec-websocket-protocol")).toBeNull();
+    expect(forwarded?.headers.get("cookie")).toBeNull();
+    expect(forwarded?.headers.get("upgrade")).toBe("websocket");
+    expect((await upgrade(protocol)).status).toBe(401);
+    const expiring = await protocolFor();
+    vi.setSystemTime(Date.now() + CAPTURE_DOORBELL_TICKET_TTL_MS);
+    expect((await upgrade(expiring)).status).toBe(401);
+
+    const household = (origin: string) =>
+      request("household.changed", {
+        origin,
+        upgrade: "websocket",
+        cookie: "better-auth.session_token=token.signature",
+      });
+    expect((await household(foreign)).status).toBe(403);
+    expect((await household("https://cubby.example")).status).toBe(200);
+    expect(householdUpgrade).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await request("imageProcessing.work", {
+          upgrade: "websocket",
+          ...bearer,
+        })
+      ).status,
+    ).toBe(200);
+    expect(imageProcessing.fetch).toHaveBeenCalledTimes(1);
+
+    const revoked = await protocolFor();
+    await sessions.invalidateDoorbellSessions({ sessionId: "session-a" });
+    expect((await upgrade(revoked)).status).toBe(401);
   } finally {
     vi.useRealTimers();
     setCfEnv(undefined);

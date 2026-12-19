@@ -238,6 +238,15 @@ still eligible, Capture can resume on the same history page after the retry
 delay. The first delay is five minutes and the second is ten. Verification
 does not reset the three attempts per page or extend the approval.
 
+## Pi commands
+
+When Pi queues a command, Cubby signals connected Chrome browsers for the
+member who started the Run. No Cubby tab needs to be open. The signal carries
+only a revision. Capture checks for commands with its existing grant, even
+during quiet hours for a manual Run. The signal never starts an order history
+or parcel check. If the connection drops, Capture checks for a missed signal
+on reconnect and keeps its regular minute alarm outside quiet hours.
+
 ## Diagnostics and recovery
 
 - With the Chrome native host installed, run
@@ -248,7 +257,7 @@ does not reset the three attempts per page or extend the approval.
   missing. Capture restores missing alarms on worker startup or a
   `wakeAgentCommands` request. That request polls for Pi commands immediately
   and leaves parcel and order checks on their regular schedule.
-  After starting a manual Run through MCP on this Mac, use
+  If a manual Run started through MCP is waiting for Chrome, use
   `pnpm --dir apps/chrome native-host:call '{"command":"wakeAgentCommands"}'`
   to avoid waiting for the next minute alarm. If Pi spends longer than 30 seconds
   analyzing a page, Capture also checks for pending commands when it checks

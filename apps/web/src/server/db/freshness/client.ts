@@ -16,6 +16,29 @@ export const getDatabaseFreshnessPort = () =>
     locationHint: "wnam",
   });
 
+// Separate object per authenticated user. Never broadcast command activity
+// to household subscribers. The socket carries no command or grant data.
+export const getCaptureCommandPort = (userId: string) =>
+  getDatabaseFreshnessNamespace()?.getByName("capture:" + userId, {
+    locationHint: "wnam",
+  });
+
+export async function notifyCaptureCommands(userId: string) {
+  try {
+    const port = getCaptureCommandPort(userId);
+    if (port)
+      await afterResponse(() =>
+        boundedRpc(async () => {
+          await port.notifyCaptureCommands();
+        }).catch((error: unknown) =>
+          log.warn("Capture notification failed", { error }),
+        ),
+      );
+  } catch (error) {
+    log.warn("Capture notification unavailable", { error });
+  }
+}
+
 export async function invalidateQualityOverview(): Promise<void> {
   try {
     const target = getDatabaseFreshnessPort();
