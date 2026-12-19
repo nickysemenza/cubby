@@ -1449,7 +1449,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
         !current.vendorId &&
         !known.pendingQuestion && {
           orderImportHold:
-            "No Vendor is authorized for order import from this Email. A printed seller or public research cannot prove a sender relationship. Use purchase_import.mail_resolve for supported links or other dispositions. For an unlinked receipt, retain it unresolved with category identity_ambiguity and name the missing Vendor proof.",
+            "No Vendor is authorized for order import from this Email. A printed seller or public research cannot prove a sender relationship. Use purchase_import.mail_resolve for supported links or other dispositions. For an unlinked itemized order, use unresolved with identity_ambiguity and name the missing Vendor proof. For a merchant payment receipt without order details or a reviewed posting, use unresolved with missing_evidence and a payment wait when the charge amount, currency and date are known.",
         }),
       ...(offerCitation && { orderIdProof: "preheader_and_body" as const }),
       ...(recovery ? { recovery } : {}),

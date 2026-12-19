@@ -342,8 +342,15 @@ recovery when Code Mode is unavailable.
      When another live Run holds the
      confirmation, `prepare` refuses with `MAIL_SOURCE_HELD_BY_RUN`: link the
      notice and claim the next Email.
-   - **A financial notice without an order.** Use `financial` without `review`
-     for a card payment or scheduled autopay notice. Supply the current checksum
+   - **Merchant payment receipt.** When a merchant confirms a charge but
+     there is no itemized order, proven target or reviewed posting, call
+     `purchase_import` → `mail_resolve` directly. Use `unresolved` with
+     `missing_evidence` and a `payment` wait for the printed amount (positive
+     minor units for a charge), currency and date. Use null for each unverified
+     Vendor or Account code. A missing posting alone is not identity ambiguity.
+   - **Repayment of a card bill.** Only a card issuer's repayment or scheduled
+     repayment notice can use `financial` without `review`. Paying a merchant
+     with a card does not qualify. Supply the current checksum
      and `expected` state. If you have the posted card credit, pass its code as
      an assertion. With `dryRun: true`, omit `_runExecution`. A successful
      preview names the Email, account, credit and funding debit without writing.

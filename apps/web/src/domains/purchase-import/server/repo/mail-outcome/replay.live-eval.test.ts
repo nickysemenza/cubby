@@ -11,6 +11,7 @@ import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, count, eq, inArray, or } from "drizzle-orm";
+import { isEqual } from "es-toolkit";
 import { liveReplayBudget } from "tooling/ai/live-replay-budget";
 import {
   call,
@@ -602,6 +603,26 @@ const handoffOrder = {
     { ...syntheticInquiry, receivedAt: "2026-09-20T18:05:00Z" },
   ],
 };
+const merchantReceipt = {
+  ...syntheticInquiry,
+  subject: "Payment received for your hosting account",
+  sender: "Billing <billing@hosting.example.test>",
+  bodyText:
+    "Synthetic Hosting received your payment of USD 17.45 on September 20, 2026 using Visa ending 4242. This is your payment receipt. See the billing dashboard for invoice details.",
+  baseline: {
+    kind: "unresolved",
+    category: "missing_evidence",
+    reason: "No order details or reviewed posting.",
+    waitingOn: {
+      kind: "payment",
+      amountMinor: 1745,
+      currency: "USD",
+      on: "2026-09-20",
+      vendorId: null,
+      accountId: null,
+    },
+  },
+};
 const marketingNotice = {
   ...syntheticInquiry,
   subject: "Synthetic Garden Shop: deals this week",
@@ -646,6 +667,7 @@ async function checkDismissal(
 }
 
 const scenarioLabels = new Map([
+  [merchantReceipt.subject, " merchant payment receipt"],
   [marketingNotice.subject, " non-actionable promotion"],
   [accountNotice.subject, " non-actionable account notice"],
   [
@@ -692,6 +714,7 @@ const synthetic = [
         marketingNotice,
         accountNotice,
         { ...syntheticInquiry, subject: "Synthetic ambiguous notice" },
+        merchantReceipt,
       ]
     : []),
 ];
@@ -1103,6 +1126,16 @@ describe("isolated Mail coordinator replay", () => {
                       : null;
                   }),
                 );
+                if (
+                  subscription &&
+                  sample.subject === merchantReceipt.subject &&
+                  (outcomes[0]?.kind !== "unresolved" ||
+                    !isEqual(
+                      outcomes[0].waitingOn,
+                      merchantReceipt.baseline.waitingOn,
+                    ))
+                )
+                  persistenceGaps.push("payment_wait");
                 await checkDismissal(
                   getDb(ctx.db),
                   sample.subject,
@@ -2073,7 +2106,7 @@ describe("isolated Mail coordinator replay", () => {
           expect(observedOutcome).not.toBeNull();
           expect(
             persistenceGaps,
-            "The writer must preserve Purchase and Product identity",
+            "The writer must preserve identity and evidence waits",
           ).toEqual([]);
           expect(
             !sample.followingEmails || followingVerified,
