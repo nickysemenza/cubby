@@ -12,7 +12,12 @@ import {
 } from "~/entity/entity-mutation-command";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
-import { getAppErrorDetails } from "~/lib/error-utils";
+import {
+  formatUncertainSaveMessage,
+  getAppErrorDetails,
+  isUncertainOperationError,
+  type UnparsedError,
+} from "~/lib/error-utils";
 
 import type { StandardEntity } from "../entity-contracts";
 import type { EntityEditDraft, EntityEditIntent } from "./intent-types";
@@ -53,12 +58,12 @@ import type {
  * The server path is the operation input's path (`data.name`), while form
  * fields are named without that envelope.
  */
-function issuesFromRefusal(
-  details: ReturnType<typeof getAppErrorDetails>,
-): EntityEditIssue[] {
-  const issues: EntityEditIssue[] = [
-    { message: details.message, source: "server" },
-  ];
+function issuesFromRefusal(error: UnparsedError): EntityEditIssue[] {
+  const details = getAppErrorDetails(error);
+  const headline = isUncertainOperationError(error)
+    ? formatUncertainSaveMessage()
+    : details.message;
+  const issues: EntityEditIssue[] = [{ message: headline, source: "server" }];
   for (const issue of details.validationIssues ?? []) {
     const path = issue.path[0] === "data" ? issue.path.slice(1) : issue.path;
     const nextIssue: EntityEditIssue = {
@@ -301,7 +306,7 @@ export function useEntityCommands<E extends EditableEntity>(
         } satisfies Omit<Extract<EntityEditResult<E>, { ok: true }>, "result">;
         return { ...success, result: execution.result };
       } catch (error) {
-        const nextIssues = issuesFromRefusal(getAppErrorDetails(error));
+        const nextIssues = issuesFromRefusal(error);
         setIssues(nextIssues);
         return { ok: false, issues: nextIssues };
       }
@@ -365,7 +370,7 @@ export function useEntityCommands<E extends EditableEntity>(
           sideEffects: execution.result.sideEffects,
         };
       } catch (error) {
-        const nextIssues = issuesFromRefusal(getAppErrorDetails(error));
+        const nextIssues = issuesFromRefusal(error);
         setIssues(nextIssues);
         throw new Error(nextIssues[0]?.message ?? "Delete failed", {
           cause: error,
@@ -399,7 +404,7 @@ export function useEntityCommands<E extends EditableEntity>(
           result,
         };
       } catch (error) {
-        const nextIssues = issuesFromRefusal(getAppErrorDetails(error));
+        const nextIssues = issuesFromRefusal(error);
         setIssues(nextIssues);
         return { ok: false, issues: nextIssues };
       }

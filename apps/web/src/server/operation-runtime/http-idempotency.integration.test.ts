@@ -1,0 +1,501 @@
+import type { UserId } from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { and, eq } from "drizzle-orm";
+import { buildEntity } from "tooling/factories/build";
+import { withTestDb } from "tooling/test/test-setup";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
+
+import {
+  failOperation,
+  insertOperation,
+} from "~/domains/run/server/repo/run-operation";
+import { sessionReceiptRun } from "~/domains/run/server/repo/session-operation";
+import {
+  createMemoryStorage,
+  getMutationAttempt,
+  mutationPayloadHash,
+  resetMutationAttemptStore,
+} from "~/integrations/tanstack-query/mutation-attempt";
+import {
+  operationCall,
+  overrideOperationDispatch,
+} from "~/integrations/tanstack-query/operation-call";
+import { OperationError } from "~/lib/operation-error";
+import { operationResultSchema } from "~/lib/operation-result";
+import { getDb } from "~/server/db/helpers/core";
+import { auditLog } from "~/server/db/retained-tables";
+import { purchase, runOperation, user } from "~/server/db/schema";
+import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { type Principal, systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { canonicalJson } from "~/server/lib/canonical-json";
+import { jsonWire } from "~/server/lib/json-wire";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { createOperationDispatch } from "./operation-dispatch.server";
+
+describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
+  const ctx = withTestDb("web");
+
+  afterEach(() => {
+    resetMutationAttemptStore();
+    vi.unstubAllGlobals();
+  });
+
+  const makeBrowserPrincipal = (
+    userId: UserId,
+    overrides: Partial<Principal> = {},
+    actorOverrides: Partial<typeof ctx.actor> = {},
+  ): Principal => {
+    const baseContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId },
+      }),
+    );
+    const context = {
+      ...baseContext,
+      actorContext: {
+        ...baseContext.actorContext,
+        channel: "web" as const,
+        ...actorOverrides,
+      },
+    };
+    return {
+      ...systemPrincipal(context, {
+        channel: "browser",
+        credential: "cookie",
+      }),
+      ...overrides,
+    };
+  };
+
+  const createSyntheticPurchase = async () => {
+    const context = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const vendor = await executeEntityAs(context, "create", {
+      action: "create",
+      entity: "vendor",
+      data: buildEntity("vendor", { name: "Synthetic Idempotency Vendor" }),
+    });
+    const created = await executeEntityAs(context, "create", {
+      action: "create",
+      entity: "purchase",
+      data: buildEntity("purchase", {
+        vendorId: vendor.item.id,
+        date: "2026-04-10",
+        orderId: `syn-order-${crypto.randomUUID().slice(0, 8)}`,
+        notes: "Initial synthetic note",
+      }),
+    });
+    const [row] = await getDb(ctx.db)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(eq(purchase.shortcode, created.item.id));
+    if (!row) throw new Error("Created synthetic purchase missing from DB");
+    return { shortcode: created.item.id, uuid: row.id };
+  };
+
+  const postEntityMutate = async (
+    handler: (request: Request) => Promise<Response>,
+    input: unknown,
+    idempotencyKey: string,
+  ) => {
+    const response = await handler(
+      new Request("https://cubby.example/api/operations/entity.mutate", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-cubby-surface": "browser",
+          "idempotency-key": idempotencyKey,
+        },
+        body: JSON.stringify({ operation: "entity.mutate", input }),
+      }),
+    );
+    const json: unknown = await response.json();
+    return { response, json };
+  };
+
+  const purchaseUpdateAuditRows = (purchaseId: string) =>
+    getDb(ctx.db)
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          eq(auditLog.entityId, purchaseId),
+          eq(auditLog.action, "update"),
+        ),
+      );
+
+  const receiptRowsFor = (operationId: string) =>
+    getDb(ctx.db)
+      .select({
+        runId: runOperation.runId,
+        operationId: runOperation.operationId,
+        kind: runOperation.kind,
+        state: runOperation.state,
+        inputFingerprint: runOperation.inputFingerprint,
+      })
+      .from(runOperation)
+      .where(eq(runOperation.operationId, operationId));
+
+  it("replays lost-ack purchase.update with one RunOperation, one applied mutation, and identical result", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const http = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+
+    const attemptId = `e1-http-lost-ack-${crypto.randomUUID()}`;
+    const updateInput = {
+      action: "update",
+      entity: "purchase",
+      id: purchaseId,
+      data: { notes: "Updated once via E1-HTTP" },
+    };
+
+    const first = await postEntityMutate(http, updateInput, attemptId);
+    expect(first.response.status).toBe(200);
+    expect(first.response.headers.get("cubby-operation-id")).toBe(attemptId);
+    expect(first.json).toMatchObject({
+      ok: true,
+      data: {
+        action: "update",
+        entity: "purchase",
+        item: { id: purchaseId, notes: "Updated once via E1-HTTP" },
+      },
+    });
+
+    const auditsAfterFirst = await purchaseUpdateAuditRows(purchaseUuid);
+    expect(auditsAfterFirst).toHaveLength(1);
+    const receiptsAfterFirst = await receiptRowsFor(attemptId);
+    expect(receiptsAfterFirst).toHaveLength(1);
+    expect(receiptsAfterFirst[0]?.state).toBe("completed");
+    expect(receiptsAfterFirst[0]?.inputFingerprint).toBe(
+      mutationPayloadHash("entity.mutate", updateInput),
+    );
+
+    // Replay the exact same request as if the first HTTP acknowledgement was lost.
+    const replay = await postEntityMutate(http, updateInput, attemptId);
+    expect(replay.response.status).toBe(200);
+    expect(replay.response.headers.get("cubby-operation-id")).toBe(attemptId);
+    expect(replay.json).toEqual(first.json);
+
+    expect(await receiptRowsFor(attemptId)).toHaveLength(1);
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+
+    // Apply a distinct later update and confirm replaying the old key still
+    // returns the original receipt without overwriting the newer record state.
+    const newerUpdate = await postEntityMutate(
+      http,
+      {
+        action: "update",
+        entity: "purchase",
+        id: purchaseId,
+        data: { notes: "Newer deliberate edit" },
+      },
+      `e1-http-newer-${crypto.randomUUID()}`,
+    );
+    expect(newerUpdate.response.status).toBe(200);
+
+    const lateReplay = await postEntityMutate(http, updateInput, attemptId);
+    expect(lateReplay.response.status).toBe(200);
+    expect(lateReplay.json).toEqual(first.json);
+    const [storedPurchase] = await getDb(ctx.db)
+      .select({ notes: purchase.notes })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseUuid));
+    expect(storedPurchase?.notes).toBe("Newer deliberate edit");
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(2);
+  });
+
+  it("rejects payload mismatch on an existing Idempotency-Key with RUN_OPERATION_REPLAY_CONFLICT", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const http = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+
+    const attemptId = `e1-http-mismatch-${crypto.randomUUID()}`;
+    const original = await postEntityMutate(
+      http,
+      {
+        action: "update",
+        entity: "purchase",
+        id: purchaseId,
+        data: { notes: "Original committed note" },
+      },
+      attemptId,
+    );
+    expect(original.response.status).toBe(200);
+
+    const conflicting = await postEntityMutate(
+      http,
+      {
+        action: "update",
+        entity: "purchase",
+        id: purchaseId,
+        data: { notes: "Tampered payload under same key" },
+      },
+      attemptId,
+    );
+    expect(conflicting.response.status).toBe(409);
+    expect(conflicting.json).toMatchObject({
+      code: "CONFLICT",
+      reason: "RUN_OPERATION_REPLAY_CONFLICT",
+    });
+
+    const [storedPurchase] = await getDb(ctx.db)
+      .select({ notes: purchase.notes })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseUuid));
+    expect(storedPurchase?.notes).toBe("Original committed note");
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+  });
+
+  it("never replays another actor's receipt or serves a receipt after authorization changes", async () => {
+    const { shortcode: purchaseId } = await createSyntheticPurchase();
+    const otherUserId = testUserId("e1-http-other-member");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic Second Member",
+      email: "synthetic-e1-http-other@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const sharedKey = `e1-http-actor-isolation-${crypto.randomUUID()}`;
+    const userAInput = {
+      action: "update",
+      entity: "purchase",
+      id: purchaseId,
+      data: { notes: "Committed by user A" },
+    };
+
+    const httpUserA = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+    const first = await postEntityMutate(httpUserA, userAInput, sharedKey);
+    expect(first.response.status).toBe(200);
+
+    // 1. Different user reusing the same Idempotency-Key with a different payload
+    // operates on their own receipt Run — never collides with or replays user A.
+    const httpUserB = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(otherUserId),
+    }).handleOperationRequest;
+    const userBResult = await postEntityMutate(
+      httpUserB,
+      {
+        action: "update",
+        entity: "purchase",
+        id: purchaseId,
+        data: { notes: "Committed by user B" },
+      },
+      sharedKey,
+    );
+    expect(userBResult.response.status).toBe(200);
+    expect(userBResult.json).toMatchObject({
+      ok: true,
+      data: {
+        item: { id: purchaseId, notes: "Committed by user B" },
+      },
+    });
+    const receipts = await receiptRowsFor(sharedKey);
+    expect(receipts).toHaveLength(2);
+    expect(new Set(receipts.map((row) => row.runId)).size).toBe(2);
+
+    // 2. Changed authorization for User A (unauthenticated challenge) is refused
+    // before touching the session receipt ledger.
+    const httpRevoked = createOperationDispatch({
+      authenticate: async () => ({
+        kind: "challenge",
+        status: 401,
+        code: "UNAUTHORIZED",
+        reason: "UNAUTHORIZED",
+        message: "Session revoked",
+      }),
+    }).handleOperationRequest;
+    const revoked = await postEntityMutate(httpRevoked, userAInput, sharedKey);
+    expect(revoked.response.status).toBe(401);
+    expect(revoked.json).toMatchObject({ code: "UNAUTHORIZED" });
+
+    // 3. Downgraded write authorization (client gate) is refused before replay.
+    const httpWriteBlocked = createOperationDispatch({
+      authenticate: async () =>
+        makeBrowserPrincipal(ctx.actor.userId, {
+          client: {
+            product: "cubby-apple",
+            version: "0.1",
+            updateRequired: { current: "0.1", minimum: "9.9" },
+          },
+        }),
+    }).handleOperationRequest;
+    const blocked = await postEntityMutate(
+      httpWriteBlocked,
+      userAInput,
+      sharedKey,
+    );
+    expect(blocked.response.status).toBe(426);
+    expect(blocked.json).toMatchObject({
+      code: "UPGRADE_REQUIRED",
+      reason: "CLIENT_UPDATE_REQUIRED",
+    });
+  });
+
+  it("returns RUN_OPERATION_OUTCOME_UNCERTAIN when prior session receipt is started or failed", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const http = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+
+    const actor = {
+      ...ctx.actor,
+      channel: "web" as const,
+      agentId: null,
+    };
+    const runId = await sessionReceiptRun(ctx.db, actor);
+    const updateInput = {
+      action: "update",
+      entity: "purchase",
+      id: purchaseId,
+      data: { notes: "Should stay blocked on uncertain prior row" },
+    };
+    const fingerprint = await sha256Hex(
+      canonicalJson(jsonWire(["entity.mutate", updateInput])),
+    );
+
+    // Case A: Prior row stuck in `started` state.
+    const startedKey = `e1-http-prior-started-${crypto.randomUUID()}`;
+    await insertOperation(getDb(ctx.db), {
+      runId,
+      operationId: startedKey,
+      kind: "entity.mutate",
+      inputFingerprint: fingerprint,
+      state: "started",
+    });
+
+    const onStarted = await postEntityMutate(http, updateInput, startedKey);
+    expect(onStarted.response.status).toBe(409);
+    expect(onStarted.json).toMatchObject({
+      code: "CONFLICT",
+      reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+    });
+
+    // Case B: Prior row in `failed` state.
+    const failedKey = `e1-http-prior-failed-${crypto.randomUUID()}`;
+    await insertOperation(getDb(ctx.db), {
+      runId,
+      operationId: failedKey,
+      kind: "entity.mutate",
+      inputFingerprint: fingerprint,
+      state: "started",
+    });
+    await failOperation(
+      getDb(ctx.db),
+      { runId, operationId: failedKey },
+      "synthetic prior crash",
+    );
+
+    const onFailed = await postEntityMutate(http, updateInput, failedKey);
+    expect(onFailed.response.status).toBe(409);
+    expect(onFailed.json).toMatchObject({
+      code: "CONFLICT",
+      reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+    });
+
+    const [storedPurchase] = await getDb(ctx.db)
+      .select({ notes: purchase.notes })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseUuid));
+    expect(storedPurchase?.notes).toBe("Initial synthetic note");
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(0);
+  });
+
+  it("recovers end-to-end when client loses the HTTP ack after PostgreSQL commits", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const http = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+
+    const seenKeys: (string | null)[] = [];
+    let attemptNumber = 0;
+    let firstResponseStatus: number | undefined;
+    const restore = overrideOperationDispatch(
+      async (operation, input, transport) => {
+        attemptNumber += 1;
+        const headers = new Headers(transport.headers);
+        headers.set("content-type", "application/json");
+        headers.set("x-cubby-surface", "browser");
+        seenKeys.push(headers.get("idempotency-key"));
+
+        const response = await http(
+          new Request(`https://cubby.example/api/operations/${operation}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ operation, input }),
+          }),
+        );
+        // First call commits in PG, then simulate a dropped connection before browser reads response.
+        if (attemptNumber === 1) {
+          firstResponseStatus = response.status;
+          throw new OperationError({
+            code: "NETWORK_ERROR",
+            message: "Connection reset after commit",
+          });
+        }
+        const raw: unknown = await response.json();
+        return operationResultSchema.parse(raw);
+      },
+    );
+
+    try {
+      const updateInput = {
+        action: "update" as const,
+        entity: "purchase" as const,
+        id: purchaseId,
+        data: { notes: "Recovered transparently after dropped ack" },
+      };
+      const mutate = operationCall<
+        typeof updateInput,
+        z.output<typeof entityBrowserMutationResultSchema>
+      >({
+        operation: "entity.mutate",
+        kind: "mutation",
+        parse: (result) => entityBrowserMutationResultSchema.parse(result),
+      });
+
+      const recovered = await mutate.call(updateInput, {
+        uncertainAckRetryDelayMs: 0,
+      });
+      expect(firstResponseStatus).toBe(200);
+      expect(recovered).toMatchObject({
+        action: "update",
+        entity: "purchase",
+        item: {
+          id: purchaseId,
+          notes: "Recovered transparently after dropped ack",
+        },
+      });
+      expect(attemptNumber).toBe(2);
+      expect(seenKeys[0]).toBeTruthy();
+      expect(seenKeys[1]).toBe(seenKeys[0]);
+      expect(getMutationAttempt("entity.mutate", updateInput)).toBeNull();
+      expect(await receiptRowsFor(seenKeys[0]!)).toHaveLength(1);
+      expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+});

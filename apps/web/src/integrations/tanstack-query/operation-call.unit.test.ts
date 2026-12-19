@@ -13,6 +13,11 @@ import type { OperationResult } from "~/lib/operation-result";
 import { reset, setPaused, snapshot } from "~/lib/perf/perf-store";
 
 import {
+  createMemoryStorage,
+  getMutationAttempt,
+  resetMutationAttemptStore,
+} from "./mutation-attempt";
+import {
   beginOperationCall,
   overrideOperationDispatch,
   operationCall,
@@ -23,8 +28,14 @@ beforeEach(() => {
   // The store records only for the perf overlay; these cases read it.
   setPaused(false);
   reset();
+  resetMutationAttemptStore();
 });
-afterEach(() => restore());
+afterEach(() => {
+  restore();
+  restore = () => {};
+  resetMutationAttemptStore();
+  vi.unstubAllGlobals();
+});
 
 const ok = <T>(data: T): OperationResult<T> => ({ ok: true, data });
 
@@ -136,5 +147,306 @@ describe("operation call", () => {
       status: "rejected",
       reason: { requestId: "request-fast" },
     });
+  });
+
+  it("persists an attempt before mutation dispatch, clears on success, and mints a new key for a second intentional submit", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const seenKeys: (string | null)[] = [];
+    const seenPersistedDuringDispatch: (string | undefined)[] = [];
+    const payload = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-1001",
+      data: { notes: "First save" },
+    };
+
+    restore = overrideOperationDispatch(async (_op, input, transport) => {
+      const key = new Headers(transport.headers).get("idempotency-key");
+      seenKeys.push(key);
+      seenPersistedDuringDispatch.push(
+        getMutationAttempt("entity.mutate", input)?.attemptId,
+      );
+      return ok({ saved: true });
+    });
+
+    const mutation = operationCall<typeof payload, { saved: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ saved: z.boolean() }).parse(result),
+    });
+
+    await expect(mutation.call(payload)).resolves.toEqual({ saved: true });
+    expect(seenKeys[0]).toBeTruthy();
+    expect(seenPersistedDuringDispatch[0]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+
+    // A second intentional submit after confirmed success mints a brand-new attemptId.
+    await expect(mutation.call(payload)).resolves.toEqual({ saved: true });
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[1]).toBeTruthy();
+    expect(seenKeys[1]).not.toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+  });
+
+  it("automatically replays once with the same Idempotency-Key on uncertain ack and clears on replay success", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const seenKeys: (string | null)[] = [];
+    let calls = 0;
+    const payload = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-2002",
+      data: { notes: "Lost ack save" },
+    };
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      calls += 1;
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      if (calls === 1) {
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      return ok({ replayed: true });
+    });
+
+    const mutation = operationCall<typeof payload, { replayed: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ replayed: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ replayed: true });
+    expect(calls).toBe(2);
+    expect(seenKeys[0]).toBeTruthy();
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+  });
+
+  it("keeps attempt persisted as uncertain when replay stays uncertain, reuses key on manual retry, and mints new key on edit", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const seenKeys: (string | null)[] = [];
+    let mode: "fail-uncertain" | "succeed" = "fail-uncertain";
+    const draftA = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-3003",
+      data: { notes: "Draft A" },
+    };
+    const draftB = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-3003",
+      data: { notes: "Draft B" },
+    };
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      if (mode === "fail-uncertain") {
+        return {
+          ok: false,
+          error: {
+            code: "CONFLICT",
+            reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+            message: "Read back the first operation before retrying.",
+          },
+        };
+      }
+      return ok({ saved: true });
+    });
+
+    const mutation = operationCall<typeof draftA, { saved: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ saved: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(draftA, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({
+      data: { reason: "RUN_OPERATION_OUTCOME_UNCERTAIN" },
+    });
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", draftA)).toMatchObject({
+      attemptId: seenKeys[0],
+      status: "uncertain",
+    });
+
+    // Editing the draft mints a brand-new attemptId without touching draftA's persisted key.
+    mode = "succeed";
+    await expect(
+      mutation.call(draftB, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ saved: true });
+    expect(seenKeys[2]).toBeTruthy();
+    expect(seenKeys[2]).not.toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", draftA)?.attemptId).toBe(
+      seenKeys[0],
+    );
+
+    // Retrying the original draftA reuses the persisted attemptId and clears on success.
+    await expect(
+      mutation.call(draftA, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ saved: true });
+    expect(seenKeys[3]).toBe(seenKeys[0]);
+    expect(getMutationAttempt("entity.mutate", draftA)).toBeNull();
+  });
+
+  it("clears persisted attempt and never auto-retries on deterministic refusals", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const payload = {
+      action: "update",
+      entity: "purchase",
+      id: "PRC-4004",
+      data: { notes: "Bad input" },
+    };
+
+    for (const error of [
+      { code: "BAD_REQUEST", reason: "INVALID_INPUT", message: "Bad input" },
+      { code: "NOT_FOUND", message: "Missing" },
+      { code: "FORBIDDEN", message: "Forbidden" },
+      { code: "UNAUTHORIZED", message: "Unauthorized" },
+      {
+        code: "CONFLICT",
+        reason: "RUN_OPERATION_REPLAY_CONFLICT",
+        message: "Payload mismatch",
+      },
+    ]) {
+      const dispatch = vi.fn(async () => ({ ok: false as const, error }));
+      restore = overrideOperationDispatch(dispatch);
+
+      const mutation = operationCall<typeof payload, { saved: boolean }>({
+        operation: "entity.mutate",
+        kind: "mutation",
+        parse: (result) => z.object({ saved: z.boolean() }).parse(result),
+      });
+
+      await expect(
+        mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({
+        data: { code: error.code },
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+    }
+  });
+
+  it("never auto-retries on AbortError cancellation", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const dispatch = vi.fn(async () => {
+      throw new DOMException("User aborted", "AbortError");
+    });
+    restore = overrideOperationDispatch(dispatch);
+
+    const mutation = operationCall<{ id: string }, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call({ id: "PRC-5005" }, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects explicit idempotencyKey, retryUncertainAck: false, and skips queries and dryRun mutations", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const seenHeaders: (string | null)[] = [];
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      seenHeaders.push(new Headers(transport.headers).get("idempotency-key"));
+      return ok({ ok: true });
+    });
+
+    const query = operationCall<{ id: string }, { ok: boolean }>({
+      operation: "entity.detail",
+      kind: "query",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+    await query.call({ id: "PRC-1" });
+    expect(seenHeaders[0]).toBeNull();
+
+    const mutation = operationCall<
+      { dryRun?: boolean; id?: string },
+      { ok: boolean }
+    >({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+    await mutation.call({ dryRun: true, id: "PRC-1" });
+    expect(seenHeaders[1]).toBeNull();
+    expect(storage.length).toBe(0);
+
+    await mutation.call({ id: "PRC-1" }, { idempotencyKey: "explicit-key-1" });
+    expect(seenHeaders[2]).toBe("explicit-key-1");
+    expect(storage.length).toBe(0);
+
+    const failDispatch = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    restore = overrideOperationDispatch(failDispatch);
+    await expect(
+      mutation.call(
+        { id: "PRC-2" },
+        { retryUncertainAck: false, uncertainAckRetryDelayMs: 0 },
+      ),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(failDispatch).toHaveBeenCalledTimes(1);
+    expect(getMutationAttempt("entity.mutate", { id: "PRC-2" })?.status).toBe(
+      "uncertain",
+    );
+  });
+
+  it("reuses the same Idempotency-Key for concurrent identical double-submits", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const seenKeys: (string | null)[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      await gate;
+      return ok({ ok: true });
+    });
+
+    const mutation = operationCall<{ id: string }, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    const first = mutation.call({ id: "PRC-DOUBLE" });
+    const second = mutation.call({ id: "PRC-DOUBLE" });
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { ok: true },
+      { ok: true },
+    ]);
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[0]).toBeTruthy();
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(
+      getMutationAttempt("entity.mutate", { id: "PRC-DOUBLE" }),
+    ).toBeNull();
   });
 });

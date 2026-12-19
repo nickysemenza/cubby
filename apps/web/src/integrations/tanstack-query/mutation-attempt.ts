@@ -1,0 +1,627 @@
+import { z } from "zod";
+
+import type { OperationWireValue } from "~/lib/operation-result";
+
+export const MUTATION_ATTEMPT_STORAGE_PREFIX = "cubby:mutation-attempt:v1:";
+const DEFAULT_MUTATION_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_MUTATION_ATTEMPTS = 64;
+
+const mutationAttemptRecordSchema = z.object({
+  attemptId: z.string().min(1).max(200),
+  operation: z.string().min(1),
+  payloadHash: z.string().min(1),
+  status: z.enum(["pending", "uncertain"]),
+  createdAt: z.number().finite(),
+  updatedAt: z.number().finite(),
+  dispatchCount: z.number().int().positive(),
+});
+
+type MutationAttemptRecord = z.infer<typeof mutationAttemptRecordSchema>;
+
+type MutationAttemptStorage = Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem" | "key" | "length"
+>;
+
+type MutationAttemptHandle = {
+  readonly attemptId: string;
+  readonly payloadHash: string;
+  readonly reused: boolean;
+  /** Persist `"uncertain"` while this call remains in flight awaiting automatic replay. */
+  pauseForRetry(): void;
+  /** Bump dispatch metadata before an automatic uncertain-ack replay. */
+  noteRetry(): void;
+  /** Keep the attempt persisted as uncertain so a later retry reuses the same key. */
+  markUncertain(): void;
+  /** Clear the persisted attempt after confirmed success. */
+  confirm(): void;
+  /** Clear the persisted attempt after a confirmed deterministic refusal. */
+  clear(): void;
+  /** Release the in-flight claim without mutating storage (finally safety net). */
+  release(): void;
+};
+
+type MutationAttemptStoreOptions = {
+  storage?: MutationAttemptStorage;
+  now?: () => number;
+  ttlMs?: number;
+  maxEntries?: number;
+  mintAttemptId?: () => string;
+};
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+  0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+  0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+  0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+  0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+  0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+const textEncoder = new TextEncoder();
+
+const rotr = (value: number, bits: number) =>
+  (value >>> bits) | (value << (32 - bits));
+
+/**
+ * Pure-JS synchronous SHA-256 (FIPS 180-4) returning lowercase hex.
+ * Synchronous so client attempt identity persists to storage BEFORE `fetch`
+ * begins, without awaiting `crypto.subtle.digest`.
+ */
+export function sha256HexSync(value: string): string {
+  const bytes = textEncoder.encode(value);
+  const bitLength = bytes.length * 8;
+  const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLength);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
+  view.setUint32(paddedLength - 4, bitLength >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLength; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = w[i - 15]!;
+      const w2 = w[i - 2]!;
+      const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
+      const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((word) => (word >>> 0).toString(16).padStart(8, "0"))
+    .join("");
+}
+
+function writeCanonicalJson(value: unknown, fragments: string[]): void {
+  if (Array.isArray(value)) {
+    fragments.push("[");
+    for (let index = 0; index < value.length; index += 1) {
+      if (index > 0) fragments.push(",");
+      writeCanonicalJson(value[index], fragments);
+    }
+    fragments.push("]");
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    fragments.push("{");
+    const entries = Object.entries(value).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (let index = 0; index < entries.length; index += 1) {
+      if (index > 0) fragments.push(",");
+      const entry = entries[index]!;
+      fragments.push(JSON.stringify(entry[0]), ":");
+      writeCanonicalJson(entry[1], fragments);
+    }
+    fragments.push("}");
+    return;
+  }
+  fragments.push(JSON.stringify(value) ?? "null");
+}
+
+/**
+ * Deterministic canonical JSON matching the server's `canonicalJson(jsonWire([operation, input]))`.
+ * Normalizes `Date` via `toJSON()`, drops `undefined` object keys, and sorts keys lexicographically.
+ */
+export function canonicalMutationJson(
+  operation: string,
+  input: OperationWireValue,
+): string {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON wire normalization matches server jsonWire()
+  const wire: unknown = JSON.parse(JSON.stringify([operation, input]));
+  const fragments: string[] = [];
+  writeCanonicalJson(wire, fragments);
+  return fragments.join("");
+}
+
+/** Deterministic SHA-256 fingerprint for `(operation, input)`. */
+export function mutationPayloadHash(
+  operation: string,
+  input: OperationWireValue,
+): string {
+  return sha256HexSync(canonicalMutationJson(operation, input));
+}
+
+/** True when an operation input explicitly requests a non-mutating dry run. */
+export function isDryRunInput(input: OperationWireValue): boolean {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    !(input instanceof Date) &&
+    "dryRun" in input &&
+    input.dryRun === true
+  );
+}
+
+/**
+ * Meal/diary mutations accept an input-embedded `idempotencyKey` that the
+ * server requires to match any supplied `Idempotency-Key` header.
+ */
+export function embeddedInputIdempotencyKey(
+  operation: string,
+  input: OperationWireValue,
+): string | undefined {
+  if (!/^(?:meal|diary)\./u.test(operation)) return undefined;
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    Array.isArray(input) ||
+    input instanceof Date ||
+    !("idempotencyKey" in input)
+  )
+    return undefined;
+  const raw = input.idempotencyKey;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function createMemoryStorage(): MutationAttemptStorage {
+  const entries = new Map<string, string>();
+  return {
+    get length() {
+      return entries.size;
+    },
+    key(index: number) {
+      return [...entries.keys()][index] ?? null;
+    },
+    getItem(key: string) {
+      return entries.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      entries.set(key, value);
+    },
+    removeItem(key: string) {
+      entries.delete(key);
+    },
+  };
+}
+
+function isStorageLike(value: unknown): value is MutationAttemptStorage {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "getItem" in value &&
+    typeof value.getItem === "function" &&
+    "setItem" in value &&
+    typeof value.setItem === "function" &&
+    "removeItem" in value &&
+    typeof value.removeItem === "function" &&
+    "key" in value &&
+    typeof value.key === "function" &&
+    "length" in value &&
+    typeof value.length === "number"
+  );
+}
+
+function getGlobalStorage(
+  name: "localStorage" | "sessionStorage",
+): MutationAttemptStorage | null {
+  try {
+    // Avoid touching Node's built-in unconfigured localStorage getter outside
+    // a browser environment while still honoring stubbed globals in Node tests.
+    if (typeof window === "undefined") {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+      if (!descriptor || !("value" in descriptor)) return null;
+      return isStorageLike(descriptor.value) ? descriptor.value : null;
+    }
+    const candidate = window[name];
+    return isStorageLike(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultMintAttemptId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return uuid;
+  return `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function storageKeyFor(operation: string, payloadHash: string): string {
+  return `${MUTATION_ATTEMPT_STORAGE_PREFIX}${operation}:${payloadHash}`;
+}
+
+function parseRecord(raw: string | null): MutationAttemptRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = mutationAttemptRecordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function listPrefixedKeys(storage: MutationAttemptStorage): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(MUTATION_ATTEMPT_STORAGE_PREFIX)) {
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+interface MutationAttemptStore {
+  begin(operation: string, input: OperationWireValue): MutationAttemptHandle;
+  get(
+    operation: string,
+    input: OperationWireValue,
+  ): MutationAttemptRecord | null;
+  clear(operation: string, input: OperationWireValue): void;
+  reset(): void;
+}
+
+export function createMutationAttemptStore(
+  options: MutationAttemptStoreOptions = {},
+): MutationAttemptStore {
+  const now = options.now ?? (() => Date.now());
+  const ttlMs = options.ttlMs ?? DEFAULT_MUTATION_ATTEMPT_TTL_MS;
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_MUTATION_ATTEMPTS;
+  const mintAttemptId = options.mintAttemptId ?? defaultMintAttemptId;
+  const memoryFallback = createMemoryStorage();
+  const inFlightCounts = new Map<string, number>();
+  const settledIds = new Set<string>();
+
+  const candidateStorages = (): MutationAttemptStorage[] => {
+    if (options.storage) return [options.storage, memoryFallback];
+    const storages: MutationAttemptStorage[] = [];
+    const local = getGlobalStorage("localStorage");
+    if (local) storages.push(local);
+    const session = getGlobalStorage("sessionStorage");
+    if (session && session !== local) storages.push(session);
+    storages.push(memoryFallback);
+    return storages;
+  };
+
+  const findRecord = (
+    storageKey: string,
+    timestamp: number,
+  ): MutationAttemptRecord | null => {
+    for (const storage of candidateStorages()) {
+      try {
+        const record = readRecord(storage, storageKey, timestamp);
+        if (record) return record;
+      } catch {
+        // SILENT: inaccessible storage falls through to the next tier (sessionStorage -> memory).
+        continue;
+      }
+    }
+    return null;
+  };
+
+  const isExpired = (record: MutationAttemptRecord, timestamp: number) =>
+    timestamp - record.updatedAt > ttlMs;
+
+  const readRecord = (
+    storage: MutationAttemptStorage,
+    storageKey: string,
+    timestamp: number,
+  ): MutationAttemptRecord | null => {
+    const raw = storage.getItem(storageKey);
+    if (raw === null) return null;
+    const record = parseRecord(raw);
+    if (!record || isExpired(record, timestamp)) {
+      storage.removeItem(storageKey);
+      return null;
+    }
+    return record;
+  };
+
+  const pruneStorage = (
+    storage: MutationAttemptStorage,
+    timestamp: number,
+    reserveForKey?: string,
+  ): void => {
+    const keys = listPrefixedKeys(storage);
+    const live: { key: string; record: MutationAttemptRecord }[] = [];
+    for (const key of keys) {
+      const record = readRecord(storage, key, timestamp);
+      if (record) live.push({ key, record });
+    }
+    const targetLimit =
+      reserveForKey && !live.some((entry) => entry.key === reserveForKey)
+        ? Math.max(0, maxEntries - 1)
+        : maxEntries;
+    if (live.length <= targetLimit) return;
+    live.sort((a, b) => {
+      const aActive = (inFlightCounts.get(a.record.attemptId) ?? 0) > 0 ? 1 : 0;
+      const bActive = (inFlightCounts.get(b.record.attemptId) ?? 0) > 0 ? 1 : 0;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.record.updatedAt - b.record.updatedAt;
+    });
+    const toRemove = live.length - targetLimit;
+    for (let index = 0; index < toRemove; index += 1) {
+      const candidate = live[index];
+      if (candidate && candidate.key !== reserveForKey) {
+        storage.removeItem(candidate.key);
+      }
+    }
+  };
+
+  const writeRecord = (
+    storageKey: string,
+    record: MutationAttemptRecord,
+    timestamp: number,
+  ): void => {
+    const serialized = JSON.stringify(record);
+    for (const storage of candidateStorages()) {
+      try {
+        pruneStorage(storage, timestamp, storageKey);
+        try {
+          storage.setItem(storageKey, serialized);
+          return;
+        } catch {
+          // SILENT: quota exhaustion retries once after evicting older attempt keys, else falls through to the next storage tier.
+          const keys = listPrefixedKeys(storage).filter(
+            (key) => key !== storageKey,
+          );
+          if (keys.length > 0) {
+            for (const key of keys) {
+              storage.removeItem(key);
+            }
+            storage.setItem(storageKey, serialized);
+            return;
+          }
+        }
+      } catch {
+        // SILENT: storage write failure falls through to sessionStorage / in-memory fallback.
+        continue;
+      }
+    }
+  };
+
+  const removeIfAttemptMatches = (
+    storageKey: string,
+    attemptId: string,
+  ): void => {
+    for (const storage of candidateStorages()) {
+      try {
+        const record = parseRecord(storage.getItem(storageKey));
+        if (record && record.attemptId === attemptId) {
+          storage.removeItem(storageKey);
+        }
+      } catch {
+        // SILENT: inaccessible storage is skipped while cleaning remaining fallback tiers.
+        continue;
+      }
+    }
+  };
+
+  const decrementInFlight = (attemptId: string): number => {
+    const remaining = Math.max(0, (inFlightCounts.get(attemptId) ?? 1) - 1);
+    if (remaining === 0) {
+      inFlightCounts.delete(attemptId);
+      settledIds.delete(attemptId);
+    } else {
+      inFlightCounts.set(attemptId, remaining);
+    }
+    return remaining;
+  };
+
+  return {
+    begin(operation, input) {
+      const payloadHash = mutationPayloadHash(operation, input);
+      const storageKey = storageKeyFor(operation, payloadHash);
+      const timestamp = now();
+      const existing = findRecord(storageKey, timestamp);
+      const reused = existing !== null;
+      let current: MutationAttemptRecord = existing
+        ? {
+            ...existing,
+            status: "pending",
+            updatedAt: timestamp,
+            dispatchCount: existing.dispatchCount + 1,
+          }
+        : {
+            attemptId: mintAttemptId(),
+            operation,
+            payloadHash,
+            status: "pending",
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            dispatchCount: 1,
+          };
+
+      writeRecord(storageKey, current, timestamp);
+      inFlightCounts.set(
+        current.attemptId,
+        (inFlightCounts.get(current.attemptId) ?? 0) + 1,
+      );
+
+      let released = false;
+      const finishSettled = () => {
+        if (released) return;
+        released = true;
+        removeIfAttemptMatches(storageKey, current.attemptId);
+        const remaining = decrementInFlight(current.attemptId);
+        if (remaining > 0) {
+          settledIds.add(current.attemptId);
+        }
+      };
+
+      const persistUncertain = () => {
+        if (settledIds.has(current.attemptId)) return;
+        const uncertainTime = now();
+        current = {
+          ...current,
+          status: "uncertain",
+          updatedAt: uncertainTime,
+        };
+        writeRecord(storageKey, current, uncertainTime);
+      };
+
+      return {
+        attemptId: current.attemptId,
+        payloadHash,
+        reused,
+        pauseForRetry() {
+          if (released) return;
+          persistUncertain();
+        },
+        noteRetry() {
+          if (released || settledIds.has(current.attemptId)) return;
+          const retryTime = now();
+          current = {
+            ...current,
+            status: "pending",
+            updatedAt: retryTime,
+            dispatchCount: current.dispatchCount + 1,
+          };
+          writeRecord(storageKey, current, retryTime);
+        },
+        markUncertain() {
+          if (released) return;
+          released = true;
+          const alreadySettled = settledIds.has(current.attemptId);
+          decrementInFlight(current.attemptId);
+          if (alreadySettled) return;
+          const uncertainTime = now();
+          current = {
+            ...current,
+            status: "uncertain",
+            updatedAt: uncertainTime,
+          };
+          writeRecord(storageKey, current, uncertainTime);
+        },
+        confirm() {
+          finishSettled();
+        },
+        clear() {
+          finishSettled();
+        },
+        release() {
+          if (released) return;
+          released = true;
+          decrementInFlight(current.attemptId);
+        },
+      };
+    },
+
+    get(operation, input) {
+      const payloadHash = mutationPayloadHash(operation, input);
+      const storageKey = storageKeyFor(operation, payloadHash);
+      const timestamp = now();
+      return findRecord(storageKey, timestamp);
+    },
+
+    clear(operation, input) {
+      const payloadHash = mutationPayloadHash(operation, input);
+      const storageKey = storageKeyFor(operation, payloadHash);
+      for (const storage of candidateStorages()) {
+        try {
+          storage.removeItem(storageKey);
+        } catch {
+          // SILENT: inaccessible storage is skipped while clearing fallback tiers.
+          continue;
+        }
+      }
+    },
+
+    reset() {
+      inFlightCounts.clear();
+      settledIds.clear();
+      for (const storage of candidateStorages()) {
+        try {
+          for (const key of listPrefixedKeys(storage)) {
+            storage.removeItem(key);
+          }
+        } catch {
+          // SILENT: inaccessible storage is skipped while resetting fallback tiers.
+          continue;
+        }
+      }
+    },
+  };
+}
+
+const defaultStore = createMutationAttemptStore();
+
+export const beginMutationAttempt = (
+  operation: string,
+  input: OperationWireValue,
+) => defaultStore.begin(operation, input);
+
+export const getMutationAttempt = (
+  operation: string,
+  input: OperationWireValue,
+) => defaultStore.get(operation, input);
+
+export const resetMutationAttemptStore = () => defaultStore.reset();

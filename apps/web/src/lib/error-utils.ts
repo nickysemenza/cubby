@@ -20,6 +20,25 @@ import { OperationError } from "./operation-error";
 const SUPERSEDED_VIEW_TRANSITION_MESSAGE =
   "Old view transition aborted by new view transition.";
 
+export const UNCERTAIN_SAVE_MESSAGE =
+  "Save acknowledgement was uncertain — your draft is preserved. You can retry safely with the same draft, or edit it to submit a new change.";
+
+const UNCERTAIN_HTTP_STATUSES = new Set([408, 502, 503, 504]);
+const UNCERTAIN_ERROR_CODES = new Set([
+  "NETWORK_ERROR",
+  "INVALID_TRANSPORT_RESPONSE",
+  "REQUEST_TIMEOUT",
+  "BAD_GATEWAY",
+  "SERVICE_UNAVAILABLE",
+  "GATEWAY_TIMEOUT",
+]);
+const UNCERTAIN_ERROR_REASONS = new Set([
+  "RUN_OPERATION_OUTCOME_UNCERTAIN",
+  "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+  "MCP_TOOL_DEADLINE_EXCEEDED",
+  "INVALID_TRANSPORT_RESULT",
+]);
+
 const unparsedErrorSchema = z.unknown();
 const namedErrorSchema = z.object({ name: z.string(), message: z.string() });
 const appErrorReasonSchema = z.custom<AppErrorReason>(
@@ -32,6 +51,44 @@ export type UnparsedError = z.input<typeof unparsedErrorSchema>;
 function getNamedError(error: UnparsedError) {
   const parsed = namedErrorSchema.safeParse(error);
   return parsed.success ? parsed.data : null;
+}
+
+export function isAbortError(error: UnparsedError): boolean {
+  if (error instanceof Error && error.name === "AbortError") return true;
+  const details = getNamedError(error);
+  return details?.name === "AbortError";
+}
+
+/**
+ * Whether an operation failure leaves commit outcome unknown (transport drop,
+ * timeout, proxy 408/502/503/504, or explicit uncertain-outcome receipt).
+ * User cancellations (`AbortError`) are never classified as uncertain-ack.
+ */
+export function isUncertainOperationError(error: UnparsedError): boolean {
+  if (isAbortError(error)) return false;
+  if (error instanceof TypeError) return true;
+  if (error instanceof OperationError) {
+    if (
+      error.data.reason !== undefined &&
+      UNCERTAIN_ERROR_REASONS.has(error.data.reason)
+    )
+      return true;
+    if (UNCERTAIN_ERROR_CODES.has(error.data.code)) return true;
+    const status = error.data.diagnostics?.http?.status;
+    if (status !== undefined && UNCERTAIN_HTTP_STATUSES.has(status))
+      return true;
+    return false;
+  }
+  const details = getAppErrorDetails(error);
+  if (details.reason && UNCERTAIN_ERROR_REASONS.has(details.reason))
+    return true;
+  if (details.code && UNCERTAIN_ERROR_CODES.has(details.code)) return true;
+  const status = details.diagnostics?.http?.status;
+  return status !== undefined && UNCERTAIN_HTTP_STATUSES.has(status);
+}
+
+export function formatUncertainSaveMessage(): string {
+  return UNCERTAIN_SAVE_MESSAGE;
 }
 
 /**
@@ -91,25 +148,37 @@ type AppErrorDetails = {
 export function getAppErrorDetails(error: UnparsedError): AppErrorDetails {
   if (error instanceof OperationError) {
     const { data } = error;
-    const details: AppErrorDetails = { message: error.message };
+    const reason = appErrorReasonSchema.safeParse(data.reason);
+    const resolvedReason = reason.success ? reason.data : undefined;
+    const message =
+      resolvedReason === "RUN_OPERATION_OUTCOME_UNCERTAIN" ||
+      resolvedReason === "DATABASE_WRITE_OUTCOME_UNCERTAIN"
+        ? UNCERTAIN_SAVE_MESSAGE
+        : error.message;
+    const details: AppErrorDetails = { message };
     if (data.requestId) details.requestId = data.requestId;
     if (data.diagnostics) details.diagnostics = data.diagnostics;
     details.code = data.code;
-    const reason = appErrorReasonSchema.safeParse(data.reason);
-    if (reason.success) details.reason = reason.data;
+    if (resolvedReason) details.reason = resolvedReason;
     if (data.blockers) details.blockers = data.blockers;
     if (data.validationIssues) details.validationIssues = data.validationIssues;
     return details;
   }
   const parsed = transportErrorSchema.safeParse(error);
   if (parsed.success) {
-    const details: AppErrorDetails = { message: parsed.data.message };
+    const resolvedReason = parsed.data.data.reason;
+    const message =
+      resolvedReason === "RUN_OPERATION_OUTCOME_UNCERTAIN" ||
+      resolvedReason === "DATABASE_WRITE_OUTCOME_UNCERTAIN"
+        ? UNCERTAIN_SAVE_MESSAGE
+        : parsed.data.message;
+    const details: AppErrorDetails = { message };
     if (parsed.data.data.requestId)
       details.requestId = parsed.data.data.requestId;
     if (parsed.data.data.diagnostics)
       details.diagnostics = parsed.data.data.diagnostics;
     if (parsed.data.data.code) details.code = parsed.data.data.code;
-    if (parsed.data.data.reason) details.reason = parsed.data.data.reason;
+    if (resolvedReason) details.reason = resolvedReason;
     if (parsed.data.data.blockers) {
       details.blockers = parsed.data.data.blockers;
     }
