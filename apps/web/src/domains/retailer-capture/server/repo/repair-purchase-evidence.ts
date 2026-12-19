@@ -6,10 +6,12 @@ import {
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
+import { verifiedPosting } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import type { Database } from "~/server/db";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -478,4 +480,46 @@ export async function repairPurchaseEvidence(
       };
     },
   };
+}
+
+// Private repair Runs can learn only a positive settlement verdict. Never
+// filter out a hidden, broken or pending tender before comparing the sum.
+export async function verifiedRepairSettlements(
+  db: Database,
+  member: CaptureMember,
+  purchaseIds: readonly PurchaseId[],
+) {
+  if (!purchaseIds.length) return new Set<PurchaseId>();
+  const rows = await repositoryQueries(db)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(
+      financialTransactionAllocation,
+      eq(financialTransactionAllocation.purchaseId, purchase.id),
+    )
+    .innerJoin(
+      financialTransaction,
+      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+    )
+    .leftJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .where(
+      and(
+        inArray(purchase.id, [...purchaseIds]),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+        liveSettlementAllocationWhere,
+      ),
+    )
+    .groupBy(purchase.id)
+    .having(sql`bool_and((${verifiedPosting}) IS TRUE AND ${financialAccount.id} IS NOT NULL AND ${notDeleted(financialAccount)})
+      AND sum(${financialTransactionAllocation.amountMinor}) = (
+        SELECT sum(${expense.cost}) FROM ${expense}
+        WHERE ${expense.purchaseId} = ${purchase.id}
+          AND ${actualExpense(expense.future)} AND ${notDeleted(expense)}
+        HAVING count(*) = count(${expense.cost})
+      )`);
+  return new Set(rows.map((row) => row.id));
 }

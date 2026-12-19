@@ -26,7 +26,7 @@ const postedTransaction = sqlEnumConstant(
   financialTransactionStatus.enum.posted,
 );
 
-const verifiedPosting = sql`${financialTransaction.status} = ${postedTransaction}
+export const verifiedPosting = sql`${financialTransaction.status} = ${postedTransaction}
   AND NOT ${allocationIntegrityDefectSql('"FinancialTransaction"')}`;
 
 export type PurchaseFinancialAggregate = {

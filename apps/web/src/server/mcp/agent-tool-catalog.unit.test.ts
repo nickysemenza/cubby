@@ -147,6 +147,9 @@ describe("agent tool catalog", () => {
       expect(description).toContain(
         "settlementStatus covers the whole purchase across pages",
       );
+      expect(description).toContain(
+        "match can include verified posted payments by other owners",
+      );
     }
     expect(tools[0]?.description).not.toMatch(
       /^- repair_context:.*purchaseShortcode/m,

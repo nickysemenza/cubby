@@ -5871,15 +5871,20 @@ describe("non-agent host service authority", () => {
     const target = purchases[0]!;
     const singleOwner = purchases[1]!;
     const settled = purchases[2]!;
-    await insertWithShortcode(ctx.db, "expense", {
-      purchaseId: settled.id,
-      name: "Paid order",
-      lineKind: "principal",
-      cost: 1200n,
-      date: "2026-10-01",
-      costType: "materials",
-      trade: "other",
-    });
+    const shared = purchases[3]!;
+    const hidden = purchases[4]!;
+    const pending = purchases[5]!;
+    const unpriced = purchases[6]!;
+    for (const order of [settled, shared, hidden, pending, unpriced])
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.id,
+        name: "Paid order",
+        lineKind: "principal",
+        cost: order === unpriced ? null : order === shared ? 1999n : 1200n,
+        date: "2026-10-01",
+        costType: "materials",
+        trade: "other",
+      });
     const linked = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic installment",
     });
@@ -6021,6 +6026,31 @@ describe("non-agent host service authority", () => {
         purchaseId: purchases[0]!.id,
         amountMinor: moneyToMinor(10),
       });
+      for (const order of owner.id === party.id
+        ? [shared]
+        : [shared, hidden, pending, unpriced]) {
+        const amount =
+          order === shared ? (owner.id === party.id ? 600n : 1399n) : 1200n;
+        const payment = await seedBankTransaction(ctx.db, {
+          accountId: bank.id,
+          kind: "purchase",
+          status: order === pending ? "pending" : "posted",
+          amount,
+          postedDate: order === pending ? null : day,
+          transactionDate: day,
+          merchant:
+            owner.id === party.id ? "Visible split" : "Unrelated payment",
+        });
+        await insertPurchaseEventRows(
+          ctx.db,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: payment.id,
+            purchaseId: order.id,
+            amountMinor: amount,
+          },
+        );
+      }
       if (owner.id === party.id) {
         const paid = await seedBankTransaction(ctx.db, {
           accountId: bank.id,
@@ -6336,6 +6366,22 @@ describe("non-agent host service authority", () => {
       traversed.find((row) => row.shortcode === singleOwner.shortcode)
         ?.settlementStatus,
     ).toBe("mismatch");
+    expect(
+      (await savedOrder(hidden.shortcode)).structuredContent,
+    ).toMatchObject({
+      purchase: { settlementStatus: "unknown", linkedTransactions: [] },
+    });
+    for (const order of [pending, unpriced, hidden, shared]) {
+      expect
+        .soft(traversed.find((row) => row.shortcode === order.shortcode))
+        .toMatchObject({
+          settlementStatus:
+            order === hidden || order === shared ? "match" : "unknown",
+          linkedTransactions:
+            order === shared ? [{ merchant: "Visible split" }] : [],
+          gaps: expect.not.arrayContaining(["settlement_mismatch"]),
+        });
+    }
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
     expect(traversed.map((p) => p.shortcode).sort()).toEqual(
@@ -6451,6 +6497,52 @@ describe("non-agent host service authority", () => {
     expect(busy.isError).toBe(true);
     expect(JSON.stringify(busy.content)).toContain("Another Run is active");
     await finish(read.input.runId);
+    expect
+      .soft(
+        (
+          await invoke("run_read", {
+            ...read,
+            input: { ...read.input, orderNumbers: ["SYN-4"] },
+          })
+        ).structuredContent,
+      )
+      .toMatchObject({
+        vendorAccount: {
+          purchases: [
+            {
+              shortcode: hidden.shortcode,
+              settlementStatus: "unknown",
+              linkedTransactions: [],
+            },
+          ],
+        },
+      });
+    const single = await withCfEnv(bindings, () =>
+      invoke("run", {
+        action: "start_repair",
+        input: { purchaseShortcode: hidden.shortcode, mode: "investigate" },
+      }),
+    );
+    const singleId = started.parse(single.structuredContent).runId;
+    const result = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: singleId },
+    });
+    expect(result.structuredContent).toMatchObject({
+      purchase: { settlementStatus: "match", linkedTransactions: [] },
+    });
+    expect(JSON.stringify(result)).not.toContain("Unrelated payment");
+    await finish(singleId);
+    expect(
+      (
+        await invoke("run_read", {
+          action: "repair_context",
+          input: { runId: singleId },
+        })
+      ).structuredContent,
+    ).toMatchObject({
+      purchase: { settlementStatus: "unknown", linkedTransactions: [] },
+    });
     const response = await startWindow("fill_gaps");
     expect(response.isError).not.toBe(true);
     const fill = started.parse(response.structuredContent);
