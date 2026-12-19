@@ -15,6 +15,7 @@ import {
   inArray,
   isNotNull,
   lt,
+  ne,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -51,6 +52,8 @@ type PurchaseSpendingPurchase = {
   title: string;
   date: string | null;
   statedTotal: number | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
   displayLabel: string | null;
   orderId: string | null;
   vendorId: VendorShortcode;
@@ -171,6 +174,8 @@ const candidatePurchases = async (
       statedTotal: sql<
         number | null
       >`${minorToDollarsSql(purchase.statedTotal, "numeric")}`.mapWith(Number),
+      sourceCurrency: purchase.sourceCurrency,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
       displayLabel: purchase.displayLabel,
       orderId: purchase.orderId,
       vendorShortcode: vendor.shortcode,
@@ -209,6 +214,11 @@ const loadLines = async (
       cost: sql<number | null>`${minorToDollarsSql(expense.cost, "float8")}`,
       date: expense.date,
       lineKind: expense.lineKind,
+      economicRole: expense.economicRole,
+      bookingTransactionCode: expense.bookingTransactionCode,
+      bookingTransactionKind: financialTransaction.kind,
+      sourceCurrency: expense.sourceCurrency,
+      sourceCostMinor: expense.sourceCostMinor,
       productShortcode: product.shortcode,
       productName: product.name,
       productQuantity: expense.productQuantity,
@@ -219,12 +229,24 @@ const loadLines = async (
       product,
       and(eq(product.id, expense.productId), notDeleted(product)),
     )
+    .leftJoin(
+      financialTransaction,
+      and(
+        eq(financialTransaction.shortcode, expense.bookingTransactionCode),
+        notDeleted(financialTransaction),
+        ne(financialTransaction.status, "void"),
+      ),
+    )
     .where(
       and(inArray(expense.purchaseId, [...purchaseIds]), notDeleted(expense)),
     );
   // Claim dates only date refund lines, which are always negative.
   const negativeIds = rows
-    .filter((row) => row.cost !== null && row.cost < 0)
+    .filter(
+      (row) =>
+        (row.cost !== null && row.cost < 0) ||
+        (row.sourceCostMinor !== null && row.sourceCostMinor < 0),
+    )
     .map((row) => row.uuid);
   const claims =
     negativeIds.length === 0
@@ -258,6 +280,11 @@ const loadLines = async (
       cost: row.cost,
       date: row.date,
       lineKind: row.lineKind,
+      economicRole: row.economicRole,
+      bookingTransactionCode: row.bookingTransactionCode,
+      bookingTransactionKind: row.bookingTransactionKind,
+      sourceCurrency: row.sourceCurrency,
+      sourceCostMinor: row.sourceCostMinor,
       productId: row.productShortcode
         ? parseShortcodeFor("product", row.productShortcode)
         : null,
@@ -353,6 +380,8 @@ export async function loadPurchaseSpending(
         title: vendorName ?? "Purchase",
         date: row.date,
         statedTotal: row.statedTotal,
+        sourceCurrency: row.sourceCurrency,
+        sourceStatedTotalMinor: row.sourceStatedTotalMinor,
         displayLabel: row.displayLabel,
         orderId: row.orderId,
         vendorId: parseShortcodeFor("vendor", row.vendorShortcode),

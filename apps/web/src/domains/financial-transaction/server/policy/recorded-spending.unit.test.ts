@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildPurchaseSpendingEvents } from "~/domains/purchase/server/repo/purchase-spending-events";
+
+import { bookingAction } from "./booking-action";
 import {
   availableSpendingMinor,
   computeAuthoritativeOrderCapacity,
@@ -137,5 +140,177 @@ describe("recorded-spending capacity validation", () => {
     expect(availableSpendingMinor(validReimbursementGraph, 6_000n)).toBe(
       6_000n,
     );
+  });
+
+  it("delegates charge/refund side classification to classifyPurchaseExpenseSides for refund-booked adjustments, clawbacks, and unpaired reimbursements", () => {
+    const graphWithUnpairedReimbursement: AuthoritativeCapacityGraph = {
+      lines: [
+        vendorLine(10_000n),
+        vendorLine(-3_000n, {
+          economicRole: "reimbursement",
+          bookingTransactionCode: null,
+        }),
+      ],
+      settlements: [settlement("FTX-CHG", 4_000n)],
+    };
+    expect(
+      computeAuthoritativeOrderCapacity(graphWithUnpairedReimbursement),
+    ).toEqual({
+      orderTotalMinor: 10_000,
+      settledMinor: 4_000,
+      remainingCapacityMinor: 6_000,
+    });
+
+    const graphWithClawback: AuthoritativeCapacityGraph = {
+      lines: [vendorLine(10_000n), vendorLine(500n, { lineKind: "discount" })],
+      settlements: [],
+    };
+    expect(computeAuthoritativeOrderCapacity(graphWithClawback)).toBeNull();
+    expect(availableSpendingMinor(graphWithClawback, 10_000n)).toBe(10_000n);
+  });
+
+  it("recognizes a later-claimed negative adjustment as refund-side in availableSpendingMinor and bookingAction", () => {
+    const graphWithLaterClaimedAdj = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 10_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15" }),
+        vendorLine(-2_000n, {
+          date: "2026-01-15",
+          lineKind: "other_adjustment",
+          claimDates: ["2026-02-10"],
+        }),
+      ],
+      settlements: [],
+    };
+
+    // Charge capacity sees full $100 gross; refund capacity sees existing -$20 adjustment.
+    expect(availableSpendingMinor(graphWithLaterClaimedAdj, 10_000n)).toBe(
+      10_000n,
+    );
+    expect(availableSpendingMinor(graphWithLaterClaimedAdj, -2_000n)).toBe(
+      -2_000n,
+    );
+
+    const expensesForBooking = graphWithLaterClaimedAdj.lines.map((line) => ({
+      ...line,
+      carriedElsewhere: false,
+      refundPaired: false,
+    }));
+    // Charge links against full $100 gross; refund links against existing -$20 credit
+    // instead of triggering create_aggregate and duplicating the Expense.
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: 10_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        expenses: expensesForBooking,
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: 10_000n,
+      remainingBookedMinor: 10_000n,
+    });
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: -2_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        expenses: expensesForBooking,
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: -2_000n,
+      remainingBookedMinor: -2_000n,
+    });
+  });
+
+  it("agrees on $80 across availableSpendingMinor, computeAuthoritativeOrderCapacity, bookingAction, and Calendar gross for a same-day $100 + -$20 principal order with $80 statedTotal", () => {
+    const sameDayNetOrder = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 8_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15", lineKind: "principal" }),
+        vendorLine(-2_000n, { date: "2026-01-15", lineKind: "principal" }),
+      ],
+      settlements: [],
+    };
+
+    expect(availableSpendingMinor(sameDayNetOrder, 8_000n)).toBe(8_000n);
+    expect(computeAuthoritativeOrderCapacity(sameDayNetOrder)).toEqual({
+      orderTotalMinor: 8_000,
+      settledMinor: 0,
+      remainingCapacityMinor: 8_000,
+    });
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: 8_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 8_000n },
+        expenses: sameDayNetOrder.lines.map((line) => ({
+          ...line,
+          carriedElsewhere: false,
+          refundPaired: false,
+        })),
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: 8_000n,
+      remainingBookedMinor: 8_000n,
+    });
+
+    const calendarEvents = buildPurchaseSpendingEvents(
+      { date: "2026-01-15", statedTotal: 80 },
+      [
+        {
+          id: "item",
+          cost: 100,
+          date: "2026-01-15",
+          lineKind: "principal",
+          future: false,
+          claimDates: [],
+        },
+        {
+          id: "credit",
+          cost: -20,
+          date: "2026-01-15",
+          lineKind: "principal",
+          future: false,
+          claimDates: [],
+        },
+      ],
+      [],
+    );
+    expect(calendarEvents).toHaveLength(1);
+    expect(calendarEvents[0]).toMatchObject({
+      occurrence: "original",
+      amount: 80,
+      ledgerAmount: 80,
+    });
+  });
+
+  it("refuses grouped duplicate reconciliation on a Jan $100 item with a Feb -$20 principal while retaining $100 gross", () => {
+    const janOrderWithFebReturn: AuthoritativeCapacityGraph = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 10_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15", lineKind: "principal" }),
+        vendorLine(-2_000n, { date: "2026-02-10", lineKind: "principal" }),
+      ],
+      settlements: [],
+    };
+
+    // Refund-side Feb line must NOT reduce charge capacity to $80; authoritative
+    // charge-only duplicate reconciliation refuses the unsupported refund graph.
+    expect(availableSpendingMinor(janOrderWithFebReturn, 10_000n)).toBe(
+      10_000n,
+    );
+    expect(computeAuthoritativeOrderCapacity(janOrderWithFebReturn)).toBeNull();
   });
 });

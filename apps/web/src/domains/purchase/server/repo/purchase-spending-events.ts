@@ -7,12 +7,20 @@
 //   - `ledgerAmount` is SUM(Expense.cost) of the event's own lines only. Spend
 //     totals use it (README tenet: spend is always SUM Expense.cost), so a
 //     settlement-only or stated-total event never inflates ledger spend.
+import type { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
+import type { FinancialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { cents, dollars } from "@cubby/schemas/values/money";
+
+import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
+
+type ExpenseEconomicRole = (typeof expenseEconomicRoleSchema.options)[number];
 
 export type PurchaseSpendingPurchaseInput = {
   date: string | null;
   statedTotal: number | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
 };
 
 /** A live Expense on the Purchase. `claimDates` are its live source-claim `occurredOn` values. */
@@ -23,6 +31,11 @@ export type PurchaseSpendingLineInput = {
   lineKind: ExpenseLineKind;
   future: boolean;
   claimDates: readonly string[];
+  economicRole?: ExpenseEconomicRole;
+  bookingTransactionCode?: string | null;
+  bookingTransactionKind?: FinancialTransactionKind | null;
+  sourceCurrency?: string | null;
+  sourceCostMinor?: number | null;
 };
 
 /** A live, non-void settlement allocation; `amount` is this Purchase's share. */
@@ -86,21 +99,65 @@ const allocationDate = (
   allocation: PurchaseSpendingAllocationInput,
 ): string | null => allocation.transactionDate ?? allocation.postedDate;
 
-/**
- * Money returned for an item. Negative discount, tax, fee and other
- * adjustments belong to the original order total.
- */
-const isRefundPurchaseLine = (line: PurchaseSpendingLineInput) =>
-  !line.future &&
-  line.cost !== null &&
-  line.cost < 0 &&
-  (line.lineKind === "principal" || line.lineKind === "unclassified");
-
-const isOriginalPurchaseLine = (line: PurchaseSpendingLineInput) =>
-  !line.future && !isRefundPurchaseLine(line);
+/** Partition non-future lines via the shared charge/refund side policy. */
+function partitionPurchaseSpendingLines<
+  P extends PurchaseSpendingPurchaseInput,
+  L extends PurchaseSpendingLineInput,
+>(
+  purchase: P,
+  lines: readonly L[],
+  allocations: readonly PurchaseSpendingAllocationInput[],
+): { originalLines: L[]; refundLines: L[] } {
+  const actualLines = lines.filter((line) => !line.future);
+  const adapted = actualLines.map((line) => ({
+    line,
+    economicRole: line.economicRole ?? "vendor",
+    lineKind: line.lineKind,
+    date: line.date,
+    costMinor: line.cost === null ? null : BigInt(cents(line.cost)),
+    sourceCurrency: line.sourceCurrency ?? null,
+    sourceCostMinor: line.sourceCostMinor ?? null,
+    bookingTransactionCode: line.bookingTransactionCode ?? null,
+    bookingTransactionKind: line.bookingTransactionKind ?? null,
+    claimDates: line.claimDates,
+  }));
+  const sides = classifyPurchaseExpenseSides({
+    purchase: {
+      date: purchase.date,
+      statedTotalMinor:
+        purchase.statedTotal === null
+          ? null
+          : BigInt(cents(purchase.statedTotal)),
+      sourceCurrency: purchase.sourceCurrency ?? null,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor ?? null,
+    },
+    expenses: adapted,
+    allocations: allocations.map((allocation) => ({
+      transactionCode: allocation.id,
+      transactionKind: allocation.kind,
+      amountMinor: BigInt(cents(allocation.amount)),
+      live: true,
+    })),
+  });
+  const originalLines: L[] = [];
+  const refundLines: L[] = [];
+  for (const entry of adapted) {
+    const side = sides.get(entry);
+    if (side === "charge") originalLines.push(entry.line);
+    else if (side === "refund") refundLines.push(entry.line);
+  }
+  return { originalLines, refundLines };
+}
 
 const isRefundAllocation = (allocation: PurchaseSpendingAllocationInput) =>
   allocation.kind === "refund";
+
+/** Negative `refund` or `adjustment` credit eligible for explicit `bookingTransactionCode` reservation. */
+const isBookableCreditAllocation = (
+  allocation: PurchaseSpendingAllocationInput,
+) =>
+  isRefundAllocation(allocation) ||
+  (allocation.kind === "adjustment" && allocation.amount < 0);
 
 const isOriginalAllocation = (allocation: PurchaseSpendingAllocationInput) =>
   !isRefundAllocation(allocation) && allocation.amount > 0;
@@ -126,14 +183,14 @@ function buildOriginalPurchaseEvent<
   L extends PurchaseSpendingLineInput,
 >(
   purchase: P,
-  lines: readonly L[],
+  originalLines: readonly L[],
+  refundLines: readonly L[],
   allocations: readonly PurchaseSpendingAllocationInput[],
 ): PurchaseSpendingEvent<P, L> | null {
-  const originalLines = lines.filter(isOriginalPurchaseLine);
   const pricedLines = originalLines.filter((line) => line.cost !== null);
   const originalAllocations = allocations.filter(isOriginalAllocation);
   const hasRefundEvidence =
-    lines.some(isRefundPurchaseLine) || allocations.some(isRefundAllocation);
+    refundLines.length > 0 || allocations.some(isRefundAllocation);
   // A return-only Purchase renders its refunds without an empty original.
   if (
     purchase.statedTotal === null &&
@@ -200,28 +257,43 @@ function buildRefundPurchaseEvents<
   L extends PurchaseSpendingLineInput,
 >(
   purchase: P,
-  lines: readonly L[],
+  classifiedRefundLines: readonly L[],
   allocations: readonly PurchaseSpendingAllocationInput[],
 ): PurchaseSpendingEvent<P, L>[] {
-  const refundLines = lines
-    .filter(isRefundPurchaseLine)
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const refundLines = [...classifiedRefundLines].sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
   // An undated refund allocation falls back to the Purchase date; with
-  // neither it has no calendar position and is omitted.
-  const refundAllocations = allocations
-    .filter(isRefundAllocation)
-    .flatMap((allocation) => {
-      const date = allocationDate(allocation) ?? purchase.date;
-      return date === null ? [] : [{ allocation, date }];
-    })
-    .sort(
-      (a, b) =>
-        a.date.localeCompare(b.date) ||
-        a.allocation.id.localeCompare(b.allocation.id),
-    );
+  // neither it has no calendar position and is omitted. Negative `adjustment`
+  // allocations enter the explicit-booking pool (Pass 1) so a line booked to a
+  // negative adjustment reserves its own settlement instead of stealing a
+  // separate `refund` allocation, while unlinked negative adjustments stay out
+  // of standalone unconsumed refund events.
+  const toDatedAllocations = (
+    predicate: (allocation: PurchaseSpendingAllocationInput) => boolean,
+  ) =>
+    allocations
+      .filter(predicate)
+      .flatMap((allocation) => {
+        const date = allocationDate(allocation) ?? purchase.date;
+        return date === null ? [] : [{ allocation, date }];
+      })
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          a.allocation.id.localeCompare(b.allocation.id),
+      );
+  const bookableCreditAllocations = toDatedAllocations(
+    isBookableCreditAllocation,
+  );
+  const refundAllocations = toDatedAllocations(isRefundAllocation);
   const consumed = new Set<PurchaseSpendingAllocationInput>();
   const unconsumed = () =>
     refundAllocations.filter(({ allocation }) => !consumed.has(allocation));
+  const unconsumedBookableCredits = () =>
+    bookableCreditAllocations.filter(
+      ({ allocation }) => !consumed.has(allocation),
+    );
   const placements = new Map<L, RefundPlacement<L>>();
   const evidence = new Map(
     refundLines.map((line) => [line, refundEvidenceDate(line, purchase.date)]),
@@ -247,11 +319,39 @@ function buildRefundPurchaseEvents<
     });
   };
 
-  // 1. One line, one allocation, equal cents.
+  // Pass 1: reserve explicit `bookingTransactionCode` associations BEFORE any
+  // amount/date fallback so an earlier-sorted unlinked credit never steals a
+  // settlement explicitly booked to a later-sorted line.
+  const linesByBookingCode = new Map<string, L[]>();
   for (const line of refundLines) {
-    const lineCents = cents(Math.abs(line.cost ?? 0));
+    if (!line.bookingTransactionCode) continue;
+    const group = linesByBookingCode.get(line.bookingTransactionCode);
+    if (group) group.push(line);
+    else linesByBookingCode.set(line.bookingTransactionCode, [line]);
+  }
+  for (const [bookingCode, bookedLines] of linesByBookingCode) {
+    if (bookedLines.some((line) => line.cost === null)) continue;
+    const match = unconsumedBookableCredits().find(
+      ({ allocation }) => allocation.id === bookingCode,
+    );
+    if (!match) continue;
+    if (
+      sumCents(bookedLines.map((line) => line.cost ?? 0)) !==
+      cents(match.allocation.amount)
+    ) {
+      continue;
+    }
+    consumed.add(match.allocation);
+    for (const line of bookedLines) place(line, match.allocation, match.date);
+  }
+
+  // Pass 2: one remaining unplaced line, one remaining allocation, equal signed cents.
+  for (const line of refundLines) {
+    if (placements.has(line)) continue;
+    if (line.cost === null || line.cost >= 0) continue;
+    const lineCents = cents(line.cost);
     const candidates = unconsumed().filter(
-      ({ allocation }) => cents(Math.abs(allocation.amount)) === lineCents,
+      ({ allocation }) => cents(allocation.amount) === lineCents,
     );
     if (candidates.length === 0) continue;
     const own = evidence.get(line);
@@ -381,9 +481,19 @@ export function buildPurchaseSpendingEvents<
   lines: readonly L[],
   allocations: readonly PurchaseSpendingAllocationInput[],
 ): PurchaseSpendingEvent<P, L>[] {
-  const original = buildOriginalPurchaseEvent(purchase, lines, allocations);
+  const { originalLines, refundLines } = partitionPurchaseSpendingLines(
+    purchase,
+    lines,
+    allocations,
+  );
+  const original = buildOriginalPurchaseEvent(
+    purchase,
+    originalLines,
+    refundLines,
+    allocations,
+  );
   return [
     ...(original ? [original] : []),
-    ...buildRefundPurchaseEvents(purchase, lines, allocations),
+    ...buildRefundPurchaseEvents(purchase, refundLines, allocations),
   ];
 }

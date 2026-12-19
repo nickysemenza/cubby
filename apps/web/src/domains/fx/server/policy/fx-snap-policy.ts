@@ -3,6 +3,8 @@ import {
   sourceMinorToMajor,
 } from "@cubby/schemas/values/money";
 
+import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
+
 /**
  * How a foreign-currency Purchase's USD figures follow its money: the posted
  * charge settles them, a pending charge estimates them, and otherwise the ECB
@@ -55,8 +57,12 @@ export interface FxSnapExpense {
   lineBasis: string;
   economicRole: string;
   date: string | null;
+  /** Shortcode of the FinancialTransaction named by `bookingTransactionCode`, if any. */
+  bookingTransactionCode?: string | null;
   /** Kind of the FinancialTransaction named by `bookingTransactionCode`, if any. */
   bookingTransactionKind: string | null;
+  /** Live source-claim `occurredOn` dates, if loaded. */
+  claimDates?: readonly string[];
   productId: string | null;
   /**
    * A USD `allocation` lump nothing else holds onto (no source claim, no
@@ -66,6 +72,7 @@ export interface FxSnapExpense {
 }
 
 export interface FxSnapAllocation {
+  transactionCode?: string;
   amountMinor: bigint;
   transactionStatus: string;
   transactionKind: string;
@@ -107,12 +114,10 @@ export const isWithinSanityBand = (actual: bigint, estimated: bigint) =>
 const sumAllocations = (
   allocations: readonly FxSnapAllocation[],
   statuses: (status: string) => boolean,
-  kinds: (kind: string) => boolean,
+  predicate: (row: FxSnapAllocation) => boolean,
 ) =>
   allocations
-    .filter(
-      (row) => statuses(row.transactionStatus) && kinds(row.transactionKind),
-    )
+    .filter((row) => statuses(row.transactionStatus) && predicate(row))
     .reduce((sum, row) => sum + row.amountMinor, 0n);
 
 /** The settled principal in `allocations` matching `statuses`, net of USD-native fees. */
@@ -120,16 +125,20 @@ const principalFor = (
   allocations: readonly FxSnapAllocation[],
   statuses: (status: string) => boolean,
   usdNativeFeeMinor: bigint,
+  isRefundSideAllocation: (row: FxSnapAllocation) => boolean,
 ) => {
-  const principal = sumAllocations(allocations, statuses, (kind) =>
-    PRINCIPAL_KINDS.has(kind),
+  const principal = sumAllocations(
+    allocations,
+    statuses,
+    (row) =>
+      PRINCIPAL_KINDS.has(row.transactionKind) && !isRefundSideAllocation(row),
   );
   // A USD fee Expense is inside the principal charge unless a separate `fee`
   // transaction already carries it; only the uncovered part comes off.
   const separateFees = sumAllocations(
     allocations,
     statuses,
-    (kind) => kind === "fee",
+    (row) => row.transactionKind === "fee",
   );
   return principal - max(0n, usdNativeFeeMinor - max(0n, separateFees));
 };
@@ -153,14 +162,6 @@ const isForeignIn = (
 ): expense is ForeignSnapExpense =>
   expense.sourceCurrency === currency && expense.sourceCostMinor !== null;
 
-const signedAmountOf = (
-  expense: FxSnapExpense,
-  currency: string,
-): bigint | null =>
-  isForeignIn(expense, currency)
-    ? BigInt(expense.sourceCostMinor)
-    : expense.costMinor;
-
 const usdNativeFeeOf = (rows: readonly FxSnapExpense[]) =>
   rows
     .filter(
@@ -173,116 +174,37 @@ const usdNativeFeeOf = (rows: readonly FxSnapExpense[]) =>
 
 /**
  * Split vendor Expenses into charge-side and refund-side while preserving
- * input order. Non-vendor lines (reimbursements, income-booked rows) belong to
- * neither side and are omitted.
+ * input order. Delegates to `classifyPurchaseExpenseSides` so FX snap,
+ * Calendar, and SQL aggregates share one side-classification policy.
  */
-function partitionExpensesBySide(
+export function partitionExpensesBySide(
   purchase: FxSnapPurchase,
   currency: string,
   expenses: readonly FxSnapExpense[],
   allocations: readonly FxSnapAllocation[],
 ): { charge: FxSnapExpense[]; refund: FxSnapExpense[] } {
-  type PendingSide = "charge" | "refund" | "deferred_negative" | "deferred_fee";
-  const initial = new Map<FxSnapExpense, PendingSide>();
-
-  for (const expense of expenses) {
-    if (expense.economicRole !== "vendor") continue;
-    const txKind = expense.bookingTransactionKind;
-    if (txKind !== null) {
-      if (txKind === "refund") initial.set(expense, "refund");
-      else if (PRINCIPAL_KINDS.has(txKind) || txKind === "fee")
-        initial.set(expense, "charge");
-      continue;
-    }
-
-    const amount = signedAmountOf(expense, currency);
-    if (amount !== null && amount < 0n) {
-      initial.set(
-        expense,
-        expense.lineKind === "discount" ? "charge" : "deferred_negative",
-      );
-    } else if (
-      amount !== null &&
-      amount > 0n &&
-      expense.lineKind === "discount"
-    ) {
-      initial.set(expense, "refund");
-    } else if (amount !== null && amount > 0n && expense.lineKind === "fee") {
-      initial.set(expense, "deferred_fee");
-    } else {
-      initial.set(expense, "charge");
-    }
-  }
-
-  // The non-fee charge-side foreign lines already cover the stated order total,
-  // so a further foreign line sits outside the order the charge paid for.
-  let nonFeeChargeForeignTotal = 0;
-  for (const [expense, side] of initial)
-    if (side === "charge" && isForeignIn(expense, currency))
-      nonFeeChargeForeignTotal += expense.sourceCostMinor;
-  const chargeLinesCoverStatedTotal =
-    purchase.sourceStatedTotalMinor !== null &&
-    nonFeeChargeForeignTotal === purchase.sourceStatedTotalMinor;
-  const hasRefundAllocation = allocations.some(
-    (row) => row.transactionKind === "refund",
-  );
-  const datedAfterPurchase = (expense: FxSnapExpense) =>
-    purchase.date !== null &&
-    expense.date !== null &&
-    expense.date > purchase.date;
-
-  // A negative non-discount line printed on the original receipt (a deposit
-  // or credit applied) is already netted into the charge; only one that a
-  // refund, a later date, or the stated order total places after the sale
-  // belongs to the refund side.
-  for (const [expense, side] of initial) {
-    if (side !== "deferred_negative") continue;
-    const afterSale =
-      hasRefundAllocation ||
-      datedAfterPurchase(expense) ||
-      (isForeignIn(expense, currency) && chargeLinesCoverStatedTotal);
-    initial.set(expense, afterSale ? "refund" : "charge");
-    if (!afterSale && isForeignIn(expense, currency))
-      nonFeeChargeForeignTotal += expense.sourceCostMinor;
-  }
-
-  let hasRefundLine = false;
-  let earliestRefundDate: string | null = null;
-  for (const [expense, side] of initial) {
-    if (side !== "refund") continue;
-    hasRefundLine = true;
-    if (
-      expense.date !== null &&
-      (earliestRefundDate === null || expense.date < earliestRefundDate)
-    )
-      earliestRefundDate = expense.date;
-  }
-
-  const hasRefund = hasRefundLine || hasRefundAllocation;
+  const sides = classifyPurchaseExpenseSides({
+    purchase: {
+      date: purchase.date,
+      statedTotalMinor: purchase.statedTotalMinor,
+      sourceCurrency: currency,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
+    },
+    expenses,
+    allocations: allocations.map((allocation) => ({
+      transactionCode: allocation.transactionCode,
+      transactionKind: allocation.transactionKind,
+      amountMinor: allocation.amountMinor,
+      live: allocation.transactionStatus !== "void",
+    })),
+  });
   const charge: FxSnapExpense[] = [];
   const refund: FxSnapExpense[] = [];
-
   for (const expense of expenses) {
-    const side = initial.get(expense);
-    if (side === undefined) continue;
-    if (side === "charge") {
-      charge.push(expense);
-    } else if (side === "refund") {
-      refund.push(expense);
-    } else {
-      const datedWithRefund =
-        datedAfterPurchase(expense) &&
-        (earliestRefundDate === null || expense.date! >= earliestRefundDate);
-      const foreignOutsideStatedTotal =
-        isForeignIn(expense, currency) &&
-        purchase.sourceStatedTotalMinor !== null &&
-        nonFeeChargeForeignTotal === purchase.sourceStatedTotalMinor;
-      if (hasRefund && (datedWithRefund || foreignOutsideStatedTotal))
-        refund.push(expense);
-      else charge.push(expense);
-    }
+    const side = sides.get(expense);
+    if (side === "charge") charge.push(expense);
+    else if (side === "refund") refund.push(expense);
   }
-
   return { charge, refund };
 }
 
@@ -291,6 +213,7 @@ function priceRefundForeignLines(
   refundWeights: readonly bigint[],
   refundWeightTotal: bigint,
   allocations: readonly FxSnapAllocation[],
+  isRefundSideAllocation: (row: FxSnapAllocation) => boolean,
   refundUsdNativeFeeMinor: bigint,
   chargeFxRate: number,
   currency: string,
@@ -311,12 +234,12 @@ function priceRefundForeignLines(
   const postedRefundAlloc = sumAllocations(
     allocations,
     (status) => status === "posted",
-    (kind) => kind === "refund",
+    isRefundSideAllocation,
   );
   const pendingRefundAlloc = sumAllocations(
     allocations,
     (status) => PENDING_STATUSES.has(status),
-    (kind) => kind === "refund",
+    isRefundSideAllocation,
   );
 
   const targetMinor =
@@ -371,6 +294,21 @@ export function planForeignPurchaseFxSnap(
   if (foreignSourceTotalMinor <= 0) return null;
   const sourceMajor = sourceMinorToMajor(foreignSourceTotalMinor, currency);
 
+  const refundPairedCodes = new Set(
+    refundExpenses.flatMap((line) =>
+      line.costMinor !== null &&
+      line.costMinor < 0n &&
+      line.bookingTransactionCode
+        ? [`${line.bookingTransactionCode}:${line.costMinor}`]
+        : [],
+    ),
+  );
+  const isRefundSideAllocation = (row: FxSnapAllocation) =>
+    row.transactionKind === "refund" ||
+    (row.transactionCode !== undefined &&
+      row.amountMinor < 0n &&
+      refundPairedCodes.has(`${row.transactionCode}:${row.amountMinor}`));
+
   const chargeUsdNativeFeeMinor = usdNativeFeeOf(chargeExpenses);
   const refundUsdNativeFeeMinor = usdNativeFeeOf(refundExpenses);
 
@@ -378,11 +316,13 @@ export function planForeignPurchaseFxSnap(
     allocations,
     (status) => status === "posted",
     chargeUsdNativeFeeMinor,
+    isRefundSideAllocation,
   );
   const pendingPrincipalMinor = principalFor(
     allocations,
     (status) => PENDING_STATUSES.has(status),
     chargeUsdNativeFeeMinor,
+    isRefundSideAllocation,
   );
   const ecbEstimatedMinor = ecbReference
     ? BigInt(Math.round(sourceMajor * ecbReference.rate * 100))
@@ -463,6 +403,7 @@ export function planForeignPurchaseFxSnap(
         refundWeights,
         refundWeightTotal,
         allocations,
+        isRefundSideAllocation,
         refundUsdNativeFeeMinor,
         next.fxRate,
         currency,

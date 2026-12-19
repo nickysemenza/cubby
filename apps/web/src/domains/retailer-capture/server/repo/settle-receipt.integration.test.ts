@@ -18,6 +18,7 @@ import {
   expense,
   entityExternalId,
   externalSource,
+  ledgerSourceClaim,
   productCoverLookup,
   purchase,
   financialTransaction,
@@ -804,5 +805,94 @@ describe("settleCapturedReceipt", () => {
     });
     expect(await transactionsOn(s.giftCard!.entityId)).toEqual([]);
     expect(await allocationsOf(pendingId)).toEqual(pendingBefore);
+  });
+
+  it("excludes unpaired household reimbursement expenses from receipt gross total", async () => {
+    const s = await setup();
+    const first = await capture(s, order(s));
+    expect(first.status).toBe("settled");
+    expect(first.purchaseId).not.toBeNull();
+
+    // Add an unpaired reimbursement Expense (`economicRole: "reimbursement"`,
+    // no `bookingTransactionCode`): it must NOT reduce the vendor gross total
+    // when settling the receipt's gift card debit.
+    await repositoryTransaction(ctx.db, (tx) =>
+      insertPayloadWithIdentity(tx, expense, "expense", {
+        shortcode: generateShortcode("expense"),
+        purchaseId: first.purchaseId!,
+        name: "Synthetic roommate share",
+        date: "2026-03-11",
+        cost: -2500n,
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "reimbursement",
+        costType: "materials",
+        trade: "other",
+        future: false,
+      }),
+    );
+
+    const settled = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(settled).toMatchObject({
+      status: "settled",
+      order: { status: "replayed" },
+      giftCard: { status: "created" },
+    });
+  });
+
+  it("excludes a later-claimed negative adjustment from receipt gross total", async () => {
+    const s = await setup();
+    const first = await capture(s, order(s));
+    expect(first.status).toBe("settled");
+    expect(first.purchaseId).not.toBeNull();
+
+    // Add an unbooked negative `other_adjustment` sharing the order date whose
+    // live `LedgerSourceClaim` occurredOn is dated after the order.
+    const claimedAdjustment = await repositoryTransaction(ctx.db, (tx) =>
+      insertPayloadWithIdentity(tx, expense, "expense", {
+        shortcode: generateShortcode("expense"),
+        purchaseId: first.purchaseId!,
+        name: "Synthetic claimed partial credit",
+        date: "2026-03-10",
+        cost: -1500n,
+        lineKind: "other_adjustment",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+        costType: "materials",
+        trade: "other",
+        future: false,
+      }),
+    );
+    await repositoryQueries(ctx.db)
+      .insert(externalSource)
+      .values({
+        slug: "synthetic-settle-claim",
+        label: "Synthetic settle claim",
+      })
+      .onConflictDoNothing();
+    await repositoryQueries(ctx.db)
+      .insert(ledgerSourceClaim)
+      .values({
+        expenseId: claimedAdjustment.id,
+        source: "synthetic-settle-claim",
+        sourceKey: "synthetic-settle-claim-1",
+        sourceKeyVersion: 1,
+        normalizedEvidence: {
+          amount: -15,
+          occurredOn: "2026-03-20",
+          description: "Synthetic return claim",
+          context: null,
+          disambiguator: null,
+        },
+        targetAmountMinor: -1500n,
+        reconciliationDecision: "amounts_match",
+      });
+
+    const settled = await capture(s, order(s), { giftCardApplied: 20 });
+    expect(settled).toMatchObject({
+      status: "settled",
+      order: { status: "replayed" },
+      giftCard: { status: "created" },
+    });
   });
 });

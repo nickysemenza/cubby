@@ -1049,6 +1049,38 @@ async function buildPurchaseCapacities(
     purchaseRows.map((p) => p.vendorAccountId),
   );
 
+  const negativeExpenseIds = expenses
+    .filter(
+      (e) =>
+        (e.cost !== null && e.cost < 0n) ||
+        (e.sourceCostMinor !== null && e.sourceCostMinor < 0),
+    )
+    .map((e) => e.id);
+  const claimDatesByExpenseId = new Map<string, string[]>();
+  if (negativeExpenseIds.length > 0) {
+    const claimRows = await q
+      .select({
+        expenseId: ledgerSourceClaim.expenseId,
+        occurredOn: sql<
+          string | null
+        >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+      })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, negativeExpenseIds),
+          notDeleted(ledgerSourceClaim),
+          sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+        ),
+      );
+    for (const claim of claimRows) {
+      if (!claim.expenseId || !claim.occurredOn) continue;
+      const existing = claimDatesByExpenseId.get(claim.expenseId);
+      if (existing) existing.push(claim.occurredOn);
+      else claimDatesByExpenseId.set(claim.expenseId, [claim.occurredOn]);
+    }
+  }
+
   for (const row of purchaseRows) {
     const pExpenses = expenses.filter((e) => e.purchaseId === row.id);
     const pAllocs = allocations.filter((a) => a.purchaseId === row.id);
@@ -1067,6 +1099,10 @@ async function buildPurchaseCapacities(
       future: e.future,
       economicRole: e.economicRole,
       bookingTransactionCode: e.bookingTransactionCode,
+      date: e.date,
+      sourceCurrency: e.sourceCurrency,
+      sourceCostMinor: e.sourceCostMinor,
+      claimDates: claimDatesByExpenseId.get(e.id) ?? [],
     }));
     const settlements = pAllocs.map((a) => {
       const linked = txById.get(a.transactionId);
@@ -1104,7 +1140,14 @@ async function buildPurchaseCapacities(
           : null),
       lifecycleDisposition: canRestore ? "active" : row.lifecycleDisposition,
       direction: purchaseSettlementDirection(lines),
-      capacity: { lines, settlements },
+      capacity: {
+        purchaseDate: row.date,
+        statedTotalMinor: row.statedTotal,
+        sourceCurrency: row.sourceCurrency,
+        sourceStatedTotalMinor: row.sourceStatedTotalMinor,
+        lines,
+        settlements,
+      },
       previouslySettledSameDirectionMinor,
     });
   }
@@ -2496,6 +2539,9 @@ async function reconcileExplicitPurchaseTarget(
       .select({
         id: expense.id,
         cost: expense.cost,
+        date: expense.date,
+        sourceCurrency: expense.sourceCurrency,
+        sourceCostMinor: expense.sourceCostMinor,
         lineKind: expense.lineKind,
         future: expense.future,
         economicRole: expense.economicRole,
@@ -2527,16 +2573,78 @@ async function reconcileExplicitPurchaseTarget(
           ).map((line) => line.id)
         : [],
     );
+    const negativeTargetIds = targetExpenses
+      .filter(
+        (line) =>
+          (line.cost !== null && line.cost < 0n) ||
+          (line.sourceCostMinor !== null && line.sourceCostMinor < 0),
+      )
+      .map((line) => line.id);
+    const targetClaimDates = new Map<string, string[]>();
+    if (negativeTargetIds.length > 0) {
+      const claimRows = await scopeQ
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          occurredOn: sql<
+            string | null
+          >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+        })
+        .from(ledgerSourceClaim)
+        .where(
+          and(
+            inArray(ledgerSourceClaim.expenseId, negativeTargetIds),
+            notDeleted(ledgerSourceClaim),
+            sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+          ),
+        );
+      for (const claim of claimRows) {
+        if (!claim.expenseId || !claim.occurredOn) continue;
+        const existing = targetClaimDates.get(claim.expenseId);
+        if (existing) existing.push(claim.occurredOn);
+        else targetClaimDates.set(claim.expenseId, [claim.occurredOn]);
+      }
+    }
 
     const refundPairs = capacityRefundPairs(capacity.capacity);
+    const liveBookingKind = new Map<string, string>();
+    for (const entry of capacity.capacity.settlements) {
+      if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
+        liveBookingKind.set(entry.transactionCode, entry.kind);
+      }
+    }
     const action = bookingAction({
       economicRole: "vendor",
       transactionAmountMinor: ft.amount,
+      purchase: {
+        date: capacity.capacity.purchaseDate ?? activeTargetRow.date,
+        statedTotalMinor:
+          capacity.capacity.statedTotalMinor ?? activeTargetRow.statedTotal,
+        sourceCurrency:
+          capacity.capacity.sourceCurrency ?? activeTargetRow.sourceCurrency,
+        sourceStatedTotalMinor:
+          capacity.capacity.sourceStatedTotalMinor ??
+          activeTargetRow.sourceStatedTotalMinor,
+      },
+      allocations: capacity.capacity.settlements.map((entry) => ({
+        transactionCode: entry.transactionCode,
+        transactionKind: entry.kind,
+        amountMinor: entry.amountMinor,
+        live:
+          !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+      })),
       expenses: targetExpenses.map((line) => ({
         costMinor: line.cost,
         future: line.future,
         economicRole: line.economicRole,
         lineKind: line.lineKind,
+        date: line.date,
+        sourceCurrency: line.sourceCurrency,
+        sourceCostMinor: line.sourceCostMinor,
+        bookingTransactionCode: line.bookingTransactionCode,
+        bookingTransactionKind: line.bookingTransactionCode
+          ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+          : null,
+        claimDates: targetClaimDates.get(line.id) ?? [],
         carriedElsewhere: carriedElsewhere.has(line.id),
         refundPaired: isRefundPairedLine(
           {
@@ -5203,14 +5311,54 @@ export async function applyGroupedDuplicateSettlementReconcile(
       txAllocStats.set(alloc.transactionId, stats);
     }
 
+    const negativeOrderExpenseIds = orderExpenses
+      .filter(
+        (row) =>
+          (row.cost !== null && row.cost < 0n) ||
+          (row.sourceCostMinor !== null && row.sourceCostMinor < 0),
+      )
+      .map((row) => row.id);
+    const orderClaimDates = new Map<string, string[]>();
+    if (negativeOrderExpenseIds.length > 0) {
+      const claimRows = await q
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          occurredOn: sql<
+            string | null
+          >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+        })
+        .from(ledgerSourceClaim)
+        .where(
+          and(
+            inArray(ledgerSourceClaim.expenseId, negativeOrderExpenseIds),
+            notDeleted(ledgerSourceClaim),
+            sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+          ),
+        );
+      for (const claim of claimRows) {
+        if (!claim.expenseId || !claim.occurredOn) continue;
+        const list = orderClaimDates.get(claim.expenseId) ?? [];
+        list.push(claim.occurredOn);
+        orderClaimDates.set(claim.expenseId, list);
+      }
+    }
+
     // Recompute authoritative survivor capacity under the money lock.
     const liveCapacity = computeAuthoritativeOrderCapacity({
+      purchaseDate: orderRow.date,
+      statedTotalMinor: orderRow.statedTotal,
+      sourceCurrency: orderRow.sourceCurrency,
+      sourceStatedTotalMinor: orderRow.sourceStatedTotalMinor,
       lines: orderExpenses.map((row) => ({
         costMinor: row.cost,
         lineKind: row.lineKind,
         future: row.future,
         economicRole: row.economicRole,
         bookingTransactionCode: row.bookingTransactionCode,
+        date: row.date,
+        sourceCurrency: row.sourceCurrency,
+        sourceCostMinor: row.sourceCostMinor,
+        claimDates: orderClaimDates.get(row.id) ?? [],
         offsetsExpenseId: row.offsetsExpenseId,
       })),
       settlements: orderAllocs.map((alloc) => {

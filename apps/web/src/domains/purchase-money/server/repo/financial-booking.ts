@@ -304,45 +304,124 @@ async function bookingAction(
           sql`a."purchaseId" = ${graph.target.id} AND ${notDeleted("a")} AND ${notDeleted("f")} AND f.status <> ${voidTransaction} AND f."ledgerTransferId" IS NULL AND f.kind <> 'income' AND f.id <> ${row.id} AND SIGN((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})) = SIGN(${row.amount}::numeric) AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = f.shortcode AND ${notDeleted("e")} AND e."economicRole" = ${reimbursementRole})`,
         )
     : [];
-  const refundPairs =
-    graph.target &&
-    graph.lines.some(
-      (line) => line.bookingTransactionCode && (line.cost ?? 0) < 0,
+  const purchaseAllocations = graph.target
+    ? await getDb(db)
+        .select({
+          transactionCode: financialTransaction.shortcode,
+          transactionKind: financialTransaction.kind,
+          amountMinor: financialTransactionAllocation.amountMinor,
+          live: sql<boolean>`${financialTransaction.status} <> ${voidTransaction}`,
+        })
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          financialTransaction,
+          eq(
+            financialTransaction.id,
+            financialTransactionAllocation.transactionId,
+          ),
+        )
+        .where(
+          and(
+            eq(financialTransactionAllocation.purchaseId, graph.target.id),
+            notDeleted(financialTransactionAllocation),
+            notDeleted(financialTransaction),
+          ),
+        )
+    : [];
+  const bookingKindByCode = new Map<string, string>();
+  for (const allocation of purchaseAllocations) {
+    if (allocation.live) {
+      bookingKindByCode.set(
+        allocation.transactionCode,
+        allocation.transactionKind,
+      );
+    }
+  }
+  const missingBookingCodes = uniq(
+    graph.lines.flatMap((line) =>
+      line.bookingTransactionCode &&
+      !bookingKindByCode.has(line.bookingTransactionCode)
+        ? [line.bookingTransactionCode]
+        : [],
+    ),
+  );
+  if (missingBookingCodes.length > 0) {
+    const bookedTxs = await getDb(db)
+      .select({
+        shortcode: financialTransaction.shortcode,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          inArray(financialTransaction.shortcode, missingBookingCodes),
+          notDeleted(financialTransaction),
+          sql`${financialTransaction.status} <> ${voidTransaction}`,
+        ),
+      );
+    for (const booked of bookedTxs) {
+      bookingKindByCode.set(booked.shortcode, booked.kind);
+    }
+  }
+  const negativeLineIds = graph.lines
+    .filter(
+      (line) =>
+        (line.cost !== null && line.cost < 0) ||
+        (line.sourceCostMinor !== null && line.sourceCostMinor < 0),
     )
-      ? await getDb(db)
-          .select({
-            transactionCode: financialTransaction.shortcode,
-            amountMinor: financialTransactionAllocation.amountMinor,
-            live: sql<boolean>`${financialTransaction.status} <> ${voidTransaction}`,
-          })
-          .from(financialTransactionAllocation)
-          .innerJoin(
-            financialTransaction,
-            eq(
-              financialTransaction.id,
-              financialTransactionAllocation.transactionId,
-            ),
-          )
-          .where(
-            and(
-              eq(financialTransactionAllocation.purchaseId, graph.target.id),
-              notDeleted(financialTransactionAllocation),
-              notDeleted(financialTransaction),
-            ),
-          )
-      : [];
+    .map((line) => line.id);
+  const claimDatesByLineId = new Map<string, string[]>();
+  if (negativeLineIds.length > 0) {
+    const claimRows = await getDb(db)
+      .select({
+        expenseId: ledgerSourceClaim.expenseId,
+        occurredOn: sql<
+          string | null
+        >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+      })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, negativeLineIds),
+          notDeleted(ledgerSourceClaim),
+          sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+        ),
+      );
+    for (const claim of claimRows) {
+      if (!claim.expenseId || !claim.occurredOn) continue;
+      const existing = claimDatesByLineId.get(claim.expenseId);
+      if (existing) existing.push(claim.occurredOn);
+      else claimDatesByLineId.set(claim.expenseId, [claim.occurredOn]);
+    }
+  }
   const decision = decideBookingAction({
     economicRole: input.economicRole,
     transactionAmountMinor: moneyToMinor(row.amount),
+    purchase: graph.target
+      ? {
+          date: graph.target.date,
+          statedTotalMinor:
+            graph.target.statedTotal === null
+              ? null
+              : moneyToMinor(graph.target.statedTotal),
+          sourceCurrency: graph.target.sourceCurrency,
+          sourceStatedTotalMinor: graph.target.sourceStatedTotalMinor,
+        }
+      : undefined,
+    allocations: purchaseAllocations,
     expenses: graph.lines.map((line) => {
       const costMinor = line.cost === null ? null : moneyToMinor(line.cost);
       return {
         ...line,
         costMinor,
+        bookingTransactionKind: line.bookingTransactionCode
+          ? (bookingKindByCode.get(line.bookingTransactionCode) ?? null)
+          : null,
+        claimDates: claimDatesByLineId.get(line.id) ?? [],
         carriedElsewhere: carriedElsewhere.has(line.id),
         refundPaired: isRefundPairedLine(
           { costMinor, bookingTransactionCode: line.bookingTransactionCode },
-          refundPairs,
+          purchaseAllocations,
         ),
       };
     }),

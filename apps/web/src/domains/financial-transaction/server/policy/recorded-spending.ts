@@ -1,12 +1,24 @@
-import { isRefundPairedLine } from "./refund-paired";
+import {
+  classifyPurchaseExpenseSides,
+  type PurchaseExpenseSide,
+} from "./expense-side";
 
 export type CapacityRead = {
+  purchaseDate?: string | null;
+  statedTotalMinor?: bigint | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
   lines: readonly {
     costMinor: bigint | null;
     lineKind: string;
     future: boolean;
     economicRole: string;
     bookingTransactionCode: string | null;
+    bookingTransactionKind?: string | null;
+    date?: string | null;
+    sourceCurrency?: string | null;
+    sourceCostMinor?: number | null;
+    claimDates?: readonly string[];
   }[];
   settlements: readonly {
     transactionId: string;
@@ -30,6 +42,52 @@ export function capacityRefundPairs(graph: Pick<CapacityRead, "settlements">) {
   }));
 }
 const sign = (value: bigint) => (value < 0n ? -1 : value > 0n ? 1 : 0);
+
+function classifyCapacityLines(graph: CapacityRead) {
+  const liveBookingKind = new Map<string, string>();
+  for (const entry of graph.settlements) {
+    if (!entry.deleted && !entry.accountDeleted && entry.status !== "void") {
+      liveBookingKind.set(entry.transactionCode, entry.kind);
+    }
+  }
+  const actualLines = graph.lines.filter((line) => !line.future);
+  const adapted = actualLines.map((line) => ({
+    line,
+    economicRole: line.economicRole,
+    lineKind: line.lineKind,
+    date: line.date ?? null,
+    costMinor: line.costMinor,
+    sourceCurrency: line.sourceCurrency ?? null,
+    sourceCostMinor: line.sourceCostMinor ?? null,
+    bookingTransactionCode: line.bookingTransactionCode,
+    bookingTransactionKind:
+      line.bookingTransactionKind ??
+      (line.bookingTransactionCode
+        ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
+        : null),
+    claimDates: line.claimDates,
+  }));
+  const rawSides = classifyPurchaseExpenseSides({
+    purchase: {
+      date: graph.purchaseDate ?? null,
+      statedTotalMinor: graph.statedTotalMinor ?? null,
+      sourceCurrency: graph.sourceCurrency ?? null,
+      sourceStatedTotalMinor: graph.sourceStatedTotalMinor ?? null,
+    },
+    expenses: adapted,
+    allocations: graph.settlements.map((entry) => ({
+      transactionCode: entry.transactionCode,
+      transactionKind: entry.kind,
+      amountMinor: entry.amountMinor,
+      live: !entry.deleted && !entry.accountDeleted && entry.status !== "void",
+    })),
+  });
+  const byLine = new Map<CapacityRead["lines"][number], PurchaseExpenseSide>();
+  for (const entry of adapted) {
+    byLine.set(entry.line, rawSides.get(entry) ?? "out_of_scope");
+  }
+  return byLine;
+}
 
 function isInvalidLinkedSettlement(
   entry: CapacityRead["settlements"][number],
@@ -63,15 +121,12 @@ export function availableSpendingMinor(
     )
   )
     return null;
-  const pairs = capacityRefundPairs(graph);
-  const matching = lines.filter((line) => {
-    if (line.costMinor === null) return false;
-    const refundPaired = isRefundPairedLine(line, pairs);
-    return amountMinor < 0n
-      ? refundPaired || (line.costMinor < 0n && line.lineKind === "principal")
-      : !refundPaired &&
-          (line.costMinor >= 0n || line.lineKind !== "principal");
-  });
+  const sides = classifyCapacityLines(graph);
+  const targetSide: PurchaseExpenseSide =
+    amountMinor < 0n ? "refund" : "charge";
+  const matching = lines.filter(
+    (line) => line.costMinor !== null && sides.get(line) === targetSide,
+  );
   const reimbursements = new Set(
     graph.lines
       .filter((line) => line.economicRole === "reimbursement")
@@ -97,6 +152,10 @@ export function availableSpendingMinor(
 }
 
 export type AuthoritativeCapacityGraph = {
+  purchaseDate?: string | null;
+  statedTotalMinor?: bigint | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
   lines: readonly (CapacityRead["lines"][number] & {
     offsetsExpenseId: string | null;
   })[];
@@ -128,16 +187,13 @@ export function computeAuthoritativeOrderCapacity(
   if (
     vendorLines.length === 0 ||
     vendorLines.some(
-      (line) =>
-        line.costMinor === null ||
-        line.lineKind === "unclassified" ||
-        (line.costMinor < 0n && line.lineKind === "principal"),
+      (line) => line.costMinor === null || line.lineKind === "unclassified",
     )
   ) {
     return null;
   }
-  const pairs = capacityRefundPairs(graph);
-  if (vendorLines.some((line) => isRefundPairedLine(line, pairs))) {
+  const sides = classifyCapacityLines(graph);
+  if (vendorLines.some((line) => sides.get(line) !== "charge")) {
     return null;
   }
   if (

@@ -88,12 +88,13 @@ describe("reviewed booking category and refund capacity", () => {
     const line = async (
       cost: number,
       lineKind: "principal" | "discount" | "unclassified" = "principal",
+      date = "2026-09-01",
     ) =>
       createPurchaseEventRecord(ctx.db, "expense", {
         purchaseId: purchase.id,
         name: "Booking fixture line",
         cost: nullableWholeCentToMinor(cost),
-        date: "2026-09-01",
+        date,
         costType: "materials",
         trade: "other",
         lineKind,
@@ -513,7 +514,7 @@ describe("reviewed booking category and refund capacity", () => {
   it("reuses an already itemized negative receipt once, then books the next refund", async () => {
     const { purchase, line, book } = await fixture();
     await line(120);
-    await line(-10);
+    await line(-10, "principal", "2026-09-02");
     const first = await book(-10);
     expect(first.preview.action).toBe("link_existing");
     expect(first.result.expenseId).toBeNull();
