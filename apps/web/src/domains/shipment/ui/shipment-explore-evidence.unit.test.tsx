@@ -22,6 +22,7 @@ import {
 } from "./shipment-timing-model";
 import { ShipmentsInsights } from "./shipments-insights";
 import {
+  buildShipmentsInsightsUrl,
   parseShipmentsInsightsSearch,
   type ShipmentsInsightsSearch,
 } from "./shipments-insights-search";
@@ -277,8 +278,12 @@ describe("ShipmentExploreEvidence", () => {
 function buildSyntheticPlotOutput(
   input: PlotQueryInput,
   namedCarriers: readonly { key: string; label: string }[],
+  options?: {
+    includeOther?: boolean;
+    buckets?: PlotQueryOutput["buckets"];
+  },
 ): PlotQueryOutput {
-  const buckets = [
+  const buckets = options?.buckets ?? [
     {
       key: "2026-03",
       label: "Mar 2026",
@@ -287,6 +292,7 @@ function buildSyntheticPlotOutput(
       isPartial: false,
     },
   ];
+  const bucketCount = buckets.length;
   const series = input.series.flatMap<PlotQueryOutput["series"][number]>(
     (req, idx) => {
       const requestId = req.seriesKey ?? `s${idx}`;
@@ -313,20 +319,51 @@ function buildSyntheticPlotOutput(
         drill: null,
       };
       if (req.groupBy === "carrier") {
-        return namedCarriers.map((carrier, rank) => ({
-          ...baseSeries,
-          id: `${requestId}:${carrier.key}`,
-          label: carrier.label,
-          rank,
-          breakdownKey: carrier.key,
-          breakdownLabel: carrier.label,
-          values: [isTiming ? 4 : 3],
-          total: isTiming ? 4 : 3,
-          count: 3,
-          meta: isTiming
-            ? { sampleCounts: [3], eligibleCounts: [3], exclusions: [] }
-            : undefined,
-        }));
+        const namedSeries: PlotQueryOutput["series"][number][] =
+          namedCarriers.map((carrier, rank) => ({
+            ...baseSeries,
+            id: `${requestId}:${carrier.key}`,
+            label: carrier.label,
+            rank,
+            breakdownKey: carrier.key,
+            breakdownLabel: carrier.label,
+            values: Array.from({ length: bucketCount }, () =>
+              isTiming ? 4 : 3,
+            ),
+            total: isTiming ? 4 : 3 * bucketCount,
+            count: 3 * bucketCount,
+            meta: isTiming
+              ? {
+                  sampleCounts: Array.from({ length: bucketCount }, () => 3),
+                  eligibleCounts: Array.from({ length: bucketCount }, () => 3),
+                  exclusions: [],
+                }
+              : undefined,
+          }));
+        if (options?.includeOther) {
+          namedSeries.push({
+            ...baseSeries,
+            role: "other" as const,
+            id: `${requestId}:${OTHER_CARRIER_KEY}`,
+            label: "Other (1)",
+            rank: namedCarriers.length,
+            breakdownKey: OTHER_CARRIER_KEY,
+            breakdownLabel: "Other (1)",
+            values: Array.from({ length: bucketCount }, () =>
+              isTiming ? 6 : 2,
+            ),
+            total: isTiming ? 6 : 2 * bucketCount,
+            count: 2 * bucketCount,
+            meta: isTiming
+              ? {
+                  sampleCounts: Array.from({ length: bucketCount }, () => 2),
+                  eligibleCounts: Array.from({ length: bucketCount }, () => 2),
+                  exclusions: [],
+                }
+              : undefined,
+          });
+        }
+        return namedSeries;
       }
       return [
         {
@@ -336,13 +373,19 @@ function buildSyntheticPlotOutput(
           rank: 0,
           breakdownKey: null,
           breakdownLabel: null,
-          values: [namedCarriers.length > 0 ? 4 : null],
+          values: Array.from({ length: bucketCount }, () =>
+            namedCarriers.length > 0 ? 4 : null,
+          ),
           total: namedCarriers.length > 0 ? 4 : null,
-          count: namedCarriers.length > 0 ? 3 : 0,
+          count: namedCarriers.length > 0 ? 3 * bucketCount : 0,
           meta: isTiming
             ? {
-                sampleCounts: [namedCarriers.length > 0 ? 3 : 0],
-                eligibleCounts: [namedCarriers.length > 0 ? 3 : 0],
+                sampleCounts: Array.from({ length: bucketCount }, () =>
+                  namedCarriers.length > 0 ? 3 : 0,
+                ),
+                eligibleCounts: Array.from({ length: bucketCount }, () =>
+                  namedCarriers.length > 0 ? 3 : 0,
+                ),
                 exclusions: [],
               }
             : undefined,
@@ -805,5 +848,466 @@ describe("ShipmentsInsights Other complement proof", () => {
       expect(searchHistory.at(-1)?.view).toBe("notice");
     });
     expect(searchHistory.at(-1)?.excludeCarriers).toBeUndefined();
+  });
+
+  it("keeps Filter report disabled when an unapplicable 21-carrier activity Other row is highlighted alongside a delivery bucket", async () => {
+    const activity21 = Array.from({ length: 21 }, (_, idx) => ({
+      key: testShortcode("vendor", `VND-A${idx + 1}`),
+      label: `Activity Carrier ${idx + 1}`,
+    }));
+    const delivery2 = activity21.slice(0, 2);
+    const deliveryBuckets = [
+      {
+        key: "2026-03-w1",
+        label: "Mar 1–15",
+        start: "2026-03-01",
+        end: "2026-03-15",
+        isPartial: false,
+      },
+      {
+        key: "2026-03-w2",
+        label: "Mar 16–31",
+        start: "2026-03-16",
+        end: "2026-03-31",
+        isPartial: false,
+      },
+    ];
+
+    const searchHistory: ShipmentsInsightsSearch[] = [];
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        const typed = input as PlotQueryInput;
+        const isVolume = typed.series.some(
+          (s) => s.metric === "shipment.count",
+        );
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(
+            typed,
+            isVolume ? activity21 : delivery2,
+            {
+              includeOther: isVolume,
+              buckets: isVolume ? undefined : deliveryBuckets,
+            },
+          ),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        const typed = input as PlotShipmentRowsInput;
+        rowRequests.push(typed);
+        return { ok: true, data: buildSyntheticRowsOutput(typed) };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    function StatefulInsights({
+      initialSearch,
+    }: {
+      initialSearch: ShipmentsInsightsSearch;
+    }) {
+      const [search, setSearch] =
+        useState<ShipmentsInsightsSearch>(initialSearch);
+      return (
+        <ShipmentsInsights
+          search={search}
+          onSearchChange={(next) => {
+            searchHistory.push(next);
+            setSearch(next);
+          }}
+        />
+      );
+    }
+
+    const Wrapper = harness.wrapper;
+    render(
+      <Wrapper>
+        <StatefulInsights
+          initialSearch={{ from: "2026-03-01", to: "2026-03-31" }}
+        />
+      </Wrapper>,
+    );
+
+    const activityOtherRow = await screen.findByText(/Other \(1\) · activity/i);
+    fireEvent.click(activityOtherRow);
+
+    const filterButton = await screen.findByRole("button", {
+      name: /^Filter report$/i,
+    });
+    expect((filterButton as HTMLButtonElement).disabled).toBe(true);
+
+    // Also highlight a delivery bucket: Filter report must stay disabled and
+    // never submit a date-only filter that broadens to all carriers.
+    const bucketButton = screen.getByRole("button", { name: /Mar 1–15/i });
+    fireEvent.click(bucketButton);
+    expect((filterButton as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(filterButton);
+    expect(searchHistory).toHaveLength(0);
+
+    // Un-highlighting the unapplicable Other carrier re-enables applying the
+    // delivery bucket on its own.
+    fireEvent.click(activityOtherRow);
+    expect((filterButton as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(filterButton);
+
+    await waitFor(() => {
+      expect(searchHistory).toHaveLength(1);
+    });
+    expect(searchHistory[0]).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+    });
+    expect(rowRequests.at(-1)?.carrier).toBeUndefined();
+  });
+
+  it("preserves applied activity and restored URL Other exclusions across delivery-only changes while keeping delivery-derived Other dynamic", async () => {
+    const carrierA = {
+      key: testShortcode("vendor", "VND-SIBA"),
+      label: "Carrier A",
+    };
+    const carrierB = {
+      key: testShortcode("vendor", "VND-SIBB"),
+      label: "Carrier B",
+    };
+    const deliveryBuckets = [
+      {
+        key: "2026-03-w1",
+        label: "Mar 1–15",
+        start: "2026-03-01",
+        end: "2026-03-15",
+        isPartial: false,
+      },
+      {
+        key: "2026-03-w2",
+        label: "Mar 16–31",
+        start: "2026-03-16",
+        end: "2026-03-31",
+        isPartial: false,
+      },
+    ];
+
+    function mountCohortInsights(opts: {
+      initialSearch: ShipmentsInsightsSearch;
+      deliveryHasOther?: boolean;
+      bucketDeliveryCarriers?: readonly { key: string; label: string }[];
+    }) {
+      const searchHistory: ShipmentsInsightsSearch[] = [];
+      const rowRequests: PlotShipmentRowsInput[] = [];
+      const harness = createBrowserTestHarness();
+      disposeHarness = harness.dispose;
+      restoreDispatch = overrideOperationDispatch(
+        async (operationId, input) => {
+          if (operationId === "plot.query") {
+            const typed = input as PlotQueryInput;
+            const isVolume = typed.series.some(
+              (s) => s.metric === "shipment.count",
+            );
+            const isSubBucket =
+              typed.dateFrom === "2026-03-01" && typed.dateTo === "2026-03-15";
+            if (isVolume) {
+              return {
+                ok: true,
+                data: buildSyntheticPlotOutput(typed, [carrierA], {
+                  includeOther: true,
+                }),
+              };
+            }
+            return {
+              ok: true,
+              data: buildSyntheticPlotOutput(
+                typed,
+                isSubBucket && opts.bucketDeliveryCarriers
+                  ? opts.bucketDeliveryCarriers
+                  : [carrierA, carrierB],
+                {
+                  includeOther: Boolean(opts.deliveryHasOther),
+                  buckets: isSubBucket
+                    ? [deliveryBuckets[0]!]
+                    : deliveryBuckets,
+                },
+              ),
+            };
+          }
+          if (operationId === "plot.shipmentRows") {
+            const typed = input as PlotShipmentRowsInput;
+            rowRequests.push(typed);
+            return { ok: true, data: buildSyntheticRowsOutput(typed) };
+          }
+          throw new Error(`Unexpected operation: ${operationId}`);
+        },
+      );
+
+      function StatefulInsights() {
+        const [search, setSearch] = useState<ShipmentsInsightsSearch>(
+          opts.initialSearch,
+        );
+        return (
+          <ShipmentsInsights
+            search={search}
+            onSearchChange={(next) => {
+              searchHistory.push(next);
+              setSearch(next);
+            }}
+          />
+        );
+      }
+
+      const Wrapper = harness.wrapper;
+      const rendered = render(
+        <Wrapper>
+          <StatefulInsights />
+        </Wrapper>,
+      );
+      const cleanup = () => {
+        rendered.unmount();
+        restoreDispatch?.();
+        restoreDispatch = null;
+        disposeHarness?.();
+        disposeHarness = null;
+      };
+      return { cleanup, searchHistory, rowRequests };
+    }
+
+    // 1. Combined: highlight activity Other ([A]) + delivery bucket together.
+    {
+      const { cleanup, searchHistory, rowRequests } = mountCohortInsights({
+        initialSearch: { from: "2026-03-01", to: "2026-03-31" },
+      });
+      fireEvent.click(await screen.findByText(/Other \(1\) · activity/i));
+      fireEvent.click(screen.getByRole("button", { name: /Mar 1–15/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(
+          rowRequests.some(
+            (r) =>
+              r.carrier === OTHER_CARRIER_KEY &&
+              r.dateFrom === "2026-03-01" &&
+              r.dateTo === "2026-03-15",
+          ),
+        ).toBe(true);
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA.key],
+        deliveryFrom: "2026-03-01",
+        deliveryTo: "2026-03-15",
+      });
+      const combinedReq = rowRequests.find(
+        (r) =>
+          r.carrier === OTHER_CARRIER_KEY &&
+          r.dateFrom === "2026-03-01" &&
+          r.dateTo === "2026-03-15",
+      );
+      expect(combinedReq?.excludeCarriers).toEqual([carrierA.key]);
+      cleanup();
+    }
+
+    // 2. Sequential: apply activity Other ([A]) first, then delivery bucket,
+    // then clear delivery bucket. Exclusions stay [A] (never losing B).
+    let savedUrl: string;
+    {
+      const { cleanup, searchHistory, rowRequests } = mountCohortInsights({
+        initialSearch: { from: "2026-03-01", to: "2026-03-31" },
+      });
+      fireEvent.click(await screen.findByText(/Other \(1\) · activity/i));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(rowRequests.some((r) => r.carrier === OTHER_CARRIER_KEY)).toBe(
+          true,
+        );
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA.key],
+      });
+      savedUrl = buildShipmentsInsightsUrl(
+        "/shipments/insights",
+        searchHistory.at(-1)!,
+      );
+
+      // Apply delivery bucket afterward.
+      fireEvent.click(screen.getByRole("button", { name: /Mar 1–15/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(
+          rowRequests.some(
+            (r) =>
+              r.carrier === OTHER_CARRIER_KEY &&
+              r.dateFrom === "2026-03-01" &&
+              r.dateTo === "2026-03-15",
+          ),
+        ).toBe(true);
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA.key],
+        deliveryFrom: "2026-03-01",
+        deliveryTo: "2026-03-15",
+      });
+      const bucketReq = rowRequests.find(
+        (r) =>
+          r.carrier === OTHER_CARRIER_KEY &&
+          r.dateFrom === "2026-03-01" &&
+          r.dateTo === "2026-03-15",
+      );
+      expect(bucketReq?.excludeCarriers).toEqual([carrierA.key]);
+
+      // Clearing delivery filter keeps explicit activity exclusions [A].
+      fireEvent.click(
+        screen.getByRole("button", { name: /Remove delivery date filter/i }),
+      );
+      await waitFor(() => {
+        expect(searchHistory.at(-1)?.deliveryFrom).toBeUndefined();
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA.key],
+      });
+      for (const req of rowRequests.filter(
+        (r) => r.carrier === OTHER_CARRIER_KEY,
+      )) {
+        expect(req.excludeCarriers).toEqual([carrierA.key]);
+      }
+
+      cleanup();
+    }
+
+    // 3. Reload / restored URL: parse saved URL and apply + clear delivery bucket.
+    {
+      const reloadedSearch = parseShipmentsInsightsSearch(
+        Object.fromEntries(
+          new URL(savedUrl, "https://example.test").searchParams,
+        ),
+      );
+      expect(reloadedSearch).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA.key],
+      });
+
+      const { cleanup, searchHistory, rowRequests } = mountCohortInsights({
+        initialSearch: reloadedSearch,
+      });
+      await waitFor(() => {
+        expect(rowRequests).toHaveLength(1);
+      });
+      expect(rowRequests[0]?.excludeCarriers).toEqual([carrierA.key]);
+
+      fireEvent.click(await screen.findByRole("button", { name: /Mar 1–15/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(
+          rowRequests.some(
+            (r) =>
+              r.dateFrom === "2026-03-01" &&
+              r.dateTo === "2026-03-15" &&
+              r.carrier === OTHER_CARRIER_KEY,
+          ),
+        ).toBe(true);
+      });
+      expect(searchHistory.at(-1)?.excludeCarriers).toEqual([carrierA.key]);
+      for (const req of rowRequests) {
+        expect(req.excludeCarriers).toEqual([carrierA.key]);
+      }
+
+      cleanup();
+    }
+
+    // 4. Delivery-derived Other stays dynamic: omits URL excludeCarriers so
+    // delivery-only changes recompute the new bucket's delivery siblings.
+    {
+      const { cleanup, searchHistory, rowRequests } = mountCohortInsights({
+        initialSearch: { from: "2026-03-01", to: "2026-03-31" },
+        deliveryHasOther: true,
+        bucketDeliveryCarriers: [carrierA],
+      });
+      fireEvent.click(await screen.findByText(/^Other \(1\) · delivery$/i));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(
+          rowRequests.some(
+            (r) =>
+              r.carrier === OTHER_CARRIER_KEY &&
+              r.dateTo === "2026-03-31" &&
+              r.excludeCarriers?.length === 2,
+          ),
+        ).toBe(true);
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+      });
+      const outerDeliveryReq = rowRequests.find(
+        (r) => r.carrier === OTHER_CARRIER_KEY && r.dateTo === "2026-03-31",
+      );
+      expect(outerDeliveryReq?.excludeCarriers).toEqual([
+        carrierA.key,
+        carrierB.key,
+      ]);
+
+      // Applying a delivery bucket recomputes fresh delivery exclusions ([A]).
+      fireEvent.click(screen.getByRole("button", { name: /Mar 1–15/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^Filter report$/i }));
+
+      await waitFor(() => {
+        expect(
+          rowRequests.some(
+            (r) =>
+              r.carrier === OTHER_CARRIER_KEY &&
+              r.dateFrom === "2026-03-01" &&
+              r.dateTo === "2026-03-15",
+          ),
+        ).toBe(true);
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+        deliveryFrom: "2026-03-01",
+        deliveryTo: "2026-03-15",
+      });
+      const bucketDeliveryReq = rowRequests.find(
+        (r) =>
+          r.carrier === OTHER_CARRIER_KEY &&
+          r.dateFrom === "2026-03-01" &&
+          r.dateTo === "2026-03-15",
+      );
+      expect(bucketDeliveryReq?.excludeCarriers).toEqual([carrierA.key]);
+
+      // Clearing delivery filter keeps excludeCarriers undefined and recomputes
+      // the outer delivery window's [A, B] exclusions.
+      fireEvent.click(
+        screen.getByRole("button", { name: /Remove delivery date filter/i }),
+      );
+      await waitFor(() => {
+        expect(searchHistory.at(-1)?.deliveryFrom).toBeUndefined();
+      });
+      expect(searchHistory.at(-1)).toEqual({
+        from: "2026-03-01",
+        to: "2026-03-31",
+        carrier: OTHER_CARRIER_KEY,
+      });
+      cleanup();
+    }
   });
 });

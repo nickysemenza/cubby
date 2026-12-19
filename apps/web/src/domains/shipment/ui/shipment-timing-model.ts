@@ -826,19 +826,109 @@ export function resolveHighlightedOtherFilter(params: {
     return {
       canApply: Boolean(params.timingSettled && validated),
       highlightExcludeCarriers: timingExcludeCarriers,
-      applyExcludeCarriers: validated ?? [],
+      // Delivery-derived Other omits explicit URL exclusions so
+      // resolveOtherComplementState derives fresh complements across
+      // delivery-range changes while explicit activity/URL exclusions stay intact.
+      applyExcludeCarriers: [],
     };
   }
 
   // Generic __other__ when delivery timing settled without an Other bucket:
-  // preserve valid explicit exclusions when within cap; if 0 or >cap, allow
-  // applying without explicit exclusions so resolveOtherComplementState
-  // resolves cleanly to expected_empty without truncating.
+  // omit explicit URL exclusions so resolveOtherComplementState resolves
+  // cleanly to proven or expected_empty without freezing delivery siblings.
   return {
     canApply: params.timingSettled,
     highlightExcludeCarriers: timingExcludeCarriers,
-    applyExcludeCarriers: validated ?? [],
+    applyExcludeCarriers: [],
   };
+}
+
+export interface HighlightedBucket {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  dateBasis: ShipmentDateBasis;
+}
+
+/**
+ * Merge transient carrier and/or date-bucket highlights into report search
+ * state. Refuses partial date-only application when a highlighted `Other`
+ * carrier cannot be applied, keeps delivery-derived `Other` dynamic
+ * (`excludeCarriers: undefined`), and preserves explicit `Other` exclusions
+ * (activity-cohort or restored URL) across delivery-only changes.
+ */
+export function mergeHighlightIntoSearch(params: {
+  prev: ShipmentsInsightsSearch;
+  highlightedCarrier: string | null;
+  canApplyOtherCarrier: boolean;
+  highlightedOtherExcludeCarriers: readonly string[];
+  highlightedBucket: HighlightedBucket | null;
+  deliveryBounds: { from: string; to: string };
+  activityBounds: { from: string; to: string };
+}): ShipmentsInsightsSearch {
+  if (!params.highlightedCarrier && !params.highlightedBucket) {
+    return params.prev;
+  }
+  if (
+    isOtherCarrierKey(params.highlightedCarrier) &&
+    !params.canApplyOtherCarrier
+  ) {
+    return params.prev;
+  }
+
+  let validatedActivityExcludes: string[] | undefined;
+  if (params.highlightedCarrier === OTHER_ACTIVITY_CARRIER_KEY) {
+    validatedActivityExcludes = normalizeValidatedExcludeCarriers(
+      params.highlightedOtherExcludeCarriers,
+    );
+    if (!validatedActivityExcludes) {
+      return params.prev;
+    }
+  }
+
+  const next: ShipmentsInsightsSearch = { ...params.prev, page: 1 };
+  if (params.highlightedCarrier) {
+    if (isUnknownCarrierKey(params.highlightedCarrier)) {
+      next.carrier = UNKNOWN_CARRIER_KEY;
+      next.excludeCarriers = undefined;
+    } else if (params.highlightedCarrier === OTHER_ACTIVITY_CARRIER_KEY) {
+      next.carrier = OTHER_CARRIER_KEY;
+      next.excludeCarriers = validatedActivityExcludes;
+    } else if (isOtherCarrierKey(params.highlightedCarrier)) {
+      next.carrier = OTHER_CARRIER_KEY;
+      next.excludeCarriers = undefined;
+    } else {
+      next.carrier = params.highlightedCarrier;
+      next.excludeCarriers = undefined;
+    }
+  }
+  if (params.highlightedBucket?.dateBasis === "delivery") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.deliveryBounds,
+    );
+    if (clamped) {
+      next.deliveryFrom = clamped.start;
+      next.deliveryTo = clamped.end;
+    }
+  } else if (params.highlightedBucket?.dateBasis === "activity") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.activityBounds,
+    );
+    if (clamped) {
+      next.activityFrom = clamped.start;
+      next.activityTo = clamped.end;
+    }
+  }
+  return next;
 }
 
 export type OtherComplementResolution =

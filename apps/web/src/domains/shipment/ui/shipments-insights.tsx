@@ -60,8 +60,9 @@ import {
   isNamedCarrierKey,
   isOtherCarrierKey,
   isUnknownCarrierKey,
-  OTHER_ACTIVITY_CARRIER_KEY,
+  mergeHighlightIntoSearch,
   OTHER_CARRIER_KEY,
+  OTHER_DELIVERY_CARRIER_KEY,
   resolveHighlightedOtherFilter,
   resolveOtherComplementState,
   resolveOtherExcludeCarriers,
@@ -69,7 +70,7 @@ import {
   SHIPMENT_TIMING_VIEW_ORDER,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
-  UNKNOWN_CARRIER_KEY,
+  type HighlightedBucket,
   type RankedCarrierRow,
   type ReportFilterCompatibility,
   type ShipmentDateBasis,
@@ -114,14 +115,6 @@ function buildShipmentListUrl(opts: {
     params.set("groupBy", JSON.stringify([{ key: "carrierId" }]));
   }
   return `${generatedBrowserRoutes.shipment.routes.list}?${params.toString()}`;
-}
-
-interface HighlightedBucket {
-  key: string;
-  label: string;
-  start: string;
-  end: string;
-  dateBasis: ShipmentDateBasis;
 }
 
 function PanelStatusBadges({
@@ -798,7 +791,9 @@ function resolveCarrierDisplayLabel(
     const baseLabel = options?.preferGenericOtherLabel
       ? "Other carriers"
       : (rankedRows.find((r) => r.key === carrierKey)?.label ??
-        rankedRows.find((r) => isOtherCarrierKey(r.key))?.label ??
+        (carrierKey === OTHER_CARRIER_KEY
+          ? rankedRows.find((r) => r.key === OTHER_DELIVERY_CARRIER_KEY)?.label
+          : undefined) ??
         "Other carriers");
     const excludedCount = options?.otherExcludedCount ?? 0;
     return excludedCount > 0
@@ -883,66 +878,6 @@ function resolveInsightsQueryScopes(
         ? ("none" as const)
         : ("previous_period" as const),
   };
-}
-
-function mergeHighlightIntoSearch(params: {
-  prev: ShipmentsInsightsSearch;
-  highlightedCarrier: string | null;
-  canApplyOtherCarrier: boolean;
-  highlightedOtherExcludeCarriers: readonly string[];
-  highlightedBucket: HighlightedBucket | null;
-  deliveryBounds: { from: string; to: string };
-  activityBounds: { from: string; to: string };
-}): ShipmentsInsightsSearch {
-  const next: ShipmentsInsightsSearch = { ...params.prev, page: 1 };
-  if (params.highlightedCarrier) {
-    if (isUnknownCarrierKey(params.highlightedCarrier)) {
-      next.carrier = UNKNOWN_CARRIER_KEY;
-      next.excludeCarriers = undefined;
-    } else if (isOtherCarrierKey(params.highlightedCarrier)) {
-      if (params.canApplyOtherCarrier) {
-        next.carrier = OTHER_CARRIER_KEY;
-        next.excludeCarriers =
-          params.highlightedOtherExcludeCarriers.length > 0
-            ? [...params.highlightedOtherExcludeCarriers]
-            : undefined;
-      }
-    } else {
-      next.carrier = params.highlightedCarrier;
-      next.excludeCarriers = undefined;
-    }
-  }
-  if (params.highlightedBucket?.dateBasis === "delivery") {
-    const clamped = clampDateRangeToBounds(
-      {
-        start: params.highlightedBucket.start,
-        end: params.highlightedBucket.end,
-      },
-      params.deliveryBounds,
-    );
-    if (clamped) {
-      next.deliveryFrom = clamped.start;
-      next.deliveryTo = clamped.end;
-      // Delivery range changed: prior delivery exclusions are stale for the new
-      // cohort, but preserve fresh activity-cohort exclusions just applied.
-      if (params.highlightedCarrier !== OTHER_ACTIVITY_CARRIER_KEY) {
-        next.excludeCarriers = undefined;
-      }
-    }
-  } else if (params.highlightedBucket?.dateBasis === "activity") {
-    const clamped = clampDateRangeToBounds(
-      {
-        start: params.highlightedBucket.start,
-        end: params.highlightedBucket.end,
-      },
-      params.activityBounds,
-    );
-    if (clamped) {
-      next.activityFrom = clamped.start;
-      next.activityTo = clamped.end;
-    }
-  }
-  return next;
 }
 
 interface ShipmentsInsightsProps {
@@ -1419,7 +1354,9 @@ export function ShipmentsInsights({
     volumeSettled,
   });
   const canApplyHighlightedFilter =
-    highlightedOther.canApply || Boolean(highlightedBucket);
+    highlightedCarrier !== null
+      ? highlightedOther.canApply
+      : highlightedBucket !== null;
 
   const applyHighlightedFilters = () => {
     if (!canApplyHighlightedFilter) return;
@@ -1611,7 +1548,6 @@ export function ShipmentsInsights({
             onClearDelivery={() =>
               commitSearch((prev) => ({
                 ...prev,
-                excludeCarriers: undefined,
                 deliveryFrom: undefined,
                 deliveryTo: undefined,
                 page: 1,

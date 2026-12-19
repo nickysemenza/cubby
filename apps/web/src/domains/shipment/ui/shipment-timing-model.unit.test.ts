@@ -33,6 +33,7 @@ import {
   hasShippingRowsScope,
   hasTimingSpecData,
   isNamedCarrierKey,
+  mergeHighlightIntoSearch,
   normalizeCarrierKey,
   OTHER_ACTIVITY_CARRIER_KEY,
   OTHER_CARRIER_KEY,
@@ -1557,11 +1558,12 @@ describe("shipment-timing-model", () => {
     ).toEqual({
       canApply: true,
       highlightExcludeCarriers: deliveryOnly3,
-      applyExcludeCarriers: deliveryOnly3,
+      applyExcludeCarriers: [],
     });
 
-    // Generic __other__ without timingHasOther preserves valid <=20 delivery
-    // exclusions, and omits >20 so resolveOtherComplementState resolves empty.
+    // Delivery-derived __other__ leaves applyExcludeCarriers empty so URL state
+    // stays dynamic across delivery-range changes while highlight matching keeps
+    // the current delivery siblings.
     expect(
       resolveHighlightedOtherFilter({
         highlightedCarrier: OTHER_CARRIER_KEY,
@@ -1573,7 +1575,7 @@ describe("shipment-timing-model", () => {
     ).toEqual({
       canApply: true,
       highlightExcludeCarriers: deliveryOnly3,
-      applyExcludeCarriers: deliveryOnly3,
+      applyExcludeCarriers: [],
     });
     expect(
       resolveHighlightedOtherFilter({
@@ -1599,6 +1601,173 @@ describe("shipment-timing-model", () => {
     expect(plotShipmentRowsOutputSchema.parse(emptyOutput)).toEqual(
       emptyOutput,
     );
+  });
+
+  it("refuses partial date-only merges for unapplicable Other highlights and preserves explicit exclusions across delivery-only changes", () => {
+    const carrierA = testShortcode("vendor", "VND-ACTA");
+    const carrierB = testShortcode("vendor", "VND-ACTB");
+    const deliveryBounds = { from: "2026-03-01", to: "2026-03-31" };
+    const activityBounds = { from: "2026-03-01", to: "2026-03-31" };
+    const deliveryBucket = {
+      key: "2026-03-01..2026-03-15",
+      label: "Mar 1–15, 2026",
+      start: "2026-03-01",
+      end: "2026-03-15",
+      dateBasis: "delivery" as const,
+    };
+
+    // Unapplicable activity Other (>20 carriers) + delivery bucket must refuse
+    // partial date-only application instead of broadening to all carriers.
+    const baseSearch = { from: "2026-03-01", to: "2026-03-31", page: 2 };
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        canApplyOtherCarrier: false,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+        canApplyOtherCarrier: false,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+    // Activity Other with empty/malformed exclusions also fails closed.
+    expect(
+      mergeHighlightIntoSearch({
+        prev: baseSearch,
+        highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toBe(baseSearch);
+
+    // Combined: activity Other (siblings [A]) + delivery bucket keeps [A].
+    const combined = mergeHighlightIntoSearch({
+      prev: { from: "2026-03-01", to: "2026-03-31" },
+      highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [carrierA],
+      highlightedBucket: deliveryBucket,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(combined).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA],
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
+
+    // Sequential: applying activity Other first, then delivery bucket alone,
+    // yields the exact same explicit exclusions [A] (never recomputing A,B).
+    const afterActivityOther = mergeHighlightIntoSearch({
+      prev: { from: "2026-03-01", to: "2026-03-31" },
+      highlightedCarrier: OTHER_ACTIVITY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [carrierA],
+      highlightedBucket: null,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(afterActivityOther).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA],
+      page: 1,
+    });
+    const sequential = mergeHighlightIntoSearch({
+      prev: afterActivityOther,
+      highlightedCarrier: null,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [],
+      highlightedBucket: deliveryBucket,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(sequential).toEqual(combined);
+
+    // Restored URL with explicit exclusions also preserves them across a
+    // delivery-only bucket merge.
+    const restoredUrlSearch = parseShipmentsInsightsSearch({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: `${carrierA},${carrierB}`,
+    });
+    expect(
+      mergeHighlightIntoSearch({
+        prev: restoredUrlSearch,
+        highlightedCarrier: null,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA, carrierB],
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
+
+    // Delivery-derived Other clears explicit URL exclusions so delivery-only
+    // changes continue recomputing fresh delivery complements.
+    const deliveryOther = mergeHighlightIntoSearch({
+      prev: afterActivityOther,
+      highlightedCarrier: OTHER_DELIVERY_CARRIER_KEY,
+      canApplyOtherCarrier: true,
+      highlightedOtherExcludeCarriers: [],
+      highlightedBucket: null,
+      deliveryBounds,
+      activityBounds,
+    });
+    expect(deliveryOther).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: undefined,
+      page: 1,
+    });
+    expect(
+      mergeHighlightIntoSearch({
+        prev: deliveryOther,
+        highlightedCarrier: null,
+        canApplyOtherCarrier: true,
+        highlightedOtherExcludeCarriers: [],
+        highlightedBucket: deliveryBucket,
+        deliveryBounds,
+        activityBounds,
+      }),
+    ).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: undefined,
+      deliveryFrom: "2026-03-01",
+      deliveryTo: "2026-03-15",
+      page: 1,
+    });
   });
 
   it("fails closed on unproven Other in plot.shipmentRows schema and direct MCP inputs without blocking valid states", () => {
