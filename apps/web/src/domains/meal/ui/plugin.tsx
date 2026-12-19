@@ -7,12 +7,36 @@ import {
   named,
 } from "~/domains/plugin-helpers";
 import { mealListRenderers } from "~/entity/display/list-renderers/meal";
+import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
+import {
+  registerEntityPluginPreloader,
+  registerPreloadedDetailSummary,
+} from "~/entity/plugin-loader-core";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
 const mealList = listSlotsFrom(() =>
   import("./list-slots").then((m) => m.mealListSlots),
 );
+
+let mealSummaryModule:
+  | Promise<{ default: EntitySummaryComponent<"meal"> }>
+  | undefined;
+
+function loadMealSummary() {
+  mealSummaryModule ??= named(import("./meal-summary"), "MealSummary")
+    .then((module) => {
+      registerPreloadedDetailSummary("meal", module.default);
+      return module;
+    })
+    .catch((error: unknown) => {
+      mealSummaryModule = undefined;
+      throw error;
+    });
+  return mealSummaryModule;
+}
+
+registerEntityPluginPreloader("meal", loadMealSummary);
 
 export const plugin = defineEntityWebPlugin("meal")({
   detailSlots: {
@@ -30,7 +54,7 @@ export const plugin = defineEntityWebPlugin("meal")({
   headerAction: headerAction<"meal">(() =>
     named(import("./slots"), "MealActions"),
   ),
-  detailSummary: lazy(() => named(import("./meal-summary"), "MealSummary")),
+  detailSummary: lazy(loadMealSummary),
   listRenderers: {
     "recipe-links": implemented(mealListRenderers["recipe-links"]),
   },
