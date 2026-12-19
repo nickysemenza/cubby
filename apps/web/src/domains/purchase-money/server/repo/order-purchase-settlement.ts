@@ -60,16 +60,30 @@ export async function commitOrderEvidence(
     reimportProofs,
     applyDefaultTrade,
   } = input;
-  const previousChoices = decisions.length
-    ? await getDb(database).execute<{
-        subject: string;
-        field: string;
-        kind: string;
-        value: unknown;
-      }>(sql`SELECT DISTINCT ON (subject,slot) subject,field,kind,value FROM "Decision"
+  const observationIds = observations.map((row) => row.id);
+  const [previousChoices, retainedFactRows] = await Promise.all([
+    decisions.length
+      ? getDb(database).execute<{
+          subject: string;
+          field: string;
+          kind: string;
+          value: unknown;
+        }>(sql`SELECT DISTINCT ON (subject,slot) subject,field,kind,value FROM "Decision"
     WHERE channel=${"assignment"} AND subject=ANY(${textArrayParam([...new Set(decisions.map((row) => row.subject))])})
     ORDER BY subject,slot,at DESC,id DESC`)
-    : { rows: [] };
+      : Promise.resolve({ rows: [] }),
+    observationIds.length
+      ? getDb(database)
+          .select({ id: sourceOrderObservation.id })
+          .from(sourceOrderObservation)
+          .where(
+            and(
+              inArray(sourceOrderObservation.id, observationIds),
+              sql`${sourceOrderObservation.createdAt} < transaction_timestamp()`,
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
   const changedSubjects = new Set(
     decisions
       .filter(
@@ -85,46 +99,36 @@ export async function commitOrderEvidence(
       )
       .map((row) => row.subject),
   );
-  const retainedFacts = new Set(
-    (
-      await getDb(database)
-        .select({ id: sourceOrderObservation.id })
-        .from(sourceOrderObservation)
-        .where(
-          and(
-            inArray(
-              sourceOrderObservation.id,
-              observations.map((row) => row.id),
-            ),
-            sql`${sourceOrderObservation.createdAt} < transaction_timestamp()`,
-          ),
-        )
-    ).map((row) => row.id),
+  const retainedFacts = new Set(retainedFactRows.map((row) => row.id));
+  const retainedToCheck = [...retainedFacts].filter(
+    (id) => !acceptedReplayObservations.has(id),
   );
-  const acceptedCaptures = await getDb(database).execute<{
-    id: string;
-  }>(sql`
-    SELECT DISTINCT observation.id FROM "SourceOrderObservation" observation
-    JOIN "ImportPreparedOrder" prepared ON prepared."runId"=observation."runId"
-      AND prepared."vendorId"=observation."vendorId"
-      AND prepared."sourceKind"=observation."sourceKind"
-      AND prepared."sourceExternalKey"=observation."sourceExternalKey"
-      AND prepared."sourceChecksum"=observation.checksum
-      AND prepared.extraction=observation.extraction
-      AND prepared."primaryDocumentImageId" IS NOT DISTINCT FROM observation."primaryDocumentImageId"
-      AND prepared."screenshotImageId" IS NOT DISTINCT FROM observation."screenshotImageId"
-    JOIN "RunOperation" operation ON operation."runId"=prepared."runId"
-      AND operation.kind='commit_purchase_import' AND operation.state=${sqlEnumConstant(importOperationStatusOut.shape.state, importOperationStatusOut.shape.state.enum.completed)}
-      AND operation."completedAt">=prepared."createdAt"
-    CROSS JOIN LATERAL jsonb_array_elements(operation.result->'items') item
-    WHERE observation.id=ANY(${textArrayParam(observations.map((row) => row.id))}::uuid[])
-      AND item->>'stableOrderId'=prepared."stableOrderId"
-      AND item->>'outcome' IN (${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.created)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.updated)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.replayed)})
-      AND NOT EXISTS (SELECT 1 FROM "ImportPreparedOrder" other
-        WHERE other."runId"=prepared."runId" AND other."stableOrderId"=prepared."stableOrderId"
-          AND other.id<>prepared.id)`);
-  for (const row of acceptedCaptures.rows)
-    acceptedReplayObservations.add(row.id);
+  if (retainedToCheck.length > 0) {
+    const acceptedCaptures = await getDb(database).execute<{
+      id: string;
+    }>(sql`
+      SELECT DISTINCT observation.id FROM "SourceOrderObservation" observation
+      JOIN "ImportPreparedOrder" prepared ON prepared."runId"=observation."runId"
+        AND prepared."vendorId"=observation."vendorId"
+        AND prepared."sourceKind"=observation."sourceKind"
+        AND prepared."sourceExternalKey"=observation."sourceExternalKey"
+        AND prepared."sourceChecksum"=observation.checksum
+        AND prepared.extraction=observation.extraction
+        AND prepared."primaryDocumentImageId" IS NOT DISTINCT FROM observation."primaryDocumentImageId"
+        AND prepared."screenshotImageId" IS NOT DISTINCT FROM observation."screenshotImageId"
+      JOIN "RunOperation" operation ON operation."runId"=prepared."runId"
+        AND operation.kind='commit_purchase_import' AND operation.state=${sqlEnumConstant(importOperationStatusOut.shape.state, importOperationStatusOut.shape.state.enum.completed)}
+        AND operation."completedAt">=prepared."createdAt"
+      CROSS JOIN LATERAL jsonb_array_elements(operation.result->'items') item
+      WHERE observation.id=ANY(${textArrayParam(retainedToCheck)}::uuid[])
+        AND item->>'stableOrderId'=prepared."stableOrderId"
+        AND item->>'outcome' IN (${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.created)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.updated)},${sqlEnumConstant(commitPurchaseImportOut.shape.items.element.shape.outcome, commitPurchaseImportOut.shape.items.element.shape.outcome.enum.replayed)})
+        AND NOT EXISTS (SELECT 1 FROM "ImportPreparedOrder" other
+          WHERE other."runId"=prepared."runId" AND other."stableOrderId"=prepared."stableOrderId"
+            AND other.id<>prepared.id)`);
+    for (const row of acceptedCaptures.rows)
+      acceptedReplayObservations.add(row.id);
+  }
 
   const actorKind =
     actor.channel === "system"
@@ -206,42 +210,71 @@ export async function commitOrderEvidence(
       };
     });
   });
-  if (lineRecords.length)
-    await getDb(database).insert(decision).values(lineRecords);
-  // A settled Purchase names the member's Vendor account only when the
-  // capture Run was explicitly bound to one, and that account is live, at the
-  // Purchase's Vendor and owned by the observation's party. Being a party's
-  // only account at a Vendor proves nothing, so an unbound capture leaves the
-  // account unset (unresolved) rather than inferring one. Only an unset
-  // account is filled. A receipt explicitly attached to an existing Purchase
-  // keeps that Purchase's ownership, including a blank account.
   const explicitReceiptObservations = new Set(
     input.explicitReceiptObservationIds,
   );
-  const capturedAccounts = await getDb(database).execute<{
-    purchaseId: string;
-    vendorAccountId: string;
-  }>(sql`
-    SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
-    FROM jsonb_to_recordset(${JSON.stringify(
+  const capturedAccountInputs = outcomes.flatMap((row) =>
+    row.status === "settled" &&
+    row.purchaseId &&
+    !explicitReceiptObservations.has(row.observationId)
+      ? [{ observationId: row.observationId, purchaseId: row.purchaseId }]
+      : [],
+  );
+  const settledPurchaseIds = [
+    ...new Set(
       outcomes.flatMap((row) =>
-        row.status === "settled" &&
-        row.purchaseId &&
-        !explicitReceiptObservations.has(row.observationId)
-          ? [{ observationId: row.observationId, purchaseId: row.purchaseId }]
-          : [],
+        row.purchaseId ? [parseEntityId("purchase", row.purchaseId)] : [],
       ),
-    )}::jsonb) AS settled("observationId" uuid, "purchaseId" uuid)
-    JOIN "SourceOrderObservation" observation ON observation.id = settled."observationId"
-    JOIN "Purchase" p ON p.id = settled."purchaseId"
-      AND p."vendorAccountId" IS NULL
-      AND ${notDeleted("p")}
-    JOIN "Run" capture ON capture.id = observation."runId"
-      AND capture."vendorAccountId" IS NOT NULL
-    JOIN "VendorAccount" account ON account.id = capture."vendorAccountId"
-      AND account."vendorId" = p."vendorId"
-      AND account."ledgerPartyId" = observation."ledgerPartyId"
-      AND ${notDeleted("account")}`);
+    ),
+  ];
+  const [, capturedAccounts, createdExpenses, foreignOrders] =
+    await Promise.all([
+      lineRecords.length
+        ? getDb(database).insert(decision).values(lineRecords)
+        : Promise.resolve(),
+      capturedAccountInputs.length > 0
+        ? getDb(database).execute<{
+            purchaseId: string;
+            vendorAccountId: string;
+          }>(sql`
+            SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
+            FROM jsonb_to_recordset(${JSON.stringify(capturedAccountInputs)}::jsonb) AS settled("observationId" uuid, "purchaseId" uuid)
+            JOIN "SourceOrderObservation" observation ON observation.id = settled."observationId"
+            JOIN "Purchase" p ON p.id = settled."purchaseId"
+              AND p."vendorAccountId" IS NULL
+              AND ${notDeleted("p")}
+            JOIN "Run" capture ON capture.id = observation."runId"
+              AND capture."vendorAccountId" IS NOT NULL
+            JOIN "VendorAccount" account ON account.id = capture."vendorAccountId"
+              AND account."vendorId" = p."vendorId"
+              AND account."ledgerPartyId" = observation."ledgerPartyId"
+              AND ${notDeleted("account")}`)
+        : Promise.resolve({ rows: [] }),
+      applyDefaultTrade && settledPurchaseIds.length > 0
+        ? getDb(database)
+            .select({ id: expense.id })
+            .from(expense)
+            .where(
+              and(
+                inArray(expense.purchaseId, settledPurchaseIds),
+                notDeleted(expense),
+                sql`${expense.createdAt} >= transaction_timestamp()`,
+              ),
+            )
+        : Promise.resolve([]),
+      settledPurchaseIds.length > 0
+        ? getDb(database)
+            .selectDistinct({ id: purchase.id })
+            .from(purchase)
+            .where(
+              and(
+                inArray(purchase.id, settledPurchaseIds),
+                isNotNull(purchase.sourceCurrency),
+                notDeleted(purchase),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
   for (const row of capturedAccounts.rows)
     await updatePurchaseEventWhere(
       database,
@@ -255,44 +288,16 @@ export async function commitOrderEvidence(
       ),
       actor,
     );
-  await verifyDeletedPurchaseReimport(database, reimportProofs);
-  const settledPurchaseIds = [
-    ...new Set(
-      outcomes.flatMap((row) =>
-        row.purchaseId ? [parseEntityId("purchase", row.purchaseId)] : [],
-      ),
-    ),
-  ];
-  if (applyDefaultTrade && settledPurchaseIds.length > 0) {
-    const createdExpenses = await getDb(database)
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(
-          inArray(expense.purchaseId, settledPurchaseIds),
-          notDeleted(expense),
-          sql`${expense.createdAt} >= transaction_timestamp()`,
-        ),
-      );
-    if (createdExpenses.length)
-      await updatePurchaseEventWhere(
-        database,
-        "expense",
-        { trade: "other" },
-        planFallbackExpenses(createdExpenses.map((row) => row.id)).where,
-      );
-  }
-  if (settledPurchaseIds.length > 0) {
-    const foreignOrders = await getDb(database)
-      .selectDistinct({ id: purchase.id })
-      .from(purchase)
-      .where(
-        and(
-          inArray(purchase.id, settledPurchaseIds),
-          isNotNull(purchase.sourceCurrency),
-          notDeleted(purchase),
-        ),
-      );
+  if (reimportProofs.length > 0)
+    await verifyDeletedPurchaseReimport(database, reimportProofs);
+  if (createdExpenses.length)
+    await updatePurchaseEventWhere(
+      database,
+      "expense",
+      { trade: "other" },
+      planFallbackExpenses(createdExpenses.map((row) => row.id)).where,
+    );
+  if (foreignOrders.length > 0) {
     await snapForeignPurchasesFxAfterCommit(
       database,
       foreignOrders.map((row) => row.id),
@@ -332,19 +337,17 @@ export async function readOrderSettlement(
       observationPurchaseId.set(outcome.observationId, outcome.purchaseId);
     }
   }
-  if (observations.length > 0) {
+  const missingObservationIds = observations
+    .filter((row) => !observationPurchaseId.has(row.id))
+    .map((row) => row.id);
+  if (missingObservationIds.length > 0) {
     const freshObs = await getDb(database)
       .select({
         id: sourceOrderObservation.id,
         purchaseId: sourceOrderObservation.purchaseId,
       })
       .from(sourceOrderObservation)
-      .where(
-        inArray(
-          sourceOrderObservation.id,
-          observations.map((row) => row.id),
-        ),
-      );
+      .where(inArray(sourceOrderObservation.id, missingObservationIds));
     for (const row of freshObs) {
       if (row.purchaseId && !observationPurchaseId.has(row.id)) {
         observationPurchaseId.set(row.id, row.purchaseId);
@@ -358,9 +361,16 @@ export async function readOrderSettlement(
       ),
     ),
   ];
-  const purchaseRows =
+  const needsBookedPurchases =
+    auditIds.length > 0 &&
+    outcomes.some((row) =>
+      row.gaps.some(
+        (gap) => gap.kind === "decision" || gap.kind === "unsupported",
+      ),
+    );
+  const [purchaseRows, bookedPurchaseRows] = await Promise.all([
     purchaseIdsToLoad.length > 0
-      ? await getDb(database)
+      ? getDb(database)
           .select({
             id: purchase.id,
             shortcode: purchase.shortcode,
@@ -370,7 +380,24 @@ export async function readOrderSettlement(
           .where(
             and(inArray(purchase.id, purchaseIdsToLoad), notDeleted(purchase)),
           )
-      : [];
+      : Promise.resolve([]),
+    needsBookedPurchases
+      ? getDb(database)
+          .selectDistinct({ id: expense.purchaseId })
+          .from(auditLog)
+          .innerJoin(
+            expense,
+            and(eq(auditLog.entityId, expense.id), notDeleted(expense)),
+          )
+          .where(
+            and(
+              inArray(auditLog.id, auditIds),
+              eq(auditLog.entityKind, "expense"),
+              eq(auditLog.action, "create"),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
   const purchaseRowById = new Map(purchaseRows.map((p) => [p.id, p]));
   const purchases = observations.flatMap((obs) => {
     const pid = observationPurchaseId.get(obs.id);
@@ -379,31 +406,7 @@ export async function readOrderSettlement(
     if (!row) return [];
     return [{ scopeKey: orderEventKey(obs), ...row }];
   });
-  const bookedPurchases = new Set(
-    auditIds.length &&
-      outcomes.some((row) =>
-        row.gaps.some(
-          (gap) => gap.kind === "decision" || gap.kind === "unsupported",
-        ),
-      )
-      ? (
-          await getDb(database)
-            .selectDistinct({ id: expense.purchaseId })
-            .from(auditLog)
-            .innerJoin(
-              expense,
-              and(eq(auditLog.entityId, expense.id), notDeleted(expense)),
-            )
-            .where(
-              and(
-                inArray(auditLog.id, auditIds),
-                eq(auditLog.entityKind, "expense"),
-                eq(auditLog.action, "create"),
-              ),
-            )
-        ).map(({ id }) => id)
-      : [],
-  );
+  const bookedPurchases = new Set(bookedPurchaseRows.map(({ id }) => id));
   const sourceReviews = new Set<string>();
   const items = orders.map((prepared) => {
     const observation = observations.find(

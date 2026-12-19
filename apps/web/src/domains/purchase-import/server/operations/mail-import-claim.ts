@@ -13,9 +13,10 @@
  * settled and the next claim continues from the roster.
  */
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import type {
-  EmailStructuredSignals,
-  mailImportWaitingOnOut,
+import {
+  emailStructuredSignals,
+  type EmailStructuredSignals,
+  type mailImportWaitingOnOut,
 } from "@cubby/schemas/email-fields";
 import {
   parseEntityId,
@@ -40,7 +41,10 @@ import type { z } from "zod";
 
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import { pendingPurchaseLinkQuestion } from "~/domains/email/server/repo/email-purchase-decision";
-import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import {
+  readRetainedMail,
+  type RetainedMail,
+} from "~/domains/mail/server/repo/retained-mail";
 import { mailLinkTargets } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
@@ -105,8 +109,8 @@ import {
 } from "../service/mail-import-rule";
 import {
   prepareMailLink,
+  readEmailImportOutcomesPage,
   readMail,
-  readMailImportOutcomes,
   resolveMail,
 } from "./mail-tool";
 
@@ -143,6 +147,29 @@ type KnownForEmail = {
   waitingOn: z.infer<typeof mailImportWaitingOnOut> | null;
 } & Partial<MailClaimContext>;
 
+/** Read stored mail keys from an already-selected Email row when current. */
+function cachedEmailMailKeys(
+  email: Pick<
+    typeof emailTable.$inferSelect,
+    "orderKeys" | "trackingKeys" | "structuredSignals" | "mailKeysChecksum"
+  >,
+  rawChecksum: string,
+): (MailKeys & { structuredSignals: EmailStructuredSignals }) | null {
+  if (
+    !email.orderKeys ||
+    !email.trackingKeys ||
+    email.mailKeysChecksum !== rawChecksum
+  )
+    return null;
+  const signals = emailStructuredSignals.safeParse(email.structuredSignals);
+  if (!signals.success || signals.data.trackingIndexVersion !== 2) return null;
+  return {
+    orderKeys: email.orderKeys,
+    trackingKeys: email.trackingKeys,
+    structuredSignals: signals.data,
+  };
+}
+
 /**
  * Records every package a carrier notice states in one evidence write and
  * settles the Email: linked to the Purchases those exact Shipments already
@@ -157,6 +184,7 @@ async function settleCarrierNotices(
   notices: readonly CarrierNotice[],
   actor: ActorContext,
   discovery?: true,
+  mail?: RetainedMail,
 ) {
   if (!notices.length) return false;
   const recorded = await recordShipmentEvidence(
@@ -227,7 +255,7 @@ async function settleCarrierNotices(
     actor,
     undefined,
     undefined,
-    { revision: MAIL_IMPORT_RULE_REVISION, discovery },
+    { revision: MAIL_IMPORT_RULE_REVISION, discovery, mail },
   );
   return true;
 }
@@ -271,19 +299,25 @@ async function settleExistingLink(
     text: string;
     tracked: boolean;
     actor: ActorContext;
+    mail?: RetainedMail;
   },
-) {
-  if (input.tracked) return false;
+): Promise<{
+  settled: boolean;
+  associations?: Awaited<ReturnType<typeof readEmailPurchaseAssociations>>;
+}> {
+  if (input.tracked) return { settled: false };
   const event = mailLifecycleEvent(input.subject, input.text);
-  if (!event) return false;
-  const live = (
-    await readEmailPurchaseAssociations(
-      db,
-      parseEntityId("email", input.source.email.id),
-    )
-  ).filter((association) => !association.purchaseDeleted);
+  if (!event) return { settled: false };
+  const associations = await readEmailPurchaseAssociations(
+    db,
+    parseEntityId("email", input.source.email.id),
+  );
+  const live = associations.filter(
+    (association) => !association.purchaseDeleted,
+  );
   const [only] = live;
-  if (!only || live.length > 1 || only.kind !== "linked") return false;
+  if (!only || live.length > 1 || only.kind !== "linked")
+    return { settled: false, associations };
   try {
     await resolveMail(
       db,
@@ -298,14 +332,14 @@ async function settleExistingLink(
       input.actor,
       undefined,
       undefined,
-      { revision: MAIL_IMPORT_RULE_REVISION },
+      { revision: MAIL_IMPORT_RULE_REVISION, mail: input.mail },
     );
   } catch (error) {
     // SILENT: a refusal the coordinator would also get hands it the Email instead.
-    if (error instanceof AppError) return false;
+    if (error instanceof AppError) return { settled: false, associations };
     throw error;
   }
-  return true;
+  return { settled: true, associations };
 }
 
 function resolveExactLinkEvent(input: {
@@ -337,6 +371,7 @@ async function linkByExactEvidence(
     actor: ActorContext;
     discovery?: true;
     memberSelected?: boolean;
+    mail?: RetainedMail;
   },
 ) {
   const event = resolveExactLinkEvent(input);
@@ -369,55 +404,63 @@ async function linkByExactEvidence(
     vendorId: purchaseTable.vendorId,
     own: sql<boolean>`${vendorAccount.id} IS NOT NULL`,
   };
-  const sourced = await getDb(db)
-    .selectDistinct(shipmentPurchase)
-    .from(shipmentObservation)
-    .innerJoin(
-      shipmentSourceCapture,
-      eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
-    )
-    .innerJoin(
-      shipmentTable,
-      eq(shipmentTable.id, shipmentObservation.shipmentId),
-    )
-    .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
-    .leftJoin(
-      vendorAccount,
-      and(eq(vendorAccount.id, purchaseTable.vendorAccountId), ownPurchase),
-    )
-    .where(
-      and(
-        eq(shipmentSourceCapture.emailId, email.id),
-        eq(shipmentSourceCapture.checksum, input.ref.checksum),
-        isNull(shipmentObservation.supersededById),
-        notDeleted(shipmentTable),
-      ),
-    );
   const numbers = input.keys.trackingKeys.map((key) => key.number);
   const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
-  const tracked = numbers.length
-    ? await getDb(db)
-        .selectDistinct({
-          ...shipmentPurchase,
-          reference: sql<string>`ref.number`,
-        })
-        .from(
-          sql`jsonb_array_elements_text(${JSON.stringify(numbers)}::jsonb) AS ref(number)`,
-        )
-        .innerJoin(
-          sql`LATERAL shipment_identity_candidates(
-            jsonb_build_array(jsonb_build_object('trackingNumber', ref.number)),
-            ${day}::date, ${day}::date
-          ) candidate`,
-          sql`true`,
-        )
-        .innerJoin(shipmentTable, sql`${shipmentTable.id} = candidate.id`)
-        .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
-        .leftJoin(
-          vendorAccount,
-          and(eq(vendorAccount.id, purchaseTable.vendorAccountId), ownPurchase),
-        )
-    : [];
+  const [sourced, tracked] = await Promise.all([
+    getDb(db)
+      .selectDistinct(shipmentPurchase)
+      .from(shipmentObservation)
+      .innerJoin(
+        shipmentSourceCapture,
+        eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
+      )
+      .innerJoin(
+        shipmentTable,
+        eq(shipmentTable.id, shipmentObservation.shipmentId),
+      )
+      .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
+      .leftJoin(
+        vendorAccount,
+        and(eq(vendorAccount.id, purchaseTable.vendorAccountId), ownPurchase),
+      )
+      .where(
+        and(
+          eq(shipmentSourceCapture.emailId, email.id),
+          eq(shipmentSourceCapture.checksum, input.ref.checksum),
+          isNull(shipmentObservation.supersededById),
+          notDeleted(shipmentTable),
+        ),
+      ),
+    numbers.length
+      ? getDb(db)
+          .selectDistinct({
+            ...shipmentPurchase,
+            reference: sql<string>`ref.number`,
+          })
+          .from(
+            sql`jsonb_array_elements_text(${JSON.stringify(numbers)}::jsonb) AS ref(number)`,
+          )
+          .innerJoin(
+            sql`LATERAL shipment_identity_candidates(
+              jsonb_build_array(jsonb_build_object('trackingNumber', ref.number)),
+              ${day}::date, ${day}::date
+            ) candidate`,
+            sql`true`,
+          )
+          .innerJoin(shipmentTable, sql`${shipmentTable.id} = candidate.id`)
+          .leftJoin(
+            purchaseTable,
+            eq(purchaseTable.id, shipmentTable.purchaseId),
+          )
+          .leftJoin(
+            vendorAccount,
+            and(
+              eq(vendorAccount.id, purchaseTable.vendorAccountId),
+              ownPurchase,
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
   const proposals: {
     purchaseId: string | null;
     vendorId: VendorId | null;
@@ -523,7 +566,11 @@ async function linkByExactEvidence(
       input.actor,
       undefined,
       undefined,
-      { revision: MAIL_IMPORT_RULE_REVISION, discovery: input.discovery },
+      {
+        revision: MAIL_IMPORT_RULE_REVISION,
+        discovery: input.discovery,
+        mail: input.mail,
+      },
     );
   } catch (error) {
     // SILENT: a refusal (a member's dismissal, a controlled Vendor, changed evidence) leaves the Email to the coordinator.
@@ -675,17 +722,20 @@ async function linkNoticePurchase(
     day: string;
     event: Exclude<keyof typeof OBSERVED_KIND, "confirmation">;
     actor: ActorContext;
+    mail?: RetainedMail;
   },
 ) {
   try {
-    const link = await prepareMailLink(db, input.ref, input.actor, {
-      rule: true,
-    });
-
     const runId = input.actor.runId;
     if (!runId)
       throw new Error("A notice Purchase requires its Mail import Run");
-    const memberRequested = await runPassMemberRequested(db, runId);
+    const [link, memberRequested] = await Promise.all([
+      prepareMailLink(db, input.ref, input.actor, {
+        rule: true,
+        preloadedMail: input.mail,
+      }),
+      runPassMemberRequested(db, runId),
+    ]);
     return await withTransaction(db, async (tx) => {
       const purchaseCode = await bookUnconfirmedOrder(tx, {
         ledgerPartyId: input.source.email.ledgerPartyId,
@@ -808,10 +858,13 @@ export async function settleClassifiedMailLink(
   const found = await discoveryMail(db, input);
   if (!found) return false;
   const { email, mail, content } = found;
-  const keys = await readEmailMailKeys(db, mail);
+  const cachedKeys = cachedEmailMailKeys(email, mail.rawChecksum);
+  const [keys, proof] = await Promise.all([
+    cachedKeys ? Promise.resolve(cachedKeys) : readEmailMailKeys(db, mail),
+    senderProofVendor(db, mail.sender),
+  ]);
   if (keys.orderKeys.length !== 1 || keys.orderKeys[0] !== orderKey)
     return false;
-  const proof = await senderProofVendor(db, mail.sender);
   if (!proof) return false;
   const candidates = await readKeyedOrderTargets(db, {
     ledgerPartyId: input.ledgerPartyId,
@@ -832,6 +885,7 @@ export async function settleClassifiedMailLink(
     candidates,
     actor: found.actor,
     discovery: true,
+    mail,
   });
 }
 
@@ -850,7 +904,9 @@ export async function settleDiscoveredMailFastPath(
   const found = await discoveryMail(db, input);
   if (!found) return false;
   const { email, mail, content, text, ref, actor } = found;
-  const keys = await readEmailMailKeys(db, mail);
+  const keys =
+    cachedEmailMailKeys(email, mail.rawChecksum) ??
+    (await readEmailMailKeys(db, mail));
   if (new Set(keys.orderKeys).size > 1) return false;
   const signals = keys.structuredSignals;
   // New line items belong to an import, never to a rule.
@@ -893,17 +949,19 @@ export async function settleDiscoveredMailFastPath(
         decision.notices,
         actor,
         true,
+        mail,
       );
     if (decision.kind !== "coordinator" || !signals.parcels.length)
       return false;
     const proof = await senderProofVendor(db, mail.sender);
-    const candidates = proof
-      ? await readKeyedOrderTargets(db, {
-          ledgerPartyId: input.ledgerPartyId,
-          vendorId: proof.vendor.id,
-          orderKeys: keys.orderKeys,
-        })
-      : [];
+    const candidates =
+      proof && keys.orderKeys.length
+        ? await readKeyedOrderTargets(db, {
+            ledgerPartyId: input.ledgerPartyId,
+            vendorId: proof.vendor.id,
+            orderKeys: keys.orderKeys,
+          })
+        : [];
     return await linkByExactEvidence(db, {
       source: {
         email,
@@ -921,6 +979,7 @@ export async function settleDiscoveredMailFastPath(
       candidates,
       actor,
       discovery: true,
+      mail,
     });
   } catch (error) {
     // SILENT: a refused rule write leaves the Email to the coordinator.
@@ -928,6 +987,16 @@ export async function settleDiscoveredMailFastPath(
     throw error;
   }
 }
+
+type UnsettledRuleResult =
+  | { known: null; attemptContext?: undefined; loadKnown?: undefined }
+  | {
+      knownBase: Omit<KnownForEmail, "products" | "linkablePurchaseIds">;
+      attemptContext: string;
+      loadKnown: () => Promise<KnownForEmail>;
+      mail: RetainedMail;
+      content: ReturnType<typeof mailReadContent>;
+    };
 
 /**
  * `settled` when a rule settled the Email; otherwise it goes to the
@@ -939,9 +1008,7 @@ async function settleByRule(
   source: MailRunSource,
   actor: ActorContext,
   memberSelected: boolean,
-): Promise<
-  "settled" | { known: KnownForEmail | null; attemptContext?: string }
-> {
+): Promise<"settled" | UnsettledRuleResult> {
   const [mail] = await readRetainedMail(db, {
     ledgerPartyIds: [source.email.ledgerPartyId],
     orderMailIds: [source.orderMailId],
@@ -949,17 +1016,24 @@ async function settleByRule(
   if (!mail || mail.rawChecksum !== source.checksum) return { known: null };
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
-  const proof = await senderProofVendor(db, mail.sender);
-  const keys = await readEmailMailKeys(db, mail);
+  const emailEntityId = parseEntityId("email", source.email.id);
+  const cachedKeys = cachedEmailMailKeys(source.email, mail.rawChecksum);
+  const proofPromise = senderProofVendor(db, mail.sender);
+  const keysPromise = cachedKeys
+    ? Promise.resolve(cachedKeys)
+    : readEmailMailKeys(db, mail);
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
-  const [candidates, existingOrders] = await Promise.all([
-    proof
-      ? readKeyedOrderTargets(db, {
-          ledgerPartyId: mail.ledgerPartyId,
-          vendorId: proof.vendor.id,
-          orderKeys: keys.orderKeys,
-        })
-      : [],
+  const candidatesPromise = Promise.all([proofPromise, keysPromise]).then(
+    ([proof, keys]) =>
+      proof && keys.orderKeys.length
+        ? readKeyedOrderTargets(db, {
+            ledgerPartyId: mail.ledgerPartyId,
+            vendorId: proof.vendor.id,
+            orderKeys: keys.orderKeys,
+          })
+        : [],
+  );
+  const existingOrdersPromise = proofPromise.then((proof) =>
     proof
       ? readOrderReviewCandidates(
           db,
@@ -974,14 +1048,39 @@ async function settleByRule(
           { limit: ORDER_REVIEW_CANDIDATES_MAX },
         )
       : [],
+  );
+  const newestPromise = readEmailImportOutcomesPage(db, emailEntityId, {
+    limit: 1,
+    offset: 0,
+  }).then((page) => page.items[0]);
+  const pendingQuestionPromise = newestPromise.then((newest) =>
+    newest?.checksum === mail.rawChecksum &&
+    newest.judgment.kind === "unresolved" &&
+    newest.judgment.question === "purchase_link"
+      ? pendingPurchaseLinkQuestion(db, emailEntityId, mail.rawChecksum)
+      : false,
+  );
+  const attachmentsPromise =
+    content.truncated || content.nextByteOffset !== null
+      ? Promise.resolve(0)
+      : countRetainedMailAttachments(db, mail.id);
+  const [
+    proof,
+    keys,
+    candidates,
+    existingOrders,
+    newest,
+    hasPendingQuestion,
+    retainedAttachments,
+  ] = await Promise.all([
+    proofPromise,
+    keysPromise,
+    candidatesPromise,
+    existingOrdersPromise,
+    newestPromise,
+    pendingQuestionPromise,
+    attachmentsPromise,
   ]);
-  const [newest] = (
-    await readMailImportOutcomes(
-      db,
-      { mailboxId: mail.mailboxId, messageId: mail.messageId, limit: 1 },
-      actor,
-    )
-  ).items;
   // Keep shared order references visible. Only expand the Email owner's
   // own targets into downstream product and shipment evidence.
   const ownTargets = candidates
@@ -1011,14 +1110,7 @@ async function settleByRule(
           !candidates.some((keyed) => keyed.purchaseId === candidate.id),
       ),
     ],
-    ...(newest?.checksum === mail.rawChecksum &&
-    newest.judgment.kind === "unresolved" &&
-    newest.judgment.question === "purchase_link" &&
-    (await pendingPurchaseLinkQuestion(
-      db,
-      parseEntityId("email", source.email.id),
-      mail.rawChecksum,
-    ))
+    ...(hasPendingQuestion
       ? { pendingQuestion: "purchase_link" as const }
       : {}),
     waitingOn:
@@ -1040,6 +1132,9 @@ async function settleByRule(
       ),
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
+  let cachedAssociations:
+    | Awaited<ReturnType<typeof readEmailPurchaseAssociations>>
+    | undefined;
   const knownForCoordinator = async (): Promise<KnownForEmail> => {
     const [context, products, associations] = await Promise.all([
       // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
@@ -1061,10 +1156,9 @@ async function settleByRule(
         purchaseIds,
         links: content.links,
       }),
-      readEmailPurchaseAssociations(
-        db,
-        parseEntityId("email", source.email.id),
-      ),
+      cachedAssociations !== undefined
+        ? Promise.resolve(cachedAssociations)
+        : readEmailPurchaseAssociations(db, emailEntityId),
     ]);
     const evidence = { ...known, ...context, products };
     const linked = associations
@@ -1075,6 +1169,13 @@ async function settleByRule(
       linkablePurchaseIds: [...mailLinkTargets(linked, evidence)].sort(),
     };
   };
+  const deferToCoordinator = (): UnsettledRuleResult => ({
+    knownBase: known,
+    attemptContext,
+    loadKnown: knownForCoordinator,
+    mail,
+    content,
+  });
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.
   // An Email printing more than one recognised order is the coordinator's
@@ -1085,11 +1186,7 @@ async function settleByRule(
     content.nextByteOffset !== null ||
     new Set(keys.orderKeys).size > 1
   )
-    return {
-      known: await knownForCoordinator(),
-      attemptContext,
-    };
-  const retainedAttachments = await countRetainedMailAttachments(db, mail.id);
+    return deferToCoordinator();
   const ref = {
     mailboxId: mail.mailboxId,
     messageId: mail.messageId,
@@ -1119,19 +1216,20 @@ async function settleByRule(
     }),
   });
   if (decision.kind === "coordinator") {
-    if (
-      !memberSelected &&
-      retainedAttachments === 0 &&
-      (await settleExistingLink(db, {
+    if (!memberSelected && retainedAttachments === 0) {
+      const existing = await settleExistingLink(db, {
         source,
         ref,
         subject: mail.subject,
         text,
         tracked: keys.trackingKeys.length > 0,
         actor,
-      }))
-    )
-      return "settled";
+        mail,
+      });
+      if (existing.associations !== undefined)
+        cachedAssociations = existing.associations;
+      if (existing.settled) return "settled";
+    }
     // Before spending a coordinator, an exact and unambiguous link settles a
     // lifecycle notice of a Purchase Cubby already holds.
     if (
@@ -1151,13 +1249,11 @@ async function settleByRule(
         candidates,
         actor,
         memberSelected,
+        mail,
       }))
     )
       return "settled";
-    return {
-      known: await knownForCoordinator(),
-      attemptContext,
-    };
+    return deferToCoordinator();
   }
   try {
     if (decision.kind === "package_notice")
@@ -1167,9 +1263,11 @@ async function settleByRule(
         ref,
         decision.notices,
         actor,
+        undefined,
+        mail,
       ))
         ? "settled"
-        : { known: await knownForCoordinator(), attemptContext };
+        : deferToCoordinator();
     await resolveMail(
       db,
       {
@@ -1179,15 +1277,11 @@ async function settleByRule(
       actor,
       undefined,
       undefined,
-      { revision: MAIL_IMPORT_RULE_REVISION },
+      { revision: MAIL_IMPORT_RULE_REVISION, mail },
     );
   } catch (error) {
     // SILENT: a refusal `purchase_import.mail_resolve` would give the coordinator (a member's dismissal, another Purchase's link, changed evidence) hands it the Email instead.
-    if (error instanceof AppError)
-      return {
-        known: await knownForCoordinator(),
-        attemptContext,
-      };
+    if (error instanceof AppError) return deferToCoordinator();
     throw error;
   }
   return "settled";
@@ -1198,12 +1292,16 @@ async function claimedRead(
   db: Database,
   ref: { mailboxId: string; messageId: string },
   actor: ActorContext,
+  preloaded?: {
+    mail: RetainedMail;
+    content?: ReturnType<typeof mailReadContent>;
+  },
 ) {
   try {
     // As `imports_read` serializes it: tool results are JSON, and a read's
     // unset optional fields are absent rather than `undefined`.
     const read = mailReadOut.parse(
-      JSON.parse(mailReadAgentText(await readMail(db, ref, actor))),
+      JSON.parse(mailReadAgentText(await readMail(db, ref, actor, preloaded))),
     );
     return { read, readError: null };
   } catch (error) {
@@ -1226,64 +1324,74 @@ async function withSiblingEvidence(
   // other notices on that path.
   if (!known?.siblings?.length || known.orderIds.length || roster.length < 2)
     return known;
-  const siblings = [];
   let remaining = 2;
-  for (const lead of known.siblings) {
+  const targets = known.siblings.map((lead) => {
     const ref = lead.mailRead;
     const source =
-      ref &&
-      remaining &&
-      roster.find(
-        ({ email, owned, unchanged }) =>
-          owned &&
-          unchanged &&
-          email.mailboxId === ref.mailboxId &&
-          email.messageId === ref.messageId &&
-          email.shortcode === lead.id,
-      );
+      ref && remaining
+        ? roster.find(
+            ({ email, owned, unchanged }) =>
+              owned &&
+              unchanged &&
+              email.mailboxId === ref.mailboxId &&
+              email.messageId === ref.messageId &&
+              email.shortcode === lead.id,
+          )
+        : undefined;
     if (source && ref) {
       remaining--;
-      const { read } = await claimedRead(db, ref, actor);
-      if (
-        read?.checksum === source.checksum &&
-        read.id === lead.id &&
-        completeMailClaim.safeParse({ read }).success
-      ) {
-        const evidence = {
-          sender: read.sender,
-          checksum: read.checksum,
-          content: read.content,
-        };
-        if (new TextEncoder().encode(JSON.stringify(evidence)).length <= 4096) {
-          siblings.push({ ...lead, evidence });
-          continue;
-        }
+      return { lead, source, ref };
+    }
+    return { lead, source: undefined, ref: undefined };
+  });
+  const reads = await Promise.all(
+    targets.map(({ source, ref }) =>
+      source && ref ? claimedRead(db, ref, actor) : Promise.resolve(null),
+    ),
+  );
+  const siblings = targets.map(({ lead, source }, index) => {
+    const read = reads[index]?.read;
+    if (
+      source &&
+      read?.checksum === source.checksum &&
+      read.id === lead.id &&
+      completeMailClaim.safeParse({ read }).success
+    ) {
+      const evidence = {
+        sender: read.sender,
+        checksum: read.checksum,
+        content: read.content,
+      };
+      if (new TextEncoder().encode(JSON.stringify(evidence)).length <= 4096) {
+        return { ...lead, evidence };
       }
     }
-    siblings.push(lead);
-  }
+    return lead;
+  });
   return { ...known, siblings };
 }
 
 export async function claimMailImportWork(db: Database, runId: string) {
   const id = runEntityId.parse(runId);
-  const [current] = await getDb(db)
-    .select({
-      shortcode: runTable.shortcode,
-      status: runTable.status,
-      trigger: runTable.trigger,
-      vendorId: runTable.vendorId,
-      actorUserId: runTable.actorUserId,
-    })
-    .from(runTable)
-    .where(eq(runTable.id, id))
-    .limit(1);
+  const [[current], roster] = await Promise.all([
+    getDb(db)
+      .select({
+        shortcode: runTable.shortcode,
+        status: runTable.status,
+        trigger: runTable.trigger,
+        vendorId: runTable.vendorId,
+        actorUserId: runTable.actorUserId,
+      })
+      .from(runTable)
+      .where(eq(runTable.id, id))
+      .limit(1),
+    readMailRunSources(getDb(db), id),
+  ]);
   if (!current) throw new Error("Mail import Run was not found");
   if (current.status !== "running") return { kind: "none" as const };
   const actor = buildActorContext(current.actorUserId, "system", {
     runId: id,
   });
-  const roster = await readMailRunSources(getDb(db), id);
   const pending = roster.filter(researchingMailSource);
   for (const [index, source] of pending.entries()) {
     const ruled = await settleByRule(
@@ -1295,24 +1403,32 @@ export async function claimMailImportWork(db: Database, runId: string) {
     if (ruled === "settled") continue;
     const { email } = source;
     const ref = { mailboxId: email.mailboxId, messageId: email.messageId };
+    const knownBase = "knownBase" in ruled ? ruled.knownBase : null;
     const evidenceVersion = await sha256Hex(
       JSON.stringify({
         checksum: email.checksum,
-        senderVendorId: ruled.known?.senderVendor?.id ?? null,
-        orderIds: ruled.known?.orderIds ?? [],
+        senderVendorId: knownBase?.senderVendor?.id ?? null,
+        orderIds: knownBase?.orderIds ?? [],
         acceptedSources: ruled.attemptContext,
       }),
     );
-    const [recovery, original] = await Promise.all([
+    const [known, recovery, original] = await Promise.all([
+      ruled.loadKnown ? ruled.loadKnown() : Promise.resolve(null),
       readMailAttemptRecovery(db, {
         ledgerPartyId: email.ledgerPartyId,
         orderMailId: source.orderMailId,
         runId: id,
         source: { ...ref, checksum: email.checksum, evidenceVersion },
       }),
-      claimedRead(db, ref, actor),
+      claimedRead(
+        db,
+        ref,
+        actor,
+        "mail" in ruled
+          ? { mail: ruled.mail, content: ruled.content }
+          : undefined,
+      ),
     ]);
-    const known = ruled.known;
     // Stored on this claim only. Replaying an older claim cannot gain proof.
     const offerCitation =
       known?.senderVendor &&
