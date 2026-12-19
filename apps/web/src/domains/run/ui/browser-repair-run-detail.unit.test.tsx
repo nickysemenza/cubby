@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterAll, vi, it, expect } from "vite-plus/test";
+import { toast } from "sonner";
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
 
@@ -317,4 +318,300 @@ it("wakes connected Chrome once per pending page across consecutive reads", asyn
     channel.mockRestore();
     delete document.documentElement.dataset["cubbyCaptureVersion"];
   }
+});
+
+describe("bound order import via Chrome", () => {
+  const ORDER_ID = "SYN-4102";
+  const ORDER_URL = "https://shop.example/orders/SYN-4102";
+
+  async function triggerBoundOrderImport(reply: Record<string, unknown>) {
+    const client = new QueryClient();
+    const purchaseKey = ["synthetic-purchase", ORDER_ID];
+    await client.fetchQuery({
+      queryKey: purchaseKey,
+      queryFn: async () => "cached",
+      meta: { cacheTags: [["purchase"]] },
+    });
+
+    const capturePayloads: unknown[] = [];
+    const successSpy = vi.spyOn(toast, "success").mockImplementation(() => "");
+    const warningSpy = vi.spyOn(toast, "warning").mockImplementation(() => "");
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const channel = vi
+      .spyOn(window, "postMessage")
+      .mockImplementation((rawMessage: unknown) => {
+        if (!rawMessage || typeof rawMessage !== "object") return;
+        const message = rawMessage as Record<string, unknown>;
+        if (message["direction"] !== "web-to-ext") return;
+        const command = message["command"];
+        if (command === "ping") {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: window,
+              origin: window.location.origin,
+              data: {
+                channel: message["channel"],
+                direction: "ext-to-web",
+                requestId: message["requestId"],
+                ok: true,
+                data: {
+                  installed: true,
+                  version: "2.72.0",
+                  connected: true,
+                  origin: window.location.origin,
+                  deviceLabel: null,
+                  memberName: null,
+                  paused: false,
+                  deniedDomains: [],
+                },
+              },
+            }),
+          );
+          return;
+        }
+        if (command === "captureUrl") {
+          capturePayloads.push(message["payload"]);
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: window,
+              origin: window.location.origin,
+              data: {
+                channel: message["channel"],
+                direction: "ext-to-web",
+                requestId: message["requestId"],
+                ...reply,
+              },
+            }),
+          );
+        }
+      });
+    document.documentElement.dataset["cubbyCaptureVersion"] = "2.72.0";
+    let unmount: (() => void) | undefined;
+    try {
+      const rendered = render(
+        <QueryClientProvider client={client}>
+          <BrowserRepairRunView
+            run={fromPartial({
+              publicId: "RUN-SYN41",
+              status: "completed",
+              startedAt: "2026-11-01T00:00:00Z",
+              endedAt: "2026-11-01T00:00:02Z",
+            })}
+            browserState={fromPartial({
+              stage: "completed",
+              visitedPages: [],
+              latestProposal: {
+                status: "findings_only",
+                proposal: {
+                  summary: "Missing order found",
+                  actions: [],
+                  findings: [
+                    {
+                      id: "missing-order-1",
+                      severity: "gap",
+                      title: "Order missing from Cubby",
+                      detail: "Synthetic order page is ready to import.",
+                      sourceUrl: ORDER_URL,
+                      missingOrder: { orderId: ORDER_ID },
+                    },
+                  ],
+                },
+              },
+            })}
+          />
+        </QueryClientProvider>,
+      );
+      unmount = rendered.unmount;
+      const button = await screen.findByRole("button", {
+        name: "Import order in Chrome",
+      });
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(
+          successSpy.mock.calls.length +
+            warningSpy.mock.calls.length +
+            errorSpy.mock.calls.length,
+        ).toBe(1),
+      );
+      await waitFor(() => expect(button).not.toBeDisabled());
+      return {
+        capturePayloads,
+        successCalls: successSpy.mock.calls.map((call) => call[0]),
+        warningCalls: warningSpy.mock.calls.map((call) => call[0]),
+        errorCalls: errorSpy.mock.calls.map((call) => call[0]),
+        purchaseInvalidated: Boolean(
+          client.getQueryState(purchaseKey)?.isInvalidated,
+        ),
+      };
+    } finally {
+      unmount?.();
+      channel.mockRestore();
+      successSpy.mockRestore();
+      warningSpy.mockRestore();
+      errorSpy.mockRestore();
+      delete document.documentElement.dataset["cubbyCaptureVersion"];
+    }
+  }
+
+  it.each(["captured", "itemized", "settled", "updated"] as const)(
+    "toasts success and invalidates purchase cache for imported stage %s",
+    async (stage) => {
+      const result = await triggerBoundOrderImport({
+        ok: true,
+        data: {
+          ok: true,
+          stage,
+          shortcode: "PUR-SYN41",
+          summary: "Saved order to Cubby.",
+          attachedMediaCount: 0,
+        },
+      });
+      expect(result.capturePayloads).toEqual([
+        {
+          url: ORDER_URL,
+          destination: "order",
+          expectedOrderId: ORDER_ID,
+        },
+      ]);
+      expect(result.successCalls).toEqual([
+        `Imported order #${ORDER_ID} via Chrome.`,
+      ]);
+      expect(result.warningCalls).toEqual([]);
+      expect(result.errorCalls).toEqual([]);
+      expect(result.purchaseInvalidated).toBe(true);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      "existing browser hold",
+      {
+        ok: true,
+        stage: "needs_review",
+        shortcode: null,
+        summary: "Already in Cubby; nothing changed on this page.",
+        reviewReasons: ["existing_browser_hold"],
+        attachedMediaCount: 0,
+      },
+      "existing browser hold",
+    ],
+    [
+      "multiple review reasons",
+      {
+        ok: true,
+        stage: "needs_review",
+        shortcode: null,
+        summary: "Synthetic Shop · 2 items",
+        reviewReasons: ["uncorroborated", "sum_mismatch"],
+        attachedMediaCount: 0,
+      },
+      "uncorroborated, sum mismatch",
+    ],
+    [
+      "needs_review without reviewReasons",
+      {
+        ok: true,
+        stage: "needs_review",
+        shortcode: null,
+        summary: "Synthetic Shop · 2 items",
+        attachedMediaCount: 0,
+      },
+      "Synthetic Shop · 2 items",
+    ],
+    [
+      "settled stage with reviewReasons",
+      {
+        ok: true,
+        stage: "settled",
+        shortcode: "PUR-SYN41",
+        summary: "Synthetic Shop · 2 items",
+        reviewReasons: ["extraction_warnings"],
+        attachedMediaCount: 0,
+      },
+      "extraction warnings",
+    ],
+  ])(
+    "warns without succeeding on held or review result (%s)",
+    async (_label, data, expectedDetail) => {
+      const result = await triggerBoundOrderImport({ ok: true, data });
+      expect(result.successCalls).toEqual([]);
+      expect(result.errorCalls).toEqual([]);
+      expect(result.warningCalls).toHaveLength(1);
+      expect(result.warningCalls[0]).toContain(ORDER_ID);
+      expect(result.warningCalls[0]).toContain(expectedDetail);
+      expect(result.purchaseInvalidated).toBe(false);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ["missing data", { ok: true }],
+    ["missing confirmation", { ok: true, data: { stage: "settled" } }],
+    ["empty object without stage", { ok: true, data: {} }],
+    [
+      "opened tab without capture",
+      { ok: true, data: { ok: true, opened: true, tabId: 4 } },
+    ],
+    [
+      "non-order clip stage",
+      {
+        ok: true,
+        data: { ok: true, stage: "created", shortcode: "PRD-SYN41" },
+      },
+    ],
+    [
+      "malformed reviewReasons",
+      {
+        ok: true,
+        data: { ok: true, stage: "settled", reviewReasons: "sum_mismatch" },
+      },
+    ],
+    ["legacy outcome-only payload", { ok: true, data: { outcome: "saved" } }],
+  ])(
+    "toasts error without succeeding on invalid capture result (%s)",
+    async (_label, reply) => {
+      const result = await triggerBoundOrderImport(reply);
+      expect(result.successCalls).toEqual([]);
+      expect(result.warningCalls).toEqual([]);
+      expect(result.errorCalls).toEqual([
+        `Chrome capture returned an invalid result for order #${ORDER_ID} — check Cubby Capture.`,
+      ]);
+      expect(result.purchaseInvalidated).toBe(false);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      "bridge error",
+      { ok: false, error: "The page shows a different order." },
+      "The page shows a different order.",
+    ],
+    [
+      "human intervention error",
+      {
+        ok: false,
+        error: "Sign in to the site in Chrome first.",
+        needsHuman: true,
+      },
+      "Sign in to the site in Chrome first.",
+    ],
+    [
+      "blank bridge error fallback",
+      { ok: false, error: "   " },
+      "Could not import order in Chrome.",
+    ],
+    [
+      "inner failure payload",
+      { ok: true, data: { ok: false, message: "Cubby refused this clip." } },
+      "Cubby refused this clip.",
+    ],
+  ])(
+    "toasts error without succeeding on failed capture result (%s)",
+    async (_label, reply, expectedMessage) => {
+      const result = await triggerBoundOrderImport(reply);
+      expect(result.successCalls).toEqual([]);
+      expect(result.warningCalls).toEqual([]);
+      expect(result.errorCalls).toEqual([expectedMessage]);
+      expect(result.purchaseInvalidated).toBe(false);
+    },
+  );
 });
