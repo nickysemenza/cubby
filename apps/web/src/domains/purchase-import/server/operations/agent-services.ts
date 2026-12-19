@@ -30,6 +30,7 @@ import {
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Uuid } from "@cubby/schemas/values/sha256";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -201,29 +202,32 @@ export async function admissionRead<T>(
   }
 }
 
+const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
+
+type WakeWaitingDispatchOutcome = "woken" | "deferred" | "terminal";
+
 /**
  * Wake the Run actor for a durable coordinator alarm or member prompt. A
  * member's prompt or abort promotes it: a routine Run's dispatch runs now.
- * Returns false when the Run is no longer running or live.
+ * Returns `"woken"` when running and woken, `"deferred"` when paused/active
+ * without an immediate wake, and `"terminal"` when ended, missing, or retired.
  */
 export function wakeWaitingDispatch(
   env: Env,
   ctx: HostContext,
   rawRunId: string,
   options: { memberRequested?: boolean } = {},
-): Promise<boolean> {
+): Promise<WakeWaitingDispatchOutcome> {
   return withHostDatabase(env, ctx, async (db) => {
     const current = await readRun(db, runEntityId.parse(rawRunId));
-    if (
-      !current ||
-      current.status !== "running" ||
-      current.deletedAt ||
-      current.retiredAt
-    ) {
-      return false;
+    if (!current || current.deletedAt || current.retiredAt) {
+      return "terminal";
     }
     const parsedPurpose = agentImportRunPurpose.safeParse(current.purpose);
-    if (!parsedPurpose.success) return false;
+    if (!parsedPurpose.success) return "terminal";
+    if (current.status !== "running") {
+      return ACTIVE_STATUSES.has(current.status) ? "deferred" : "terminal";
+    }
     const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
     const initialEvent =
       current.coordinatorStartedAt === null && current.dispatchEventId !== null
@@ -248,7 +252,7 @@ export function wakeWaitingDispatch(
       preferStart: true,
       reason,
     });
-    return true;
+    return "woken";
   });
 }
 
