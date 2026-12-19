@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
@@ -164,11 +164,101 @@ describe("provenEmailSettlement", () => {
 
     const proven = await provenEmailSettlement(ctx.db, mail.emailId, charge.id);
 
+    expect(
+      await provenEmailSettlement(
+        ctx.db,
+        mail.emailId,
+        charge.id,
+        "publication",
+      ),
+    ).toBeUndefined();
     expect(proven).toMatchObject({
       sourceOrderId: observation.id,
       purchaseId: acceptedPurchase.shortcode,
       purchaseDeleted: false,
     });
+  });
+
+  it("rejects a matching receipt when the saved lines have changed", async () => {
+    const world = await seedWorld();
+    const { mail, acceptedPurchase, amountMinor } =
+      await importEmailOrder(world);
+    const charge = await seedCardCharge(world, { amountMinor });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: acceptedPurchase.id,
+      name: "Additional service",
+      costType: "services",
+      date: "2026-09-11",
+      lineKind: "principal",
+      cost: 1n,
+    });
+    expect(
+      await provenEmailSettlement(ctx.db, mail.emailId, charge.id),
+    ).toBeUndefined();
+  });
+
+  it("holds a purchase already funded by another posting", async () => {
+    const world = await seedWorld();
+    const { mail, acceptedPurchase } = await importEmailOrder(world);
+    const charge = await seedCardCharge(world);
+    const other = await seedCardCharge(world, { amountMinor: 100n });
+    await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: other.id,
+          next: [
+            {
+              purchaseId: acceptedPurchase.id,
+              amountMinor: 100n,
+              confirmsMerchant: false,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+    );
+    expect(
+      await provenEmailSettlement(ctx.db, mail.emailId, charge.id),
+    ).toBeUndefined();
+  });
+
+  it("requires a publication check for Run writes and holds anchored reconciliation", async () => {
+    const world = await seedWorld();
+    await importEmailOrder(world);
+    const charge = await seedCardCharge(world, {
+      rawDescription: "Order #SYN-ORDER-1001",
+    });
+    const run = () =>
+      convergeFinancialEvidence(
+        ctx.db,
+        {
+          transactionId: parseShortcodeFor(
+            "financialTransaction",
+            charge.shortcode,
+          ),
+        },
+        {
+          ...ctx.actor,
+          agentId: "pi:synthetic",
+          runId: parseEntityId("run", crypto.randomUUID()),
+        },
+      );
+    await expect(run()).rejects.toThrow("no settlement proof");
+    const seen: string[][] = [];
+    await expect(
+      withPiPublicationCheck(async (ids) => {
+        seen.push(ids);
+        throw new Error("No direct match");
+      }, run),
+    ).rejects.toThrow("No direct match");
+    expect(seen).toEqual([[]]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(financialTransactionAllocation)
+        .where(eq(financialTransactionAllocation.transactionId, charge.id)),
+    ).toEqual([]);
   });
 
   it("rolls back the actual match if the claimed order fails the final check", async () => {
@@ -414,33 +504,39 @@ describe("provenEmailSettlement", () => {
     ).toBeUndefined();
   });
 
-  it("rejects when an assignment decision names another Purchase for the order", async () => {
-    const world = await seedWorld();
-    const { mail, observation, amountMinor } = await importEmailOrder(world);
-    const charge = await seedCardCharge(world, { amountMinor });
-    const otherPurchase = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: world.vendor.id,
-        date: "2026-09-10",
-        statedTotal: amountMinor,
-        purchaserOverrideId: world.party.id,
-      },
-      ctx.actor,
-    );
-    await appendDecisionFixtures(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: orderEventKey(observation),
-        field: "purchaseId",
-        value: otherPurchase.id,
-      },
-    ]);
+  it.each(["order", "posting"])(
+    "rejects when an assignment decision names another Purchase for the %s",
+    async (subject) => {
+      const world = await seedWorld();
+      const { mail, observation, amountMinor } = await importEmailOrder(world);
+      const charge = await seedCardCharge(world, { amountMinor });
+      const otherPurchase = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        {
+          vendorId: world.vendor.id,
+          date: "2026-09-10",
+          statedTotal: amountMinor,
+          purchaserOverrideId: world.party.id,
+        },
+        ctx.actor,
+      );
+      await appendDecisionFixtures(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject:
+            subject === "order"
+              ? orderEventKey(observation)
+              : `financialTransaction:${charge.id}`,
+          field: "purchaseId",
+          value: otherPurchase.id,
+        },
+      ]);
 
-    expect(
-      await provenEmailSettlement(ctx.db, mail.emailId, charge.id),
-    ).toBeUndefined();
-  });
+      expect(
+        await provenEmailSettlement(ctx.db, mail.emailId, charge.id),
+      ).toBeUndefined();
+    },
+  );
 });

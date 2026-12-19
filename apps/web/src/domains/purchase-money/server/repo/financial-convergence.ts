@@ -26,6 +26,7 @@ import {
   financialTransaction,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Orders placed this far from the bank date can still settle the charge. */
@@ -156,6 +157,11 @@ export async function convergeFinancialEvidence(
   const check = actor.agentId?.startsWith("pi:")
     ? piPublicationCheck()
     : undefined;
+  if (actor.agentId?.startsWith("pi:") && actor.runId && !check)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "The Run has no settlement proof.",
+    );
   const outcome = check
     ? await withMoneyLock(db, async (tx) => {
         const result = await match(tx);

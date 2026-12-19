@@ -15,6 +15,7 @@ export async function provenEmailSettlement(
   db: Database,
   emailId: EmailId,
   postingId: FinancialTransactionId,
+  phase: "admission" | "publication" = "admission",
 ) {
   const orders = (await readEmailAcceptedSourceOrders(db, emailId)).flatMap(
     (row) =>
@@ -36,6 +37,7 @@ export async function provenEmailSettlement(
       purchaseId,
       postingId,
     })),
+    phase,
   );
   const proven = orders.filter(
     (row) => needs.get(row.sourceOrderId)?.length === 0,

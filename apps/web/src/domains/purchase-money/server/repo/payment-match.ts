@@ -8,6 +8,7 @@ import type {
   ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
+import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -29,6 +30,7 @@ import { sourceOrderObservation } from "~/server/db/schema";
 
 import { purchaseOwnerMatchesPartySql } from "./fulfillment-owner-sql";
 import { matchingOrderIdSql } from "./order-identity-sql";
+import { safeSqlUtcDate } from "./sql-date-guard";
 
 export const PAYMENT_REVIEW_QUESTIONS = {
   chargeChoice: "which bank charge pays this order",
@@ -68,6 +70,7 @@ export async function orderProofDependencies(
     purchaseId: ShortcodeFor<"purchase">;
     postingId: FinancialTransactionId;
   }[],
+  phase: "admission" | "publication",
 ): Promise<Map<string, OrderProofDependency[]>> {
   const result = new Map<string, OrderProofDependency[]>(
     corrections.map(({ sourceOrderId }) => [sourceOrderId, ["source"]]),
@@ -108,8 +111,6 @@ export async function orderProofDependencies(
     ),
     sql`, `,
   );
-  const date = (value: ReturnType<typeof sql>) =>
-    sql`CASE WHEN ${value} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(${value}, 10)::date END`;
   const namesAnotherPurchase = sql`d.kind = ${"set"} AND NOT EXISTS (
     SELECT 1 FROM "Purchase" p
     WHERE (p.id::text = lower(coalesce(d.value->>'purchaseId', d.value #>> '{}'))
@@ -161,9 +162,11 @@ export async function orderProofDependencies(
               BETWEEN least(c.ordered, t.date) - ${day} AND greatest(c.ordered, t.date) + ${day}),
         'rivalOrders', (SELECT count(DISTINCT (r."ledgerPartyId", r."orderKey"))::int
           FROM "SourceOrderObservation" r
-          CROSS JOIN LATERAL (SELECT ${date(sql`r.extraction->'candidate'->>'orderedAt'`)} AS ordered) placed
+          CROSS JOIN LATERAL (SELECT ${safeSqlUtcDate(sql`r.extraction->'candidate'->>'orderedAt'`)} AS ordered) placed
           WHERE (r."ledgerPartyId", r."orderKey") <> (o."ledgerPartyId", o."orderKey")
-            AND round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
+            AND CASE WHEN jsonb_typeof(r.extraction->'candidate'->'printedGrandTotal') = ${"number"}
+              THEN round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
+              ELSE false END
             AND (placed.ordered IS NULL OR placed.ordered
               BETWEEN least(c.ordered, t.date) - ${day} AND greatest(c.ordered, t.date) + ${day}))
       ) END AS posting,
@@ -173,10 +176,10 @@ export async function orderProofDependencies(
           WHERE (d.channel = ${"identity"}
               AND (d.subject = c.event OR d.other = c.event))
             OR (d.channel = ${"assignment"} AND d.slot = 'purchaseId'
-              AND d.subject IN (c.event, 'purchaseEvent:' || c.event))
+              AND d.subject IN (c.event, 'purchaseEvent:' || c.event, c.posting, 'purchaseEvent:' || c.destination))
           ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC) d
         WHERE CASE
-          WHEN d.channel = ${"assignment"} THEN ${namesAnotherPurchase}
+          WHEN d.channel = ${"assignment"} THEN d.kind = ${"none"} OR ${namesAnotherPurchase}
           WHEN c.posting IN (d.subject, d.other) THEN d.kind = ${"distinct"}
           ELSE d.kind = ${"same"} AND (d.subject LIKE 'financialTransaction:%'
             OR d.other LIKE 'financialTransaction:%') END)
@@ -184,7 +187,7 @@ export async function orderProofDependencies(
         WHERE link.active AND link."emailId" = mail.id
           AND ((link."purchaseId" = target.id AND link.decision <> ${"linked"})
             OR (link."purchaseId" <> target.id AND link.decision = ${"linked"} AND link.authority = ${"member"}))) AS overridden
-    FROM (SELECT f.id, f.target, f.destination, f.event, f.printed, f.ordered::date AS ordered,
+    FROM (SELECT f.id, f.target, f.destination, f.event, f.printed, ${safeSqlUtcDate(sql`f.ordered`)} AS ordered,
         'financialTransaction:' || f.destination AS posting
       FROM jsonb_to_recordset(${JSON.stringify(facts)}::jsonb)
         AS f(id text, target text, destination text, event text, printed text, ordered text)) c
@@ -209,6 +212,19 @@ export async function orderProofDependencies(
       WHERE t.id = CASE WHEN c.destination ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
           THEN c.destination::uuid END
         AND ${notDeleted("t")} AND t.kind IN (${charge}) AND t."amountMinor" > 0
+        AND (${phase === "admission"} OR EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" saved
+          WHERE saved."transactionId" = t.id AND saved."purchaseId" = target.id
+            AND ${notDeleted("saved")} AND saved."amountMinor" = t."amountMinor"))
+        AND target."sourceCurrency" IS NULL
+        AND (target."statedTotalMinor" IS NULL OR target."statedTotalMinor" = t."amountMinor")
+        AND t."amountMinor" = (
+          SELECT sum(e."costMinor") FROM "Expense" e
+          WHERE e."purchaseId" = target.id AND ${notDeleted("e")} AND NOT e.future
+          HAVING count(*) = count(e."costMinor"))
+        AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" other
+          WHERE other."purchaseId" = target.id AND ${notDeleted("other")}
+            AND other."transactionId" <> t.id)
     ) t ON true`);
   const reads = new Map(
     z
@@ -218,7 +234,18 @@ export async function orderProofDependencies(
   );
   for (const order of orders) {
     const read = reads.get(order.id);
-    if (!read) continue;
+    if (
+      !read ||
+      read.purchaser !== order.ledgerPartyId ||
+      order.extraction.status !== "ready" ||
+      isBrowserReviewHeld(order.extraction) ||
+      order.extraction.candidate?.sourceEvent === "cancelled" ||
+      (order.extraction.candidate?.payments?.length ?? 0) > 1 ||
+      order.extraction.candidate?.payments?.some(
+        (payment) => payment.tender === "stored_value",
+      )
+    )
+      continue;
     const candidate = order.extraction.candidate;
     const orderRef = candidate?.orderId
       ? normalizeOrderKey(candidate.orderId)

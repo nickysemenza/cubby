@@ -855,7 +855,12 @@ async function checkSettlement(
       records[1] !== target
     )
       throw noProof();
-    const current = await provenEmailSettlement(writeDb, source.id, txId);
+    const current = await provenEmailSettlement(
+      writeDb,
+      source.id,
+      txId,
+      "publication",
+    );
     requireProof(
       current?.sourceOrderId === proven.sourceOrderId &&
         current.purchaseId === proven.purchaseId,
