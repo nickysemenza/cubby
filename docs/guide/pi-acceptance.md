@@ -792,6 +792,13 @@ the link and retained pointer passed the database checks. The read can still
 fail if the object is missing or the evidence changes. Verify that a failed
 read leaves other successful results available to Pi.
 
+For a large order, compare the same destinations through a direct read and
+Code Mode. The direct read should return a continuation at its ordinary
+44 KiB budget. A script can use the existing 192 KiB ceiling to avoid
+reloading the order. Switch between both readers at an evidence cursor and
+verify that each destination appears once. Check the script’s saved position
+after restarting SQLite. A timeout must not count an unread page.
+
 To compare direct reads and Code Mode, use a local ChatGPT subscription with
 the synthetic PostgreSQL fixture. The regular integration suite skips these
 model calls.

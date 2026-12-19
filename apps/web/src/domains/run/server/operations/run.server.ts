@@ -409,6 +409,9 @@ export const runHandlers = implementOperationDomain(runContract, {
           result,
           input.evidenceCursor,
           input.afterPurchase,
+          input.scriptPage && generation && actor.agentId?.startsWith("pi:")
+            ? "script"
+            : "direct",
         );
         if (
           !input.includeInitialPage ||

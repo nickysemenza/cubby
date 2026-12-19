@@ -834,10 +834,11 @@ export function cubbyMcpExtension(
             tool.name === PURCHASE_REPAIR_READ_TOOL &&
             raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
             isJsonObject(raw.input) &&
-            raw.input.includeInitialPage === true
+            (raw.input.includeInitialPage === true ||
+              raw.input.scriptPage === true)
           )
             throw new Error(
-              "Initial tab preload is reserved for the Run host.",
+              "Initial tab preload and script page sizing are reserved for the Run host.",
             );
           let args = raw;
           const task = await api.getTask(api.taskId, context);
@@ -876,6 +877,11 @@ export function cubbyMcpExtension(
           } else if (script) {
             args = {
               ...raw,
+              ...(tool.name === PURCHASE_REPAIR_READ_TOOL &&
+                raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
+                isJsonObject(raw.input) && {
+                  input: { ...raw.input, scriptPage: true },
+                }),
               _runExecution: {
                 operationId: `read:${await sha256Hex(String(api.taskId))}`,
               },

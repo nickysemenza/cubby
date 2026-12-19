@@ -3350,6 +3350,18 @@ describe("non-agent host service authority", () => {
       .where(eq(purchase.vendorAccountId, account.id))
       .orderBy(purchase.createdAt)
       .limit(1);
+    // Force a second direct evidence page. The script should still reach
+    // the receipt in the same call as the other evidence for this order.
+    const destinations = Array.from({ length: 60 }, (_, i) => ({
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      purchaseId: oldest!.id,
+      orderKey: "page:scan-" + i,
+      detailUrl: vendor.website + "/detail/" + i + "/" + "a".repeat(1000),
+      verifiedAt: new Date(0),
+      updatedAt: new Date(i),
+    }));
+    await getDb(ctx.db).insert(browserOrderLocator).values(destinations);
     const linked = await linkedSources(party.id, oldest!.id, vendor.id, "scan");
     await getDb(ctx.db)
       .update(emailTable)
@@ -3374,12 +3386,20 @@ describe("non-agent host service authority", () => {
         },
       })
       .where(eq(run.id, owned.id));
+    const directPage = await memberClient()("run_read", {
+      action: "repair_context",
+      input: { runId: owned.shortcode, orderNumbers: ["PAPER-3100"] },
+    });
+    expect(directPage.structuredContent).toMatchObject({
+      nextEvidence: { offset: expect.any(Number) },
+    });
     const dir = await mkdtemp(join(tmpdir(), "pi-account-"));
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
     );
     const context = BACKGROUND_CONTEXT;
+    const observedUrls: string[] = [];
     const offsets: number[] = [];
     const orders: string[] = [];
     async function scan() {
@@ -3398,10 +3418,12 @@ describe("non-agent host service authority", () => {
               .object({
                 vendorAccount: z.object({
                   purchaseOffset: z.number(),
+                  savedOrderUrls: z.array(z.string()),
                   knownOrderIds: z.array(z.string()),
                 }),
               })
               .parse(result.structuredContent);
+            observedUrls.push(...page.savedOrderUrls);
             offsets.push(page.purchaseOffset);
             orders.push(...page.knownOrderIds);
           }
@@ -3484,6 +3506,9 @@ describe("non-agent host service authority", () => {
       expect(lastPage).toContain("Synthetic private body for SYN-0");
       expect(await scan()).toContain("start=127");
       expect(offsets).toEqual([0, 25, 50, 75, 0, 25, 50, 75, 100, 125]);
+      expect(observedUrls).toEqual(
+        destinations.map((row) => row.detailUrl).reverse(),
+      );
       expect(orders.sort()).toEqual(
         Array.from({ length: 127 }, (_, i) => "PAPER-" + (3100 + i)),
       );
