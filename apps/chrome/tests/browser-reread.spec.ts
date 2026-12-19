@@ -854,6 +854,40 @@ test("a commanded read pairs sibling order details while refusing untrusted and 
   }
 });
 
+test("initial settling waits for hydration without scanning the whole body on every mutation", async ({
+  page,
+}) => {
+  await page.setContent('<main><div aria-busy="true">Loading</div></main>');
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "innerText",
+    )!;
+    let reads = 0;
+    Object.defineProperty(document.body, "innerText", {
+      get() {
+        reads++;
+        return descriptor.get!.call(this);
+      },
+    });
+    Object.defineProperty(window, "bodyReads", { get: () => reads });
+  });
+  const settled = page.evaluate(waitForStableDom, {
+    quietMs: 120,
+    maxWaitMs: 3000,
+  });
+  await page.evaluate(async () => {
+    const main = document.querySelector("main div")!;
+    for (let i = 0; i < 20; i++) {
+      main.textContent = "Synthetic order details ".repeat(i + 1);
+      await Promise.resolve();
+    }
+    main.removeAttribute("aria-busy");
+  });
+  expect(await settled).toMatchObject({ ready: true, settled: true });
+  expect(await page.evaluate(() => Reflect.get(window, "bodyReads"))).toBe(0);
+});
+
 test("repeated identical attributes do not delay a ready page or fake hydration", async ({
   page,
 }) => {
