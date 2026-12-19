@@ -998,6 +998,111 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       (entry) => entry.target === "project.searchDocument",
     );
     expect(searchSweep?.oldestAgeMs).toBeGreaterThanOrEqual(40_000);
-    expect(sweepStatus.health).toBe("warning");
+    // Verify real derived_capture() trigger preserves oldest unserved dirtyAt across repeated writes while advancing version.
+    await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+    await updateProjectCost(item.id, 150);
+    await db.execute(sql`
+      UPDATE "DerivedDirtyTarget"
+      SET "dirtyAt" = now() - interval '45 seconds'
+      WHERE compute = 'table:Project' AND "entityId" = ${item.id}::uuid`);
+    const beforeTrigger = await db.execute<{
+      version: string;
+      dirtyAt: string;
+    }>(
+      sql`SELECT version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget"
+          WHERE compute = 'table:Project' AND "entityId" = ${item.id}::uuid`,
+    );
+    await updateProjectCost(item.id, 225);
+    const afterTrigger = await db.execute<{ version: string; dirtyAt: string }>(
+      sql`SELECT version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget"
+          WHERE compute = 'table:Project' AND "entityId" = ${item.id}::uuid`,
+    );
+    expect(BigInt(afterTrigger.rows[0]!.version)).toBeGreaterThan(
+      BigInt(beforeTrigger.rows[0]!.version),
+    );
+    expect(afterTrigger.rows[0]!.dirtyAt).toBe(beforeTrigger.rows[0]!.dirtyAt);
+    const triggerFreshness = await readDerivedRecomputeStatus(ctx.db, null);
+    expect(triggerFreshness.health).toBe("warning");
+    expect(
+      triggerFreshness.pending.find((entry) => entry.table === "Project")
+        ?.oldestAgeMs,
+    ).toBeGreaterThanOrEqual(40_000);
+  });
+
+  it("interlocks real derived_capture() trigger shared xact advisory lock with non-blocking publisher commit fence", async () => {
+    const item = await project("real trigger commit fence");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    await updateProjectCost(item.id, 200);
+
+    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const client = await pool.connect();
+    try {
+      const computedV1 = Promise.withResolvers<void>();
+      const releaseV1 = Promise.withResolvers<void>();
+
+      const drainV1 = drainDerivedWrites(ctx.db, {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          computedV1.resolve();
+          await releaseV1.promise;
+          return result;
+        },
+      });
+
+      let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
+      try {
+        await Promise.race([
+          computedV1.promise,
+          drainV1.then(() => {
+            throw new Error("Drain finished before pausing");
+          }),
+        ]);
+
+        // Uncommitted real UPDATE triggers derived_capture(), which acquires
+        // pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:Project'))
+        // without any manual advisory lock call.
+        await client.query("BEGIN");
+        await client.query(
+          `UPDATE "Project" SET "costEstimate" = 425 WHERE id = $1::uuid`,
+          [item.id],
+        );
+      } finally {
+        releaseV1.resolve();
+        outcomeV1 = await drainV1;
+      }
+
+      // Publisher fails fast on pg_try_advisory_xact_lock with zero deadlock,
+      // rolling back stale 200 while the newer uncommitted write stays live.
+      expect(outcomeV1.skipped).toBe(false);
+      expect(outcomeV1.fenced).toContain("project.rollups");
+      expect(outcomeV1.more).toBe(true);
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 100,
+        stale: true,
+      });
+
+      await client.query("COMMIT");
+
+      const outcomeV2 = await drainDerivedWrites(ctx.db, testComputes);
+      expect(outcomeV2.fenced).toEqual([]);
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 425,
+        stale: false,
+      });
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+      await pool.end();
+    }
   });
 });

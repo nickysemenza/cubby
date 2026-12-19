@@ -11,11 +11,11 @@ export const SEARCH_FRESHNESS_WARNING_MS = 30 * SECOND_MS;
 /** Healthy pending analytics/aggregate recompute work discloses freshness lag starting at 5 minutes. */
 export const ANALYTICS_FRESHNESS_WARNING_MS = 5 * MINUTE_MS;
 /** Default captured-write lag warning threshold (analytics/aggregate lane). */
-export const DRAIN_LAG_WARNING_MS = ANALYTICS_FRESHNESS_WARNING_MS;
+export const DRAIN_LAG_WARNING_MS = 5 * MINUTE_MS;
 /** A captured write waiting this long means the drain has stopped. */
 export const DRAIN_LAG_ERROR_MS = 15 * MINUTE_MS;
 /** A sweep request waiting or running this long discloses analytics freshness lag (5m). */
-export const SWEEP_WARNING_MS = ANALYTICS_FRESHNESS_WARNING_MS;
+export const SWEEP_WARNING_MS = 5 * MINUTE_MS;
 /** A sweep request waiting this long is stuck. */
 export const SWEEP_ERROR_MS = 120 * MINUTE_MS;
 /**
