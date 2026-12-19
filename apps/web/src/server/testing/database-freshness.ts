@@ -7,6 +7,10 @@ import type {
   DoorbellSessionEntry,
   ObservabilitySnapshot,
 } from "~/server/db/freshness/rpc";
+import {
+  CAPTURE_DOORBELL_TICKET_TTL_MS,
+  isCaptureDoorbellTicketHash,
+} from "~/server/http/doorbell-session-cache";
 
 /**
  * The household `DB_FRESHNESS` owner in memory for Node integration tests.
@@ -79,6 +83,8 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
       this.doorbellSessions.delete(tokenHash);
       return null;
     }
+    if (isCaptureDoorbellTicketHash(tokenHash))
+      this.doorbellSessions.delete(tokenHash);
     return {
       userId: entry.userId,
       sessionId: entry.sessionId,
@@ -87,7 +93,23 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
   }
 
   async putCachedDoorbellSession(entry: DoorbellSessionEntry): Promise<void> {
-    this.doorbellSessions.set(entry.tokenHash, entry);
+    const now = Date.now();
+    const cachedUntilMs = isCaptureDoorbellTicketHash(entry.tokenHash)
+      ? Math.min(
+          entry.cachedUntilMs,
+          now + CAPTURE_DOORBELL_TICKET_TTL_MS,
+          entry.expiresAtMs ?? Number.POSITIVE_INFINITY,
+        )
+      : Math.min(
+          entry.cachedUntilMs,
+          entry.expiresAtMs ?? Number.POSITIVE_INFINITY,
+        );
+    if (
+      cachedUntilMs <= now ||
+      (entry.expiresAtMs !== null && entry.expiresAtMs <= now)
+    )
+      return;
+    this.doorbellSessions.set(entry.tokenHash, { ...entry, cachedUntilMs });
   }
 
   async invalidateDoorbellSessions(filter: {
@@ -103,7 +125,7 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
     }
   }
 
-  async fetch(): Promise<Response> {
+  async fetch(_request: Request): Promise<Response> {
     return new Response("Doorbell sockets need the Durable Object", {
       status: 501,
     });

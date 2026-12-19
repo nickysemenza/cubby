@@ -20,6 +20,8 @@ import { createLogger } from "~/server/observability/log";
  * cache. Other operations keep Better Auth's own cookie cache.
  */
 const DOORBELL_SESSION_CACHE_MS = 12 * 60 * 60_000;
+export const CAPTURE_DOORBELL_TICKET_TTL_MS = 30_000;
+const CAPTURE_TICKET_HASH_PREFIX = "capture-ticket:";
 
 const log = createLogger("doorbell-session-cache");
 
@@ -27,7 +29,10 @@ const sessionDataCookie =
   /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
 const sessionTokenCookie =
   /^(?:__Secure-)?better-auth\.session_token(?:\.\d+)?$/u;
-const tokenHashPattern = /^[0-9a-f]{64}$/u;
+const tokenHashPattern = /^(?:capture-ticket:)?[0-9a-f]{64}$/u;
+
+export const isCaptureDoorbellTicketHash = (tokenHash: string): boolean =>
+  tokenHash.startsWith(CAPTURE_TICKET_HASH_PREFIX);
 
 /**
  * The signed session token a doorbell upgrade presents, by the same
@@ -89,6 +94,16 @@ export async function sessionTokenHash(token: string): Promise<string> {
   ).join("");
 }
 
+/** Distinct hash namespace so Capture tickets never collide with cached session tokens. */
+export async function captureDoorbellTicketHash(
+  ticket: string,
+): Promise<string> {
+  return (
+    CAPTURE_TICKET_HASH_PREFIX +
+    (await sessionTokenHash(`${CAPTURE_TICKET_HASH_PREFIX}${ticket}`))
+  );
+}
+
 const freshness = () =>
   getDatabaseFreshnessNamespace()?.getByName("household", {
     locationHint: "wnam",
@@ -117,6 +132,35 @@ export async function rememberDoorbellSession(
   } catch (error) {
     log.warn("doorbell session cache write failed", { error });
   }
+}
+
+export async function rememberCaptureDoorbellTicket(entry: {
+  ticket: string;
+  userId: string;
+  sessionId: string;
+  expiresAtMs: number | null;
+}): Promise<boolean> {
+  try {
+    const target = freshness();
+    if (!target) return false;
+    await target.putCachedDoorbellSession({
+      tokenHash: await captureDoorbellTicketHash(entry.ticket),
+      userId: entry.userId,
+      sessionId: entry.sessionId,
+      expiresAtMs: entry.expiresAtMs,
+      cachedUntilMs: Date.now() + CAPTURE_DOORBELL_TICKET_TTL_MS,
+    });
+    return true;
+  } catch (error) {
+    log.warn("capture doorbell ticket write failed", { error });
+    return false;
+  }
+}
+
+export async function consumeCaptureDoorbellTicket(
+  ticket: string,
+): Promise<CachedDoorbellSession | null> {
+  return readDoorbellSession(await captureDoorbellTicketHash(ticket));
 }
 
 /** Better Auth's delete hooks call this; an auth mutation never fails on it. */
@@ -167,6 +211,8 @@ export async function getCachedDoorbellSessionIn(
       await txn.delete(sessionKey(tokenHash));
       return null;
     }
+    if (isCaptureDoorbellTicketHash(tokenHash))
+      await txn.delete(sessionKey(tokenHash));
     return {
       userId: stored.userId,
       sessionId: stored.sessionId,
@@ -181,13 +227,16 @@ export async function putCachedDoorbellSessionIn(
   now: number,
 ): Promise<void> {
   if (!tokenHashPattern.test(entry.tokenHash)) return;
+  const maxTtlMs = isCaptureDoorbellTicketHash(entry.tokenHash)
+    ? CAPTURE_DOORBELL_TICKET_TTL_MS
+    : DOORBELL_SESSION_CACHE_MS;
   const session: StoredSession = {
     userId: entry.userId,
     sessionId: entry.sessionId,
     expiresAtMs: entry.expiresAtMs,
     cachedUntilMs: Math.min(
       entry.cachedUntilMs,
-      now + DOORBELL_SESSION_CACHE_MS,
+      now + maxTtlMs,
       entry.expiresAtMs ?? Number.POSITIVE_INFINITY,
     ),
   };

@@ -65,13 +65,12 @@ export const BROWSER_AUTH = {
   credentials: ["cookie", "bearer"],
 } as const satisfies AuthPolicy;
 
-export function isCaptureCommandUpgrade(request: Request) {
+function isCaptureCommandTicketRequest(request: Request) {
   const url = new URL(request.url);
   return (
-    request.method === "GET" &&
+    request.method === "POST" &&
     url.pathname === DOORBELL_PATH &&
     url.searchParams.get("topic") === "capture.commands" &&
-    request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
     isCaptureExtensionOrigin(request)
   );
 }
@@ -544,7 +543,10 @@ export function createAuthenticator(ports: AuthPorts) {
       credential === "cookie" &&
       request.headers.has("cookie") &&
       crossSiteCookieRequest(request) &&
-      !(policy === CAPTURE_COMMAND_AUTH && isCaptureCommandUpgrade(request))
+      !(
+        policy === CAPTURE_COMMAND_AUTH &&
+        isCaptureCommandTicketRequest(request)
+      )
     )
       return FOREIGN_ORIGIN;
     const requestUrl = new URL(request.url);
