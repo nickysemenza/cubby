@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -137,36 +137,82 @@ const isValidModule = (path: string) => {
   }
 };
 
-function buildWasm(builds: readonly (typeof WASM_BUILDS)[number][]) {
-  applyBuildSettings();
-  for (const build of builds) {
-    const { crate, directory = crate, output, feature, target } = build;
-    // `--log-level warn` drops wasm-pack's info banner, which names the
-    // absolute output directory. A cache hit replays the log in every
-    // checkout, so that path would point at whichever worktree built it.
-    // Warnings, errors and cargo's own output still print, and a failure
-    // still throws.
-    execFileSync(
-      "wasm-pack",
-      [
-        "--log-level",
-        "warn",
-        "build",
-        "--no-pack",
-        "--out-dir",
-        join(ROOT, "packages/wasm", output),
-        join(ROOT, "crates", directory),
-        ...(target ? ["--target", target] : []),
-        ...(feature ? ["--", "--features", feature] : []),
-      ],
-      { cwd: ROOT, stdio: "inherit" },
-    );
-    // A zero-byte cookbook module was once restored as a successful cache
-    // hit. Reject invalid wasm-pack output before the task can be cached.
-    if (!isValidModule(moduleFile(build)))
-      throw new Error(`Invalid WASM module: ${moduleFile(build)}`);
-    console.log(`wasm: built packages/wasm/${output}`);
+async function buildOneWasm(
+  build: (typeof WASM_BUILDS)[number],
+): Promise<void> {
+  const { crate, directory = crate, output, feature, target } = build;
+  // `--log-level warn` drops wasm-pack's info banner, which names the
+  // absolute output directory. A cache hit replays the log in every
+  // checkout, so that path would point at whichever worktree built it.
+  // Warnings, errors and cargo's own output still print, and a failure
+  // still throws.
+  try {
+    const { stdout, stderr } = await new Promise<{
+      stdout: string;
+      stderr: string;
+    }>((resolve, reject) => {
+      execFile(
+        "wasm-pack",
+        [
+          "--log-level",
+          "warn",
+          "build",
+          "--no-pack",
+          "--out-dir",
+          join(ROOT, "packages/wasm", output),
+          join(ROOT, "crates", directory),
+          ...(target ? ["--target", target] : []),
+          ...(feature ? ["--", "--features", feature] : []),
+        ],
+        { cwd: ROOT, maxBuffer: 20 * 1024 * 1024 },
+        (error, stdout, stderr) => {
+          if (error) {
+            const err =
+              error instanceof Error ? error : new Error(String(error));
+            Object.assign(err, { stdout, stderr });
+            reject(err);
+          } else {
+            resolve({ stdout, stderr });
+          }
+        },
+      );
+    });
+    if (stdout) process.stdout.write(stdout);
+    if (stderr) process.stderr.write(stderr);
+  } catch (error) {
+    if (error && typeof error === "object") {
+      const { stdout, stderr } = error as {
+        stdout?: string | Buffer;
+        stderr?: string | Buffer;
+      };
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) process.stderr.write(stderr);
+    }
+    throw error;
   }
+  // A zero-byte cookbook module was once restored as a successful cache
+  // hit. Reject invalid wasm-pack output before the task can be cached.
+  if (!isValidModule(moduleFile(build)))
+    throw new Error(`Invalid WASM module: ${moduleFile(build)}`);
+  console.log(`wasm: built packages/wasm/${output}`);
+}
+
+async function buildWasm(builds: readonly (typeof WASM_BUILDS)[number][]) {
+  if (builds.length === 0) return;
+  applyBuildSettings();
+  // Cargo serializes its own target-dir lock cleanly while wasm-bindgen and
+  // wasm-opt run concurrently into disjoint output directories. Keep at most
+  // 2 parallel wasm-pack workers so multi-threaded wasm-opt leaves CPU cores
+  // for parallel generator/capture-web tasks and stays within CI memory bounds.
+  const concurrency = Math.min(builds.length, 2);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < builds.length) {
+      const build = builds[nextIndex++]!;
+      await buildOneWasm(build);
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
 }
 
 /**
@@ -174,7 +220,7 @@ function buildWasm(builds: readonly (typeof WASM_BUILDS)[number][]) {
  * binary after the graph runs. A cache restore or local edit that left one
  * missing or invalid is rebuilt in place.
  */
-function validateWasm() {
+async function validateWasm() {
   const broken = WASM_BUILDS.filter(
     (build) => !isValidModule(moduleFile(build)),
   );
@@ -182,13 +228,13 @@ function validateWasm() {
     console.warn(
       `wasm: packages/wasm/${output} is missing or invalid; rebuilding`,
     );
-  buildWasm(broken);
+  await buildWasm(broken);
 }
 
-export function prepareWasm(
+export async function prepareWasm(
   mode: "--build" | "--validate",
   artifact: WasmArtifact,
-) {
-  if (mode === "--build") buildWasm(selectBuilds(artifact));
-  else validateWasm();
+): Promise<void> {
+  if (mode === "--build") await buildWasm(selectBuilds(artifact));
+  else await validateWasm();
 }

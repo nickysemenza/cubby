@@ -4,6 +4,7 @@
 // command running inside a task skips this, because the graph already ran the
 // task's prerequisites.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
@@ -27,6 +28,8 @@ const usage =
 
 const TASKS_DIR = join(ROOT, ".cubby-tasks");
 const WASM_ROOTS_FILE = join(TASKS_DIR, "wasm-roots.json");
+const WASM_KEYS_STAMP = join(TASKS_DIR, "wasm-keys-stamp.json");
+const WASM_VALIDATED_STAMP = join(TASKS_DIR, "wasm-validated-stamp.json");
 const WEB_READY_STAMP = join(TASKS_DIR, "web-ready.json");
 const CAPTURE_WEB_READY_STAMP = join(TASKS_DIR, "capture-web-ready.json");
 
@@ -380,6 +383,83 @@ export function buildPrepareWebStampSpec(
   };
 }
 
+export function buildWasmKeysStampSpec(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): ArtifactStampSpec | null {
+  const tasksDir = join(root, ".cubby-tasks");
+  const rootsFile = join(tasksDir, "wasm-roots.json");
+  const externalRoots = readExternalCargoRoots(rootsFile, root);
+  if (externalRoots === null) return null;
+  return {
+    scope: "wasm-keys",
+    repoRoot: root,
+    envNames: ["CARGO_HOME"],
+    envPatterns: RUST_ENV_PATTERNS,
+    envExclude: RUST_ENV_EXCLUDE,
+    executables: WASM_EXECUTABLES,
+    optionalFiles: [
+      join(root, "Cargo.lock"),
+      join(root, "rust-toolchain.toml"),
+      ...cargoConfigFiles(root, env),
+    ],
+    requiredFiles: [
+      join(root, "Cargo.toml"),
+      join(root, "tools/ensure.ts"),
+      join(root, "tools/wasm.ts"),
+      join(root, "tools/rust-fingerprint.ts"),
+      join(root, "tools/lib/tree-digest.ts"),
+      join(root, "tools/lib/artifact-stamp.ts"),
+      join(tasksDir, "capture-web.key"),
+      join(tasksDir, "wasm.key"),
+      rootsFile,
+    ],
+    trees: cargoTrees(root, externalRoots),
+  };
+}
+
+function hashWasmModules(files: readonly string[]): string | null {
+  const hash = createHash("sha256");
+  for (const file of files) {
+    try {
+      hash.update(file).update("\0").update(readFileSync(file)).update("\0");
+    } catch {
+      return null;
+    }
+  }
+  return hash.digest("hex");
+}
+
+export function buildWasmValidatedStampSpec(
+  root = ROOT,
+): ArtifactStampSpec | null {
+  const tasksDir = join(root, ".cubby-tasks");
+  const wasmModules =
+    root === ROOT
+      ? WASM_MODULE_FILES
+      : WASM_MODULE_FILES.map((file) =>
+          join(root, file.slice(ROOT.length + 1)),
+        );
+  // Content-hash the 6 WASM binaries so `vp` cache restores (which rewrite
+  // inodes/mtimes with identical bytes) stay hits while any missing, truncated,
+  // or mutated binary fails closed.
+  const wasmSha256 = hashWasmModules(wasmModules);
+  if (!wasmSha256) return null;
+  return {
+    scope: "wasm-validated",
+    repoRoot: root,
+    meta: { wasmSha256 },
+    requiredFiles: [
+      join(tasksDir, "capture-web.key"),
+      join(tasksDir, "wasm.key"),
+      join(root, "tools/ensure.ts"),
+      join(root, "tools/wasm.ts"),
+      join(root, "tools/lib/artifact-stamp.ts"),
+    ],
+    trees: [],
+  };
+}
+
 export function buildCaptureWebStampSpec(
   root = ROOT,
   env: NodeJS.ProcessEnv = process.env,
@@ -515,13 +595,26 @@ if (import.meta.main) {
   ) {
     await runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
-    const { wasmArtifactKeys } = await import("./wasm.ts");
-    mkdirSync(TASKS_DIR, { recursive: true });
-    const { keys, localRoots } = await wasmArtifactKeys();
-    for (const artifact of ["capture-web", "wasm"] as const) {
-      writeAtomicIfChanged(join(TASKS_DIR, `${artifact}.key`), keys[artifact]);
+    const stampEnv = normalizeEnsureEnv(process.env);
+    const existingSpec = buildWasmKeysStampSpec(ROOT, stampEnv);
+    if (
+      !existingSpec ||
+      !verifyArtifactStamp(WASM_KEYS_STAMP, existingSpec, stampEnv)
+    ) {
+      const { wasmArtifactKeys } = await import("./wasm.ts");
+      mkdirSync(TASKS_DIR, { recursive: true });
+      const { keys, localRoots } = await wasmArtifactKeys();
+      for (const artifact of ["capture-web", "wasm"] as const) {
+        writeAtomicIfChanged(
+          join(TASKS_DIR, `${artifact}.key`),
+          keys[artifact],
+        );
+      }
+      writeAtomicIfChanged(WASM_ROOTS_FILE, `${JSON.stringify(localRoots)}\n`);
+      const nextSpec = buildWasmKeysStampSpec(ROOT, stampEnv);
+      if (nextSpec) writeArtifactStamp(WASM_KEYS_STAMP, nextSpec, stampEnv);
+      else rmSync(WASM_KEYS_STAMP, { force: true });
     }
-    writeAtomicIfChanged(WASM_ROOTS_FILE, `${JSON.stringify(localRoots)}\n`);
   } else if (
     (target === "wasm" &&
       (mode === undefined || mode === "--build" || mode === "--validate")) ||
@@ -529,9 +622,20 @@ if (import.meta.main) {
   ) {
     if (mode === undefined)
       await runTarget(target === "wasm" ? "modules" : target);
-    else {
+    else if (target === "wasm" && mode === "--validate") {
+      const stampEnv = normalizeEnsureEnv(process.env);
+      const spec = buildWasmValidatedStampSpec(ROOT);
+      if (!spec || !verifyArtifactStamp(WASM_VALIDATED_STAMP, spec, stampEnv)) {
+        const { prepareWasm } = await import("./wasm.ts");
+        await prepareWasm(mode, target);
+        const postSpec = buildWasmValidatedStampSpec(ROOT);
+        if (postSpec)
+          writeArtifactStamp(WASM_VALIDATED_STAMP, postSpec, stampEnv);
+        else rmSync(WASM_VALIDATED_STAMP, { force: true });
+      }
+    } else {
       const { prepareWasm } = await import("./wasm.ts");
-      prepareWasm(mode, target);
+      await prepareWasm(mode, target);
     }
   } else if (target === "safari-extension" && mode === undefined) {
     execFileSync("pnpm", ["run", "safari-extension"], {

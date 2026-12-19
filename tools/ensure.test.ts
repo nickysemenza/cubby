@@ -15,7 +15,12 @@ import {
   verifyArtifactStamp,
   writeArtifactStamp,
 } from "./lib/artifact-stamp.ts";
-import { buildPrepareWebStampSpec, normalizeEnsureEnv } from "./ensure.ts";
+import {
+  buildPrepareWebStampSpec,
+  buildWasmKeysStampSpec,
+  buildWasmValidatedStampSpec,
+  normalizeEnsureEnv,
+} from "./ensure.ts";
 import {
   ROOT,
   cargoMetadata,
@@ -615,4 +620,301 @@ test("buildPrepareWebStampSpec invalidates on every real generator/WASM input an
       `Expected prepare-web cache MISS after editing ${rel}`,
     );
   }
+});
+
+test("wasm-keys and wasm-validated stamps hit on leaf UI edits and invalidate on Cargo, Rust, WASM, key, env, toolchain, or CUBBY_FRESH changes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-wasm-stamps-"));
+  const externalCrate = mkdtempSync(join(tmpdir(), "cubby-ext-crate-"));
+  const binDir = join(root, "bin");
+  const shadowBinDir = join(root, "shadow-bin");
+  t.onTestFinished(() => {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(externalCrate, { recursive: true, force: true, maxRetries: 5 });
+  });
+  createSyntheticPrepareWebCheckout(root);
+  const write = (abs: string, content: string) => {
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  write(join(root, "Cargo.lock"), "version = 4\n");
+  write(join(root, "tools/ensure.ts"), "// ensure\n");
+  write(join(root, "tools/wasm.ts"), "// wasm\n");
+  write(join(root, "tools/rust-fingerprint.ts"), "// fp\n");
+  write(join(root, "tools/lib/tree-digest.ts"), "// digest\n");
+  write(join(root, "tools/lib/artifact-stamp.ts"), "// stamp\n");
+  write(join(externalCrate, "Cargo.toml"), '[package]\nname = "ext"\n');
+  write(join(externalCrate, "src/lib.rs"), "pub fn ext() {}\n");
+  write(
+    join(root, ".cubby-tasks/wasm-roots.json"),
+    `${JSON.stringify([join(root, "crates/cubby-capture"), externalCrate])}\n`,
+  );
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(shadowBinDir, { recursive: true });
+  for (const tool of ["rustc", "wasm-pack", "wasm-opt", "cargo"]) {
+    const p = join(binDir, tool);
+    writeFileSync(p, "#!/bin/sh\necho 1.0\n");
+    chmodSync(p, 0o755);
+  }
+
+  const baseEnv: NodeJS.ProcessEnv = { PATH: binDir };
+  const keysStamp = join(root, ".cubby-tasks/wasm-keys-stamp.json");
+  const valStamp = join(root, ".cubby-tasks/wasm-validated-stamp.json");
+
+  const writeKeysStamp = () => {
+    const spec = buildWasmKeysStampSpec(root, baseEnv);
+    assert.ok(spec);
+    assert.equal(writeArtifactStamp(keysStamp, spec, baseEnv), true);
+  };
+  const keysHit = (env: NodeJS.ProcessEnv = baseEnv) => {
+    const spec = buildWasmKeysStampSpec(root, env);
+    assert.ok(spec);
+    return verifyArtifactStamp(keysStamp, spec, env);
+  };
+  const writeValStamp = () => {
+    const spec = buildWasmValidatedStampSpec(root);
+    assert.ok(spec);
+    assert.equal(writeArtifactStamp(valStamp, spec, baseEnv), true);
+  };
+  const valHit = (env: NodeJS.ProcessEnv = baseEnv) => {
+    const spec = buildWasmValidatedStampSpec(root);
+    return spec !== null && verifyArtifactStamp(valStamp, spec, env);
+  };
+
+  // Missing stamps fail closed.
+  assert.equal(keysHit(), false);
+  assert.equal(valHit(), false);
+  writeKeysStamp();
+  writeValStamp();
+  assert.equal(keysHit(), true);
+  assert.equal(valHit(), true);
+
+  // Leaf UI edits keep both stamps warm.
+  write(
+    join(root, "apps/web/src/domains/purchase/ui/slots.tsx"),
+    "// leaf ui edit\n",
+  );
+  assert.equal(keysHit(), true);
+  assert.equal(valHit(), true);
+
+  // CUBBY_FRESH forces both stamps to miss.
+  assert.equal(keysHit({ ...baseEnv, CUBBY_FRESH: "1" }), false);
+  assert.equal(valHit({ ...baseEnv, CUBBY_FRESH: "1" }), false);
+
+  // wasm-keys invalidates on Cargo.toml, Cargo.lock, crates/**, external crate,
+  // .cargo/config.toml, RUSTFLAGS, shadowed executable, or missing key file.
+  const keysInvalidators: Array<[string, () => void]> = [
+    [
+      "Cargo.toml",
+      () => write(join(root, "Cargo.toml"), "[workspace]\nmembers = ['a']\n"),
+    ],
+    [
+      "Cargo.lock",
+      () => write(join(root, "Cargo.lock"), "version = 4\n# changed\n"),
+    ],
+    [
+      "crates/cubby-capture/src/lib.rs",
+      () =>
+        write(
+          join(root, "crates/cubby-capture/src/lib.rs"),
+          "pub fn capture_v2() {}\n",
+        ),
+    ],
+    [
+      "external [patch] crate",
+      () => write(join(externalCrate, "src/lib.rs"), "pub fn ext_v2() {}\n"),
+    ],
+    [
+      ".cargo/config.toml",
+      () => write(join(root, ".cargo/config.toml"), "[build]\njobs = 2\n"),
+    ],
+    [
+      ".cubby-tasks/wasm.key",
+      () => write(join(root, ".cubby-tasks/wasm.key"), "k3\n"),
+    ],
+  ];
+  for (const [label, mutate] of keysInvalidators) {
+    writeKeysStamp();
+    assert.equal(keysHit(), true, `Expected hit before ${label}`);
+    mutate();
+    assert.equal(keysHit(), false, `Expected wasm-keys miss after ${label}`);
+  }
+  writeKeysStamp();
+  assert.equal(
+    keysHit({ ...baseEnv, RUSTFLAGS: "-C target-cpu=native" }),
+    false,
+  );
+  const shadowRustc = join(shadowBinDir, "rustc");
+  writeFileSync(shadowRustc, "#!/bin/sh\necho 2.0\n");
+  chmodSync(shadowRustc, 0o755);
+  assert.equal(
+    keysHit({ ...baseEnv, PATH: `${shadowBinDir}:${binDir}` }),
+    false,
+  );
+
+  // wasm-validated invalidates on stale, truncated, backdated, or deleted WASM binary or key edit.
+  const wasmFile = join(
+    root,
+    "packages/wasm/cookbook/recipebridge_cookbook_bg.wasm",
+  );
+  // Restoring identical WASM bytes with a fresh mtime (as `vp` cache replay does) stays a hit.
+  writeFileSync(wasmFile, "wasm-bytes");
+  writeValStamp();
+  utimesSync(wasmFile, 1_700_000_123, 1_700_000_123);
+  assert.equal(valHit(), true);
+
+  // Same-length in-place corruption with backdated mtime must still miss (via content hash).
+  utimesSync(wasmFile, 1_700_000_000, 1_700_000_000);
+  writeValStamp();
+  assert.equal(valHit(), true);
+  writeFileSync(wasmFile, "corrupt-00");
+  utimesSync(wasmFile, 1_700_000_000, 1_700_000_000);
+  assert.equal(valHit(), false);
+
+  writeValStamp();
+  writeFileSync(wasmFile, "");
+  assert.equal(valHit(), false);
+
+  writeValStamp();
+  rmSync(wasmFile);
+  assert.equal(valHit(), false);
+
+  write(wasmFile, "wasm-bytes");
+  writeValStamp();
+  write(join(root, ".cubby-tasks/capture-web.key"), "k-new\n");
+  assert.equal(valHit(), false);
+});
+
+test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on snapshot, skill, missing, edited, extra, or CUBBY_FRESH changes", async (t) => {
+  const { buildContractsPublishStampSpec, publishContracts } =
+    await import("../apps/web/generator/publish.ts");
+  const { generatedHeader } =
+    await import("../apps/web/generator/artifacts.ts");
+  const { PLAYBOOK_SKILLS } =
+    await import("../apps/web/generator/playbook-skills.ts");
+  const root = mkdtempSync(join(tmpdir(), "cubby-publish-stamp-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const write = (rel: string, content: string) => {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  // Required generator files tracked by the stamp.
+  for (const rel of [
+    "apps/web/generator/publish.ts",
+    "apps/web/generator/artifacts.ts",
+    "apps/web/generator/agent-prompts.ts",
+    "apps/web/generator/playbooks.ts",
+    "apps/web/generator/playbook-skills.ts",
+    "tools/lib/artifact-stamp.ts",
+  ]) {
+    write(rel, "// stub\n");
+  }
+  // Prompt and playbook inputs.
+  write(
+    ".agents/skills/purchase-import/references/extraction.md",
+    "# Extraction\n\n## Discounts and tender\nKeep discounts exact.\n\n## Next\nDone.\n",
+  );
+  write(
+    ".agents/skills/purchase-import/references/extraction-output.md",
+    "# Output\n",
+  );
+  write(
+    ".agents/skills/purchase-import/references/receipt-extraction.md",
+    "Follow [discounts and tender](extraction.md#discounts-and-tender).\n",
+  );
+  for (const skill of PLAYBOOK_SKILLS) {
+    write(
+      `.agents/skills/${skill}/SKILL.md`,
+      `---\nname: ${skill}\ndescription: Synthetic ${skill}\n---\n# ${skill}\n`,
+    );
+  }
+  write("docs/guide/index.md", "# Guide\n");
+  write("apps/web/src/routes/_authenticated/index.tsx", "export {};\n");
+  const artifactRel = "apps/web/src/entity/generated/sample.gen.ts";
+  const artifactBody = `${generatedHeader}export const sample = 1;\n`;
+  const routeTreeRel = "apps/web/src/routeTree.gen.ts";
+  const routeTreeBody = `${generatedHeader}export const routeTree = {};\n`;
+  write(
+    ".cubby-tasks/contracts.json",
+    JSON.stringify([
+      { relativePath: artifactRel, source: artifactBody },
+      { relativePath: routeTreeRel, source: routeTreeBody },
+    ]),
+  );
+
+  // Missing manifest fails closed.
+  assert.equal(buildContractsPublishStampSpec(root), null);
+
+  // 1. Cold publish writes artifacts and stamp.
+  const first = await publishContracts(root, {});
+  assert.equal(first.cached, false);
+  assert.ok(first.changed.includes(artifactRel));
+  assert.ok(buildContractsPublishStampSpec(root));
+
+  // 2. Immediate repeat is a stamp hit.
+  const second = await publishContracts(root, {});
+  assert.equal(second.cached, true);
+  assert.deepEqual(second.changed, []);
+
+  // 3. Unrelated leaf UI edit and vp-style snapshot restore with identical bytes stay stamp hits.
+  write("apps/web/src/domains/purchase/ui/slots.tsx", "// leaf edit\n");
+  utimesSync(
+    join(root, ".cubby-tasks/contracts.json"),
+    1_700_000_555,
+    1_700_000_555,
+  );
+  const afterLeaf = await publishContracts(root, {});
+  assert.equal(afterLeaf.cached, true);
+
+  // 4. CUBBY_FRESH forces republish.
+  const fresh = await publishContracts(root, { CUBBY_FRESH: "1" });
+  assert.equal(fresh.cached, false);
+
+  // 5. Deleting a published file misses and repairs it.
+  rmSync(join(root, artifactRel));
+  const afterDelete = await publishContracts(root, {});
+  assert.equal(afterDelete.cached, false);
+  assert.deepEqual(afterDelete.changed, [artifactRel]);
+
+  // 6. Editing a published file in place (even backdated) misses and repairs it.
+  const artifactAbs = join(root, artifactRel);
+  utimesSync(artifactAbs, 1_700_000_000, 1_700_000_000);
+  await publishContracts(root, { CUBBY_FRESH: "1" });
+  writeFileSync(artifactAbs, `${generatedHeader}export const sample = 2;\n`);
+  utimesSync(artifactAbs, 1_700_000_000, 1_700_000_000);
+  const afterTamper = await publishContracts(root, {});
+  assert.equal(afterTamper.cached, false);
+  assert.deepEqual(afterTamper.changed, [artifactRel]);
+
+  // 7. Extraneous stale generated file in output dir misses and is removed.
+  const staleRel = "apps/web/src/entity/generated/retired.gen.ts";
+  write(staleRel, `${generatedHeader}export const retired = 1;\n`);
+  const afterStale = await publishContracts(root, {});
+  assert.equal(afterStale.cached, false);
+  assert.deepEqual(afterStale.removed, [staleRel]);
+
+  // 8. Snapshot change invalidates and updates the output.
+  const updatedBody = `${generatedHeader}export const sample = 3;\n`;
+  write(
+    ".cubby-tasks/contracts.json",
+    JSON.stringify([{ relativePath: artifactRel, source: updatedBody }]),
+  );
+  const afterSnapshot = await publishContracts(root, {});
+  assert.equal(afterSnapshot.cached, false);
+  assert.deepEqual(afterSnapshot.changed, [artifactRel]);
+
+  // 9. Skill reference change invalidates and updates prompt artifact.
+  write(
+    ".agents/skills/purchase-import/references/extraction-output.md",
+    "# Output v2\n",
+  );
+  const afterSkill = await publishContracts(root, {});
+  assert.equal(afterSkill.cached, false);
+  assert.ok(
+    afterSkill.changed.includes(
+      "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+    ),
+  );
 });

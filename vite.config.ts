@@ -301,17 +301,69 @@ const worker = [
 ];
 const web = ["contracts", "modules"];
 // Keep CI and smaller hosts bounded to 2 threads while letting 16+ GiB local
-// workstations use up to 4 threads for oxlint and oxfmt without memory pressure.
+// workstations use up to 4 threads for oxfmt without memory pressure.
 const checkThreads =
   process.env.CI || totalmem() / 1024 ** 3 < 16
     ? 2
     : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2)));
+// Oxlint pairs its native/tsgolint thread pool with a single-threaded Node
+// JS-plugin runner. Leaving one performance core free for the JS runner avoids
+// preemption on 8-core local workstations; keep CI bounded to 2 threads.
+const lintThreads =
+  process.env.CI || totalmem() / 1024 ** 3 < 16
+    ? 2
+    : Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 const checkCache = {
   input: [
     ...source,
     ".claude/workflows/**",
     "apps/chrome/{native-host,tests}/**",
     "apps/chrome/playwright.config.ts",
+  ],
+  env: runtime,
+  output: [],
+};
+const lintOtherCache = {
+  input: [...checkCache.input, "!apps/web/**"],
+  env: runtime,
+  output: [],
+};
+const typecheckSchemasCache = {
+  input: [
+    "packages/schemas/**",
+    "tools/tsc.ts",
+    "{package,tsconfig}.json",
+    "pnpm-{lock,workspace}.yaml",
+    ".{gitignore,nvmrc,npmrc}",
+    ...noise,
+  ],
+  env: runtime,
+  output: [],
+};
+const typecheckChromeCache = {
+  input: [
+    "apps/chrome/{src,scripts,tests}/**",
+    "apps/chrome/*.{json,ts}",
+    "packages/**",
+    "tools/tsc.ts",
+    "{package,tsconfig}.json",
+    "pnpm-{lock,workspace}.yaml",
+    ".{gitignore,nvmrc,npmrc}",
+    ...noise,
+  ],
+  env: runtime,
+  output: [],
+};
+const typecheckRootCache = {
+  input: [
+    "tools/**",
+    "apps/apple/tooling/**",
+    "apps/web/tooling/**",
+    "apps/web/package.json",
+    "packages/**",
+    "*.{ts,json,jsonc,yaml,toml}",
+    ".{gitignore,nvmrc,npmrc}",
+    ...noise,
   ],
   env: runtime,
   output: [],
@@ -419,7 +471,7 @@ export default defineConfig({
       },
       "web-wasm": {
         command: "node tools/ensure.ts wasm --build",
-        dependsOn: ["capture-web"],
+        dependsOn: ["wasm-keys"],
         cache: wasm("wasm", [
           "capture",
           "recipebridge",
@@ -430,37 +482,78 @@ export default defineConfig({
       },
       modules: {
         command: "node tools/ensure.ts wasm --validate",
-        dependsOn: ["web-wasm"],
+        dependsOn: ["capture-web", "web-wasm"],
         cache: false,
       },
       "prepare-web": { command: "true", dependsOn: web, cache: false },
+      "typecheck-schemas": {
+        command:
+          "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p packages/schemas/tsconfig.json",
+        dependsOn: ["contracts"],
+        cache: typecheckSchemasCache,
+      },
+      "typecheck-chrome": {
+        command:
+          "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/chrome/tsconfig.json",
+        dependsOn: ["contracts", "capture-web"],
+        cache: typecheckChromeCache,
+      },
+      "typecheck-root": {
+        command: "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p tsconfig.json",
+        dependsOn: web,
+        cache: typecheckRootCache,
+      },
       "typecheck-web": {
-        command: "CUBBY_TASK=1 pnpm typecheck:all",
+        command:
+          "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/web/tsconfig.json",
         dependsOn: web,
         cache: checkCache,
       },
       "lint-web": {
-        command: `CUBBY_TASK=1 pnpm exec vp lint --threads=${checkThreads} .`,
+        command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} apps/web`,
         dependsOn: web,
         cache: checkCache,
       },
+      "lint-other": {
+        command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} --ignore-pattern="apps/web/**" .`,
+        dependsOn: web,
+        cache: lintOtherCache,
+      },
       "knip-web": {
-        command: "CUBBY_TASK=1 pnpm knip:all",
+        command:
+          "CUBBY_TASK=1 ./node_modules/.bin/knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && ./node_modules/.bin/knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
         dependsOn: web,
         cache: checkCache,
       },
       "format-check": {
-        command: `pnpm exec vp fmt --check --threads=${checkThreads} .`,
+        command: `./node_modules/.bin/vp fmt --check --threads=${checkThreads} .`,
         dependsOn: web,
         cache: false,
       },
       "design-tokens-check": {
-        command: "pnpm check:design-tokens",
-        cache: false,
+        command: "node tools/design-tokens.ts --check",
+        cache: {
+          input: [
+            "tools/design-tokens.ts",
+            "packages/design-tokens/**",
+            "apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/Tokens/CubbyMetrics.swift",
+            "apps/apple/App/Assets.xcassets/**/*.colorset/Contents.json",
+          ],
+          env: runtime,
+          output: [],
+        },
       },
       "check-web": {
         command: "true",
-        dependsOn: ["typecheck-web", "lint-web", "knip-web"],
+        dependsOn: [
+          "typecheck-web",
+          "typecheck-schemas",
+          "typecheck-chrome",
+          "typecheck-root",
+          "lint-web",
+          "lint-other",
+          "knip-web",
+        ],
         cache: false,
       },
       "check-all": {
@@ -471,7 +564,7 @@ export default defineConfig({
       // Vite restores archived files but leaves obsolete chunks in place.
       "clean-worker": { command: "rm -rf " + worker.join(" "), cache: false },
       "build-cf": {
-        command: "CUBBY_TASK=1 pnpm run build:cf",
+        command: "CUBBY_TASK=1 node tooling/workerd/build-cf.ts",
         cwd: "apps/web",
         dependsOn: [...web, "clean-worker"],
         cache: {

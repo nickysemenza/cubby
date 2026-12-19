@@ -17,26 +17,59 @@ import { pathToFileURL } from "node:url";
 import { walkFiles } from "cubby/tooling/tree-digest";
 
 const SERVER_ONLY_MARKERS = ["drizzle-orm", "HYPERDRIVE"];
+const READ_CONCURRENCY = 64;
 
-async function serverCodeLeaks(files: readonly string[]): Promise<string[]> {
-  const leaks: string[] = [];
-  for (const file of files) {
-    if (path.extname(file) !== ".js") continue;
+async function mapBatched<T, R>(
+  items: readonly T[],
+  batchSize: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    const batchResults = await Promise.all(
+      items.slice(offset, offset + batchSize).map(worker),
+    );
+    results.push(...batchResults);
+  }
+  return results;
+}
+
+interface ScannedDirectory {
+  readonly jsFiles: readonly string[];
+  readonly wasmFiles: readonly string[];
+  readonly mapFiles: readonly string[];
+}
+
+function scanDirectory(directory: string): ScannedDirectory {
+  const jsFiles: string[] = [];
+  const wasmFiles: string[] = [];
+  const mapFiles: string[] = [];
+  for (const file of walkFiles(directory, { includeSymlinks: true })) {
+    if (file.endsWith(".js")) jsFiles.push(file);
+    else if (file.endsWith(".wasm")) wasmFiles.push(file);
+    else if (file.endsWith(".map")) mapFiles.push(file);
+  }
+  return { jsFiles, wasmFiles, mapFiles };
+}
+
+async function serverCodeLeaks(jsFiles: readonly string[]): Promise<string[]> {
+  const perFile = await mapBatched(jsFiles, READ_CONCURRENCY, async (file) => {
     const code = await readFile(file, "utf8");
+    const fileLeaks: string[] = [];
     for (const marker of SERVER_ONLY_MARKERS) {
       if (code.includes(marker))
-        leaks.push(`${path.basename(file)} contains "${marker}"`);
+        fileLeaks.push(`${path.basename(file)} contains "${marker}"`);
     }
-  }
-  return leaks;
+    return fileLeaks;
+  });
+  return perFile.flat();
 }
 
 export async function assertNoServerCodeInClient(
   clientDirectory: string,
 ): Promise<void> {
-  const leaks = await serverCodeLeaks(
-    walkFiles(clientDirectory, { includeSymlinks: true }),
-  );
+  const { jsFiles } = scanDirectory(clientDirectory);
+  const leaks = await serverCodeLeaks(jsFiles);
   if (leaks.length === 0) return;
   throw new Error(
     `Server-only code leaked into the client bundle:\n  ${leaks.join("\n  ")}\n` +
@@ -53,16 +86,30 @@ const WASM_EXCLUSIONS = [
   { directory: "client", forbidden: "prepare_model_image" },
 ] as const;
 
-export async function assertWasmSplit(
-  clientDirectory: string,
-  workerDirectory: string,
+async function checkWasmSplitFiles(
+  clientWasmFiles: readonly string[],
+  workerWasmFiles: readonly string[],
 ): Promise<void> {
-  const roots = { client: clientDirectory, Worker: workerDirectory };
+  const [clientBuffers, workerBuffers] = await Promise.all([
+    Promise.all(
+      clientWasmFiles.map(
+        async (file) => [file, await readFile(file)] as const,
+      ),
+    ),
+    Promise.all(
+      workerWasmFiles.map(
+        async (file) => [file, await readFile(file)] as const,
+      ),
+    ),
+  ]);
+  const buffersByDir = {
+    client: clientBuffers,
+    Worker: workerBuffers,
+  };
   const leaks: string[] = [];
   for (const { directory, forbidden } of WASM_EXCLUSIONS) {
-    for (const file of walkFiles(roots[directory], { includeSymlinks: true })) {
-      if (path.extname(file) !== ".wasm") continue;
-      if ((await readFile(file)).includes(forbidden))
+    for (const [file, buffer] of buffersByDir[directory]) {
+      if (buffer.includes(forbidden))
         leaks.push(`${directory} ${path.basename(file)} exports ${forbidden}`);
     }
   }
@@ -72,27 +119,41 @@ export async function assertWasmSplit(
   );
 }
 
+export async function assertWasmSplit(
+  clientDirectory: string,
+  workerDirectory: string,
+): Promise<void> {
+  await checkWasmSplitFiles(
+    scanDirectory(clientDirectory).wasmFiles,
+    scanDirectory(workerDirectory).wasmFiles,
+  );
+}
+
 const DEV_ONLY_ROUTES = ["/__dev/", "/__local-storage/s3/", "/cdn-cgi/local/"];
 
-export async function assertNoDevRoutes(directory: string): Promise<void> {
-  for (const file of walkFiles(directory, { includeSymlinks: true })) {
-    if (path.extname(file) !== ".js") continue;
+async function checkNoDevRoutesInFiles(
+  jsFiles: readonly string[],
+): Promise<void> {
+  const hits = await mapBatched(jsFiles, READ_CONCURRENCY, async (file) => {
     const code = await readFile(file, "utf8");
-    if (DEV_ONLY_ROUTES.some((route) => code.includes(route))) {
-      throw new Error(
-        `Local development route leaked into production bundle: ${file}`,
-      );
-    }
+    return DEV_ONLY_ROUTES.some((route) => code.includes(route)) ? file : null;
+  });
+  const leaked = hits.find((file) => file !== null);
+  if (leaked) {
+    throw new Error(
+      `Local development route leaked into production bundle: ${leaked}`,
+    );
   }
 }
 
-function assertNoSourcemapsInClient(clientDirectory: string): void {
-  const leaked = walkFiles(clientDirectory, { includeSymlinks: true }).filter(
-    (file) => file.endsWith(".map"),
-  );
-  if (leaked.length === 0) return;
+export async function assertNoDevRoutes(directory: string): Promise<void> {
+  await checkNoDevRoutesInFiles(scanDirectory(directory).jsFiles);
+}
+
+function assertNoSourcemaps(mapFiles: readonly string[]): void {
+  if (mapFiles.length === 0) return;
   throw new Error(
-    `Client source maps leaked into public assets:\n  ${leaked.slice(0, 10).join("\n  ")}`,
+    `Client source maps leaked into public assets:\n  ${mapFiles.slice(0, 10).join("\n  ")}`,
   );
 }
 
@@ -102,12 +163,48 @@ export async function checkClientBundle(
 ): Promise<void> {
   const clientDir = getWorkerAssetsDir(cwd);
   const workerDir = getWorkerBundleDir(cwd);
+  // Single directory walk per root and a single read per client/worker JS file.
+  const clientScan = scanDirectory(clientDir);
+  const workerScan = scanDirectory(workerDir);
+  assertNoSourcemaps(clientScan.mapFiles);
+
+  const clientJsCheck = mapBatched(
+    clientScan.jsFiles,
+    READ_CONCURRENCY,
+    async (file) => {
+      const code = await readFile(file, "utf8");
+      const serverLeaks: string[] = [];
+      for (const marker of SERVER_ONLY_MARKERS) {
+        if (code.includes(marker))
+          serverLeaks.push(`${path.basename(file)} contains "${marker}"`);
+      }
+      const devRouteLeak = DEV_ONLY_ROUTES.some((route) => code.includes(route))
+        ? file
+        : null;
+      return { serverLeaks, devRouteLeak };
+    },
+  ).then((results) => {
+    const serverLeaks = results.flatMap((result) => result.serverLeaks);
+    if (serverLeaks.length > 0) {
+      throw new Error(
+        `Server-only code leaked into the client bundle:\n  ${serverLeaks.join("\n  ")}\n` +
+          "The isomorphic transport split is not being stripped.",
+      );
+    }
+    const devRouteLeak = results.find(
+      (result) => result.devRouteLeak !== null,
+    )?.devRouteLeak;
+    if (devRouteLeak) {
+      throw new Error(
+        `Local development route leaked into production bundle: ${devRouteLeak}`,
+      );
+    }
+  });
+
   await Promise.all([
-    assertNoServerCodeInClient(clientDir),
-    assertWasmSplit(clientDir, workerDir),
-    Promise.resolve().then(() => assertNoSourcemapsInClient(clientDir)),
-    assertNoDevRoutes(clientDir),
-    ...(previewBuild ? [] : [assertNoDevRoutes(workerDir)]),
+    clientJsCheck,
+    checkWasmSplitFiles(clientScan.wasmFiles, workerScan.wasmFiles),
+    ...(previewBuild ? [] : [checkNoDevRoutesInFiles(workerScan.jsFiles)]),
   ]);
   console.log(
     "[check-client-bundle] no server-only code, misplaced wasm, or dev routes in production output",
