@@ -23,6 +23,7 @@ import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -32,6 +33,7 @@ import {
   purchase,
   expense,
   financialTransactionAllocation,
+  run,
   shopOrder,
   sourceOrderObservation,
   sourceTransactionRecord,
@@ -992,5 +994,30 @@ it.each(["same", "changed"] as const)(
         deliveryStatus: "delivered",
       },
     ]);
+    // Model a live link whose order aliases were detached on deletion.
+    await q
+      .update(entityIdentity)
+      .set({ deletedAt: null })
+      .where(eq(entityIdentity.id, original.id));
+    await q
+      .update(purchase)
+      .set({ deletedAt: null })
+      .where(eq(purchase.id, original.id));
+    await q.update(run).set({ status: "completed" }).where(eq(run.id, run2));
+    const run3 = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const restored = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run3,
+      replayed,
+    );
+    expect(restored.purchaseId).toBe(original.id);
+    expect(await q.select().from(purchase)).toHaveLength(1);
   },
 );

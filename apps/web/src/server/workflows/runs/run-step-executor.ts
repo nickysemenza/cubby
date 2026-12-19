@@ -69,14 +69,8 @@ import { getCoordinatorHostEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
-import {
-  purchase,
-  run as runTable,
-  shopOrder,
-  shopSyncWindowReceipt,
-} from "~/server/db/schema";
+import { run as runTable, shopSyncWindowReceipt } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import { isMaintenanceMode } from "~/server/http/maintenance";
@@ -1394,7 +1388,11 @@ async function executeShopSyncStep(
     }
   }
 
-  const { intakeShopOrder, reintakeUnlinkedShopifyOrders } =
+  const {
+    countLinkedShopPurchases,
+    intakeShopOrder,
+    reintakeUnlinkedShopifyOrders,
+  } =
     // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
     await import("~/domains/shop/server/operations/order-intake");
   const thumbnailTasks: Array<{
@@ -1436,29 +1434,11 @@ async function executeShopSyncStep(
 
       const q = getDb(tx);
       if (writeReceipt) {
-        let linkedPurchases = 0;
-        if (windowOrderIds.length > 0) {
-          const [linkedRow] = await q
-            .select({
-              count: sql<number>`count(DISTINCT ${shopOrder.linkedPurchaseId})::int`,
-            })
-            .from(shopOrder)
-            .innerJoin(
-              purchase,
-              and(
-                eq(purchase.id, shopOrder.linkedPurchaseId),
-                notDeleted(purchase),
-              ),
-            )
-            .where(
-              and(
-                eq(shopOrder.ledgerPartyId, row.ledgerPartyId!),
-                sql`${shopOrder.shopOrderId} = ANY(${textArrayParam(windowOrderIds)})`,
-                notDeleted(shopOrder),
-              ),
-            );
-          linkedPurchases = Number(linkedRow?.count ?? 0);
-        }
+        const linkedPurchases = await countLinkedShopPurchases(
+          tx,
+          row.ledgerPartyId!,
+          windowOrderIds,
+        );
         await q
           .insert(shopSyncWindowReceipt)
           .values({

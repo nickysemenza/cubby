@@ -13,12 +13,16 @@ import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   auditLog,
   user,
+  expense,
+  purchase,
   shipment,
   shopOrder,
+  shipmentObservation,
   shipmentSourceCapture,
   run,
 } from "~/server/db/schema";
@@ -26,7 +30,7 @@ import {
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
 import { shopShipmentCaptures } from "../policy/shipments";
-import { intakeShopOrder } from "./order-intake";
+import { countLinkedShopPurchases, intakeShopOrder } from "./order-intake";
 import { startShopSync } from "./sync";
 
 const ctx = withTestDb();
@@ -108,11 +112,18 @@ it.each([false, true])(
       .update(shopOrder)
       .set({ linkedPurchaseId: old.id })
       .where(eq(shopOrder.shopOrderId, raw.id));
+    const linkedCount = () =>
+      countLinkedShopPurchases(ctx.db, party.id, [raw.id, raw.id]);
+    expect(await linkedCount()).toBe(1);
+    expect(
+      await countLinkedShopPurchases(ctx.db, party.id, ["another-window"]),
+    ).toBe(0);
     await deletePurchases(
       ctx.db,
       [parseShortcodeFor("purchase", old.shortcode)],
       ctx.actor,
     );
+    expect(await linkedCount()).toBe(0);
     const next = await mapShopOrder(
       upgrade ? { ...shopOrderFixture(), id: raw.id } : raw,
     );
@@ -129,8 +140,100 @@ it.each([false, true])(
     ]);
     await q.update(run).set({ status: "completed" }).where(eq(run.id, runId));
     await expect(ingest()).rejects.toThrow(/no longer running/);
+    await q
+      .update(entityIdentity)
+      .set({ deletedAt: null })
+      .where(eq(entityIdentity.id, old.id));
+    await q
+      .update(purchase)
+      .set({ deletedAt: null })
+      .where(eq(purchase.id, old.id));
+    const nextRun = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const restored = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      nextRun,
+      next,
+    );
+    expect(restored.purchaseId).toBe(old.id);
+    const lines = await q
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.purchaseId, old.id));
+    expect(lines.reduce((sum, line) => sum + (line.cost ?? 0n), 0n)).toBe(
+      next.row.total ?? 0n,
+    );
+    expect(await q.select().from(purchase)).toHaveLength(1);
   },
 );
+
+it("keeps Shop tracking current after its purchase is deleted", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const old = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: seller.id,
+    date: "2026-09-03",
+    purchaserOverrideId: party.id,
+  });
+  const q = getDb(ctx.db);
+  const ingest = async (event: typeof syntheticEvent) =>
+    intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder(
+        { id: "detached", fulfillment: { events: [event] } },
+        true,
+      ),
+    );
+  await ingest(syntheticEvent);
+  const [parcel] = await q.select().from(shipment);
+  await q
+    .update(shopOrder)
+    .set({ linkedPurchaseId: old.id })
+    .where(eq(shopOrder.shopOrderId, "detached"));
+  await q
+    .update(shipment)
+    .set({ purchaseId: old.id })
+    .where(eq(shipment.id, parcel!.id));
+  await deletePurchases(
+    ctx.db,
+    [parseShortcodeFor("purchase", old.shortcode)],
+    ctx.actor,
+  );
+  expect(
+    await ingest({
+      ...syntheticEvent,
+      type: "delivered",
+      occurred_at: "2026-09-04T10:00:00Z",
+    }),
+  ).toEqual({ purchaseId: null });
+  expect(await q.select().from(shipment)).toMatchObject([
+    { id: parcel!.id, purchaseId: null },
+  ]);
+  expect(
+    await q
+      .select()
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, parcel!.id)),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        event: expect.objectContaining({ kind: "delivered" }),
+      }),
+    ]),
+  );
+  expect(await q.select().from(shopOrder)).toMatchObject([
+    { linkedPurchaseId: old.id },
+  ]);
+});
 
 it("requires retained Shop evidence even for a running sync owned by the member", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);

@@ -64,6 +64,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   run,
@@ -763,6 +764,70 @@ async function auditShopOrderIntake(
   });
 }
 
+export async function countLinkedShopPurchases(
+  db: Database,
+  member: LedgerPartyId,
+  windowOrderIds: string[],
+) {
+  if (!windowOrderIds.length) return 0;
+  const [linkedRow] = await getDb(db)
+    .select({
+      count: sql<number>`count(DISTINCT ${shopOrder.linkedPurchaseId})::int`,
+    })
+    .from(shopOrder)
+    .innerJoin(
+      purchase,
+      and(eq(purchase.id, shopOrder.linkedPurchaseId), notDeleted(purchase)),
+    )
+    .where(
+      and(
+        eq(shopOrder.ledgerPartyId, member),
+        sql`${shopOrder.shopOrderId} = ANY(${textArrayParam(windowOrderIds)})`,
+        notDeleted(shopOrder),
+      ),
+    );
+  return Number(linkedRow?.count ?? 0);
+}
+
+async function liveShopTarget(
+  db: Database,
+  previous:
+    | Pick<
+        typeof shopOrder.$inferSelect,
+        "linkedPurchaseId" | "financialChecksum"
+      >
+    | undefined,
+  vendorId: VendorId,
+  member: LedgerPartyId,
+) {
+  if (!previous?.linkedPurchaseId || previous.financialChecksum) return null;
+  const id = previous.linkedPurchaseId;
+  const [target] = await getDb(db)
+    .select({ code: purchase.shortcode })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        eq(purchase.id, id),
+        notDeleted(purchase),
+        eq(purchase.vendorId, vendorId),
+        purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          partyId: sql`${member}::uuid`,
+          mode: "requireKnownOwner",
+        }),
+      ),
+    );
+  return target ? parseShortcodeFor("purchase", target.code) : null;
+}
+
 async function prepareShopReplay(
   tx: Database,
   actor: ActorContext,
@@ -775,6 +840,7 @@ async function prepareShopReplay(
     .select({
       order: {
         id: shopOrder.id,
+        shortcode: shopOrder.shortcode,
         status: shopOrder.status,
         deliveryStatus: shopOrder.deliveryStatus,
         linkedPurchaseId: shopOrder.linkedPurchaseId,
@@ -817,6 +883,7 @@ async function prepareShopReplay(
       throw new Error(
         "This Shop sync Run does not own the order or is no longer running.",
       );
+    const lastSyncedAt = new Date();
     await q
       .update(shopOrder)
       .set({
@@ -827,9 +894,21 @@ async function prepareShopReplay(
           previous.financialChecksum === row.financialChecksum
             ? row.financialChecksum
             : null,
-        lastSyncedAt: new Date(),
+        lastSyncedAt,
       })
       .where(eq(shopOrder.id, previous.id));
+    // Detached parcels still receive scans without assigning items or a purchase.
+    for (const capture of shopShipmentCaptures(
+      row.rawPayload,
+      lastSyncedAt,
+      parseShortcodeFor("shopOrder", previous.shortcode),
+    )) {
+      await recordShipmentEvidence(
+        tx,
+        { ...capture, purchaseId: null },
+        actorInRun(actor, runId),
+      );
+    }
     await auditShopOrderIntake(
       tx,
       actorInRun(actor, runId),
@@ -928,26 +1007,37 @@ export function intakeShopOrder(
           .from(vendor)
           .where(and(notDeleted(vendor), eq(vendor.id, vendorId)));
         if (!seller) throw new Error("Shop seller is no longer available.");
-        const legacyMatch = candidate.orderId
-          ? null
-          : await legacyMailPurchase(
-              tx,
-              row,
-              vendorId,
-              ledgerPartyId,
-              candidate.orderAliases,
-            );
+        // A priced upgrade can arrive after deletion removed the order aliases.
+        // Keep the existing target subject to the normal booking conflict checks.
+        const existingTarget = await liveShopTarget(
+          tx,
+          previous,
+          vendorId,
+          ledgerPartyId,
+        );
+        const legacyMatch =
+          existingTarget || candidate.orderId
+            ? null
+            : await legacyMailPurchase(
+                tx,
+                row,
+                vendorId,
+                ledgerPartyId,
+                candidate.orderAliases,
+              );
         const matchedOrderId =
           candidate.orderId ?? legacyMatch?.orderId ?? null;
-        const targetPurchaseId = matchedOrderId
-          ? null
-          : await matchingStatementLumpPurchase(
-              tx,
-              row,
-              vendorId,
-              ledgerPartyId,
-              candidate.orderAliases,
-            );
+        const targetPurchaseId =
+          existingTarget ??
+          (matchedOrderId
+            ? null
+            : await matchingStatementLumpPurchase(
+                tx,
+                row,
+                vendorId,
+                ledgerPartyId,
+                candidate.orderAliases,
+              ));
         const effectiveCandidate = matchedOrderId
           ? { ...candidate, orderId: matchedOrderId }
           : candidate;

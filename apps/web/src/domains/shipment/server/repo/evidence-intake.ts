@@ -873,7 +873,10 @@ export async function retainSourceCapture(
           isNull(run.retiredAt),
         ),
       )
-      .leftJoin(purchase, eq(shopOrder.linkedPurchaseId, purchase.id))
+      .leftJoin(
+        purchase,
+        and(eq(shopOrder.linkedPurchaseId, purchase.id), notDeleted(purchase)),
+      )
       .where(
         and(eq(shopOrder.shortcode, source.shopOrderId), notDeleted(shopOrder)),
       )
