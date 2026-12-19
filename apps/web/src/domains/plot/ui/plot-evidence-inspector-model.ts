@@ -4,6 +4,7 @@ import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   plotExpenseRowsFiltersSchema,
   SHIPMENT_TIMING_METRIC_BY_ID,
+  PLOT_METRIC_BY_ID,
   type ExpensePlotDimension,
   type ExpensePlotMetricId,
   type PlotBucket,
@@ -970,13 +971,11 @@ function describeUnavailableDrillReason(series: PlotSeriesOut): string {
   if (series.role === "other") {
     return "Other combines the remaining groups outside the top N. A generic list filter cannot express an exact complement — select a named group or the total series to open matching records.";
   }
-  if (
-    series.metric.startsWith("health.") ||
-    series.metric.startsWith("coaching.")
-  ) {
+  const descriptor = PLOT_METRIC_BY_ID.get(series.metric);
+  if (descriptor?.requiresHealthAccess) {
     return "This measure is computed from synced health or coaching readings, so there is no browsable record list behind it.";
   }
-  if (series.metric.startsWith("ai.")) {
+  if (descriptor?.source === "ai") {
     return "This measure aggregates model usage telemetry and does not map to a single entity list.";
   }
   return "This slice cannot be expressed as a single filtered entity list. Select a named group or narrow the breakdown to inspect records.";

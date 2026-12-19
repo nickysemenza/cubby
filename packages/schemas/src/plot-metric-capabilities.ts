@@ -8,7 +8,7 @@ import type {
 } from "./plot-primitives";
 
 /** Compatibility keys for cross-panel date filtering and highlight linking. */
-const plotDateBasisSchema = z.enum([
+export const plotDateBasisSchema = z.enum([
   "expense",
   "shipment_activity",
   "shipment_delivery",
