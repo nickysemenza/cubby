@@ -243,14 +243,28 @@ test("sends 22s plain ping/pong, reconnects immediately on 1008 with since revis
     await expect.poll(() => hooks.countPing()).toBe(1);
     expect(firstConn.closed).toBe(false);
 
-    // 1008 expired reconnects immediately with &since=rev1; server catches up
-    // the missed revision with a ring and normal continuation finishes both.
+    // Expiry is discovered on a ring. The authenticated command endpoint
+    // can claim work even while the replacement socket ticket is stalled.
+    let release!: () => void;
+    mock.doorbell.holdTicketsUntil(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
     const rev2 = mock.doorbell.advanceRevision();
     queueReadCommand(mock, ORDER_ONE);
     queueReadCommand(mock, ORDER_TWO);
     const pollsBefore = mock.callsTo("commands/next").length;
     await hooks.clearDelays();
     firstConn.close(1008, "Reconnect to authenticate again");
+    try {
+      await expect
+        .poll(() => mock.commands.length, { timeout: 3500 })
+        .toBeLessThan(2);
+      expect(mock.doorbell.attempts).toHaveLength(1);
+    } finally {
+      release();
+    }
 
     await expect.poll(() => mock.doorbell.attempts.length).toBe(2);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
