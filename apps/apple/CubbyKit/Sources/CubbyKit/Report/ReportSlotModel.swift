@@ -173,10 +173,12 @@ public final class ReportSlotModel: PolledReadOwner {
         await poll.read {
             do {
                 let first = ReportPresentation(try await service.report(slot: slot, id: id, cursor: nil))
+                try Task.checkCancellation()
                 ownPresentation = laterPages.reduce(first) { $0.appending($1) }
                 noteStatus(first.status)
                 loadFailure = nil
             } catch {
+                guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error
             }
         }
@@ -188,11 +190,13 @@ public final class ReportSlotModel: PolledReadOwner {
             guard let current = ownPresentation, let cursor = current.nextCursor else { return }
             do {
                 let page = ReportPresentation(try await service.report(slot: slot, id: id, cursor: cursor))
+                try Task.checkCancellation()
                 laterPages.append(page)
                 ownPresentation = current.appending(page)
                 noteStatus(page.status)
                 loadFailure = nil
             } catch {
+                guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error
             }
         }

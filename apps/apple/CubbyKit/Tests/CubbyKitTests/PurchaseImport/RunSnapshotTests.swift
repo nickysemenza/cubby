@@ -108,4 +108,39 @@ struct RunSnapshotTests {
         #expect(session.snapshot?.raw == old.raw)
         #expect(session.error == nil)
     }
+
+    @Test @MainActor func urlCancelledRefreshRetainsShownRunAndDoesNotInvalidateLiveRefresh() async throws {
+        let old = try snapshot("reviewed")
+        let latest = try snapshot("latest")
+        let session = RunConsoleSession(snapshot: old)
+        await session.refresh(
+            runID: "RUN-2345",
+            loadSnapshot: { throw URLError(.cancelled) },
+            loadReview: { nil })
+        #expect(session.snapshot?.raw == old.raw)
+        #expect(session.error == nil)
+
+        let gate = Gate()
+        let live = Task {
+            await session.refresh(
+                runID: "RUN-2345",
+                loadSnapshot: {
+                    await gate.hold(); return latest
+                },
+                loadReview: { nil })
+        }
+        await gate.arrivals()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await session.refresh(
+                runID: "RUN-2345",
+                loadSnapshot: { old },
+                loadReview: { nil })
+        }
+        await cancelled.value
+        gate.open()
+        await live.value
+        #expect(session.snapshot?.raw == latest.raw)
+        #expect(session.error == nil)
+    }
 }

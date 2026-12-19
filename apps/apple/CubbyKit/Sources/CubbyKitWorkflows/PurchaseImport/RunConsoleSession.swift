@@ -53,6 +53,7 @@ public final class RunConsoleSession {
         runID: String, loadSnapshot: @MainActor () async throws -> RunSnapshot,
         loadReview: @MainActor () async throws -> PhotoRunReviewResponse?
     ) async {
+        guard !Task.isCancelled else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
         do {
@@ -72,7 +73,7 @@ public final class RunConsoleSession {
         } catch is CancellationError {
             // Dismissal and newer refreshes retain the Run already visible.
         } catch {
-            guard generation == refreshGeneration else { return }
+            guard generation == refreshGeneration, !Task.isCancelled, !error.isCancellation else { return }
             reportDiagnostic(error, "Load import run")
             self.error = error.userMessage
         }
@@ -91,6 +92,7 @@ public final class RunConsoleSession {
             actionRevision += 1
             return true
         } catch {
+            guard !Task.isCancelled, !error.isCancellation else { return false }
             reportDiagnostic(error, "Start photo grouping")
             actionError = error.userMessage
             return false
