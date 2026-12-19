@@ -58,15 +58,12 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   run as runTable,
   runOperation,
   vendor,
-  vendorAccount,
-  product,
 } from "~/server/db/schema";
 
 import {
@@ -80,7 +77,11 @@ import {
 } from "../repo/grants";
 import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
-import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
+import {
+  currentRepairTarget,
+  memberOwnsPurchase,
+  purchaseWindow,
+} from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -473,29 +474,6 @@ export async function hasConnectedBrowserGrant(
     )
     .limit(1);
   return Boolean(grant);
-}
-
-// Run inputs describe the requested target. They cannot carry ownership
-// forward after an account transfer, record retirement or purchaser change.
-export function currentRepairTarget() {
-  const input = outer(runTable.input);
-  const ledgerPartyId = outer(runTable.ledgerPartyId);
-  return sql<boolean>`CASE ${input}->>'targetKind'
-   WHEN ${"vendor_account"} THEN EXISTS (
-     SELECT FROM ${vendorAccount} JOIN ${vendor} ON ${vendor.id}=${vendorAccount.vendorId}
-     WHERE ${vendorAccount.shortcode}=${input}->>'vendorAccountShortcode'
-       AND ${vendorAccount.id}::text=${input}->>'vendorAccountId'
-       AND ${vendor.id}::text=${input}->>'vendorId'
-       AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId}
-       AND ${notDeleted("VendorAccount")} AND ${notDeleted("Vendor")})
-   WHEN ${"product"} THEN EXISTS (
-     SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
-       AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
-   ELSE EXISTS (
-     SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
-       AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
-       AND ${memberOwnsPurchase({ ledgerPartyId })})
- END`;
 }
 
 export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {

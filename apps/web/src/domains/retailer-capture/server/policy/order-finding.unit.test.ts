@@ -5,7 +5,7 @@ import { it, expect } from "vite-plus/test";
 import {
   observedParcelOrders,
   supportsOrderFinding,
-  reviewOrderPayments,
+  reviewOrderFindings,
 } from "./order-finding";
 
 const source = "https://shop.example/orders/8341";
@@ -305,7 +305,7 @@ it("keeps a zero-total order with a positive payment for review without offering
   const conflict = page(
     "Subtotal · 0 items\n$0.00\nTotal\nUSD $0.00\nPayment\nGift cardAB12\n$34.75 USDPaidJan 8",
   );
-  const result = reviewOrderPayments([finding], [history, conflict]);
+  const result = reviewOrderFindings([finding], [history, conflict]);
   expect(result[0]).toMatchObject({
     severity: "warning",
     sourceUrl: source,
@@ -320,8 +320,8 @@ it("keeps a zero-total order with a positive payment for review without offering
     { ...conflict, finalUrl: history.finalUrl },
     { ...conflict, text: conflict.text.replace("SYN-12345", "OTHER-700") },
   ])
-    expect(reviewOrderPayments([finding], [clean])).toEqual([finding]);
+    expect(reviewOrderFindings([finding], [clean])).toEqual([finding]);
   expect(
-    reviewOrderPayments([finding], [page("Total: $0.00\nPaid $12.00")])[0],
+    reviewOrderFindings([finding], [page("Total: $0.00\nPaid $12.00")])[0],
   ).not.toHaveProperty("missingOrder");
 });

@@ -192,7 +192,7 @@ import {
 import { repairLabel } from "../policy/captured-label";
 import {
   observedParcelOrders,
-  reviewOrderPayments,
+  reviewOrderFindings,
   supportsOrderFinding,
 } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
@@ -213,20 +213,25 @@ import {
   repairProductSources,
 } from "../repo/product-evidence";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
-import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
+import {
+  currentRepairTarget,
+  memberOwnsPurchase,
+  purchaseWindow,
+} from "../repo/purchase-scope";
 import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import {
+  completedObservations,
   completedRunPages,
   observedReceiptSources,
 } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
+import { unassignedOrders } from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
   accountHistoryPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
-  currentRepairTarget,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
   browserWaiters,
@@ -1445,11 +1450,10 @@ async function loadProductRepairContextBranch(
 // account membership, progress, order identity and authorized repair targets.
 async function unassignedBookings(
   db: Database,
-  runId: RunId,
-  generation: string | null,
   member: CaptureMember,
   vendorId: VendorId,
   window: AccountReconciliationRequest,
+  observed: readonly BrowserCommandObservation[],
 ) {
   const rows = await repositoryQueries(db)
     .select({
@@ -1504,11 +1508,8 @@ async function unassignedBookings(
       ),
   ]);
   const matches = new Map<string, Set<string>>();
-  if (generation && parcels.length) {
-    const pages = await completedRunPages(db, runId, generation);
-    const orders = observedParcelOrders(
-      pages.flatMap((row) => (row.observation ? [row.observation] : [])),
-    );
+  if (observed.length && parcels.length) {
+    const orders = observedParcelOrders(observed);
     for (const parcel of parcels) {
       if (!parcel.purchaseId) continue;
       const numbers = [
@@ -1698,11 +1699,20 @@ async function loadAccountRepairContextBranch(
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const { orderNumbers } = selection;
+  const window =
+    !orderNumbers && !selection.afterPurchase
+      ? input.reconciliation
+      : undefined;
+  const observedPages =
+    window && generation
+      ? completedObservations(db, runId, generation)
+      : Promise.resolve([]);
   const [
     [vendorRow],
     { rows: accountPage, anchor, digest, ...progress },
     bookings,
     receipts,
+    matches,
   ] = await Promise.all([
     q
       .select({
@@ -1723,22 +1733,17 @@ async function loadAccountRepairContextBranch(
       input.focusPurchaseShortcodes,
       input.reconciliation,
     ),
-    input.reconciliation && !orderNumbers && !selection.afterPurchase
-      ? unassignedBookings(
-          db,
-          runId,
-          generation,
-          member,
-          vendorId,
-          input.reconciliation,
+    window
+      ? observedPages.then((obs) =>
+          unassignedBookings(db, member, vendorId, window, obs),
         )
       : [],
-    generation &&
-    input.reconciliation &&
-    !orderNumbers &&
-    !selection.afterPurchase
-      ? observedReceiptSources(db, member, input, runId, generation)
+    window && generation
+      ? observedPages.then((obs) =>
+          observedReceiptSources(db, member, input, obs),
+        )
       : [],
+    observedPages.then((obs) => unassignedOrders(db, input, obs)),
   ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
   const vendorWebsite =
@@ -1847,6 +1852,7 @@ async function loadAccountRepairContextBranch(
       ...progress,
       accountRevision,
       knownOrderIds: index.knownOrderIds,
+      ...(matches.length && { unassignedOrders: matches }),
       ...(receipts.length && {
         unlinkedReceipts: receipts.map(({ orderId, emailShortcode }) => ({
           orderId,
@@ -3801,11 +3807,29 @@ export async function saveBrowserRepairProposal(
     stagedEvidence,
     input.proposal.actions,
   );
+  const reviewMissing = input.proposal.findings.some((f) => f.missingOrder);
+  const [orders, leads] =
+    reviewMissing &&
+    loaded.input.targetKind === "vendor_account" &&
+    loaded.input.reconciliation
+      ? await Promise.all([
+          unassignedOrders(db, loaded.input, observedEvidence.observations),
+          unassignedBookings(
+            db,
+            loaded.member,
+            parseEntityId("vendor", loaded.input.vendorId),
+            loaded.input.reconciliation,
+            observedEvidence.observations,
+          ),
+        ])
+      : [[], []];
   const boundProposal = {
     ...input.proposal,
-    findings: reviewOrderPayments(
+    findings: reviewOrderFindings(
       input.proposal.findings,
       observedEvidence.observations,
+      orders,
+      leads.flatMap((l) => l.parcelOrderIds ?? []),
     ),
     ...(Object.keys(stagedMediaDigests).length > 0
       ? { stagedMediaDigests }

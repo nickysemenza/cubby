@@ -2,7 +2,14 @@ import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair
 import { and, sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { purchase } from "~/server/generated/entity-table-definitions.gen";
+import { outer } from "~/server/db/helpers/related";
+import {
+  purchase,
+  product,
+  vendor,
+  vendorAccount,
+  run as runTable,
+} from "~/server/db/schema";
 
 import type { CaptureMember } from "./grants";
 
@@ -30,4 +37,27 @@ export function purchaseWindow(request?: AccountReconciliationRequest) {
     request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
     request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
   );
+}
+
+// Run inputs describe the requested target. They cannot carry ownership
+// forward after an account transfer, record retirement or purchaser change.
+export function currentRepairTarget() {
+  const input = outer(runTable.input);
+  const ledgerPartyId = outer(runTable.ledgerPartyId);
+  return sql<boolean>`CASE ${input}->>'targetKind'
+   WHEN ${"vendor_account"} THEN EXISTS (
+     SELECT FROM ${vendorAccount} JOIN ${vendor} ON ${vendor.id}=${vendorAccount.vendorId}
+     WHERE ${vendorAccount.shortcode}=${input}->>'vendorAccountShortcode'
+       AND ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+       AND ${vendor.id}::text=${input}->>'vendorId'
+       AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId}
+       AND ${notDeleted("VendorAccount")} AND ${notDeleted("Vendor")})
+   WHEN ${"product"} THEN EXISTS (
+     SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
+       AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   ELSE EXISTS (
+     SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
+       AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
+       AND ${memberOwnsPurchase({ ledgerPartyId })})
+ END`;
 }

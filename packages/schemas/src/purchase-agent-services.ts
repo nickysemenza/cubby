@@ -494,6 +494,9 @@ const purchaseRepairContextResult = z.object({
       vendorWebsite: z.string().nullable(),
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
+      unassignedOrders: z
+        .array(z.strictObject({ orderId: z.string(), purchaseShortcode }))
+        .optional(),
       unlinkedReceipts: z
         .array(z.strictObject({ orderId: z.string(), emailShortcode }))
         .optional(),

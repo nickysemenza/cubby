@@ -1,4 +1,7 @@
-import type { PurchaseRepairRunInput } from "@cubby/schemas/browser-repair";
+import type {
+  BrowserCommandObservation,
+  PurchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import { emailImportOutcome } from "@cubby/schemas/email-fields";
 import { type RunId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
@@ -74,24 +77,30 @@ export async function completedRunPages(
     );
 }
 
+export async function completedObservations(
+  db: Database,
+  runId: RunId,
+  generation: string,
+) {
+  return (await completedRunPages(db, runId, generation)).flatMap((row) =>
+    row.observation ? [row.observation] : [],
+  );
+}
+
 // Discovery and every read derive the exact pair from this generation.
 // No account-wide mailbox search or lookup by a model-supplied ID alone.
 export async function observedReceiptSources(
   db: Database,
   member: CaptureMember,
   target: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
-  runId: RunId,
-  generation: string,
+  pages: readonly BrowserCommandObservation[],
   selected?: { orderId: string; emailShortcode: string },
 ) {
   if (!target.reconciliation) return [];
-  const pages = await completedRunPages(db, runId, generation);
+
   const keys = [
     ...new Set(
-      observedParcelOrders(
-        pages.flatMap((row) => (row.observation ? [row.observation] : [])),
-        target.reconciliation,
-      )
+      observedParcelOrders(pages, target.reconciliation)
         .map((order) => order.key)
         .filter(
           (key) => key.length <= 64 && (!selected || selected.orderId === key),
@@ -161,10 +170,16 @@ export async function repairReceiptSource(
   if (!purchaseShortcode) {
     const [match] =
       target.targetKind === "vendor_account" && request.orderId
-        ? await observedReceiptSources(db, member, target, runId, generation, {
-            orderId: request.orderId,
-            emailShortcode,
-          })
+        ? await observedReceiptSources(
+            db,
+            member,
+            target,
+            await completedObservations(db, runId, generation),
+            {
+              orderId: request.orderId,
+              emailShortcode,
+            },
+          )
         : [];
     if (!match || (continuation && continuation.checksum !== match.checksum))
       throw createAppError(

@@ -1,5 +1,6 @@
 import {
   browserCaptureMs,
+  purchaseRepairRunInput,
   type BrowserLiveState,
   type BrowserRepairProposalPayload,
 } from "@cubby/schemas/browser-repair";
@@ -16,11 +17,14 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { image as imageTable } from "~/server/db/schema";
+import { image as imageTable, run } from "~/server/db/schema";
 
 import { browserPageReference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
-import { reviewOrderPayments } from "../policy/order-finding";
+import { reviewOrderFindings } from "../policy/order-finding";
+import { currentRepairTarget } from "./purchase-scope";
+import { completedObservations } from "./repair-receipt";
+import { unassignedOrders } from "./unassigned-orders";
 
 /**
  * Overlays live PostgreSQL proposal state (Undo, status transitions),
@@ -173,7 +177,7 @@ export async function overlayLiveBrowserRepairState(
     pgProposal &&
     (!latestProposal || latestProposal.proposalId === pgProposal.id)
   ) {
-    const proposal = latestProposal?.proposal ?? pgProposal.proposal;
+    const proposal = pgProposal.proposal;
     const findings = await reviewedFindings(
       db,
       runId,
@@ -242,31 +246,33 @@ export async function overlayLiveBrowserRepairState(
   };
 }
 
-// Old proposals and the agent snapshot may still offer an import. Inspect only
-// cited final URLs in that generation, leaving the stored approval hash intact.
+// Recheck older offers against the cited generation, including conflicting
+// observations. Leave the stored proposal and its approval hash intact.
 export async function reviewedFindings(
   db: Database,
   runId: RunId,
   generation: string,
   findings: BrowserRepairProposalPayload["findings"],
 ) {
-  const urls = findings.flatMap((f) =>
-    f.missingOrder && f.sourceUrl ? [f.sourceUrl] : [],
-  );
-  if (!urls.length) return findings;
-  const pages = await repositoryQueries(db)
-    .select({ observation: browserAgentCommand.observation })
-    .from(browserAgentCommand)
+  if (!findings.some((f) => f.missingOrder && f.sourceUrl)) return findings;
+  const observations = await completedObservations(db, runId, generation);
+  const [owner] = await repositoryQueries(db)
+    .select({ input: run.input })
+    .from(run)
     .where(
       and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-        inArray(sql`${browserAgentCommand.observation}->>'finalUrl'`, urls),
+        eq(run.id, runId),
+        eq(run.dispatchEventId, generation),
+        eq(run.purpose, "purchase_repair"),
+        isNull(run.deletedAt),
+        isNull(run.retiredAt),
+        currentRepairTarget(),
       ),
     );
-  return reviewOrderPayments(
+  const target = purchaseRepairRunInput.safeParse(owner?.input);
+  return reviewOrderFindings(
     findings,
-    pages.flatMap((row) => (row.observation ? [row.observation] : [])),
+    observations,
+    target.success ? await unassignedOrders(db, target.data, observations) : [],
   );
 }
