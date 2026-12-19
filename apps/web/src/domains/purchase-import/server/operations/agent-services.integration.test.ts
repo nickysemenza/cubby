@@ -1785,6 +1785,93 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it.each(["selected", "recommendation", "unrelated SKU", "inline SKU"])(
+    "binds automatic Product creation to the selected listing (%s)",
+    async (scenario) => {
+      const url = "https://store.example/products/ceramic-mug";
+      const { owned, db, blue, member, generation } = await parcelFixture(
+        url,
+        "repair",
+      );
+      const name = "Synthetic ceramic mug violet";
+      await db
+        .update(expense)
+        .set({
+          name,
+          productId: null,
+          productQuantity: null,
+          lineBasis: "item_line",
+        })
+        .where(eq(expense.shortcode, blue.expenseId));
+      const sku = "MUG-317";
+      const title =
+        scenario === "recommendation" ? "Synthetic ceramic mug ivory" : name;
+      await db.insert(browserAgentCommand).values({
+        runId: owned.id,
+        ledgerPartyId: member.id,
+        userId: ctx.actor.userId,
+        generation,
+        piTaskId: "read",
+        kind: "read",
+        url,
+        expectedHost: "store.example",
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60000),
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: new URL(url).origin,
+          title,
+          kind: "product",
+          headings: [title],
+          text:
+            scenario === "inline SKU"
+              ? name + " " + sku
+              : title + "\nYou might also like\nViolet plate " + sku,
+          tables: [],
+          identifiers: { sku },
+          links: [],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      });
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId: crypto.randomUUID(),
+        piTaskId: "listing",
+        proposal: {
+          summary: "Check listing",
+          findings: [],
+          actions: [
+            {
+              id: "mug",
+              kind: "link_expense_product",
+              label: "Link mug",
+              rationale: "Listing identity",
+              expenseShortcode: blue.expenseId,
+              createProduct: {
+                name,
+                productUrl: url,
+                ...(scenario.endsWith("SKU") ? { sku } : {}),
+              },
+            },
+          ],
+        },
+      });
+      const automatic = scenario === "selected" || scenario === "inline SKU";
+      expect(result.autoApprovedActionIds).toEqual(automatic ? ["mug"] : []);
+      expect(result.pendingReviewActionIds).toEqual(automatic ? [] : ["mug"]);
+      const [line] = await db
+        .select({ productId: expense.productId })
+        .from(expense)
+        .where(eq(expense.shortcode, blue.expenseId));
+      expect(line!.productId !== null).toBe(automatic);
+    },
+  );
+
   it("rechecks saved import offers against only the cited generation in Chrome, Run detail and MCP", async () => {
     const { url, owned, db, order, member, generation } =
       await reviewedParcelFixture("primary");

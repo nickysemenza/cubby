@@ -2294,16 +2294,9 @@ type RunObservedProductLink = {
 };
 
 type RunObservedPageEvidence = {
-  obsKind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  productTitle: ReadonlySet<string> | null;
   finalProductUrl: string | null;
-  urls: Set<string>;
-  productUrls: Set<string>;
   productLinks: RunObservedProductLink[];
-  corpusLower: string;
-  corpusTokens: Set<string>;
-  gtinSpans: Set<string>;
-  rawIdentifierValues: Set<string>;
-  gtinIdentifierValues: Set<string>;
   segments: RunObservedSegment[];
 };
 
@@ -2423,32 +2416,24 @@ async function collectRunObservedEvidence(
   addTo(urls, initialUrl);
   const pages: RunObservedPageEvidence[] = [];
   for (const row of rows) {
-    const pageUrls = new Set<string>();
-    const productUrls = new Set<string>();
     const productLinks: RunObservedProductLink[] = [];
     addTo(urls, row.url);
-    addTo(pageUrls, row.url);
     const obs = row.observation;
     if (!obs) continue;
     addTo(urls, obs.url);
     addTo(urls, obs.finalUrl);
-    addTo(pageUrls, obs.url);
-    addTo(pageUrls, obs.finalUrl);
     let finalProductUrl: string | null = null;
     if (obs.kind === "product") {
       // Only trust the verified final product URL — never pre-redirect row.url
       // or obs.url, which may be a receipt/order URL that redirected here.
       finalProductUrl =
         parseVerifiedBrowserUrl(obs.finalUrl)?.toString() ?? null;
-      if (finalProductUrl) productUrls.add(finalProductUrl);
     }
     for (const link of obs.links ?? []) {
       addTo(urls, link.href);
-      addTo(pageUrls, link.href);
       if (link.kind === "product") {
         const parsedLink = parseVerifiedBrowserUrl(link.href)?.toString();
         if (parsedLink) {
-          productUrls.add(parsedLink);
           productLinks.push({
             url: parsedLink,
             textTokens: titleEvidenceTokenSet(link.label ?? ""),
@@ -2456,17 +2441,10 @@ async function collectRunObservedEvidence(
         }
       }
     }
-    const rawIdentifierValues = new Set<string>();
-    const gtinIdentifierValues = new Set<string>();
-    for (const rawVal of Object.values(obs.identifiers ?? {})) {
-      const trimmed = rawVal.trim();
-      if (!trimmed) continue;
-      rawIdentifierValues.add(trimmed.toLowerCase());
-      if (isBareGtinValue(trimmed)) {
-        gtinIdentifierValues.add(digitsOnlyFromText(trimmed));
-      }
-    }
+    // Capture flattens identifiers from JSON-LD variants and recommendations.
+    // Only a title, line or table row can bind an identifier to this item.
     const rawSegments: string[] = [
+      ...(obs.kind === "product" ? [obs.title] : []),
       ...(obs.text ?? "").split("\n"),
       ...(obs.tables ?? []).flatMap((t) =>
         (t.rows ?? []).map((cells) => cells.join(" ")),
@@ -2481,28 +2459,11 @@ async function collectRunObservedEvidence(
         tokens: titleEvidenceTokenSet(lower),
         gtinSpans: extractDigitGroupSpans(lower),
       }));
-    const corpusParts: string[] = [
-      obs.title ?? "",
-      ...(obs.headings ?? []),
-      obs.text ?? "",
-      obs.jsonLdSummary ?? "",
-      ...(obs.tables ?? []).flatMap((t) => [
-        ...(t.caption ? [t.caption] : []),
-        ...(t.rows ?? []).flat(),
-      ]),
-    ];
-    const corpusLower = corpusParts.join("\n").toLowerCase();
     pages.push({
-      obsKind: obs.kind,
+      productTitle:
+        obs.kind === "product" ? titleEvidenceTokenSet(obs.title) : null,
       finalProductUrl,
-      urls: pageUrls,
-      productUrls,
       productLinks,
-      corpusLower,
-      corpusTokens: titleEvidenceTokenSet(corpusLower),
-      gtinSpans: extractDigitGroupSpans(corpusLower),
-      rawIdentifierValues,
-      gtinIdentifierValues,
       segments,
     });
   }
@@ -2706,13 +2667,6 @@ type LineProductEvidence = {
   productUrl?: string;
 };
 
-function pageCorroboratesExpenseTitle(
-  page: RunObservedPageEvidence,
-  expenseTitle: string,
-): boolean {
-  return tokenSetCorroboratesTitle(page.corpusTokens, expenseTitle);
-}
-
 function segmentContainsIdentifier(
   seg: RunObservedSegment,
   kind: "gtin" | "sku",
@@ -2722,39 +2676,20 @@ function segmentContainsIdentifier(
   return containsBoundedToken(seg.lower, value.toLowerCase());
 }
 
-function pageContainsIdentifier(
-  page: RunObservedPageEvidence,
-  kind: "gtin" | "sku",
-  value: string,
-): boolean {
-  if (kind === "gtin") {
-    return page.gtinIdentifierValues.has(value) || page.gtinSpans.has(value);
-  }
-  const lower = value.toLowerCase();
-  return (
-    page.rawIdentifierValues.has(lower) ||
-    containsBoundedToken(page.corpusLower, lower)
-  );
-}
-
-/**
- * Checks whether an observed page associates `titles` with `identifier` at the
- * item level (either on a dedicated `"product"` page, or within the same
- * receipt line/table-row segment — never page-wide on order/receipt/list pages).
- */
 function pageAssociatesIdentifierWithTitles(
   page: RunObservedPageEvidence,
   titles: readonly string[],
   kind: "gtin" | "sku",
   value: string,
 ): boolean {
+  // A recommendation can contain a complete item name and identifier.
+  // On a dedicated listing the page title must independently agree.
+  const { productTitle } = page;
   if (
-    page.obsKind === "product" &&
-    titles.every((t) => pageCorroboratesExpenseTitle(page, t)) &&
-    pageContainsIdentifier(page, kind, value)
-  ) {
-    return true;
-  }
+    productTitle &&
+    !titles.every((t) => tokenSetCorroboratesTitle(productTitle, t))
+  )
+    return false;
   return page.segments.some(
     (seg) =>
       titles.every((t) => tokenSetCorroboratesTitle(seg.tokens, t)) &&
@@ -2772,13 +2707,9 @@ function pageAssociatesProductUrlWithTitles(
   titles: readonly string[],
   normalizedUrl: string,
 ): boolean {
-  if (!page.productUrls.has(normalizedUrl)) return false;
-  if (
-    page.obsKind === "product" &&
-    page.finalProductUrl === normalizedUrl &&
-    titles.every((t) => pageCorroboratesExpenseTitle(page, t))
-  ) {
-    return true;
+  const { productTitle } = page;
+  if (productTitle && page.finalProductUrl === normalizedUrl) {
+    return titles.every((t) => tokenSetCorroboratesTitle(productTitle, t));
   }
   return page.productLinks.some(
     (link) =>
