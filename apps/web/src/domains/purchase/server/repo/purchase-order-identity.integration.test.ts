@@ -11,7 +11,10 @@ import {
   updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { assertPurchaseVendorOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
+import {
+  assertPurchaseVendorOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db/database";
 import {
@@ -678,6 +681,263 @@ describe.each([
       const byId = new Map(swapped.map((row) => [row.id, row.orderId]));
       expect(byId.get(swapA.id)).toBe("SWAP-2");
       expect(byId.get(swapB.id)).toBe("SWAP-1");
+    });
+
+    it("matches trigger multi-peer Decision parity when a 3rd Purchase has a Member distinct decision with P1 and P2 is undecided", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Multi-Peer Merchant");
+
+      const p1 = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "MULTI-3" },
+        ctx.actor,
+      );
+      const p2 = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: null },
+        ctx.actor,
+      );
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await appendDecisionFixtures(txDb, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "distinct",
+            subject: recordScopeKey("purchase", p1.id),
+            field: recordScopeKey("purchase", p2.id),
+          },
+        ]);
+      });
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { orderId: "Order #multi-3" },
+        eq(purchase.id, p2.id),
+        ctx.actor,
+      );
+
+      // P3 is ruled distinct from P1 by a Member, while (P3, P2) is undecided.
+      // Matches trigger's `EXISTS(peer) AND NOT EXISTS(authorized peer)` rule.
+      const p3 = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: null },
+        ctx.actor,
+      );
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await appendDecisionFixtures(txDb, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "distinct",
+            subject: recordScopeKey("purchase", p3.id),
+            field: recordScopeKey("purchase", p1.id),
+          },
+        ]);
+      });
+
+      if (!dropLegacyTrigger) {
+        // Trigger-only check: bypass app guard with direct SQL inside a tx.
+        await withTransaction(ctx.db, async (tx) => {
+          await tx
+            .update(purchase)
+            .set({ orderId: "order no: MULTI-3" })
+            .where(eq(purchase.id, p3.id));
+        });
+      } else {
+        // App-guard-only check (trigger & functions dropped).
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { orderId: "order no: MULTI-3" },
+          eq(purchase.id, p3.id),
+          ctx.actor,
+        );
+      }
+      expect(await livePurchaseRows(vendor.id)).toHaveLength(3);
+
+      // A 4th Purchase with NO Member distinct decision against any peer still rejects.
+      let unauthErr: unknown;
+      try {
+        await createPurchaseEventRecord(
+          ctx.db,
+          "purchase",
+          { vendorId: vendor.id, orderId: "MULTI-3" },
+          ctx.actor,
+        );
+      } catch (error) {
+        unauthErr = error;
+      }
+      expectOrderIdentityViolation(unauthErr);
+      expect(await livePurchaseRows(vendor.id)).toHaveLength(3);
+    });
+
+    it("defers validation to outer transaction commit for two-call swaps and combined colliding orderId + soft-delete", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Deferred Merchant");
+
+      // 1. Two successive updatePurchaseEventRecords calls in one transaction
+      // swapping orderId between A and B must succeed at commit boundary.
+      const swapA = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "TWO-CALL-1" },
+        ctx.actor,
+      );
+      const swapB = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "TWO-CALL-2" },
+        ctx.actor,
+      );
+
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await updatePurchaseEventRecords(
+          txDb,
+          "purchase",
+          [{ id: swapA.id, values: { orderId: "TWO-CALL-2" } }],
+          ctx.actor,
+        );
+        await updatePurchaseEventRecords(
+          txDb,
+          "purchase",
+          [{ id: swapB.id, values: { orderId: "TWO-CALL-1" } }],
+          ctx.actor,
+        );
+      });
+
+      const swapped = await getDb(ctx.db)
+        .select({ id: purchase.id, orderId: purchase.orderId })
+        .from(purchase)
+        .where(inArray(purchase.id, [swapA.id, swapB.id]));
+      const swappedById = new Map(swapped.map((r) => [r.id, r.orderId]));
+      expect(swappedById.get(swapA.id)).toBe("TWO-CALL-2");
+      expect(swappedById.get(swapB.id)).toBe("TWO-CALL-1");
+
+      // 2. An unresolved collision in an outer transaction still fails at commit and rolls back.
+      let unresolvedErr: unknown;
+      try {
+        await withTransactionDatabase(ctx.db, async (txDb) => {
+          await updatePurchaseEventRecords(
+            txDb,
+            "purchase",
+            [{ id: swapA.id, values: { orderId: "TWO-CALL-1" } }],
+            ctx.actor,
+          );
+        });
+      } catch (error) {
+        unresolvedErr = error;
+      }
+      expectOrderIdentityViolation(unresolvedErr);
+      const [stillSwapA] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, swapA.id));
+      expect(stillSwapA?.orderId).toBe("TWO-CALL-2");
+
+      // 3. updatePurchaseEventWhere setting BOTH a colliding orderId AND deletedAt
+      // succeeds because the row's final committed state is soft-deleted.
+      const peer = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "PEER-DEL-1" },
+        ctx.actor,
+      );
+      const retiring = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "RETIRING-2" },
+        ctx.actor,
+      );
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        {
+          orderId: "Order #peer-del-1",
+          deletedAt: new Date("2026-09-01T00:00:00Z"),
+        },
+        eq(purchase.id, retiring.id),
+        ctx.actor,
+      );
+      const [retiredRow] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId, deletedAt: purchase.deletedAt })
+        .from(purchase)
+        .where(eq(purchase.id, retiring.id));
+      expect(retiredRow?.orderId).toBe("Order #peer-del-1");
+      expect(retiredRow?.deletedAt).not.toBeNull();
+      expect(peer.orderId).toBe("PEER-DEL-1");
+    });
+
+    it("skips revalidation and REPEATABLE READ rejection on formatting-only orderId updates", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Formatting Merchant");
+
+      const row = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "ABC" },
+        ctx.actor,
+      );
+
+      // 1. Formatting-only update ("ABC" -> "Order #abc") on same live Vendor
+      // under REPEATABLE READ skips revalidation BEFORE the isolation check.
+      await withTransactionDatabase(
+        ctx.db,
+        async (txDb) => {
+          await updatePurchaseEventWhere(
+            txDb,
+            "purchase",
+            { orderId: "Order #abc" },
+            eq(purchase.id, row.id),
+            ctx.actor,
+          );
+        },
+        { isolationLevel: "repeatable read" },
+      );
+
+      const [reformatted] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, row.id));
+      expect(reformatted?.orderId).toBe("Order #abc");
+
+      // 2. Direct guarded helper also skips under REPEATABLE READ for unchanged normalized key.
+      await withTransaction(
+        ctx.db,
+        async (tx) => {
+          await updatePurchaseRowWithOrderIdentity(
+            tx,
+            row.id,
+            { orderId: "  order no: abc " },
+            { vendorId: vendor.id, orderId: "Order #abc", deletedAt: null },
+          );
+        },
+        { isolationLevel: "repeatable read" },
+      );
+
+      // 3. Changing to a DIFFERENT normalized orderId under REPEATABLE READ still throws 40001.
+      let changedErr: unknown;
+      try {
+        await withTransactionDatabase(
+          ctx.db,
+          async (txDb) => {
+            await updatePurchaseEventWhere(
+              txDb,
+              "purchase",
+              { orderId: "XYZ-CHANGED" },
+              eq(purchase.id, row.id),
+              ctx.actor,
+            );
+          },
+          { isolationLevel: "repeatable read" },
+        );
+      } catch (error) {
+        changedErr = error;
+      }
+      expect(findPgError(changedErr)).toMatchObject({
+        code: "40001",
+        message: "Order identity writes require read committed",
+      });
     });
   },
 );

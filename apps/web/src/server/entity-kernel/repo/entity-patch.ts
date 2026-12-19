@@ -134,13 +134,36 @@ export async function patchEntityRows<T extends PatchTable>(
     let rows = updated as (InferSelectModel<T> & { id: string })[];
     if (writesColumns && definition.entity === "purchase" && rows.length > 0) {
       const {
-        assertPurchaseVendorOrderIdentity,
+        deferPurchaseVendorOrderIdentity,
         purchasePatchTouchesOrderIdentity,
       } = await loadPurchaseOrderIdentityGuard();
       if (purchasePatchTouchesOrderIdentity(values)) {
-        await assertPurchaseVendorOrderIdentity(
+        const beforeById = new Map(
+          before.map((row) => [row.id, row as Record<string, unknown>]),
+        );
+        await deferPurchaseVendorOrderIdentity(
           tx,
-          rows.map((row) => row.id),
+          rows.map((row) => {
+            const prev = beforeById.get(row.id);
+            return {
+              purchaseId: row.id,
+              baseline: {
+                kind: "update",
+                before: prev
+                  ? {
+                      vendorId:
+                        typeof prev.vendorId === "string"
+                          ? prev.vendorId
+                          : null,
+                      orderId:
+                        typeof prev.orderId === "string" ? prev.orderId : null,
+                      deletedAt:
+                        prev.deletedAt instanceof Date ? prev.deletedAt : null,
+                    }
+                  : null,
+              },
+            };
+          }),
         );
       }
     }
@@ -269,11 +292,41 @@ export async function bulkPatchEntities<
         .where(and(inArray(table.id, ids), notDeleted(table)));
       if (spec.entity === "purchase") {
         const {
-          assertPurchaseVendorOrderIdentity,
+          deferPurchaseVendorOrderIdentity,
           purchasePatchTouchesOrderIdentity,
         } = await loadPurchaseOrderIdentityGuard();
         if (purchasePatchTouchesOrderIdentity(authored)) {
-          await assertPurchaseVendorOrderIdentity(tx, ids);
+          const beforeById = new Map(
+            before.map((row) => [row.id, row as Record<string, unknown>]),
+          );
+          await deferPurchaseVendorOrderIdentity(
+            tx,
+            ids.map((purchaseId) => {
+              const prev = beforeById.get(purchaseId);
+              return {
+                purchaseId,
+                baseline: {
+                  kind: "update",
+                  before: prev
+                    ? {
+                        vendorId:
+                          typeof prev.vendorId === "string"
+                            ? prev.vendorId
+                            : null,
+                        orderId:
+                          typeof prev.orderId === "string"
+                            ? prev.orderId
+                            : null,
+                        deletedAt:
+                          prev.deletedAt instanceof Date
+                            ? prev.deletedAt
+                            : null,
+                      }
+                    : null,
+                },
+              };
+            }),
+          );
         }
       }
     }

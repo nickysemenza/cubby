@@ -287,11 +287,14 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
             rows,
           );
           if (entity === "purchase" && inserted.length > 0) {
-            const { assertPurchaseVendorOrderIdentity } =
+            const { deferPurchaseVendorOrderIdentity } =
               await loadPurchaseOrderIdentityGuard();
-            await assertPurchaseVendorOrderIdentity(
+            await deferPurchaseVendorOrderIdentity(
               tx,
-              inserted.map((row) => String(row.id)),
+              inserted.map((row) => ({
+                purchaseId: String(row.id),
+                baseline: { kind: "insert" },
+              })),
             );
           }
           return inserted;
@@ -397,11 +400,14 @@ export class EntityInsertLayer {
     // SAFETY: the insert used SHORTCODE_TABLE[entity] and returned every column.
     const stored = created as InferSelectModel<ShortcodeTableFor<T>>[];
     if (entity === "purchase" && stored.length > 0) {
-      const { assertPurchaseVendorOrderIdentity } =
+      const { deferPurchaseVendorOrderIdentity } =
         await loadPurchaseOrderIdentityGuard();
-      await assertPurchaseVendorOrderIdentity(
+      await deferPurchaseVendorOrderIdentity(
         this.tx,
-        stored.map((row) => String(row.id)),
+        stored.map((row) => ({
+          purchaseId: String(row.id),
+          baseline: { kind: "insert" },
+        })),
       );
     }
     return stored.map((row) => parseShortcodeRow(entity, row));

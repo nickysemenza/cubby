@@ -27,15 +27,17 @@ const WEB_ROOT = resolve(
 );
 
 /**
- * Audited runtime modules that legitimately execute `"Purchase"` inserts or
- * identity-column updates (`vendorId`, `orderId`, `deletedAt`) and invoke
- * `assertPurchaseVendorOrderIdentity(...)` in the same transaction.
+ * The single owning runtime module allowed to execute direct `"Purchase"`
+ * inserts or identity-column updates (`vendorId`, `orderId`, `deletedAt`).
  */
-const AUDITED_PURCHASE_IDENTITY_OWNERS = new Set([
-  "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts",
-  "src/domains/purchase-money/server/repo/reconcile-purchase-order.ts",
-]);
+const OWNING_PURCHASE_ORDER_IDENTITY_WRITER =
+  "src/domains/purchase/server/repo/purchase-order-identity.ts";
 
+/**
+ * Vendor merge is permitted only its single audited `repointEdge` call on
+ * `"Purchase.vendorId"`, which delegates to `deferPurchaseVendorOrderIdentity`
+ * inside `src/server/generic/merge/repo/core.ts`.
+ */
 const VENDOR_MERGE_REPO = "src/domains/vendor/server/repo/vendor.ts";
 
 const IDENTITY_COLUMNS = new Set(["vendorId", "orderId", "deletedAt"]);
@@ -80,11 +82,34 @@ const ALL_TRACKED_HELPER_NAMES = new Set([
   ...REPOINT_HELPER_NAMES,
 ]);
 
-const PURCHASE_TABLE_TARGET =
-  '(?:(?:"?[A-Za-z_][\\w$]*"?\\s*\\.\\s*)?(?:"Purchase"|Purchase(?![A-Za-z0-9_$])))';
+const OBJECT_MUTATOR_METHODS = new Map<string, Set<string>>([
+  ["Object", new Set(["assign", "defineProperty", "defineProperties"])],
+  ["Reflect", new Set(["set", "defineProperty", "deleteProperty"])],
+]);
+
+const SCOPE_NODE_TYPES = new Set([
+  "Program",
+  "BlockStatement",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "CatchClause",
+  "SwitchStatement",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+
+const QUOTED_IDENT = '"(?:""|[^"])+"';
+const UNQUOTED_IDENT = "[A-Za-z_][\\w$]*";
+const SCHEMA_PREFIX = `(?:(?:${QUOTED_IDENT}|${UNQUOTED_IDENT})\\s*\\.\\s*)?`;
+const PURCHASE_TABLE_TARGET = `(?:${SCHEMA_PREFIX}(?:"Purchase"|Purchase(?![A-Za-z0-9_$])))`;
+const ALIAS_CLAUSE = `(?:\\s+(?:AS\\s+)?(?:${QUOTED_IDENT}|${UNQUOTED_IDENT}))?`;
 
 const RAW_SQL_MUTATION_RE = new RegExp(
-  `\\b(?:INSERT\\s+INTO\\s+${PURCHASE_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${PURCHASE_TABLE_TARGET}(?:\\s+(?:AS\\s+)?(?:"[A-Za-z_][\\w$]*"|[A-Za-z_][\\w$]*))?\\s+SET\\b)`,
+  `\\b(?:INSERT\\s+INTO\\s+${PURCHASE_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${PURCHASE_TABLE_TARGET}${ALIAS_CLAUSE}\\s+SET\\b)`,
   "iu",
 );
 
@@ -92,6 +117,15 @@ type AstNode = Record<string, unknown> & {
   type?: string;
   start?: number;
   end?: number;
+};
+
+type Scope = {
+  parent: Scope | null;
+  declared: Set<string>;
+  mutated: Set<string>;
+  constStrings: Map<string, string>;
+  constObjects: Map<string, AstNode>;
+  purchaseTypedBindings: Set<string>;
 };
 
 type BoundaryViolation = {
@@ -111,37 +145,6 @@ function isAstNode(value: unknown): value is AstNode {
     value !== null &&
     typeof (value as AstNode).type === "string"
   );
-}
-
-function walkAstWithParent(
-  root: unknown,
-  visit: (node: AstNode, parent: AstNode | null) => void,
-): void {
-  const stack: Array<{ node: unknown; parent: AstNode | null }> = [
-    { node: root, parent: null },
-  ];
-  while (stack.length > 0) {
-    const { node: current, parent } = stack.pop()!;
-    if (!current || typeof current !== "object") continue;
-    if (Array.isArray(current)) {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
-        stack.push({ node: current[i], parent });
-      }
-      continue;
-    }
-    if (isAstNode(current)) {
-      visit(current, parent);
-      const keys = Object.keys(current);
-      for (let i = keys.length - 1; i >= 0; i -= 1) {
-        const key = keys[i]!;
-        if (key === "type" || key === "start" || key === "end") continue;
-        const child = current[key];
-        if (child && typeof child === "object") {
-          stack.push({ node: child, parent: current });
-        }
-      }
-    }
-  }
 }
 
 function unwrapExpression(node: unknown): AstNode | null {
@@ -164,8 +167,6 @@ function unwrapExpression(node: unknown): AstNode | null {
 }
 
 function stripSqlComments(sqlText: string): string {
-  // Replace SQL block comments (`/* ... */`) and line comments (`-- ...\n`)
-  // with a single space while preserving single- and double-quoted segments.
   return sqlText.replace(
     /'(?:''|[^'])*'|"(?:""|[^"])*"|\/\*[\s\S]*?\*\/|--[^\n]*/gu,
     (match) => (match.startsWith("'") || match.startsWith('"') ? match : " "),
@@ -174,7 +175,30 @@ function stripSqlComments(sqlText: string): string {
 
 function isPurchaseSqlIdentifierText(text: string): boolean {
   const cleaned = stripSqlComments(text).trim();
-  return /^(?:(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)?"?Purchase"?)$/u.test(cleaned);
+  return new RegExp(`^${PURCHASE_TABLE_TARGET}$`, "u").test(cleaned);
+}
+
+function createScope(parent: Scope | null): Scope {
+  return {
+    parent,
+    declared: new Set(),
+    mutated: new Set(),
+    constStrings: new Map(),
+    constObjects: new Map(),
+    purchaseTypedBindings: new Set(),
+  };
+}
+
+function findDeclaringScope(
+  start: Scope | undefined,
+  name: string,
+): Scope | null {
+  let current: Scope | null = start ?? null;
+  while (current) {
+    if (current.declared.has(name)) return current;
+    current = current.parent;
+  }
+  return null;
 }
 
 function collectBoundPatternNames(node: unknown, out: string[]): void {
@@ -210,6 +234,40 @@ function collectBoundPatternNames(node: unknown, out: string[]): void {
   }
 }
 
+function typeAnnotationIncludesStringLiteral(
+  node: unknown,
+  wanted: string,
+): boolean {
+  const typeNode = isAstNode(node) ? node : null;
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeAnnotation") {
+    return typeAnnotationIncludesStringLiteral(typeNode.typeAnnotation, wanted);
+  }
+  if (typeNode.type === "TSLiteralType") {
+    const lit = isAstNode(typeNode.literal) ? typeNode.literal : null;
+    return lit?.type === "Literal" && lit.value === wanted;
+  }
+  if (typeNode.type === "TSUnionType" && Array.isArray(typeNode.types)) {
+    return typeNode.types.some((member) =>
+      typeAnnotationIncludesStringLiteral(member, wanted),
+    );
+  }
+  if (typeNode.type === "TSParenthesizedType") {
+    return typeAnnotationIncludesStringLiteral(typeNode.typeAnnotation, wanted);
+  }
+  return false;
+}
+
+function rootIdentifierOfMember(node: unknown): AstNode | null {
+  let current = unwrapExpression(node);
+  while (current?.type === "MemberExpression") {
+    current = unwrapExpression(current.object);
+  }
+  return current?.type === "Identifier" && typeof current.name === "string"
+    ? current
+    : null;
+}
+
 function addAlias(set: Set<string>, name: string): boolean {
   if (set.has(name)) return false;
   set.add(name);
@@ -224,15 +282,181 @@ function addAliases(set: Set<string>, names: readonly string[]): boolean {
   return updated;
 }
 
+function recordScopeDeclarations(
+  node: AstNode,
+  scope: Scope,
+  parentScope: Scope | null,
+): void {
+  if (node.type === "VariableDeclarator") {
+    const names: string[] = [];
+    collectBoundPatternNames(node.id, names);
+    for (const name of names) scope.declared.add(name);
+    const id = isAstNode(node.id) ? node.id : null;
+    if (
+      id?.type === "Identifier" &&
+      typeof id.name === "string" &&
+      typeAnnotationIncludesStringLiteral(id.typeAnnotation, "purchase")
+    ) {
+      scope.purchaseTypedBindings.add(id.name);
+    }
+    return;
+  }
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  ) {
+    if (
+      node.type === "FunctionDeclaration" &&
+      isAstNode(node.id) &&
+      typeof node.id.name === "string" &&
+      parentScope
+    ) {
+      parentScope.declared.add(node.id.name);
+    }
+    const params = Array.isArray(node.params) ? node.params : [];
+    for (const param of params) {
+      const names: string[] = [];
+      collectBoundPatternNames(param, names);
+      for (const name of names) scope.declared.add(name);
+      const paramNode = isAstNode(param) ? param : null;
+      const ident =
+        paramNode?.type === "AssignmentPattern" && isAstNode(paramNode.left)
+          ? paramNode.left
+          : paramNode;
+      if (
+        ident?.type === "Identifier" &&
+        typeof ident.name === "string" &&
+        typeAnnotationIncludesStringLiteral(ident.typeAnnotation, "purchase")
+      ) {
+        scope.purchaseTypedBindings.add(ident.name);
+      }
+    }
+    return;
+  }
+  if (node.type === "CatchClause" && node.param) {
+    const names: string[] = [];
+    collectBoundPatternNames(node.param, names);
+    for (const name of names) scope.declared.add(name);
+    return;
+  }
+  if (node.type === "ImportDeclaration" && Array.isArray(node.specifiers)) {
+    for (const spec of node.specifiers) {
+      if (
+        isAstNode(spec) &&
+        isAstNode(spec.local) &&
+        typeof spec.local.name === "string"
+      ) {
+        scope.declared.add(spec.local.name);
+      }
+    }
+  }
+}
+
+function buildScopeTree(program: unknown): {
+  nodes: AstNode[];
+  parentMap: WeakMap<AstNode, AstNode | null>;
+  nodeScope: WeakMap<AstNode, Scope>;
+} {
+  const nodes: AstNode[] = [];
+  const parentMap = new WeakMap<AstNode, AstNode | null>();
+  const nodeScope = new WeakMap<AstNode, Scope>();
+  const rootScope = createScope(null);
+
+  const visit = (
+    value: unknown,
+    parent: AstNode | null,
+    enclosingScope: Scope,
+  ): void => {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, parent, enclosingScope);
+      return;
+    }
+    if (!isAstNode(value)) return;
+    const activeScope =
+      value === program
+        ? rootScope
+        : SCOPE_NODE_TYPES.has(value.type ?? "")
+          ? createScope(enclosingScope)
+          : enclosingScope;
+    nodes.push(value);
+    parentMap.set(value, parent);
+    nodeScope.set(value, activeScope);
+    recordScopeDeclarations(value, activeScope, enclosingScope);
+
+    for (const key of Object.keys(value)) {
+      if (key === "type" || key === "start" || key === "end") continue;
+      const child = value[key];
+      if (child && typeof child === "object") {
+        visit(child, value, activeScope);
+      }
+    }
+  };
+
+  visit(program, null, rootScope);
+  return { nodes, parentMap, nodeScope };
+}
+
+function markMutatedBindings(
+  nodes: readonly AstNode[],
+  nodeScope: WeakMap<AstNode, Scope>,
+): void {
+  const markIdent = (ident: AstNode | null): void => {
+    if (ident?.type !== "Identifier" || typeof ident.name !== "string") return;
+    const scope = findDeclaringScope(nodeScope.get(ident), ident.name);
+    if (scope) scope.mutated.add(ident.name);
+  };
+
+  for (const node of nodes) {
+    if (node.type === "AssignmentExpression") {
+      const left = unwrapExpression(node.left);
+      if (left?.type === "Identifier") {
+        markIdent(left);
+      } else if (left?.type === "MemberExpression") {
+        markIdent(rootIdentifierOfMember(left));
+      }
+    } else if (node.type === "UpdateExpression") {
+      const arg = unwrapExpression(node.argument);
+      if (arg?.type === "Identifier") markIdent(arg);
+      else if (arg?.type === "MemberExpression") {
+        markIdent(rootIdentifierOfMember(arg));
+      }
+    } else if (node.type === "UnaryExpression" && node.operator === "delete") {
+      markIdent(rootIdentifierOfMember(node.argument));
+    } else if (node.type === "CallExpression") {
+      const callee = unwrapExpression(node.callee);
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      if (
+        callee?.type === "MemberExpression" &&
+        !callee.computed &&
+        isAstNode(callee.object) &&
+        callee.object.type === "Identifier" &&
+        typeof callee.object.name === "string" &&
+        isAstNode(callee.property) &&
+        callee.property.type === "Identifier" &&
+        typeof callee.property.name === "string" &&
+        OBJECT_MUTATOR_METHODS.get(callee.object.name)?.has(
+          callee.property.name,
+        ) &&
+        args.length >= 1
+      ) {
+        const target = unwrapExpression(args[0]);
+        if (target?.type === "Identifier") markIdent(target);
+        else if (target?.type === "MemberExpression") {
+          markIdent(rootIdentifierOfMember(target));
+        }
+      }
+    }
+  }
+}
+
 function findDirectPurchaseIdentityMutationViolations(
   relPath: string,
   source: string,
 ): BoundaryViolation[] {
-  // Fast prefilter: every detectable `"Purchase"` write mentions `purchase`
-  // (case-insensitive) or a SQL DML keyword; skipping unrelated UI files avoids
-  // parsing thousands of files with zero loss of coverage.
   if (
-    !/\bpurchase\b|"Purchase"|purchaseEventTables|SHORTCODE_TABLE|\b(?:INSERT\s+INTO|UPDATE\b)\b/iu.test(
+    !/\bpurchase\b|"Purchase"|purchaseEventTables|SHORTCODE_TABLE|schema\s*\[|\b(?:INSERT\s+INTO|UPDATE\b)\b/iu.test(
       source,
     )
   ) {
@@ -240,26 +464,8 @@ function findDirectPurchaseIdentityMutationViolations(
   }
 
   const { program } = parseSync(relPath, source);
-
-  // Track static string constants (e.g. `const key = "purchase"`, `const col = "orderId"`)
-  // and static object-literal initializers for `.set(patch)` safety checks.
-  const constStrings = new Map<string, string>();
-  const constObjects = new Map<string, AstNode>();
-  const mutatedIdentifiers = new Set<string>();
-
-  walkAstWithParent(program, (node) => {
-    if (node.type === "AssignmentExpression") {
-      const left = unwrapExpression(node.left);
-      if (left?.type === "Identifier" && typeof left.name === "string") {
-        mutatedIdentifiers.add(left.name);
-      }
-    } else if (node.type === "UpdateExpression") {
-      const arg = unwrapExpression(node.argument);
-      if (arg?.type === "Identifier" && typeof arg.name === "string") {
-        mutatedIdentifiers.add(arg.name);
-      }
-    }
-  });
+  const { nodes, parentMap, nodeScope } = buildScopeTree(program);
+  markMutatedBindings(nodes, nodeScope);
 
   const staticStringValue = (raw: unknown): string | null => {
     const expr = unwrapExpression(raw);
@@ -280,12 +486,21 @@ function findDirectPurchaseIdentityMutationViolations(
         | undefined;
       return value?.cooked ?? value?.raw ?? null;
     }
-    if (
-      expr.type === "Identifier" &&
-      typeof expr.name === "string" &&
-      constStrings.has(expr.name)
-    ) {
-      return constStrings.get(expr.name)!;
+    if (expr.type === "BinaryExpression" && expr.operator === "+") {
+      const left = staticStringValue(expr.left);
+      const right = staticStringValue(expr.right);
+      if (left !== null && right !== null) return left + right;
+      return null;
+    }
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
+      if (
+        declaring &&
+        !declaring.mutated.has(expr.name) &&
+        declaring.constStrings.has(expr.name)
+      ) {
+        return declaring.constStrings.get(expr.name)!;
+      }
     }
     return null;
   };
@@ -306,36 +521,44 @@ function findDirectPurchaseIdentityMutationViolations(
     return staticStringValue(expr);
   };
 
-  // Pre-pass: collect unmutated string & object-literal declarations to a fixed point.
-  let constChanged = true;
-  while (constChanged) {
-    constChanged = false;
-    walkAstWithParent(program, (node) => {
-      if (node.type !== "VariableDeclarator") return;
-      const id = isAstNode(node.id) ? node.id : null;
-      if (
-        !id ||
-        id.type !== "Identifier" ||
-        typeof id.name !== "string" ||
-        !node.init ||
-        mutatedIdentifiers.has(id.name)
-      ) {
-        return;
+  // Collect lexically scoped unmutated const string & object-literal bindings to a fixed point.
+  const collectConstBindings = (): void => {
+    let constChanged = true;
+    while (constChanged) {
+      constChanged = false;
+      for (const node of nodes) {
+        if (node.type !== "VariableDeclarator") continue;
+        const id = isAstNode(node.id) ? node.id : null;
+        if (
+          !id ||
+          id.type !== "Identifier" ||
+          typeof id.name !== "string" ||
+          !node.init
+        ) {
+          continue;
+        }
+        const scope = nodeScope.get(node);
+        if (!scope || scope.mutated.has(id.name)) continue;
+        const str = staticStringValue(node.init);
+        if (str !== null && !scope.constStrings.has(id.name)) {
+          scope.constStrings.set(id.name, str);
+          constChanged = true;
+        }
+        const initExpr = unwrapExpression(node.init);
+        if (
+          initExpr?.type === "ObjectExpression" &&
+          !scope.constObjects.has(id.name)
+        ) {
+          scope.constObjects.set(id.name, initExpr);
+          constChanged = true;
+        }
       }
-      const str = staticStringValue(node.init);
-      if (str !== null && !constStrings.has(id.name)) {
-        constStrings.set(id.name, str);
-        constChanged = true;
-      }
-      const initExpr = unwrapExpression(node.init);
-      if (initExpr?.type === "ObjectExpression" && !constObjects.has(id.name)) {
-        constObjects.set(id.name, initExpr);
-        constChanged = true;
-      }
-    });
-  }
+    }
+  };
+  collectConstBindings();
 
   const tableAliases = new Set<string>(["purchase"]);
+  const schemaNamespaceAliases = new Set<string>(["schema"]);
   const tableMapAliases = new Set<string>([
     "purchaseEventTables",
     "SHORTCODE_TABLE",
@@ -348,7 +571,6 @@ function findDirectPurchaseIdentityMutationViolations(
   const sqlTokenAliases = new Set<string>();
   const objectPropertyTableAliases = new Map<string, Set<string>>();
   const objectPropertySqlTokenAliases = new Map<string, Set<string>>();
-  const parentMap = new WeakMap<AstNode, AstNode | null>();
 
   const addObjectPropAlias = (
     map: Map<string, Set<string>>,
@@ -363,6 +585,23 @@ function findDirectPurchaseIdentityMutationViolations(
     if (props.has(propName)) return false;
     props.add(propName);
     return true;
+  };
+
+  const isPurchaseTypedIdentifier = (expr: AstNode | null): boolean => {
+    if (expr?.type !== "Identifier" || typeof expr.name !== "string") {
+      return false;
+    }
+    const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
+    return declaring?.purchaseTypedBindings.has(expr.name) ?? false;
+  };
+
+  const isSchemaNamespaceExpr = (raw: unknown): boolean => {
+    const expr = unwrapExpression(raw);
+    return Boolean(
+      expr?.type === "Identifier" &&
+      typeof expr.name === "string" &&
+      schemaNamespaceAliases.has(expr.name),
+    );
   };
 
   const isTableMapExpr = (raw: unknown): boolean => {
@@ -386,8 +625,16 @@ function findDirectPurchaseIdentityMutationViolations(
     }
     if (expr.type === "MemberExpression") {
       if (isPurchaseTableEntryExpr(expr.object)) return true;
-      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
-      if (prop === "purchase" && isTableMapExpr(expr.object)) return true;
+      if (isTableMapExpr(expr.object)) {
+        const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+        if (prop === "purchase") return true;
+        if (
+          Boolean(expr.computed) &&
+          isPurchaseTypedIdentifier(unwrapExpression(expr.property))
+        ) {
+          return true;
+        }
+      }
     }
     return false;
   };
@@ -402,6 +649,17 @@ function findDirectPurchaseIdentityMutationViolations(
     if (expr.type === "MemberExpression") {
       const prop = staticPropertyName(expr.property, Boolean(expr.computed));
       if (prop === "purchase") return true;
+      if (Boolean(expr.computed) && isSchemaNamespaceExpr(expr.object)) {
+        // Any computed `schema[key]` not statically proven to name another table
+        // is treated as potentially targeting `purchase` (fail-closed).
+        if (prop === null) return true;
+      }
+      if (
+        Boolean(expr.computed) &&
+        isPurchaseTypedIdentifier(unwrapExpression(expr.property))
+      ) {
+        return true;
+      }
       const obj = unwrapExpression(expr.object);
       if (
         prop !== null &&
@@ -442,7 +700,8 @@ function findDirectPurchaseIdentityMutationViolations(
   };
 
   const isPurchaseEntityArg = (raw: unknown): boolean =>
-    staticStringValue(raw) === "purchase";
+    staticStringValue(raw) === "purchase" ||
+    isPurchaseTypedIdentifier(unwrapExpression(raw));
 
   const isPurchaseSqlTokenExpr = (raw: unknown): boolean => {
     if (isPurchaseTableExpr(raw)) return true;
@@ -483,8 +742,7 @@ function findDirectPurchaseIdentityMutationViolations(
         const val = (quasi as AstNode | undefined)?.value as
           | { cooked?: string; raw?: string }
           | undefined;
-        const part = val?.cooked ?? val?.raw ?? "";
-        return isPurchaseSqlIdentifierText(part);
+        return isPurchaseSqlIdentifierText(val?.cooked ?? val?.raw ?? "");
       });
       return (
         hasRawName ||
@@ -494,21 +752,103 @@ function findDirectPurchaseIdentityMutationViolations(
     return false;
   };
 
+  const renderSqlExpr = (raw: unknown): string => {
+    const expr = unwrapExpression(raw);
+    if (!expr) return "__EXPR__";
+    if (expr.type === "Literal" && typeof expr.value === "string") {
+      return expr.value;
+    }
+    if (expr.type === "TemplateLiteral") {
+      const quasis = Array.isArray(expr.quasis) ? expr.quasis : [];
+      const expressions = Array.isArray(expr.expressions)
+        ? expr.expressions
+        : [];
+      let rendered = "";
+      for (let i = 0; i < quasis.length; i += 1) {
+        const quasi = quasis[i] as AstNode | undefined;
+        const val = quasi?.value as
+          | { cooked?: string; raw?: string }
+          | undefined;
+        rendered += val?.cooked ?? val?.raw ?? "";
+        if (i < expressions.length) {
+          const sub = expressions[i];
+          const nextQuasi = quasis[i + 1] as AstNode | undefined;
+          const nextVal = nextQuasi?.value as
+            | { cooked?: string; raw?: string }
+            | undefined;
+          const nextPart = nextVal?.cooked ?? nextVal?.raw ?? "";
+          if (isPurchaseSqlTokenExpr(sub)) {
+            const alreadyQuoted =
+              rendered.endsWith('"') && nextPart.startsWith('"');
+            rendered += alreadyQuoted ? "Purchase" : '"Purchase"';
+          } else {
+            rendered += renderSqlExpr(sub);
+          }
+        }
+      }
+      return rendered;
+    }
+    if (expr.type === "BinaryExpression" && expr.operator === "+") {
+      const parts: AstNode[] = [];
+      const flatten = (part: unknown): void => {
+        const unwrapped = unwrapExpression(part);
+        if (!unwrapped) return;
+        if (
+          unwrapped.type === "BinaryExpression" &&
+          unwrapped.operator === "+"
+        ) {
+          flatten(unwrapped.left);
+          flatten(unwrapped.right);
+          return;
+        }
+        parts.push(unwrapped);
+      };
+      flatten(expr);
+      const renderedParts = parts.map((part) => ({
+        isToken: isPurchaseSqlTokenExpr(part),
+        text: isPurchaseSqlTokenExpr(part) ? '"Purchase"' : renderSqlExpr(part),
+      }));
+      let rendered = "";
+      for (let i = 0; i < renderedParts.length; i += 1) {
+        const current = renderedParts[i]!;
+        if (current.isToken) {
+          const nextText = renderedParts[i + 1]?.text ?? "";
+          const alreadyQuoted =
+            rendered.endsWith('"') && nextText.startsWith('"');
+          rendered += alreadyQuoted ? "Purchase" : '"Purchase"';
+        } else {
+          rendered += current.text;
+        }
+      }
+      return rendered;
+    }
+    if (isPurchaseSqlTokenExpr(expr)) return '"Purchase"';
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      const str = staticStringValue(expr);
+      return str ?? "__EXPR__";
+    }
+    if (expr.type === "CallExpression") {
+      const args = Array.isArray(expr.arguments) ? expr.arguments : [];
+      if (args.length === 1) return renderSqlExpr(args[0]);
+    }
+    return "__EXPR__";
+  };
+
   /**
-   * Returns `true` ONLY when `raw` is statically proven to be an object literal
-   * (or unmutated const object literal) with NO spread elements and NO keys in
-   * `vendorId | orderId | deletedAt` (and every key is statically resolved).
-   * Any dynamic key, spread, or unknown expression fails closed (`false`).
+   * Returns `true` ONLY when `raw` resolves (in its lexical scope!) to an
+   * unmutated object literal with NO spread elements and NO keys in
+   * `vendorId | orderId | deletedAt`. Any cross-scope shadow, property mutation,
+   * spread, computed dynamic key, or unknown expression fails closed (`false`).
    */
   const isStaticallyNonIdentityPatch = (raw: unknown): boolean => {
     let expr = unwrapExpression(raw);
     if (!expr) return false;
-    if (
-      expr.type === "Identifier" &&
-      typeof expr.name === "string" &&
-      constObjects.has(expr.name)
-    ) {
-      expr = constObjects.get(expr.name)!;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
+      if (!declaring || declaring.mutated.has(expr.name)) return false;
+      const obj = declaring.constObjects.get(expr.name);
+      if (!obj) return false;
+      expr = obj;
     }
     if (expr.type !== "ObjectExpression" || !Array.isArray(expr.properties)) {
       return false;
@@ -522,43 +862,59 @@ function findDirectPurchaseIdentityMutationViolations(
     return true;
   };
 
-  // Pass 1: collect import aliases & parent pointers.
-  walkAstWithParent(program, (node, parent) => {
-    parentMap.set(node, parent);
-    if (node.type !== "ImportDeclaration") return;
-    const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
-    for (const spec of specifiers) {
-      if (!isAstNode(spec) || spec.type !== "ImportSpecifier") continue;
-      const imported = isAstNode(spec.imported)
-        ? typeof spec.imported.name === "string"
-          ? spec.imported.name
-          : typeof spec.imported.value === "string"
-            ? spec.imported.value
-            : null
-        : null;
-      const local =
-        isAstNode(spec.local) && typeof spec.local.name === "string"
-          ? spec.local.name
+  // Pass 1: collect import aliases & schema namespace imports.
+  const collectImportAliases = (): void => {
+    for (const node of nodes) {
+      if (node.type !== "ImportDeclaration") continue;
+      const importSource =
+        isAstNode(node.source) && typeof node.source.value === "string"
+          ? node.source.value
+          : "";
+      const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
+      for (const spec of specifiers) {
+        if (!isAstNode(spec)) continue;
+        const local =
+          isAstNode(spec.local) && typeof spec.local.name === "string"
+            ? spec.local.name
+            : null;
+        if (!local) continue;
+        if (
+          spec.type === "ImportNamespaceSpecifier" &&
+          /(?:\/db\/schema|\/db\/tables\/|drizzle-schema)/u.test(importSource)
+        ) {
+          schemaNamespaceAliases.add(local);
+          continue;
+        }
+        if (spec.type !== "ImportSpecifier") continue;
+        const imported = isAstNode(spec.imported)
+          ? typeof spec.imported.name === "string"
+            ? spec.imported.name
+            : typeof spec.imported.value === "string"
+              ? spec.imported.value
+              : null
           : null;
-      if (!imported || !local) continue;
-      if (imported === "purchase") {
-        tableAliases.add(local);
-      }
-      if (
-        imported === "purchaseEventTables" ||
-        imported === "SHORTCODE_TABLE"
-      ) {
-        tableMapAliases.add(local);
-      }
-      if (ALL_TRACKED_HELPER_NAMES.has(imported)) {
-        helperAliases.set(local, imported);
+        if (!imported) continue;
+        if (imported === "purchase") tableAliases.add(local);
+        if (
+          imported === "purchaseEventTables" ||
+          imported === "SHORTCODE_TABLE"
+        ) {
+          tableMapAliases.add(local);
+        }
+        if (ALL_TRACKED_HELPER_NAMES.has(imported)) {
+          helperAliases.set(local, imported);
+        }
       }
     }
-  });
+  };
+  collectImportAliases();
 
   const propagateIdentifierAlias = (name: string, rhs: unknown): boolean => {
     let updated = false;
     if (isPurchaseTableExpr(rhs)) updated ||= addAlias(tableAliases, name);
+    if (isSchemaNamespaceExpr(rhs)) {
+      updated ||= addAlias(schemaNamespaceAliases, name);
+    }
     if (isTableMapExpr(rhs)) updated ||= addAlias(tableMapAliases, name);
     if (isPurchaseTableEntryExpr(rhs)) {
       updated ||= addAlias(tableEntryAliases, name);
@@ -692,57 +1048,59 @@ function findDirectPurchaseIdentityMutationViolations(
     return updated;
   };
 
-  // Pass 2: propagate local variable / destructuring / assignment aliases to a fixed point.
-  let changed = true;
-  while (changed) {
-    changed = false;
-    walkAstWithParent(program, (node) => {
-      if (node.type === "VariableDeclarator") {
-        const id = isAstNode(node.id) ? node.id : null;
-        if (!id || !node.init) return;
-        if (id.type === "Identifier" && typeof id.name === "string") {
-          changed ||= propagateIdentifierAlias(id.name, node.init);
-        } else if (id.type === "ObjectPattern") {
-          changed ||= propagateObjectPatternAliases(id, node.init);
-        }
-      } else if (node.type === "AssignmentExpression") {
-        const left = isAstNode(node.left) ? node.left : null;
-        if (left?.type === "Identifier" && typeof left.name === "string") {
-          changed ||= propagateIdentifierAlias(left.name, node.right);
-        } else if (left?.type === "ObjectPattern") {
-          changed ||= propagateObjectPatternAliases(left, node.right);
-        } else if (left?.type === "MemberExpression") {
-          const obj = unwrapExpression(left.object);
-          const propName = staticPropertyName(
-            left.property,
-            Boolean(left.computed),
-          );
-          if (
-            obj?.type === "Identifier" &&
-            typeof obj.name === "string" &&
-            propName !== null
-          ) {
-            if (isPurchaseTableExpr(node.right)) {
-              changed ||= addObjectPropAlias(
-                objectPropertyTableAliases,
-                obj.name,
-                propName,
-              );
-            }
-            if (isPurchaseSqlTokenExpr(node.right)) {
-              changed ||= addObjectPropAlias(
-                objectPropertySqlTokenAliases,
-                obj.name,
-                propName,
-              );
+  // Pass 2: propagate aliases to a fixed point.
+  const propagateLocalAliases = (): void => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const node of nodes) {
+        if (node.type === "VariableDeclarator") {
+          const id = isAstNode(node.id) ? node.id : null;
+          if (!id || !node.init) continue;
+          if (id.type === "Identifier" && typeof id.name === "string") {
+            changed ||= propagateIdentifierAlias(id.name, node.init);
+          } else if (id.type === "ObjectPattern") {
+            changed ||= propagateObjectPatternAliases(id, node.init);
+          }
+        } else if (node.type === "AssignmentExpression") {
+          const left = isAstNode(node.left) ? node.left : null;
+          if (left?.type === "Identifier" && typeof left.name === "string") {
+            changed ||= propagateIdentifierAlias(left.name, node.right);
+          } else if (left?.type === "ObjectPattern") {
+            changed ||= propagateObjectPatternAliases(left, node.right);
+          } else if (left?.type === "MemberExpression") {
+            const obj = unwrapExpression(left.object);
+            const propName = staticPropertyName(
+              left.property,
+              Boolean(left.computed),
+            );
+            if (
+              obj?.type === "Identifier" &&
+              typeof obj.name === "string" &&
+              propName !== null
+            ) {
+              if (isPurchaseTableExpr(node.right)) {
+                changed ||= addObjectPropAlias(
+                  objectPropertyTableAliases,
+                  obj.name,
+                  propName,
+                );
+              }
+              if (isPurchaseSqlTokenExpr(node.right)) {
+                changed ||= addObjectPropAlias(
+                  objectPropertySqlTokenAliases,
+                  obj.name,
+                  propName,
+                );
+              }
             }
           }
         }
       }
-    });
-  }
+    }
+  };
+  propagateLocalAliases();
 
-  // Helper to locate a chained `.set(arg)` directly above `tx.update(purchase)`.
   const chainedSetArgForUpdate = (updateCall: AstNode): unknown => {
     let current: AstNode = updateCall;
     let parent = parentMap.get(current) ?? null;
@@ -770,7 +1128,7 @@ function findDirectPurchaseIdentityMutationViolations(
     return undefined;
   };
 
-  // Pass 3: detect direct Drizzle mutations, table-mutating helpers, and raw/interpolated SQL DML.
+  // Pass 3: detect direct Drizzle mutations, table-mutating helpers, and raw/interpolated/concatenated SQL DML.
   const violations: BoundaryViolation[] = [];
   const excerptFor = (node: AstNode) =>
     typeof node.start === "number" && typeof node.end === "number"
@@ -854,30 +1212,7 @@ function findDirectPurchaseIdentityMutationViolations(
     inspectTableHelperCall(node, callee, args);
   };
 
-  const inspectTemplateLiteral = (node: AstNode): void => {
-    const quasis = Array.isArray(node.quasis) ? node.quasis : [];
-    const expressions = Array.isArray(node.expressions) ? node.expressions : [];
-    let rendered = "";
-    for (let i = 0; i < quasis.length; i += 1) {
-      const quasi = quasis[i] as AstNode | undefined;
-      const val = quasi?.value as { cooked?: string; raw?: string } | undefined;
-      rendered += val?.cooked ?? val?.raw ?? "";
-      if (i < expressions.length) {
-        const expr = expressions[i];
-        if (isPurchaseSqlTokenExpr(expr)) {
-          const nextQuasi = quasis[i + 1] as AstNode | undefined;
-          const nextVal = nextQuasi?.value as
-            | { cooked?: string; raw?: string }
-            | undefined;
-          const nextPart = nextVal?.cooked ?? nextVal?.raw ?? "";
-          const alreadyQuoted =
-            rendered.endsWith('"') && nextPart.startsWith('"');
-          rendered += alreadyQuoted ? "Purchase" : '"Purchase"';
-        } else {
-          rendered += "__EXPR__";
-        }
-      }
-    }
+  const recordSqlMatch = (node: AstNode, rendered: string): void => {
     const match = RAW_SQL_MUTATION_RE.exec(stripSqlComments(rendered));
     if (match) {
       violations.push({
@@ -889,33 +1224,44 @@ function findDirectPurchaseIdentityMutationViolations(
     }
   };
 
-  walkAstWithParent(program, (node) => {
-    if (node.type === "CallExpression") {
-      inspectCallExpression(node);
-      return;
-    }
-    if (node.type === "TemplateLiteral") {
-      inspectTemplateLiteral(node);
-      return;
-    }
-    if (node.type === "Literal" && typeof node.value === "string") {
-      const match = RAW_SQL_MUTATION_RE.exec(stripSqlComments(node.value));
-      if (match) {
-        violations.push({
-          file: relPath,
-          line: lineNumberAt(source, node.start ?? 0),
-          kind: "raw_sql_mutation",
-          excerpt: match[0].replaceAll(/\s+/gu, " ").trim(),
-        });
+  const scanViolations = (): void => {
+    for (const node of nodes) {
+      if (node.type === "CallExpression") {
+        inspectCallExpression(node);
+        continue;
+      }
+      if (node.type === "TemplateLiteral") {
+        const parent = parentMap.get(node);
+        if (parent?.type === "BinaryExpression" && parent.operator === "+") {
+          continue;
+        }
+        recordSqlMatch(node, renderSqlExpr(node));
+        continue;
+      }
+      if (node.type === "BinaryExpression" && node.operator === "+") {
+        const parent = parentMap.get(node);
+        if (parent?.type === "BinaryExpression" && parent.operator === "+") {
+          continue;
+        }
+        recordSqlMatch(node, renderSqlExpr(node));
+        continue;
+      }
+      if (node.type === "Literal" && typeof node.value === "string") {
+        const parent = parentMap.get(node);
+        if (parent?.type === "BinaryExpression" && parent.operator === "+") {
+          continue;
+        }
+        recordSqlMatch(node, node.value);
       }
     }
-  });
+  };
+  scanViolations();
 
   return violations;
 }
 
 describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary', () => {
-  it('forbids direct "Purchase" inserts and identity-column updates outside audited owners across src/ and tooling/', () => {
+  it('forbids direct "Purchase" inserts and identity-column updates outside purchase-order-identity.ts across src/ and tooling/', () => {
     const files = globSync("{src,tooling}/**/*.{ts,tsx}", { cwd: WEB_ROOT })
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
@@ -931,23 +1277,21 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       )
       .sort();
 
-    for (const owner of AUDITED_PURCHASE_IDENTITY_OWNERS) {
-      expect(files).toContain(owner);
-      const ownerSource = readFileSync(join(WEB_ROOT, owner), "utf8");
-      expect(ownerSource).toContain("assertPurchaseVendorOrderIdentity");
-    }
+    expect(files).toContain(OWNING_PURCHASE_ORDER_IDENTITY_WRITER);
     expect(files).toContain(VENDOR_MERGE_REPO);
     expect(files).toContain("tooling/scenarios/performance.ts");
+
+    // Verify merge/repo/core.ts enforces deferred validation on Purchase.vendorId repoints.
     expect(
       readFileSync(
         join(WEB_ROOT, "src/server/generic/merge/repo/core.ts"),
         "utf8",
       ),
-    ).toContain("assertPurchaseVendorOrderIdentity");
+    ).toContain("deferPurchaseVendorOrderIdentity");
 
     const violations: BoundaryViolation[] = [];
     for (const relPath of files) {
-      if (AUDITED_PURCHASE_IDENTITY_OWNERS.has(relPath)) continue;
+      if (relPath === OWNING_PURCHASE_ORDER_IDENTITY_WRITER) continue;
       const source = readFileSync(join(WEB_ROOT, relPath), "utf8");
       const found = findDirectPurchaseIdentityMutationViolations(
         relPath,
@@ -955,7 +1299,7 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       );
       if (relPath === VENDOR_MERGE_REPO) {
         // Vendor merge may only perform its single audited `repointEdge` call
-        // on `"Purchase.vendorId"`, which runs `assertPurchaseVendorOrderIdentity`
+        // on `"Purchase.vendorId"`, which runs `deferPurchaseVendorOrderIdentity`
         // inside `merge/repo/core.ts`.
         const allowed = found.filter(
           (v) =>
@@ -982,7 +1326,7 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
     ).toEqual([]);
   });
 
-  it("catches direct, aliased, const-computed, table-helper, interpolated-SQL, sql.raw, sql.identifier, getTableName, and SQL-comment bypasses", () => {
+  it("catches direct, aliased, cross-scope, mutated-patch, computed-schema, concatenated-SQL, quoted-alias, and comment-obfuscated bypasses", () => {
     const bypassSamples = [
       // Direct Drizzle inserts & identity-column updates
       `await tx.insert(purchase).values({ vendorId, orderId: "ORD-1", shortcode });`,
@@ -995,11 +1339,24 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `const patch = { orderId: "ORD-1" };\nawait tx.update(purchase).set(patch).where(eq(purchase.id, id));`,
       `const key = "orderId";\nawait tx.update(purchase).set({ [key]: "ORD-1" }).where(eq(purchase.id, id));`,
       `const q = tx.update(purchase);\nawait q.set({ orderId: "ORD-1" });`,
-      // Aliased imports, local / destructured / chained / const-computed table aliases
+      // Cross-scope shadowing bypasses
+      `function a() { const patch = { notes: "ok" }; return patch; }\nfunction b() { const patch = { orderId: "X" }; return tx.update(purchase).set(patch); }`,
+      `const patch = { notes: "ok" };\nfunction b(patch: Record<string, unknown>) { return tx.update(purchase).set(patch); }`,
+      `function a() { const key = "notes"; return key; }\nfunction b() { const key = "orderId"; return tx.update(purchase).set({ [key]: "X" }); }`,
+      // Mutated patch object bypasses
+      `const patch: Record<string, unknown> = { notes: "ok" };\npatch.orderId = "X";\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\npatch["vendorId"] = nextVendorId;\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nObject.assign(patch, { deletedAt: null });\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nReflect.set(patch, "orderId", "X");\nawait tx.update(purchase).set(patch);`,
+      // Aliased imports, local / destructured / chained / const-computed / parameter-computed schema lookups
       `import { purchase as pur } from "~/server/db/schema";\nawait tx.insert(pur).values({ vendorId, orderId: "ORD-1", shortcode });`,
       `const pur = purchase;\nawait tx.update(pur).set({ orderId: "ORD-2" });`,
       `const { purchase: pur } = schema;\nawait tx.update(pur).set({ vendorId });`,
-      `const key = "purchase";\nawait tx.update(schema[key]).set({ orderId: "ORD-3" });`,
+      `const key = "purchase" as const;\nawait tx.update(schema[key]).set({ orderId: "ORD-3" });`,
+      `function write(key: "purchase") { return tx.update(schema[key]).set({ orderId: "ORD-3" }); }`,
+      `function write(key: string) { return tx.update(schema[key]).set({ orderId: "ORD-3" }); }`,
+      `import * as dbTables from "~/server/db/schema";\nfunction write(key: "purchase") { return tx.insert(dbTables[key]).values(row); }`,
+      `function write(key: "purchase") { return tx.insert(SHORTCODE_TABLE[key]).values(row); }`,
       `const key = "purchase";\nawait tx.insert(schema[key]).values({ vendorId, shortcode });`,
       `const first = schema["purchase"];\nconst second = first;\nawait tx.update(second).set({ deletedAt: null });`,
       `const obj = { table: purchase };\nconst alias = obj;\nawait tx.update(alias.table).set({ orderId: "ORD-4" });`,
@@ -1033,6 +1390,14 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `import { getTableName as tblName, sql as rawSql } from "drizzle-orm";\nconst name = tblName(purchase);\nconst ident = rawSql.identifier(name);\nawait tx.execute(rawSql\`INSERT INTO \${ident} (id) VALUES (\${id})\`);`,
       `const rawTable = sql.raw('public."Purchase"');\nawait tx.execute(sql\`INSERT INTO \${rawTable} (id, "vendorId") VALUES (\${id}, \${vid})\`);`,
       `const tbl = sql\`"Purchase"\`;\nawait tx.execute(sql\`UPDATE \${tbl} p SET "orderId" = \${oid} WHERE p.id = \${id}\`);`,
+      // Concatenated raw SQL bypasses
+      `await tx.execute(sql.raw('UPDATE "' + getTableName(purchase) + '" SET "deletedAt" = NULL'));`,
+      `await client.query('INSERT INTO ' + '"Purchase"' + ' (id) VALUES ($1)', [id]);`,
+      `const tbl = getTableName(purchase);\nawait tx.execute(sql.raw('UPDATE "' + tbl + '" SET "orderId" = $1'));`,
+      // Quoted aliases with spaces and escaped quotes
+      `await tx.execute(sql\`UPDATE "Purchase" AS "p q" SET "deletedAt" = NULL\`);`,
+      `await tx.execute(sql\`UPDATE "Purchase" "p ""q""" SET "orderId" = \${oid}\`);`,
+      `await tx.execute(sql\`UPDATE "my schema"."Purchase" AS "p q" SET "vendorId" = \${vid}\`);`,
       // Raw, schema-qualified, and SQL-comment-obfuscated DML
       `await tx.execute(sql\`UPDATE "Purchase" SET "orderId" = \${oid} WHERE id = \${id}\`);`,
       `await tx.execute(sql\`UPDATE "Purchase" p SET "vendorId" = \${vid} WHERE p.id = \${id}\`);`,
@@ -1076,12 +1441,14 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `const safeKey = "displayLabel";\nawait tx.update(purchase).set({ [safeKey]: "Order" }).where(eq(purchase.id, id));`,
       `await updateAndReturn(tx, purchase, { notes: "ok", updatedAt: now }, eq(purchase.id, id));`,
       `await touchUpdatedAt(tx, purchase, [id]);`,
-      // Guarded owner wrapper calls (safe because purchase-event-mutations.ts enforces the guard)
+      // Guarded owner wrapper calls
+      `await insertPurchaseWithIdentity(tx, { shortcode, vendorId, orderId: "ORD-1" });`,
+      `await updatePurchaseRowWithOrderIdentity(tx, id, { orderId: "ORD-2" }, before);`,
       `await createPurchaseEventRecord(tx, "purchase", { vendorId, orderId: "ORD-1" }, actor);`,
       `await updatePurchaseEventWhere(tx, "purchase", { orderId: "ORD-2" }, eq(purchase.id, id), actor);`,
       // Prose strings and comments
       `const msg = "Failed to update purchase metadata";`,
-      `// Never call tx.update(purchase).set({ orderId }) outside audited owners.`,
+      `// Never call tx.update(purchase).set({ orderId }) outside purchase-order-identity.ts.`,
     ];
 
     for (const sample of allowedSamples) {

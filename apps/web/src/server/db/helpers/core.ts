@@ -111,28 +111,78 @@ export async function recordCommittedChanges(
   await notifyDatabaseChanges(changes);
 }
 type BeforeCommitEffect = (tx: DrizzleTransaction) => Promise<void>;
-type BeforeCommitEntry = {
-  effect: BeforeCommitEffect;
+type KeyedBeforeCommit = {
   phase: "validation" | "fence" | "capture" | "publication";
-  /** One enrollment per outer transaction, including released savepoints. */
-  key?: string;
+  key: string;
+  items: unknown[];
+  flush: (tx: DrizzleTransaction, items: unknown[]) => Promise<void>;
 };
+type BeforeCommitEntry =
+  | {
+      effect: BeforeCommitEffect;
+      phase: "validation" | "fence" | "capture" | "publication";
+      /** One enrollment per outer transaction, including released savepoints. */
+      key?: string;
+    }
+  | KeyedBeforeCommit;
 const beforeCommitQueues = new WeakMap<object, BeforeCommitEntry[]>();
 
 const enrollBeforeCommit = (
   queue: BeforeCommitEntry[],
   entry: BeforeCommitEntry,
 ) => {
+  if ("flush" in entry) {
+    const existing = queue.find(
+      (item): item is KeyedBeforeCommit =>
+        "flush" in item && item.key === entry.key && item.phase === entry.phase,
+    );
+    if (existing) {
+      existing.items.push(...entry.items);
+      return;
+    }
+    queue.push(entry);
+    return;
+  }
   if (
     entry.key !== undefined &&
     queue.some(
       (existing) =>
-        existing.key === entry.key && existing.phase === entry.phase,
+        !("flush" in existing) &&
+        existing.key === entry.key &&
+        existing.phase === entry.phase,
     )
   )
     return;
   queue.push(entry);
 };
+
+/**
+ * Enroll keyed validation items to run once in the `"validation"` phase before
+ * the outermost enclosing `withTransaction` commits (promoting on savepoint
+ * release and discarding on savepoint rollback). Returns `false` when `db` is
+ * not inside a `withTransaction` boundary so the caller can validate immediately.
+ */
+export function tryEnrollBeforeCommitValidation<T>(
+  db: Database | RepositoryQueryTransaction | object,
+  entry: {
+    key: string;
+    items: readonly T[];
+    flush: (tx: DrizzleTransaction, items: T[]) => Promise<void>;
+  },
+): boolean {
+  const pending = beforeCommitQueues.get(db);
+  if (!pending) return false;
+  enrollBeforeCommit(pending, {
+    phase: "validation",
+    key: entry.key,
+    items: [...entry.items],
+    flush: (tx, items) => {
+      // SAFETY: `key` identifies one item type, preserved when entries coalesce.
+      return entry.flush(tx, items as T[]);
+    },
+  });
+  return true;
+}
 
 /** Metadata follows all business writes, including successfully released savepoints. */
 const runBeforeCommit = async (
@@ -358,8 +408,10 @@ export const withTransaction = async <T>(
           ] as const)
             for (const entry of before.filter(
               (entry) => entry.phase === commitPhase,
-            ))
-              await entry.effect(tx);
+            )) {
+              if ("flush" in entry) await entry.flush(tx, entry.items);
+              else await entry.effect(tx);
+            }
         }
         return value;
       } catch (error) {

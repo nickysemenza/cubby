@@ -13,6 +13,7 @@ import {
   withTransaction,
   withTransactionDatabase,
   runAfterCommit,
+  tryEnrollBeforeCommitValidation,
 } from "~/server/db/helpers/core";
 import {
   MONEY_LOCK_WAIT_MS,
@@ -58,6 +59,22 @@ export const repositoryAfterCommit = (
   key
     ? runAfterCommit(db, { key, items: [], flush: effect })
     : runAfterCommit(db, effect);
+
+/**
+ * Enroll keyed validation items into the enclosing `withTransaction`'s
+ * `"validation"` phase right before the outermost commit, or return `false`
+ * when `db` is not inside a `withTransaction` boundary.
+ */
+export function repositoryTryEnrollBeforeCommitValidation<T>(
+  db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,
+  entry: {
+    key: string;
+    items: readonly T[];
+    flush: (tx: RepositoryQueryTransaction, items: T[]) => Promise<void>;
+  },
+): boolean {
+  return tryEnrollBeforeCommitValidation(db, entry);
+}
 
 export function repositoryParentDatabase(
   db: RepositoryQueryInput,

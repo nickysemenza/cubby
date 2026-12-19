@@ -23,8 +23,12 @@ import type {
 } from "~/domains/financial-transaction/server/repo/purchase-event-records";
 import { purchaseEventTables as purchaseEventTablesImported } from "~/domains/financial-transaction/server/repo/purchase-event-records";
 import {
-  assertPurchaseVendorOrderIdentity,
+  deferPurchaseVendorOrderIdentity,
+  insertPurchaseWithIdentity,
+  patchPurchaseRowsWithOrderIdentity,
   purchasePatchTouchesOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
+  type PurchaseOrderIdentitySnapshot,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -214,7 +218,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       >[];
       for (const raw of purchaseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
-          insertPayloadWithIdentity(innerTx, purchase, "purchase", {
+          insertPurchaseWithIdentity(innerTx, {
             shortcode: generateShortcode("purchase"),
             ...raw,
           }),
@@ -231,10 +235,6 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           shortcode: parseShortcodeFor("purchase", created.shortcode),
         });
       }
-      await assertPurchaseVendorOrderIdentity(
-        tx,
-        saved.map((row) => row.id),
-      );
       // SAFETY: narrowed by `entity === "purchase"`.
       return saved as Saved<K>[];
     }
@@ -368,18 +368,21 @@ function assertValidMoneyPatchValues(
 }
 
 async function updateSinglePurchaseEventRow<K extends PurchaseEventTable>(
+  tx: Database,
   q: ReturnType<typeof repositoryQueries>,
   entity: K,
   id: string,
   values: Record<string, unknown>,
+  purchaseBefore?: PurchaseOrderIdentitySnapshot | null,
 ): Promise<InferSelectModel<Table<K>> | undefined> {
   if (entity === "purchase") {
-    // SAFETY: `entity === "purchase"` narrows `values` to `Purchase` insert columns and returns a `Purchase` row.
-    const [row] = await q
-      .update(purchase)
-      .set(values as Partial<typeof purchase.$inferInsert>)
-      .where(eq(purchase.id, parseEntityId("purchase", id)))
-      .returning();
+    const row = await updatePurchaseRowWithOrderIdentity(
+      tx,
+      id,
+      values,
+      purchaseBefore ?? null,
+    );
+    // SAFETY: `entity === "purchase"` narrows the returned row to `InferSelectModel<Table<K>>`.
     return row as InferSelectModel<Table<K>> | undefined;
   }
   if (entity === "expense") {
@@ -526,7 +529,16 @@ export async function updatePurchaseEventRecordsReturning<
     const now = new Date();
     const subjectEntity = target.entity ?? target.name;
     const hasUpdatedAt = "updatedAt" in columns;
-    const purchaseIdentityTouchedIds: string[] = [];
+    const purchaseBeforeById = new Map<string, PurchaseOrderIdentitySnapshot>();
+    if (entity === "purchase") {
+      for (const row of existingRows as (typeof purchase.$inferSelect)[]) {
+        purchaseBeforeById.set(row.id, {
+          vendorId: row.vendorId,
+          orderId: row.orderId,
+          deletedAt: row.deletedAt,
+        });
+      }
+    }
 
     for (const run of distinctRuns(changes)) {
       const assignments: (typeof decision.$inferInsert)[] = [];
@@ -572,12 +584,6 @@ export async function updatePurchaseEventRecordsReturning<
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
         patches.push({ id: change.id, values });
-        if (
-          entity === "purchase" &&
-          purchasePatchTouchesOrderIdentity(values)
-        ) {
-          purchaseIdentityTouchedIds.push(change.id);
-        }
         if (entity === "purchase" || entity === "expense") {
           audits.push({
             entityKind: entity,
@@ -610,20 +616,27 @@ export async function updatePurchaseEventRecordsReturning<
           const single = group[0]!;
           assertValidMoneyPatchValues(columns, single.values);
           const updated = await updateSinglePurchaseEventRow(
+            tx,
             q,
             entity,
             single.id,
             single.values,
+            entity === "purchase"
+              ? (purchaseBeforeById.get(single.id) ?? null)
+              : undefined,
           );
           if (updated) rowById.set(single.id, updated);
+        } else if (entity === "purchase") {
+          await patchPurchaseRowsWithOrderIdentity(
+            tx,
+            group,
+            purchaseBeforeById,
+          );
         } else {
           await q.execute(moneyPatchSql(table, group));
         }
       }
       await logAuditEntries(tx, actor, audits);
-    }
-    if (entity === "purchase" && purchaseIdentityTouchedIds.length > 0) {
-      await assertPurchaseVendorOrderIdentity(tx, purchaseIdentityTouchedIds);
     }
     return ids.map((id) => rowById.get(id)!);
   });
@@ -706,6 +719,38 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       .where(where);
     if (!rows.length) return [];
 
+    const authored = entries.filter(
+      ([field]) => !target.columns.includes(field),
+    );
+    const authoredTouchesPurchaseIdentity =
+      entity === "purchase" &&
+      authored.length > 0 &&
+      purchasePatchTouchesOrderIdentity(Object.fromEntries(authored));
+    const purchaseBeforeAuthored = authoredTouchesPurchaseIdentity
+      ? new Map<string, PurchaseOrderIdentitySnapshot>(
+          (
+            await repositoryQueries(tx)
+              .select({
+                id: purchase.id,
+                vendorId: purchase.vendorId,
+                orderId: purchase.orderId,
+                deletedAt: purchase.deletedAt,
+              })
+              .from(purchase)
+              .where(
+                sql`${purchase.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
+              )
+          ).map((row) => [
+            row.id,
+            {
+              vendorId: row.vendorId,
+              orderId: row.orderId,
+              deletedAt: row.deletedAt,
+            },
+          ]),
+        )
+      : undefined;
+
     await updatePurchaseEventRecords(
       tx,
       entity,
@@ -720,9 +765,6 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       options,
     );
 
-    const authored = entries.filter(
-      ([field]) => !target.columns.includes(field),
-    );
     if (authored.length) {
       await unwrapDb(tx).execute(
         sql`UPDATE ${table} SET ${sql.join(
@@ -733,13 +775,16 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
           sql`, `,
         )} WHERE ${table.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
       );
-      if (
-        entity === "purchase" &&
-        purchasePatchTouchesOrderIdentity(Object.fromEntries(authored))
-      ) {
-        await assertPurchaseVendorOrderIdentity(
+      if (authoredTouchesPurchaseIdentity) {
+        await deferPurchaseVendorOrderIdentity(
           tx,
-          rows.map((row) => row.id),
+          rows.map((row) => ({
+            purchaseId: row.id,
+            baseline: {
+              kind: "update",
+              before: purchaseBeforeAuthored?.get(row.id) ?? null,
+            },
+          })),
         );
       }
     }

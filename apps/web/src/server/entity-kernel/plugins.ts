@@ -783,10 +783,12 @@ export async function loadReceiptProductAutoCreateHooks() {
 export async function loadPurchaseOrderIdentityGuard() {
   const {
     assertPurchaseVendorOrderIdentity,
+    deferPurchaseVendorOrderIdentity,
     purchasePatchTouchesOrderIdentity,
   } = await import("~/domains/purchase/server/repo/purchase-order-identity");
   return {
     assertPurchaseVendorOrderIdentity,
+    deferPurchaseVendorOrderIdentity,
     purchasePatchTouchesOrderIdentity,
   };
 }

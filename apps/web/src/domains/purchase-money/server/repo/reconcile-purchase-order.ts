@@ -234,8 +234,10 @@ import {
   verifyFoldBindings,
 } from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import {
-  assertPurchaseVendorOrderIdentity,
-  purchasePatchTouchesOrderIdentity,
+  insertPurchaseWithIdentity,
+  restorePurchasesWithOrderIdentity,
+  softDeletePurchasesWithOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
@@ -2220,24 +2222,18 @@ async function createPurchaseFromBankTransaction(
 
   const { createdPurchase, createdExpense, createdAllocation } =
     await withTransaction(tx, async (innerTx) => {
-      const insertedPurchase = await insertPayloadWithIdentity(
-        innerTx,
-        purchase,
-        "purchase",
-        {
-          shortcode: generateShortcode("purchase"),
-          vendorId: resolvedVendor.id,
-          vendorAccountId: null,
-          purchaserOverrideId: purchaserId,
-          orderId: null,
-          displayLabel: bookingPlan.purchase?.displayLabel ?? chargeName,
-          date: txDate,
-          statedTotal: null,
-          defaultTrade: "other",
-          spendingCategoryId: null,
-        },
-      );
-      await assertPurchaseVendorOrderIdentity(innerTx, [insertedPurchase.id]);
+      const insertedPurchase = await insertPurchaseWithIdentity(innerTx, {
+        shortcode: generateShortcode("purchase"),
+        vendorId: resolvedVendor.id,
+        vendorAccountId: null,
+        purchaserOverrideId: purchaserId,
+        orderId: null,
+        displayLabel: bookingPlan.purchase?.displayLabel ?? chargeName,
+        date: txDate,
+        statedTotal: null,
+        defaultTrade: "other",
+        spendingCategoryId: null,
+      });
 
       const expSpec = bookingPlan.expense!;
       const insertedExpense = await insertPayloadWithIdentity(
@@ -6083,11 +6079,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
       const now = new Date();
       // 1. Restore retired donor Purchases, clear their merge redirects, and
       // restore any transitive merge redirects that previously targeted each donor.
-      await innerQ
-        .update(purchase)
-        .set({ deletedAt: null, updatedAt: now })
-        .where(inArray(purchase.id, lumpIds));
-      await assertPurchaseVendorOrderIdentity(innerTx, lumpIds);
+      await restorePurchasesWithOrderIdentity(innerTx, lumpIds, now);
       await restoreEntityIdentities(innerTx, lumpIds, {
         clearMergedIntoId: true,
       });
@@ -7830,13 +7822,12 @@ async function applyPurchaseEnrichment(
     ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
   };
   if (!Object.keys(values).length) return false;
-  await repositoryQueries(tx)
-    .update(purchase)
-    .set({ ...values, updatedAt: new Date() })
-    .where(eq(purchase.id, existing.id));
-  if (purchasePatchTouchesOrderIdentity(values)) {
-    await assertPurchaseVendorOrderIdentity(tx, [existing.id]);
-  }
+  await updatePurchaseRowWithOrderIdentity(
+    tx,
+    existing.id,
+    { ...values, updatedAt: new Date() },
+    existing,
+  );
   const changes = purchaseEventAuditDiff(existing, Object.entries(values));
   if (changes) {
     const runAudit = () =>
@@ -11700,33 +11691,26 @@ async function resolveOrCreateSettlementSetSurvivor(
       ? candidate.lines[0]!.title.slice(0, 200)
       : vendorRow.name;
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
-  const survivorRow = await repositoryTransaction(tx, async (innerTx) => {
-    const inserted = await insertPayloadWithIdentity(
-      innerTx,
-      purchase,
-      "purchase",
-      {
-        shortcode: generateShortcode("purchase"),
-        vendorId: effectiveVendorId,
-        vendorAccountId,
-        purchaserOverrideId,
-        orderId: canonOrderId,
-        displayLabel,
-        date: orderDate,
-        statedTotal: orderTotalMinor,
-        sourceCurrency: booking.sourceCurrency,
-        sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
-        fxStatus: booking.sourceCurrency ? "estimated" : null,
-        defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-        defaultProjectId: scopeDecisions.headerDefaultProjectId,
-        spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-        notes,
-        runId: observation.runId ?? null,
-      },
-    );
-    await assertPurchaseVendorOrderIdentity(innerTx, [inserted.id]);
-    return inserted;
-  });
+  const survivorRow = await repositoryTransaction(tx, async (innerTx) =>
+    insertPurchaseWithIdentity(innerTx, {
+      shortcode: generateShortcode("purchase"),
+      vendorId: effectiveVendorId,
+      vendorAccountId,
+      purchaserOverrideId,
+      orderId: canonOrderId,
+      displayLabel,
+      date: orderDate,
+      statedTotal: orderTotalMinor,
+      sourceCurrency: booking.sourceCurrency,
+      sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
+      fxStatus: booking.sourceCurrency ? "estimated" : null,
+      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+      defaultProjectId: scopeDecisions.headerDefaultProjectId,
+      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+      notes,
+      runId: observation.runId ?? null,
+    }),
+  );
   await withKernelApply(provenance, () =>
     logAuditEntry(tx, actor, {
       entityKind: "purchase",
@@ -12537,10 +12521,7 @@ export async function undoOrderSettlementSetFold(
 
     // 1. Restore retired bank-lump Purchases, clear Entity merge redirects, and restore transitive redirects.
     if (lumpPurchaseIds.length > 0) {
-      await q
-        .update(purchase)
-        .set({ deletedAt: null, updatedAt: now })
-        .where(inArray(purchase.id, lumpPurchaseIds));
+      await restorePurchasesWithOrderIdentity(tx, lumpPurchaseIds, now);
       await restoreEntityIdentities(tx, lumpPurchaseIds, {
         clearMergedIntoId: true,
       });
@@ -12686,16 +12667,14 @@ export async function undoOrderSettlementSetFold(
           .where(inArray(expense.id, createdExpIds));
         await softDeleteEntityRows(tx, "expense", createdExpIds, now);
       }
-      await q
-        .update(purchase)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(eq(purchase.id, survivorPurchaseId));
+      await softDeletePurchasesWithOrderIdentity(tx, [survivorPurchaseId], now);
       await softDeleteEntityRows(tx, "purchase", [survivorPurchaseId], now);
     } else if (receipt.survivorBefore) {
       const b = receipt.survivorBefore;
-      await q
-        .update(purchase)
-        .set({
+      await updatePurchaseRowWithOrderIdentity(
+        tx,
+        survivorPurchaseId,
+        {
           orderId: b.orderId,
           statedTotal: b.statedTotal !== null ? BigInt(b.statedTotal) : null,
           vendorAccountId: b.vendorAccountId
@@ -12728,8 +12707,9 @@ export async function undoOrderSettlementSetFold(
             ? parseEntityId("spendingCategory", b.spendingCategoryId)
             : null,
           updatedAt: now,
-        })
-        .where(eq(purchase.id, survivorPurchaseId));
+        },
+        null,
+      );
       if (includeFx && receipt.survivorExpensesBefore?.length) {
         await restorePreFoldSurvivorExpenses(
           tx,
@@ -12737,17 +12717,6 @@ export async function undoOrderSettlementSetFold(
           now,
         );
       }
-    }
-    // Check vendor+order identity after BOTH restored lump Purchases and the
-    // survivor retirement/reversion have landed (deferred-trigger parity).
-    const restoredIdentityIds = [
-      ...lumpPurchaseIds,
-      ...(!receipt.createdNewSurvivor && receipt.survivorBefore
-        ? [survivorPurchaseId]
-        : []),
-    ];
-    if (restoredIdentityIds.length > 0) {
-      await assertPurchaseVendorOrderIdentity(tx, restoredIdentityIds);
     }
 
     for (const emailId of touchedEmailIds) {
@@ -15896,16 +15865,17 @@ async function convergeSiblingOrderVendor(
     existingParty !== null
       ? existingParty
       : null);
-  await q
-    .update(purchase)
-    .set({
+  await updatePurchaseRowWithOrderIdentity(
+    tx,
+    existingRow.id,
+    {
       vendorId: incomingVendor.id,
       vendorAccountId,
       purchaserOverrideId,
       updatedAt: new Date(),
-    })
-    .where(eq(purchase.id, existingRow.id));
-  await assertPurchaseVendorOrderIdentity(tx, [existingRow.id]);
+    },
+    existingRow,
+  );
   const changes = computeChanges(
     {
       vendorId: existingRow.vendorId,
@@ -16833,36 +16803,29 @@ async function createNewPurchaseFromOrder(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const provenance = buildOrderProvenance(eventKey, observation.id);
 
-  const createdPurchase = await repositoryTransaction(tx, async (innerTx) => {
-    const inserted = await insertPayloadWithIdentity(
-      innerTx,
-      purchase,
-      "purchase",
-      {
-        shortcode: generateShortcode("purchase"),
-        vendorId: effectiveVendorId,
-        vendorAccountId,
-        purchaserOverrideId,
-        orderId: canonOrderId,
-        displayLabel,
-        date: orderDate,
-        statedTotal: incomplete ? null : orderTotalMinor,
-        sourceCurrency: incomplete ? null : booking.sourceCurrency,
-        sourceStatedTotalMinor: incomplete
-          ? null
-          : booking.sourceStatedTotalMinor,
-        fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
-        defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-        defaultProjectId: scopeDecisions.headerDefaultProjectId,
-        defaultOutingId: scopeDecisions.headerDefaultOutingId,
-        spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-        notes,
-        runId: observation.runId ?? null,
-      },
-    );
-    await assertPurchaseVendorOrderIdentity(innerTx, [inserted.id]);
-    return inserted;
-  });
+  const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
+    insertPurchaseWithIdentity(innerTx, {
+      shortcode: generateShortcode("purchase"),
+      vendorId: effectiveVendorId,
+      vendorAccountId,
+      purchaserOverrideId,
+      orderId: canonOrderId,
+      displayLabel,
+      date: orderDate,
+      statedTotal: incomplete ? null : orderTotalMinor,
+      sourceCurrency: incomplete ? null : booking.sourceCurrency,
+      sourceStatedTotalMinor: incomplete
+        ? null
+        : booking.sourceStatedTotalMinor,
+      fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
+      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+      defaultProjectId: scopeDecisions.headerDefaultProjectId,
+      defaultOutingId: scopeDecisions.headerDefaultOutingId,
+      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+      notes,
+      runId: observation.runId ?? null,
+    }),
+  );
 
   await withKernelApply(provenance, () =>
     logAuditEntry(tx, actor, {

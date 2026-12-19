@@ -170,9 +170,15 @@ export const repointEdge = async <E extends Entity>(
       property === "orderId" ||
       property === "deletedAt")
   ) {
-    const { assertPurchaseVendorOrderIdentity } =
+    const { deferPurchaseVendorOrderIdentity } =
       await loadPurchaseOrderIdentityGuard();
-    await assertPurchaseVendorOrderIdentity(tx, movedIds);
+    await deferPurchaseVendorOrderIdentity(
+      tx,
+      movedIds.map((purchaseId) => ({
+        purchaseId,
+        baseline: { kind: "update", before: null },
+      })),
+    );
   }
   return movedIds;
 };

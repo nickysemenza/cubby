@@ -582,11 +582,14 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
         edge.property === "orderId" ||
         edge.property === "deletedAt")
     ) {
-      const { assertPurchaseVendorOrderIdentity } =
+      const { deferPurchaseVendorOrderIdentity } =
         await loadPurchaseOrderIdentityGuard();
-      await assertPurchaseVendorOrderIdentity(
+      await deferPurchaseVendorOrderIdentity(
         tx,
-        rows.map((row) => String((row as { id: unknown }).id)),
+        rows.map((row) => ({
+          purchaseId: String((row as { id: unknown }).id),
+          baseline: { kind: "update", before: null },
+        })),
       );
     }
     repointed[edge.key] = rows.length;

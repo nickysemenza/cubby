@@ -13,7 +13,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  assertPurchaseVendorOrderIdentity,
+  deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
@@ -241,7 +241,20 @@ export async function applyDirectFieldAuthorityAction(
         input.entity === "purchase" &&
         purchasePatchTouchesOrderIdentity({ [input.field]: prior })
       ) {
-        await assertPurchaseVendorOrderIdentity(tx, [recordId]);
+        await deferPurchaseVendorOrderIdentity(tx, [
+          {
+            purchaseId: recordId,
+            baseline: {
+              kind: "update",
+              before: {
+                vendorId:
+                  typeof row.vendorId === "string" ? row.vendorId : null,
+                orderId: typeof row.orderId === "string" ? row.orderId : null,
+                deletedAt: row.deletedAt instanceof Date ? row.deletedAt : null,
+              },
+            },
+          },
+        ]);
       }
       if (isAuditableEntity(input.entity))
         await logAuditEntry(tx, actor, {
