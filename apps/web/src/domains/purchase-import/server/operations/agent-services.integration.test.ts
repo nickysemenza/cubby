@@ -3952,12 +3952,14 @@ describe("non-agent host service authority", () => {
     ]);
     expect(findings?.[3]?.detail).toContain(empty.shortcode);
     expect(findings?.[3]?.severity).toBe("warning");
+    expect(stored?.proposal.summary).toContain("1 import offer remains");
     // Simulate a saved finding from before the duplicate check.
     await db
       .update(browserRepairProposal)
       .set({
         proposal: {
           ...stored!.proposal,
+          summary: "Available for import",
           findings: [
             {
               ...findings![3]!,
@@ -3969,7 +3971,7 @@ describe("non-agent host service authority", () => {
         },
       })
       .where(eq(browserRepairProposal.id, proposalId));
-    const review = async () => {
+    const review = async (stale = false, number = "70005") => {
       const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
         observationsUsed: 1,
         maxObservations: 8,
@@ -3987,6 +3989,18 @@ describe("non-agent host service authority", () => {
         },
         owned.shortcode,
       );
+      const expected = stale
+        ? "Run the investigation again before importing orders."
+        : chrome?.pendingProposal?.findings[0]?.missingOrderId
+          ? "Available for import"
+          : "Review order #" +
+            number +
+            " before importing. No import offers remain.";
+      expect([
+        web.latestProposal?.proposal.summary,
+        chrome?.summary,
+        chrome?.pendingProposal?.summary,
+      ]).toEqual([expected, expected, expected]);
       return [
         web.latestProposal?.proposal.findings[0],
         chrome?.pendingProposal?.findings[0],
@@ -4001,8 +4015,10 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({ dispatchEventId: crypto.randomUUID() })
       .where(eq(run.id, owned.id));
-    for (const finding of await review())
+    for (const finding of await review(true)) {
       expect(finding?.detail).toBe("Check original.");
+      expect(finding).not.toHaveProperty("missingOrder");
+    }
     await db
       .update(run)
       .set({ dispatchEventId: generation })
@@ -4014,6 +4030,25 @@ describe("non-agent host service authority", () => {
     expect((await read()).unassignedOrders).toBeUndefined();
     for (const finding of await review())
       expect(finding?.detail).toBe("Check original.");
+    await db
+      .update(browserRepairProposal)
+      .set({
+        proposal: {
+          ...stored!.proposal,
+          summary: "Available for import",
+          findings: [
+            {
+              ...findings![1]!,
+              detail: "Check original.",
+              severity: "gap",
+              missingOrder: { orderId: "70003" },
+            },
+          ],
+        },
+      })
+      .where(eq(browserRepairProposal.id, proposalId));
+    for (const finding of await review(false, "70003"))
+      expect(finding?.detail).toContain("tracking number");
     for (const finding of findings!.slice(1, 3)) {
       expect(finding.severity).toBe("warning");
       expect(finding.detail).toContain("tracking number");

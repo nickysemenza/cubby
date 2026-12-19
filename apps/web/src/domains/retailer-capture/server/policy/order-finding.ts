@@ -288,3 +288,41 @@ export function reviewOrderFindings(
     };
   });
 }
+
+// A model summary can still promise an import that the evidence check removed.
+// Derive the current offers without trying to edit free-form model prose.
+export function reviewOrderProposal(
+  proposal: BrowserRepairProposalPayload,
+  pages: readonly BrowserCommandObservation[],
+  orders?: readonly { orderId: string; purchaseShortcode: string }[],
+  parcels?: readonly string[],
+): BrowserRepairProposalPayload {
+  const findings = reviewOrderFindings(
+    proposal.findings,
+    pages,
+    orders,
+    parcels,
+  );
+  const held = proposal.findings.flatMap((f, i) =>
+    f.missingOrder && !findings[i]?.missingOrder
+      ? ["#" + f.missingOrder.orderId]
+      : [],
+  );
+  if (!held.length) return proposal;
+  const count = findings.filter((f) => f.missingOrder).length;
+  const offers =
+    count === 0
+      ? "No import offers remain."
+      : count === 1
+        ? "1 import offer remains."
+        : count + " import offers remain.";
+  return {
+    ...proposal,
+    findings,
+    summary:
+      "Review " +
+      (held.length === 1 ? "order " + held[0] : held.length + " orders") +
+      " before importing. " +
+      offers,
+  };
+}

@@ -167,7 +167,6 @@ import {
   product,
   purchase,
   run as runTable,
-  shipment,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -190,14 +189,10 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
-import {
-  observedParcelOrders,
-  reviewOrderFindings,
-  supportsOrderFinding,
-} from "../policy/order-finding";
+import { supportsOrderFinding } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
-import { reviewedFindings } from "../repo/browser-repair-state";
+import { reviewedProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -225,7 +220,11 @@ import {
   observedReceiptSources,
 } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
-import { unassignedOrders } from "../repo/unassigned-orders";
+import {
+  unassignedOrders,
+  unassignedBookings,
+  checkImportOffers,
+} from "../repo/unassigned-orders";
 import {
   scopeObservationLinks,
   accountHistoryPage,
@@ -1446,112 +1445,6 @@ async function loadProductRepairContextBranch(
   };
 }
 
-// A booking can predate its receipt. Keep these leads separate from
-// account membership, progress, order identity and authorized repair targets.
-async function unassignedBookings(
-  db: Database,
-  member: CaptureMember,
-  vendorId: VendorId,
-  window: AccountReconciliationRequest,
-  observed: readonly BrowserCommandObservation[],
-) {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      date: purchase.date,
-      // A single recorded expense can flag a duplicate even when the buyer
-      // has no visible tender. It says nothing about who paid.
-      expenseMinor: sql<string | null>`case when count(${expense.id}) = 1
-        and coalesce(${purchase.sourceCurrency}, 'USD') = 'USD'
-        then max(${expense.cost}) filter (where ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-          and ${expense.future} is false) end`,
-    })
-    .from(purchase)
-    .leftJoin(
-      expense,
-      and(eq(expense.purchaseId, purchase.id), notDeleted(expense)),
-    )
-    .where(
-      and(
-        eq(purchase.vendorId, vendorId),
-        memberOwnsPurchase(member),
-        isNull(purchase.vendorAccountId),
-        isNull(purchase.orderId),
-        isNotNull(purchase.date),
-        eq(purchase.lifecycleDisposition, "active"),
-        purchaseWindow(window),
-        notDeleted(purchase),
-      ),
-    )
-    .groupBy(purchase.id)
-    .orderBy(desc(purchase.date), asc(purchase.shortcode));
-  if (!rows.length) return [];
-  const ids = rows.map((row) => row.id);
-  const [amounts, parcels] = await Promise.all([
-    loadPurchaseFinancialAggregates(db, ids, {
-      tenderOwner: member.ledgerPartyId,
-    }),
-    repositoryQueries(db)
-      .select({
-        purchaseId: shipment.purchaseId,
-        number: shipment.trackingNumber,
-        extra: shipment.extraTrackingNumbers,
-      })
-      .from(shipment)
-      .where(
-        and(
-          inArray(shipment.purchaseId, ids),
-          eq(shipment.purpose, "incoming"),
-          notDeleted(shipment),
-        ),
-      ),
-  ]);
-  const matches = new Map<string, Set<string>>();
-  if (observed.length && parcels.length) {
-    const orders = observedParcelOrders(observed);
-    for (const parcel of parcels) {
-      if (!parcel.purchaseId) continue;
-      const numbers = [
-        parcel.number,
-        ...parcel.extra.map((item) => item.trackingNumber),
-      ];
-      for (const order of orders) {
-        if (!numbers.some((n) => n && quotesParcelNumber(order.text, n, n)))
-          continue;
-        const keys = matches.get(parcel.purchaseId) ?? new Set<string>();
-        keys.add(order.key);
-        matches.set(parcel.purchaseId, keys);
-      }
-    }
-  }
-  return rows.flatMap((row) => {
-    const amount = amounts.get(row.id);
-    const posted =
-      amount && !amount.brokenAllocation && amount.postedTransactionCount
-        ? amount.verifiedPostedTotal
-        : undefined;
-    const expenseUsd = Number(row.expenseMinor) / 100;
-    const lead =
-      posted && posted > 0
-        ? { postedUsd: posted }
-        : expenseUsd > 0
-          ? { expenseUsd }
-          : null;
-    if (!row.date || !lead) return [];
-    return [
-      {
-        purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
-        purchaseDate: String(row.date),
-        ...lead,
-        ...(matches.has(row.id) && {
-          parcelOrderIds: [...matches.get(row.id)!].sort(),
-        }),
-      },
-    ];
-  });
-}
-
 const ACCOUNT_CONTEXT_PAGE_SIZE = 25;
 type AccountSelection = z.infer<typeof repairContextSelection>;
 
@@ -1704,7 +1597,7 @@ async function loadAccountRepairContextBranch(
       ? input.reconciliation
       : undefined;
   const observedPages =
-    window && generation
+    !orderNumbers && !selection.afterPurchase && generation
       ? completedObservations(db, runId, generation)
       : Promise.resolve([]);
   const [
@@ -3807,30 +3700,14 @@ export async function saveBrowserRepairProposal(
     stagedEvidence,
     input.proposal.actions,
   );
-  const reviewMissing = input.proposal.findings.some((f) => f.missingOrder);
-  const [orders, leads] =
-    reviewMissing &&
-    loaded.input.targetKind === "vendor_account" &&
-    loaded.input.reconciliation
-      ? await Promise.all([
-          unassignedOrders(db, loaded.input, observedEvidence.observations),
-          unassignedBookings(
-            db,
-            loaded.member,
-            parseEntityId("vendor", loaded.input.vendorId),
-            loaded.input.reconciliation,
-            observedEvidence.observations,
-          ),
-        ])
-      : [[], []];
   const boundProposal = {
-    ...input.proposal,
-    findings: reviewOrderFindings(
-      input.proposal.findings,
+    ...(await checkImportOffers(
+      db,
+      loaded.member,
+      loaded.input,
+      input.proposal,
       observedEvidence.observations,
-      orders,
-      leads.flatMap((l) => l.parcelOrderIds ?? []),
-    ),
+    )),
     ...(Object.keys(stagedMediaDigests).length > 0
       ? { stagedMediaDigests }
       : { stagedMediaDigests: undefined }),
@@ -8050,9 +7927,24 @@ export async function readBrowserRunStatusForGrant(
         })
         .from(browserRepairProposal)
         .where(eq(browserRepairProposal.runId, row.id))
-        .orderBy(desc(browserRepairProposal.createdAt))
+        .orderBy(
+          desc(browserRepairProposal.createdAt),
+          desc(browserRepairProposal.id),
+        )
         .limit(1)
-        .then((rows) => rows[0] ?? null),
+        .then(async ([saved]) =>
+          saved
+            ? {
+                ...saved,
+                proposal: await reviewedProposal(
+                  db,
+                  row.id,
+                  saved.generation,
+                  saved.proposal,
+                ),
+              }
+            : null,
+        ),
       q
         .select({
           id: browserAgentCommand.id,
@@ -8226,14 +8118,7 @@ export async function readBrowserRunStatusForGrant(
           decisionSource: latestProposal.applyResult?.decisionSource ?? null,
           pendingReviewActionIds,
           actions: proposalActions,
-          findings: (
-            await reviewedFindings(
-              db,
-              row.id,
-              latestProposal.generation,
-              latestProposal.proposal.findings,
-            )
-          ).map((finding) => ({
+          findings: latestProposal.proposal.findings.map((finding) => ({
             id: finding.id,
             severity: finding.severity,
             title: finding.title,
