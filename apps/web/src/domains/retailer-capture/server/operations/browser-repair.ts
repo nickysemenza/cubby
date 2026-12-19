@@ -2326,6 +2326,7 @@ type RunObservedProductLink = {
 };
 
 type RunObservedPageEvidence = {
+  complete: boolean;
   productTitle: ReadonlySet<string> | null;
   finalProductUrl: string | null;
   productLinks: RunObservedProductLink[];
@@ -2489,6 +2490,7 @@ async function collectRunObservedEvidence(
         gtinSpans: extractDigitGroupSpans(lower),
       }));
     pages.push({
+      complete: !obs.truncated && !obs.challenge.detected,
       productTitle:
         obs.kind === "product" ? titleEvidenceTokenSet(obs.title) : null,
       finalProductUrl,
@@ -2563,6 +2565,9 @@ async function loadPartitionLookupMaps(
       action.existingProductShortcode
     ) {
       prodCodes.add(action.existingProductShortcode);
+    } else if (action.kind === "record_browser_evidence") {
+      for (const entry of action.productEvidence ?? [])
+        prodCodes.add(entry.productShortcode);
     }
   }
   if (
@@ -2758,6 +2763,25 @@ function uniquelyObservedProductUrl(
     }
   }
   return found;
+}
+
+// A saved locator can match future captures by either URL or SKU. Both
+// must belong to this variant on the same completed listing.
+function supportsProductLocator(
+  pages: readonly RunObservedPageEvidence[],
+  name: string | undefined,
+  entry: { url: string; sku?: string },
+) {
+  const url = verifiedPageUrl(entry.url);
+  if (!name || !url || !uniquelyObservedProductUrl(pages, [name], url))
+    return false;
+  return pages.some(
+    (page) =>
+      page.complete &&
+      page.finalProductUrl === url &&
+      (entry.sku === undefined ||
+        pageAssociatesIdentifierWithTitles(page, [name], "sku", entry.sku)),
+  );
 }
 
 async function isVerifiedUniqueProductMatch(
@@ -3076,6 +3100,18 @@ async function classifyActionAutoTier(
     action.kind === "record_browser_evidence" ||
     action.kind === "update_purchase_metadata"
   ) {
+    if (
+      action.kind === "record_browser_evidence" &&
+      action.productEvidence?.some(
+        (entry) =>
+          !supportsProductLocator(
+            observedEvidence.pages,
+            prodInfoByCode.get(entry.productShortcode)?.name,
+            entry,
+          ),
+      )
+    )
+      return 3;
     const url =
       action.kind === "record_browser_evidence"
         ? action.detailUrl
@@ -5736,23 +5772,37 @@ async function applyRecordBrowserEvidenceAction(
         )
       )
         continue;
-      const productUuid = await resolveLiveShortcode(
-        ctx.db,
-        ev.productShortcode,
-        "product",
-      );
-      if (!productUuid) continue;
+      const [current] = await repositoryQueries(ctx.db)
+        .select({ id: product.id, name: product.name })
+        .from(product)
+        .where(
+          and(eq(product.shortcode, ev.productShortcode), notDeleted(product)),
+        )
+        .for("share");
+      if (
+        ctx.decisionSource === "auto" &&
+        !supportsProductLocator(
+          ctx.observedEvidence?.pages ?? [],
+          current?.name,
+          ev,
+        )
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "The listing no longer identifies this Product.",
+        );
+      if (!current) continue;
       const normalizedUrl = verifiedPageUrl(parsed.toString());
       if (!normalizedUrl) continue;
       const inserted = await recordProductEvidence(ctx.db, ctx.member, {
         vendorId: ctx.vendorId,
-        productId: parseEntityId("product", productUuid),
+        productId: current.id,
         url: normalizedUrl,
         sku: ev.sku ?? null,
       });
       if (inserted) {
         writtenProductEvidence.push({
-          productId: productUuid,
+          productId: current.id,
           url: normalizedUrl,
           sku: ev.sku ?? null,
         });
