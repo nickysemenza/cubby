@@ -37,9 +37,10 @@ const approved = [
   third,
   ...Array.from({ length: 5 }, (_, i) => first + "-" + i),
 ];
-it.each(["challenge", "refusal", "complete", "full"])(
+it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
   "uses one Pi turn for independent listings and respects %s",
   async (mode) => {
+    const complete = ["complete", "exchange", "mismatch"].includes(mode);
     const faux = fauxProvider();
     const models = createModels();
     models.setProvider(faux.provider);
@@ -71,32 +72,40 @@ it.each(["challenge", "refusal", "complete", "full"])(
             finalUrl: url,
             origin: new URL(url).origin,
             title: "Listing " + visited.length,
-            kind:
-              mode === "complete"
-                ? url === third
-                  ? "order"
-                  : "order_list"
-                : "product",
-            ...(mode === "complete" && {
-              visibleOrders: [
-                { orderId: "SYN-FIRST", linkRef: "l0" },
-                { orderId: "SYN-LAST", linkRef: "l39" },
-              ],
-            }),
-            links:
-              mode === "complete"
-                ? Array.from({ length: 40 }, (_, index) => ({
-                    ref: "l" + index,
-                    kind: "other",
-                    label:
-                      index === 0
-                        ? "View receipt"
-                        : "Item " + index + " 🧶".repeat(75),
-                    href: index === 0 ? third : first + "/long-link-" + index,
-                  }))
+            kind: complete
+              ? url === third && mode === "complete"
+                ? "order"
+                : "order_list"
+              : "product",
+            headings:
+              complete && url === third
+                ? [mode === "mismatch" ? "Order #OTHER" : "Order #SYN-FIRST"]
                 : [],
+            ...(complete &&
+              url !== third && {
+                visibleOrders: [
+                  { orderId: "SYN-FIRST", linkRef: "l0" },
+                  { orderId: "SYN-LAST", linkRef: "l39" },
+                ],
+              }),
+            links: complete
+              ? Array.from({ length: 40 }, (_, index) => ({
+                  ref: "l" + index,
+                  kind: "other",
+                  label:
+                    index === 0
+                      ? "View receipt"
+                      : "Item " + index + " 🧶".repeat(75),
+                  href: index === 0 ? third : first + "/long-link-" + index,
+                }))
+              : [],
             images: [],
-            text: mode === "full" ? "X".repeat(7000) : "Synthetic".repeat(4000),
+            text:
+              url === third && complete
+                ? "Confirmed from order #SYN-OLD"
+                : mode === "full"
+                  ? "X".repeat(7000)
+                  : "Synthetic".repeat(4000),
             identifiers: {},
             challenge: { detected: mode === "challenge" && url === second },
           },
@@ -170,7 +179,7 @@ it.each(["challenge", "refusal", "complete", "full"])(
       expect(visited).toEqual(
         mode === "full"
           ? approved
-          : mode === "complete"
+          : complete
             ? [first, second, third]
             : [first, second],
       );
@@ -191,22 +200,24 @@ it.each(["challenge", "refusal", "complete", "full"])(
       const counts = () => projectBrowserLiveState(doc)?.savedOrders;
       // Both listings point to the same pair, including a link beyond
       // the model preview. Only one detail was opened.
-      const details = mode === "complete" ? { opened: 1, total: 2 } : undefined;
+      const details = complete
+        ? { opened: mode === "mismatch" ? 0 : 1, total: 2 }
+        : undefined;
       expect(counts()).toEqual({ loaded: 1, total: 1, storeDetails: details });
       doc.pageOrder = [...doc.pageOrder].reverse();
       expect(counts()?.storeDetails).toEqual(details);
       doc.pages = Object.fromEntries(
         Object.entries(doc.pages).map(([ref, page]) => [
           ref,
-          page.openedOrder ? { ...page, generation: "previous" } : page,
+          page.url === third ? { ...page, generation: "previous" } : page,
         ]),
       );
       expect(counts()?.storeDetails).toEqual(
         details && { opened: 0, total: 2 },
       );
-      expect(transcript.includes("View receipt")).toBe(mode === "complete");
-      expect(transcript.includes("omittedLinks")).toBe(mode === "complete");
-      expect(transcript.includes("SYN-FIRST")).toBe(mode === "complete");
+      expect(transcript.includes("View receipt")).toBe(complete);
+      expect(transcript.includes("omittedLinks")).toBe(complete);
+      expect(transcript.includes("SYN-FIRST")).toBe(complete);
       expect(transcript).not.toContain("SYN-LAST");
       expect(transcript).not.toContain("/long-link-");
       expect(transcript).toContain("Listing 1");
@@ -214,7 +225,7 @@ it.each(["challenge", "refusal", "complete", "full"])(
       expect(transcript).toContain(
         mode === "full"
           ? "Listing 8"
-          : mode === "complete"
+          : complete
             ? "Listing 3"
             : mode === "refusal"
               ? "Grant ended"

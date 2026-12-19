@@ -33,6 +33,7 @@ import {
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { fencedRecipeImagePort } from "~/domains/recipe/server/operations/recipe-import.server";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { wasm } from "~/lib/wasm";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -50,6 +51,7 @@ import {
   expense,
   financialTransactionAllocation,
   purchase,
+  shipment,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -957,6 +959,187 @@ describe("Browser Companion guards", () => {
         subject.startsWith("purchaseEvent:"),
       ),
     ).toEqual([]);
+  });
+
+  it("settles an eligible clip into an existing unowned empty Purchase and stays idempotent on replay", async () => {
+    const t = await setup();
+    const { db, shop, first: a } = t;
+    const orderId = "SYN-1501";
+    const charge = await a.charge(27, "2026-02-01", "Synthetic shop");
+
+    // Shipping notice arrives before the receipt: an empty, unowned Purchase
+    // with the order number at the same Vendor and its linked Shipment.
+    const initialPurchase = await insert(db, "purchase", {
+      vendorId: shop.id,
+      orderId,
+      vendorAccountId: null,
+      purchaserOverrideId: null,
+    });
+    const tracking = {
+      carrierId: null,
+      carrierName: "Synthetic carrier",
+      trackingNumber: "SYN-TRACK-1501",
+    };
+    const observedAt = "2026-02-02T12:00:00Z";
+    await recordShipmentEvidence(
+      db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: orderId,
+          capturedAt: observedAt,
+          content: "Synthetic pickup",
+        },
+        purchaseId: initialPurchase.shortcode,
+        shipments: [
+          {
+            ...tracking,
+            shipmentId: null,
+            sourceShipmentKey: orderId,
+            distinctPackageEvidence: null,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                ...tracking,
+                sourceEventKey: "scan",
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "instant", value: observedAt },
+                rawStatus: "Synthetic pickup",
+                location: null,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [initialShipment] = await repositoryQueries(db)
+      .select()
+      .from(shipment)
+      .where(eq(shipment.purchaseId, initialPurchase.id));
+    if (!initialShipment) throw Error("Missing initial shipment");
+    expect(initialPurchase.vendorAccountId).toBeNull();
+    expect(initialPurchase.purchaserOverrideId).toBeNull();
+    expect(initialShipment.purchaseId).toBe(initialPurchase.id);
+
+    const readSettledState = async () => ({
+      purchases: await repositoryQueries(db)
+        .select({
+          id: purchase.id,
+          shortcode: purchase.shortcode,
+          vendorId: purchase.vendorId,
+          vendorAccountId: purchase.vendorAccountId,
+          purchaserOverrideId: purchase.purchaserOverrideId,
+          orderId: purchase.orderId,
+          date: purchase.date,
+          statedTotal: purchase.statedTotal,
+        })
+        .from(purchase)
+        .where(and(eq(purchase.vendorId, shop.id), isNull(purchase.deletedAt))),
+      expenses: await repositoryQueries(db)
+        .select({
+          id: expense.id,
+          purchaseId: expense.purchaseId,
+          name: expense.name,
+          cost: expense.cost,
+          lineKind: expense.lineKind,
+          lineBasis: expense.lineBasis,
+          date: expense.date,
+        })
+        .from(expense)
+        .where(isNull(expense.deletedAt)),
+      allocations: await repositoryQueries(db)
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(isNull(financialTransactionAllocation.deletedAt)),
+      observations: (await observationsFor(db, orderId)).map((row) => ({
+        id: row.id,
+        purchaseId: row.purchaseId,
+        status: row.extraction.status,
+        held: "browserReviewHold" in row.extraction,
+      })),
+      shipments: await repositoryQueries(db)
+        .select({
+          id: shipment.id,
+          purchaseId: shipment.purchaseId,
+          trackingNumber: shipment.trackingNumber,
+        })
+        .from(shipment)
+        .where(isNull(shipment.deletedAt)),
+    });
+
+    const order = { orderId, total: "27.00" };
+    const firstClip = await clipOrder(t.endpoint, a, order);
+    expect(firstClip).toMatchObject({
+      reviewReasons: [],
+      entity: { kind: "purchase", shortcode: initialPurchase.shortcode },
+    });
+    expect(["itemized", "settled"]).toContain(firstClip.stage);
+
+    const afterFirstClip = await readSettledState();
+    expect(afterFirstClip).toEqual({
+      purchases: [
+        {
+          id: initialPurchase.id,
+          shortcode: initialPurchase.shortcode,
+          vendorId: shop.id,
+          vendorAccountId: a.account.id,
+          purchaserOverrideId: null,
+          orderId,
+          date: "2026-02-01",
+          statedTotal: 2700n,
+        },
+      ],
+      expenses: [
+        {
+          id: expect.any(String),
+          purchaseId: initialPurchase.id,
+          name: `Synthetic gadget ${orderId}`,
+          cost: 2700n,
+          lineKind: "principal",
+          lineBasis: "item_line",
+          date: "2026-02-01",
+        },
+      ],
+      allocations: [
+        {
+          transactionId: charge.id,
+          purchaseId: initialPurchase.id,
+          amountMinor: 2700n,
+        },
+      ],
+      observations: [
+        {
+          id: expect.any(String),
+          purchaseId: initialPurchase.id,
+          status: "ready",
+          held: false,
+        },
+      ],
+      shipments: [
+        {
+          id: initialShipment.id,
+          purchaseId: initialPurchase.id,
+          trackingNumber: "SYN-TRACK-1501",
+        },
+      ],
+    });
+
+    // Identical replay settles cleanly against the same Purchase with no duplicate rows.
+    const replayClip = await clipOrder(t.endpoint, a, order);
+    expect(replayClip).toMatchObject({
+      stage: firstClip.stage,
+      reviewReasons: [],
+      entity: { kind: "purchase", shortcode: initialPurchase.shortcode },
+    });
+    expect(await readSettledState()).toEqual(afterFirstClip);
   });
 
   it("keeps browser uploads out of generic attaches and stages each at its own key", async () => {
