@@ -647,7 +647,9 @@ export async function getMealNutrition(
   asOf?: Date,
 ): Promise<MealNutritionOut> {
   const clock = createIntakeClock(asOf);
-  const rows = await getMealNutritionRows(db, input, { membersOnly: true });
+  const rows = await getMealNutritionRows(db, input, {
+    membersOnly: !("mealId" in input),
+  });
   const hydrated = await hydrateMealNutritionRows(
     db,
     rows,
