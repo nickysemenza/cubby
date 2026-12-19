@@ -778,4 +778,73 @@ describe("joint expense spending allocation", () => {
       }),
     ]);
   });
+
+  it("falls back to an eligible Vendor default for standalone adjustment-only Purchases", async () => {
+    const { categories } = await fixture();
+    const singleCatVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: `Synthetic studio ${crypto.randomUUID()}`,
+      spendingProfile: "single_category",
+      defaultSpendingCategoryId: categories[0]!.id,
+    });
+    const mixedVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: `Synthetic megastore ${crypto.randomUUID()}`,
+      spendingProfile: "mixed_retail",
+      defaultSpendingCategoryId: categories[0]!.id,
+    });
+    const studioOrder = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: singleCatVendor.id,
+      date: "2026-09-20",
+    });
+    const mixedOrder = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: mixedVendor.id,
+      date: "2026-09-20",
+    });
+    const studioFee = await line("Synthetic late cancel fee", 20, "fee", {
+      purchaseId: studioOrder.id,
+    });
+    const mixedFee = await line("Synthetic mixed shipping fee", 7, "shipping", {
+      purchaseId: mixedOrder.id,
+    });
+
+    const live = await loadExpenseSpendingAllocations(ctx.db, [
+      studioFee.id,
+      mixedFee.id,
+    ]);
+    expect(live.get(studioFee.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: 20,
+        incomplete: false,
+      }),
+    ]);
+    expect(live.get(mixedFee.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: null,
+        amount: 7,
+        incomplete: true,
+      }),
+    ]);
+
+    // Prospective vendor drafts project onto standalone adjustment lines too.
+    const drafted = await loadExpenseSpendingAllocations(
+      ctx.db,
+      [studioFee.id],
+      {
+        vendors: [
+          {
+            id: singleCatVendor.id,
+            spendingProfile: "single_category",
+            defaultSpendingCategoryId: categories[1]!.id,
+          },
+        ],
+      },
+    );
+    expect(drafted.get(studioFee.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[1]!.id,
+        amount: 20,
+        incomplete: false,
+      }),
+    ]);
+  });
 });

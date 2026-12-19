@@ -76,10 +76,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       order: 2,
       onDelete: {
-        code: "block-transactions",
-        effect: "block",
+        code: "clear-transactions",
+        effect: "detach",
         description:
-          "Reclassify transactions before deleting their spending category.",
+          "Deleting a category clears the hidden legacy category link on bank transactions; transaction spending summaries derive from linked Expenses.",
       },
       onMerge: {
         code: "repoint-to-survivor",
