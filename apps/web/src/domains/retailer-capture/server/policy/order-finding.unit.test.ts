@@ -274,7 +274,7 @@ it("binds a printed calendar date to its own order label", () => {
 
 it("only compares parcels against complete, consistent order details", () => {
   expect(observedParcelOrders([history, detail])).toEqual([
-    { key: order.orderId, text: detail.text },
+    { key: order.orderId, text: detail.text, url: source },
   ]);
   expect(
     observedParcelOrders([

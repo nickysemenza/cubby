@@ -4534,6 +4534,43 @@ describe("non-agent host service authority", () => {
       (await read({ orderNumbers: ["70005"] })).unassignedOrders,
     ).toBeUndefined();
 
+    const label = "USPS #9400000000000000000001";
+    const fulfillment = Array(6)
+      .fill("Fulfilled October 6, 2026 " + label)
+      .join("\n");
+    for (const orderId of [
+      "70007",
+      "70008",
+      "70009",
+      "70010",
+      "70011",
+      "70012",
+      "70013",
+    ]) {
+      const saved = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        orderId,
+        date: orderId === "70009" ? "2026-09-30" : "2026-10-05",
+        purchaserOverrideId: orderId === "70008" ? other.id : party.id,
+      });
+      if (orderId === "70011")
+        await trackedBox(
+          saved.shortcode,
+          "9400000000000000000002",
+          "2026-10-06",
+        );
+      await detail(
+        orderId,
+        orderId === "70012"
+          ? label + "-2"
+          : orderId === "70013"
+            ? label.replace("USPS", "UPS")
+            : fulfillment,
+        orderId === "70010" ? crypto.randomUUID() : generation,
+      );
+    }
+
     // A model can overlook a booking. Preserve its finding for review
     // without offering another import. A prefix alone is not a match.
     const proposalId = crypto.randomUUID();
@@ -4564,7 +4601,16 @@ describe("non-agent host service authority", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     ]);
+    expect(findings?.[4]).toMatchObject({
+      severity: "gap",
+      sourceUrl: "https://store.example/orders/70007",
+      evidenceQuote: label,
+      title: expect.stringContaining("70007"),
+      detail: expect.stringContaining(label),
+    });
+    expect(stored?.proposal.actions).toEqual([]);
     expect(findings?.[3]?.detail).toContain(empty.shortcode);
     expect(findings?.[3]?.severity).toBe("warning");
     expect(stored?.proposal.summary).toContain("1 import offer remains");

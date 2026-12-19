@@ -32,6 +32,8 @@ export function memberOwnsPurchase(
         AND ${notDeleted("owner")})))`;
 }
 
+export const purchaseOrderKey = sql<string>`upper(regexp_replace(trim(${purchase.orderId}), '^#[[:space:]]*', ''))`;
+
 export function purchaseWindow(request?: AccountReconciliationRequest) {
   return and(
     request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
