@@ -2011,6 +2011,7 @@ async function allocateBankTransactionToPurchase(
     targetShortcode: string;
     actor: ActorContext;
     confirmsMerchant: boolean;
+    linkOnly?: boolean;
     acknowledgeSettlementConflicts?: boolean;
     shipmentProof?: {
       observationId: string;
@@ -2072,9 +2073,12 @@ async function allocateBankTransactionToPurchase(
         },
       },
     }),
-    dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
+    // Unlinking this payment cannot restore a dismissed question or proof tier.
+    input.linkOnly
+      ? undefined
+      : dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
   ]);
-  if (!shipmentProof)
+  if (!shipmentProof && !input.linkOnly)
     await promoteOrderProvenTransactions(tx, {
       purchaseId: targetPurchaseId,
       transactions: [ft],
@@ -6850,7 +6854,8 @@ async function reconcileBankTransactionTarget(
       targetPurchaseId: row.id,
       targetShortcode: row.shortcode,
       actor,
-      confirmsMerchant,
+      confirmsMerchant: directOnly ? false : confirmsMerchant,
+      linkOnly: directOnly,
       acknowledgeSettlementConflicts: samePurchaseIds.has(row.id),
     });
   };

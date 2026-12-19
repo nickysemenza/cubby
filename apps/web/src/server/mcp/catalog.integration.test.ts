@@ -1,4 +1,7 @@
-import { imageId as parseImageId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  imageId as parseImageId,
+} from "@cubby/schemas/identifiers";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { recordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
@@ -9,10 +12,12 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticMailImportRun } from "~/domains/purchase-import/server/service/gmail/execution.fixtures";
+import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/server/repo/financial-settlement-allocation";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
@@ -22,6 +27,8 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import {
   email,
+  needsYouQuestion,
+  financialTransaction,
   sourceOrderObservation,
   financialTransactionAllocation,
 } from "~/server/db/schema";
@@ -436,6 +443,7 @@ describe("MCP catalog", () => {
       accountId: account.id,
       kind: "purchase",
       status: "posted",
+      proofTier: "inferred",
       merchant: "Synthetic claims shop",
       amount: 400n,
       postedDate: "2026-09-02",
@@ -620,79 +628,161 @@ describe("MCP catalog", () => {
     }
   });
 
-  it.each(["allocate_settlement", "converge"])(
-    "links an exact posting through delegated finance.%s",
-    async (action) => {
-      const { call, source, posting, party, vendor, target, orderId } =
-        await liveMailClaim();
-      // A claimed receipt can settle only its own unique, independently matched posting.
-      const [receipt] = await getDb(ctx.db)
-        .select({ id: email.id })
-        .from(email)
-        .where(eq(email.messageId, source.messageId));
-      await getDb(ctx.db)
-        .insert(sourceOrderObservation)
-        .values({
-          id: crypto.randomUUID(),
-          vendorId: vendor.id,
-          orderKey: orderId,
-          purchaseId: target.id,
-          sourceKind: "mail_message",
-          sourceExternalKey: source.messageId,
-          ledgerPartyId: party.id,
-          emailId: receipt!.id,
-          checksum: source.checksum,
-          contentFingerprint: source.checksum,
-          productBindings: [],
-          factKeys: [],
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId,
-              merchant: vendor.name,
-              orderedAt: "2026-09-02",
-              currency: "USD",
-              printedGrandTotal: 4,
-              lines: [
-                { title: "Synthetic item", amount: 4, lineKind: "principal" },
-              ],
-              payments: [],
-            },
+  async function linkClaimedPosting(
+    action: "allocate_settlement" | "converge",
+  ) {
+    const { call, source, posting, party, vendor, target, orderId } =
+      await liveMailClaim();
+    // A claimed receipt can settle only its own unique, independently matched posting.
+    const [receipt] = await getDb(ctx.db)
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.messageId, source.messageId));
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        id: crypto.randomUUID(),
+        vendorId: vendor.id,
+        orderKey: orderId,
+        purchaseId: target.id,
+        sourceKind: "mail_message",
+        sourceExternalKey: source.messageId,
+        ledgerPartyId: party.id,
+        emailId: receipt!.id,
+        checksum: source.checksum,
+        contentFingerprint: source.checksum,
+        productBindings: [],
+        factKeys: [],
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId,
+            merchant: vendor.name,
+            orderedAt: "2026-09-02",
+            currency: "USD",
+            printedGrandTotal: 4,
+            lines: [
+              { title: "Synthetic item", amount: 4, lineKind: "principal" },
+            ],
+            payments: [],
           },
-        });
-      const rejected = await call("finance", "allocate_settlement", {
-        transactionId: posting.shortcode,
-        priorAllocations: [],
+        },
+      });
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `synthetic:categorization:${posting.id}`,
+      kind: "duplicate_or_conflict",
+      clusterKey: "synthetic",
+      prompt: "Which category should apply?",
+      primaryEntity: "financialTransaction",
+      primaryEntityId: posting.id,
+      primaryShortcode: posting.shortcode,
+      actions: [],
+    });
+    const rejected = await call("finance", "allocate_settlement", {
+      transactionId: posting.shortcode,
+      priorAllocations: [],
+      allocations: [
+        { purchaseId: target.shortcode, amount: 4, confirmsMerchant: true },
+      ],
+    });
+    expect(rejected._meta?.["cubby/error"]).toMatchObject({
+      reason: "MACHINERY_DECISION_NOT_OFFERED",
+    });
+    const allocation = { purchaseId: target.shortcode, amount: 4 };
+    const result = await call("finance", action, {
+      transactionId: posting.shortcode,
+      ...(action === "converge"
+        ? {}
+        : {
+            priorAllocations: [],
+            allocations: [{ ...allocation, confirmsMerchant: false }],
+          }),
+    });
+    expect(result.structuredContent).toMatchObject(
+      action === "converge"
+        ? { status: "applied", purchaseId: target.shortcode }
+        : { transactionId: posting.shortcode, allocations: [allocation] },
+    );
+    const readLinks = () =>
+      getDb(ctx.db)
+        .select({
+          id: financialTransactionAllocation.purchaseId,
+          confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+          amount: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          sql`${financialTransactionAllocation.transactionId} = ${posting.id} and ${financialTransactionAllocation.deletedAt} is null`,
+        );
+    expect(await readLinks()).toEqual([
+      { id: target.id, amount: 400n, confirmsMerchant: false },
+    ]);
+    const [unrelated] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(unrelated?.status).toBe("open");
+    const undo = {
+      transactionId: parseShortcodeFor(
+        "financialTransaction",
+        posting.shortcode,
+      ),
+      priorAllocations: [
+        {
+          purchaseId: parseShortcodeFor("purchase", target.shortcode),
+          amount: 4,
+          confirmsMerchant: false,
+        },
+      ],
+      allocations: [],
+    };
+    return { readLinks, undo, posting, vendor, party };
+  }
+
+  it("preserves the member’s replacement allocation on stale undo after delegated convergence", async () => {
+    const { readLinks, undo, vendor, party } =
+      await linkClaimedPosting("converge");
+    const replacement = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYN-REPLACEMENT",
+      date: "2026-09-02",
+      statedTotal: 400n,
+      purchaserOverrideId: party.id,
+    });
+    await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        ...undo,
         allocations: [
-          { purchaseId: target.shortcode, amount: 4, confirmsMerchant: true },
+          {
+            purchaseId: parseShortcodeFor("purchase", replacement.shortcode),
+            amount: 4,
+            confirmsMerchant: false,
+          },
         ],
-      });
-      expect(rejected._meta?.["cubby/error"]).toMatchObject({
-        reason: "MACHINERY_DECISION_NOT_OFFERED",
-      });
-      const allocation = { purchaseId: target.shortcode, amount: 4 };
-      const result = await call("finance", action, {
-        transactionId: posting.shortcode,
-        ...(action === "converge"
-          ? {}
-          : {
-              priorAllocations: [],
-              allocations: [{ ...allocation, confirmsMerchant: false }],
-            }),
-      });
-      expect(result.structuredContent).toMatchObject(
-        action === "converge"
-          ? { status: "applied", purchaseId: target.shortcode }
-          : { transactionId: posting.shortcode, allocations: [allocation] },
-      );
-      expect(
-        await getDb(ctx.db)
-          .select({ id: financialTransactionAllocation.purchaseId })
-          .from(financialTransactionAllocation)
-          .where(eq(financialTransactionAllocation.transactionId, posting.id)),
-      ).toEqual([{ id: target.id }]);
-    },
-  );
+      },
+      ctx.actor,
+    );
+    await expect(
+      applyFinancialSettlementAllocation(ctx.db, undo, ctx.actor),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(await readLinks()).toMatchObject([
+      { id: replacement.id, amount: 400n },
+    ]);
+  });
+
+  it("undoes a delegated settlement without changing the posting’s proof tier", async () => {
+    const { readLinks, undo, posting } = await linkClaimedPosting(
+      "allocate_settlement",
+    );
+    await applyFinancialSettlementAllocation(ctx.db, undo, ctx.actor);
+    expect(await readLinks()).toEqual([]);
+    const [after] = await getDb(ctx.db)
+      .select({ proofTier: financialTransaction.proofTier })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, posting.id));
+    expect(after?.proofTier).toEqual(posting.proofTier);
+  });
 
   it("publishes the same catalog to a member and a delegated coordinator", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
