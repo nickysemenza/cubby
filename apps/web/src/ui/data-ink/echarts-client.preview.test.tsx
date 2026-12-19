@@ -636,4 +636,197 @@ describe("EChartClient real ECharts browser lifecycle", () => {
       tracker.cleanup();
     }
   });
+
+  it("keeps every bar column painted after sweeping synchronized activeBucketIndex across buckets", async () => {
+    const tracker = captureWindowErrors();
+    try {
+      const count = 51;
+      const labels = Array.from({ length: count }, (_, i) => `M${i + 1}`);
+      const values = Array.from(
+        { length: count },
+        (_, i) => 7000 + ((i * 733) % 5000),
+      );
+      const option: EChartsCoreOption = {
+        animation: false,
+        backgroundColor: "transparent",
+        grid: { left: 56, right: 20, top: 10, bottom: 8, containLabel: false },
+        tooltip: {
+          trigger: "axis",
+          showContent: false,
+          axisPointer: {
+            type: "line",
+            snap: true,
+            lineStyle: {
+              color: "rgb(28, 36, 30)",
+              opacity: 0.4,
+              width: 1,
+              type: "solid",
+            },
+            label: {
+              show: true,
+              backgroundColor: "rgb(255, 255, 255)",
+              borderColor: "rgb(226, 230, 222)",
+              borderWidth: 1,
+              borderRadius: 3,
+              padding: [2, 5],
+              color: "rgb(28, 36, 30)",
+              fontSize: 10,
+            },
+          },
+        },
+        xAxis: {
+          type: "category",
+          data: labels,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          splitLine: { show: false },
+        },
+        yAxis: {
+          type: "value",
+          min: 0,
+          max: 15000,
+          splitNumber: 3,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: {
+            lineStyle: { color: "rgb(226, 230, 222)", width: 1, type: [2, 3] },
+          },
+        },
+        series: [
+          {
+            id: "s0",
+            name: "Steps",
+            type: "bar",
+            barMaxWidth: 28,
+            itemStyle: {
+              color: "rgb(39, 88, 173)",
+              borderColor: "rgb(255, 255, 255)",
+              borderWidth: 1,
+              opacity: 0.35,
+              borderRadius: [4, 4, 2, 2],
+            },
+            emphasis: {
+              focus: "self",
+              itemStyle: {
+                borderColor: "rgb(28, 36, 30)",
+                borderWidth: 1.5,
+              },
+            },
+            blur: {
+              itemStyle: { opacity: 0.28 },
+            },
+            data: values.map((v) => ({ value: v })),
+          },
+          {
+            id: "s0__trend",
+            name: "Steps (3m avg)",
+            type: "line",
+            silent: true,
+            smooth: 0.2,
+            showSymbol: false,
+            connectNulls: false,
+            z: 8,
+            lineStyle: { color: "rgb(39, 88, 173)", width: 2.25 },
+            itemStyle: { color: "rgb(39, 88, 173)" },
+            data: values,
+          },
+        ],
+      };
+
+      const renderAt = (activeBucketIndex: number | null) => (
+        <div style={{ width: 920, height: 112 }}>
+          <EChartClient
+            option={option}
+            ariaLabel="Synced steps lane"
+            deferOffscreen={false}
+            brushSelect={true}
+            activeBucketIndex={activeBucketIndex}
+          />
+        </div>
+      );
+
+      const view = render(renderAt(null));
+      const plot = await screen.findByRole("img", {
+        name: "Synced steps lane",
+      });
+      await waitFor(() => {
+        const canvas = plot.querySelector("canvas");
+        expect(canvas && hasPaintedPixels(canvas)).toBe(true);
+      });
+      const chart = getInstanceByDom(plot)!;
+
+      const missingColumns = () => {
+        const canvases = Array.from(plot.querySelectorAll("canvas"));
+        const dpr = canvases[0]!.width / chart.getWidth();
+        const missing: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const x = Math.round(
+            chart.convertToPixel({ xAxisIndex: 0 }, i) * dpr,
+          );
+          const yTop = Math.round(
+            chart.convertToPixel({ yAxisIndex: 0 }, values[i]! * 0.5) * dpr,
+          );
+          const yBot = Math.round(
+            chart.convertToPixel({ yAxisIndex: 0 }, values[i]! * 0.15) * dpr,
+          );
+          let hasBlue = false;
+          for (const canvas of canvases) {
+            const ctx = canvas.getContext("2d")!;
+            const { data } = ctx.getImageData(
+              Math.max(0, x - 1),
+              Math.min(yTop, yBot),
+              3,
+              Math.max(1, Math.abs(yBot - yTop)),
+            );
+            for (let p = 0; p < data.length; p += 4) {
+              if (data[p + 3]! > 20 && data[p + 2]! > 100) {
+                hasBlue = true;
+                break;
+              }
+            }
+            if (hasBlue) break;
+          }
+          if (!hasBlue) missing.push(i);
+        }
+        return missing;
+      };
+
+      await nextFrames(3);
+      expect(missingColumns()).toEqual([]);
+
+      // Sweep activeBucketIndex across the chart like hovering a sibling lane.
+      const worstMissing: Array<{ idx: number | null; missing: number[] }> = [];
+      for (const idx of [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        22,
+        23,
+        24,
+        30,
+        31,
+        32,
+        null,
+      ]) {
+        view.rerender(renderAt(idx));
+        await nextFrames(1);
+        const m = missingColumns();
+        if (m.length > 0) worstMissing.push({ idx, missing: m });
+      }
+
+      expect(worstMissing).toEqual([]);
+      expect(tracker.errors).toEqual([]);
+    } finally {
+      tracker.cleanup();
+    }
+  });
 });

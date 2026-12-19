@@ -174,7 +174,7 @@ describe("EChartClient rendering lifecycle", () => {
     });
   });
 
-  it("enables dirty-rect canvas rendering and avoids option replacement or reinit on cursor and pin", () => {
+  it("uses full-frame canvas rendering and avoids option replacement or reinit on cursor and pin", () => {
     const option = {
       xAxis: { type: "category", data: ["Jan", "Feb", "Mar"] },
       yAxis: { type: "value" },
@@ -194,7 +194,6 @@ describe("EChartClient rendering lifecycle", () => {
     expect(initCalls).toHaveLength(1);
     expect(initCalls[0]!.opts).toEqual({
       renderer: "canvas",
-      useDirtyRect: true,
     });
     const chart = instances[0]!;
     expect(chart.setOption).toHaveBeenCalledTimes(1);
@@ -519,7 +518,6 @@ describe("EChartClient rendering lifecycle", () => {
     expect(initCalls).toHaveLength(1);
     expect(initCalls[0]!.opts).toEqual({
       renderer: "svg",
-      useDirtyRect: false,
     });
     expect(instances[0]!.setOption).toHaveBeenCalledTimes(1);
   });

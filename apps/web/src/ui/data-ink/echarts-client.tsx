@@ -127,11 +127,6 @@ export interface EChartProps {
    * so table rows never allocate Canvas backing stores. Fixed per mount. */
   renderer?: "canvas" | "svg";
   /**
-   * Enable ZRender dirty-rectangle rendering for canvas charts (default true
-   * for `canvas`, ignored for `svg`). Fixed per mount.
-   */
-  useDirtyRect?: boolean;
-  /**
    * Defer initialization until the chart approaches the viewport and pause
    * option/resize updates while offscreen or in a hidden tab (default true).
    * Safely reactivates without reinitializing once visible again.
@@ -346,7 +341,6 @@ export default function EChartClient({
   ariaDescription,
   decal = false,
   renderer = "canvas",
-  useDirtyRect,
   deferOffscreen = true,
   onClick,
   onDataZoom,
@@ -367,7 +361,6 @@ export default function EChartClient({
   const reducedMotion = usePrefersReducedMotion();
   const documentHidden = useDocumentHidden();
   const descriptionId = useId();
-  const dirtyRect = useDirtyRect ?? renderer === "canvas";
 
   const supportsIO = typeof IntersectionObserver !== "undefined";
   const shouldObserve = deferOffscreen && supportsIO;
@@ -447,7 +440,7 @@ export default function EChartClient({
       cleanupChartRef.current?.();
       cleanupChartRef.current = null;
     };
-  }, [renderer, dirtyRect, sync, initChart, specialistLoader]);
+  }, [renderer, sync, initChart, specialistLoader]);
 
   // Structural option updates and on-demand specialist mounting:
   // - Keeps common Canvas charts synchronous on mount with zero reinit.
@@ -485,9 +478,10 @@ export default function EChartClient({
       cleanupChartRef.current = null;
 
       const loadedAtInit = snapshotLoadedSpecialists(specialistLoader);
+      // Keep ZRender dirty-rect mode off: in ECharts 6.1 it leaves erased
+      // vertical strips across bars, lines, and gridlines during synced scrubs.
       const chart = initChart(targetEl, undefined, {
         renderer,
-        useDirtyRect: dirtyRect,
       });
       instanceRef.current = chart;
       instanceSpecialistsRef.current = loadedAtInit;
@@ -731,7 +725,6 @@ export default function EChartClient({
     option,
     brushSelect,
     renderer,
-    dirtyRect,
     sync,
     tokens,
     reducedMotion,
