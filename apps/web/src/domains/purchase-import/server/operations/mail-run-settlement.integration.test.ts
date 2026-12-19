@@ -13,6 +13,7 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { publishImportReview } from "~/domains/run/server/repo/import-review-gaps";
@@ -95,6 +96,44 @@ describe("Mail import settlement", () => {
       ).toMatchObject({ runId: null, status: "pending" });
     },
   );
+
+  it("refreshes an already unsettled Email when its Run stops for review", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const mail = await retain(party.id, "synthetic-already-unsettled");
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      input: {
+        kind: "mail_research",
+        sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ agentSessionId: "synthetic-review-agent" })
+      .where(eq(run.id, runId));
+    const [row] = await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId, status: "unsettled" })
+      .where(eq(emailTable.orderMailId, mail.id))
+      .returning({ id: emailTable.id });
+    const outcome = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ latestOutcome: emailTable.latestOutcome })
+          .from(emailTable)
+          .where(eq(emailTable.id, row!.id))
+      )[0]?.latestOutcome;
+    await reconcileEmail(ctx.db, row!.id);
+    expect(await outcome()).toBe("importing");
+    await stopRunForReview(ctx.db, {
+      runId,
+      operationId: "review:stop",
+      kind: "other",
+      summary: "Synthetic review",
+    });
+    expect(await outcome()).toBe("failed");
+  });
 
   async function retain(partyId: LedgerPartyId, messageId: string) {
     return retainedMailFixture(ctx.db, {
