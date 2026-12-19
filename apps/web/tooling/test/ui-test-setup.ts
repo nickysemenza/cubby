@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, vi } from "vite-plus/test";
 import { toast } from "sonner";
 
+import { MEMBER_WRITE_COOKIE } from "~/lib/read-consistency";
 import { configureBrowserTestEnvironment } from "~/lib/test/browser-harness";
 
 import { installUiBrowserApis } from "./ui-browser-apis";
@@ -47,6 +48,11 @@ afterEach(() => {
     () => document.body.replaceChildren(),
     () => localStorage.clear(),
     () => sessionStorage.clear(),
+    // A previous test's write cookie blocks badge snapshot hydration even
+    // after clearing storage in this shared document.
+    () => {
+      document.cookie = `${MEMBER_WRITE_COOKIE}=; Path=/; Max-Age=0`;
+    },
     () => vi.unstubAllGlobals(),
     () => vi.unstubAllEnvs(),
     () => vi.clearAllMocks(),
