@@ -2,10 +2,27 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  runWhatLine,
+  type RunPhraseRow,
   runStateReason,
   sanitizeRunErrorText,
   type RunPhraseContext,
 } from "./run-phrases";
+
+describe("runWhatLine", () => {
+  it("distinguishes an investigation from automatic repair", () => {
+    const what = (mode: string) =>
+      runWhatLine(
+        fromPartial<RunPhraseRow>({
+          purpose: "purchase_repair",
+          input: { mode },
+        }),
+        fromPartial<RunPhraseContext>({}),
+      );
+    expect(what("investigate")).toContain("Nothing is applied automatically");
+    expect(what("repair")).toContain("applying reversible repairs");
+  });
+});
 
 describe("sanitizeRunErrorText", () => {
   it("strips raw Drizzle SQL dumps while preserving concise causes", () => {
