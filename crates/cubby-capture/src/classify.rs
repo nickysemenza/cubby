@@ -62,6 +62,9 @@ pub struct BundleLine {
 pub struct BundleOrderRow {
     pub order_id: String,
     pub detail_url: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub conflicting_detail: bool,
 }
 
 /// An order-number query parameter of the page URL.
@@ -961,6 +964,38 @@ fn page_identity(url: &Url) -> String {
     parts.join("&")
 }
 
+/// List classification keeps every card, including conflicts. Navigation
+/// requires a unique destination in both directions across the entire input.
+fn navigable_orders(rows: &[BundleOrderRow]) -> Vec<BundleOrderRow> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut destinations = HashMap::new();
+    let mut owners = HashMap::new();
+    let mut conflicts = HashSet::new();
+    for row in rows {
+        let key = normalize_order_key(&row.order_id);
+        let url = row.detail_url.as_str();
+        let previous = destinations.insert(key.clone(), url);
+        if row.conflicting_detail || previous.is_some_and(|old| old != url) {
+            conflicts.insert(key.clone());
+        }
+        if let Some(other) = owners.insert(url, key.clone())
+            && other != key
+        {
+            conflicts.insert(other);
+            conflicts.insert(key);
+        }
+    }
+    rows.iter()
+        .filter(|row| {
+            let key = normalize_order_key(&row.order_id);
+            !conflicts.contains(&key) && destinations.remove(&key).is_some()
+        })
+        .take(100)
+        .cloned()
+        .collect()
+}
+
 /// Whether order rows make the page an order list: two or more rows, or one
 /// row on a list path whose detail link leads elsewhere or that names no
 /// single strong order.
@@ -1066,11 +1101,10 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         }
     }
 
-    let visible_orders: Vec<BundleOrderRow> = bundle.order_rows.iter().take(100).cloned().collect();
     let page = Url::parse(&bundle.page_url).ok();
     // Only verified rows identify a list. Preserve competing IDs for Pi
     // instead of resolving conflicts from the page title or button copy.
-    let is_list = is_order_list(&visible_orders, page.as_ref(), strong.len());
+    let is_list = is_order_list(&bundle.order_rows, page.as_ref(), strong.len());
 
     // On a list every card names its own order; none of them is the page's.
     let strong_ids = if is_list { Vec::new() } else { strong };
@@ -1196,7 +1230,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
             Vec::new()
         },
         visible_orders: if kind == "order_list" {
-            visible_orders
+            navigable_orders(&bundle.order_rows)
         } else {
             Vec::new()
         },
@@ -1336,6 +1370,25 @@ mod tests {
                 PassiveDecision::Ignore { reason } if reason == "conflicting_order_ids"
             );
         }
+    }
+
+    #[test]
+    fn order_rows_require_unique_destinations_before_truncation() {
+        let mut rows = vec![
+            json!({"orderId":"SYN-1001","detailUrl":"https://shop.example/orders/a"}),
+            json!({"orderId":"SYN-1002","detailUrl":"https://shop.example/orders/b"}),
+            json!({"orderId":"SYN-1003","detailUrl":"https://shop.example/orders/c","conflictingDetail":true}),
+        ];
+        let safe = json!({"orderId":"SYN-1004","detailUrl":"https://shop.example/orders/d"});
+        rows.resize(101, safe);
+        rows.push(json!({"orderId":"#syn-1001","detailUrl":"https://shop.example/orders/b"}));
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl":"https://shop.example/orders",
+            "orderRows":rows
+        })));
+        assert_eq!(inspection.kind, "order_list");
+        assert_eq!(inspection.visible_orders.len(), 1);
+        assert_eq!(inspection.visible_orders[0].order_id, "SYN-1004");
     }
 
     #[test]

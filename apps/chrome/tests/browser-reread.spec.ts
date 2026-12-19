@@ -433,7 +433,12 @@ test("a repeated order must have one unambiguous destination in either direction
     await harness.serve(
       url,
       `<title>Order history</title><main><h1>Orders</h1>
+      <article>
+        <a href="/orders/445566">View order details</a>
+        <a href="/orders/778899">View order details</a>
+      </article>
       ${rows.map(([id, slug]) => `<article>Order #${id} <a href="/orders/${slug}">View order details</a></article>`).join("")}
+      <nav>${'<a href="/menu">Menu</a>'.repeat(2000)}</nav>
       <article>Order #SYN-1005
         <a href="/orders/e5">View order details</a>
         <a href="/orders/f6">View order details</a>
