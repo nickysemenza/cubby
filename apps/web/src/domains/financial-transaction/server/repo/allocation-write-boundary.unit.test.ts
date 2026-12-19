@@ -200,6 +200,7 @@ function findDirectAllocationMutationViolations(
     TABLE_MUTATING_HELPER_NAMES,
   );
   const entityLiteralAliases = new Set<string>();
+  const sqlTokenAliases = new Set<string>();
 
   const isTableMapExpr = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
@@ -304,14 +305,44 @@ function findDirectAllocationMutationViolations(
     return false;
   };
 
-  const isSqlRawAllocationExpr = (raw: unknown): boolean => {
+  const isAllocationSqlTokenExpr = (raw: unknown): boolean => {
+    if (isAllocationTableExpr(raw) || isAllocationEntityLiteral(raw)) {
+      return true;
+    }
     const expr = unwrapExpression(raw);
-    if (!expr || expr.type !== "CallExpression") return false;
-    const args = Array.isArray(expr.arguments) ? expr.arguments : [];
-    return args.some((arg) => {
-      const text = staticStringValue(arg);
-      return text !== null && /\bFinancialTransactionAllocation\b/iu.test(text);
-    });
+    if (!expr) return false;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      return sqlTokenAliases.has(expr.name);
+    }
+    const text = staticStringValue(expr);
+    if (text !== null && /\bFinancialTransactionAllocation\b/iu.test(text)) {
+      return true;
+    }
+    if (expr.type === "CallExpression") {
+      const args = Array.isArray(expr.arguments) ? expr.arguments : [];
+      return args.some((arg) => isAllocationSqlTokenExpr(arg));
+    }
+    if (expr.type === "TaggedTemplateExpression") {
+      return isAllocationSqlTokenExpr(expr.quasi);
+    }
+    if (expr.type === "TemplateLiteral") {
+      const quasis = Array.isArray(expr.quasis) ? expr.quasis : [];
+      const expressions = Array.isArray(expr.expressions)
+        ? expr.expressions
+        : [];
+      const hasRawName = quasis.some((quasi) => {
+        const val = (quasi as AstNode | undefined)?.value as
+          | { cooked?: string; raw?: string }
+          | undefined;
+        const part = val?.cooked ?? val?.raw ?? "";
+        return /\bFinancialTransactionAllocation\b/iu.test(part);
+      });
+      return (
+        hasRawName ||
+        expressions.some((subExpr) => isAllocationSqlTokenExpr(subExpr))
+      );
+    }
+    return false;
   };
 
   // Pass 1: collect import aliases (e.g. `financialTransactionAllocation as alloc`,
@@ -367,6 +398,8 @@ function findDirectAllocationMutationViolations(
       updated ||= addAlias(tableMutatingHelperAliases, name);
     if (isAllocationEntityLiteral(rhs))
       updated ||= addAlias(entityLiteralAliases, name);
+    if (isAllocationSqlTokenExpr(rhs))
+      updated ||= addAlias(sqlTokenAliases, name);
     return updated;
   };
 
@@ -536,11 +569,7 @@ function findDirectAllocationMutationViolations(
         rendered += val?.cooked ?? val?.raw ?? "";
         if (i < expressions.length) {
           const expr = expressions[i];
-          if (
-            isAllocationTableExpr(expr) ||
-            isAllocationEntityLiteral(expr) ||
-            isSqlRawAllocationExpr(expr)
-          ) {
+          if (isAllocationSqlTokenExpr(expr)) {
             rendered += '"FinancialTransactionAllocation"';
           } else {
             rendered += "__EXPR__";
@@ -645,11 +674,16 @@ describe("FinancialTransactionAllocation write boundary", () => {
       `import { createPurchaseEventRecord as createRec } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";\nawait createRec(db, "FinancialTransactionAllocation", row, actor);`,
       `const updateRec = updatePurchaseEventRecords;\nconst entity = "FinancialTransactionAllocation";\nawait updateRec(db, entity, changes, actor);`,
       `await pem.rejectPurchaseEventWhere(tx, "FinancialTransactionAllocation", where, actor);`,
-      // Interpolated Drizzle SQL templates
+      // Interpolated Drizzle SQL templates (direct, aliased, sql.identifier, sql.raw, getTableName)
       `await tx.execute(sql\`INSERT INTO \${financialTransactionAllocation} ("transactionId") VALUES (\${id})\`);`,
       `const alloc = financialTransactionAllocation;\nawait tx.execute(sql\`UPDATE \${alloc} SET "purchaseId" = \${id}\`);`,
       `await tx.execute(sql\`DELETE FROM \${schema.financialTransactionAllocation} WHERE id = \${id}\`);`,
       `await tx.execute(sql\`UPDATE \${purchaseEventTables.FinancialTransactionAllocation.table} SET "purchaseId" = \${id}\`);`,
+      `const ident = sql.identifier("FinancialTransactionAllocation");\nawait tx.execute(sql\`DELETE FROM \${ident} WHERE id = \${id}\`);`,
+      `await tx.execute(sql\`UPDATE \${sql.identifier(getTableName(financialTransactionAllocation))} SET "purchaseId" = \${id}\`);`,
+      `import { getTableName as tblName, sql as rawSql } from "drizzle-orm";\nconst name = tblName(financialTransactionAllocation);\nconst ident = rawSql.identifier(name);\nawait tx.execute(rawSql\`DELETE FROM \${ident} WHERE id = \${id}\`);`,
+      `const rawTable = sql.raw('public."FinancialTransactionAllocation"');\nawait tx.execute(sql\`INSERT INTO \${rawTable} ("transactionId") VALUES (\${id})\`);`,
+      `const tbl = sql\`"FinancialTransactionAllocation"\`;\nawait tx.execute(sql\`DELETE FROM \${tbl} WHERE id = \${id}\`);`,
       // Raw & schema-qualified SQL DML
       `await tx.execute(sql\`UPDATE "FinancialTransactionAllocation" SET "purchaseId" = \${id}\`);`,
       `await tx.execute(sql\`DELETE FROM "FinancialTransactionAllocation" WHERE id = \${id}\`);`,
