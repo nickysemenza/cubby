@@ -1566,6 +1566,13 @@ it("retains verified links and disambiguating context in compact browser preview
         height: 600,
         stagedMediaKey: "IMG-AAAA",
       },
+      {
+        ref: "i2",
+        src: "https://shop.example/images/syn-cup.jpg",
+        alt: "Synthetic cup",
+        width: 320,
+        height: 240,
+      },
     ],
     links: [
       {
@@ -1661,9 +1668,10 @@ it("retains verified links and disambiguating context in compact browser preview
     visibleOrders?: Array<{ orderId: string; linkRef: string }>;
     pageRef: string;
     truncated: boolean;
-    images: Array<{ ref: string; stagedMediaKey: string | null }>;
+    images: Array<{ ref: string; stagedMediaKey?: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
   };
+  expect(preview.images).toHaveLength(2);
   expect(preview.visibleOrders).toEqual([
     { orderId: "SYN-1001", linkRef: "l1" },
     { orderId: "SYN-1003", linkRef: "l3" },
@@ -1672,7 +1680,8 @@ it("retains verified links and disambiguating context in compact browser preview
     pageRef: "p1",
     truncated: true,
     images: [
-      expect.objectContaining({ ref: "i1", stagedMediaKey: "IMG-AAAA" }),
+      { ref: "i1", stagedMediaKey: "IMG-AAAA", alt: "Synthetic kettle" },
+      { ref: "i2", alt: "Synthetic cup", width: 320, height: 240 },
     ],
     links: [
       expect.objectContaining({ ref: "l1", label: "View order" }),
@@ -1688,6 +1697,7 @@ it("retains verified links and disambiguating context in compact browser preview
       }),
     ],
   });
+  expect(preview.images[1]).not.toHaveProperty("src");
   expect(preview.links[0]).not.toHaveProperty("precedingText");
 
   const viewOrderLink = preview.links.find(

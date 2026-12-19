@@ -499,9 +499,16 @@ function summarizeObservationForModel(
     const structured = { ...full, text: listing.text, truncated: true };
     if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
   }
+  // Prefer image labels and dimensions when they fit alongside all the
+  // navigation evidence already selected for the compact read.
+  const withImages = <T extends typeof preview>(value: T) => {
+    const detailed = { ...value, images: full.images };
+    return bytes(detailed) <= PAGE_PREVIEW_BYTES ? detailed : value;
+  };
   for (const candidate of [listing, preview]) {
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
-    if (!full.links.length || obs.challenge.detected) return candidate;
+    if (obs.challenge.detected) return candidate;
+    if (!full.links.length) return withImages(candidate);
     // Keep the existing evidence first. A follow only needs the reference.
     // Reserve the largest possible omission count and never clip a label.
     const links: JsonValue[] = [];
@@ -533,12 +540,12 @@ function summarizeObservationForModel(
       remaining -= size;
     }
     const omittedLinks = full.links.length - links.length;
-    return {
+    return withImages({
       ...candidate,
       links,
       ...(visibleOrders.length ? { visibleOrders } : {}),
       ...(omittedLinks ? { omittedLinks } : {}),
-    };
+    });
   }
   return {
     pageRef,
