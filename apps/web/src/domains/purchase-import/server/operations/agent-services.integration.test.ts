@@ -28,7 +28,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -97,6 +97,7 @@ import {
 } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  device as deviceTable,
   email as emailTable,
   expense,
   sourceOrderObservation,
@@ -7814,4 +7815,303 @@ describe("non-agent host service authority", () => {
       }
     }
   }, 60_000);
+
+  it.each(["untouched", "edited", "device"] as const)(
+    "isolates ambiguous Vendor brands and undoes only untouched Products (%s)",
+    async (later) => {
+      const edited = later === "edited";
+      const { party, owned } = await services();
+      const db = getDb(ctx.db);
+      const member = {
+        ...party,
+        shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+      };
+
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Supply Store",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: seller.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: account.id,
+        date: "2026-10-02",
+        orderId: "SYN-BRAND-1",
+      });
+
+      const ambiguousBrand = "Synthetic Twin Brand";
+      await insertWithShortcode(ctx.db, "vendor", {
+        name: ambiguousBrand,
+      });
+      await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Alias Maker",
+        aliases: [ambiguousBrand],
+      });
+      const clearBrand = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Clear Brand",
+      });
+
+      const line = (
+        name: string,
+        productId: typeof product.$inferSelect.id | null = null,
+      ) =>
+        insertWithShortcode(ctx.db, "expense", {
+          name,
+          purchaseId: order.id,
+          productId,
+          productQuantity: productId ? 1 : null,
+          lineKind: "principal",
+          cost: 1200n,
+          date: "2026-10-02",
+          costType: "materials",
+          trade: "other",
+        });
+      const items: {
+        id: typeof product.$inferSelect.id;
+        shortcode: typeof product.$inferSelect.shortcode;
+        name: string;
+      }[] = [];
+      for (const name of [
+        "Synthetic Mug",
+        "Synthetic Plate",
+        "Synthetic Bowl",
+        "Synthetic Spoon",
+      ]) {
+        const item = await insertWithShortcode(ctx.db, "product", {
+          name,
+          notes: "Original",
+        });
+        await line(name, item.id);
+        items.push(item);
+      }
+      const kettle = await line("Synthetic Kettle");
+      const teapot = await line("Synthetic Teapot");
+
+      const newBrand = "Synthetic Unused Brand";
+      const sku = "KETTLE-42";
+      if (edited) {
+        const source = "vendor-" + seller.id;
+        await db
+          .insert(externalSource)
+          .values({ slug: source, label: "Synthetic issuer" });
+      }
+
+      const generation = crypto.randomUUID();
+      const target: PurchaseRepairRunInput = {
+        kind: "purchase_repair",
+        mode: "repair",
+        purchaseId: order.id,
+        purchaseShortcode: order.shortcode,
+        initialUrl: null,
+        allowedOrigins: [],
+      };
+      await db
+        .update(run)
+        .set({
+          purpose: "purchase_repair",
+          dispatchEventId: generation,
+          input: target,
+        })
+        .where(eq(run.id, owned.id));
+
+      const proposalId = crypto.randomUUID();
+      const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "brand-ambiguity",
+        proposal: {
+          summary: "Update Product brands and create unlinked Products",
+          findings: [],
+          actions: [
+            ...items.map((item, i) => ({
+              id: item.shortcode,
+              kind: "update_product_metadata" as const,
+              label: item.name,
+              rationale: "Brand printed on the listing",
+              productShortcode: item.shortcode,
+              brand:
+                i === 0
+                  ? ambiguousBrand
+                  : i === 1
+                    ? undefined
+                    : i === 2
+                      ? clearBrand.name
+                      : newBrand,
+              notes: "Listing checked",
+            })),
+            ...[kettle, teapot].map((item, i) => ({
+              id: item.shortcode,
+              kind: "link_expense_product" as const,
+              label: item.name,
+              rationale: "Brand printed on the listing",
+              expenseShortcode: item.shortcode,
+              createProduct: {
+                name: item.name,
+                ...(i === 0 && edited
+                  ? { brand: newBrand, sku }
+                  : { brand: i === 0 ? ambiguousBrand : clearBrand.name }),
+              },
+            })),
+          ],
+        },
+      });
+      expect(saved.applyResult).toMatchObject({
+        appliedCount: 2,
+        failedCount: 0,
+      });
+      const approvedActionIds = [
+        items[0]!.shortcode,
+        kettle.shortcode,
+        teapot.shortcode,
+      ];
+      expect(saved.pendingReviewActionIds).toEqual([
+        items[0]!.shortcode,
+        items[3]!.shortcode,
+        kettle.shortcode,
+        teapot.shortcode,
+      ]);
+      // Approve the ambiguous claim to exercise the writer's independent check.
+      // Leave the unfamiliar brand unselected: undo does not own a new Vendor.
+      // The offline coordinator reports a failed wake after saving the decision.
+      await expect(
+        decideBrowserRepairProposal(
+          ctx.db,
+          ctx.actor,
+          member,
+          owned.shortcode,
+          {
+            proposalId,
+            decision: "approved",
+            approvedActionIds,
+          },
+        ),
+      ).rejects.toThrow(/decision was saved/);
+      const apply = () =>
+        applyBrowserRepairProposal(ctx.db, owned.id, {
+          generation,
+          proposalId,
+          operationId: "apply-brand-ambiguity",
+        });
+      const applied = await apply();
+      expect(applied.status).toBe("partially_applied");
+      expect(applied.summary).toMatchObject({
+        appliedCount: 3,
+        failedCount: 2,
+      });
+      for (const actionId of [items[0]!.shortcode, kettle.shortcode]) {
+        expect(
+          applied.summary.outcomes.find((o) => o.actionId === actionId),
+        ).toMatchObject({
+          status: "failed",
+          detail: expect.stringMatching(
+            edited && actionId === kettle.shortcode
+              ? /incompatible source ownership/
+              : /ambiguous/i,
+          ),
+        });
+      }
+      expect(await apply()).toEqual(applied);
+      async function metadata() {
+        return db
+          .select({ brandId: product.brandId, notes: product.notes })
+          .from(product)
+          .where(
+            inArray(
+              product.id,
+              items.map((item) => item.id),
+            ),
+          )
+          .orderBy(product.name);
+      }
+      const changed = {
+        brandId: clearBrand.id,
+        notes: "Original\n\nListing checked",
+      };
+      const original = { brandId: null, notes: "Original" };
+      expect(await metadata()).toEqual([
+        changed,
+        original,
+        { ...changed, brandId: null },
+        original,
+      ]);
+      expect(
+        await db
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.name, kettle.name)),
+      ).toEqual([]);
+      expect(
+        await db
+          .select({ name: product.name, brandId: product.brandId })
+          .from(expense)
+          .leftJoin(product, eq(product.id, expense.productId))
+          .where(inArray(expense.id, [kettle.id, teapot.id]))
+          .orderBy(expense.name),
+      ).toEqual([
+        { name: null, brandId: null },
+        { name: teapot.name, brandId: clearBrand.id },
+      ]);
+      // A refused SKU must not leave the newly resolved Brand behind.
+      expect(
+        await db
+          .select({ id: vendorTable.id })
+          .from(vendorTable)
+          .where(eq(vendorTable.name, newBrand)),
+      ).toEqual([]);
+      if (edited) {
+        await db
+          .update(product)
+          .set({ notes: "Later edit", updatedAt: new Date(Date.now() + 1000) })
+          .where(eq(product.name, teapot.name));
+      }
+      const [linked] = await db
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.name, teapot.name));
+      if (later === "device") {
+        await insertWithShortcode(ctx.db, "device", {
+          name: "Synthetic device",
+          platform: "ios",
+          ledgerPartyId: party.id,
+          productId: linked!.id,
+        });
+      }
+      const undone = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undone).toMatchObject({
+        undoneCount: 3,
+        failedCount: 0,
+      });
+      expect(await metadata()).toEqual([
+        original,
+        original,
+        original,
+        original,
+      ]);
+      expect(
+        await db
+          .select({ productId: expense.productId })
+          .from(expense)
+          .where(eq(expense.id, teapot.id)),
+      ).toEqual([{ productId: null }]);
+      const [created] = await db
+        .select({ deletedAt: product.deletedAt })
+        .from(product)
+        .where(eq(product.name, teapot.name));
+      expect(created).toBeDefined();
+      expect(created?.deletedAt === null).toBe(later !== "untouched");
+      const devices = await db
+        .select({ id: deviceTable.id })
+        .from(deviceTable)
+        .where(eq(deviceTable.productId, linked!.id));
+      expect(devices).toHaveLength(later === "device" ? 1 : 0);
+    },
+  );
 });
