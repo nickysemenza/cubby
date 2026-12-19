@@ -194,7 +194,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      the order itself actually shows a refund, cancellation, or return.
    - Before proposing \`createProduct\` on any \`link_expense_product\` action,
      call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` directly or in Code Mode with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`.
-     Batch up to 20 receipt titles with optional brand and SKU. Check collisions before creating a Product.
+     Batch up to 20 receipt titles with optional brand. Supply the seller's printed SKU or item number in \`sku\`. Review all external_id candidates before creating a Product. A null skuCollision can mean several Products share the code.
 6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
    - Safe reversible Tier 1–2 actions (verified order URLs, missing Clef-verified
