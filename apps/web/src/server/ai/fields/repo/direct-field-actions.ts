@@ -12,6 +12,10 @@ import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  deferPurchaseVendorOrderIdentity,
+  purchasePatchTouchesOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
@@ -233,6 +237,17 @@ export async function applyDirectFieldAuthorityAction(
         .update(table)
         .set({ [input.field]: prior })
         .where(eq(table.id, recordId));
+      if (
+        input.entity === "purchase" &&
+        purchasePatchTouchesOrderIdentity({ [input.field]: prior })
+      ) {
+        await deferPurchaseVendorOrderIdentity(tx, [
+          {
+            purchaseId: recordId,
+            baseline: { kind: "update", before: null },
+          },
+        ]);
+      }
       if (isAuditableEntity(input.entity))
         await logAuditEntry(tx, actor, {
           entityKind: input.entity,

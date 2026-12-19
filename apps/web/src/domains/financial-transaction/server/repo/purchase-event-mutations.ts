@@ -22,6 +22,14 @@ import type {
   PurchaseEventTable,
 } from "~/domains/financial-transaction/server/repo/purchase-event-records";
 import { purchaseEventTables as purchaseEventTablesImported } from "~/domains/financial-transaction/server/repo/purchase-event-records";
+import {
+  deferPurchaseVendorOrderIdentity,
+  insertPurchaseWithIdentity,
+  patchPurchaseRowsWithOrderIdentity,
+  purchasePatchTouchesOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
+  type PurchaseOrderIdentitySnapshot,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -210,7 +218,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       >[];
       for (const raw of purchaseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
-          insertPayloadWithIdentity(innerTx, purchase, "purchase", {
+          insertPurchaseWithIdentity(innerTx, {
             shortcode: generateShortcode("purchase"),
             ...raw,
           }),
@@ -360,18 +368,15 @@ function assertValidMoneyPatchValues(
 }
 
 async function updateSinglePurchaseEventRow<K extends PurchaseEventTable>(
+  tx: Database,
   q: ReturnType<typeof repositoryQueries>,
   entity: K,
   id: string,
   values: Record<string, unknown>,
 ): Promise<InferSelectModel<Table<K>> | undefined> {
   if (entity === "purchase") {
-    // SAFETY: `entity === "purchase"` narrows `values` to `Purchase` insert columns and returns a `Purchase` row.
-    const [row] = await q
-      .update(purchase)
-      .set(values as Partial<typeof purchase.$inferInsert>)
-      .where(eq(purchase.id, parseEntityId("purchase", id)))
-      .returning();
+    const row = await updatePurchaseRowWithOrderIdentity(tx, id, values);
+    // SAFETY: `entity === "purchase"` narrows the returned row to `InferSelectModel<Table<K>>`.
     return row as InferSelectModel<Table<K>> | undefined;
   }
   if (entity === "expense") {
@@ -595,12 +600,15 @@ export async function updatePurchaseEventRecordsReturning<
           const single = group[0]!;
           assertValidMoneyPatchValues(columns, single.values);
           const updated = await updateSinglePurchaseEventRow(
+            tx,
             q,
             entity,
             single.id,
             single.values,
           );
           if (updated) rowById.set(single.id, updated);
+        } else if (entity === "purchase") {
+          await patchPurchaseRowsWithOrderIdentity(tx, group);
         } else {
           await q.execute(moneyPatchSql(table, group));
         }
@@ -688,6 +696,14 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       .where(where);
     if (!rows.length) return [];
 
+    const authored = entries.filter(
+      ([field]) => !target.columns.includes(field),
+    );
+    const authoredTouchesPurchaseIdentity =
+      entity === "purchase" &&
+      authored.length > 0 &&
+      purchasePatchTouchesOrderIdentity(Object.fromEntries(authored));
+
     await updatePurchaseEventRecords(
       tx,
       entity,
@@ -702,10 +718,33 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       options,
     );
 
-    const authored = entries.filter(
-      ([field]) => !target.columns.includes(field),
-    );
     if (authored.length) {
+      const purchaseBeforeAuthored = authoredTouchesPurchaseIdentity
+        ? new Map<string, PurchaseOrderIdentitySnapshot>(
+            (
+              await repositoryQueries(tx)
+                .select({
+                  id: purchase.id,
+                  vendorId: purchase.vendorId,
+                  orderId: purchase.orderId,
+                  deletedAt: purchase.deletedAt,
+                })
+                .from(purchase)
+                .where(
+                  sql`${purchase.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
+                )
+                .orderBy(purchase.id)
+                .for("no key update")
+            ).map((row) => [
+              row.id,
+              {
+                vendorId: row.vendorId,
+                orderId: row.orderId,
+                deletedAt: row.deletedAt,
+              },
+            ]),
+          )
+        : undefined;
       await unwrapDb(tx).execute(
         sql`UPDATE ${table} SET ${sql.join(
           authored.map(
@@ -715,6 +754,18 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
           sql`, `,
         )} WHERE ${table.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
       );
+      if (authoredTouchesPurchaseIdentity) {
+        await deferPurchaseVendorOrderIdentity(
+          tx,
+          rows.map((row) => ({
+            purchaseId: row.id,
+            baseline: {
+              kind: "update",
+              before: purchaseBeforeAuthored?.get(row.id) ?? null,
+            },
+          })),
+        );
+      }
     }
 
     // SAFETY: these are the table's typed rows, with its column decoding intact.

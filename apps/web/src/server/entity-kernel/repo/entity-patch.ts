@@ -41,6 +41,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock, isMoneyEntity } from "~/server/db/money-lock";
+import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -131,6 +132,24 @@ export async function patchEntityRows<T extends PatchTable>(
     // SAFETY: RETURNING projects the same table columns and non-null id as
     // the pre-update query.
     let rows = updated as (InferSelectModel<T> & { id: string })[];
+    if (writesColumns && definition.entity === "purchase" && rows.length > 0) {
+      const {
+        deferPurchaseVendorOrderIdentity,
+        purchasePatchTouchesOrderIdentity,
+      } = await loadPurchaseOrderIdentityGuard();
+      if (purchasePatchTouchesOrderIdentity(values)) {
+        // `before` in `patchEntityRows` was read before `acquireMoneyLock`
+        // without a row lock; omit `before` so validation is never skipped on a
+        // potentially stale snapshot.
+        await deferPurchaseVendorOrderIdentity(
+          tx,
+          rows.map((row) => ({
+            purchaseId: row.id,
+            baseline: { kind: "update", before: null },
+          })),
+        );
+      }
+    }
     const written = new Set(rows.map((row) => row.id));
     await logAuditEntries(
       tx,
@@ -249,11 +268,51 @@ export async function bulkPatchEntities<
     await spec.validate?.(tx, before, values);
     // SAFETY: `values` is a partial row of `table`, defined values only.
     const set = authored as PgUpdateSetSource<T>;
-    if (Object.keys(authored).length)
+    if (Object.keys(authored).length) {
       await tx
         .update(table)
         .set(set)
         .where(and(inArray(table.id, ids), notDeleted(table)));
+      if (spec.entity === "purchase") {
+        const {
+          deferPurchaseVendorOrderIdentity,
+          purchasePatchTouchesOrderIdentity,
+        } = await loadPurchaseOrderIdentityGuard();
+        if (purchasePatchTouchesOrderIdentity(authored)) {
+          const beforeById = new Map(
+            before.map((row) => [row.id, row as Record<string, unknown>]),
+          );
+          await deferPurchaseVendorOrderIdentity(
+            tx,
+            ids.map((purchaseId) => {
+              const prev = beforeById.get(purchaseId);
+              return {
+                purchaseId,
+                baseline: {
+                  kind: "update",
+                  before: prev
+                    ? {
+                        vendorId:
+                          typeof prev.vendorId === "string"
+                            ? prev.vendorId
+                            : null,
+                        orderId:
+                          typeof prev.orderId === "string"
+                            ? prev.orderId
+                            : null,
+                        deletedAt:
+                          prev.deletedAt instanceof Date
+                            ? prev.deletedAt
+                            : null,
+                      }
+                    : null,
+                },
+              };
+            }),
+          );
+        }
+      }
+    }
     const fields = Object.keys(getTableColumns(table)).filter(
       (key): key is Extract<keyof BulkRow<T>, string> =>
         Object.hasOwn(authored, key),

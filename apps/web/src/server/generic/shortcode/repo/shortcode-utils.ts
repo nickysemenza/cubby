@@ -38,6 +38,7 @@ import type {
 } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { repositorySavepoint } from "~/server/db/repository-access.boundary";
+import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
 import {
   insertEntityIdentities,
   insertPayloadsWithIdentities,
@@ -278,9 +279,26 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
       try {
         // Standalone writes also need a transaction: a rejected payload must
         // release its identity. Nested transactions isolate retries in savepoints.
-        const created = await repositorySavepoint(db, (tx) =>
-          insertPayloadsWithIdentities(tx, table, entity, rows),
-        );
+        const created = await repositorySavepoint(db, async (tx) => {
+          const inserted = await insertPayloadsWithIdentities(
+            tx,
+            table,
+            entity,
+            rows,
+          );
+          if (entity === "purchase" && inserted.length > 0) {
+            const { deferPurchaseVendorOrderIdentity } =
+              await loadPurchaseOrderIdentityGuard();
+            await deferPurchaseVendorOrderIdentity(
+              tx,
+              inserted.map((row) => ({
+                purchaseId: String(row.id),
+                baseline: { kind: "insert" },
+              })),
+            );
+          }
+          return inserted;
+        });
         // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
         // rows remain correlated with the same generic entity T.
         return (created as InferSelectModel<ShortcodeTableFor<T>>[]).map(
@@ -381,6 +399,17 @@ export class EntityInsertLayer {
       .returning(getTableColumns(table));
     // SAFETY: the insert used SHORTCODE_TABLE[entity] and returned every column.
     const stored = created as InferSelectModel<ShortcodeTableFor<T>>[];
+    if (entity === "purchase" && stored.length > 0) {
+      const { deferPurchaseVendorOrderIdentity } =
+        await loadPurchaseOrderIdentityGuard();
+      await deferPurchaseVendorOrderIdentity(
+        this.tx,
+        stored.map((row) => ({
+          purchaseId: String(row.id),
+          baseline: { kind: "insert" },
+        })),
+      );
+    }
     return stored.map((row) => parseShortcodeRow(entity, row));
   }
 
