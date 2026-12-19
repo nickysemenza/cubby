@@ -448,8 +448,12 @@ export function runServicesFor(
       scope: Awaited<ReturnType<typeof requireAgentScope>>,
     ) => Promise<T>,
   ): Promise<T> =>
-    withDatabase(async (db, service, operation) => {
-      const scope = await requireAgentScope(db, service);
+    withHostDatabase(env, ctx, async (db, service, operation) => {
+      // Retry only the reads before the effect. Recheck ownership on every attempt.
+      const scope = await retryTransientHostRead(async () => {
+        await fence?.(db);
+        return requireAgentScope(db, service);
+      });
       return fn(db, service, operation, scope);
     });
   const withBrowserDatabase = <T>(
