@@ -21,7 +21,7 @@ import { vendorIdentityMatches } from "~/domains/vendor/server/repo/vendor";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { entityExternalId, shopOrder } from "~/server/db/schema";
+import { entityExternalId, purchase, shopOrder } from "~/server/db/schema";
 import {
   isoText,
   operatorRows,
@@ -79,6 +79,7 @@ const orderRow = z.object({
   sellerDomain: z.string().nullable(),
   myshopifyDomain: z.string().nullable(),
   hasFinancialChecksum: z.boolean(),
+  hasLinkedPurchase: z.boolean(),
   purchase: z.string().nullable(),
   purchaseOrderId: z.string().nullable(),
   lastSyncedAt: z.string().nullable(),
@@ -100,16 +101,51 @@ async function shopGates() {
   }
 }
 
+function purchaseIdentityRow(
+  order: z.infer<typeof orderRow>,
+  lines: ReportRecordRow["lines"],
+): ReportRecordRow {
+  if (order.purchase)
+    return {
+      entity: "purchase",
+      id: order.purchase,
+      title: order.purchaseOrderId
+        ? `Order ${order.purchaseOrderId}`
+        : "Linked Purchase",
+      trailing: null,
+      badges: [{ label: "Linked", tone: "positive" }],
+    };
+  return {
+    entity: null,
+    id: null,
+    key: order.hasLinkedPurchase ? "purchase:deleted" : "purchase:none",
+    title: order.hasLinkedPurchase ? "Linked Purchase" : "No linked Purchase",
+    trailing: null,
+    state: {
+      kind: "warning",
+      label: order.hasLinkedPurchase ? "Deleted" : "Unlinked",
+    },
+    lines,
+  };
+}
+
 async function shopBookingWarning(
   db: Database,
   order: z.infer<typeof orderRow>,
 ): Promise<{ note: string; lines: ReportRecordRow["lines"] } | null> {
-  if (
-    order.source !== "shopify" ||
-    order.purchase ||
-    !order.hasFinancialChecksum
-  )
-    return null;
+  if (order.purchase) return null;
+  if (order.hasLinkedPurchase) {
+    return {
+      note: "Linked Purchase deleted",
+      lines: [
+        {
+          text: "The linked Purchase was deleted. Shop keeps the link for review and skips creating a duplicate.",
+          tone: "warning",
+        },
+      ],
+    };
+  }
+  if (order.source !== "shopify" || !order.hasFinancialChecksum) return null;
   const notice = (note: string) => ({
     note,
     lines: [{ text: note, tone: "warning" as const }],
@@ -151,6 +187,7 @@ export async function shopOrderOperatorReport(
       so."shopifyOrderId", so."orderStatusToken" IS NOT NULL AS "orderStatusToken", so."displayName",
       so.source, so."vendorId"::text AS "vendorId", so."sellerName", so."sellerDomain",
       so."myshopifyDomain", so."financialChecksum" IS NOT NULL AS "hasFinancialChecksum",
+      so."linkedPurchaseId" IS NOT NULL AS "hasLinkedPurchase",
       p.shortcode AS purchase, p."orderId" AS "purchaseOrderId", ${isoText(sql`so."lastSyncedAt"`)} AS "lastSyncedAt", so."rawPayload"
     FROM "ShopOrder" so LEFT JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
     WHERE so.shortcode = ${code} AND ${notDeleted("so")} LIMIT 1`,
@@ -171,25 +208,34 @@ export async function shopOrderOperatorReport(
             5,
           )
         : Promise.resolve([]),
-      repositoryQueries(db)
-        .select({
-          source: entityExternalId.source,
-          kind: entityExternalId.kind,
-          externalId: entityExternalId.externalId,
-        })
-        .from(entityExternalId)
-        .innerJoin(
-          shopOrder,
-          eq(shopOrder.linkedPurchaseId, entityExternalId.entityId),
-        )
-        .where(
-          and(
-            eq(shopOrder.id, parseEntityId("shopOrder", order.id)),
-            notDeleted(entityExternalId),
-          ),
-        )
-        .orderBy(asc(entityExternalId.kind), asc(entityExternalId.externalId))
-        .limit(20),
+      order.purchase
+        ? repositoryQueries(db)
+            .select({
+              source: entityExternalId.source,
+              kind: entityExternalId.kind,
+              externalId: entityExternalId.externalId,
+            })
+            .from(entityExternalId)
+            .innerJoin(
+              shopOrder,
+              eq(shopOrder.linkedPurchaseId, entityExternalId.entityId),
+            )
+            .innerJoin(purchase, eq(purchase.id, shopOrder.linkedPurchaseId))
+            .where(
+              and(
+                notDeleted(shopOrder),
+                notDeleted(purchase),
+                eq(purchase.shortcode, order.purchase),
+                eq(shopOrder.id, parseEntityId("shopOrder", order.id)),
+                notDeleted(entityExternalId),
+              ),
+            )
+            .orderBy(
+              asc(entityExternalId.kind),
+              asc(entityExternalId.externalId),
+            )
+            .limit(20)
+        : Promise.resolve([]),
       operatorRows(
         db,
         shipmentRow,
@@ -375,29 +421,7 @@ export async function shopOrderOperatorReport(
       title: "Order identity",
       empty: "No aliases recorded.",
       rows: [
-        ...(order.purchase
-          ? [
-              {
-                entity: "purchase",
-                id: order.purchase,
-                title: order.purchaseOrderId
-                  ? `Order ${order.purchaseOrderId}`
-                  : "Linked Purchase",
-                trailing: null,
-                badges: [{ label: "Linked", tone: "positive" as const }],
-              } satisfies ReportRecordRow,
-            ]
-          : [
-              {
-                entity: null,
-                id: null,
-                key: "purchase:none",
-                title: "No linked Purchase",
-                trailing: null,
-                state: { kind: "warning" as const, label: "Unlinked" },
-                lines: bookingWarning?.lines,
-              } satisfies ReportRecordRow,
-            ]),
+        purchaseIdentityRow(order, bookingWarning?.lines),
         ...[
           order.displayName
             ? { kind: "Printed order", value: order.displayName }
