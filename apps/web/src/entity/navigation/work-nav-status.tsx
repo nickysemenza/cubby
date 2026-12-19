@@ -3,13 +3,17 @@ import { workStatus } from "@cubby/schemas/work-status";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import { readShellBadgeSnapshot } from "~/lib/read-consistency";
+import {
+  getShellBadgeActorScope,
+  readShellBadgeSnapshot,
+  subscribeShellBadgeActorScope,
+} from "~/lib/read-consistency";
 import { StageGlyph } from "~/ui/domain/state-badge";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -30,14 +34,19 @@ import {
  */
 function useWorkNavStatus(useSessionSnapshot = false) {
   const hydrated = useHydrated();
+  const actorScope = useSyncExternalStore(
+    subscribeShellBadgeActorScope,
+    getShellBadgeActorScope,
+    () => null,
+  );
   const statusOptions = workQueue.status.queryOptions({});
   const statusBehind = useBadgeMayBeStale(statusOptions.queryKey);
   const snapshot = useMemo(
     () =>
-      useSessionSnapshot
+      useSessionSnapshot && actorScope
         ? readShellBadgeSnapshot("workQueue.status", workStatus)
         : undefined,
-    [useSessionSnapshot],
+    [useSessionSnapshot, actorScope],
   );
   const status = useQuery({
     ...statusOptions,
@@ -101,18 +110,25 @@ type ShellWork = {
  */
 function useShellWork(): ShellWork {
   const hydrated = useHydrated();
+  const actorScope = useSyncExternalStore(
+    subscribeShellBadgeActorScope,
+    getShellBadgeActorScope,
+    () => null,
+  );
   const nav = useWorkNavStatus(true);
   const snapshot = useMemo(
     () =>
-      readShellBadgeSnapshot(
-        "machinery.backgroundWork",
-        backgroundWork,
-        (data) =>
-          data.groups.some((group) => group.state === "active")
-            ? RUNNING_REFRESH_MS
-            : 60_000,
-      ),
-    [],
+      actorScope
+        ? readShellBadgeSnapshot(
+            "machinery.backgroundWork",
+            backgroundWork,
+            (data) =>
+              data.groups.some((group) => group.state === "active")
+                ? RUNNING_REFRESH_MS
+                : 60_000,
+          )
+        : undefined,
+    [actorScope],
   );
   const work = useQuery({
     ...machinery.backgroundWork.queryOptions({}),

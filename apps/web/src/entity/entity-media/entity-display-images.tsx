@@ -378,18 +378,18 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         }
       }
       const own: EntityDisplayImageMap = {};
-      const preAwaitSeeds = new Map<string, ImageUrlSummary | null>();
+      const preAwaitSeeded = new Map<string, ImageUrlSummary | null>();
       const missing: EntityRef[] = [];
       for (const ref of input.refs) {
         const key = entityDisplayImageKey(ref);
-        if (!strong) {
-          const preSeed = readRegisteredSeed(client, key);
-          if (preSeed.found) preAwaitSeeds.set(key, preSeed.value);
-        }
         if (!entitySupportsDisplayImage(ref.entityKind)) {
           own[key] = null;
         } else if (Object.hasOwn(known, key)) {
           own[key] = known[key] ?? null;
+          if (!strong) {
+            const preSeed = readRegisteredSeed(client, key);
+            if (preSeed.found) preAwaitSeeded.set(key, preSeed.value);
+          }
         } else {
           missing.push(ref);
         }
@@ -410,19 +410,14 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         },
       );
       const result: EntityDisplayImageMap = Object.assign(own, fetched);
-      // Reconcile against live provider seeds after awaiting the network fetch:
-      // a ref seeded `null` (or old cover) before the await may have received
-      // an updated cover while the missing refs were in flight.
-      if (!strong) {
-        for (const ref of input.refs) {
-          if (!entitySupportsDisplayImage(ref.entityKind)) continue;
-          const key = entityDisplayImageKey(ref);
+      // Reconcile only refs that were satisfied from a provider seed before
+      // awaiting: never let a late seed overwrite a cover freshly returned by
+      // the server for a ref in `missing`.
+      if (!strong && preAwaitSeeded.size > 0) {
+        for (const [key, priorSeed] of preAwaitSeeded) {
           const liveSeed = readRegisteredSeed(client, key);
           if (!liveSeed.found) continue;
-          if (
-            !preAwaitSeeds.has(key) ||
-            !sameImageSummary(preAwaitSeeds.get(key), liveSeed.value)
-          ) {
+          if (!sameImageSummary(priorSeed, liveSeed.value)) {
             result[key] = liveSeed.value;
           }
         }

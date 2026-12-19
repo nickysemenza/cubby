@@ -515,3 +515,103 @@ it("reconciles a mid-flight seeded cover update for an in-flight mixed displayIm
     client.clear();
   }
 });
+
+it("preserves a freshly fetched server cover when a late null seed registers mid-flight", async () => {
+  const productRef = { entityKind: "product", entityId: "PRD-SRV1" } as const;
+  const locationRef = {
+    entityKind: "location",
+    entityId: "LOC-SRV1",
+  } as const;
+  const productKey = entityDisplayImageKey(productRef);
+  const locationKey = entityDisplayImageKey(locationRef);
+  const refs = [productRef, locationRef];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  let resolveRpc:
+    | ((value: { ok: true; data: EntityDisplayImageMap }) => void)
+    | undefined;
+  const dispatched: unknown[] = [];
+  const restore = overrideOperationDispatch(
+    (operation, input) =>
+      new Promise((resolve) => {
+        dispatched.push({ operation, input });
+        resolveRpc = resolve as typeof resolveRpc;
+      }),
+  );
+
+  function Harness({ lateNullSeed }: { lateNullSeed: boolean }) {
+    return (
+      <QueryClientProvider client={client}>
+        {lateNullSeed && (
+          <EntityDisplayImagesProvider
+            refs={emptyRefs}
+            seeded={{ [productKey]: null }}
+          >
+            <span />
+          </EntityDisplayImagesProvider>
+        )}
+        <EntityDisplayImagesProvider refs={refs}>
+          <Thumbnail record={productRef} />
+          <Thumbnail record={locationRef} />
+        </EntityDisplayImagesProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  try {
+    // Pre-populate and invalidate an inactive displayImages query for
+    // `productRef` so it must be fetched from the server.
+    const existingOpts = entityMedia.displayImages.queryOptions({
+      refs: [productRef],
+    });
+    client.setQueryDefaults(existingOpts.queryKey, {
+      meta: existingOpts.meta,
+    });
+    client.setQueryData(existingOpts.queryKey, { [productKey]: null });
+    // oxlint-disable-next-line eslint/no-restricted-properties -- test simulates an invalidated ref fetched from the server.
+    await client.invalidateQueries({
+      queryKey: existingOpts.queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+
+    const view = render(<Harness lateNullSeed={false} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatched).toEqual([
+      {
+        operation: "entityMedia.displayImages",
+        input: { refs: [productRef, locationRef] },
+      },
+    ]);
+
+    // While the RPC is in flight, a late provider registers a stale `null` seed
+    // for `productRef`.
+    view.rerender(<Harness lateNullSeed />);
+
+    // Server returns the real cover for `productRef`; post-await reconciliation
+    // must NOT overwrite it with the late `null` seed.
+    await act(async () => {
+      resolveRpc?.({
+        ok: true,
+        data: {
+          [productKey]: { url: "https://images.example/server-cover.jpg" },
+          [locationKey]: null,
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      await screen.findByText("https://images.example/server-cover.jpg"),
+    ).toBeTruthy();
+    view.unmount();
+  } finally {
+    restore();
+    client.clear();
+  }
+});

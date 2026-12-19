@@ -10,6 +10,8 @@ import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import {
+  beginShellBadgeSnapshot,
+  commitShellBadgeSnapshot,
   noteBadgeWrite,
   setShellBadgeActorScope,
 } from "~/lib/read-consistency";
@@ -292,6 +294,55 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     );
     expect(countsCalls).toBe(2);
     viewB.unmount();
+    retainedClient.clear();
+  });
+
+  it("drops A's memoized snapshot on a direct A -> B switch without unmounting the observer", async () => {
+    const retainedClient = new QueryClient({
+      defaultOptions: QUERY_CLIENT_DEFAULT_OPTIONS,
+    });
+    let countsCalls = 0;
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "dashboard.counts") {
+        countsCalls += 1;
+        return { ok: true, data: makeDashboardCounts(13) };
+      }
+      return { ok: true, data: {} };
+    });
+
+    // Seed Session A's snapshot in sessionStorage so the mounted observer
+    // hydrates directly from its memoized `snapshot` (0 network calls).
+    setShellBadgeActorScope("user-a");
+    const attemptA = beginShellBadgeSnapshot(
+      "dashboard.counts",
+      undefined,
+      Date.now(),
+    );
+    commitShellBadgeSnapshot(attemptA!, makeDashboardCounts(77));
+
+    const view = render(
+      <QueryClientProvider client={retainedClient}>
+        <PurchaseCountObserver label="retained-mounted" />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByLabelText("retained-mounted")).toHaveTextContent("77");
+    expect(countsCalls).toBe(0);
+
+    // Direct A -> B switch WITHOUT unmounting the component: actor scope
+    // updates and retained badge queries are evicted. Because the hook tracks
+    // actorScope via useSyncExternalStore, the memoized snapshot for A is
+    // dropped and B fetches its own count (13) instead of re-seeding 77.
+    await act(async () => {
+      if (setShellBadgeActorScope("user-b")) {
+        evictShellBadgeQueries(retainedClient);
+      }
+    });
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("retained-mounted")).toHaveTextContent("13"),
+    );
+    expect(countsCalls).toBe(1);
+    view.unmount();
     retainedClient.clear();
   });
 });

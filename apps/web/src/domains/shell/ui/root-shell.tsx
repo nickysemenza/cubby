@@ -26,7 +26,10 @@ import {
   NativeWorkspaceBridge,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
-import { setShellBadgeActorScope } from "~/lib/read-consistency";
+import {
+  notifyShellBadgeActorScope,
+  setShellBadgeActorScope,
+} from "~/lib/read-consistency";
 import { seedClientSession, type SessionSeed } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { IconProvider } from "~/ui/icon";
@@ -105,13 +108,16 @@ export function RootComponent() {
   // user id is known, and clear it when the session resolves as signed out.
   if (typeof window !== "undefined") {
     setMutationAttemptActorScope(activeUserId);
-    setShellBadgeActorScope(activeUserId);
+    setShellBadgeActorScope(activeUserId, { notify: false });
   }
   React.useLayoutEffect(() => {
     const previousActor = previousActorRef.current;
     previousActorRef.current = activeUserId;
-    if (previousActor !== null && previousActor !== activeUserId) {
-      evictShellBadgeQueries(queryClient);
+    if (previousActor !== activeUserId) {
+      notifyShellBadgeActorScope();
+      if (previousActor !== null) {
+        evictShellBadgeQueries(queryClient);
+      }
     }
   }, [queryClient, activeUserId]);
   React.useEffect(() => {

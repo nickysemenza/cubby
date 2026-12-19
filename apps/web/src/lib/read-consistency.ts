@@ -90,6 +90,7 @@ let freshReadAfter = 0;
 let observedWriteCookie: string | undefined;
 let currentActorScope: string | null = null;
 const listeners = new Set<() => void>();
+const actorScopeListeners = new Set<() => void>();
 const badgeReads = new WeakMap<object, number>();
 
 const SHELL_BADGE_STORAGE_ROOT = "cubby:shell-badge:";
@@ -183,6 +184,20 @@ function effectiveWriteBarrier(actorScope: string): number {
   return Math.max(freshReadAfter, readPersistedWriteBarrier(actorScope));
 }
 
+export const getShellBadgeActorScope = () => currentActorScope;
+
+export const subscribeShellBadgeActorScope = (listener: () => void) => {
+  actorScopeListeners.add(listener);
+  return () => {
+    actorScopeListeners.delete(listener);
+  };
+};
+
+export function notifyShellBadgeActorScope() {
+  for (const listener of actorScopeListeners) listener();
+  for (const listener of listeners) listener();
+}
+
 /**
  * Scope shell badge persistence to the authenticated user identity. Fails
  * closed (`null`) until authenticated, clears cross-actor storage on sign-out
@@ -192,7 +207,9 @@ function effectiveWriteBarrier(actorScope: string): number {
  */
 export function setShellBadgeActorScope(
   actorScope: string | null | undefined,
+  options?: { notify?: boolean },
 ): boolean {
+  const shouldNotify = options?.notify !== false;
   const next =
     actorScope && actorScope.trim().length > 0 ? actorScope.trim() : null;
   if (next === null) {
@@ -202,12 +219,15 @@ export function setShellBadgeActorScope(
     if (changed) {
       freshReadAfter = 0;
       observedWriteCookie = undefined;
-      for (const listener of listeners) listener();
+      if (shouldNotify) {
+        notifyShellBadgeActorScope();
+      }
     }
     return changed;
   }
-  const switchingActors =
-    currentActorScope !== null && currentActorScope !== next;
+  const previousActor = currentActorScope;
+  const switchingActors = previousActor !== null && previousActor !== next;
+  const changed = previousActor !== next;
   currentActorScope = next;
   // Purge any entries belonging to another actor (or legacy unscoped keys).
   clearShellBadgeStorage({ keepActorPrefix: actorPrefix(next) });
@@ -216,13 +236,20 @@ export function setShellBadgeActorScope(
     observedWriteCookie = undefined;
   }
   const persistedBarrier = readPersistedWriteBarrier(next);
+  let freshnessChanged = switchingActors;
   if (persistedBarrier > Date.now() && persistedBarrier > freshReadAfter) {
     freshReadAfter = persistedBarrier;
-    for (const listener of listeners) listener();
+    freshnessChanged = true;
   } else if (freshReadAfter > 0) {
     persistWriteBarrier(next, freshReadAfter);
-  } else if (switchingActors) {
-    for (const listener of listeners) listener();
+  }
+  if (shouldNotify) {
+    if (freshnessChanged) {
+      for (const listener of listeners) listener();
+    }
+    if (changed) {
+      for (const listener of actorScopeListeners) listener();
+    }
   }
   return switchingActors;
 }
