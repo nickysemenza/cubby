@@ -128,4 +128,51 @@ const posted: WorkSource = {
     };
   },
 };
-export const transactionImportWorkSources = [source, posted];
+// A disputed event has no current observation. Route the event once, even
+// when an earlier observation has already produced an accepted transaction.
+const revision: WorkSource = {
+  id: "statement-revision",
+  family: "reconciliation",
+  executor: "human",
+  entity: "sourceTransactionRecord",
+  link: { kind: "record" },
+  preserveReason: true,
+  setBased: true,
+  reasons: [
+    { key: "statement-revision", label: "Statement revisions need review" },
+  ],
+  candidates: async (db, scope) => {
+    const disputed = sourceOccurrenceReviewState.enum.revision_order_unknown;
+    const events = sql`SELECT o.id FROM "SourceTransactionRecord" o
+      WHERE o.id=o."eventId" AND ${notDeleted("o")}
+        AND o."reviewState"=${disputed} AND o."currentObservationId" IS NULL
+        AND o."retiredAt" IS NULL AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
+        AND ${recordScope(scope, sql`o.shortcode`) ?? sql`true`}
+        AND (${statementRejected}) IS NOT TRUE`;
+    return {
+      query: selectWorkCandidates(db, revision, {
+        entity: "sourceTransactionRecord",
+        id: sql`event.shortcode`,
+        name: sql`event.merchant`,
+        date: sql`event."statementDate"`,
+        owners: sql`ARRAY[account."ledgerPartyId"] || ARRAY(
+          SELECT DISTINCT prior."ledgerPartyId" FROM (
+            ${unresolvedSourceBindings(sql`event.id`, sql`event."acceptedTransactionId"`)}
+            UNION ALL
+            SELECT (SELECT accepted."accountId" FROM "FinancialTransaction" accepted
+              WHERE accepted.id=event."acceptedTransactionId" AND ${notDeleted("accepted")})
+            WHERE event."acceptedTransactionId" IS NOT NULL
+          ) binding LEFT JOIN "FinancialAccount" prior ON prior.id=binding."accountId" AND ${notDeleted("prior")}
+          WHERE prior."ledgerPartyId" IS DISTINCT FROM account."ledgerPartyId"
+        )`,
+        exclusiveOwner: sql`account."ledgerPartyId"`,
+        reason: sql`'Compare the retained statement versions and choose which one is current before reconciling.'`,
+        reasonKeys: [revision.id],
+      }).from(sql`${sourceObservationFactsForRecords(events)} event
+        JOIN "FinancialAccount" account ON account.id=event."accountId" AND ${notDeleted("account")}`)
+        .where(sql`event."storedReviewState"=${disputed} AND event.disposition=${sourceTransactionRecordDisposition.enum.open}
+          AND event."supersededByRowId" IS NULL`),
+    };
+  },
+};
+export const transactionImportWorkSources = [source, posted, revision];

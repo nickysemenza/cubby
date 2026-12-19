@@ -214,6 +214,10 @@ executable purchaser or Purchase-link choice follows its Email event. The
 [Email link owner](entity-connections.md#email-and-purchase-links) checks the
 original and current evidence.
 
+When statement revisions disagree and Cubby cannot tell which came last,
+Work shows one review item for the event. Compare the retained observations
+before choosing a successor. An earlier booking can still need this review.
+
 A Purchase waiting for posting names the statement and deadline. Once due, the
 agent compares posted transactions, allocations and incurred lines. A source-order
 approval requiring proof stays with its Purchase. Missing source or payment

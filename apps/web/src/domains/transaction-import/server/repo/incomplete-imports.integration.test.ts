@@ -27,7 +27,11 @@ import { findIncompleteTransactionImports } from "~/server/generic/problems/repo
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
-import { recordSourceTransactionRecords } from "./source-intake";
+import {
+  recordSourceTransactionRecords,
+  updateSourceTransactionRecords,
+} from "./source-transaction-record";
+import { listSourceTransactionRecords } from "./source-transaction-record.fixtures";
 
 const row = (
   id: string,
@@ -97,7 +101,7 @@ describe("incomplete transaction imports", () => {
         .where(eq(qualitySnapshot.entityId, id))
     )[0]?.checks;
 
-  it("routes a posted observation to its account owner and holds conflicting history", async () => {
+  const statementParties = async () => {
     const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic owner",
       kind: "member",
@@ -112,6 +116,21 @@ describe("incomplete transaction imports", () => {
       identity: { kind: "bank_account", accountType: "checking" },
       ledgerPartyId: owner.id,
     });
+    const postedCharge = (accountId: typeof account.id) =>
+      seedBankTransaction(ctx.db, {
+        accountId,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(12.5),
+        postedDate: "2026-05-04",
+        transactionDate: "2026-05-04",
+        merchant: "Synthetic merchant",
+      });
+    return { owner, other, account, postedCharge };
+  };
+
+  it("routes a posted observation to its account owner and holds conflicting history", async () => {
+    const { owner, other, account, postedCharge } = await statementParties();
     await recordSourceTransactionRecords(
       ctx.db,
       batch("posted-work", [row("posted-work")]),
@@ -156,15 +175,7 @@ describe("incomplete transaction imports", () => {
       .set({ accountId: account.id })
       .where(eq(sourceTransactionRecord.providerTransactionId, "pending-work"));
     expect(await causes()).toMatchObject([{ count: 1 }]);
-    const charge = await seedBankTransaction(ctx.db, {
-      accountId: account.id,
-      kind: "purchase",
-      status: "posted",
-      amount: moneyToMinor(12.5),
-      postedDate: "2026-05-04",
-      transactionDate: "2026-05-04",
-      merchant: "Synthetic merchant",
-    });
+    const charge = await postedCharge(account.id);
     const [alias] = await db
       .select()
       .from(financialEvidenceAlias)
@@ -205,6 +216,106 @@ describe("incomplete transaction imports", () => {
       .where(eq(sourceTransactionRecord.id, original.id));
     expect(await causes()).toEqual([]);
     expect(await work(owner)).toEqual([]);
+  });
+
+  it("routes a disputed statement revision once to its account owner until resolved", async () => {
+    const { owner, other, account, postedCharge } = await statementParties();
+    const otherAccount = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Other tender",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: other.id,
+    });
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("revision-a", [row("revision-work")]),
+      ctx.actor,
+    );
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("revision-b", [
+        { ...row("revision-work"), rawDescription: "SYNTHETIC REVISED" },
+      ]),
+      ctx.actor,
+    );
+    const db = getDb(ctx.db);
+    const observations = await db.select().from(sourceTransactionRecord);
+    const root = observations.find((entry) => entry.id === entry.eventId);
+    const revised = observations.find((entry) => entry.id !== entry.eventId);
+    if (!root || !revised) throw new Error("Expected conflicting observations");
+    expect(root.reviewState).toBe("revision_order_unknown");
+    expect(root.currentObservationId).toBeNull();
+    const work = async (member: typeof owner, id = root.shortcode) =>
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id,
+          memberOnly: true,
+          memberPartyId: member.id,
+        })
+      ).items.filter((item) => item.key.startsWith("statement-revision:"));
+    const causes = async (member: typeof owner) =>
+      (
+        await readMemberWorkCauses(ctx.db, member.id, {
+          reason: ["statement-revision"],
+        })
+      ).causes.filter((cause) => cause.source === "statement-revision");
+    const expected = [
+      {
+        id: root.shortcode,
+        key: `statement-revision:${root.shortcode}`,
+        executor: "human",
+        reasonKeys: ["statement-revision"],
+      },
+    ];
+    expect(await work(owner)).toEqual([]);
+    expect(await causes(owner)).toEqual([]);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.id })
+      .where(eq(sourceTransactionRecord.id, root.id));
+    expect(await work(owner)).toMatchObject(expected);
+    expect(await work(owner, revised.shortcode)).toEqual([]);
+    expect(await work(other)).toEqual([]);
+    expect(await causes(owner)).toMatchObject([{ count: 1 }]);
+    expect(await causes(other)).toEqual([]);
+    const charge = await postedCharge(account.id);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id })
+      .where(eq(sourceTransactionRecord.id, root.id));
+    expect(await work(owner)).toMatchObject(expected);
+    expect(await work(other)).toEqual([]);
+    expect(await causes(owner)).toMatchObject([{ count: 1 }]);
+    const otherCharge = await postedCharge(otherAccount.id);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: otherCharge.id })
+      .where(eq(sourceTransactionRecord.id, root.id));
+    expect(await work(owner)).toEqual([]);
+    expect(await work(other)).toEqual([]);
+    expect(await causes(owner)).toEqual([]);
+    expect(await causes(other)).toEqual([]);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id })
+      .where(eq(sourceTransactionRecord.id, root.id));
+    expect(await work(owner)).toMatchObject(expected);
+    const { data } = await listSourceTransactionRecords(ctx.db, {});
+    const original = data.find((r) => r.id === root.shortcode);
+    const successor = data.find((r) => r.id === revised.shortcode);
+    if (!original || !successor) throw new Error("Expected retained versions");
+    await updateSourceTransactionRecords(
+      ctx.db,
+      {
+        selector: {
+          source: original.source,
+          externalIds: [original.externalId],
+        },
+        data: { supersededByExternalId: successor.externalId },
+      },
+      ctx.actor,
+    );
+    expect(await work(owner)).toEqual([]);
+    expect(await causes(owner)).toEqual([]);
   });
 
   it("detects a lost original membership without deleting the evidence or assigning an owner", async () => {
