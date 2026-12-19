@@ -408,8 +408,12 @@ export class PurchaseImportRunAgent
     return (await this.harness.pi()).wake().active;
   }
 
-  async settleIdleRepair(stillIdle: () => Promise<boolean>) {
-    if (this.identity()?.purpose === "purchase_repair" && (await stillIdle()))
+  async settleIdleRun(stillIdle: () => Promise<boolean>) {
+    const purpose = this.identity()?.purpose;
+    if (
+      (purpose === "purchase_repair" || purpose === "mail_import") &&
+      (await stillIdle())
+    )
       await this.settlement.settleIdle();
   }
 
