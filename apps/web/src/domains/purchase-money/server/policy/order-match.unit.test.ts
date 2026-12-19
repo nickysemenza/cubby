@@ -363,6 +363,420 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
       kind: "none",
     });
   });
+
+  it("matches a late refund (>14 days after original Purchase) via its negative refund line date and still holds ambiguous pairs", () => {
+    const makeLateRefundPurchase = (id: string, shortcode: string) =>
+      makePurchaseCandidate(id, shortcode, {
+        date: "2026-01-15",
+        statedTotal: 10_000n,
+        capacity: {
+          purchaseDate: "2026-01-15",
+          statedTotalMinor: 10_000n,
+          lines: [
+            {
+              costMinor: 10_000n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-01-15",
+              bookingTransactionCode: null,
+            },
+            {
+              costMinor: -2000n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-02-28",
+              bookingTransactionCode: null,
+            },
+          ],
+          settlements: [
+            {
+              transactionId: "00000000-0000-4000-8000-000000004098",
+              transactionCode: "TXN-CHG98",
+              amountMinor: 10_000n,
+              transactionAmountMinor: 10_000n,
+              allocatedMinor: 10_000n,
+              deleted: false,
+              accountDeleted: false,
+              status: "posted",
+              ledgerTransferId: null,
+              kind: "purchase",
+            },
+          ],
+        },
+        previouslySettledSameDirectionMinor: 0n,
+      });
+
+    const p1 = makeLateRefundPurchase(
+      "00000000-0000-4000-8000-000000005011",
+      "PUR-RFD11",
+    );
+    const p2 = makeLateRefundPurchase(
+      "00000000-0000-4000-8000-000000005012",
+      "PUR-RFD12",
+    );
+    const refundTxInput = {
+      ...txInput,
+      id: "00000000-0000-4000-8000-000000004011",
+      kind: "refund" as const,
+      amountMinor: -2000n,
+      date: "2026-03-02",
+    };
+
+    expect(matchBankTransactionToPurchases(refundTxInput, [p1])).toEqual({
+      kind: "unique",
+      purchase: p1,
+    });
+    expect(matchBankTransactionToPurchases(refundTxInput, [p1, p2])).toEqual({
+      kind: "ambiguous",
+      purchases: [p1, p2],
+    });
+  });
+
+  it("holds a credit ambiguous when an exact-amount candidate competes with a larger plausible partial-return candidate", () => {
+    const makeCandidate = (
+      id: string,
+      shortcode: string,
+      refundLineMinor: bigint,
+    ) =>
+      makePurchaseCandidate(id, shortcode, {
+        date: "2026-05-01",
+        statedTotal: 10_000n,
+        capacity: {
+          purchaseDate: "2026-05-01",
+          statedTotalMinor: 10_000n,
+          lines: [
+            {
+              costMinor: 10_000n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-05-01",
+              bookingTransactionCode: null,
+            },
+            {
+              costMinor: refundLineMinor,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-05-04",
+              bookingTransactionCode: null,
+            },
+          ],
+          settlements: [
+            {
+              transactionId: `00000000-0000-4000-8000-00000000${shortcode.slice(-4)}`,
+              transactionCode: `TXN-${shortcode.slice(-5)}`,
+              amountMinor: 10_000n,
+              transactionAmountMinor: 10_000n,
+              allocatedMinor: 10_000n,
+              deleted: false,
+              accountDeleted: false,
+              status: "posted",
+              ledgerTransferId: null,
+              kind: "purchase",
+              date: "2026-05-01",
+            },
+          ],
+        },
+        previouslySettledSameDirectionMinor: 0n,
+      });
+
+    const exact = makeCandidate(
+      "00000000-0000-4000-8000-000000005021",
+      "PUR-EX021",
+      -2000n,
+    );
+    const larger = makeCandidate(
+      "00000000-0000-4000-8000-000000005022",
+      "PUR-LG022",
+      -4000n,
+    );
+    const refundTxInput = {
+      ...txInput,
+      id: "00000000-0000-4000-8000-000000004021",
+      kind: "refund" as const,
+      amountMinor: -2000n,
+      date: "2026-05-06",
+    };
+
+    expect(
+      matchBankTransactionToPurchases(refundTxInput, [exact, larger]),
+    ).toEqual({
+      kind: "ambiguous",
+      purchases: [exact, larger],
+    });
+    expect(matchBankTransactionToPurchases(refundTxInput, [larger])).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("refuses to let an already-settled negative refund line anchor an unrelated later credit", () => {
+    const baseLines = (febBookingCode: string | null) => [
+      {
+        costMinor: 10_000n,
+        lineKind: "principal",
+        future: false,
+        economicRole: "vendor",
+        date: "2026-01-15",
+        bookingTransactionCode: null,
+      },
+      {
+        costMinor: -2000n,
+        lineKind: "principal",
+        future: false,
+        economicRole: "vendor",
+        date: "2026-01-20",
+        bookingTransactionCode: null,
+      },
+      {
+        costMinor: -2000n,
+        lineKind: "principal",
+        future: false,
+        economicRole: "vendor",
+        date: "2026-02-28",
+        bookingTransactionCode: febBookingCode,
+      },
+    ];
+    const makeSettledFebCandidate = (options: {
+      febBookingCode: string | null;
+      settlementDate?: string | null;
+    }) =>
+      makePurchaseCandidate(
+        "00000000-0000-4000-8000-000000005031",
+        "PUR-SET31",
+        {
+          date: "2026-01-15",
+          statedTotal: 10_000n,
+          capacity: {
+            purchaseDate: "2026-01-15",
+            statedTotalMinor: 10_000n,
+            lines: baseLines(options.febBookingCode),
+            settlements: [
+              {
+                transactionId: "00000000-0000-4000-8000-000000004030",
+                transactionCode: "TXN-CHG30",
+                amountMinor: 10_000n,
+                transactionAmountMinor: 10_000n,
+                allocatedMinor: 10_000n,
+                deleted: false,
+                accountDeleted: false,
+                status: "posted",
+                ledgerTransferId: null,
+                kind: "purchase",
+                date: "2026-01-15",
+              },
+              {
+                transactionId: "00000000-0000-4000-8000-000000004031",
+                transactionCode: "TXN-RFD31",
+                amountMinor: -2000n,
+                transactionAmountMinor: -2000n,
+                allocatedMinor: -2000n,
+                deleted: false,
+                accountDeleted: false,
+                status: "posted",
+                ledgerTransferId: null,
+                kind: "refund",
+                date: options.settlementDate,
+              },
+            ],
+          },
+          previouslySettledSameDirectionMinor: -2000n,
+        },
+      );
+
+    const marchCredit = {
+      ...txInput,
+      id: "00000000-0000-4000-8000-000000004032",
+      kind: "refund" as const,
+      amountMinor: -2000n,
+      date: "2026-03-02",
+    };
+
+    // Case 1: Feb line explicitly paired via bookingTransactionCode -> cannot anchor Mar credit.
+    expect(
+      matchBankTransactionToPurchases(marchCredit, [
+        makeSettledFebCandidate({
+          febBookingCode: "TXN-RFD31",
+          settlementDate: "2026-03-01",
+        }),
+      ]),
+    ).toEqual({ kind: "none" });
+    // Case 2: Feb line unbooked, live settlement dated Mar 1 -> consumes Feb line -> none.
+    expect(
+      matchBankTransactionToPurchases(marchCredit, [
+        makeSettledFebCandidate({
+          febBookingCode: null,
+          settlementDate: "2026-03-01",
+        }),
+      ]),
+    ).toEqual({ kind: "none" });
+    // Case 3: Feb line unbooked, live settlement undated -> cannot prove Feb is unsettled -> none.
+    expect(
+      matchBankTransactionToPurchases(marchCredit, [
+        makeSettledFebCandidate({
+          febBookingCode: null,
+          settlementDate: null,
+        }),
+      ]),
+    ).toEqual({ kind: "none" });
+    // Positive control: Jan line was settled by a Jan 22 refund, leaving Feb line unsettled -> unique.
+    const settledJanCandidate = makeSettledFebCandidate({
+      febBookingCode: null,
+      settlementDate: "2026-01-22",
+    });
+    expect(
+      matchBankTransactionToPurchases(marchCredit, [settledJanCandidate]),
+    ).toEqual({
+      kind: "unique",
+      purchase: settledJanCandidate,
+    });
+  });
+
+  it("handles equidistant prior refund settlement ties order-independently and requires full in-window unsettled capacity", () => {
+    // Case A: Equal refund lines on Feb 10 & Feb 22, prior settlement on Feb 16
+    // (6 days from both -> exact tie), incoming credit on Mar 2.
+    // Must return `none` regardless of line array order.
+    const feb10Line = {
+      costMinor: -2000n,
+      lineKind: "principal",
+      future: false,
+      economicRole: "vendor",
+      date: "2026-02-10",
+      bookingTransactionCode: null,
+    };
+    const feb22Line = {
+      costMinor: -2000n,
+      lineKind: "principal",
+      future: false,
+      economicRole: "vendor",
+      date: "2026-02-22",
+      bookingTransactionCode: null,
+    };
+    const origLine = {
+      costMinor: 10_000n,
+      lineKind: "principal",
+      future: false,
+      economicRole: "vendor",
+      date: "2026-01-15",
+      bookingTransactionCode: null,
+    };
+    const makeTieCandidate = (orderedRefundLines: (typeof feb10Line)[]) =>
+      makePurchaseCandidate(
+        "00000000-0000-4000-8000-000000005041",
+        "PUR-TIE41",
+        {
+          date: "2026-01-15",
+          statedTotal: 10_000n,
+          capacity: {
+            purchaseDate: "2026-01-15",
+            statedTotalMinor: 10_000n,
+            lines: [origLine, ...orderedRefundLines],
+            settlements: [
+              {
+                transactionId: "00000000-0000-4000-8000-000000004040",
+                transactionCode: "TXN-CHG40",
+                amountMinor: 10_000n,
+                transactionAmountMinor: 10_000n,
+                allocatedMinor: 10_000n,
+                deleted: false,
+                accountDeleted: false,
+                status: "posted",
+                ledgerTransferId: null,
+                kind: "purchase",
+                date: "2026-01-15",
+              },
+              {
+                transactionId: "00000000-0000-4000-8000-000000004041",
+                transactionCode: "TXN-RFD41",
+                amountMinor: -2000n,
+                transactionAmountMinor: -2000n,
+                allocatedMinor: -2000n,
+                deleted: false,
+                accountDeleted: false,
+                status: "posted",
+                ledgerTransferId: null,
+                kind: "refund",
+                date: "2026-02-16",
+              },
+            ],
+          },
+          previouslySettledSameDirectionMinor: -2000n,
+        },
+      );
+
+    const mar2Credit = {
+      ...txInput,
+      id: "00000000-0000-4000-8000-000000004042",
+      kind: "refund" as const,
+      amountMinor: -2000n,
+      date: "2026-03-02",
+    };
+
+    expect(
+      matchBankTransactionToPurchases(mar2Credit, [
+        makeTieCandidate([feb10Line, feb22Line]),
+      ]),
+    ).toEqual({ kind: "none" });
+    expect(
+      matchBankTransactionToPurchases(mar2Credit, [
+        makeTieCandidate([feb22Line, feb10Line]),
+      ]),
+    ).toEqual({ kind: "none" });
+
+    // Case B: $20 credit with only $1 unsettled inside window + $19 unsettled outside window -> none.
+    const partialWindowCandidate = makePurchaseCandidate(
+      "00000000-0000-4000-8000-000000005042",
+      "PUR-WIN42",
+      {
+        date: "2026-01-15",
+        statedTotal: 10_000n,
+        capacity: {
+          purchaseDate: "2026-01-15",
+          statedTotalMinor: 10_000n,
+          lines: [
+            origLine,
+            {
+              costMinor: -1900n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-01-20",
+              bookingTransactionCode: null,
+            },
+            {
+              costMinor: -100n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-02-28",
+              bookingTransactionCode: null,
+            },
+          ],
+          settlements: [
+            {
+              transactionId: "00000000-0000-4000-8000-000000004043",
+              transactionCode: "TXN-CHG43",
+              amountMinor: 10_000n,
+              transactionAmountMinor: 10_000n,
+              allocatedMinor: 10_000n,
+              deleted: false,
+              accountDeleted: false,
+              status: "posted",
+              ledgerTransferId: null,
+              kind: "purchase",
+              date: "2026-01-15",
+            },
+          ],
+        },
+        previouslySettledSameDirectionMinor: 0n,
+      },
+    );
+    expect(
+      matchBankTransactionToPurchases(mar2Credit, [partialWindowCandidate]),
+    ).toEqual({ kind: "none" });
+  });
 });
 
 describe("matchOrderToExistingPurchases (order-first, order-after-bank, and itemized dedup)", () => {
