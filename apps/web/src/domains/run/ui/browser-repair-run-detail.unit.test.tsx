@@ -158,6 +158,60 @@ it("shows the source and whole parcel before member approval", () => {
     expect(screen.getByText(entity)).toBeTruthy();
 });
 
+it("shows store order detail progress separately from saved orders and rerenders when only detail counts change", () => {
+  const client = new QueryClient();
+  const view = (storeDetails?: { opened: number; total: number }) => (
+    <QueryClientProvider client={client}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          status: "running",
+          startedAt: "2026-11-01T00:00:00Z",
+        })}
+        browserState={fromPartial({
+          stage: "analyzing",
+          stageLabel: "Reading store history",
+          observationsUsed: 5,
+          maxObservations: 24,
+          savedOrders: {
+            loaded: 19,
+            total: 42,
+            ...(storeDetails ? { storeDetails } : {}),
+          },
+          visitedPages: [],
+        })}
+      />
+    </QueryClientProvider>
+  );
+
+  const { rerender } = render(view());
+  const initialStats = screen.getByText(/19\/42 saved orders loaded/);
+  expect(initialStats.textContent).toBe(
+    "19/42 saved orders loaded · 5/24 pages",
+  );
+  expect(screen.queryByText(/store order detail/i)).toBeNull();
+
+  rerender(view({ opened: 0, total: 11 }));
+  const zeroOpenedStats = screen.getByText(/0\/11 store order details opened/);
+  expect(zeroOpenedStats.textContent).toBe(
+    "19/42 saved orders loaded · 0/11 store order details opened · 5/24 pages",
+  );
+  expect(zeroOpenedStats.textContent).not.toMatch(/verified/i);
+  expect(zeroOpenedStats.className).toContain("max-w-full");
+  expect(zeroOpenedStats.className).not.toContain("shrink-0");
+  expect(zeroOpenedStats.className).not.toContain("whitespace-nowrap");
+
+  rerender(view({ opened: 4, total: 11 }));
+  expect(screen.getByText(/4\/11 store order details opened/).textContent).toBe(
+    "19/42 saved orders loaded · 4/11 store order details opened · 5/24 pages",
+  );
+  expect(screen.queryByText(/0\/11 store order details opened/)).toBeNull();
+
+  rerender(view({ opened: 1, total: 1 }));
+  expect(screen.getByText(/1\/1 store order detail opened/).textContent).toBe(
+    "19/42 saved orders loaded · 1/1 store order detail opened · 5/24 pages",
+  );
+});
+
 it("keeps the draft on refusal, skips without the URL and resets for a new request", async () => {
   const client = new QueryClient();
   const view = (interventionId: string | null) => (

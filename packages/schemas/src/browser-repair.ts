@@ -619,7 +619,15 @@ export const browserInterventionKind = z.enum([
 
 // Keep account cursors, revisions and partial evidence inside Pi.
 export const savedOrderProgress = z
-  .object({ loaded: z.int().nonnegative(), total: z.int().nonnegative() })
+  .object({
+    loaded: z.int().nonnegative(),
+    total: z.int().nonnegative(),
+    // Distinct paired links seen in history, independent of saved purchases.
+    storeDetails: z
+      .object({ opened: z.int().nonnegative(), total: z.int().positive() })
+      .refine(({ opened, total }) => opened <= total)
+      .optional(),
+  })
   .refine(({ loaded, total }) => loaded <= total);
 
 /**

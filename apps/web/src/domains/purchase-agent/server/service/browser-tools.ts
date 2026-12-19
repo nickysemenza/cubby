@@ -109,6 +109,8 @@ type StoredPageRecord = {
   title: string;
   kind: string;
   links: Record<string, BrowserCommandLink>;
+  orderLinkRefs?: string[];
+  openedOrder?: true;
   images: Record<string, BrowserCommandImage>;
 };
 
@@ -181,7 +183,27 @@ export const BrowserInvestigationDoc = defineDoc<BrowserInvestigationDocState>({
 export function projectSavedOrders(
   doc: BrowserInvestigationDocState | undefined,
 ) {
-  return doc?.accountScan && savedOrderProgress.safeParse(doc.accountScan).data;
+  if (!doc?.accountScan) return;
+  const saved = savedOrderProgress.safeParse(doc.accountScan).data;
+  if (!saved) return;
+  // A detail can be visited before the history page or appear on multiple
+  // pages. Only join exact destinations from the same dispatch.
+  const destinations = new Set<string>();
+  const visited = new Set<string>();
+  const latest = doc.pageOrder.at(-1);
+  const generation = latest && doc.pages[latest]?.generation;
+  for (const ref of doc.pageOrder) {
+    const page = doc.pages[ref];
+    if (!generation || page?.generation !== generation) continue;
+    if (page.openedOrder) visited.add(page.url);
+    for (const key of page.orderLinkRefs ?? []) {
+      const href = page.links[key]?.href;
+      if (href) destinations.add(href);
+    }
+  }
+  if (!destinations.size) return saved;
+  const opened = [...destinations].filter((url) => visited.has(url)).length;
+  return { ...saved, storeDetails: { opened, total: destinations.size } };
 }
 
 export function projectBrowserLiveState(
@@ -334,6 +356,21 @@ function registerPage(
     origin: observation.origin,
     title: observation.title,
     kind: observation.kind,
+    ...(!observation.challenge.detected &&
+      !observation.incomplete && {
+        ...(observation.kind === "order_list" &&
+        observation.visibleOrders?.length
+          ? {
+              orderLinkRefs: observation.visibleOrders.map(
+                (row) => row.linkRef,
+              ),
+            }
+          : {}),
+        ...(observation.kind === "order" &&
+        observation.url === observation.finalUrl
+          ? { openedOrder: true as const }
+          : {}),
+      }),
     links,
     images,
   };

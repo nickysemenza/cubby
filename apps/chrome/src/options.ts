@@ -2511,6 +2511,15 @@ function appendRunProgress(
         ? "No saved orders in this selection"
         : `${saved.loaded} of ${saved.total} saved ${orders} loaded`;
     progress.append(element("div", { text }));
+    const details = saved.storeDetails;
+    if (details && details.total > 0) {
+      const unit = details.total === 1 ? "order detail" : "order details";
+      progress.append(
+        element("div", {
+          text: `${details.opened} of ${details.total} store ${unit} opened`,
+        }),
+      );
+    }
   }
   card.append(progress);
 }

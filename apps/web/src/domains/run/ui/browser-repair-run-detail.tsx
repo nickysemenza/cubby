@@ -647,6 +647,28 @@ function RunHeaderSummary({
   readbackVerified: boolean;
   onUndoAll: () => void;
 }) {
+  const savedOrders = browserState.savedOrders;
+  const storeDetails =
+    savedOrders?.storeDetails && savedOrders.storeDetails.total > 0
+      ? savedOrders.storeDetails
+      : null;
+  const headerStats = [
+    savedOrders
+      ? `${savedOrders.loaded}/${savedOrders.total} saved orders loaded`
+      : null,
+    storeDetails
+      ? `${storeDetails.opened}/${storeDetails.total} store order ${storeDetails.total === 1 ? "detail" : "details"} opened`
+      : null,
+    `${browserState.observationsUsed}/${browserState.maxObservations} pages`,
+    stagedCount > 0
+      ? `${stagedCount} photo${stagedCount === 1 ? "" : "s"}`
+      : null,
+    findingsCount > 0
+      ? `${findingsCount} finding${findingsCount === 1 ? "" : "s"}`
+      : null,
+    readbackVerified ? "Totals verified" : null,
+  ].filter((stat): stat is string => stat !== null);
+
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
@@ -705,17 +727,7 @@ function RunHeaderSummary({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 truncate">{summaryText}</span>
         <span className="max-w-full tabular-nums">
-          {browserState.savedOrders
-            ? `${browserState.savedOrders.loaded}/${browserState.savedOrders.total} saved orders loaded · `
-            : ""}
-          {browserState.observationsUsed}/{browserState.maxObservations} pages
-          {stagedCount > 0
-            ? ` · ${stagedCount} photo${stagedCount === 1 ? "" : "s"}`
-            : ""}
-          {findingsCount > 0
-            ? ` · ${findingsCount} finding${findingsCount === 1 ? "" : "s"}`
-            : ""}
-          {readbackVerified ? " · Totals verified" : ""}
+          {headerStats.join(" · ")}
         </span>
       </div>
     </>

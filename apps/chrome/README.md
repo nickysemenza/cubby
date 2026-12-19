@@ -65,8 +65,13 @@ evidence and starts checked. Clear it to start without that attachment.
 Select **Use included credits and plan only** to prevent paid fallback for
 this reconciliation. Cubby skips the separate AI summary for these Runs.
 Identical requests join the active Run. The popup and side panel show the
-mode and selected dates. On an account scan the count tracks saved orders
-loaded into Pi. An order can still need review after it loads. You can start from saved evidence
+mode and selected dates. Account scans show how many saved purchases Pi
+loaded. When Capture pairs order numbers with links in the store history,
+a separate count shows how many of those distinct detail pages opened.
+It excludes orders without a usable link. An opened page can still need
+review or import.
+
+You can start from saved evidence
 in Work without Capture on this browser. Site visits require a connected,
 unpaused browser with access. Product investigations have their own action.
 
