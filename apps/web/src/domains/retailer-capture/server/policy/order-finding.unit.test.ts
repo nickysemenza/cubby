@@ -325,3 +325,90 @@ it("keeps a zero-total order with a positive payment for review without offering
     reviewOrderFindings([finding], [page("Total: $0.00\nPaid $12.00")])[0],
   ).not.toHaveProperty("missingOrder");
 });
+
+const alternate = "https://shop.example/orders/9999";
+const siblingOrder = { orderId: "SYN-67890" };
+function listing(
+  orderId: string,
+  href: string,
+  ref = "l2",
+): BrowserCommandObservation {
+  return {
+    ...history,
+    text: "Order #" + orderId,
+    links: [{ ...history.links[0]!, ref, href }],
+    visibleOrders: [{ orderId, linkRef: ref }],
+  };
+}
+function combined(page: BrowserCommandObservation): BrowserCommandObservation {
+  return {
+    ...history,
+    text: history.text + "\n" + page.text,
+    links: [...history.links, ...page.links],
+    visibleOrders: [...history.visibleOrders!, ...page.visibleOrders!],
+  };
+}
+it("refuses contradictory rows on one list or across history and detail pages", () => {
+  for (const rival of [
+    listing("#syn-12345", alternate),
+    listing(order.orderId, "https://shop.example/orders/cancel"),
+    { ...listing(order.orderId, alternate), links: [] },
+    listing(siblingOrder.orderId, source + "#details"),
+    listing(" ", source),
+  ]) {
+    expect(supportsOrderFinding([combined(rival)], source, order)).toBe(false);
+    for (const pages of [
+      [history, rival],
+      [rival, history],
+      [detail, rival],
+      [rival, detail],
+    ]) {
+      expect(supportsOrderFinding(pages, source, order)).toBe(false);
+    }
+    expect(
+      supportsOrderFinding([detail, rival], source, order, "complete_detail"),
+    ).toBe(false);
+  }
+  const duplicateRef = combined(listing(siblingOrder.orderId, alternate, "l1"));
+  expect(supportsOrderFinding([duplicateRef], source, order)).toBe(false);
+  const otherDetail = { ...detail, url: alternate, finalUrl: alternate };
+  expect(supportsOrderFinding([detail, otherDetail], source, order)).toBe(
+    false,
+  );
+  expect(supportsOrderFinding([history, otherDetail], source, order)).toBe(
+    false,
+  );
+});
+
+it("accepts overlapping pages and unrelated siblings without swapping their destinations", () => {
+  const same = listing("#syn-12345", "https://SHOP.EXAMPLE/orders/8341#row");
+  const sibling = listing(siblingOrder.orderId, alternate);
+  const otherDetail = {
+    ...detail,
+    url: alternate,
+    finalUrl: alternate,
+    text: "Order #" + siblingOrder.orderId,
+  };
+  const pages = [
+    history,
+    combined(same),
+    combined(sibling),
+    detail,
+    detail,
+    otherDetail,
+  ];
+  expect(supportsOrderFinding(pages, source, order, "complete_detail")).toBe(
+    true,
+  );
+  expect(supportsOrderFinding(pages, alternate, siblingOrder)).toBe(true);
+  expect(supportsOrderFinding(pages, alternate, order)).toBe(false);
+  const mixed = combined({
+    ...sibling,
+    links: [...sibling.links, { ...history.links[0]!, ref: "l4" }],
+    visibleOrders: [
+      ...sibling.visibleOrders!,
+      { orderId: "SYN-77777", linkRef: "l4" },
+    ],
+  });
+  expect(supportsOrderFinding([mixed], alternate, siblingOrder)).toBe(true);
+});
