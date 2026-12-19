@@ -15,10 +15,8 @@ import { createPurchaseEventRecord } from "~/domains/financial-transaction/serve
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import {
-  mergePurchases,
-  renameChargeOrderId,
-} from "~/domains/purchase/server/repo/purchase";
+import { renameChargeOrderId } from "~/domains/purchase/server/repo/order-number-correction";
+import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { recordScopeKey as recordSubject } from "~/server/ai/fields/repo/provenance-keys";
 import {
   getDb,

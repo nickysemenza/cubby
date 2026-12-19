@@ -309,6 +309,19 @@ Read back the Purchase and keep the `receiptNumber` audit entry key. To undo,
 repeat the request with that key in `undoEntryKey`. Undo releases the assignment
 so later evidence can fill the number. Changed evidence requires review.
 
+When a receipt corrects the split between item prices on one order, review
+the charges and refunds separately. Each subtotal must stay the same.
+After approval, a direct member can send `lineCostCorrection` alone in
+`entity.update` on the Purchase. Include the vendor account ID, order ID
+and each affected line’s `expenseId`, `name`, `from` and `to` in dollars.
+The writer checks the owner and current amounts and saves the lines together.
+Independent `entity.commands` edits can succeed separately.
+
+Read back the lines and settlement. Keep the original request and the
+`lineCostCorrection` audit entry key. To undo, send that same request with
+the key in `undoEntryKey`. A later assignment, even for the same amount,
+requires another review.
+
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a
 Purchase or Vendor Account. The restriction follows the Run through retries

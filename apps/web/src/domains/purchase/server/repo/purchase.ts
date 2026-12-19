@@ -305,6 +305,7 @@ import {
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { correctLineCosts } from "./line-cost-correction";
 import { prepareReceiptNumber } from "./order-number-correction";
 import { pendingShipmentEvidence } from "./pending-shipment";
 import {
@@ -1976,6 +1977,7 @@ const SNAPSHOT_AFFECTING_PURCHASE_FIELDS = new Set<string>([
   "cancellationOffsets",
   "undoCancellation",
   "receiptNumber",
+  "lineCostCorrection",
   "pendingImageIds",
   "removeImageIds",
   "imageOrder",
@@ -2210,6 +2212,11 @@ export const updatePurchase = defineMutationWriter({
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
       }
       resolvedShortcode = before.shortcode;
+      if (request.lineCostCorrection) {
+        await correctLineCosts(tx, before, request, actor);
+        await refreshPurchaseReadSnapshots(tx, [id]);
+        return;
+      }
       const correction = request.receiptNumber
         ? await prepareReceiptNumber(tx, before, request, actor)
         : null;
@@ -2433,6 +2440,7 @@ const requiresOrderedPurchaseUpdate = (data: PurchaseUpdateData) =>
     data.cancellationOffsets,
     data.undoCancellation,
     data.receiptNumber,
+    data.lineCostCorrection,
   ].some((value) => value !== undefined);
 
 async function writeIndependentPurchaseUpdates(
@@ -3255,38 +3263,6 @@ export const splitExpense = async (
     items: created.data.map((row) => rawExpenseOut.parse(row)),
     priceAffectedProductIds,
   };
-};
-
-/** Pre-check collisions because a failed unique statement poisons the transaction. */
-export const renameChargeOrderId = async (
-  tx: DrizzleTransaction,
-  id: PurchaseId,
-  orderId: string | null,
-  actor: ActorContext,
-): Promise<boolean> => {
-  const [self] = await tx
-    .select({ vendorId: purchase.vendorId })
-    .from(purchase)
-    .where(and(eq(purchase.id, id), notDeleted(purchase)))
-    .limit(1);
-  if (!self) return false;
-
-  if (orderId !== null) {
-    const clash = vendorOrderOwners(
-      await findVendorOrderOwner(tx, { vendorId: self.vendorId, orderId }),
-    ).some((row) => row.id !== id);
-    if (clash) return false;
-  }
-
-  await updatePurchaseEventWhere(
-    tx,
-    "purchase",
-    { orderId },
-    eq(purchase.id, id),
-    actor,
-  );
-
-  return true;
 };
 
 /** Validate source changes within the transaction that changes their defaults. */

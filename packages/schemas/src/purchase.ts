@@ -38,6 +38,7 @@ import { generatedPurchaseFieldSchemas } from "./generated/entity-field-schemas.
 import { uniqueBy } from "./base-entity";
 import {
   expenseShortcode,
+  vendorAccountShortcode,
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
@@ -53,7 +54,12 @@ import {
   oneOrMany,
   presenceFilter,
 } from "./pagination";
-import { foreignCurrencyCode, money, moneyNullable } from "./money";
+import {
+  foreignCurrencyCode,
+  money,
+  moneyNullable,
+  wholeCentAmount,
+} from "./money";
 import {
   costTypeSchema,
   PRODUCT_QUANTITY_DESCRIPTION,
@@ -276,6 +282,27 @@ export const purchaseUpdateData = z.object({
     .optional()
     .describe(
       "When marking an active order cancelled, identify its original lines and their exact signed reversals on the same purchase. Names are ignored.",
+    ),
+  lineCostCorrection: z
+    .strictObject({
+      vendorAccountId: vendorAccountShortcode,
+      orderId: z.string().min(1),
+      lines: z
+        .array(
+          z.strictObject({
+            expenseId: expenseShortcode,
+            name: z.string().min(1),
+            from: wholeCentAmount,
+            to: wholeCentAmount,
+          }),
+        )
+        .min(2)
+        .max(500),
+      undoEntryKey: z.string().min(1).max(256).optional(),
+    })
+    .optional()
+    .describe(
+      "Direct member only. Submit alone to correct reviewed item amounts on one order. Charges and refunds must each keep their total. To undo, resend the original lines with the lineCostCorrection audit entryKey as undoEntryKey.",
     ),
   receiptNumber: receiptNumberPreview
     .extend({

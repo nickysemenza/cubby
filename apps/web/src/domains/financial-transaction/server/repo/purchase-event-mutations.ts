@@ -322,6 +322,9 @@ type PurchaseEventWriteOptions<
 > = {
   /** Undo a verified fill without pinning the field to an explicit blank. */
   releaseOrderId?: boolean;
+  /** Restore reviewed costs without pinning them. A separate release in the
+   * same transaction would tie the set timestamp and leave the winner to UUID order. */
+  releaseExpenseCosts?: boolean;
   skipConservationCheck?: boolean;
   /**
    * Money scope keys naming every record the write touches. Without them the
@@ -531,20 +534,23 @@ export async function updatePurchaseEventRecordsReturning<
 
         for (const [field, value] of definedEntries) {
           if (!target.columns.includes(field)) continue;
+          const release =
+            (options.releaseOrderId &&
+              entity === "purchase" &&
+              field === "orderId" &&
+              value === null) ||
+            (options.releaseExpenseCosts &&
+              entity === "expense" &&
+              field === "cost");
           assignments.push({
             channel: "assignment",
             subject: `${subjectEntity}:${change.id}`,
             slot: field,
             field,
-            kind:
-              value !== null
-                ? "set"
-                : options.releaseOrderId &&
-                    entity === "purchase" &&
-                    field === "orderId"
-                  ? "release"
-                  : "none",
-            value: jsonSnapshot.parse(serializeAuditValue(value)),
+            kind: release ? "release" : value !== null ? "set" : "none",
+            value: release
+              ? null
+              : jsonSnapshot.parse(serializeAuditValue(value)),
             actorKind,
             actorId: actor.userId,
           });
