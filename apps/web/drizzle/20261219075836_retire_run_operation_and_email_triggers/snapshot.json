@@ -1,0 +1,167 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f2f25eea-c380-41a9-a41c-13792512a109",
+  "prevIds": [
+    "b16367b3-f201-4d0a-8bc9-1f98c3a9ff5a"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "targetEntityId"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.targetEntityId",
+        "e|col|public.RunOperation.targetEntityId"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ],
+      "sqlHash": "90a37bb2a04c8fe2"
+    },
+    {
+      "statementType": "recreate_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "targetEntityKind"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.targetEntityKind",
+        "n|col|public.RunOperation.targetEntityKind",
+        "e|col|public.RunOperation.targetEntityKind"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ],
+      "sqlHash": "ce9286e8c282cd20"
+    },
+    {
+      "statementType": "recreate_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "hasMailOutcome"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.hasMailOutcome",
+        "n|col|public.RunOperation.hasMailOutcome",
+        "e|col|public.RunOperation.hasMailOutcome"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ],
+      "sqlHash": "082d9b340ec6516c"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_outcome_target_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_outcome_target_idx",
+        "n|idx|public.RunOperation_mail_outcome_target_idx",
+        "e|idx|public.RunOperation_mail_outcome_target_idx",
+        "n|rel|public.RunOperation_mail_outcome_target_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.completedAt",
+        "n|col|public.RunOperation.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_purchaser_outcome_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "n|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "e|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "n|rel|public.RunOperation_mail_purchaser_outcome_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_completed_target_typed_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_completed_target_typed_idx",
+        "n|idx|public.RunOperation_completed_target_typed_idx",
+        "e|idx|public.RunOperation_completed_target_typed_idx",
+        "n|rel|public.RunOperation_completed_target_typed_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityKind",
+        "n|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.runId",
+        "n|col|public.RunOperation.completedAt",
+        "n|col|public.RunOperation.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunOperation\",\"targetEntityId\"]",
+      "set": {
+        "generated": {
+          "as": "CASE WHEN \"result\" IS NOT NULL AND jsonb_typeof(\"result\") = 'object' AND (\"result\" #>> '{target,entityId}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (\"result\" #>> '{target,entityId}')::uuid ELSE NULL END",
+          "type": "stored"
+        }
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunOperation\",\"targetEntityKind\"]",
+      "set": {
+        "generated": {
+          "as": "CASE WHEN \"result\" IS NOT NULL AND jsonb_typeof(\"result\") = 'object' THEN NULLIF(\"result\" #>> '{target,entityKind}', '') ELSE NULL END",
+          "type": "stored"
+        }
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunOperation\",\"hasMailOutcome\"]",
+      "set": {
+        "default": null,
+        "generated": {
+          "as": "CASE WHEN \"result\" IS NOT NULL AND jsonb_typeof(\"result\") = 'object' THEN (\"result\" ? 'mailOutcome') AND jsonb_typeof(\"result\" -> 'mailOutcome') <> 'null' ELSE false END",
+          "type": "stored"
+        }
+      }
+    }
+  ]
+}

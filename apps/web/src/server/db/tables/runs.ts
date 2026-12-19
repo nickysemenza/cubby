@@ -38,7 +38,7 @@ import {
   type RunStepMeta,
   type RunStepState,
 } from "@cubby/schemas/run-step";
-import { sql, getTableName } from "drizzle-orm";
+import { type SQL, sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
@@ -161,12 +161,23 @@ export const runOperation = pgTable(
     inputFingerprint: text("inputFingerprint").notNull(),
     state: text("state").notNull().default("started"),
     result: jsonb("result"),
-    /** Typed target entity id extracted from `result.target.entityId` (kept in sync by trigger + writers). */
-    targetEntityId: uuid("targetEntityId"),
+    /** Typed target entity id extracted from `result.target.entityId`. */
+    targetEntityId: uuid("targetEntityId").generatedAlwaysAs(
+      (): SQL =>
+        sql`CASE WHEN "result" IS NOT NULL AND jsonb_typeof("result") = 'object' AND ("result" #>> '{target,entityId}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ("result" #>> '{target,entityId}')::uuid ELSE NULL END`,
+    ),
     /** Typed target entity kind extracted from `result.target.entityKind`. */
-    targetEntityKind: text("targetEntityKind"),
+    targetEntityKind: text("targetEntityKind").generatedAlwaysAs(
+      (): SQL =>
+        sql`CASE WHEN "result" IS NOT NULL AND jsonb_typeof("result") = 'object' THEN NULLIF("result" #>> '{target,entityKind}', '') ELSE NULL END`,
+    ),
     /** True when `result.mailOutcome` is present; supports compact partial index scans. */
-    hasMailOutcome: boolean("hasMailOutcome").notNull().default(false),
+    hasMailOutcome: boolean("hasMailOutcome")
+      .notNull()
+      .generatedAlwaysAs(
+        (): SQL =>
+          sql`CASE WHEN "result" IS NOT NULL AND jsonb_typeof("result") = 'object' THEN ("result" ? 'mailOutcome') AND jsonb_typeof("result" -> 'mailOutcome') <> 'null' ELSE false END`,
+      ),
     error: text("error"),
     startedAt: timestamp("startedAt", { mode: "date" }).notNull().defaultNow(),
     completedAt: timestamp("completedAt", { mode: "date" }),
