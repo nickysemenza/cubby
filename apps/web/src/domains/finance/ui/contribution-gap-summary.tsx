@@ -19,7 +19,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { ContributionGapsTable as ContributionGapRecords } from "./household-contribution-format";
+import { ContributionGapsTable } from "./household-contribution-format";
 
 const INFORMATIONAL_GAP_CODES = new Set<HouseholdContributionGapCode>([
   "beneficiary_assumed_household",
@@ -119,7 +119,7 @@ const EXPANDED_PAGE_SIZE = 20;
  * Reconciliation gaps grouped by reason and amount with expandable records.
  * The household ledger can switch between this summary and the shared records table.
  */
-export function ContributionGapsTable({
+export function ContributionGapReview({
   gaps,
   since,
   asOf,
@@ -143,7 +143,7 @@ export function ContributionGapsTable({
         </Button>
       </Row>
       {showRecords ? (
-        <ContributionGapRecords gaps={gaps} />
+        <ContributionGapsTable gaps={gaps} />
       ) : (
         <ContributionGapSummary gaps={gaps} since={since} asOf={asOf} />
       )}

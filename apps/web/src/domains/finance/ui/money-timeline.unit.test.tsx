@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { ContributionGapsTable } from "./contribution-gap-summary";
+import { ContributionGapReview } from "./contribution-gap-summary";
 import { MoneyTimeline, type MoneyMonth } from "./money-timeline";
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
@@ -104,11 +104,11 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
   });
 });
 
-describe("ContributionGapsTable grouped reconciliation", () => {
+describe("ContributionGapReview grouped reconciliation", () => {
   it("groups records by reason and toggles expandable details", () => {
     harness = createBrowserTestHarness();
     render(
-      <ContributionGapsTable
+      <ContributionGapReview
         gaps={[
           {
             code: "missing_funders",

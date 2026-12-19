@@ -3,7 +3,7 @@ import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupContributionGaps } from "./household-contribution-format";
+import { groupContributionGaps } from "./contribution-gap-summary";
 import {
   accountingChecks,
   buildContributionTakeaway,

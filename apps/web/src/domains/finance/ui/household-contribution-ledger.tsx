@@ -16,13 +16,13 @@ import { Fragment, useId, useState } from "react";
 
 import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
 import {
+  ContributionGapReview,
+  groupContributionGaps,
+} from "~/domains/finance/ui/contribution-gap-summary";
+import {
   ContributionTermEvidenceTable,
   PartyEquationBreakdown,
 } from "~/domains/finance/ui/household-contribution-evidence";
-import {
-  ContributionGapsTable,
-  groupContributionGaps,
-} from "~/domains/finance/ui/household-contribution-format";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
@@ -603,7 +603,7 @@ function UnattributedAmountsPanel({
             </p>
           )}
           {gaps.length ? (
-            <ContributionGapsTable
+            <ContributionGapReview
               key={review}
               gaps={gaps}
               since={data.since}
@@ -930,7 +930,7 @@ function HouseholdContributionLedgerReport({
             </AlertDescription>
           </Alert>
         ) : (
-          <ContributionGapsTable
+          <ContributionGapReview
             gaps={data.gaps}
             since={data.since}
             asOf={data.asOf}
