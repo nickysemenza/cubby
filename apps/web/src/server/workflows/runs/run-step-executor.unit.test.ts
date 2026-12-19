@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isIsolateMemoryLimitError } from "./run-step-executor";
+import {
+  heldCoordinatorRetry,
+  isIsolateMemoryLimitError,
+} from "./run-step-executor";
 
 describe("isIsolateMemoryLimitError", () => {
   it("recognizes a Durable Object isolate memory reset, also as a cause", () => {
@@ -27,4 +30,21 @@ describe("isIsolateMemoryLimitError", () => {
     ])
       expect(isIsolateMemoryLimitError(error)).toBe(false);
   });
+});
+
+it("retries a browser handoff once before the ordinary lease recovery probe", () => {
+  const handoff = heldCoordinatorRetry(
+    "purchase_repair",
+    "member_prompt",
+    null,
+  );
+  expect(handoff).toEqual({ reason: "browser_handoff", delaySeconds: 1 });
+  const probe = heldCoordinatorRetry("purchase_repair", handoff?.reason, null);
+  expect(probe).toEqual({ reason: "lease_recovery", delaySeconds: 185 });
+  expect(
+    heldCoordinatorRetry("purchase_repair", probe?.reason, null),
+  ).toBeNull();
+  expect(heldCoordinatorRetry("mail_import", "member_prompt", null)).toEqual(
+    probe,
+  );
 });

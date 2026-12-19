@@ -77,6 +77,7 @@ import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   acquireCronGateSlot,
+  COORDINATOR_SLOT_POOL,
   checkCronProviderGate,
   getCronGateStubFromNamespace,
   recordCronProviderOutcome,
@@ -113,8 +114,7 @@ import {
 const log = createLogger("workflows.runs.step-executor");
 
 const AI_GATEWAY_PROVIDER = "ai:gateway";
-/** One pool for every coordinator purpose (`mail_import`, `photo_inventory`). */
-const COORDINATOR_SLOT_POOL = "coordinator";
+/** One pool for all coordinator purposes. */
 const MAX_COORDINATOR_SLOTS = 4;
 const COORDINATOR_SLOT_LEASE_MS = 180_000;
 /** Consecutive failed coordinator pages before the Run fails. */
@@ -484,6 +484,23 @@ async function recordCoordinatorFailure(
 const COORDINATOR_MAINTENANCE_DELAY_SECONDS = 300;
 const COORDINATOR_LEASE_RECOVERY_REASON = "lease_recovery";
 
+export function heldCoordinatorRetry(
+  purpose: HostedRunStepPurpose,
+  reason: string | undefined,
+  expiry: number | null | undefined,
+) {
+  if (reason === COORDINATOR_LEASE_RECOVERY_REASON) return null;
+  // A browser reply may race the page's final signal drain and release.
+  // Retry once before falling back to the ordinary expiry probe.
+  if (purpose === "purchase_repair" && reason === "member_prompt")
+    return { reason: "browser_handoff", delaySeconds: 1 };
+  const limit = Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000) + 5;
+  return {
+    reason: COORDINATOR_LEASE_RECOVERY_REASON,
+    delaySeconds: expiry ? Math.min(limit, secondsUntil(expiry, 5)) : limit,
+  };
+}
+
 async function executeCoordinatorStep(
   db: Database,
   row: RunRow,
@@ -499,32 +516,31 @@ async function executeCoordinatorStep(
   // expiry so a dead Worker's Run recovers promptly instead of waiting for
   // daily maintenance; if the probe still sees `already_held`, a new holder is
   // actively running so the probe drops cleanly with no twin chain.
-  const leaseToken = crypto.randomUUID();
+  const lease = { runId: row.id, token: crypto.randomUUID() };
   const slot = await acquireCronGateSlot(
     cronGate,
     COORDINATOR_SLOT_POOL,
-    row.id,
-    leaseToken,
+    lease.runId,
+    lease.token,
     { maxSlots: MAX_COORDINATOR_SLOTS, leaseMs: COORDINATOR_SLOT_LEASE_MS },
   );
   if (!slot.acquired) {
     if (slot.reason === "already_held") {
-      if (stepReason === COORDINATOR_LEASE_RECOVERY_REASON)
+      const retry = heldCoordinatorRetry(
+        purpose,
+        stepReason,
+        slot.earliestExpiryMs,
+      );
+      if (!retry)
         return { status: "skipped", detail: "coordinator_already_active" };
-      const delaySeconds = slot.earliestExpiryMs
-        ? Math.min(
-            Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000) + 5,
-            secondsUntil(slot.earliestExpiryMs, 5),
-          )
-        : Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000) + 5;
-      await requeueRunStep(row.id, parsedPurpose, {
-        delaySeconds,
-        reason: COORDINATOR_LEASE_RECOVERY_REASON,
-      });
+      await requeueRunStep(row.id, parsedPurpose, retry);
       return {
         status: "waiting",
-        delaySeconds,
-        detail: "coordinator_lease_recovery",
+        delaySeconds: retry.delaySeconds,
+        detail:
+          retry.reason === "browser_handoff"
+            ? retry.reason
+            : "coordinator_lease_recovery",
       };
     }
     const delaySeconds = slot.earliestExpiryMs
@@ -581,9 +597,8 @@ async function executeCoordinatorStep(
     const generation = row.dispatchEventId;
     const hostedClaim: PurchaseCoordinatorClaim = {
       mode: "run_actor",
-      token: crypto.randomUUID(),
+      ...lease,
       generation,
-      runId: row.id,
       workClass: memberRequested ? "immediate" : runWorkClass(row),
       sendBefore: Date.now() + COORDINATOR_SEND_WINDOW_MS,
     };
@@ -669,11 +684,21 @@ async function executeCoordinatorStep(
     if (latest.status !== "running") {
       return { status: "paused", detail: `run_status_${latest.status}` };
     }
-    if (coordinatorFailuresOf(latest.progress) > 0) {
+    // The agent may already have freed the slot. Never clear a later
+    // page's failure or the counter of a restarted Run.
+    const priorFailures = coordinatorFailuresOf(row.progress);
+    if (priorFailures > 0) {
       await getDb(db)
         .update(runTable)
         .set({ progress: sql`${runTable.progress} - 'coordinatorFailures'` })
-        .where(and(eq(runTable.id, row.id), eq(runTable.status, "running")));
+        .where(
+          and(
+            eq(runTable.id, row.id),
+            eq(runTable.status, "running"),
+            eq(runTable.dispatchEventId, generation),
+            sql`${runTable.progress}->>'coordinatorFailures' = ${String(priorFailures)}`,
+          ),
+        );
     }
 
     if (outcome.state === "checkpoint") {
@@ -702,8 +727,8 @@ async function executeCoordinatorStep(
     await releaseCronGateSlot(
       cronGate,
       COORDINATOR_SLOT_POOL,
-      row.id,
-      leaseToken,
+      lease.runId,
+      lease.token,
     );
   }
 }

@@ -36,6 +36,11 @@ import {
   maintenanceResponse,
 } from "~/server/http/maintenance";
 import {
+  COORDINATOR_SLOT_POOL,
+  getCronGateStubFromNamespace,
+  releaseCronGateSlot,
+} from "~/server/machinery/cron-gate/client";
+import {
   memoryCheckpoint,
   withWorkerInvocation,
 } from "~/server/observability/isolate-activity";
@@ -835,11 +840,24 @@ class PurchaseImportRunAgentHost
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
     );
     this.activeWork = page;
+    let outcome: CoordinatorPage;
     try {
-      return await page;
+      outcome = await page;
     } finally {
       if (this.activeWork === page) this.activeWork = undefined;
     }
+    // The queue Worker can die while the agent finishes a page. Free its
+    // slot here too so a browser result needn't wait out the lease. Both
+    // releases are fenced by the same token, even after a successor starts.
+    if (claim.mode === "run_actor" && claim.runId === this.runId()) {
+      await releaseCronGateSlot(
+        getCronGateStubFromNamespace(this.env.CRON_GATE),
+        COORDINATOR_SLOT_POOL,
+        claim.runId,
+        claim.token,
+      );
+    }
+    return outcome;
   }
 
   private workPage(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {

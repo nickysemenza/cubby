@@ -446,3 +446,44 @@ describe("purchase agent host work serialization", () => {
     });
   });
 });
+
+it("releases a finished page when the queue caller never returns", async () => {
+  const runId = crypto.randomUUID();
+  const stub = env.PURCHASE_IMPORT_RUN.getByName(
+    importRunAgentIdentity(runId, "purchase_repair"),
+  );
+  const claim = (token: string) => ({
+    mode: "run_actor" as const,
+    runId,
+    token,
+    generation: "synthetic",
+    workClass: "immediate" as const,
+    sendBefore: Date.now() + 60_000,
+  });
+  await runInDurableObject(stub, async (instance) => {
+    const gate = env.CRON_GATE.getByName("household");
+    const acquire = (token: string) =>
+      gate.acquireSlot("coordinator", runId, token, {
+        leaseMs: 180_000,
+        maxSlots: 2,
+      });
+    expect((await acquire("first")).acquired).toBe(true);
+    const page = Promise.withResolvers<{ state: "idle" }>();
+    // SAFETY: Hold a synthetic page open without a database or provider.
+    (instance as unknown as { workPage: () => Promise<unknown> }).workPage =
+      () => page.promise;
+    const first = instance.work(claim("first"));
+    expect(await instance.work(claim("first"))).toEqual({ state: "busy" });
+    expect(await acquire("next")).toMatchObject({
+      acquired: false,
+      reason: "already_held",
+    });
+    page.resolve({ state: "idle" });
+    await first;
+    expect((await acquire("next")).acquired).toBe(true);
+    // A late queue cleanup must leave the successor's lease intact.
+    expect(await gate.releaseSlot("coordinator", runId, "first")).toBe(false);
+    expect((await acquire("third")).acquired).toBe(false);
+    await gate.releaseSlot("coordinator", runId, "next");
+  });
+});
