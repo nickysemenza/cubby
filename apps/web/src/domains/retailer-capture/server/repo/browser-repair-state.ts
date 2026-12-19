@@ -21,10 +21,9 @@ import { image as imageTable, run } from "~/server/db/schema";
 
 import { browserPageReference } from "../policy/browser-page-reference";
 import { browserDisplayLabel } from "../policy/browser-policy";
-import { reviewOrderFindings } from "../policy/order-finding";
 import { currentRepairTarget } from "./purchase-scope";
 import { completedObservations } from "./repair-receipt";
-import { unassignedOrders } from "./unassigned-orders";
+import { checkImportOffers } from "./unassigned-orders";
 
 /**
  * Overlays live PostgreSQL proposal state (Undo, status transitions),
@@ -88,7 +87,10 @@ export async function overlayLiveBrowserRepairState(
         })
         .from(browserRepairProposal)
         .where(eq(browserRepairProposal.runId, runId))
-        .orderBy(desc(browserRepairProposal.createdAt))
+        .orderBy(
+          desc(browserRepairProposal.createdAt),
+          desc(browserRepairProposal.id),
+        )
         .limit(1)
         .then((rows) => rows[0] ?? null),
       q
@@ -173,22 +175,18 @@ export async function overlayLiveBrowserRepairState(
   }));
 
   let latestProposal = browserState.latestProposal;
-  if (
-    pgProposal &&
-    (!latestProposal || latestProposal.proposalId === pgProposal.id)
-  ) {
-    const proposal = pgProposal.proposal;
-    const findings = await reviewedFindings(
+  if (pgProposal) {
+    const proposal = await reviewedProposal(
       db,
       runId,
       pgProposal.generation,
-      proposal.findings,
+      pgProposal.proposal,
     );
     latestProposal = {
       proposalId: pgProposal.id,
-      taskId: latestProposal?.taskId ?? pgProposal.piTaskId,
+      taskId: pgProposal.piTaskId,
       status: pgProposal.status,
-      proposal: { ...proposal, findings },
+      proposal,
       approvedActionIds: pgProposal.approvedActionIds ?? null,
       applyResult: pgProposal.applyResult ?? null,
     };
@@ -248,16 +246,21 @@ export async function overlayLiveBrowserRepairState(
 
 // Recheck older offers against the cited generation, including conflicting
 // observations. Leave the stored proposal and its approval hash intact.
-export async function reviewedFindings(
+export async function reviewedProposal(
   db: Database,
   runId: RunId,
   generation: string,
-  findings: BrowserRepairProposalPayload["findings"],
-) {
-  if (!findings.some((f) => f.missingOrder && f.sourceUrl)) return findings;
+  proposal: BrowserRepairProposalPayload,
+): Promise<BrowserRepairProposalPayload> {
+  if (!proposal.findings.some((f) => f.missingOrder && f.sourceUrl))
+    return proposal;
   const observations = await completedObservations(db, runId, generation);
   const [owner] = await repositoryQueries(db)
-    .select({ input: run.input })
+    .select({
+      input: run.input,
+      userId: run.actorUserId,
+      ledgerPartyId: run.ledgerPartyId,
+    })
     .from(run)
     .where(
       and(
@@ -270,9 +273,19 @@ export async function reviewedFindings(
       ),
     );
   const target = purchaseRepairRunInput.safeParse(owner?.input);
-  return reviewOrderFindings(
-    findings,
+  if (!target.success || !owner?.userId || !owner.ledgerPartyId)
+    return {
+      ...proposal,
+      summary: "Run the investigation again before importing orders.",
+      findings: proposal.findings.map(({ missingOrder, ...finding }) =>
+        missingOrder ? { ...finding, severity: "warning" as const } : finding,
+      ),
+    };
+  return checkImportOffers(
+    db,
+    { userId: owner.userId, ledgerPartyId: owner.ledgerPartyId },
+    target.data,
+    proposal,
     observations,
-    target.success ? await unassignedOrders(db, target.data, observations) : [],
   );
 }
