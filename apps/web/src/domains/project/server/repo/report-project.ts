@@ -380,7 +380,6 @@ export async function projectContributionReport(
           data.householdInitialExposure,
           "household",
         ),
-        figure("Guest initial funding", data.guestInitialFunding, "person"),
         figure(
           "Unattributed consumption",
           data.unattributedConsumption,

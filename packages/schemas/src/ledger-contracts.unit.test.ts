@@ -132,7 +132,6 @@ describe("ledger contracts", () => {
       committedSpend: 0,
       creditsReceived: 0,
       householdInitialExposure: 0,
-      guestInitialFunding: 0,
       unattributedConsumption: 0,
       unattributedInitialFunding: 0,
       householdConsumed: 0,

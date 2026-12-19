@@ -14,7 +14,7 @@ import type {
   RankingRecipePool,
   RankingScope,
 } from "@cubby/schemas/ranking";
-import { and, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { LRUCache } from "lru-cache";
 
 import {
@@ -355,7 +355,7 @@ export async function rankingConsensus(
       name: ledgerParty.name,
     })
     .from(ledgerParty)
-    .where(and(ne(ledgerParty.kind, "household"), notDeleted(ledgerParty)));
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
   const rows = await loadComparisonRows(
     db,
     parties.map((party) => party.id),

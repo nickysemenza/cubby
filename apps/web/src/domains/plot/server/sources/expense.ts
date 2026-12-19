@@ -1,4 +1,5 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import type { PlotGranularity, PlotSeriesRequest } from "@cubby/schemas/plot";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
@@ -24,6 +25,7 @@ import {
 import {
   buildExpenseContributionWeightsSql,
   checkDirtyExpenseContributions,
+  hasGuestExpenseAttribution,
 } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { formatCount } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -82,6 +84,7 @@ export type ExpensePlotFilterInput = Pick<
   | "includeFuture"
   | "beneficiaries"
   | "funders"
+  | "attributionRole"
   | "effectiveHouseholdSplit"
 >;
 
@@ -103,15 +106,20 @@ export async function prepareExpenseAttribution(params: {
   dateTo?: string;
 }): Promise<PreparedExpenseAttribution | undefined> {
   const { db, filters, dimensions, dateFrom, dateTo } = params;
-  const needBeneficiary =
+  let needBeneficiary =
     dimensions.includes("beneficiary") ||
     Boolean(filters?.beneficiaries && filters.beneficiaries.length > 0);
-  const needFunder =
+  let needFunder =
     dimensions.includes("funder") ||
     Boolean(filters?.funders && filters.funders.length > 0);
 
   if (!needBeneficiary && !needFunder) {
-    return undefined;
+    const defaultRole = filters?.attributionRole ?? "beneficiary";
+    if (!(await hasGuestExpenseAttribution(db, defaultRole))) {
+      return undefined;
+    }
+    if (defaultRole === "funder") needFunder = true;
+    else needBeneficiary = true;
   }
 
   const effectiveHouseholdSplit = Boolean(filters?.effectiveHouseholdSplit);
@@ -201,6 +209,7 @@ export function expenseAllocationRelationWithAttribution(
           et._exp_unpriced,
           coalesce(w."partyKey", ${UNATTRIBUTED_BENEFICIARY_BUCKET}) AS _party_key,
           coalesce(w."partyLabel", 'Unattributed') AS _party_label,
+          w."partyKind" AS _party_kind,
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM b_exp_totals et
@@ -226,6 +235,7 @@ export function expenseAllocationRelationWithAttribution(
           pb._exp_unpriced,
           pb._party_key,
           pb._party_label,
+          pb._party_kind,
           CASE
             WHEN pb._exp_unpriced THEN NULL::bigint
             WHEN pb._exp_total = 0 THEN 0::bigint
@@ -249,6 +259,7 @@ export function expenseAllocationRelationWithAttribution(
           pa._exp_unpriced,
           pa._party_key AS "beneficiaryKey",
           pa._party_label AS "beneficiaryLabel",
+          pa._party_kind AS "beneficiaryKind",
           pa._abs_party_cents,
           CASE
             WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
@@ -328,7 +339,8 @@ export function expenseAllocationRelationWithAttribution(
           c.trade,
           c."costType",
           c."beneficiaryKey",
-          c."beneficiaryLabel"
+          c."beneficiaryLabel",
+          c."beneficiaryKind"
         FROM b_cells c
         JOIN b_row_deficits rd
           ON rd."expenseId" = c."expenseId" AND rd._exp_share_idx = c._exp_share_idx
@@ -361,7 +373,8 @@ export function expenseAllocationRelationWithAttribution(
           s.trade,
           s."costType",
           NULL::text AS "beneficiaryKey",
-          NULL::text AS "beneficiaryLabel"
+          NULL::text AS "beneficiaryLabel",
+          NULL::text AS "beneficiaryKind"
         FROM base_shares s
       )
     `;
@@ -384,6 +397,7 @@ export function expenseAllocationRelationWithAttribution(
           et._exp_unpriced,
           coalesce(w."partyKey", ${UNATTRIBUTED_FUNDER_BUCKET}) AS _party_key,
           coalesce(w."partyLabel", 'Unknown funder') AS _party_label,
+          w."partyKind" AS _party_kind,
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM f_exp_totals et
@@ -409,6 +423,7 @@ export function expenseAllocationRelationWithAttribution(
           pb._exp_unpriced,
           pb._party_key,
           pb._party_label,
+          pb._party_kind,
           CASE
             WHEN pb._exp_unpriced THEN NULL::bigint
             WHEN pb._exp_total = 0 THEN 0::bigint
@@ -432,6 +447,7 @@ export function expenseAllocationRelationWithAttribution(
           pa._exp_unpriced,
           pa._party_key AS "funderKey",
           pa._party_label AS "funderLabel",
+          pa._party_kind AS "funderKind",
           pa._abs_party_cents,
           CASE
             WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
@@ -508,8 +524,10 @@ export function expenseAllocationRelationWithAttribution(
           c."costType",
           c."beneficiaryKey",
           c."beneficiaryLabel",
+          c."beneficiaryKind",
           c."funderKey",
-          c."funderLabel"
+          c."funderLabel",
+          c."funderKind"
         FROM f_cells c
         JOIN f_row_deficits rd
           ON rd."expenseId" = c."expenseId" AND rd._stage1_exp_idx = c._stage1_exp_idx
@@ -542,16 +560,25 @@ export function expenseAllocationRelationWithAttribution(
           s."costType",
           s."beneficiaryKey",
           s."beneficiaryLabel",
+          s."beneficiaryKind",
           NULL::text AS "funderKey",
-          NULL::text AS "funderLabel"
+          NULL::text AS "funderLabel",
+          NULL::text AS "funderKind"
         FROM after_b s
       )
     `;
 
   const filterConds: SQL[] = [];
+  const guestKind = ledgerPartyKind.enum.guest;
   if (prepared.scope) {
     const scopeCond = expenseAllocationScopeConditionSql("fs", prepared.scope);
     if (scopeCond) filterConds.push(scopeCond);
+  }
+  if (attribution.needBeneficiary) {
+    filterConds.push(sql`fs."beneficiaryKind" IS DISTINCT FROM ${guestKind}`);
+  }
+  if (attribution.needFunder) {
+    filterConds.push(sql`fs."funderKind" IS DISTINCT FROM ${guestKind}`);
   }
   if (attribution.beneficiaries && attribution.beneficiaries.length > 0) {
     filterConds.push(

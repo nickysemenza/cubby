@@ -2,6 +2,7 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
   financeAnomalies,
   type FinanceAnomalies,
@@ -12,6 +13,7 @@ import { sql } from "drizzle-orm";
 import {
   buildExpenseContributionWeightsSql,
   checkDirtyExpenseContributions,
+  hasGuestExpenseAttribution,
 } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { reportRows } from "~/domains/observability/server/repo/query";
 import {
@@ -41,7 +43,9 @@ export async function readFinanceAnomalies(
   const effectiveHouseholdSplit = Boolean(input?.effectiveHouseholdSplit);
 
   let scopedExpenseCentsSql: ReturnType<typeof sql> | null = null;
-  if (hasPartyScope && attributionParties) {
+  const needGuestExclusion =
+    !hasPartyScope && (await hasGuestExpenseAttribution(db, role));
+  if (hasPartyScope || needGuestExclusion) {
     const scope = { includeFuture: false };
     const dirty = await checkDirtyExpenseContributions(db, scope);
     const weightsSql = buildExpenseContributionWeightsSql({
@@ -56,6 +60,11 @@ export async function readFinanceAnomalies(
         role === "beneficiary" ? "Unattributed" : "Unknown funder",
       effectiveHouseholdSplit,
     });
+    const guestKind = ledgerPartyKind.enum.guest;
+    const partyPredicate =
+      hasPartyScope && attributionParties
+        ? sql`WHERE a."partyKind" IS DISTINCT FROM ${guestKind} AND a."partyKey" = ANY(${textArrayParam(attributionParties)})`
+        : sql`WHERE a."partyKind" IS DISTINCT FROM ${guestKind}`;
     scopedExpenseCentsSql = sql`
       WITH w AS (${weightsSql}),
       wt AS (
@@ -66,6 +75,7 @@ export async function readFinanceAnomalies(
           e.date,
           e."costMinor"::bigint AS cost_cents,
           w."partyKey",
+          w."partyKind",
           w.weight::numeric AS weight,
           sum(w.weight::numeric) OVER (PARTITION BY e.id) AS total_weight
         FROM "Expense" e
@@ -96,6 +106,7 @@ export async function readFinanceAnomalies(
           r."spendingCategoryId",
           r.date,
           r."partyKey",
+          r."partyKind",
           (
             CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
             * (r.base_cents + CASE
@@ -112,7 +123,7 @@ export async function readFinanceAnomalies(
         a.date,
         sum(a.party_cents)::bigint AS cents
       FROM allocated a
-      WHERE a."partyKey" = ANY(${textArrayParam(attributionParties)})
+      ${partyPredicate}
       GROUP BY a."expenseId", a."purchaseId", a."spendingCategoryId", a.date
     `;
   }

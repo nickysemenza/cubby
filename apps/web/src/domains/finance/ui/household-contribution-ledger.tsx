@@ -149,7 +149,7 @@ export function accountingChecks(
     ) === Math.round(data.checks.expenseTotal * 100);
   const fundingComplete =
     Math.round((data.checks.fundedTotal + data.unattributed.funding) * 100) ===
-    Math.round(data.checks.expenseTotal * 100);
+    Math.round(data.checks.fundedExpenseTotal * 100);
   const transfersNet = Math.round(data.checks.transferNet * 100) === 0;
   const positionMatches =
     Math.round(data.checks.positionNet * 100) ===
@@ -165,7 +165,7 @@ export function accountingChecks(
       label: "Funding equation",
       ok: fundingComplete,
       value: fundingComplete ? "Matches" : "Mismatch",
-      detail: `Attributed + unattributed = ${formatCurrency(data.checks.expenseTotal, 2, { fixedCents: true })}`,
+      detail: `Attributed + unattributed = ${formatCurrency(data.checks.fundedExpenseTotal, 2, { fixedCents: true })}`,
     },
     {
       label: "Transfers net to zero",
@@ -193,23 +193,7 @@ function partitionPartiesByRole(parties: readonly PartyRow[]) {
   const households = parties
     .filter((row) => row.party.kind === "household")
     .sort((a, b) => a.party.name.localeCompare(b.party.name));
-  const guests = parties
-    .filter((row) => row.party.kind === "guest")
-    .sort((a, b) =>
-      Math.abs(b.position) === Math.abs(a.position)
-        ? a.party.name.localeCompare(b.party.name)
-        : Math.abs(b.position) - Math.abs(a.position),
-    );
-  const activeGuests = guests.filter(
-    (row) =>
-      Math.round(row.position * 100) !== 0 ||
-      Math.round(row.consumed * 100) !== 0 ||
-      Math.round(row.initiallyOutlaid * 100) !== 0 ||
-      Math.round(row.transfersSent * 100) !== 0 ||
-      Math.round(row.transfersReceived * 100) !== 0,
-  );
-  const settledGuests = guests.filter((row) => !activeGuests.includes(row));
-  return { members, households, guests, activeGuests, settledGuests };
+  return { members, households };
 }
 
 /**
@@ -285,14 +269,12 @@ function SharedPotSplitHero({
   data,
   members,
   households,
-  guests,
   expandedPartyId,
   onSelectParty,
 }: {
   data: HouseholdContributionLedgerOut;
   members: readonly PartyRow[];
   households: readonly PartyRow[];
-  guests: readonly PartyRow[];
   expandedPartyId: string | null;
   onSelectParty: (partyId: string) => void;
 }) {
@@ -316,10 +298,6 @@ function SharedPotSplitHero({
     (sum, row) => sum + Math.abs(row.position),
     0,
   );
-  const guestNetTotal = guests.reduce((sum, row) => sum + row.position, 0);
-  const activeGuestNames = guests
-    .filter((row) => Math.round(row.position * 100) !== 0)
-    .map((row) => row.party.name);
   const unattributedOffset =
     data.unattributed.consumption - data.unattributed.funding;
   const hasUnattributedOffset = Math.round(unattributedOffset * 100) !== 0;
@@ -542,20 +520,6 @@ function SharedPotSplitHero({
             </>
           )}
 
-          {Math.round(guestNetTotal * 100) !== 0 ? (
-            <div className="flex items-baseline justify-between gap-3 py-1.5">
-              <dt className="text-muted-foreground">
-                Funded by guests
-                {activeGuestNames.length > 0
-                  ? ` (${activeGuestNames.join(", ")})`
-                  : ""}
-              </dt>
-              <dd className="font-mono text-foreground-strong tabular-nums">
-                {formatSignedPosition(guestNetTotal)}
-              </dd>
-            </div>
-          ) : null}
-
           {hasUnattributedOffset ? (
             <div className="flex items-baseline justify-between gap-3 py-1.5">
               <dt className="text-muted-foreground">
@@ -711,7 +675,6 @@ function HouseholdContributionLedgerReport({
   data: HouseholdContributionLedgerOut;
 }) {
   const [expandedPartyId, setExpandedPartyId] = useState<string | null>(null);
-  const [showSettledGuests, setShowSettledGuests] = useState(false);
   const checks = accountingChecks(data);
   const passing = checks.filter((check) => check.ok).length;
   const allChecksPass = passing === checks.length;
@@ -721,8 +684,7 @@ function HouseholdContributionLedgerReport({
     .filter((group) => group.actionable)
     .reduce((sum, group) => sum + group.recordCount, 0);
 
-  const { members, households, guests, activeGuests, settledGuests } =
-    partitionPartiesByRole(data.parties);
+  const { members, households } = partitionPartiesByRole(data.parties);
 
   const toggleParty = (partyId: string) =>
     setExpandedPartyId((prev) => (prev === partyId ? null : partyId));
@@ -762,7 +724,6 @@ function HouseholdContributionLedgerReport({
     );
   }
 
-  const visibleGuests = showSettledGuests ? guests : activeGuests;
   const roleGroups: Array<{
     key: string;
     label: string;
@@ -781,9 +742,6 @@ function HouseholdContributionLedgerReport({
             mutedPosition: true,
           },
         ]
-      : []),
-    ...(visibleGuests.length > 0
-      ? [{ key: "guests", label: "Guests", rows: visibleGuests }]
       : []),
   ];
 
@@ -893,7 +851,6 @@ function HouseholdContributionLedgerReport({
         data={data}
         members={members}
         households={households}
-        guests={guests}
         expandedPartyId={expandedPartyId}
         onSelectParty={toggleParty}
       />
@@ -901,22 +858,10 @@ function HouseholdContributionLedgerReport({
       <Section
         headingAs="h2"
         title="Contribution ledger by role"
-        count={data.parties.length}
-        caption="Members first, then shared pool and guests · click any row to inspect its equation and source records."
+        count={members.length + households.length}
+        caption="Members first, then shared pool · click any row to inspect its equation and source records."
         actions={
           <Row align="center" gap="sm" className="flex-wrap text-xs">
-            {settledGuests.length > 0 ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => setShowSettledGuests((prev) => !prev)}
-              >
-                {showSettledGuests
-                  ? `Hide ${countLabel(settledGuests.length, "settled guest")}`
-                  : `+${countLabel(settledGuests.length, "settled guest")}${settledGuests.length === 1 ? ` (${settledGuests[0]!.party.name})` : ""}`}
-              </Button>
-            ) : null}
             <Link to="/ledger-parties" className="text-link hover:underline">
               Parties
             </Link>

@@ -1670,9 +1670,9 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     });
 
     // Independent Spending & Contributions readback:
-    // - Total spending = $65 + $35 + $50 = $150.00 (15000 cents)
+    // - Total consumption = $65 + $35 + $50 = $150.00 (15000 cents; none attributed to guest beneficiary)
     // - Paid-without-payer ($65) + explicit unknown ($35) = $100.00 unattributed funding (never invented as Member!)
-    // - Known gift ($50) attributed to giftGiver, NOT Member and NOT unattributed
+    // - Known gift ($50) stays attributed to giftGiver in raw allocations, hidden from household ledger parties, and NOT folded into Member or unattributed
     const { contributions } = await readSpendingCents(
       "2026-11-01",
       "2026-11-30",
@@ -1684,7 +1684,8 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       asOf: "2026-11-30",
     });
     expect(ledger.checks.expenseTotal).toBe(150);
-    expect(ledger.checks.fundedTotal).toBe(50);
+    expect(ledger.checks.fundedExpenseTotal).toBe(100);
+    expect(ledger.checks.fundedTotal).toBe(0);
     expect(ledger.unattributed.funding).toBe(100);
     expect(
       ledger.gaps.some(
@@ -1694,9 +1695,8 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       ),
     ).toBe(true);
     expect(
-      ledger.parties.find((p) => p.party.id === giftGiver.output.id)
-        ?.initiallyOutlaid,
-    ).toBe(50);
+      ledger.parties.find((p) => p.party.id === giftGiver.output.id),
+    ).toBeUndefined();
     expect(
       ledger.parties.find((p) => p.party.id === member.shortcode)
         ?.initiallyOutlaid ?? 0,

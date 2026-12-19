@@ -143,6 +143,14 @@ describe("householdContributionTermEvidence", () => {
     const window = { since: "2030-01-01", asOf: "2030-03-31" };
     const evidenceWindow = { ...window, limit: 200, offset: 0 };
     const ledger = await householdContributionLedger(ctx.db, window);
+    expect(ledger.parties.map((p) => p.party.id)).not.toContain(casey.id);
+    await expect(
+      householdContributionTermEvidence(ctx.db, {
+        partyId: casey.id,
+        term: "consumed",
+        ...evidenceWindow,
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
     // Check differing funder vs beneficiary for Alex and Blair.
     const [alexFunded, alexConsumed, blairFunded, blairConsumed] =

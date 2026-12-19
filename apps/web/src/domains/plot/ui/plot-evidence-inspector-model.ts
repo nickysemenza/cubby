@@ -813,6 +813,9 @@ export function inferExpenseRowsFilters(
     if (explicitFilters.funders !== undefined) {
       candidate.funders = explicitFilters.funders;
     }
+    if (explicitFilters.attributionRole !== undefined) {
+      candidate.attributionRole = explicitFilters.attributionRole;
+    }
     if (explicitFilters.effectiveHouseholdSplit !== undefined) {
       candidate.effectiveHouseholdSplit =
         explicitFilters.effectiveHouseholdSplit;

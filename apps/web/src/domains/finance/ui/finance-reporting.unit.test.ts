@@ -55,6 +55,7 @@ const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
   unattributed: { consumption: 50, funding: 50 },
   checks: {
     expenseTotal: 850,
+    fundedExpenseTotal: 850,
     consumedTotal: 800,
     fundedTotal: 800,
     transferNet: 0,
@@ -345,7 +346,7 @@ describe("spending reporting helpers", () => {
     expect(line).toContain("led by Groceries (60%)");
   });
 
-  it("orders household then members, drops $0 guests, and formats attribution scopes", () => {
+  it("orders household then members, drops guests even with spend, and formats attribution scopes", () => {
     const parties = buildSpendingParties({
       roster: [
         { id: "LPY-B234", label: "Blair", kind: "member" },
@@ -375,6 +376,30 @@ describe("spending reporting helpers", () => {
           compareValues: null,
           compareTotal: null,
           count: 5,
+          drill: null,
+          meta: {},
+        },
+        {
+          id: "party:LPY-G234",
+          requestId: "party",
+          metric: "expense.spending_net",
+          label: "Guest",
+          unit: "currency_cents",
+          aggregation: "sum",
+          role: "named",
+          missingPolicy: "zero",
+          rank: 1,
+          additive: true,
+          countNoun: ["expense", "expenses"],
+          semanticTone: null,
+          breakdownLabel: "Guest",
+          emoji: null,
+          breakdownKey: "LPY-G234",
+          values: [12500],
+          total: 12500,
+          compareValues: null,
+          compareTotal: null,
+          count: 2,
           drill: null,
           meta: {},
         },

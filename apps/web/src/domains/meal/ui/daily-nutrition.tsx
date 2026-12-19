@@ -183,11 +183,6 @@ function Diary({
         byId.set(id, { id, name: item.label });
       }
     }
-    for (const person of nutritionQuery.data?.people ?? []) {
-      if (!byId.has(person.eater.id)) {
-        byId.set(person.eater.id, person.eater);
-      }
-    }
     const list = [...byId.values()];
     if (signedInPartyCode) {
       list.sort((a, b) =>
@@ -199,7 +194,7 @@ function Diary({
       );
     }
     return list;
-  }, [partyOptions.items, nutritionQuery.data?.people, signedInPartyCode]);
+  }, [partyOptions.items, signedInPartyCode]);
 
   const [selectedView, setSelectedView] = useState<MemberView | null>(null);
   const activeView: MemberView = useMemo(() => {

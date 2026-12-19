@@ -138,6 +138,7 @@ export const householdContributionLedgerOut = z.object({
   unattributed: z.object({ consumption: money, funding: money }),
   checks: z.object({
     expenseTotal: money,
+    fundedExpenseTotal: money,
     consumedTotal: money,
     fundedTotal: money,
     transferNet: money,
@@ -273,7 +274,6 @@ export const projectContributionOut = z.object({
   /** Σ|cost| where cost < 0 — credits offsetting spend, positive magnitude. */
   creditsReceived: money,
   householdInitialExposure: money,
-  guestInitialFunding: money,
   unattributedConsumption: money,
   unattributedInitialFunding: money,
   householdConsumed: money,

@@ -493,6 +493,7 @@ function buildSpendingScopeFilters(params: {
 }) {
   const { role, selectedParties, effectiveHouseholdSplit, parentCode } = params;
   const attribution: NonNullable<PlotSeriesRequest["filters"]> = {};
+  if (role === "funder") attribution.attributionRole = "funder";
   if (selectedParties.length > 0) {
     if (role === "funder") attribution.funders = [...selectedParties];
     else attribution.beneficiaries = [...selectedParties];

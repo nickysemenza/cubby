@@ -5,6 +5,7 @@ import {
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import { contributionRole } from "./ledger-party-fields";
 import { MAX_PAGE_SIZE, sortDirection } from "./pagination";
 import { plotGranularitySchema } from "./plot-primitives";
 
@@ -56,6 +57,7 @@ export const plotExpenseRowsFiltersSchema = z
     includeFuture: z.boolean().optional(),
     beneficiaries: z.array(z.string().min(1)).min(1).max(32).optional(),
     funders: z.array(z.string().min(1)).min(1).max(32).optional(),
+    attributionRole: contributionRole.optional(),
     effectiveHouseholdSplit: z.boolean().optional(),
   })
   .optional();

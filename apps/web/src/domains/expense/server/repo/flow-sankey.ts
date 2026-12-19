@@ -41,7 +41,12 @@ type Bucket = {
   label: string;
   filter: Record<string, string> | null;
 };
-type Funder = { key: string; label: string; weight: bigint };
+type Funder = {
+  key: string;
+  label: string;
+  kind: string | null;
+  weight: bigint;
+};
 
 /**
  * Split `cents` across weights in whole cents by largest remainder, ties to
@@ -255,12 +260,14 @@ export async function expenseFlowSankey(
       expenseId: string;
       partyKey: string;
       partyLabel: string;
+      partyKind: string | null;
       weight: string;
     }>(sql`
       SELECT
         w."expenseId"::text AS "expenseId",
         w."partyKey",
         w."partyLabel",
+        w."partyKind",
         w.weight::text AS weight
       FROM (${weightsSql}) w
       ORDER BY w."expenseId", w."partyKey" ASC
@@ -271,13 +278,14 @@ export async function expenseFlowSankey(
       const key =
         row.partyKey === unattributedSentinel ? UNKNOWN : row.partyKey;
       const list = fundersByExpense.get(row.expenseId) ?? [];
-      list.push({ key, label: row.partyLabel, weight });
+      list.push({ key, label: row.partyLabel, kind: row.partyKind, weight });
       fundersByExpense.set(row.expenseId, list);
     }
   }
   const unknownFunder: Funder = {
     key: UNKNOWN,
     label: unattributedLabel,
+    kind: null,
     weight: 1n,
   };
   const selectedPartySet =
@@ -325,6 +333,7 @@ export async function expenseFlowSankey(
     expenseShares.forEach((share, shareIndex) => {
       if (!share.inScope) return;
       split.forEach((funderOf, funderIndex) => {
+        if (funderOf.kind === "guest") return;
         if (!partyAllowed(funderOf.key)) return;
         const part = parts[shareIndex]?.[funderIndex] ?? 0n;
         if (part === 0n) return;

@@ -488,8 +488,49 @@ export async function checkDirtyExpenseContributions(
 }
 
 /**
- * Stored-or-live SQL subquery yielding `(expenseId, partyKey, partyLabel, weight)`
- * for one contribution role (`beneficiary` or `funder`).
+ * True when at least one live `guest` LedgerParty has any recorded or derived
+ * contribution row for `role`. Used by expense reports to avoid running the
+ * attribution CTE when no guest shares exist to exclude.
+ */
+export async function hasGuestExpenseAttribution(
+  db: Database | DrizzleTransaction,
+  role: ContributionRole,
+): Promise<boolean> {
+  const roleSql = sqlEnumConstant(contributionRole, role);
+  const guestKindSql = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.guest,
+  );
+  const result = await unwrapDb(db).execute<{ hasGuestRows: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1
+      FROM "LedgerParty" lp
+      WHERE lp.kind = ${guestKindSql}
+        AND ${notDeleted("lp")}
+        AND (
+          EXISTS (
+            SELECT 1
+            FROM "ExpenseContribution" ec
+            WHERE ec."ledgerPartyId" = lp.id
+              AND ec.role = ${roleSql}
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ${expenseAttribution} ea
+            WHERE ea."ledgerPartyId" = lp.id
+              AND ea.role = ${roleSql}
+              AND ${notDeleted("ea")}
+          )
+        )
+    ) AS "hasGuestRows"
+  `);
+  return Boolean(result.rows[0]?.hasGuestRows);
+}
+
+/**
+ * Stored-or-live SQL subquery yielding
+ * `(expenseId, partyKey, partyLabel, partyKind, weight)` for one contribution
+ * role (`beneficiary` or `funder`).
  *
  * When `effectiveHouseholdSplit` is true, any row attributed to a `household`
  * party is redistributed evenly across all live `member` parties using exact
@@ -632,12 +673,16 @@ export function buildExpenseContributionWeightsSql(params: {
           WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.name
           ELSE ${unattributedLabel}
         END AS "partyLabel",
+        CASE
+          WHEN NOT raw."partyDeleted" AND lp.id IS NOT NULL THEN lp.kind::text
+          ELSE NULL::text
+        END AS "partyKind",
         sum(raw.weight)::bigint AS weight
       FROM (${rawSource}) raw
       LEFT JOIN "LedgerParty" lp
         ON lp.id = raw."ledgerPartyId"
        AND ${notDeleted("lp")}
-      GROUP BY 1, 2, 3
+      GROUP BY 1, 2, 3, 4
     `;
   }
 
@@ -674,6 +719,7 @@ export function buildExpenseContributionWeightsSql(params: {
         r."expenseId",
         am.shortcode AS "partyKey",
         am.name AS "partyLabel",
+        ${memberKindSql}::text AS "partyKind",
         r.weight::numeric AS weight
       FROM resolved r
       CROSS JOIN active_members am
@@ -683,6 +729,7 @@ export function buildExpenseContributionWeightsSql(params: {
         r."expenseId",
         r."partyKey",
         r."partyLabel",
+        r."partyKind"::text AS "partyKind",
         (r.weight::numeric * greatest(1, (SELECT cnt FROM member_count))) AS weight
       FROM resolved r
       WHERE r."partyKind" IS DISTINCT FROM ${householdKindSql}
@@ -692,9 +739,10 @@ export function buildExpenseContributionWeightsSql(params: {
       "expenseId",
       "partyKey",
       "partyLabel",
+      "partyKind",
       sum(weight)::numeric AS weight
     FROM expanded
-    GROUP BY 1, 2, 3
+    GROUP BY 1, 2, 3, 4
   `;
 }
 

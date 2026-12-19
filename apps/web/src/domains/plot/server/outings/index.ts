@@ -33,7 +33,6 @@ import {
   inArray,
   isNull,
   lte,
-  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -791,7 +790,7 @@ export async function executePlotOutings(
   const report: OutingReportId = input.report ?? "year_in_music";
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
 
-  // Step 1: Load live non-household ledger parties first for member validation.
+  // Step 1: Load live household members first for member validation.
   const memberRows = await queryDb
     .select({
       id: ledgerParty.id,
@@ -799,7 +798,7 @@ export async function executePlotOutings(
       name: ledgerParty.name,
     })
     .from(ledgerParty)
-    .where(and(ne(ledgerParty.kind, "household"), notDeleted(ledgerParty)))
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
     .orderBy(asc(ledgerParty.name));
 
   const members: OutingsAnalyticsDataset["members"] = memberRows.map((m) => ({

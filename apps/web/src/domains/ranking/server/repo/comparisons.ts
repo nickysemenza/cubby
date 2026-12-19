@@ -73,10 +73,10 @@ export async function resolveRankingMember(
       "LEDGER_PARTY_NOT_FOUND",
       `Ledger party not found: ${shortcode}`,
     );
-  if (row.kind === "household")
+  if (row.kind !== "member")
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "Rankings are personal: pass a member's ledger party, not the household. Use ranking.consensus for the household view.",
+      "Rankings are personal to household members: pass a member's ledger party, not the household or a guest. Use ranking.consensus for the household view.",
     );
   return {
     id: row.id,
