@@ -3644,13 +3644,8 @@ describe("non-agent host service authority", () => {
     };
     const first = await add("match");
     const second = await add("match");
-    for (const scenario of [
-      "other",
-      "hidden",
-      "outside",
-      "pending",
-      "numbered",
-    ] as const)
+    const hidden = await add("hidden");
+    for (const scenario of ["other", "outside", "pending", "numbered"] as const)
       await add(scenario);
     const read = async (filter = {}) => {
       const result = await memberClient()("run_read", {
@@ -3693,6 +3688,52 @@ describe("non-agent host service authority", () => {
         postedUsd: 13,
       },
     ]);
+
+    const standalone = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      purchaserOverrideId: party.id,
+      date: "2026-10-05",
+    });
+    const addLine = (id: typeof standalone.id) =>
+      insertWithShortcode(ctx.db, "expense", {
+        purchaseId: id,
+        name: "Synthetic purchase",
+        date: "2026-10-05",
+        cost: 2200n,
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        costType: "materials",
+      });
+    await addLine(first.id);
+    await addLine(standalone.id);
+    const posted = {
+      purchaseShortcode: second.shortcode,
+      purchaseDate: "2026-10-01",
+      postedUsd: 13,
+    };
+    expect((await read()).unassignedBookings).toEqual([
+      {
+        purchaseShortcode: standalone.shortcode,
+        purchaseDate: "2026-10-05",
+        expenseUsd: 22,
+      },
+      posted,
+    ]);
+    await addLine(standalone.id);
+    expect((await read()).unassignedBookings).toEqual([posted]);
+    // The buyer can see their own expense without seeing the other payer's charge.
+    await addLine(hidden.id);
+    expect((await read()).unassignedBookings).toEqual(
+      [
+        posted,
+        {
+          purchaseShortcode: hidden.shortcode,
+          purchaseDate: "2026-10-01",
+          expenseUsd: 22,
+        },
+      ].sort((a, b) => a.purchaseShortcode.localeCompare(b.purchaseShortcode)),
+    );
   });
 
   it("restarts account scans when an earlier order would be skipped", async () => {
