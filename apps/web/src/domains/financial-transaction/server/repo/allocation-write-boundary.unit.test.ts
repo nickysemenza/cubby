@@ -624,14 +624,36 @@ describe("FinancialTransactionAllocation write boundary", () => {
       const found = findDirectAllocationMutationViolations(relPath, source);
       if (relPath === LOW_LEVEL_PURCHASE_EVENT_MUTATIONS) {
         // Low-level primitive may only perform its single internal insert branch
-        // invoked by financial-transaction-allocations.ts (and test fixtures).
+        // (createPurchaseEventRecord) and single internal returning-update branch
+        // (updatePurchaseEventRowReturning); all external callers of both helpers
+        // for "FinancialTransactionAllocation" are still forbidden above.
+        const allowedExcerpts = new Set([
+          ".insert(financialTransactionAllocation)",
+          ".update(financialTransactionAllocation)",
+        ]);
         const unexpected = found.filter(
           (v) =>
-            !(
-              v.kind === "drizzle_mutation" &&
-              v.excerpt === ".insert(financialTransactionAllocation)"
-            ),
+            !(v.kind === "drizzle_mutation" && allowedExcerpts.has(v.excerpt)),
         );
+        const allowedCounts = new Map<string, number>();
+        for (const v of found) {
+          if (v.kind === "drizzle_mutation" && allowedExcerpts.has(v.excerpt)) {
+            allowedCounts.set(
+              v.excerpt,
+              (allowedCounts.get(v.excerpt) ?? 0) + 1,
+            );
+          }
+        }
+        for (const [excerpt, count] of allowedCounts) {
+          if (count > 1) {
+            violations.push({
+              file: relPath,
+              line: 1,
+              kind: "drizzle_mutation",
+              excerpt: `${excerpt} (expected at most 1 internal branch, found ${count})`,
+            });
+          }
+        }
         violations.push(...unexpected);
         continue;
       }
@@ -670,6 +692,7 @@ describe("FinancialTransactionAllocation write boundary", () => {
       // Direct, renamed-import, local-alias, and namespace purchase-event helper mutations
       `await createPurchaseEventRecord(db, "FinancialTransactionAllocation", row, actor);`,
       `await updatePurchaseEventWhere(tx, "FinancialTransactionAllocation", { purchaseId }, where, actor);`,
+      `await updatePurchaseEventRecordsReturning(tx, "FinancialTransactionAllocation", changes, actor);`,
       `await rejectPurchaseEventWhere(tx, "FinancialTransactionAllocation", where, actor);`,
       `import { createPurchaseEventRecord as createRec } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";\nawait createRec(db, "FinancialTransactionAllocation", row, actor);`,
       `const updateRec = updatePurchaseEventRecords;\nconst entity = "FinancialTransactionAllocation";\nawait updateRec(db, entity, changes, actor);`,
