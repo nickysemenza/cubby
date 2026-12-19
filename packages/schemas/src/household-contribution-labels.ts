@@ -10,7 +10,8 @@ export const contributionGapLabels = {
   partial_beneficiaries: "Some beneficiary share is unattributed",
   partial_funders: "Some original funding is unattributed",
   unpriced_expense: "Expense has no price",
-  transfer_evidence_one_sided: "Transfer has evidence from only one side",
+  transfer_evidence_one_sided: "Transfer has an unlinked matching leg",
+  transfer_evidence_single_account: "Transfers recorded from one account",
   beneficiary_assumed_household: "Consumption assumed to be the household's",
   funder_account_unowned: "Paid from an account with no owner recorded",
   // "Committed" is the word the project budget uses for future spend; two

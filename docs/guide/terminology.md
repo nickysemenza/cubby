@@ -700,7 +700,7 @@ A party's cumulative outlay and transfer movement less attributed consumption. I
 _Avoid_: debt, settlement balance
 
 **Attribution gap**:
-An Expense role or Ledger Transfer the contribution reports cannot state from recorded or derived evidence. An assumed-household beneficiary and a not-yet-paid funder are reported with the gaps but are fallbacks, not missing data.
+An Expense role or Ledger Transfer the contribution reports cannot state from recorded or derived evidence. An assumed-household beneficiary, a not-yet-paid funder, and a single-account transfer with no matching unlinked counterpart are reported with the gaps as informational statuses or fallbacks, not missing data.
 _Avoid_: attribution error, unattributed expense
 
 **Credit**:

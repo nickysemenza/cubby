@@ -59,11 +59,36 @@ const expenseContributionGapCode = z.enum([
 ]);
 const householdContributionGapCode = z.union([
   expenseContributionGapCode,
+  /**
+   * Actionable: a transfer has one linked bank leg and an eligible unlinked
+   * opposite-side transaction exists in Cubby within the pairing window.
+   */
   z.literal("transfer_evidence_one_sided"),
+  /**
+   * Informational, aggregated like `beneficiary_assumed_household`: transfers
+   * recorded from one tracked account with no matching unlinked counterpart in
+   * Cubby (for example, direct payroll deposits into a shared account or
+   * external brokerages).
+   */
+  z.literal("transfer_evidence_single_account"),
 ]);
 export type HouseholdContributionGapCode = z.infer<
   typeof householdContributionGapCode
 >;
+
+/** Gap codes that report informational fallbacks or statuses rather than missing data. */
+const INFORMATIONAL_CONTRIBUTION_GAP_CODES =
+  new Set<HouseholdContributionGapCode>([
+    "beneficiary_assumed_household",
+    "funder_not_yet_paid",
+    "transfer_evidence_single_account",
+  ]);
+
+export function isInformationalContributionGapCode(
+  code: HouseholdContributionGapCode,
+): boolean {
+  return INFORMATIONAL_CONTRIBUTION_GAP_CODES.has(code);
+}
 
 const householdContributionGapOut = z.object({
   code: householdContributionGapCode,

@@ -80,12 +80,17 @@ const columns = createCubbyColumnCollection<GapRow>((add) => {
         meta: attachCubbyColumnMeta<GapRow>({ entityColumnRole: "identity" }),
         cell: ({ row: { original } }) => {
           const target = targetOf(original);
-          // Aggregated codes stand for many expenses and carry no targets —
+          // Aggregated codes stand for many records and carry no targets —
           // a count is the honest thing to show.
           if (!target)
             return (
               <span className="text-muted-foreground">
-                {countLabel(original.count ?? 0, "expense")}
+                {countLabel(
+                  original.count ?? 0,
+                  original.code === "transfer_evidence_single_account"
+                    ? "transfer"
+                    : "expense",
+                )}
               </span>
             );
           return (

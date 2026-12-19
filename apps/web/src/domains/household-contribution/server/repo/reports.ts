@@ -1,4 +1,8 @@
 import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
+import {
   type HouseholdContributionLedgerInput,
   type HouseholdContributionLedgerOut,
   householdContributionLedgerOut,
@@ -19,6 +23,10 @@ import { minorToMoney as money } from "@cubby/schemas/values/money";
 import { and, gte, lte, sql } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
+import {
+  TRANSFER_PAIR_KINDS,
+  TRANSFER_WINDOW_DAYS,
+} from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { loadProjectSubtreeIds } from "~/domains/project/server/repo/subtree";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -28,11 +36,14 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   expense,
+  financialAccount,
   financialTransaction,
+  financialTransactionAllocation,
   ledgerParty,
   ledgerTransfer,
   purchase,
 } from "~/server/db/schema";
+import { sqlEnumList } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { splitExpenseSpend } from "~/server/lib/spend";
@@ -236,30 +247,137 @@ type TransferRow = {
   cents: string;
   notes: string | null;
   evidenceCount: number;
+  hasUnlinkedCounterpart: boolean;
 };
+
+const ELIGIBLE_COUNTERPART_STATUSES = [
+  "observed",
+  "pending",
+  "posted",
+] as const;
 
 async function loadTransfers(
   db: Database | DrizzleTransaction,
   asOf: string,
   since?: string,
+  options?: { checkUnlinkedCounterparts?: boolean },
 ): Promise<TransferRow[]> {
+  if (!options?.checkUnlinkedCounterparts) {
+    const result = await unwrapDb(db).execute<
+      Omit<TransferRow, "hasUnlinkedCounterpart">
+    >(sql`
+      SELECT
+        t.shortcode,
+        t.date::text AS date,
+        t."fromPartyId",
+        t."toPartyId",
+        t."amountMinor"::text AS cents,
+        t.notes,
+        count(e.id)::int AS "evidenceCount"
+      FROM ${ledgerTransfer} t
+      LEFT JOIN ${financialTransaction} e
+        ON e."ledgerTransferId" = t.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("t")}
+        AND t.date <= ${asOf}
+        ${since ? sql`AND t.date >= ${since}` : sql``}
+      GROUP BY t.id
+      ORDER BY t.date, t.shortcode
+    `);
+    return result.rows.map((row) => ({
+      ...row,
+      hasUnlinkedCounterpart: false,
+    }));
+  }
+
+  const transferKindsSql = sqlEnumList(
+    financialTransactionKind,
+    TRANSFER_PAIR_KINDS,
+  );
+  const eligibleStatusesSql = sqlEnumList(
+    financialTransactionStatus,
+    ELIGIBLE_COUNTERPART_STATUSES,
+  );
   const result = await unwrapDb(db).execute<TransferRow>(sql`
+    WITH transfer_summary AS (
+      SELECT
+        t.id,
+        t.shortcode,
+        t.date,
+        t."fromPartyId",
+        t."toPartyId",
+        t."amountMinor"::text AS cents,
+        t.notes,
+        count(e.id)::int AS "evidenceCount"
+      FROM ${ledgerTransfer} t
+      LEFT JOIN ${financialTransaction} e
+        ON e."ledgerTransferId" = t.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("t")}
+        AND t.date <= ${asOf}
+        ${since ? sql`AND t.date >= ${since}` : sql``}
+      GROUP BY t.id
+    ),
+    one_sided_legs AS (
+      SELECT
+        ts.id AS "transferId",
+        ts."fromPartyId",
+        ts."toPartyId",
+        leg.id AS "legId",
+        leg."accountId" AS "legAccountId",
+        leg."amountMinor" AS "legAmountMinor",
+        coalesce(leg."transactionDate", leg."postedDate", ts.date) AS "legDate"
+      FROM transfer_summary ts
+      JOIN ${financialTransaction} leg
+        ON leg."ledgerTransferId" = ts.id
+       AND ${notDeleted("leg")}
+      WHERE ts."evidenceCount" = 1
+    ),
+    linkable AS (
+      SELECT DISTINCT l."transferId"
+      FROM one_sided_legs l
+      JOIN ${financialTransaction} c
+        ON c."amountMinor" = -l."legAmountMinor"
+       AND ${notDeleted("c")}
+       AND c."ledgerTransferId" IS NULL
+       AND c.id <> l."legId"
+       AND c."accountId" <> l."legAccountId"
+       AND c.kind IN (${transferKindsSql})
+       AND c.status IN (${eligibleStatusesSql})
+       AND coalesce(c."transactionDate", c."postedDate") IS NOT NULL
+       AND abs(
+         coalesce(c."transactionDate", c."postedDate") - l."legDate"
+       ) <= ${TRANSFER_WINDOW_DAYS}
+      JOIN ${financialAccount} ca
+        ON ca.id = c."accountId"
+       AND ${notDeleted("ca")}
+       AND ca."ledgerPartyId" = CASE
+         WHEN c."amountMinor" > 0 THEN l."fromPartyId"
+         ELSE l."toPartyId"
+       END
+      WHERE NOT EXISTS (
+          SELECT 1
+          FROM ${financialTransactionAllocation} fta
+          WHERE fta."transactionId" = c.id
+            AND ${notDeleted("fta")}
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${expense} booked
+          WHERE booked."bookingTransactionCode" = c.shortcode
+            AND ${notDeleted("booked")}
+        )
+    )
     SELECT
-      t.shortcode,
-      t.date::text AS date,
-      t."fromPartyId",
-      t."toPartyId",
-      t."amountMinor"::text AS cents,
-      t.notes,
-      count(e.id)::int AS "evidenceCount"
-    FROM ${ledgerTransfer} t
-    LEFT JOIN ${financialTransaction} e
-      ON e."ledgerTransferId" = t.id AND ${notDeleted("e")}
-    WHERE ${notDeleted("t")}
-      AND t.date <= ${asOf}
-      ${since ? sql`AND t.date >= ${since}` : sql``}
-    GROUP BY t.id
-    ORDER BY t.date, t.shortcode
+      ts.shortcode,
+      ts.date::text AS date,
+      ts."fromPartyId",
+      ts."toPartyId",
+      ts.cents,
+      ts.notes,
+      ts."evidenceCount",
+      (lk."transferId" IS NOT NULL) AS "hasUnlinkedCounterpart"
+    FROM transfer_summary ts
+    LEFT JOIN linkable lk ON lk."transferId" = ts.id
+    ORDER BY ts.date, ts.shortcode
   `);
   return result.rows;
 }
@@ -285,7 +403,7 @@ export async function householdContributionLedger(
     loadPartyDirectory(db),
     loadExpenseAllocations(db, scope),
     loadExpenseFacts(db, scope),
-    loadTransfers(db, asOf, since),
+    loadTransfers(db, asOf, since, { checkUnlinkedCounterparts: true }),
   ]);
 
   const balances = new Map<
@@ -327,6 +445,8 @@ export async function householdContributionLedger(
   }
 
   const transferGaps: Gap[] = [];
+  let singleAccountTransferCount = 0;
+  let singleAccountTransferCents = 0n;
   for (const transfer of transfers) {
     const cents = BigInt(transfer.cents);
     const from = balances.get(transfer.fromPartyId);
@@ -344,13 +464,26 @@ export async function householdContributionLedger(
       if (to) to.received += cents;
     }
     if (Number(transfer.evidenceCount) === 1) {
-      transferGaps.push({
-        code: "transfer_evidence_one_sided",
-        amount: money(cents),
-        targetIds: [parseShortcodeFor("ledgerTransfer", transfer.shortcode)],
-        date: transfer.date,
-      });
+      if (transfer.hasUnlinkedCounterpart) {
+        transferGaps.push({
+          code: "transfer_evidence_one_sided",
+          amount: money(cents),
+          targetIds: [parseShortcodeFor("ledgerTransfer", transfer.shortcode)],
+          date: transfer.date,
+        });
+      } else {
+        singleAccountTransferCount += 1;
+        singleAccountTransferCents += cents;
+      }
     }
+  }
+  if (singleAccountTransferCount > 0) {
+    transferGaps.push({
+      code: "transfer_evidence_single_account",
+      amount: money(singleAccountTransferCents),
+      count: singleAccountTransferCount,
+      targetIds: [],
+    });
   }
 
   const fundingParties = [...directory.parties.entries()].map(
@@ -507,8 +640,8 @@ export async function projectContribution(
         date: row.date ?? undefined,
       })),
   ]);
-  // Same cap the household ledger applies. Without it a project page could
-  // ship one entry per expense — 5,717 on the Household project alone.
+  // Same cap the household ledger applies so a large project page cannot ship
+  // thousands of unaggregated gap rows.
   const gapLimit = 200;
 
   // The same decomposition the project budget already shows, computed

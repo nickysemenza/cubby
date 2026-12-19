@@ -808,4 +808,247 @@ describe("household contribution reports", () => {
       ),
     ).toBe(true);
   });
+
+  it("splits one-sided transfers into actionable linkable pairs and aggregated single-account status", async () => {
+    const [{ output: member }, { output: otherMember }, { output: household }] =
+      await Promise.all([
+        createLedgerParty(
+          ctx.db,
+          { name: "Alex", kind: "member", notes: null },
+          ctx.actor,
+        ),
+        createLedgerParty(
+          ctx.db,
+          { name: "Blair", kind: "member", notes: null },
+          ctx.actor,
+        ),
+        createLedgerParty(
+          ctx.db,
+          { name: "Household", kind: "household", notes: null },
+          ctx.actor,
+        ),
+      ]);
+
+    const [
+      { output: alexChecking },
+      { output: blairChecking },
+      { output: sharedChecking },
+    ] = await Promise.all([
+      createRepoEntity(ctx, "financialAccount", {
+        name: "Alex Checking",
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: member.id,
+      }),
+      createRepoEntity(ctx, "financialAccount", {
+        name: "Blair Checking",
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: otherMember.id,
+      }),
+      createRepoEntity(ctx, "financialAccount", {
+        name: "Shared Checking",
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: household.id,
+      }),
+    ]);
+
+    // 1. Linkable one-sided transfer: shared inflow linked, Alex outflow unlinked 2 days earlier.
+    const { output: linkableInflow } = await createRepoEntity(
+      ctx,
+      "financialTransaction",
+      {
+        accountId: sharedChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: -250,
+        transactionDate: "2030-03-10",
+        rawDescription: "Synthetic transfer from Alex",
+      },
+    );
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: alexChecking.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: 250,
+      transactionDate: "2030-03-08",
+      rawDescription: "Synthetic transfer to Shared",
+    });
+    const { output: linkableTransfer } = await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: member.id,
+        toPartyId: household.id,
+        amount: 250,
+        date: "2030-03-10",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [linkableInflow.id],
+      },
+      ctx.actor,
+    );
+
+    // 2. Single-account transfer with only ineligible candidates (wrong party, void, >5 days away, purchase kind).
+    const { output: payrollInflow } = await createRepoEntity(
+      ctx,
+      "financialTransaction",
+      {
+        accountId: sharedChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: -400,
+        transactionDate: "2030-03-15",
+        rawDescription: "Synthetic direct deposit",
+      },
+    );
+    await Promise.all([
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: blairChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: 400,
+        transactionDate: "2030-03-15",
+        rawDescription: "Wrong party account",
+      }),
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: alexChecking.id,
+        kind: "account_transfer",
+        status: "void",
+        amount: 400,
+        transactionDate: "2030-03-15",
+        rawDescription: "Void transfer",
+      }),
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: alexChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: 400,
+        transactionDate: "2030-03-22",
+        rawDescription: "Outside 5-day window",
+      }),
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: alexChecking.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 400,
+        transactionDate: "2030-03-15",
+        rawDescription: "Unbooked purchase, not a transfer",
+      }),
+    ]);
+    await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: member.id,
+        toPartyId: household.id,
+        amount: 400,
+        date: "2030-03-15",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [payrollInflow.id],
+      },
+      ctx.actor,
+    );
+
+    // 3. Earlier single-account transfer (used to verify aggregation and date-window scoping).
+    const { output: olderSingleInflow } = await createRepoEntity(
+      ctx,
+      "financialTransaction",
+      {
+        accountId: sharedChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: -150,
+        transactionDate: "2030-01-10",
+        rawDescription: "Older direct deposit",
+      },
+    );
+    await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: member.id,
+        toPartyId: household.id,
+        amount: 150,
+        date: "2030-01-10",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [olderSingleInflow.id],
+      },
+      ctx.actor,
+    );
+
+    // 4. Two-sided transfer emits neither gap.
+    const [{ output: pairedOut }, { output: pairedIn }] = await Promise.all([
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: alexChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: 100,
+        transactionDate: "2030-03-12",
+        rawDescription: "Paired out",
+      }),
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: sharedChecking.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: -100,
+        transactionDate: "2030-03-12",
+        rawDescription: "Paired in",
+      }),
+    ]);
+    await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: member.id,
+        toPartyId: household.id,
+        amount: 100,
+        date: "2030-03-12",
+        notes: null,
+        sourceClaims: null,
+        evidenceTransactionIds: [pairedOut.id, pairedIn.id],
+      },
+      ctx.actor,
+    );
+
+    const full = await householdContributionLedger(ctx.db, {
+      asOf: "2030-03-31",
+    });
+    expect(
+      full.gaps.filter((g) => g.code === "transfer_evidence_one_sided"),
+    ).toEqual([
+      {
+        code: "transfer_evidence_one_sided",
+        amount: 250,
+        targetIds: [linkableTransfer.id],
+        date: "2030-03-10",
+      },
+    ]);
+    expect(
+      full.gaps.filter((g) => g.code === "transfer_evidence_single_account"),
+    ).toEqual([
+      {
+        code: "transfer_evidence_single_account",
+        amount: 550,
+        count: 2,
+        targetIds: [],
+      },
+    ]);
+
+    const marchOnly = await householdContributionLedger(ctx.db, {
+      since: "2030-03-01",
+      asOf: "2030-03-31",
+    });
+    expect(
+      marchOnly.gaps.filter((g) => g.code === "transfer_evidence_one_sided"),
+    ).toHaveLength(1);
+    expect(
+      marchOnly.gaps.filter(
+        (g) => g.code === "transfer_evidence_single_account",
+      ),
+    ).toEqual([
+      {
+        code: "transfer_evidence_single_account",
+        amount: 400,
+        count: 1,
+        targetIds: [],
+      },
+    ]);
+  });
 });
