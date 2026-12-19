@@ -28,6 +28,7 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
@@ -258,7 +259,10 @@ const mutateException = async (
         JOIN "OrderMail" retained ON retained.id = other."orderMailId"
           AND retained."ledgerPartyId" = original."ledgerPartyId"
           AND retained."vendorId" IS NOT DISTINCT FROM source."vendorId"
-        WHERE original.id = ${id} LIMIT 1`,
+        WHERE original.id = ${id}
+          AND ${unwithdrawnMailEventSql(sql`event.id`)}
+          AND ${unwithdrawnMailEventSql(sql`other.id`)}
+        LIMIT 1`,
         "objects",
       );
       if (sibling.length)

@@ -260,6 +260,7 @@ export async function retractAutomaticEmailLinks(
       .select({
         id: email.id,
         checksum: email.checksum,
+        originalId: email.orderMailId,
       })
       .from(email)
       .where(and(eq(email.id, input.emailId), isNull(email.deletedAt)))
@@ -310,6 +311,8 @@ export async function retractAutomaticEmailLinks(
       field,
       value: {
         emailId: input.emailId,
+        originalId: owner.originalId,
+        withdrawn: true,
         purchaseId: field.split(":")[1]!,
         eventId: field.split(":")[2]!,
       },

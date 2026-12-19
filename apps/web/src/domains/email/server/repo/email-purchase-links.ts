@@ -37,6 +37,7 @@ import {
 } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { type Database } from "~/server/db/database";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDaySqlText,
@@ -69,6 +70,7 @@ export async function orderNumberTouchesMail(
     JOIN "Email" mail ON mail."orderMailId"=original.id
     WHERE ${normalizedOrderIdSql(sql`event."orderId"`)} = ANY(${textArrayParam(numbers.map(normalizeOrderKey))})
       AND event."supersededAt" IS NULL AND ${notDeleted("mail")}
+      AND ${unwithdrawnMailEventSql(sql`event.id`)}
       AND mail."ledgerPartyId"=${partyId}
       AND (original."vendorId"=${vendorId} OR original."vendorId" IS NULL)
     LIMIT 1`,
@@ -373,7 +375,8 @@ export async function readExactOrderLinkCandidates(
       u."checksum", u."ownerUserId"
     FROM unique_candidates u
     INNER JOIN "Email" ON "Email"."id" = u."emailId"
-    WHERE NOT EXISTS (
+    WHERE ${unwithdrawnMailEventSql(sql`u."eventId"`)}
+      AND NOT EXISTS (
         SELECT 1 FROM scoped_decisions decided
         WHERE decided."emailId" = u."emailId" AND decided."purchaseId" = u."purchaseId"
           AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})

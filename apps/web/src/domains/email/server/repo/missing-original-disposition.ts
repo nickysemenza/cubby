@@ -1,8 +1,9 @@
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import {
   dataExceptionRecord,
   email,
@@ -34,6 +35,7 @@ export async function reopenMissingOriginalResearch(
         inArray(orderMailEvent.id, [...input.eventIds]),
         isNotNull(orderMailEvent.orderId),
         isNull(orderMailEvent.supersededAt),
+        unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
       ),
     );
   if (!currentOrders.length) return 0;
@@ -83,6 +85,7 @@ export async function reopenMissingOriginalResearchForOrders(
         eq(email.status, "deleted"),
         matchingOrders,
         isNull(orderMailEvent.supersededAt),
+        unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
         isNull(email.deletedAt),
       ),
     );
