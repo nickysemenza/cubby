@@ -39,6 +39,7 @@ import {
 
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
+import { apportionSharesAcrossParties } from "~/domains/expense/server/repo/flow-sankey";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   loadOutingTicketCosts,
@@ -449,9 +450,9 @@ async function loadEntertainmentSpendingData(args: {
               actualVendorPrincipalsOnly: true,
             },
           )}) alloc
-          WHERE alloc."principalExpenseId" = ANY(${uuidArrayParam(linkedPrincipalIds)})
-            AND alloc."attributedCents" IS NOT NULL
+          WHERE alloc."attributedCents" IS NOT NULL
           GROUP BY alloc."expenseId", alloc."principalExpenseId"
+          ORDER BY alloc."expenseId", alloc."principalExpenseId" NULLS LAST
         `);
         allocatedAdjustments = result.rows.map((row) => ({
           adjustmentExpenseId: row.adjustmentExpenseId,
@@ -463,6 +464,7 @@ async function loadEntertainmentSpendingData(args: {
     concurrency,
   );
 
+  const linkedPrincipalIdSet = new Set(linkedPrincipalIds);
   const adjustmentIds = [
     ...new Set(allocatedAdjustments.map((row) => row.adjustmentExpenseId)),
   ];
@@ -501,26 +503,73 @@ async function loadEntertainmentSpendingData(args: {
     explicitByExpense.set(row.expenseId, list);
   }
   const unattributedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
-  const explicitAdjustmentsByExpenseId = new Map<
+  const explicitAdjustmentSharesByAdjId = new Map<
     ExpenseId,
-    { adjustmentExpenseId: ExpenseId; attributedCents: bigint }[]
+    { principalExpenseId: ExpenseId; attributedCents: bigint }[]
   >();
   for (const row of allocatedAdjustments) {
     if ((explicitByExpense.get(row.adjustmentExpenseId)?.length ?? 0) > 0) {
       const list =
-        explicitAdjustmentsByExpenseId.get(row.principalExpenseId) ?? [];
+        explicitAdjustmentSharesByAdjId.get(row.adjustmentExpenseId) ?? [];
       list.push({
-        adjustmentExpenseId: row.adjustmentExpenseId,
+        principalExpenseId: row.principalExpenseId,
         attributedCents: row.attributedCents,
       });
-      explicitAdjustmentsByExpenseId.set(row.principalExpenseId, list);
-    } else {
+      explicitAdjustmentSharesByAdjId.set(row.adjustmentExpenseId, list);
+    } else if (linkedPrincipalIdSet.has(row.principalExpenseId)) {
       unattributedAdjustmentByExpenseId.set(
         row.principalExpenseId,
         (unattributedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
           row.attributedCents,
       );
     }
+  }
+
+  // Apportion each explicitly attributed adjustment across ALL its principal
+  // shares together before filtering to linked entertainment principals so
+  // per-principal fragments never round independently.
+  const explicitAdjHouseholdByPrincipal = new Map<
+    ExpenseId,
+    {
+      householdCents: bigint;
+      hasNonGuest: boolean;
+      shares: Map<LedgerPartyId, number>;
+    }
+  >();
+  for (const [adjId, shares] of explicitAdjustmentSharesByAdjId) {
+    const orderedParties = (explicitByExpense.get(adjId) ?? []).toSorted(
+      (a, b) => compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
+    );
+    if (orderedParties.length === 0) continue;
+    const matrix = apportionSharesAcrossParties(
+      shares.map((s) => s.attributedCents),
+      orderedParties.map((p) => BigInt(p.weight)),
+    );
+    shares.forEach((share, shareIdx) => {
+      if (!linkedPrincipalIdSet.has(share.principalExpenseId)) return;
+      const acc = explicitAdjHouseholdByPrincipal.get(
+        share.principalExpenseId,
+      ) ?? {
+        householdCents: 0n,
+        hasNonGuest: false,
+        shares: new Map<LedgerPartyId, number>(),
+      };
+      orderedParties.forEach((party, partyIdx) => {
+        const cents = matrix[shareIdx]?.[partyIdx] ?? 0n;
+        if (party.ledgerPartyId && guestPartyIds.has(party.ledgerPartyId)) {
+          return;
+        }
+        acc.hasNonGuest = true;
+        acc.householdCents += cents;
+        if (party.ledgerPartyId) {
+          acc.shares.set(
+            party.ledgerPartyId,
+            (acc.shares.get(party.ledgerPartyId) ?? 0) + Number(cents),
+          );
+        }
+      });
+      explicitAdjHouseholdByPrincipal.set(share.principalExpenseId, acc);
+    });
   }
   const contribsByExpense = new Map<
     ExpenseId,
@@ -542,9 +591,9 @@ async function loadEntertainmentSpendingData(args: {
       const unattributedAdjCents = isVendorPrincipal
         ? (unattributedAdjustmentByExpenseId.get(row.id) ?? 0n)
         : 0n;
-      const explicitAdjRows = isVendorPrincipal
-        ? (explicitAdjustmentsByExpenseId.get(row.id) ?? [])
-        : [];
+      const explicitAdjAcc = isVendorPrincipal
+        ? explicitAdjHouseholdByPrincipal.get(row.id)
+        : undefined;
       const principalTotalCents = baseCents + unattributedAdjCents;
 
       const shareMap = new Map<LedgerPartyId, number>();
@@ -595,11 +644,12 @@ async function loadEntertainmentSpendingData(args: {
         principalTotalCents,
         principalBeneficiaries,
       );
-      for (const adj of explicitAdjRows) {
-        householdCostCents += allocateIntoShares(
-          adj.attributedCents,
-          explicitByExpense.get(adj.adjustmentExpenseId),
-        );
+      if (explicitAdjAcc) {
+        householdCostCents += explicitAdjAcc.householdCents;
+        if (explicitAdjAcc.hasNonGuest) hasNonGuestShare = true;
+        for (const [partyId, cents] of explicitAdjAcc.shares) {
+          shareMap.set(partyId, (shareMap.get(partyId) ?? 0) + cents);
+        }
       }
       if (!hasNonGuestShare) return [];
 

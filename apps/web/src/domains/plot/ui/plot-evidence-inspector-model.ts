@@ -673,18 +673,20 @@ export function findRequestFiltersForSeries(
       : match.groupBy
         ? [match.groupBy]
         : [];
-  const hasBeneficiaryDim = reqDimensions.includes("beneficiary");
-  const hasFunderDim = reqDimensions.includes("funder");
-  if (hasBeneficiaryDim && hasFunderDim) {
+  const hasBeneficiaryAxis =
+    reqDimensions.includes("beneficiary") ||
+    Boolean(match.filters?.beneficiaries?.length);
+  const hasFunderAxis =
+    reqDimensions.includes("funder") || Boolean(match.filters?.funders?.length);
+  if (hasBeneficiaryAxis && hasFunderAxis) {
     return {
       ...match.filters,
       attributionRole: "both",
     };
   }
   const funderOnlyRequest =
-    hasFunderDim &&
-    !hasBeneficiaryDim &&
-    !match.filters?.beneficiaries?.length &&
+    hasFunderAxis &&
+    !hasBeneficiaryAxis &&
     !match.filters?.funders?.length &&
     !match.filters?.attributionRole;
   if (!funderOnlyRequest) return match.filters;

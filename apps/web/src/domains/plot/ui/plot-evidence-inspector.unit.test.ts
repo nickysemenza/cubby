@@ -430,6 +430,12 @@ describe("plot-evidence-inspector-model", () => {
         metric: "expense.spending_net",
         dimensions: ["beneficiary", "funder"],
       },
+      {
+        seriesKey: "funderWithBenFilter",
+        metric: "expense.spending_net",
+        groupBy: "funder",
+        filters: { beneficiaries: ["LPY-A"] },
+      },
     ];
     expect(findRequestFiltersForSeries(funderRequests, "byFunder")).toEqual({
       attributionRole: "funder",
@@ -438,6 +444,12 @@ describe("plot-evidence-inspector-model", () => {
       attributionRole: "funder",
     });
     expect(findRequestFiltersForSeries(funderRequests, "benByFunder")).toEqual({
+      attributionRole: "both",
+    });
+    expect(
+      findRequestFiltersForSeries(funderRequests, "funderWithBenFilter"),
+    ).toEqual({
+      beneficiaries: ["LPY-A"],
       attributionRole: "both",
     });
 
