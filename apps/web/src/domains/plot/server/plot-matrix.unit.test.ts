@@ -560,12 +560,13 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
             }
             return rows;
           };
-          const payload: Record<string, unknown> = {
-            current: buildRows(),
-          };
-          if (sqlText.includes('AS "previous"')) {
-            payload.previous = buildRows();
+          const rows = buildRows().map((row) => ({ ...row, previous: false }));
+          if (/union all/i.test(sqlText)) {
+            rows.push(
+              ...buildRows().map((row) => ({ ...row, previous: true })),
+            );
           }
+          const payload = { rows };
           return { rows: [payload], rowCount: 1 };
         }
 

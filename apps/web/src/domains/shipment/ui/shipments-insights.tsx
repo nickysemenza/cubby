@@ -4,7 +4,7 @@ import type {
   PlotQueryOutput,
   PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -927,37 +927,6 @@ interface ShipmentsInsightsProps {
   ) => void;
 }
 
-function resolveShipmentRowsQueryOptions(params: {
-  enabled: boolean;
-  rowsInput: ReturnType<typeof buildShipmentRowsQueryInput>;
-  dateFrom: string;
-  dateTo: string;
-  basis: ShipmentTimingViewId;
-  page: number;
-  pageSize: number;
-}) {
-  if (params.enabled) {
-    return plot.shipmentRows.queryOptions(params.rowsInput);
-  }
-  return {
-    queryKey: [
-      "plot.shipmentRows",
-      "unproven-other",
-      params.dateFrom,
-      params.dateTo,
-      params.basis,
-    ] as const,
-    queryFn: async (): Promise<PlotShipmentRowsOutput> =>
-      buildEmptyShipmentRowsOutput({
-        dateFrom: params.dateFrom,
-        dateTo: params.dateTo,
-        basis: params.basis,
-        page: params.page,
-        pageSize: params.pageSize,
-      }),
-  };
-}
-
 function resolveShipmentRowsViewState(params: {
   otherComplement: ReturnType<typeof resolveOtherComplementState>;
   rowsQueryEnabled: boolean;
@@ -1312,20 +1281,20 @@ export function ShipmentsInsights({
     otherComplement.status === "not_applicable" ||
     otherComplement.status === "proven";
 
-  const rowsQueryOptions = resolveShipmentRowsQueryOptions({
-    enabled: rowsQueryEnabled,
-    rowsInput,
-    dateFrom: displayedDeliveryFrom,
-    dateTo: displayedDeliveryTo,
-    basis: timingView,
-    page,
-    pageSize: ROWS_PAGE_SIZE,
-  });
-
+  // An unresolved Other selection must never issue a broader request or
+  // reuse its predecessor's rows. Keep the pending key distinct from valid inputs.
   const rowsQuery = useQuery({
-    ...rowsQueryOptions,
+    ...(rowsQueryEnabled
+      ? plot.shipmentRows.queryOptions(rowsInput)
+      : {
+          queryKey: [
+            "operation",
+            plot.shipmentRows.id,
+            { input: rowsInput },
+          ] as const,
+          queryFn: skipToken,
+        }),
     enabled: rowsQueryEnabled,
-    placeholderData: (prev) => prev,
   });
 
   const emptyRowsData = buildEmptyShipmentRowsOutput({

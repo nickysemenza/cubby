@@ -283,67 +283,69 @@ function buildSyntheticPlotOutput(
       isPartial: false,
     },
   ];
-  const series = input.series.flatMap((req, idx) => {
-    const requestId = req.seriesKey ?? `s${idx}`;
-    const isTiming =
-      req.metric.includes("_days") || req.metric.includes("_hours");
-    const unit = req.metric.includes("_hours")
-      ? ("hours" as const)
-      : isTiming
-        ? ("days" as const)
-        : ("count" as const);
-    const baseSeries = {
-      requestId,
-      metric: req.metric,
-      unit,
-      missingPolicy: isTiming ? ("gap" as const) : ("zero" as const),
-      aggregation: isTiming ? ("p50" as const) : ("count" as const),
-      role: "named" as const,
-      additive: !isTiming,
-      countNoun: ["shipment", "shipments"] as [string, string],
-      semanticTone: null,
-      emoji: null,
-      compareValues: null,
-      compareTotal: null,
-      drill: null,
-    };
-    if (req.groupBy === "carrier") {
-      return namedCarriers.map((carrier, rank) => ({
-        ...baseSeries,
-        id: `${requestId}:${carrier.key}`,
-        label: carrier.label,
-        rank,
-        breakdownKey: carrier.key,
-        breakdownLabel: carrier.label,
-        values: [isTiming ? 4 : 3],
-        total: isTiming ? 4 : 3,
-        count: 3,
-        meta: isTiming
-          ? { sampleCounts: [3], eligibleCounts: [3], exclusions: [] }
-          : undefined,
-      }));
-    }
-    return [
-      {
-        ...baseSeries,
-        id: requestId,
-        label: req.metric,
-        rank: 0,
-        breakdownKey: null,
-        breakdownLabel: null,
-        values: [namedCarriers.length > 0 ? 4 : null],
-        total: namedCarriers.length > 0 ? 4 : null,
-        count: namedCarriers.length > 0 ? 3 : 0,
-        meta: isTiming
-          ? {
-              sampleCounts: [namedCarriers.length > 0 ? 3 : 0],
-              eligibleCounts: [namedCarriers.length > 0 ? 3 : 0],
-              exclusions: [],
-            }
-          : undefined,
-      },
-    ];
-  });
+  const series = input.series.flatMap<PlotQueryOutput["series"][number]>(
+    (req, idx) => {
+      const requestId = req.seriesKey ?? `s${idx}`;
+      const isTiming =
+        req.metric.includes("_days") || req.metric.includes("_hours");
+      const unit = req.metric.includes("_hours")
+        ? ("hours" as const)
+        : isTiming
+          ? ("days" as const)
+          : ("count" as const);
+      const baseSeries = {
+        requestId,
+        metric: req.metric,
+        unit,
+        missingPolicy: isTiming ? ("gap" as const) : ("zero" as const),
+        aggregation: isTiming ? ("p50" as const) : ("count" as const),
+        role: "named" as const,
+        additive: !isTiming,
+        countNoun: ["shipment", "shipments"] as [string, string],
+        semanticTone: null,
+        emoji: null,
+        compareValues: null,
+        compareTotal: null,
+        drill: null,
+      };
+      if (req.groupBy === "carrier") {
+        return namedCarriers.map((carrier, rank) => ({
+          ...baseSeries,
+          id: `${requestId}:${carrier.key}`,
+          label: carrier.label,
+          rank,
+          breakdownKey: carrier.key,
+          breakdownLabel: carrier.label,
+          values: [isTiming ? 4 : 3],
+          total: isTiming ? 4 : 3,
+          count: 3,
+          meta: isTiming
+            ? { sampleCounts: [3], eligibleCounts: [3], exclusions: [] }
+            : undefined,
+        }));
+      }
+      return [
+        {
+          ...baseSeries,
+          id: requestId,
+          label: req.metric,
+          rank: 0,
+          breakdownKey: null,
+          breakdownLabel: null,
+          values: [namedCarriers.length > 0 ? 4 : null],
+          total: namedCarriers.length > 0 ? 4 : null,
+          count: namedCarriers.length > 0 ? 3 : 0,
+          meta: isTiming
+            ? {
+                sampleCounts: [namedCarriers.length > 0 ? 3 : 0],
+                eligibleCounts: [namedCarriers.length > 0 ? 3 : 0],
+                exclusions: [],
+              }
+            : undefined,
+        },
+      ];
+    },
+  );
   return {
     dateFrom: input.dateFrom,
     dateTo: input.dateTo,

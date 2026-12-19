@@ -1105,7 +1105,7 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
           carrierShortcode: "VND-A",
           purchaseDate: "2026-04-01",
           observations: [
-            makeObs("d1", "delivered", { kind: "day", value: "2026-04-04" }),
+            makeObs("d1", "delivered", { kind: "date", value: "2026-04-04" }),
           ],
         }),
       ),
