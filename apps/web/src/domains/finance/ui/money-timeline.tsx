@@ -54,6 +54,68 @@ export interface MoneyMonth {
 const amount = (value: number | null) =>
   value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
 
+export const MONEY_TIMELINE_BOUNDARY_TOKENS = {
+  border: "var(--hairline-strong)",
+  label: "var(--muted-foreground)",
+  shade: "var(--muted)",
+} as const;
+
+export function buildMoneyTimelineBoundarySeries({
+  visibleBoundary,
+  lastVisibleIndex,
+  boundaryLabel,
+  borderColor,
+  labelColor,
+  shadeColor,
+}: {
+  visibleBoundary: number;
+  lastVisibleIndex: number;
+  boundaryLabel: string;
+  borderColor: string;
+  labelColor: string;
+  shadeColor: string;
+}) {
+  return [0, 1].map((gridIndex) => ({
+    id: `__boundary_${gridIndex}__`,
+    type: "line" as const,
+    data: [],
+    silent: true,
+    xAxisIndex: gridIndex,
+    yAxisIndex: gridIndex,
+    markLine: {
+      symbol: ["none", "none"],
+      silent: true,
+      lineStyle: {
+        color: borderColor,
+        width: 1.5,
+        type: "dashed" as const,
+      },
+      label:
+        gridIndex === 0
+          ? {
+              show: true,
+              position: "insideEndTop" as const,
+              formatter: boundaryLabel,
+              color: labelColor,
+              fontSize: 11,
+              fontWeight: 600,
+              distance: 4,
+            }
+          : { show: false },
+      data: [{ xAxis: visibleBoundary }],
+    },
+    ...(gridIndex === 0
+      ? {
+          markArea: {
+            silent: true,
+            itemStyle: { color: shadeColor, opacity: 0.45 },
+            data: [[{ xAxis: visibleBoundary }, { xAxis: lastVisibleIndex }]],
+          },
+        }
+      : {}),
+  }));
+}
+
 export function MoneyTimeline({
   months,
   linked = false,
@@ -116,56 +178,24 @@ export function MoneyTimeline({
     const labels = visible.map((m) => monthLabel(m.month));
     const blue = tokens.resolveColor("var(--brand-domain-finance)");
     const credit = tokens.resolveColor("var(--positive)");
-    const borderStrong = tokens.resolveColor("var(--border-strong)");
-    const muted = tokens.resolveColor("var(--muted-foreground)");
-    const forecastShade = tokens.resolveColor("var(--fill-1)");
+    const borderStrong = tokens.resolveColor(
+      MONEY_TIMELINE_BOUNDARY_TOKENS.border,
+    );
+    const muted = tokens.resolveColor(MONEY_TIMELINE_BOUNDARY_TOKENS.label);
+    const forecastShade = tokens.resolveColor(
+      MONEY_TIMELINE_BOUNDARY_TOKENS.shade,
+    );
 
     const boundarySeries =
       visibleBoundary !== undefined
-        ? [0, 1].map((gridIndex) => ({
-            id: `__boundary_${gridIndex}__`,
-            type: "line",
-            data: [],
-            silent: true,
-            xAxisIndex: gridIndex,
-            yAxisIndex: gridIndex,
-            markLine: {
-              symbol: ["none", "none"],
-              silent: true,
-              lineStyle: {
-                color: borderStrong,
-                width: 1.5,
-                type: "dashed",
-              },
-              label:
-                gridIndex === 0
-                  ? {
-                      show: true,
-                      position: "insideEndTop",
-                      formatter: boundaryLabel ?? "Forecast",
-                      color: muted,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      distance: 4,
-                    }
-                  : { show: false },
-              data: [{ xAxis: visibleBoundary }],
-            },
-            ...(gridIndex === 0
-              ? {
-                  markArea: {
-                    silent: true,
-                    itemStyle: { color: forecastShade },
-                    data: [
-                      [
-                        { xAxis: visibleBoundary },
-                        { xAxis: visible.length - 1 },
-                      ],
-                    ],
-                  },
-                }
-              : {}),
-          }))
+        ? buildMoneyTimelineBoundarySeries({
+            visibleBoundary,
+            lastVisibleIndex: visible.length - 1,
+            boundaryLabel: boundaryLabel ?? "Forecast",
+            borderColor: borderStrong,
+            labelColor: muted,
+            shadeColor: forecastShade,
+          })
         : [];
 
     return {

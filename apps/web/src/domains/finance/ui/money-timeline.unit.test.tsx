@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { ContributionGapReview } from "./contribution-gap-summary";
-import { MoneyTimeline, type MoneyMonth } from "./money-timeline";
+import {
+  buildMoneyTimelineBoundarySeries,
+  MONEY_TIMELINE_BOUNDARY_TOKENS,
+  MoneyTimeline,
+  type MoneyMonth,
+} from "./money-timeline";
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 afterEach(() => {
@@ -101,6 +106,34 @@ describe("MoneyTimeline selection and keyboard navigation", () => {
     // Escape releases the pinned selection back to the default forecast month.
     fireEvent.keyDown(timeline, { key: "Escape" });
     expect(screen.getByText("Forecast")).toBeVisible();
+  });
+
+  it("uses defined surface and hairline tokens with translucent forecast shading", () => {
+    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.border).toBe(
+      "var(--hairline-strong)",
+    );
+    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.shade).toBe("var(--muted)");
+    expect(MONEY_TIMELINE_BOUNDARY_TOKENS.label).toBe(
+      "var(--muted-foreground)",
+    );
+
+    const series = buildMoneyTimelineBoundarySeries({
+      visibleBoundary: 2,
+      lastVisibleIndex: 5,
+      boundaryLabel: "Forecast →",
+      borderColor: "rgb(205, 214, 202)",
+      labelColor: "rgb(97, 105, 95)",
+      shadeColor: "rgb(241, 243, 238)",
+    });
+
+    expect(series).toHaveLength(2);
+    expect(series[0]?.markLine.lineStyle.color).toBe("rgb(205, 214, 202)");
+    expect(series[0]?.markArea?.itemStyle).toEqual({
+      color: "rgb(241, 243, 238)",
+      opacity: 0.45,
+    });
+    expect(series[0]?.markArea?.data).toEqual([[{ xAxis: 2 }, { xAxis: 5 }]]);
+    expect(series[1]?.markArea).toBeUndefined();
   });
 });
 

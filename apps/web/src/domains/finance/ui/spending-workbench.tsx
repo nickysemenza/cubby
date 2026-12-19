@@ -967,7 +967,7 @@ export function SpendingWorkbench({
                     data={heroQuery.data}
                     layout="donut"
                     title="Category share"
-                    subtitle="Share of positive net spend · click a slice to inspect"
+                    subtitle="Share of positive net spend · click a segment to inspect"
                     donutCenterLabel="Positive spend"
                     height={340}
                     onInspect={inspectHero}
@@ -985,7 +985,7 @@ export function SpendingWorkbench({
                     data={costTypeQuery.data}
                     layout="donut"
                     title="Cost type share"
-                    subtitle="Materials, tools, and services · click a slice to inspect"
+                    subtitle="Materials, tools, and services · click a segment to inspect"
                     donutCenterLabel="Positive spend"
                     height={340}
                     onInspect={inspectIn(costTypeQuery.data)}
