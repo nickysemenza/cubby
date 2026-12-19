@@ -591,6 +591,8 @@ class PurchaseImportRunAgentHost
             if (!alreadyAborted) await this.ctx.storage.delete(ABORT_PENDING);
             throw error;
           }
+          // Intentionally returns 200 for deferred/terminal aborts to preserve
+          // existing behavior when the proxy cancels the Run before forwarding.
           if (wakeOutcome === "terminal")
             await this.ctx.storage.delete(ABORT_PENDING);
           return Response.json({ aborted: true });
@@ -669,8 +671,7 @@ class PurchaseImportRunAgentHost
         }
         const signalKey = `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`;
         return this.admitBufferedInput(async () => {
-          const alreadyQueued =
-            (await this.ctx.storage.get(signalKey)) !== undefined;
+          const previousSignal = await this.ctx.storage.get<string>(signalKey);
           await this.ctx.storage.put(signalKey, JSON.stringify(body));
           const { wakeWaitingDispatch } = await this.loadAgentServices();
           let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
@@ -682,7 +683,9 @@ class PurchaseImportRunAgentHost
               { memberRequested: true },
             );
           } catch (error) {
-            if (!alreadyQueued) await this.ctx.storage.delete(signalKey);
+            if (previousSignal === undefined)
+              await this.ctx.storage.delete(signalKey);
+            else await this.ctx.storage.put(signalKey, previousSignal);
             throw error;
           }
           if (wakeOutcome === "terminal") {

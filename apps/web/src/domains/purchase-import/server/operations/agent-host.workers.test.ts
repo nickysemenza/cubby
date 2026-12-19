@@ -505,6 +505,7 @@ describe("mail_import immediate idle settlement", () => {
     agentServices?: Promise<unknown>;
     turns: { page?: AbortController };
     activeIdleSettlement?: Promise<void>;
+    admitBufferedInput: <T>(work: () => Promise<T>) => Promise<T>;
   };
 
   type WakeOutcome = "woken" | "deferred" | "terminal";
@@ -520,6 +521,18 @@ describe("mail_import immediate idle settlement", () => {
       return originalCatch(onRejected);
     }) as typeof settlement.catch;
     return reached.promise;
+  }
+
+  function observeNextInputAdmission(host: HostInternals): Promise<void> {
+    const queued = Promise.withResolvers<void>();
+    const original = host.admitBufferedInput.bind(host);
+    host.admitBufferedInput = (work) => {
+      host.admitBufferedInput = original;
+      const result = original(work);
+      queued.resolve();
+      return result;
+    };
+    return queued.promise;
   }
 
   type AgentInternals = {
@@ -1063,7 +1076,7 @@ describe("mail_import immediate idle settlement", () => {
         return "woken";
       });
 
-      await mountMailSettlementHost(state, instance, {
+      const { host } = await mountMailSettlementHost(state, instance, {
         runId,
         operationId,
         reconcileSettledRun: vi.fn(),
@@ -1077,20 +1090,22 @@ describe("mail_import immediate idle settlement", () => {
         key: "synthetic-same-key",
         value: { approved: true },
       };
-      const postSignal = () =>
+      const postSignal = (payload: typeof signalPayload = signalPayload) =>
         instance.fetch(
           new Request("https://purchase-agent.internal/signal", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(signalPayload),
+            body: JSON.stringify(payload),
           }),
         );
 
       const firstPromise = postSignal();
       await enteredWakeA.promise;
+      const queuedBehindA = observeNextInputAdmission(host);
       const secondPromise = postSignal();
 
-      // Admission B waits behind Admission A rather than racing on the same key.
+      // Confirm Admission B has entered admitBufferedInput and parked behind A.
+      await queuedBehindA;
       expect(wake).toHaveBeenCalledTimes(1);
 
       releaseWakeA.resolve();
@@ -1111,6 +1126,15 @@ describe("mail_import immediate idle settlement", () => {
         signalPayload.key,
         signalPayload.taskId,
       )}`;
+      expect(await state.storage.get<string>(signalKey)).toBe(
+        JSON.stringify(signalPayload),
+      );
+
+      // A subsequent failed wake with a different payload restores the prior accepted signal.
+      wake.mockRejectedValueOnce(new Error("transient overwrite failure"));
+      await expect(
+        postSignal({ ...signalPayload, value: { approved: false } }),
+      ).rejects.toThrow("transient overwrite failure");
       expect(await state.storage.get<string>(signalKey)).toBe(
         JSON.stringify(signalPayload),
       );
