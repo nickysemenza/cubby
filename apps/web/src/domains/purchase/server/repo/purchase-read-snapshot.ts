@@ -1,5 +1,4 @@
 import type { DataCheckOf } from "@cubby/schemas/data-quality";
-import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
@@ -20,6 +19,7 @@ import { cents, CURRENCY_MINOR_DIGITS } from "@cubby/schemas/values/money";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 
+import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
 import {
   postedRefundTotal,
   vendorExpenseAggregate,
@@ -201,7 +201,7 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
       JOIN target_purchases p ON p.id = epl."purchaseId"
       JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
       LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-      WHERE epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      WHERE ${boundEmailLinkSql()}
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
           accountPartyId: sql`va."ledgerPartyId"`,

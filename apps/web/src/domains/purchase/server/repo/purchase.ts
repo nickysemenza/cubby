@@ -1,7 +1,6 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { DataCheckOf } from "@cubby/schemas/data-quality";
-import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
   resolveExpenseLineKind,
@@ -84,6 +83,7 @@ import { uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { reconcileEmailOrderInputs } from "~/domains/email/server/repo/email-purchase-decision";
+import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
 import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
@@ -813,7 +813,7 @@ const purchaseEmailsJsonSql = () => sql<unknown>`COALESCE((
       ON account.id = ${purchase.vendorAccountId} AND ${notDeleted("account")}
     WHERE epl."purchaseId" = ${purchase.id}
       AND ${purchase.deletedAt} IS NULL
-      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${boundEmailLinkSql()}
       AND ${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`${purchase.purchaserOverrideId}`,
         accountPartyId: sql`account."ledgerPartyId"`,

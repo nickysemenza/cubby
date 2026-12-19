@@ -1,4 +1,3 @@
-import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -13,6 +12,7 @@ import {
 import { and, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
@@ -334,7 +334,7 @@ export async function loadEmailsByPurchaseIds(
     JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE epl."purchaseId" = ANY(${columnArrayParam(uniqueIds)}::uuid[])
-      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${boundEmailLinkSql()}
       AND ${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
         accountPartyId: sql`account."ledgerPartyId"`,
@@ -663,7 +663,7 @@ export async function loadShopOrdersByEmailIds(
           AND so."ledgerPartyId" = e."ledgerPartyId"
           AND ${notDeleted("so")}
         WHERE epl."emailId" = ANY(${columnArrayParam(emailIds)}::uuid[])
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+          AND ${boundEmailLinkSql()}
           AND ${purchaseOwnerMatchesPartySql({
             purchaserOverrideId: sql`p."purchaserOverrideId"`,
             accountPartyId: sql`account."ledgerPartyId"`,
@@ -889,7 +889,7 @@ export async function findPurchaseForShopOrderViaEmails(
     JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE epl."emailId" = ANY(${columnArrayParam([...matchedEmailIds])}::uuid[])
-      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${boundEmailLinkSql()}
       AND ${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
         accountPartyId: sql`account."ledgerPartyId"`,
