@@ -4011,7 +4011,11 @@ export function waitForStableDom(options: {
       }, quietMs);
     };
 
-    const initialSig = currentSignature();
+    // Initial loads need a quiet, ready page. Only rereads compare documents.
+    const initialSig =
+      waitForMutation || options.previousSignature !== undefined
+        ? currentSignature()
+        : null;
     const observer = new MutationObserver((records) => {
       // Some pages keep writing the current class or style. An identical
       // write neither hydrates the page nor restarts its quiet period.
@@ -4026,8 +4030,12 @@ export function waitForStableDom(options: {
         )
       )
         return;
-      const nowSig = currentSignature();
-      if (nowSig !== initialSig) mutated = true;
+      if (initialSig === null) {
+        // Coalesce hydration bursts. The quiet timer checks readiness before resolving.
+        bumpQuiet();
+        return;
+      }
+      if (!mutated && currentSignature() !== initialSig) mutated = true;
       if (primaryStats().ready) {
         bumpQuiet();
       } else if (quietTimer !== null) {
