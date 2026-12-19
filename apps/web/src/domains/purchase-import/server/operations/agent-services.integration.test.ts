@@ -4997,6 +4997,127 @@ describe("non-agent host service authority", () => {
     expect(fresh.totalPurchases).toBe(27);
   });
 
+  it("starts account reconciliation from history or a saved order before a bare homepage", async () => {
+    const { party, vendor, account, start } = await paperAccount();
+    const db = getDb(ctx.db);
+    const home = "https://paper.example/";
+    const detail = home + "orders/42";
+    const history = home + "account";
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SHEET-42",
+      date: "2026-10-01",
+    });
+    const { invoke, runId } = await start();
+    const context = async () =>
+      (await invoke("run_read", { action: "repair_context", input: { runId } }))
+        .structuredContent;
+    expect(await context()).toMatchObject({ initialUrl: home });
+    const locator = {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      purchaseId: order.id,
+      verifiedAt: new Date(),
+      orderKey: "page:sheet",
+      detailUrl: "https://archive.example/orders/42",
+    };
+    await db.insert(browserOrderLocator).values(locator);
+    expect(await context()).toMatchObject({ initialUrl: home });
+    await db
+      .update(browserOrderLocator)
+      .set({ detailUrl: null, verifiedAt: null })
+      .where(eq(browserOrderLocator.purchaseId, order.id));
+    expect(await context()).toMatchObject({ initialUrl: home });
+    await db
+      .update(browserOrderLocator)
+      .set({ detailUrl: detail, verifiedAt: new Date() })
+      .where(eq(browserOrderLocator.purchaseId, order.id));
+    expect(await context()).toMatchObject({
+      initialUrl: detail,
+      vendorAccount: { vendorWebsite: home, savedOrderUrls: [detail] },
+    });
+    const bookmark = (ordersListUrl: string | null) =>
+      db
+        .update(vendorTable)
+        .set({
+          agentHints: {
+            ordersListUrl,
+            pagination: null,
+            orderLinkPattern: null,
+            notes: [],
+          },
+        })
+        .where(eq(vendorTable.id, vendor.id));
+    await bookmark(history);
+    expect(await context()).toMatchObject({ initialUrl: history });
+    await bookmark(null);
+    expect(await context()).toMatchObject({ initialUrl: detail });
+    // A fresh attached page is served only when its URL matches the start.
+    const [current] = await db
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, runId));
+    await db.insert(browserAgentCommand).values({
+      runId: current!.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation: current!.dispatchEventId!,
+      piTaskId: "seed",
+      kind: "read",
+      url: home,
+      expectedHost: "paper.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url: home,
+        finalUrl: home,
+        origin: new URL(home).origin,
+        title: "Account home",
+        kind: "page",
+        headings: [],
+        text: "Orders",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    expect(await context()).toMatchObject({ initialUrl: home });
+    await db
+      .update(run)
+      .set({ dispatchEventId: crypto.randomUUID() })
+      .where(eq(run.id, current!.id));
+    expect(await context()).toMatchObject({ initialUrl: detail });
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SHEET-43",
+      date: "2026-10-01",
+    });
+    await db.insert(browserOrderLocator).values({
+      ...locator,
+      purchaseId: other.id,
+      detailUrl: detail,
+      orderKey: "page:other",
+    });
+    expect(await context()).toMatchObject({ initialUrl: home });
+    const alternate = home + "orders/alternate";
+    await db.insert(browserOrderLocator).values({
+      ...locator,
+      detailUrl: alternate,
+      orderKey: "page:alternate",
+      updatedAt: new Date(0),
+    });
+    expect(await context()).toMatchObject({
+      initialUrl: alternate,
+      vendorAccount: { savedOrderUrls: [detail, alternate] },
+    });
+  });
+
   it("restarts account scans only for visible header and destination changes", async () => {
     const { party, vendor, account, start } = await paperAccount();
     const other = await insertWithShortcode(ctx.db, "ledgerParty", {
