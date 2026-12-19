@@ -17,6 +17,7 @@ import {
 } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
+import { emailOperatorReport } from "~/domains/email/server/repo/report-email-operator";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
@@ -132,6 +133,8 @@ describe("Email Purchase link decisions", () => {
     await q
       .update(email)
       .set({
+        status: "completed",
+        classification: "related",
         projectionComputedAt: new Date(),
         latestOutcome: "imported",
         latestOutcomeDetail: {
@@ -150,6 +153,24 @@ describe("Email Purchase link decisions", () => {
         await emailReviewReport(ctx.db, mail.shortcode, null, ctx.actor),
       );
     expect(await report()).toContain(warning);
+    const operator = () =>
+      emailOperatorReport(ctx.db, mail.shortcode, async () => null, ctx.actor);
+    const stale = await operator();
+    expect(stale.operator).toMatchObject({
+      health: "warning",
+      summary: expect.stringContaining("Missing Purchase source"),
+    });
+    expect(stale.blocks).toContainEqual(
+      expect.objectContaining({
+        key: "operator:pipeline",
+        rows: expect.arrayContaining([
+          expect.objectContaining({
+            key: "stage:settled",
+            state: { kind: "warning", label: "Missing Purchase source" },
+          }),
+        ]),
+      }),
+    );
     const accepted = async () => {
       await reconcileEmail(ctx.db, mail.id);
       return q
@@ -186,6 +207,9 @@ describe("Email Purchase link decisions", () => {
     ];
     expect(await accepted()).toEqual(expected);
     expect(await report()).not.toContain(warning);
+    expect((await operator()).operator?.summary).toContain(
+      "Settled · imported",
+    );
     expect(await accepted()).toEqual(expected);
     expect(
       await readEmailPurchaseLinks(ctx.db, [mail.id], null).then((rows) =>
