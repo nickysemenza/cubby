@@ -570,6 +570,7 @@ export const repairContextSelection = z.strictObject({
 });
 export const repairContextRequest = repairContextSelection.extend({
   includeInitialPage: z.literal(true).optional(),
+  scriptPage: z.literal(true).optional(),
 });
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({

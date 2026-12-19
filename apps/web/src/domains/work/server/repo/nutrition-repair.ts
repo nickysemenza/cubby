@@ -243,10 +243,17 @@ async function inputs(
 }
 
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
+function hasUnitMapping(food: Food, units: readonly string[]) {
+  return food.unitMappings.some((m) =>
+    [m.a, m.b].some((side) => units.includes(side.unit.toLowerCase())),
+  );
+}
 function packageCoverage(foods: Food[]) {
+  let weights = 0;
   let calories = 0;
   let servings = 0;
   for (const product of foods) {
+    if (hasUnitMapping(product, COUNT_UNITS)) weights++;
     const unit = product.labelNutrition ? "g" : servingBasisUnit(product.food);
     const { kcal } = calculateFoodAmount(
       { value: 100, unit },
@@ -259,7 +266,7 @@ function packageCoverage(foods: Food[]) {
     )
       servings++;
   }
-  return { calories, servings, total: foods.length };
+  return { weights, calories, servings, total: foods.length };
 }
 
 export const COUNT_UNITS = [
@@ -286,18 +293,15 @@ export const COUNT_UNITS = [
   "container",
 ];
 function patch(food: Food, change: Repair["products"][number]) {
-  const hasUnit = (units: string[]) =>
-    food.unitMappings.some((m) =>
-      [m.a, m.b].some((a) => units.includes(a.unit.toLowerCase())),
-    );
   if (
     (change.label &&
       (food.labelNutrition ||
         change.label.formulation ||
         change.label.inferredZeroNutrients?.length)) ||
-    (change.packageAmount && hasUnit(COUNT_UNITS)) ||
+    (change.packageAmount && hasUnitMapping(food, COUNT_UNITS)) ||
     (change.servingGrams &&
-      (productServingGrams(food) != null || hasUnit(["serving", "servings"])))
+      (productServingGrams(food) != null ||
+        hasUnitMapping(food, ["serving", "servings"])))
   )
     return null;
   const extras = [
@@ -531,6 +535,7 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       id: food.id,
       name: food.name,
       change,
+      ...(reference ? { fdcDescription: reference.foodInfo.description } : {}),
       ...(reference && !reference.brandedFoodInfo
         ? { genericReference: reference.foodInfo.description }
         : {}),

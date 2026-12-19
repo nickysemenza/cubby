@@ -366,7 +366,14 @@ describe("nutrition repair review", () => {
     const preview = await previewNutritionRepair(ctx.db, {
       questionId: list.items[0]!.id,
     });
+    expect(preview.coverage.before).toEqual({
+      weights: 0,
+      calories: 1,
+      servings: 1,
+      total: 2,
+    });
     expect(preview.coverage.after).toEqual({
+      weights: 1,
       calories: 1,
       servings: 1,
       total: 2,
@@ -442,6 +449,7 @@ describe("nutrition repair review", () => {
       { questionId },
       lookup,
     );
+    expect(preview.products[0]?.fdcDescription).toBe("Blackberries, raw");
     expect(preview.products[0]?.genericReference).toBe("Blackberries, raw");
     expect(preview.comparisons[0]?.after).toContain("43 kcal");
     expect(

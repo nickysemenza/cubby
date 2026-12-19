@@ -1713,7 +1713,10 @@ it("tracks a Code Mode account read once without exposing private progress state
   };
   const tool = cubbyMcpExtension(
     purchaseAgentToolCatalog("purchase_repair"),
-    async () => ({ content: [], structuredContent: page }),
+    async (_, args) => {
+      expect(args).toMatchObject({ input: { scriptPage: true } });
+      return { content: [], structuredContent: page };
+    },
     async () => "host",
     "current-run",
     true,
@@ -1729,6 +1732,13 @@ it("tracks a Code Mode account read once without exposing private progress state
       write({ doc: async () => doc }),
     ),
   });
+  await expect(
+    tool.execute(
+      { action: "repair_context", input: { scriptPage: true } },
+      api,
+      BACKGROUND_CONTEXT,
+    ),
+  ).rejects.toThrow(/reserved for the Run host/);
   for (let i = 0; i < 2; i++) {
     const result = await tool.execute(
       { action: "repair_context", input: {} },
