@@ -1785,6 +1785,217 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it.each([
+    "selected",
+    "accessory listing",
+    "accessory link",
+    "accessory SKU",
+    "labeled SKU",
+    "color in SKU",
+    "actual accessory",
+    "catalog match",
+    "catalog conflict",
+    "recommendation",
+    "unrelated SKU",
+    "inline SKU",
+    "table SKU",
+    "partial SKU",
+    "recommended link",
+    "shared destination",
+    "duplicate link",
+    "ambiguous link",
+    "contradicted link",
+  ])(
+    "binds automatic Product links to the selected listing (%s)",
+    async (scenario) => {
+      const url = "https://store.example/products/ceramic-mug";
+      const { owned, db, blue, green, vendor, member, generation } =
+        await parcelFixture(url, "repair");
+      const mug = "Synthetic ceramic mug violet";
+      const lid = "Replacement lid for " + mug;
+      const name = scenario === "actual accessory" ? lid : mug;
+      await db
+        .update(expense)
+        .set({
+          name,
+          productId: null,
+          productQuantity: null,
+          lineBasis: "item_line",
+        })
+        .where(eq(expense.shortcode, blue.expenseId));
+      const shared = scenario === "shared destination";
+      const other = "Ceramic mug violet";
+      if (shared)
+        await db
+          .update(expense)
+          .set({
+            name: other,
+            productId: null,
+            productQuantity: null,
+            lineBasis: "item_line",
+          })
+          .where(eq(expense.shortcode, green.expenseId));
+      const sku = scenario === "color in SKU" ? "VIOLET-317" : "MUG-317";
+      const catalog = scenario.startsWith("catalog");
+      if (catalog) {
+        const source = "vendor-" + vendor.id;
+        await db.insert(externalSource).values({
+          slug: source,
+          label: "Synthetic issuer",
+          vendorId: vendor.id,
+        });
+        const [item] = await db
+          .update(product)
+          .set({
+            name:
+              scenario === "catalog match"
+                ? name
+                : "Synthetic ceramic mug ivory",
+          })
+          .where(eq(product.shortcode, blue.productId))
+          .returning({ id: product.id });
+
+        await db.insert(entityExternalId).values({
+          entityKind: "product",
+          entityId: item!.id,
+          source,
+          kind: "retailer_sku",
+          externalId: sku,
+          isPrimary: true,
+        });
+      }
+      const title =
+        scenario === "recommended link" ||
+        scenario === "recommendation" ||
+        scenario === "contradicted link"
+          ? "Synthetic ceramic mug ivory"
+          : scenario === "accessory listing"
+            ? lid
+            : name;
+      const linked = scenario.endsWith("link");
+      const links = linked
+        ? [url, scenario === "ambiguous link" ? url + "-other" : url].map(
+            (href, i) => ({
+              ref: String(i + 1),
+              href,
+              label: scenario === "accessory link" ? lid : name,
+              kind: "product" as const,
+            }),
+          )
+        : [];
+      const pageUrl =
+        scenario === "recommended link"
+          ? url + "-ivory"
+          : linked && scenario !== "contradicted link"
+            ? "https://store.example/orders/TEST-495"
+            : url;
+      await db.insert(browserAgentCommand).values({
+        runId: owned.id,
+        ledgerPartyId: member.id,
+        userId: ctx.actor.userId,
+        generation,
+        piTaskId: "read",
+        kind: "read",
+        url: pageUrl,
+        expectedHost: "store.example",
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60000),
+        completedAt: new Date(),
+        observation: {
+          url: pageUrl,
+          finalUrl: pageUrl,
+          origin: new URL(url).origin,
+          title,
+          kind:
+            pageUrl === url || scenario === "recommended link"
+              ? "product"
+              : "order",
+          headings: [title],
+          text:
+            scenario === "color in SKU"
+              ? "Synthetic ceramic mug SKU: " + sku
+              : scenario === "accessory SKU"
+                ? lid + " SKU: " + sku
+                : scenario === "labeled SKU"
+                  ? "SYNTHETIC Ceramic-Mug (violet) — SKU: " + sku
+                  : scenario === "table SKU"
+                    ? "noise\n".repeat(601)
+                    : scenario === "partial SKU"
+                      ? name + " " + sku + "-XL"
+                      : catalog || scenario === "inline SKU"
+                        ? name + " " + sku
+                        : title + "\nYou might also like\nViolet plate " + sku,
+          tables: scenario === "table SKU" ? [{ rows: [[name, sku]] }] : [],
+          identifiers: { sku },
+          links,
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      });
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId: crypto.randomUUID(),
+        piTaskId: "listing",
+        proposal: {
+          summary: "Check listing",
+          findings: [],
+          actions: [
+            {
+              id: "mug",
+              kind: "link_expense_product",
+              label: "Link mug",
+              rationale: "Listing identity",
+              expenseShortcode: blue.expenseId,
+              ...(catalog
+                ? {
+                    existingProductShortcode: blue.productId,
+                    evidenceIdentifiers: { sku },
+                  }
+                : {
+                    createProduct: {
+                      name,
+                      productUrl: url,
+                      ...(scenario.endsWith("SKU") ? { sku } : {}),
+                    },
+                  }),
+            },
+            ...(shared
+              ? [
+                  {
+                    id: "other",
+                    kind: "link_expense_product" as const,
+                    label: "Other mug",
+                    rationale: "Same listing",
+                    expenseShortcode: green.expenseId,
+                    createProduct: { name: other, productUrl: url },
+                  },
+                ]
+              : []),
+          ],
+        },
+      });
+      const automatic =
+        scenario === "labeled SKU" ||
+        scenario === "actual accessory" ||
+        scenario === "catalog match" ||
+        scenario === "selected" ||
+        scenario === "inline SKU" ||
+        scenario === "table SKU" ||
+        scenario === "duplicate link";
+      expect(result.autoApprovedActionIds).toEqual(automatic ? ["mug"] : []);
+      expect(result.pendingReviewActionIds).toEqual(
+        automatic ? [] : shared ? ["mug", "other"] : ["mug"],
+      );
+      const [line] = await db
+        .select({ productId: expense.productId })
+        .from(expense)
+        .where(eq(expense.shortcode, blue.expenseId));
+      expect(line!.productId !== null).toBe(automatic);
+    },
+  );
+
   it("rechecks saved import offers against only the cited generation in Chrome, Run detail and MCP", async () => {
     const { url, owned, db, order, member, generation } =
       await reviewedParcelFixture("primary");

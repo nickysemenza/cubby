@@ -198,6 +198,10 @@ import {
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
+import {
+  titleEvidenceTokenSet,
+  matchesProductTitles,
+} from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { reviewedProposal } from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
@@ -2279,9 +2283,9 @@ async function validateProposalScopeAndExpenses(
 }
 
 type RunObservedSegment = {
+  isTitle: boolean;
   lower: string;
-  tokens: Set<string>;
-  gtinSpans: Set<string>;
+  gtinSpans: Map<string, [number, number]>;
 };
 
 type RunObservedProductLink = {
@@ -2290,16 +2294,9 @@ type RunObservedProductLink = {
 };
 
 type RunObservedPageEvidence = {
-  obsKind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  productTitle: ReadonlySet<string> | null;
   finalProductUrl: string | null;
-  urls: Set<string>;
-  productUrls: Set<string>;
   productLinks: RunObservedProductLink[];
-  corpusLower: string;
-  corpusTokens: Set<string>;
-  gtinSpans: Set<string>;
-  rawIdentifierValues: Set<string>;
-  gtinIdentifierValues: Set<string>;
   segments: RunObservedSegment[];
 };
 
@@ -2313,22 +2310,6 @@ function isAsciiLetter(code: number): boolean {
 
 function isAsciiAlnum(code: number): boolean {
   return isAsciiDigit(code) || isAsciiLetter(code);
-}
-
-function extractAlnumTokens(text: string): string[] {
-  const lower = text.toLowerCase();
-  const out: string[] = [];
-  let start = -1;
-  for (let i = 0; i <= lower.length; i++) {
-    const alnum = i < lower.length && isAsciiAlnum(lower.charCodeAt(i));
-    if (alnum && start === -1) {
-      start = i;
-    } else if (!alnum && start !== -1) {
-      out.push(lower.slice(start, i));
-      start = -1;
-    }
-  }
-  return out;
 }
 
 function digitsOnlyFromText(text: string): string {
@@ -2353,8 +2334,8 @@ function isBareGtinValue(raw: string): boolean {
 }
 
 /** Extracts contiguous bounded digit/hyphen/space spans (8–14 digits) for exact GTIN checks. */
-function extractDigitGroupSpans(text: string): Set<string> {
-  const spans = new Set<string>();
+function extractDigitGroupSpans(text: string): Map<string, [number, number]> {
+  const spans = new Map<string, [number, number]>();
   let i = 0;
   while (i < text.length) {
     if (!isAsciiDigit(text.charCodeAt(i))) {
@@ -2384,33 +2365,26 @@ function extractDigitGroupSpans(text: string): Set<string> {
       startIdx === 0 || !isAsciiAlnum(text.charCodeAt(startIdx - 1));
     const afterOk = j === text.length || !isAsciiAlnum(text.charCodeAt(j));
     if (beforeOk && afterOk && digits.length >= 8 && digits.length <= 14) {
-      spans.add(digits);
+      spans.set(digits, [startIdx, j]);
     }
     i = j;
   }
   return spans;
 }
 
-/** True when `needleLower` appears in `haystackLower` bounded by non-alnum chars. */
-function containsBoundedToken(
-  haystackLower: string,
-  needleLower: string,
-): boolean {
-  if (!needleLower) return false;
-  let from = 0;
-  while (from <= haystackLower.length - needleLower.length) {
-    const idx = haystackLower.indexOf(needleLower, from);
-    if (idx === -1) return false;
-    const beforeOk =
-      idx === 0 || !isAsciiAlnum(haystackLower.charCodeAt(idx - 1));
-    const end = idx + needleLower.length;
-    const afterOk =
-      end === haystackLower.length ||
-      !isAsciiAlnum(haystackLower.charCodeAt(end));
-    if (beforeOk && afterOk) return true;
-    from = idx + 1;
+// A hyphen or slash can continue a SKU, even when the prefix is a
+// complete catalog identifier in its own right.
+function boundedSkuIndex(text: string, sku: string): number {
+  if (!sku) return -1;
+  const continuation = /[\p{L}\p{M}\p{N}_./-]/u;
+  for (let i = text.indexOf(sku); i !== -1; i = text.indexOf(sku, i + 1)) {
+    if (
+      !continuation.test(text.charAt(i - 1)) &&
+      !continuation.test(text.charAt(i + sku.length))
+    )
+      return i;
   }
-  return false;
+  return -1;
 }
 
 type RunObservedEvidence = {
@@ -2435,51 +2409,40 @@ async function collectRunObservedEvidence(
   addTo(urls, initialUrl);
   const pages: RunObservedPageEvidence[] = [];
   for (const row of rows) {
-    const pageUrls = new Set<string>();
-    const productUrls = new Set<string>();
     const productLinks: RunObservedProductLink[] = [];
     addTo(urls, row.url);
-    addTo(pageUrls, row.url);
     const obs = row.observation;
     if (!obs) continue;
     addTo(urls, obs.url);
     addTo(urls, obs.finalUrl);
-    addTo(pageUrls, obs.url);
-    addTo(pageUrls, obs.finalUrl);
     let finalProductUrl: string | null = null;
     if (obs.kind === "product") {
       // Only trust the verified final product URL — never pre-redirect row.url
       // or obs.url, which may be a receipt/order URL that redirected here.
       finalProductUrl =
         parseVerifiedBrowserUrl(obs.finalUrl)?.toString() ?? null;
-      if (finalProductUrl) productUrls.add(finalProductUrl);
     }
     for (const link of obs.links ?? []) {
       addTo(urls, link.href);
-      addTo(pageUrls, link.href);
-      if (link.kind === "product") {
+      if (obs.kind !== "product" && link.kind === "product") {
         const parsedLink = parseVerifiedBrowserUrl(link.href)?.toString();
         if (parsedLink) {
-          productUrls.add(parsedLink);
           productLinks.push({
             url: parsedLink,
-            textTokens: new Set(extractAlnumTokens(link.label ?? "")),
+            textTokens: titleEvidenceTokenSet(link.label ?? ""),
           });
         }
       }
     }
-    const rawIdentifierValues = new Set<string>();
-    const gtinIdentifierValues = new Set<string>();
-    for (const rawVal of Object.values(obs.identifiers ?? {})) {
-      const trimmed = rawVal.trim();
-      if (!trimmed) continue;
-      rawIdentifierValues.add(trimmed.toLowerCase());
-      if (isBareGtinValue(trimmed)) {
-        gtinIdentifierValues.add(digitsOnlyFromText(trimmed));
-      }
-    }
+    // Capture flattens identifiers from JSON-LD variants and recommendations.
+    // Only a title, line or table row can bind an identifier to this item.
     const rawSegments: string[] = [
-      ...(obs.text ?? "").split("\n"),
+      ...(obs.kind === "product" ? [obs.title] : []),
+      // Tables have their own schema limits. Budget only the free text.
+      ...(obs.text ?? "")
+        .split("\n")
+        .filter((line) => line.trim().length >= 3)
+        .slice(0, 600),
       ...(obs.tables ?? []).flatMap((t) =>
         (t.rows ?? []).map((cells) => cells.join(" ")),
       ),
@@ -2487,34 +2450,17 @@ async function collectRunObservedEvidence(
     const segments: RunObservedSegment[] = rawSegments
       .map((s) => s.trim().toLowerCase())
       .filter((s) => s.length >= 3)
-      .slice(0, 600)
       .map((lower) => ({
         lower,
-        tokens: new Set(extractAlnumTokens(lower)),
+        isTitle:
+          obs.kind === "product" && lower === obs.title.trim().toLowerCase(),
         gtinSpans: extractDigitGroupSpans(lower),
       }));
-    const corpusParts: string[] = [
-      obs.title ?? "",
-      ...(obs.headings ?? []),
-      obs.text ?? "",
-      obs.jsonLdSummary ?? "",
-      ...(obs.tables ?? []).flatMap((t) => [
-        ...(t.caption ? [t.caption] : []),
-        ...(t.rows ?? []).flat(),
-      ]),
-    ];
-    const corpusLower = corpusParts.join("\n").toLowerCase();
     pages.push({
-      obsKind: obs.kind,
+      productTitle:
+        obs.kind === "product" ? titleEvidenceTokenSet(obs.title) : null,
       finalProductUrl,
-      urls: pageUrls,
-      productUrls,
       productLinks,
-      corpusLower,
-      corpusTokens: new Set(extractAlnumTokens(corpusLower)),
-      gtinSpans: extractDigitGroupSpans(corpusLower),
-      rawIdentifierValues,
-      gtinIdentifierValues,
       segments,
     });
   }
@@ -2718,194 +2664,68 @@ type LineProductEvidence = {
   productUrl?: string;
 };
 
-const EXPENSE_TITLE_STOP_WORDS = new Set([
-  "a",
-  "an",
-  "as",
-  "at",
-  "by",
-  "of",
-  "on",
-  "or",
-  "to",
-  "the",
-  "and",
-  "for",
-  "with",
-  "from",
-  "pack",
-  "item",
-  "order",
-  "purchase",
-  "qty",
-]);
-
-const EXPENSE_TITLE_UNIT_TOKENS = new Set([
-  "oz",
-  "fl",
-  "ml",
-  "lb",
-  "lbs",
-  "kg",
-  "mg",
-  "qt",
-  "pt",
-  "ct",
-  "pk",
-  "pc",
-  "pcs",
-  "ea",
-  "in",
-  "ft",
-  "cm",
-  "mm",
-  "gb",
-  "tb",
-  "mb",
-  "count",
-  "size",
-]);
-
-function hasAsciiDigit(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    if (isAsciiDigit(text.charCodeAt(i))) return true;
-  }
-  return false;
-}
-
-function tokenSetCorroboratesTitle(
-  tokenSet: ReadonlySet<string>,
-  title: string,
-): boolean {
-  const uniqueTokens = [...new Set(extractAlnumTokens(title))];
-  const numericTokens: string[] = [];
-  const variantTokens: string[] = [];
-  const wordTokens: string[] = [];
-  for (const tok of uniqueTokens) {
-    if (hasAsciiDigit(tok)) {
-      numericTokens.push(tok);
-      continue;
-    }
-    if (EXPENSE_TITLE_UNIT_TOKENS.has(tok)) {
-      variantTokens.push(tok);
-      continue;
-    }
-    if (EXPENSE_TITLE_STOP_WORDS.has(tok)) continue;
-    if (tok.length === 1) {
-      variantTokens.push(tok);
-      continue;
-    }
-    if (tok.length >= 2) {
-      wordTokens.push(tok);
-    }
-  }
-  if (numericTokens.length === 0 && wordTokens.length === 0) {
-    return false;
-  }
-  // Require every quantity/model number, unit, and single-letter size/variant
-  // token independently of word overlap (blocks "12 oz" vs "16 oz", "5 lb" vs
-  // "5 kg", and "Size M" vs "Size L" without inflating the word denominator).
-  for (const numTok of numericTokens) {
-    if (!tokenSet.has(numTok)) return false;
-  }
-  for (const varTok of variantTokens) {
-    if (!tokenSet.has(varTok)) return false;
-  }
-  if (wordTokens.length === 0) return true;
-  // Evaluate distinguishing word tokens independently of shared quantities/units/sizes.
-  let hits = 0;
-  for (const tok of wordTokens) {
-    if (tokenSet.has(tok)) hits++;
-  }
-  const required =
-    wordTokens.length <= 2
-      ? wordTokens.length
-      : Math.min(
-          wordTokens.length,
-          Math.max(2, Math.ceil(wordTokens.length * 0.75)),
-        );
-  return hits >= required;
-}
-
-function pageCorroboratesExpenseTitle(
-  page: RunObservedPageEvidence,
-  expenseTitle: string,
-): boolean {
-  return tokenSetCorroboratesTitle(page.corpusTokens, expenseTitle);
-}
-
-function segmentContainsIdentifier(
+// Remove the actual identifier span before comparing names. A SKU such
+// as RED-12 cannot itself supply a missing color or quantity.
+function segmentItemName(
   seg: RunObservedSegment,
   kind: "gtin" | "sku",
   value: string,
-): boolean {
-  if (kind === "gtin") return seg.gtinSpans.has(value);
-  return containsBoundedToken(seg.lower, value.toLowerCase());
+) {
+  const sku = value.toLowerCase();
+  const start = kind === "sku" ? boundedSkuIndex(seg.lower, sku) : -1;
+  const span =
+    kind === "gtin"
+      ? seg.gtinSpans.get(value)
+      : ([start, start + sku.length] as const);
+  if (!span || span[0] < 0) return null;
+  const [index, end] = span;
+  const prefix = seg.lower
+    .slice(0, index)
+    .replace(/\b(?:sku|gtin|upc|ean)\s*[:#-]?\s*$/u, "");
+  return titleEvidenceTokenSet(prefix + " " + seg.lower.slice(end));
 }
 
-function pageContainsIdentifier(
-  page: RunObservedPageEvidence,
-  kind: "gtin" | "sku",
-  value: string,
-): boolean {
-  if (kind === "gtin") {
-    return page.gtinIdentifierValues.has(value) || page.gtinSpans.has(value);
-  }
-  const lower = value.toLowerCase();
-  return (
-    page.rawIdentifierValues.has(lower) ||
-    containsBoundedToken(page.corpusLower, lower)
-  );
-}
-
-/**
- * Checks whether an observed page associates `titles` with `identifier` at the
- * item level (either on a dedicated `"product"` page, or within the same
- * receipt line/table-row segment — never page-wide on order/receipt/list pages).
- */
 function pageAssociatesIdentifierWithTitles(
   page: RunObservedPageEvidence,
   titles: readonly string[],
   kind: "gtin" | "sku",
   value: string,
 ): boolean {
-  if (
-    page.obsKind === "product" &&
-    titles.every((t) => pageCorroboratesExpenseTitle(page, t)) &&
-    pageContainsIdentifier(page, kind, value)
-  ) {
-    return true;
-  }
-  return page.segments.some(
-    (seg) =>
-      titles.every((t) => tokenSetCorroboratesTitle(seg.tokens, t)) &&
-      segmentContainsIdentifier(seg, kind, value),
-  );
+  // A recommendation can contain a complete item name and identifier.
+  // On a dedicated listing the page title must independently agree.
+  const { productTitle } = page;
+  return page.segments.some((seg) => {
+    const name = segmentItemName(seg, kind, value);
+    if (!name || !matchesProductTitles(name, titles)) return false;
+    return (
+      !productTitle || seg.isTitle || matchesProductTitles(productTitle, titles)
+    );
+  });
 }
 
-/**
- * Checks whether an observed page associates `titles` with `productUrl`
- * (either via the verified final URL of a dedicated `"product"` observation, or
- * via an explicit product link whose anchor label corroborates `titles`).
- */
-function pageAssociatesProductUrlWithTitles(
-  page: RunObservedPageEvidence,
+// A repeated label can point to distinct variants. Require one destination
+// across this generation, and never let a link override its observed listing.
+function uniquelyObservedProductUrl(
+  pages: readonly RunObservedPageEvidence[],
   titles: readonly string[],
   normalizedUrl: string,
 ): boolean {
-  if (!page.productUrls.has(normalizedUrl)) return false;
-  if (
-    page.obsKind === "product" &&
-    page.finalProductUrl === normalizedUrl &&
-    titles.every((t) => pageCorroboratesExpenseTitle(page, t))
-  ) {
-    return true;
+  const matches = (tokens: ReadonlySet<string>) =>
+    matchesProductTitles(tokens, titles);
+  let found = false;
+  for (const page of pages) {
+    if (page.productTitle && page.finalProductUrl) {
+      const selected = page.finalProductUrl === normalizedUrl;
+      if (selected !== matches(page.productTitle)) return false;
+      if (selected) found = true;
+    }
+    for (const link of page.productLinks) {
+      if (!matches(link.textTokens)) continue;
+      if (link.url !== normalizedUrl) return false;
+      found = true;
+    }
   }
-  return page.productLinks.some(
-    (link) =>
-      link.url === normalizedUrl &&
-      titles.every((t) => tokenSetCorroboratesTitle(link.textTokens, t)),
-  );
+  return found;
 }
 
 async function isVerifiedUniqueProductMatch(
@@ -2968,29 +2788,6 @@ async function isVerifiedUniqueProductMatch(
     if (!observedEvidence || observedEvidence.pages.length === 0) {
       return false;
     }
-    for (const id of identifiers) {
-      if (
-        !observedEvidence.pages.some((p) =>
-          pageAssociatesIdentifierWithTitles(
-            p,
-            [expenseTitle],
-            id.kind,
-            id.value,
-          ),
-        )
-      ) {
-        return false;
-      }
-    }
-    if (
-      normalizedUrl &&
-      !observedEvidence.pages.some((p) =>
-        pageAssociatesProductUrlWithTitles(p, [expenseTitle], normalizedUrl),
-      )
-    ) {
-      return false;
-    }
-
     const scope = vendorId
       ? { vendorIds: [vendorId], exactVendorIds: [vendorId] }
       : { vendorIds: [], exactVendorIds: [] };
@@ -3003,6 +2800,28 @@ async function isVerifiedUniqueProductMatch(
       },
       scope,
     );
+    // A reused listing or SKU can resolve to a different catalog variant.
+    // Require the same evidence to support both names, as for creation.
+    const titles =
+      matched.kind === "matched"
+        ? [expenseTitle, matched.name]
+        : [expenseTitle];
+    for (const id of identifiers) {
+      if (
+        !observedEvidence.pages.some((p) =>
+          pageAssociatesIdentifierWithTitles(p, titles, id.kind, id.value),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (
+      normalizedUrl &&
+      !uniquelyObservedProductUrl(observedEvidence.pages, titles, normalizedUrl)
+    ) {
+      return false;
+    }
+
     if (matched.kind === "matched") {
       // Unique identifier/listing match: accept only if it agrees with the target
       // Product; reject immediately on conflict!
@@ -3100,9 +2919,7 @@ function isObservedCreateProductEvidence(options: {
   }
   if (
     normalizedUrl &&
-    !observedEvidence.pages.some((p) =>
-      pageAssociatesProductUrlWithTitles(p, titles, normalizedUrl),
-    )
+    !uniquelyObservedProductUrl(observedEvidence.pages, titles, normalizedUrl)
   ) {
     return false;
   }
@@ -3316,9 +3133,10 @@ async function partitionAutoApproveActions(
       ? loaded.input.purchaseShortcode
       : undefined;
 
-  // Hold any duplicate createProduct SKU or normalized name within the same
+  // Hold any duplicate createProduct SKU, URL or normalized name within the same
   // proposal for member review so two Tier 2 actions never create duplicates.
   const createSkuCounts = new Map<string, number>();
+  const createUrlCounts = new Map<string, number>();
   const createNameCounts = new Map<string, number>();
   for (const action of actions) {
     if (action.kind !== "link_expense_product" || !action.createProduct) {
@@ -3331,6 +3149,8 @@ async function partitionAutoApproveActions(
       const key = `${pInfo.vendorId}:${sku}`;
       createSkuCounts.set(key, (createSkuCounts.get(key) ?? 0) + 1);
     }
+    const url = parseVerifiedBrowserUrl(action.createProduct.productUrl)?.href;
+    if (url) createUrlCounts.set(url, (createUrlCounts.get(url) ?? 0) + 1);
     const normName = action.createProduct.name.trim().toLowerCase();
     if (normName) {
       createNameCounts.set(normName, (createNameCounts.get(normName) ?? 0) + 1);
@@ -3356,7 +3176,11 @@ async function partitionAutoApproveActions(
       const sku = action.createProduct.sku?.trim().toLowerCase();
       const skuKey = sku && pInfo?.vendorId ? `${pInfo.vendorId}:${sku}` : null;
       const normName = action.createProduct.name.trim().toLowerCase();
+      const url = parseVerifiedBrowserUrl(
+        action.createProduct.productUrl,
+      )?.href;
       if (
+        (url && (createUrlCounts.get(url) ?? 0) > 1) ||
         (skuKey && (createSkuCounts.get(skuKey) ?? 0) > 1) ||
         (normName && (createNameCounts.get(normName) ?? 0) > 1)
       ) {

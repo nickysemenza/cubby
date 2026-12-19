@@ -1,8 +1,9 @@
+import { Pool } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { setOwnedWriteGuard } from "~/server/db/db-pg-tracing";
-import { guardOwnedWrites } from "~/server/db/owned-columns";
+import { observePgPoolAndClientQueries } from "~/server/db/db-pg-tracing";
+import { getDb } from "~/server/db/helpers/core";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { requireActor } from "~/server/http/request-context";
 import {
@@ -49,7 +50,14 @@ describe("inventoryScaffold read hydration", () => {
     });
 
     const detailStatements: string[] = [];
-    setOwnedWriteGuard(async (sqlText) => {
+    // The write guard belongs to the entire worker. Observe only this
+    // fixture's pool and restore both entry points after the detail read.
+    const db = getDb(ctx.db);
+    if (!("$client" in db) || !(db.$client instanceof Pool))
+      throw new Error("Inventory query observation requires a pool");
+    const pool = db.$client;
+    const { query, connect } = pool;
+    observePgPoolAndClientQueries(pool, (sqlText) => {
       detailStatements.push(sqlText);
     });
     let detailItem;
@@ -62,7 +70,8 @@ describe("inventoryScaffold read hydration", () => {
         })
       ).item;
     } finally {
-      setOwnedWriteGuard(guardOwnedWrites);
+      pool.query = query;
+      pool.connect = connect;
     }
 
     expect(detailItem?.id).toBe(entry.id);
