@@ -16,6 +16,7 @@ import {
   cachedEmailLinkedSql,
 } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { emailReviewReport } from "~/domains/email/server/repo/report-email";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
@@ -28,6 +29,8 @@ import { needsYouQuestion } from "~/server/db/schema";
 import {
   email,
   emailPurchaseLink,
+  sourceOrderObservation,
+  purchase as purchaseTable,
   orderMailEvent,
   financialTransactionAllocation,
   expense,
@@ -79,6 +82,117 @@ describe("Email Purchase link decisions", () => {
     if (!event || !mail) throw new Error("Missing synthetic Email evidence");
     return { party, vendor, purchase, event, mail, checksum, original };
   }
+  it("rebuilds acceptance from the surviving reimport and retains checksum drift", async () => {
+    const { mail, purchase, party, vendor } = await fixture();
+    const q = getDb(ctx.db);
+    const prior = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYNTHETIC-PRIOR",
+    });
+    const [observation] = await q
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: party.id,
+        emailId: mail.id,
+        purchaseId: prior.id,
+        vendorId: vendor.id,
+        orderKey: "synthetic-reimport",
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:synthetic-mailbox:synthetic-link-message",
+        checksum: "d".repeat(64),
+        contentFingerprint: "b".repeat(64),
+        productBindings: [],
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: prior.orderId,
+            orderedAt: "2026-10-01",
+            merchant: "Synthetic link merchant",
+            currency: "USD",
+            printedGrandTotal: 10,
+            lines: [
+              { title: "Synthetic item", amount: 10, lineKind: "principal" },
+            ],
+            payments: [],
+          },
+        },
+      })
+      .returning();
+    if (!observation) throw new Error("Missing observation");
+    await q
+      .update(purchaseTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchaseTable.id, prior.id));
+    await q.insert(emailPurchaseLink).values({
+      emailId: mail.id,
+      purchaseId: purchase.id,
+      kind: "accepted",
+      source: "import",
+    });
+    await q
+      .update(email)
+      .set({
+        projectionComputedAt: new Date(),
+        latestOutcome: "imported",
+        latestOutcomeDetail: {
+          outcome: "imported",
+          runId: null,
+          category: null,
+          executor: null,
+          reason: null,
+          waitingOn: null,
+        },
+      })
+      .where(eq(email.id, mail.id));
+    const warning = "no current accepted Purchase source";
+    const report = async () =>
+      JSON.stringify(
+        await emailReviewReport(ctx.db, mail.shortcode, null, ctx.actor),
+      );
+    expect(await report()).toContain(warning);
+    const accepted = async () => {
+      await reconcileEmail(ctx.db, mail.id);
+      return q
+        .select({
+          purchaseId: emailPurchaseLink.purchaseId,
+          sourceOrderId: emailPurchaseLink.sourceOrderId,
+          changed: emailPurchaseLink.changed,
+        })
+        .from(emailPurchaseLink)
+        .where(
+          and(
+            eq(emailPurchaseLink.emailId, mail.id),
+            eq(emailPurchaseLink.kind, "accepted"),
+          ),
+        );
+    };
+    expect(await accepted()).toEqual([]);
+    await q.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: "purchaseEvent:synthetic-reimport",
+      slot: `reimport-purchase:${prior.id}`,
+      field: "reimport-purchase",
+      value: {
+        purchaseId: purchase.id,
+        observationId: observation.id,
+        priorPurchaseId: prior.id,
+      },
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    const expected = [
+      { purchaseId: purchase.id, sourceOrderId: observation.id, changed: true },
+    ];
+    expect(await accepted()).toEqual(expected);
+    expect(await report()).not.toContain(warning);
+    expect(await accepted()).toEqual(expected);
+    expect(
+      await readEmailPurchaseLinks(ctx.db, [mail.id], null).then((rows) =>
+        rows.get(mail.id),
+      ),
+    ).toMatchObject([{ accepted: true }]);
+  });
   it("preserves an independent receipt choice while resolving the email purchaser", async () => {
     const { mail, party } = await fixture();
     const key = "order:purchase:synthetic";

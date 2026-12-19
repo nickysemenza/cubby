@@ -35,6 +35,7 @@ import {
   importAttemptsExhausted,
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { emailOrderObservations } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { matchEmailStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
@@ -1043,8 +1044,12 @@ async function loadEmailReconcileInputs(
       .where(eq(decisionCurrentState.subject, subjectKey)),
     q
       .select()
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.emailId, row.id)),
+      .from(
+        emailOrderObservations(
+          sql`${row.id}::uuid`,
+          sql`${row.ledgerPartyId}::uuid`,
+        ),
+      ),
     findPurchasesForEmailViaShipment(db, [row.id]),
     q
       .select({
@@ -1182,7 +1187,7 @@ async function reconcileEmailLocked(
       eventId: null,
       decisionId: null,
       kind: "accepted",
-      changed: false,
+      changed: obs.checksum !== row.checksum,
       proposedBy: "import",
       acceptedAt: obs.createdAt,
     });
@@ -1370,6 +1375,7 @@ async function reconcileEmailLocked(
 
   // 4. Compute outcome and relational projection / funnel fields.
   const { recorded, holder, codeOf } = await loadOutcomeContext(q, row);
+  const nextFunnelAccepted = links.some((l) => l.accepted);
   const outcomeDetail = emailOutcomeDetail({
     row,
     latestBySlot,
@@ -1378,14 +1384,13 @@ async function reconcileEmailLocked(
     holder,
     codeOf,
     classification: nextClassification,
-    accepted: facts.some((fact) => fact.kind === "accepted"),
+    accepted: nextFunnelAccepted,
     linked,
     askingPurchaser: needsYouPlan.kind === "ask_purchaser",
   });
 
   const nextAttributedVendorId = originals[0]?.vendorId ?? null;
   const nextLinkState = strongestLinkState(links);
-  const nextFunnelAccepted = links.some((l) => l.accepted);
   const nextFunnelLinked = linked;
   const nextFunnelFailed = outcomeDetail.outcome === "failed";
   const nextFunnelPreviewState = latestPreviews[0]?.status ?? null;

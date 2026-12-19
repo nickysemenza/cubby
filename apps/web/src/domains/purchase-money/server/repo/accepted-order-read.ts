@@ -134,7 +134,7 @@ export const acceptedOrderLinesForObservationsSql = (observations: SQL) =>
 export const acceptedOrderLinesBoundToSql = (bound: (purchaseId: SQL) => SQL) =>
   acceptedOrderLinesFrom(acceptedOrdersBoundToSql(bound));
 
-const acceptedOrdersFrom = (source: SQL) =>
+const acceptedOrdersFrom = (source: SQL, includeUnbound = false) =>
   new QueryBuilder()
     .select({
       ...decisionProjectionColumns(sourceOrderObservation),
@@ -143,7 +143,11 @@ const acceptedOrdersFrom = (source: SQL) =>
       >`"SourceOrderObservation"."boundPurchaseId"`.as("purchaseId"),
     })
     .from(sql`${source} "SourceOrderObservation"`)
-    .where(sql`"SourceOrderObservation"."boundPurchaseId" IS NOT NULL`)
+    .where(
+      includeUnbound
+        ? undefined
+        : sql`"SourceOrderObservation"."boundPurchaseId" IS NOT NULL`,
+    )
     .as("accepted_orders");
 
 /** Typed accepted sources expose the bound Purchase rather than a mutable import claim. */
@@ -152,3 +156,7 @@ export const acceptedOrders = acceptedOrdersFrom(acceptedOrderPurchasesSql);
 /** `acceptedOrders` for reads keyed by Purchase; see `acceptedOrdersBoundToSql`. */
 export const acceptedOrdersBoundTo = (bound: (purchaseId: SQL) => SQL) =>
   acceptedOrdersFrom(acceptedOrdersBoundToSql(bound));
+
+/** Keep unbound extractions for amount inference. Only surviving bindings prove acceptance. */
+export const emailOrderObservations = (emailId: SQL, ledgerPartyId: SQL) =>
+  acceptedOrdersFrom(acceptedOrdersForEmailSql(emailId, ledgerPartyId), true);
