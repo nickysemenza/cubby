@@ -1275,6 +1275,7 @@ export function initialInspectionHook(input: {
 }
 
 export function browserRepairExtension(input: {
+  includedOnly?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
   loadContext: (
@@ -1937,6 +1938,10 @@ export function browserRepairExtension(input: {
           return applyApproved(parsed.proposalId, generation, api, context);
         },
       }),
-    ],
+      // Cover checks are cached per Run. An included-only Run cannot fund
+      // the first check, so there is no earlier verdict for it to reuse.
+    ].filter(
+      (tool) => !input.includedOnly || tool.name !== "verify_staged_image",
+    ),
   });
 }
