@@ -32,17 +32,18 @@ import {
   financialAccountPurchaser,
 } from "~/domains/financial-account/server/policy/purchaser";
 import { loadAccountPurchaserProofs } from "~/domains/financial-account/server/repo/purchaser";
-import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction as decideBookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { reimbursementDescriptor } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
-import { readSettlementBooking } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import {
+  commitSettlementAllocations,
+  readSettlementBooking,
+} from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
-  updatePurchaseEventRecords,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadLiveEnrichedAccounts } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
@@ -1407,49 +1408,42 @@ export async function commitFinancialBooking(
       );
       purchaseUuid = createdPurchase.id;
     }
-    const violation = allocationSetViolation({
-      transactionAmountMinor: ft.amount,
-      kind: ft.kind,
-      next: [{ purchaseId: purchaseUuid, amountMinor: ft.amount }],
-    });
-    if (violation) return constraintViolation(violation);
-    const existingAllocations = await getDb(database)
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, ft.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
     const confirmsMerchant = review.confirmsMerchant ?? true;
-    const settledHere =
-      existingAllocations.length === 1 &&
-      existingAllocations[0]!.purchaseId === purchaseUuid &&
-      existingAllocations[0]!.amountMinor === ft.amount;
-    if (settledHere) {
-      const existing = existingAllocations[0]!;
-      if (existing.confirmsMerchant !== confirmsMerchant) {
-        await updatePurchaseEventRecords(
-          database,
-          "FinancialTransactionAllocation",
-          [{ id: existing.id, values: { confirmsMerchant } }],
-          actor,
-        );
-      }
-    } else {
-      await createPurchaseEventRecord(
-        database,
-        "FinancialTransactionAllocation",
+    // Reload live allocations under lock AFTER `settleOrderEvidence` and route
+    // through the shared complete-set settlement writer, refusing unexpected
+    // pre-existing splits while preserving explicit reviewed `confirmsMerchant`.
+    await commitSettlementAllocations(
+      database,
+      [
         {
           transactionId: ft.id,
-          purchaseId: purchaseUuid,
-          amountMinor: ft.amount,
-          confirmsMerchant,
+          next: [
+            {
+              purchaseId: purchaseUuid,
+              amountMinor: ft.amount,
+              confirmsMerchant,
+            },
+          ],
         },
-        actor,
-      );
-    }
+      ],
+      actor,
+      {
+        merchantConfirmation: "explicit",
+        assertBefore: (before) => {
+          const existing = before.get(ft.id) ?? [];
+          if (existing.length === 0) return;
+          const settledHere =
+            existing.length === 1 &&
+            existing[0]!.purchaseId === purchaseUuid &&
+            existing[0]!.amountMinor === ft.amount;
+          if (!settledHere) {
+            return constraintViolation(
+              "This transaction already has settlement allocations that differ from this booking. Review its existing allocations before booking.",
+            );
+          }
+        },
+      },
+    );
     if (review.action === "create_aggregate") {
       const categoryUuid = review.categoryOverride
         ? await resolveOrThrow(
