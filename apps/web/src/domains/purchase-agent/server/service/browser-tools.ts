@@ -1275,6 +1275,7 @@ export function initialInspectionHook(input: {
 }
 
 export function browserRepairExtension(input: {
+  checkpoint?: (stage: string, counts?: Record<string, number>) => void;
   includedOnly?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
@@ -1843,6 +1844,11 @@ export function browserRepairExtension(input: {
           );
           const proposalId = memo.proposalId;
 
+          // A reset can occur after the SQL write and before Pi records it.
+          input.checkpoint?.("proposal.save", {
+            actions: proposal.actions.length,
+            findings: proposal.findings.length,
+          });
           const saved = await services().saveBrowserRepairProposal({
             proposalId,
             generation,
@@ -1850,6 +1856,7 @@ export function browserRepairExtension(input: {
             proposal,
           });
 
+          input.checkpoint?.("proposal.saved");
           const needsApproval = saved.status === "proposed";
           const autoAppliedCount = saved.applyResult?.appliedCount ?? 0;
           const pendingReviewCount = saved.pendingReviewActionIds?.length ?? 0;
@@ -1889,6 +1896,7 @@ export function browserRepairExtension(input: {
             context,
           );
 
+          input.checkpoint?.("proposal.committed");
           if (!needsApproval) {
             if (saved.status === "approved")
               return applyApproved(proposalId, generation, api, context);

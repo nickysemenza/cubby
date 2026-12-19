@@ -412,6 +412,7 @@ it.each(["approved", "rejected", "expired"] as const)(
     const applyBrowserRepairProposal = vi
       .fn()
       .mockResolvedValue({ status: "applied", summary: { appliedCount: 1 } });
+    const checkpoint = vi.fn();
     const saveBrowserRepairProposal = vi.fn(
       async (input: { proposalId: string; piTaskId: string }) => {
         waiting.resolve(input);
@@ -429,6 +430,7 @@ it.each(["approved", "rejected", "expired"] as const)(
     });
     registry.install(
       browserRepairExtension({
+        checkpoint,
         services: () =>
           fromPartial({
             saveBrowserRepairProposal,
@@ -515,6 +517,12 @@ it.each(["approved", "rejected", "expired"] as const)(
           : [],
       );
       expect(extra).not.toHaveBeenCalled();
+      expect(checkpoint.mock.calls).toEqual([
+        ["proposal.save", { actions: 1, findings: 0 }],
+        ["proposal.saved"],
+        ["proposal.committed"],
+      ]);
+      expect(saveBrowserRepairProposal).toHaveBeenCalledOnce();
     } finally {
       await pi.close(context);
     }
