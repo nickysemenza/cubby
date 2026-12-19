@@ -45,6 +45,63 @@ const FETCH_NETWORK_TYPE_ERROR_PATTERNS = [
   /\bnetwork request failed\b/iu,
   /\binternet connection appears to be offline\b/iu,
 ];
+const NETWORK_CAUSE_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EPIPE",
+  "ERR_NETWORK",
+]);
+
+function hasNetworkCauseCode(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !visited.has(current)) {
+    visited.add(current);
+    if (
+      typeof current === "object" &&
+      "code" in current &&
+      typeof current.code === "string"
+    ) {
+      const code = current.code;
+      if (
+        NETWORK_CAUSE_CODES.has(code) ||
+        code.startsWith("UND_ERR_") ||
+        code.startsWith("ERR_SOCKET_")
+      ) {
+        return true;
+      }
+    }
+    if (typeof current === "object" && "cause" in current) {
+      current = current.cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+/**
+ * Distinguishes genuine `fetch()` network/transport `TypeError`s (including
+ * Undici/Node socket `cause.code` errors) from programmer/input `TypeError`s
+ * such as invalid header names or malformed URLs.
+ */
+export function isFetchNetworkTypeError(error: UnparsedError): boolean {
+  if (!(error instanceof TypeError)) return false;
+  if (
+    FETCH_NETWORK_TYPE_ERROR_PATTERNS.some((pattern) =>
+      pattern.test(error.message),
+    )
+  ) {
+    return true;
+  }
+  return hasNetworkCauseCode(error);
+}
 
 const unparsedErrorSchema = z.unknown();
 const namedErrorSchema = z.object({ name: z.string(), message: z.string() });
@@ -93,13 +150,6 @@ export function isAbortError(error: UnparsedError): boolean {
   return false;
 }
 
-function isNetworkTypeError(error: UnparsedError): boolean {
-  if (!(error instanceof TypeError)) return false;
-  return FETCH_NETWORK_TYPE_ERROR_PATTERNS.some((pattern) =>
-    pattern.test(error.message),
-  );
-}
-
 function isDefiniteHttpClientRefusal(status: number | undefined): boolean {
   return (
     status !== undefined && status >= 400 && status < 500 && status !== 408
@@ -122,7 +172,7 @@ export function isReplayConflictError(error: UnparsedError): boolean {
  */
 export function isUncertainOperationError(error: UnparsedError): boolean {
   if (isAbortError(error)) return false;
-  if (isNetworkTypeError(error)) return true;
+  if (isFetchNetworkTypeError(error)) return true;
   if (error instanceof OperationError) {
     if (
       error.data.reason !== undefined &&

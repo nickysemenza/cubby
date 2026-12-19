@@ -12,10 +12,12 @@ import { OperationError } from "~/lib/operation-error";
 import type { OperationResult } from "~/lib/operation-result";
 import { reset, setPaused, snapshot } from "~/lib/perf/perf-store";
 
+import { dispatchBrowserOperation } from "./browser-operation-transport";
 import {
   createMemoryStorage,
   getMutationAttempt,
   resetMutationAttemptStore,
+  setMutationAttemptActorScope,
 } from "./mutation-attempt";
 import {
   beginOperationCall,
@@ -661,5 +663,103 @@ describe("operation call", () => {
     ).rejects.toBe(bugTypeError);
     expect(dispatchTypeError).toHaveBeenCalledTimes(1);
     expect(getMutationAttempt("entity.mutate", { id: "PRC-TYPE" })).toBeNull();
+  });
+
+  it("aborts automatic replay and preserves user A's uncertain attempt if the active actor changes mid-flight", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
+    setMutationAttemptActorScope("user-alpha");
+
+    const seenActorHeaders: (string | null)[] = [];
+    const seenKeys: (string | null)[] = [];
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "Actor bound save" },
+    };
+
+    const dispatch = vi.fn(async (_op, _input, transport) => {
+      const headers = new Headers(transport.headers);
+      seenActorHeaders.push(headers.get("x-cubby-attempt-actor"));
+      seenKeys.push(headers.get("idempotency-key"));
+      // Active browser actor switches from user-alpha to user-beta before replay runs.
+      setMutationAttemptActorScope("user-beta");
+      throw new OperationError({
+        code: "NETWORK_ERROR",
+        message: "Failed to fetch",
+      });
+    });
+    restore = overrideOperationDispatch(dispatch);
+
+    const mutation = operationCall<typeof payload, { id: string }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ id: z.string() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({ data: { code: "NETWORK_ERROR" } });
+    // Auto-replay MUST NOT fire under user-beta.
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(seenActorHeaders).toEqual(["user-alpha"]);
+    expect(seenKeys[0]).toBeTruthy();
+
+    // User B does not see User A's attempt; User A's attempt stays persisted as uncertain.
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+    setMutationAttemptActorScope("user-alpha");
+    expect(getMutationAttempt("entity.mutate", payload)).toMatchObject({
+      attemptId: seenKeys[0],
+      status: "uncertain",
+    });
+  });
+
+  it("dispatches once without retry when real browser transport fetch throws a non-network TypeError", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("Invalid header name");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    restore = overrideOperationDispatch(dispatchBrowserOperation);
+
+    const mutation = operationCall<{ id: string }, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call({ id: "PRC-HDR-BUG" }, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({
+      name: "OperationError",
+      data: { code: "TRANSPORT_INPUT_ERROR" },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      getMutationAttempt("entity.mutate", { id: "PRC-HDR-BUG" }),
+    ).toBeNull();
+
+    // Contrast: genuine network TypeError with ECONNRESET cause IS retried once.
+    let netCalls = 0;
+    const netFetchMock = vi.fn(async () => {
+      netCalls += 1;
+      if (netCalls === 1) {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("socket reset"), {
+            code: "ECONNRESET",
+          }),
+        });
+      }
+      return Response.json({ ok: true, data: { ok: true } });
+    });
+    vi.stubGlobal("fetch", netFetchMock);
+
+    await expect(
+      mutation.call({ id: "PRC-NET-RESET" }, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ ok: true });
+    expect(netFetchMock).toHaveBeenCalledTimes(2);
   });
 });

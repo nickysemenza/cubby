@@ -228,54 +228,58 @@ describe("mutation-attempt", () => {
     retry.confirm();
   });
 
-  it("prunes expired TTL entries, ignores corrupt records, and caps max entries", () => {
-    const storage = createMemoryStorage();
-    storage.setItem(
-      `${MUTATION_ATTEMPT_STORAGE_PREFIX}entity.mutate:corrupt`,
+  it("prunes expired TTL and corrupt records, and spills rather than evicting live attempts at the entry cap", () => {
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal("sessionStorage", session);
+
+    local.setItem(
+      `${MUTATION_ATTEMPT_STORAGE_PREFIX}anonymous:entity.mutate:corrupt`,
       "{not-json",
     );
     let clock = 1_000_000;
     let seq = 0;
     const store = createMutationAttemptStore({
-      storage,
       now: () => clock,
       ttlMs: 1_000,
-      maxEntries: 3,
+      maxEntries: 64,
       mintAttemptId: () => `cap-${++seq}`,
     });
 
-    const a1 = store.begin("entity.mutate", { idx: 1 });
-    a1.markUncertain();
-    clock += 10;
-    const a2 = store.begin("entity.mutate", { idx: 2 });
-    // Keep a2 active in flight so eviction prefers settled/uncertain entries first.
-    clock += 10;
-    const a3 = store.begin("entity.mutate", { idx: 3 });
-    a3.markUncertain();
-    clock += 10;
-    const a4 = store.begin("entity.mutate", { idx: 4 });
-    a4.markUncertain();
+    // Fill localStorage with 64 live unresolved attempts within their TTL.
+    const first = store.begin("entity.mutate", { idx: 1 });
+    first.markUncertain();
+    for (let idx = 2; idx <= 64; idx += 1) {
+      clock += 1;
+      const attempt = store.begin("entity.mutate", { idx });
+      attempt.markUncertain();
+    }
+    // Corrupt entry was pruned and all 64 live attempts sit in localStorage.
+    expect(local.length).toBe(64);
+    expect(session.length).toBe(0);
 
-    // Corrupt entry was pruned and oldest non-active entry (idx: 1) was evicted to honor maxEntries=3.
-    expect(storage.length).toBe(3);
-    expect(store.get("entity.mutate", { idx: 1 })).toBeNull();
-    expect(store.get("entity.mutate", { idx: 2 })?.attemptId).toBe(
-      a2.attemptId,
-    );
-    expect(store.get("entity.mutate", { idx: 3 })?.attemptId).toBe(
-      a3.attemptId,
-    );
-    expect(store.get("entity.mutate", { idx: 4 })?.attemptId).toBe(
-      a4.attemptId,
-    );
-    a2.release();
+    // Creating the 65th attempt must NOT evict the 1st live unresolved attempt; it spills to sessionStorage.
+    clock += 1;
+    const sixtyFifth = store.begin("entity.mutate", { idx: 65 });
+    sixtyFifth.markUncertain();
 
-    // Advance clock past TTL -> expired entries are removed and a new attempt is minted.
+    expect(local.length).toBe(64);
+    expect(session.length).toBe(1);
+    expect(store.get("entity.mutate", { idx: 1 })?.attemptId).toBe(
+      first.attemptId,
+    );
+    expect(store.get("entity.mutate", { idx: 65 })?.attemptId).toBe(
+      sixtyFifth.attemptId,
+    );
+
+    // Advance clock past TTL -> expired entries are pruned and a fresh attempt is minted in localStorage.
     clock += 2_000;
-    expect(store.get("entity.mutate", { idx: 4 })).toBeNull();
-    const fresh = store.begin("entity.mutate", { idx: 4 });
-    expect(fresh.attemptId).not.toBe(a4.attemptId);
+    expect(store.get("entity.mutate", { idx: 65 })).toBeNull();
+    const fresh = store.begin("entity.mutate", { idx: 65 });
+    expect(fresh.attemptId).not.toBe(sixtyFifth.attemptId);
     expect(fresh.reused).toBe(false);
+    expect(local.length).toBe(1);
     fresh.confirm();
   });
 
@@ -465,5 +469,123 @@ describe("mutation-attempt", () => {
       data: { notes: "initial", nested: { count: 1 } },
     });
     expect(Object.isFrozen(frozen)).toBe(true);
+  });
+
+  it("treats resumed pending attempts (e.g. after browser crash) as unresolved", () => {
+    const sharedLocal = createMemoryStorage();
+    const crashedTab = createMutationAttemptStore({
+      storage: sharedLocal,
+      mintAttemptId: () => "crashed-pending-1",
+    });
+    const input = {
+      action: "create",
+      entity: "task",
+      data: { title: "Crash" },
+    };
+
+    // Persist pending and simulate abrupt browser crash without calling markUncertain().
+    const initial = crashedTab.begin("entity.mutate", input);
+    expect(initial.wasUncertain).toBe(false);
+    expect(crashedTab.get("entity.mutate", input)?.status).toBe("pending");
+
+    const restartedTab = createMutationAttemptStore({
+      storage: sharedLocal,
+      mintAttemptId: () => "should-not-mint",
+    });
+    const resumed = restartedTab.begin("entity.mutate", input);
+    expect(resumed.attemptId).toBe("crashed-pending-1");
+    expect(resumed.reused).toBe(true);
+    expect(resumed.wasUncertain).toBe(true);
+    resumed.confirm();
+  });
+
+  it("converges two racing tabs on an absent key to one attemptId with Web Locks and with lockless settle fallback", async () => {
+    // 1. Web Locks API serializes read+write across tabs.
+    const lockedLocal = createMemoryStorage();
+    const queues = new Map<string, Promise<unknown>>();
+    const lockNames: string[] = [];
+    const mockLocks = {
+      async request<T>(
+        name: string,
+        callback: () => Promise<T> | T,
+      ): Promise<T> {
+        lockNames.push(name);
+        const previous = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        queues.set(
+          name,
+          previous.then(() => gate),
+        );
+        await previous;
+        try {
+          // Yield inside the lock so a concurrent tab definitely queues behind us.
+          await Promise.resolve();
+          return await callback();
+        } finally {
+          release();
+        }
+      },
+    };
+    let lockedSeq = 0;
+    const lockedTabA = createMutationAttemptStore({
+      storage: lockedLocal,
+      locks: mockLocks,
+      mintAttemptId: () => `locked-${++lockedSeq}`,
+    });
+    const lockedTabB = createMutationAttemptStore({
+      storage: lockedLocal,
+      locks: mockLocks,
+      mintAttemptId: () => `locked-${++lockedSeq}`,
+    });
+    const input = { action: "create", entity: "task", data: { title: "Race" } };
+
+    const [hA, hB] = await Promise.all([
+      lockedTabA.acquire("entity.mutate", input),
+      lockedTabB.acquire("entity.mutate", input),
+    ]);
+    expect(hA.attemptId).toBe("locked-1");
+    expect(hB.attemptId).toBe("locked-1");
+    expect(hB.reused).toBe(true);
+    expect(lockNames).toHaveLength(2);
+    expect(lockNames[0]).toBe(lockNames[1]);
+    hA.confirm();
+    hB.release();
+
+    // 2. Lockless fallback: simulate Tab B overwriting Tab A's fresh write before settle finishes.
+    const locklessLocal = createMemoryStorage();
+    let tabAMinted = false;
+    const locklessTabB = createMutationAttemptStore({
+      storage: locklessLocal,
+      locks: null,
+      mintAttemptId: () => "winner-tab-b",
+    });
+    const locklessTabA = createMutationAttemptStore({
+      storage: locklessLocal,
+      locks: null,
+      mintAttemptId: () => {
+        tabAMinted = true;
+        return "loser-tab-a";
+      },
+      settleAfterWrite: async () => {
+        // Simulate Tab B racing with an unserialized read(null) and overwriting the slot.
+        const rawKey = locklessLocal.key(0)!;
+        const overwritten = JSON.parse(locklessLocal.getItem(rawKey)!);
+        locklessLocal.setItem(
+          rawKey,
+          JSON.stringify({ ...overwritten, attemptId: "winner-tab-b" }),
+        );
+      },
+    });
+
+    const settledA = await locklessTabA.acquire("entity.mutate", input);
+    const settledB = await locklessTabB.acquire("entity.mutate", input);
+    expect(tabAMinted).toBe(true);
+    expect(settledA.attemptId).toBe("winner-tab-b");
+    expect(settledB.attemptId).toBe("winner-tab-b");
+    settledA.confirm();
+    settledB.release();
   });
 });

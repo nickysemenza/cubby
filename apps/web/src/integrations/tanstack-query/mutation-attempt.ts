@@ -30,8 +30,12 @@ type MutationAttemptStorage = Pick<
 type MutationAttemptHandle = {
   readonly attemptId: string;
   readonly payloadHash: string;
+  readonly actorScope: string;
   readonly reused: boolean;
-  /** True when this handle resumed a persisted record already in `"uncertain"` state. */
+  /**
+   * True when this handle resumed an existing persisted record (either `"pending"`
+   * left behind by a crash/concurrent dispatch or `"uncertain"` from a prior lost ack).
+   */
   readonly wasUncertain: boolean;
   /** Persist `"uncertain"` while this call remains in flight awaiting automatic replay. */
   pauseForRetry(): void;
@@ -47,6 +51,10 @@ type MutationAttemptHandle = {
   release(): void;
 };
 
+type WebLocksLike = {
+  request<T>(name: string, callback: () => Promise<T> | T): Promise<T>;
+};
+
 type MutationAttemptStoreOptions = {
   storage?: MutationAttemptStorage;
   now?: () => number;
@@ -54,6 +62,10 @@ type MutationAttemptStoreOptions = {
   maxEntries?: number;
   mintAttemptId?: () => string;
   getActorScope?: () => string;
+  /** Optional Web Locks override (`null` forces the lockless settle fallback in tests). */
+  locks?: WebLocksLike | null;
+  /** Optional settle hook invoked after a fresh write when Web Locks are unavailable. */
+  settleAfterWrite?: () => Promise<void>;
 };
 
 const SHA256_K = new Uint32Array([
@@ -360,6 +372,22 @@ function listPrefixedKeys(storage: MutationAttemptStorage): string[] {
   return keys;
 }
 
+function getNavigatorLocks(): WebLocksLike | null {
+  try {
+    const candidate = globalThis.navigator?.locks;
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      typeof candidate.request === "function"
+    ) {
+      return candidate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 let activeActorScope: string | null = null;
 
 /**
@@ -373,8 +401,22 @@ export function setMutationAttemptActorScope(userId: string | null): void {
   activeActorScope = trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
+export function getMutationAttemptActorScope(): string {
+  return typeof window === "undefined"
+    ? ANONYMOUS_ACTOR_SCOPE
+    : (activeActorScope ?? ANONYMOUS_ACTOR_SCOPE);
+}
+
+export function isKnownActorScope(scope: string): boolean {
+  return scope.length > 0 && scope !== ANONYMOUS_ACTOR_SCOPE;
+}
+
 interface MutationAttemptStore {
   begin(operation: string, input: OperationWireValue): MutationAttemptHandle;
+  acquire(
+    operation: string,
+    input: OperationWireValue,
+  ): Promise<MutationAttemptHandle>;
   get(
     operation: string,
     input: OperationWireValue,
@@ -390,12 +432,9 @@ export function createMutationAttemptStore(
   const ttlMs = options.ttlMs ?? DEFAULT_MUTATION_ATTEMPT_TTL_MS;
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_MUTATION_ATTEMPTS;
   const mintAttemptId = options.mintAttemptId ?? defaultMintAttemptId;
-  const getActorScope =
-    options.getActorScope ??
-    (() =>
-      typeof window === "undefined"
-        ? ANONYMOUS_ACTOR_SCOPE
-        : (activeActorScope ?? ANONYMOUS_ACTOR_SCOPE));
+  const getActorScope = options.getActorScope ?? getMutationAttemptActorScope;
+  const settleAfterWrite =
+    options.settleAfterWrite ?? (() => Promise.resolve());
   const memoryFallback = createMemoryStorage();
   const inFlightCounts = new Map<string, number>();
   const settledIds = new Set<string>();
@@ -472,41 +511,24 @@ export function createMutationAttemptStore(
     return removed;
   };
 
-  const pruneStorageCap = (
+  const countLiveOtherEntries = (
     storage: MutationAttemptStorage,
     timestamp: number,
-    reserveForKey?: string,
-  ): void => {
-    const keys = listPrefixedKeys(storage);
-    const live: { key: string; record: MutationAttemptRecord }[] = [];
-    for (const key of keys) {
-      const record = readRecord(storage, key, timestamp);
-      if (record) live.push({ key, record });
+    excludeKey: string,
+  ): number => {
+    let count = 0;
+    for (const key of listPrefixedKeys(storage)) {
+      if (key === excludeKey) continue;
+      if (readRecord(storage, key, timestamp)) count += 1;
     }
-    const targetLimit =
-      reserveForKey && !live.some((entry) => entry.key === reserveForKey)
-        ? Math.max(0, maxEntries - 1)
-        : maxEntries;
-    if (live.length <= targetLimit) return;
-    live.sort((a, b) => {
-      const aActive = (inFlightCounts.get(a.record.attemptId) ?? 0) > 0 ? 1 : 0;
-      const bActive = (inFlightCounts.get(b.record.attemptId) ?? 0) > 0 ? 1 : 0;
-      if (aActive !== bActive) return aActive - bActive;
-      return a.record.updatedAt - b.record.updatedAt;
-    });
-    const toRemove = live.length - targetLimit;
-    for (let index = 0; index < toRemove; index += 1) {
-      const candidate = live[index];
-      if (candidate && candidate.key !== reserveForKey) {
-        storage.removeItem(candidate.key);
-      }
-    }
+    return count;
   };
 
   /**
-   * Persist `record` into the first writable storage tier. On quota failure,
-   * evict ONLY expired/corrupt entries and spill to the next tier
-   * (`sessionStorage` -> in-memory) rather than deleting other live attempts.
+   * Persist `record` into the first writable storage tier. At the entry cap or
+   * on `QuotaExceededError`, reclaim ONLY expired/corrupt entries and spill new
+   * attempts to the next tier (`sessionStorage` -> in-memory) rather than
+   * deleting live unresolved attempts of other operations.
    */
   const writeRecord = (
     storageKey: string,
@@ -524,7 +546,15 @@ export function createMutationAttemptStore(
       : candidates;
     for (const storage of ordered) {
       try {
-        pruneStorageCap(storage, timestamp, storageKey);
+        pruneExpiredEntries(storage, timestamp);
+        const isInPlaceUpdate = storage.getItem(storageKey) !== null;
+        if (
+          storage !== memoryFallback &&
+          !isInPlaceUpdate &&
+          countLiveOtherEntries(storage, timestamp, storageKey) >= maxEntries
+        ) {
+          continue;
+        }
         try {
           storage.setItem(storageKey, serialized);
           return;
@@ -590,51 +620,99 @@ export function createMutationAttemptStore(
     return remaining;
   };
 
-  return {
-    begin(operation, input) {
-      const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
-      const timestamp = now();
-      const existingEntry = findRecordWithStorage(storageKey, timestamp);
-      const existing = existingEntry?.record ?? null;
-      const reused = existing !== null;
-      const wasUncertain = existing?.status === "uncertain";
-      let current: MutationAttemptRecord = existing
-        ? {
-            ...existing,
-            status: "pending",
-            updatedAt: timestamp,
-            dispatchCount: existing.dispatchCount + 1,
-          }
-        : {
-            attemptId: mintAttemptId(),
-            operation,
-            payloadHash,
-            status: "pending",
-            createdAt: timestamp,
-            updatedAt: timestamp,
-            dispatchCount: 1,
-          };
+  const beginSynchronized = (
+    operation: string,
+    input: OperationWireValue,
+  ): MutationAttemptHandle => {
+    const payloadHash = mutationPayloadHash(operation, input);
+    const actorScope = getActorScope();
+    const storageKey = storageKeyFor(actorScope, operation, payloadHash);
+    const timestamp = now();
+    const existingEntry = findRecordWithStorage(storageKey, timestamp);
+    const existing = existingEntry?.record ?? null;
+    const reused = existing !== null;
+    // Any resumed record — including `"pending"` left behind by a browser crash
+    // after server commit — has an unresolved prior dispatch and must not be
+    // cleared on a non-proving refusal like 401/403/5xx.
+    const wasUncertain = existing !== null;
+    let current: MutationAttemptRecord = existing
+      ? {
+          ...existing,
+          status: "pending",
+          updatedAt: timestamp,
+          dispatchCount: existing.dispatchCount + 1,
+        }
+      : {
+          attemptId: mintAttemptId(),
+          operation,
+          payloadHash,
+          status: "pending",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          dispatchCount: 1,
+        };
 
-      writeRecord(storageKey, current, timestamp, existingEntry?.storage);
-      inFlightCounts.set(
-        current.attemptId,
-        (inFlightCounts.get(current.attemptId) ?? 0) + 1,
-      );
+    writeRecord(storageKey, current, timestamp, existingEntry?.storage);
+    inFlightCounts.set(
+      current.attemptId,
+      (inFlightCounts.get(current.attemptId) ?? 0) + 1,
+    );
 
-      let released = false;
-      const finishSettled = () => {
+    let released = false;
+    const finishSettled = () => {
+      if (released) return;
+      released = true;
+      removeIfAttemptMatches(storageKey, current.attemptId);
+      const remaining = decrementInFlight(current.attemptId);
+      if (remaining > 0) {
+        settledIds.add(current.attemptId);
+      }
+    };
+
+    const persistUncertain = () => {
+      if (settledIds.has(current.attemptId)) return;
+      const uncertainTime = now();
+      const next: MutationAttemptRecord = {
+        ...current,
+        status: "uncertain",
+        updatedAt: uncertainTime,
+      };
+      if (
+        updateOwnedRecord(storageKey, current.attemptId, next, uncertainTime)
+      ) {
+        current = next;
+      }
+    };
+
+    return {
+      attemptId: current.attemptId,
+      payloadHash,
+      actorScope,
+      reused,
+      wasUncertain,
+      pauseForRetry() {
+        if (released) return;
+        persistUncertain();
+      },
+      noteRetry() {
+        if (released || settledIds.has(current.attemptId)) return;
+        const retryTime = now();
+        const next: MutationAttemptRecord = {
+          ...current,
+          status: "pending",
+          updatedAt: retryTime,
+          dispatchCount: current.dispatchCount + 1,
+        };
+        if (updateOwnedRecord(storageKey, current.attemptId, next, retryTime)) {
+          current = next;
+        }
+      },
+      markUncertain() {
         if (released) return;
         released = true;
-        removeIfAttemptMatches(storageKey, current.attemptId);
-        const remaining = decrementInFlight(current.attemptId);
-        if (remaining > 0) {
-          settledIds.add(current.attemptId);
-        }
-      };
-
-      const persistUncertain = () => {
-        if (settledIds.has(current.attemptId)) return;
+        const alreadySettled = settledIds.has(current.attemptId);
+        decrementInFlight(current.attemptId);
+        if (alreadySettled) return;
         const uncertainTime = now();
         const next: MutationAttemptRecord = {
           ...current,
@@ -646,67 +724,48 @@ export function createMutationAttemptStore(
         ) {
           current = next;
         }
-      };
+      },
+      confirm() {
+        finishSettled();
+      },
+      clear() {
+        finishSettled();
+      },
+      release() {
+        if (released) return;
+        released = true;
+        decrementInFlight(current.attemptId);
+      },
+    };
+  };
 
-      return {
-        attemptId: current.attemptId,
-        payloadHash,
-        reused,
-        wasUncertain,
-        pauseForRetry() {
-          if (released) return;
-          persistUncertain();
-        },
-        noteRetry() {
-          if (released || settledIds.has(current.attemptId)) return;
-          const retryTime = now();
-          const next: MutationAttemptRecord = {
-            ...current,
-            status: "pending",
-            updatedAt: retryTime,
-            dispatchCount: current.dispatchCount + 1,
-          };
-          if (
-            updateOwnedRecord(storageKey, current.attemptId, next, retryTime)
-          ) {
-            current = next;
-          }
-        },
-        markUncertain() {
-          if (released) return;
-          released = true;
-          const alreadySettled = settledIds.has(current.attemptId);
-          decrementInFlight(current.attemptId);
-          if (alreadySettled) return;
-          const uncertainTime = now();
-          const next: MutationAttemptRecord = {
-            ...current,
-            status: "uncertain",
-            updatedAt: uncertainTime,
-          };
-          if (
-            updateOwnedRecord(
-              storageKey,
-              current.attemptId,
-              next,
-              uncertainTime,
-            )
-          ) {
-            current = next;
-          }
-        },
-        confirm() {
-          finishSettled();
-        },
-        clear() {
-          finishSettled();
-        },
-        release() {
-          if (released) return;
-          released = true;
-          decrementInFlight(current.attemptId);
-        },
-      };
+  return {
+    begin(operation, input) {
+      return beginSynchronized(operation, input);
+    },
+
+    async acquire(operation, input) {
+      const payloadHash = mutationPayloadHash(operation, input);
+      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
+      const locks =
+        options.locks !== undefined ? options.locks : getNavigatorLocks();
+      if (locks) {
+        return await locks.request(`cubby:mutation-attempt:${storageKey}`, () =>
+          beginSynchronized(operation, input),
+        );
+      }
+      // Lockless fallback: write our record, yield to let a concurrent writer
+      // settle, then re-read and adopt the winning attemptId if another tab won.
+      const handle = beginSynchronized(operation, input);
+      if (!handle.reused) {
+        await settleAfterWrite();
+        const winner = findRecord(storageKey, now());
+        if (winner && winner.attemptId !== handle.attemptId) {
+          handle.release();
+          return beginSynchronized(operation, input);
+        }
+      }
+      return handle;
     },
 
     get(operation, input) {
@@ -748,10 +807,10 @@ export function createMutationAttemptStore(
 
 const defaultStore = createMutationAttemptStore();
 
-export const beginMutationAttempt = (
+export const acquireMutationAttempt = (
   operation: string,
   input: OperationWireValue,
-) => defaultStore.begin(operation, input);
+) => defaultStore.acquire(operation, input);
 
 export const getMutationAttempt = (
   operation: string,

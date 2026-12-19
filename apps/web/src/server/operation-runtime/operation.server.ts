@@ -16,6 +16,7 @@ import {
 } from "~/lib/error-diagnostics";
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import {
+  ATTEMPT_ACTOR_HEADER,
   isOperationEntity,
   type OperationDefinition,
   type OperationId,
@@ -792,6 +793,17 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
 
         noteRequestOperation(definition.id, state.entity);
         throwIfOperationAborted(options.request.signal);
+
+        const expectedActor = (
+          context.headers.get(ATTEMPT_ACTOR_HEADER) ??
+          options.request.headers.get(ATTEMPT_ACTOR_HEADER)
+        )?.trim();
+        if (expectedActor && expectedActor !== context.actorContext.userId) {
+          throw createAppError(
+            "RUN_OPERATION_ACTOR_MISMATCH",
+            "This mutation attempt belongs to a different signed-in member.",
+          );
+        }
 
         const headerKey =
           context.headers.get("idempotency-key") ??

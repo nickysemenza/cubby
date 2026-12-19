@@ -5,6 +5,7 @@ import {
 } from "~/lib/error-utils";
 import { parseOperationOutput, OperationError } from "~/lib/operation-error";
 import {
+  ATTEMPT_ACTOR_HEADER,
   isOperationEntity,
   operationDefinition,
   registeredOperationKind,
@@ -29,9 +30,11 @@ import {
   postOperation,
 } from "./browser-operation-transport";
 import {
-  beginMutationAttempt,
+  acquireMutationAttempt,
   embeddedInputIdempotencyKey,
+  getMutationAttemptActorScope,
   isDryRunInput,
+  isKnownActorScope,
   snapshotWirePayload,
 } from "./mutation-attempt";
 import { beginLocalWrite } from "./mutation-origin";
@@ -148,12 +151,14 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 
 async function dispatchWithUncertainAckRecovery(options: {
   dispatchOnce: () => Promise<OperationWireValue>;
-  attempt: ReturnType<typeof beginMutationAttempt> | undefined;
+  attempt: Awaited<ReturnType<typeof acquireMutationAttempt>> | undefined;
   canRetry: boolean;
+  isSameActor: () => boolean;
   retryDelayMs: number;
   signal: AbortSignal | undefined;
 }): Promise<OperationWireValue> {
-  const { dispatchOnce, attempt, canRetry, retryDelayMs, signal } = options;
+  const { dispatchOnce, attempt, canRetry, isSameActor, retryDelayMs, signal } =
+    options;
   const previouslyUncertain = attempt?.wasUncertain ?? false;
   try {
     const value = await dispatchOnce();
@@ -172,7 +177,7 @@ async function dispatchWithUncertainAckRecovery(options: {
       }
       throw error;
     }
-    if (!canRetry) {
+    if (!canRetry || !isSameActor()) {
       attempt?.markUncertain();
       throw error;
     }
@@ -182,6 +187,10 @@ async function dispatchWithUncertainAckRecovery(options: {
     } catch (abortError) {
       attempt?.markUncertain();
       throw abortError;
+    }
+    if (!isSameActor()) {
+      attempt?.markUncertain();
+      throw error;
     }
     attempt?.noteRetry();
     try {
@@ -353,6 +362,7 @@ export function operationCall<Input, Output>(config: {
             const embeddedKey = receiptSupported
               ? embeddedInputIdempotencyKey(config.operation, dispatchInput)
               : undefined;
+            const initialActorScope = getMutationAttemptActorScope();
             const shouldPersistAttempt =
               receiptSupported &&
               isClientDispatch &&
@@ -361,8 +371,9 @@ export function operationCall<Input, Output>(config: {
               !options?.signal?.aborted;
 
             const attempt = shouldPersistAttempt
-              ? beginMutationAttempt(config.operation, dispatchInput)
+              ? await acquireMutationAttempt(config.operation, dispatchInput)
               : undefined;
+            const boundActorScope = attempt?.actorScope ?? initialActorScope;
             const idempotencyKey =
               isMutation && !isDryRun && !config.dispatch
                 ? (explicitKey ??
@@ -372,6 +383,14 @@ export function operationCall<Input, Output>(config: {
                 : undefined;
             if (idempotencyKey) {
               headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
+            }
+            if (
+              isMutation &&
+              !isDryRun &&
+              !config.dispatch &&
+              isKnownActorScope(boundActorScope)
+            ) {
+              headers.set(ATTEMPT_ACTOR_HEADER, boundActorScope);
             }
 
             const finish =
@@ -403,6 +422,8 @@ export function operationCall<Input, Output>(config: {
                   Boolean(idempotencyKey) &&
                   options?.retryUncertainAck !== false &&
                   !config.dispatch,
+                isSameActor: () =>
+                  getMutationAttemptActorScope() === boundActorScope,
                 retryDelayMs:
                   options?.uncertainAckRetryDelayMs ??
                   DEFAULT_UNCERTAIN_ACK_RETRY_DELAY_MS,

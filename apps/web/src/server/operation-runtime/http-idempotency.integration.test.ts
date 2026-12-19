@@ -18,12 +18,14 @@ import {
   getMutationAttempt,
   mutationPayloadHash,
   resetMutationAttemptStore,
+  setMutationAttemptActorScope,
 } from "~/integrations/tanstack-query/mutation-attempt";
 import {
   operationCall,
   overrideOperationDispatch,
 } from "~/integrations/tanstack-query/operation-call";
 import { OperationError } from "~/lib/operation-error";
+import { ATTEMPT_ACTOR_HEADER } from "~/lib/operation-observability";
 import { operationResultSchema } from "~/lib/operation-result";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog } from "~/server/db/retained-tables";
@@ -111,6 +113,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     handler: (request: Request) => Promise<Response>,
     input: unknown,
     idempotencyKey: string,
+    extraHeaders?: Record<string, string>,
   ) => {
     const response = await handler(
       new Request("https://cubby.example/api/operations/entity.mutate", {
@@ -119,6 +122,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
           "content-type": "application/json",
           "x-cubby-surface": "browser",
           "idempotency-key": idempotencyKey,
+          ...extraHeaders,
         },
         body: JSON.stringify({ operation: "entity.mutate", input }),
       }),
@@ -612,5 +616,171 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     expect(session2Store.get("entity.mutate", updateInput)).toBeNull();
     expect(await receiptRowsFor(firstAttempt.attemptId)).toHaveLength(1);
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+  });
+
+  it("retains a crash-left pending attempt across a post-restart 401 and replays cleanly after re-auth", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const persistentLocalStorage = createMemoryStorage();
+    vi.stubGlobal("window", { localStorage: persistentLocalStorage });
+    vi.stubGlobal("localStorage", persistentLocalStorage);
+    setMutationAttemptActorScope(ctx.actor.userId);
+
+    const httpAuthed = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
+    }).handleOperationRequest;
+    const httpExpired = createOperationDispatch({
+      authenticate: async () => ({
+        kind: "challenge",
+        status: 401,
+        code: "UNAUTHORIZED",
+        reason: "UNAUTHORIZED",
+        message: "Session expired",
+      }),
+    }).handleOperationRequest;
+
+    const updateInput = {
+      action: "update" as const,
+      entity: "purchase" as const,
+      id: purchaseId,
+      data: { notes: "Committed before abrupt crash" },
+    };
+
+    // 1. Pre-crash session persists "pending" and server commits to PG, then browser
+    // crashes WITHOUT calling markUncertain() or confirm() — leaving status: "pending".
+    const crashedStore = createMutationAttemptStore({
+      storage: persistentLocalStorage,
+      getActorScope: () => ctx.actor.userId,
+    });
+    const crashedAttempt = crashedStore.begin("entity.mutate", updateInput);
+    const committed = await postEntityMutate(
+      httpAuthed,
+      updateInput,
+      crashedAttempt.attemptId,
+      { [ATTEMPT_ACTOR_HEADER]: ctx.actor.userId },
+    );
+    expect(committed.response.status).toBe(200);
+    expect(crashedStore.get("entity.mutate", updateInput)?.status).toBe(
+      "pending",
+    );
+
+    // 2. Post-crash session hits 401 first, then re-authenticates and resubmits.
+    let activeHandler = httpExpired;
+    const seenKeys: (string | null)[] = [];
+    const restore = overrideOperationDispatch(
+      async (operation, input, transport) => {
+        const headers = new Headers(transport.headers);
+        headers.set("content-type", "application/json");
+        headers.set("x-cubby-surface", "browser");
+        seenKeys.push(headers.get("idempotency-key"));
+        const response = await activeHandler(
+          new Request(`https://cubby.example/api/operations/${operation}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ operation, input }),
+          }),
+        );
+        const raw: unknown = await response.json();
+        if (!response.ok) {
+          return {
+            ok: false as const,
+            error: z
+              .object({
+                code: z.string(),
+                message: z.string(),
+                reason: z.string().optional(),
+              })
+              .parse(raw),
+          };
+        }
+        return operationResultSchema.parse(raw);
+      },
+    );
+
+    try {
+      const mutate = operationCall<
+        typeof updateInput,
+        z.output<typeof entityBrowserMutationResultSchema>
+      >({
+        operation: "entity.mutate",
+        kind: "mutation",
+        parse: (result) => entityBrowserMutationResultSchema.parse(result),
+      });
+
+      // Restart attempt under expired session returns 401 — MUST NOT clear the pending attempt.
+      await expect(
+        mutate.call(updateInput, { uncertainAckRetryDelayMs: 0 }),
+      ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
+      expect(seenKeys).toEqual([crashedAttempt.attemptId]);
+      expect(getMutationAttempt("entity.mutate", updateInput)).toMatchObject({
+        attemptId: crashedAttempt.attemptId,
+        status: "uncertain",
+      });
+
+      // Re-authenticate and resubmit -> exact replay with 1 receipt and 1 applied mutation.
+      activeHandler = httpAuthed;
+      const replayed = await mutate.call(updateInput, {
+        uncertainAckRetryDelayMs: 0,
+      });
+      expect(seenKeys).toEqual([
+        crashedAttempt.attemptId,
+        crashedAttempt.attemptId,
+      ]);
+      expect(replayed).toMatchObject({
+        action: "update",
+        entity: "purchase",
+        item: { id: purchaseId, notes: "Committed before abrupt crash" },
+      });
+      expect(getMutationAttempt("entity.mutate", updateInput)).toBeNull();
+      expect(await receiptRowsFor(crashedAttempt.attemptId)).toHaveLength(1);
+      expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects HTTP 403 before execution when x-cubby-attempt-actor mismatches the authenticated session user", async () => {
+    const { shortcode: purchaseId, uuid: purchaseUuid } =
+      await createSyntheticPurchase();
+    const otherUserId = testUserId("e1-http-mismatch-session-user");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic Switched Cookie Member",
+      email: "synthetic-e1-http-switched@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const httpUserB = createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(otherUserId),
+    }).handleOperationRequest;
+
+    const attemptId = `e1-http-actor-mismatch-${crypto.randomUUID()}`;
+    const result = await postEntityMutate(
+      httpUserB,
+      {
+        action: "update",
+        entity: "purchase",
+        id: purchaseId,
+        data: { notes: "Must never execute under user B" },
+      },
+      attemptId,
+      { [ATTEMPT_ACTOR_HEADER]: ctx.actor.userId },
+    );
+
+    expect(result.response.status).toBe(403);
+    expect(result.json).toMatchObject({
+      code: "FORBIDDEN",
+      reason: "RUN_OPERATION_ACTOR_MISMATCH",
+    });
+
+    const [storedPurchase] = await getDb(ctx.db)
+      .select({ notes: purchase.notes })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseUuid));
+    expect(storedPurchase?.notes).toBe("Initial synthetic note");
+    expect(await receiptRowsFor(attemptId)).toHaveLength(0);
+    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(0);
   });
 });

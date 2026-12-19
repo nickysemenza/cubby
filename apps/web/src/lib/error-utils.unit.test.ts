@@ -4,6 +4,7 @@ import {
   UNCERTAIN_SAVE_MESSAGE,
   getAppErrorDetails,
   isAbortError,
+  isFetchNetworkTypeError,
   isReplayConflictError,
   isUncertainOperationError,
 } from "./error-utils";
@@ -142,11 +143,31 @@ describe("error-utils uncertain-ack classification", () => {
     expect(isUncertainOperationError(wrappedAbortViaDiagnostics)).toBe(false);
 
     // Arbitrary programming TypeErrors must never be misclassified as network drops.
+    const headerBug = new TypeError("Invalid header name");
+    expect(isFetchNetworkTypeError(headerBug)).toBe(false);
+    expect(isUncertainOperationError(headerBug)).toBe(false);
     expect(
       isUncertainOperationError(
         new TypeError("Cannot read properties of undefined (reading 'id')"),
       ),
     ).toBe(false);
+    expect(
+      isUncertainOperationError(
+        new OperationError({
+          code: "TRANSPORT_INPUT_ERROR",
+          message: "Invalid header name",
+        }),
+      ),
+    ).toBe(false);
+
+    // Node/Undici fetch TypeErrors with socket/network cause codes ARE network drops.
+    for (const code of ["ECONNRESET", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"]) {
+      const socketErr = new TypeError("fetch failed", {
+        cause: Object.assign(new Error(code), { code }),
+      });
+      expect(isFetchNetworkTypeError(socketErr)).toBe(true);
+      expect(isUncertainOperationError(socketErr)).toBe(true);
+    }
 
     const replayConflict = new OperationError({
       code: "CONFLICT",
