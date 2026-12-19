@@ -5,7 +5,7 @@ import type {
 import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
 
 // Check the numbers the parcel will carry, including existing handoffs.
-// An event cannot introduce a tracking reference on its own.
+// A parcel identified only by its source key has no number to contradict.
 export function observationTrackingConflict(
   parcel: Pick<ShipmentEvidence, "trackingNumber" | "extraTrackingNumbers">,
   observations: readonly Pick<ShipmentObservationInput, "trackingNumber">[],
@@ -17,6 +17,7 @@ export function observationTrackingConflict(
     ),
   ]);
   keys.delete("");
+  if (!keys.size) return false;
   return observations.some(
     (event) =>
       event.trackingNumber &&

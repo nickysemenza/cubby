@@ -367,6 +367,25 @@ describe("Shipment retained evidence", () => {
     );
   });
 
+  it("keeps a scan when only the observation carries a tracking number", async () => {
+    const parcel = packet("SCAN-7007");
+    parcel.trackingNumber = null;
+    parcel.sourceShipmentKey = "parcel-seven";
+    parcel.distinctPackageEvidence = "Separate parcel seven";
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      capture("scan-only", [parcel]),
+      ctx.actor,
+    );
+    expect(result).toMatchObject({
+      insertedObservations: 1,
+      unresolvedPackages: [],
+    });
+    expect(
+      await getDb(ctx.db).select().from(shipmentObservation),
+    ).toMatchObject([{ event: { trackingNumber: "SCAN-7007" } }]);
+  });
+
   it("accepts a normalized handoff on replay but holds an unrelated later scan", async () => {
     const parcel = packet("LABEL-3003");
     parcel.extraTrackingNumbers.push({
