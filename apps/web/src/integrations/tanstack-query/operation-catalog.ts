@@ -27,7 +27,10 @@ import {
 } from "~/lib/operation-observability";
 import { operationWireValueSchema } from "~/lib/operation-result";
 import {
+  beginShellBadgeSnapshot,
+  commitShellBadgeSnapshot,
   isShellBadgeRead,
+  isShellBadgeSnapshotRead,
   noteBadgeRead,
   observeBadgeWriteCookie,
 } from "~/lib/read-consistency";
@@ -545,17 +548,26 @@ function buildQueryDescriptor<
         queryKey: parsedQueryKey(input),
         queryFn: async ({ signal, client, queryKey }) => {
           const badge = isShellBadgeRead(id, input);
-          if (badge) observeBadgeWriteCookie();
+          const snapshotEligible = isShellBadgeSnapshotRead(id, input);
+          if (badge || snapshotEligible) observeBadgeWriteCookie();
           const startedAt = Date.now();
+          const badgeSnapshotAttempt = snapshotEligible
+            ? beginShellBadgeSnapshot(id, input, startedAt)
+            : null;
           const data = await operation.call(input, {
             signal,
             ...(!badge && client.getQueryState(queryKey)?.isInvalidated
               ? { consistency: "strong" as const }
               : {}),
           });
-          if (badge && typeof window !== "undefined" && !signal.aborted) {
-            const query = client.getQueryCache().get(hashKey(queryKey));
-            if (query) noteBadgeRead(query, startedAt);
+          if (typeof window !== "undefined" && !signal.aborted) {
+            if (badge || snapshotEligible) {
+              const query = client.getQueryCache().get(hashKey(queryKey));
+              if (query) noteBadgeRead(query, startedAt);
+            }
+            if (badgeSnapshotAttempt) {
+              commitShellBadgeSnapshot(badgeSnapshotAttempt, data);
+            }
           }
           return data;
         },

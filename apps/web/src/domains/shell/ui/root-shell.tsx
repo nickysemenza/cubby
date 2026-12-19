@@ -14,6 +14,7 @@ import { MainNav } from "~/domains/shell/ui/main-nav";
 import { BottomNav } from "~/entity/navigation/bottom-nav";
 import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider";
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
+import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { authClient } from "~/lib/auth-client";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
@@ -25,6 +26,10 @@ import {
   NativeWorkspaceBridge,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
+import {
+  notifyShellBadgeActorScope,
+  setShellBadgeActorScope,
+} from "~/lib/read-consistency";
 import { seedClientSession, type SessionSeed } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { IconProvider } from "~/ui/icon";
@@ -95,17 +100,30 @@ export function RootComponent() {
   const sessionUserId = session.data?.user?.id;
   const sessionUserEmail = session.data?.user?.email;
   const sessionUserName = session.data?.user?.name;
+  const activeUserId = session.isPending
+    ? seededUserId
+    : (sessionUserId ?? null);
+  const previousActorRef = React.useRef<string | null>(null);
   // Bind actor scope synchronously in the browser as soon as the seeded or live
   // user id is known, and clear it when the session resolves as signed out.
   if (typeof window !== "undefined") {
-    const activeUserId = session.isPending
-      ? seededUserId
-      : (sessionUserId ?? null);
     setMutationAttemptActorScope(activeUserId);
+    setShellBadgeActorScope(activeUserId, { notify: false });
   }
+  React.useLayoutEffect(() => {
+    const previousActor = previousActorRef.current;
+    previousActorRef.current = activeUserId;
+    if (previousActor !== activeUserId) {
+      notifyShellBadgeActorScope();
+      if (previousActor !== null) {
+        evictShellBadgeQueries(queryClient);
+      }
+    }
+  }, [queryClient, activeUserId]);
   React.useEffect(() => {
     if (session.isPending) return;
     setMutationAttemptActorScope(sessionUserId ?? null);
+    setShellBadgeActorScope(sessionUserId ?? null);
     Sentry.setUser(
       sessionUserId
         ? {

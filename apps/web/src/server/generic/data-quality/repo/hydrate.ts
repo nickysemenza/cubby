@@ -393,17 +393,9 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
         )
         SELECT ${t.id}::text AS id,
                ${t.shortcode} AS shortcode,
-               (
-                 NOT dirty.stale
-                 AND q."entityId" IS NOT NULL
-                 AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
-                 AND NOT ${historyHoldMismatchSql(entity, t)}
-               ) AS usable,
+               usable_check.usable,
                CASE
-                 WHEN NOT dirty.stale
-                   AND q."entityId" IS NOT NULL
-                   AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
-                   AND NOT ${historyHoldMismatchSql(entity, t)}
+                 WHEN usable_check.usable
                  THEN ${visibleQualityChecksSql(entity, t, sql`(q.checks${overlay})`)}
                  ELSE NULL
                END AS checks,
@@ -414,6 +406,14 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
           ON q."entityId" = ${t.id}
          AND q.kind = ${entity}
          AND q."rulesVersion" = ${entry.rulesVersion}
+        CROSS JOIN LATERAL (
+          SELECT (
+            NOT dirty.stale
+            AND q."entityId" IS NOT NULL
+            AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+            AND NOT ${historyHoldMismatchSql(entity, t)}
+          ) AS usable
+        ) usable_check
         WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
           AND ${liveQualityRow(t)}`,
       "objects",
@@ -660,15 +660,9 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
               SELECT ${target}::text AS kind,
                      ${rt.id}::text AS id,
                      ${rt.shortcode} AS shortcode,
-                     (
-                       q."entityId" IS NOT NULL
-                       AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
-                       AND NOT ${historyHoldMismatchSql(target, rt)}
-                     ) AS usable,
+                     rel_usable.usable,
                      CASE
-                       WHEN q."entityId" IS NOT NULL
-                         AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
-                         AND NOT ${historyHoldMismatchSql(target, rt)}
+                       WHEN rel_usable.usable
                        THEN ${visibleQualityChecksSql(target, rt, sql`(q.checks${overlay})`)}
                        ELSE NULL
                      END AS checks
@@ -682,7 +676,14 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
               LEFT JOIN "QualitySnapshot" q
                 ON q."entityId" = ${rt.id}
                AND q.kind = ${target}
-               AND q."rulesVersion" = ${targetEntry.rulesVersion}`;
+               AND q."rulesVersion" = ${targetEntry.rulesVersion}
+              CROSS JOIN LATERAL (
+                SELECT (
+                  q."entityId" IS NOT NULL
+                  AND NOT ${mediaOverrideExistsSql(sql`${rt.id}`)}
+                  AND NOT ${historyHoldMismatchSql(target, rt)}
+                ) AS usable
+              ) rel_usable`;
           }),
           sql` UNION ALL `,
         )
@@ -726,17 +727,9 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
         owner_rows AS MATERIALIZED (
           SELECT ${t.id} AS id,
                  ${t.shortcode} AS shortcode,
-                 (
-                   NOT owner_dirty.stale
-                   AND q."entityId" IS NOT NULL
-                   AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
-                   AND NOT ${historyHoldMismatchSql(entity, t)}
-                 ) AS usable,
+                 owner_usable.usable,
                  CASE
-                   WHEN NOT owner_dirty.stale
-                     AND q."entityId" IS NOT NULL
-                     AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
-                     AND NOT ${historyHoldMismatchSql(entity, t)}
+                   WHEN owner_usable.usable
                    THEN ${visibleQualityChecksSql(entity, t, sql`(q.checks${ownerOverlay})`)}
                    ELSE NULL
                  END AS checks
@@ -746,6 +739,14 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
             ON q."entityId" = ${t.id}
            AND q.kind = ${entity}
            AND q."rulesVersion" = ${entry.rulesVersion}
+          CROSS JOIN LATERAL (
+            SELECT (
+              NOT owner_dirty.stale
+              AND q."entityId" IS NOT NULL
+              AND NOT ${mediaOverrideExistsSql(sql`${t.id}`)}
+              AND NOT ${historyHoldMismatchSql(entity, t)}
+            ) AS usable
+          ) owner_usable
           WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
             AND ${liveQualityRow(t)}
         ),

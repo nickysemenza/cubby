@@ -282,7 +282,7 @@ export function SelectableEntityChip({
     useEntityHoverPreview<HTMLButtonElement>(entity, id);
   const resolvedImage = useEntityDisplayImage(
     { entityKind: entity, entityId: id },
-    emoji ? null : (displayImage ?? undefined),
+    emoji ? null : displayImage,
   );
   return (
     <>
@@ -495,7 +495,7 @@ export function ChipRefLink({
       fact={fact}
       state={state}
       replaced={replaced}
-      displayImage={displayImage ?? null}
+      displayImage={displayImage}
       emoji={emoji}
       fallback={fallback}
       // Inside the hover-card link below, the card owns the preview.
@@ -611,7 +611,11 @@ export function AuditRefLink({
               name={name}
               qualifier={declared?.qualifier}
               fact={declared?.fact}
-              displayImage={displayImage}
+              displayImage={
+                displayImage !== undefined
+                  ? displayImage
+                  : declared?.displayImage
+              }
             />
           </RecordPillHost>
           <span className="shrink-0 font-mono text-xs font-medium text-slate">

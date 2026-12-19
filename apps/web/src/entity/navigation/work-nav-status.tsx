@@ -1,11 +1,19 @@
+import { backgroundWork } from "@cubby/schemas/background-work";
+import { workStatus } from "@cubby/schemas/work-status";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useMemo, useSyncExternalStore } from "react";
 
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
+import {
+  getShellBadgeActorScope,
+  readShellBadgeSnapshot,
+  subscribeShellBadgeActorScope,
+} from "~/lib/read-consistency";
 import { StageGlyph } from "~/ui/domain/state-badge";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -24,13 +32,32 @@ import {
  * Shell chrome renders before any page loader's reads settle, so the signal
  * stays empty until hydration even when a page streamed the same reads.
  */
-function useWorkNavStatus() {
+function useWorkNavStatus(useSessionSnapshot = false) {
   const hydrated = useHydrated();
+  const actorScope = useSyncExternalStore(
+    subscribeShellBadgeActorScope,
+    getShellBadgeActorScope,
+    () => null,
+  );
   const statusOptions = workQueue.status.queryOptions({});
   const statusBehind = useBadgeMayBeStale(statusOptions.queryKey);
+  const snapshot = useMemo(
+    () =>
+      useSessionSnapshot && actorScope
+        ? readShellBadgeSnapshot("workQueue.status", workStatus)
+        : undefined,
+    [useSessionSnapshot, actorScope],
+  );
   const status = useQuery({
     ...statusOptions,
+    enabled: hydrated,
     refetchInterval: false,
+    ...(snapshot
+      ? {
+          initialData: snapshot.data,
+          initialDataUpdatedAt: snapshot.updatedAt,
+        }
+      : {}),
   });
   // The count is the last good publication; Home and Work say how old.
   if (!hydrated)
@@ -83,9 +110,35 @@ type ShellWork = {
  */
 function useShellWork(): ShellWork {
   const hydrated = useHydrated();
-  const nav = useWorkNavStatus();
+  const actorScope = useSyncExternalStore(
+    subscribeShellBadgeActorScope,
+    getShellBadgeActorScope,
+    () => null,
+  );
+  const nav = useWorkNavStatus(true);
+  const snapshot = useMemo(
+    () =>
+      actorScope
+        ? readShellBadgeSnapshot(
+            "machinery.backgroundWork",
+            backgroundWork,
+            (data) =>
+              data.groups.some((group) => group.state === "active")
+                ? RUNNING_REFRESH_MS
+                : 60_000,
+          )
+        : undefined,
+    [actorScope],
+  );
   const work = useQuery({
     ...machinery.backgroundWork.queryOptions({}),
+    enabled: hydrated,
+    ...(snapshot
+      ? {
+          initialData: snapshot.data,
+          initialDataUpdatedAt: snapshot.updatedAt,
+        }
+      : {}),
     refetchInterval: (query) =>
       query.state.data?.groups.some((group) => group.state === "active")
         ? RUNNING_REFRESH_MS
@@ -200,7 +253,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
  * growing a warning glyph; the row's tooltip says why.
  */
 export function WorkBadgeLink(link: BadgeLinkProps) {
-  const { alerts, behind } = useWorkNavStatus();
+  const { alerts, behind } = useWorkNavStatus(true);
   const badge =
     alerts != null && alerts > 0 ? (
       <span
@@ -233,7 +286,7 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
 
 /** The System row's trailing signal: a warning glyph while background work is stuck. */
 export function SystemBadgeLink(link: BadgeLinkProps) {
-  const { stuck } = useWorkNavStatus();
+  const { stuck } = useWorkNavStatus(true);
   const badge = stuck ? (
     <span
       className={

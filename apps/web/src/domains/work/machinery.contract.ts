@@ -53,7 +53,7 @@ export const machineryContract = defineContract(
         cursor: z.string().max(256).optional(),
       }),
       output: backgroundWork,
-      cache: { tags: [] },
+      cache: { tags: [["machinery"], ["run"], ["workQueue"]] },
     }),
     scheduledJobs: query({
       description:

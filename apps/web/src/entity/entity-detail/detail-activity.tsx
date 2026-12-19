@@ -1,10 +1,14 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { DetailActivityEvent } from "@cubby/schemas/entity-detail-data";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
+import {
+  EntityDisplayImagesProvider,
+  entityDisplayImageKey,
+  type EntityDisplayImageMap,
+} from "~/entity/entity-media/entity-display-images";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
@@ -99,15 +103,21 @@ function ActivityRecordRow({ event }: { event: DetailActivityEvent }) {
  * It reads as soon as it mounts; the machinery column supplies the Activity
  * heading and `#activity` anchor.
  */
+const EMPTY_IMAGE_REFS = [] as const;
+
 export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
   const hydrated = useHydrated();
   const activity = useDetailActivity(
     { source: { entityKind: entity, entityId: id }, limit: 50 },
     hydrated,
   );
-  const records = (
-    activity.data?.pages.flatMap((page) => page.items) ?? []
-  ).filter((event) => event.kind === "record");
+  const records = useMemo(
+    () =>
+      (activity.data?.pages.flatMap((page) => page.items) ?? []).filter(
+        (event) => event.kind === "record",
+      ),
+    [activity.data],
+  );
   const more = activity.hasNextPage ? (
     <RecordList aria-label="Older records">
       <RecordMore
@@ -116,14 +126,27 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
       />
     </RecordList>
   ) : null;
-  const images = records.flatMap((event) =>
-    event.shortcode
-      ? [{ entityKind: event.entity, entityId: event.shortcode }]
-      : [],
-  );
+  // `entity.detailActivity` resolves cover images server-side for every record
+  // event, so seed them directly (including `null` hits) instead of re-fetching.
+  const seededImages = useMemo<EntityDisplayImageMap>(() => {
+    const map: EntityDisplayImageMap = {};
+    for (const event of records) {
+      if (!event.shortcode) continue;
+      map[
+        entityDisplayImageKey({
+          entityKind: event.entity,
+          entityId: event.shortcode,
+        })
+      ] = event.image ?? null;
+    }
+    return map;
+  }, [records]);
   if (isAuditableEntity(entity))
     return (
-      <EntityDisplayImagesProvider refs={images}>
+      <EntityDisplayImagesProvider
+        refs={EMPTY_IMAGE_REFS}
+        seeded={seededImages}
+      >
         {activity.isError ? (
           <RecordList
             aria-label="Dated records"
@@ -162,7 +185,7 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
   ) : records.length === 0 ? (
     <RecordList aria-label="Activity" empty="No activity yet." />
   ) : (
-    <EntityDisplayImagesProvider refs={images}>
+    <EntityDisplayImagesProvider refs={EMPTY_IMAGE_REFS} seeded={seededImages}>
       <RecordList variant="timeline" aria-label="Activity" footer={more}>
         {groupActivityByDay(records).map(({ day, events }) => (
           <Fragment key={day}>

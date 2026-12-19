@@ -19,6 +19,7 @@ import {
 } from "@cubby/schemas/image-summary";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
+  type QueryClient,
   type UseQueryResult,
   useQueries,
   useQueryClient,
@@ -42,6 +43,221 @@ import { entityMedia } from "~/integrations/tanstack-query/generated/domains/ent
 export type EntityDisplayImageMap = EntityDisplayImagesOutput;
 export type EntityDisplayImagesQueryOptions =
   typeof entityMedia.displayImages.queryOptions;
+
+// Exhaustive static table kept out of `@cubby/schemas/entity-manifest` so the
+// app entry bundle never pulls in `entity-kernel-facts.gen.ts`. Verified against
+// `imageDisplayPolicy` + `shortcodeEntities` in `entity-display-images.unit.test.tsx`.
+const DISPLAY_IMAGE_SUPPORTED = {
+  product: true,
+  recipe: true,
+  ingredient: true,
+  cookbook: true,
+  location: true,
+  inventory: true,
+  meal: true,
+  ledgerParty: true,
+  ledgerTransfer: false,
+  project: true,
+  task: true,
+  vendor: true,
+  purchase: true,
+  financialAccount: true,
+  financialTransaction: true,
+  expense: true,
+  "usda-food": false,
+  image: false,
+  planting: true,
+  gardenEntry: true,
+  vendorAccount: true,
+  productCategory: true,
+  run: true,
+  device: true,
+  deviceInstall: true,
+  plant: true,
+  spendingCategory: false,
+  email: false,
+  imageJob: true,
+  sourceTransactionRecord: true,
+  transactionImport: false,
+  shipment: true,
+  shopOrder: true,
+  wishlistItem: true,
+  artist: false,
+  place: false,
+  outing: false,
+} satisfies Record<Entity, boolean>;
+
+/**
+ * Whether the server display-image resolver can ever produce an image for
+ * `entity`. Media-less entities resolve to `null` immediately without issuing
+ * an `entityMedia.displayImages` RPC.
+ */
+export function entitySupportsDisplayImage(entity: Entity): boolean {
+  return DISPLAY_IMAGE_SUPPORTED[entity];
+}
+
+const DISPLAY_IMAGES_OPERATION = entityMedia.displayImages.id;
+
+const activeSeededByClient = new WeakMap<
+  QueryClient,
+  Set<EntityDisplayImageMap>
+>();
+
+function registerSeededMap(
+  client: QueryClient,
+  map: EntityDisplayImageMap,
+): () => void {
+  let set = activeSeededByClient.get(client);
+  if (!set) {
+    set = new Set();
+    activeSeededByClient.set(client, set);
+  }
+  set.add(map);
+  return () => {
+    set.delete(map);
+    if (set.size === 0) activeSeededByClient.delete(client);
+  };
+}
+
+function sameImageSummary(
+  a: ImageUrlSummary | null | undefined,
+  b: ImageUrlSummary | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.url !== b.url) return false;
+  if (a.representations === b.representations) return true;
+  if (!a.representations || !b.representations) return false;
+  const keysA = Object.keys(a.representations);
+  const keysB = Object.keys(b.representations);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (
+      a.representations[key as keyof typeof a.representations] !==
+      b.representations[key as keyof typeof b.representations]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function queryRefKeys(queryKey: readonly unknown[]): string[] {
+  const payload = queryKey[2];
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("input" in payload) ||
+    !payload.input ||
+    typeof payload.input !== "object" ||
+    !("refs" in payload.input) ||
+    !Array.isArray(payload.input.refs)
+  ) {
+    return [];
+  }
+  const keys: string[] = [];
+  for (const ref of payload.input.refs) {
+    if (
+      ref &&
+      typeof ref === "object" &&
+      "entityKind" in ref &&
+      "entityId" in ref &&
+      typeof ref.entityKind === "string" &&
+      typeof ref.entityId === "string"
+    ) {
+      keys.push(entityDisplayImageKey(ref as EntityRef));
+    }
+  }
+  return keys;
+}
+
+function readRegisteredSeed(
+  client: QueryClient,
+  key: string,
+): { found: true; value: ImageUrlSummary | null } | { found: false } {
+  const seededMaps = activeSeededByClient.get(client);
+  if (!seededMaps) return { found: false };
+  let found = false;
+  let value: ImageUrlSummary | null = null;
+  for (const map of seededMaps) {
+    if (!Object.hasOwn(map, key)) continue;
+    const candidate = map[key] ?? null;
+    if (!found || (value === null && candidate !== null)) {
+      value = candidate;
+      found = true;
+    }
+  }
+  return found ? { found: true, value } : { found: false };
+}
+
+function syncSeededImagesToQueryCache(
+  client: QueryClient,
+  previous: EntityDisplayImageMap,
+  next: EntityDisplayImageMap | undefined,
+) {
+  const updated = new Map<string, ImageUrlSummary | null>();
+  const removed = new Set<string>();
+  const nextMap = next ?? EMPTY_IMAGES;
+  for (const [key, value] of Object.entries(nextMap)) {
+    if (
+      !Object.hasOwn(previous, key) ||
+      !sameImageSummary(previous[key], value)
+    ) {
+      updated.set(key, value ?? null);
+    }
+  }
+  for (const key of Object.keys(previous)) {
+    if (!Object.hasOwn(nextMap, key)) removed.add(key);
+  }
+  if (updated.size === 0 && removed.size === 0) return;
+
+  for (const query of client.getQueryCache().findAll({
+    predicate: (candidate) =>
+      candidate.meta?.operation === DISPLAY_IMAGES_OPERATION,
+  })) {
+    const data = query.state.data as EntityDisplayImageMap | undefined;
+    const keysInQuery = new Set([
+      ...(data && typeof data === "object" ? Object.keys(data) : []),
+      ...queryRefKeys(query.queryKey),
+    ]);
+    let hasRemoved = false;
+    for (const key of removed) {
+      if (keysInQuery.has(key)) {
+        hasRemoved = true;
+        break;
+      }
+    }
+    if (hasRemoved) {
+      // oxlint-disable-next-line eslint/no-restricted-properties -- display-image seed sync invalidates only the exact sibling query whose seed vanished.
+      void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      continue;
+    }
+    if (!data || typeof data !== "object" || query.state.isInvalidated)
+      continue;
+    let changed = false;
+    for (const [key, value] of updated) {
+      if (Object.hasOwn(data, key) && !sameImageSummary(data[key], value)) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) continue;
+    client.setQueryData<EntityDisplayImageMap>(query.queryKey, (existing) => {
+      if (!existing) return existing;
+      let patch: EntityDisplayImageMap | undefined;
+      for (const [key, value] of updated) {
+        if (
+          Object.hasOwn(existing, key) &&
+          !sameImageSummary(existing[key], value)
+        ) {
+          patch ??= { ...existing };
+          patch[key] = value;
+        }
+      }
+      return patch ?? existing;
+    });
+  }
+}
 
 type ImageWaiter = {
   refs: readonly EntityRef[];
@@ -105,28 +321,78 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         .getQueryCache()
         .get(client.defaultQueryOptions({ queryKey }).queryHash);
       const strong = currentQuery?.state.isInvalidated === true;
-      // References another provider already resolved, and that are still
-      // fresh, are not read again.
+      const staleTime = typeof base.staleTime === "number" ? base.staleTime : 0;
+      // References another provider already resolved or seeded (including
+      // explicit `null` hits), and that are still fresh, are not read again.
+      // Never serve a seed for any ref whose displayImages query is currently
+      // invalidated or stale.
       const known: EntityDisplayImageMap = {};
-      if (!strong)
-        for (const query of client.getQueryCache().findAll({
-          predicate: (candidate) =>
-            candidate.meta?.operation === base.meta?.operation &&
-            candidate !== currentQuery &&
-            candidate.state.data !== undefined &&
-            !candidate.state.isInvalidated &&
-            !candidate.isStaleByTime(
-              typeof base.staleTime === "number" ? base.staleTime : 0,
-            ),
-        }))
-          Object.assign(known, query.state.data);
-      const missing = input.refs.filter(
-        (ref) => !Object.hasOwn(known, entityDisplayImageKey(ref)),
-      );
+      if (!strong) {
+        const blockedSeedKeys = new Set<string>();
+        const freshCachedQueries: EntityDisplayImageMap[] = [];
+        for (const candidate of client.getQueryCache().findAll({
+          predicate: (query) =>
+            query.meta?.operation === base.meta?.operation &&
+            query !== currentQuery,
+        })) {
+          if (
+            candidate.state.isInvalidated ||
+            candidate.isStaleByTime(staleTime)
+          ) {
+            const candidateData = candidate.state.data as
+              | EntityDisplayImageMap
+              | undefined;
+            if (candidateData && typeof candidateData === "object") {
+              for (const key of Object.keys(candidateData)) {
+                blockedSeedKeys.add(key);
+              }
+            }
+            for (const key of queryRefKeys(candidate.queryKey)) {
+              blockedSeedKeys.add(key);
+            }
+          } else if (candidate.state.data !== undefined) {
+            freshCachedQueries.push(
+              candidate.state.data as EntityDisplayImageMap,
+            );
+          }
+        }
+        const seededMaps = activeSeededByClient.get(client);
+        if (seededMaps) {
+          for (const map of seededMaps) {
+            for (const [key, value] of Object.entries(map)) {
+              if (blockedSeedKeys.has(key)) continue;
+              if (
+                !Object.hasOwn(known, key) ||
+                (known[key] === null && value !== null)
+              ) {
+                known[key] = value;
+              }
+            }
+          }
+        }
+        for (const data of freshCachedQueries) {
+          for (const [key, value] of Object.entries(data)) {
+            if (blockedSeedKeys.has(key)) continue;
+            known[key] = value;
+          }
+        }
+      }
       const own: EntityDisplayImageMap = {};
+      const preAwaitSeeded = new Map<string, ImageUrlSummary | null>();
+      const missing: EntityRef[] = [];
       for (const ref of input.refs) {
         const key = entityDisplayImageKey(ref);
-        if (Object.hasOwn(known, key)) own[key] = known[key] ?? null;
+        if (!entitySupportsDisplayImage(ref.entityKind)) {
+          own[key] = null;
+        } else if (Object.hasOwn(known, key)) {
+          own[key] = known[key] ?? null;
+          if (!strong) {
+            const preSeed = readRegisteredSeed(client, key);
+            if (preSeed.found) preAwaitSeeded.set(key, preSeed.value);
+          }
+        } else {
+          missing.push(ref);
+        }
       }
       if (missing.length === 0) return own;
       const fetched = await new Promise<EntityDisplayImageMap>(
@@ -143,7 +409,20 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
           }
         },
       );
-      return Object.assign(own, fetched);
+      const result: EntityDisplayImageMap = Object.assign(own, fetched);
+      // Reconcile only refs that were satisfied from a provider seed before
+      // awaiting: never let a late seed overwrite a cover freshly returned by
+      // the server for a ref in `missing`.
+      if (!strong && preAwaitSeeded.size > 0) {
+        for (const [key, priorSeed] of preAwaitSeeded) {
+          const liveSeed = readRegisteredSeed(client, key);
+          if (!liveSeed.found) continue;
+          if (!sameImageSummary(priorSeed, liveSeed.value)) {
+            result[key] = liveSeed.value;
+          }
+        }
+      }
+      return result;
     },
   };
 };
@@ -265,8 +544,39 @@ export function extractSeededDisplayImages(
       ] = cover.image;
     }
   }
+  if ("vendorLogo" in record && record.vendorLogo !== undefined) {
+    const rawVendorId =
+      ("vendorId" in record && typeof record.vendorId === "string"
+        ? record.vendorId
+        : undefined) ??
+      (() => {
+        const envelope = fieldEnvelopeFor(record, "vendorId");
+        const value =
+          envelope && envelope.result.kind !== "missing"
+            ? fieldValueOf(envelope)
+            : undefined;
+        return typeof value === "string" ? value : undefined;
+      })();
+    if (rawVendorId) {
+      const parsedVendor = parseShortcode(rawVendorId);
+      if (parsedVendor?.type === "vendor") {
+        const key = entityDisplayImageKey({
+          entityKind: "vendor",
+          entityId: parsedVendor.shortcode,
+        });
+        if (!Object.hasOwn(seeded, key)) {
+          if (record.vendorLogo === null) {
+            seeded[key] = null;
+          } else {
+            const parsedLogo = imageUrlSummary.safeParse(record.vendorLogo);
+            if (parsedLogo.success) seeded[key] = parsedLogo.data;
+          }
+        }
+      }
+    }
+  }
   const visit = (value: unknown, depth: number) => {
-    if (depth > 2 || value === null || typeof value !== "object") return;
+    if (depth > 3 || value === null || typeof value !== "object") return;
     if (Array.isArray(value)) {
       for (const item of value) visit(item, depth);
       return;
@@ -287,7 +597,7 @@ export function extractSeededDisplayImages(
         }
       }
     }
-    if (depth === 2) return;
+    if (depth === 3) return;
     for (const [prop, child] of Object.entries(value)) {
       if (SKIP_SEED_WALK_KEYS.has(prop)) continue;
       visit(child, depth + 1);
@@ -309,6 +619,7 @@ function imageRefChunks(
 ) {
   const remaining = new Map<string, EntityRef>();
   for (const ref of refs) {
+    if (!entitySupportsDisplayImage(ref.entityKind)) continue;
     const key = entityDisplayImageKey(ref);
     if (!Object.hasOwn(seeded, key)) remaining.set(key, ref);
   }
@@ -372,10 +683,16 @@ export function useEntityDisplayImages(
   const combine = useCallback(
     (results: UseQueryResult<EntityDisplayImageMap>[]) => {
       const images: EntityDisplayImageMap = { ...seeded };
+      for (const ref of refs) {
+        if (!entitySupportsDisplayImage(ref.entityKind)) {
+          const key = entityDisplayImageKey(ref);
+          if (!Object.hasOwn(images, key)) images[key] = null;
+        }
+      }
       for (const result of results) Object.assign(images, result.data);
       return images;
     },
-    [seeded],
+    [refs, seeded],
   );
   return useQueries({ queries, combine });
 }
@@ -395,6 +712,17 @@ export function EntityDisplayImagesProvider({
   children: ReactNode;
 }) {
   const parent = useContext(EntityDisplayImagesContext);
+  const queryClient = useQueryClient();
+  const previousSeeded = useRef<EntityDisplayImageMap | undefined>(undefined);
+  useLayoutEffect(() => {
+    const prev = previousSeeded.current;
+    previousSeeded.current = seeded;
+    if (prev !== undefined && prev !== seeded) {
+      syncSeededImagesToQueryCache(queryClient, prev, seeded);
+    }
+    if (!seeded || Object.keys(seeded).length === 0) return;
+    return registerSeededMap(queryClient, seeded);
+  }, [queryClient, seeded]);
   const [mounted, setMounted] = useState<
     ReadonlyMap<string, { ref: EntityRef; count: number }>
   >(new Map());
@@ -475,16 +803,17 @@ export function useEntityDisplayImage(
   const owner = scope.owner(key);
   const register = scope.collector?.register;
   const { entityKind, entityId } = ref;
+  const supported = entitySupportsDisplayImage(entityKind);
   useEffect(() => {
-    if (!owner && seeded === undefined)
+    if (supported && !owner && seeded === undefined)
       return register?.({ entityKind, entityId });
-  }, [register, owner, entityKind, entityId, seeded]);
+  }, [supported, register, owner, entityKind, entityId, seeded]);
   const store = owner ?? scope.collector?.store;
   const subscribe = useCallback(
     (notify: () => void) => store?.subscribe(key, notify) ?? noop,
     [store, key],
   );
-  const snapshot = () => store?.get(key);
+  const snapshot = () => (supported ? store?.get(key) : null);
   const image = useSyncExternalStore(subscribe, snapshot, snapshot);
   return image === undefined ? (seeded ?? null) : image;
 }

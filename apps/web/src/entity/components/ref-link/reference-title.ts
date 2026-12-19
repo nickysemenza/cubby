@@ -1,9 +1,12 @@
+import { displayCoverField } from "@cubby/schemas/display-images";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { queryOptions } from "@tanstack/react-query";
 import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import { entityListFor } from "~/entity/entity-list-query";
+import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import type { CubbyOperationMeta } from "~/integrations/tanstack-query/operation-meta";
@@ -16,6 +19,8 @@ export type ReferenceTitle = {
   emoji: string | null;
   qualifier: string | null;
   fact: RecordPillFact | null;
+  /** Authoritative cover from the same `entity.list` read when resolved. */
+  displayImage?: ImageUrlSummary | null;
 };
 
 const REFERENCE_TITLE_CHUNK = 100;
@@ -43,12 +48,14 @@ function titlePlan(entity: ListEntity, ids: readonly string[]) {
     filters: { ids: [...ids] },
     pagination: { pageIndex: 0, pageSize: ids.length },
     includeCount: false,
-    // The pill's declared slots ride the one read its title already makes.
+    // The pill's declared slots (including cover thumbnail) ride the one read
+    // its title already makes so mounted pills avoid follow-up displayImages RPCs.
     fields: [
       titleField,
       recordEmojiField,
       recordQualifierField,
       recordFact?.field,
+      ...(entitySupportsDisplayImage(entity) ? ["displayCover"] : []),
     ].filter((field) => field != null),
   };
   return entityListFor(entity).selectedListQueryPlan(params);
@@ -74,6 +81,25 @@ async function readTitles(
     }
     for (const id of ids) {
       const row = rows.get(id);
+      const parsedCover =
+        row && "displayCover" in row && row.displayCover != null
+          ? displayCoverField.safeParse(row.displayCover)
+          : undefined;
+      const displayImage: ImageUrlSummary | null | undefined =
+        !entitySupportsDisplayImage(entity)
+          ? null
+          : parsedCover?.success
+            ? parsedCover.data.image
+              ? {
+                  url: parsedCover.data.image.url,
+                  ...(parsedCover.data.image.representations
+                    ? {
+                        representations: parsedCover.data.image.representations,
+                      }
+                    : {}),
+                }
+              : null
+            : undefined;
       const value: ReferenceTitle | null = row
         ? {
             // A derived title (a Vendor Account's `<Vendor> · <member>`)
@@ -84,6 +110,7 @@ async function readTitles(
               : null,
             qualifier: recordQualifier(entity, row),
             fact: recordFact(entity, row),
+            ...(displayImage !== undefined ? { displayImage } : {}),
           }
         : null;
       for (const waiter of waiters.get(id) ?? []) waiter.resolve(value);

@@ -10,6 +10,7 @@ import {
   badgeFreshReadAfter,
   badgeMayBeStale,
   isShellBadgeKey,
+  isShellBadgeSnapshotKey,
   noteBadgeWrite,
   observeBadgeWriteCookie,
   subscribeBadgeFreshness,
@@ -81,7 +82,9 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         {
           type: "active",
           predicate: (query) =>
-            isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
+            (isShellBadgeKey(query.queryKey) ||
+              isShellBadgeSnapshotKey(query.queryKey)) &&
+            badgeMayBeStale(query),
         },
         { cancelRefetch: false },
       );

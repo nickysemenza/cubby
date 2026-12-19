@@ -8,6 +8,7 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ReportSlot, ReportBlock } from "@cubby/schemas/entity-report";
 import { useSuspenseQuery, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -221,8 +222,9 @@ export function CompactSummaryReport({
   title?: string;
   scope?: string;
 }) {
+  const imageRefs = useMemo(() => reportImageRefs(blocks), [blocks]);
   return (
-    <EntityDisplayImagesProvider refs={reportImageRefs(blocks)}>
+    <EntityDisplayImagesProvider refs={imageRefs}>
       <div className="space-y-1">
         {blocks.map((block, index) => {
           if (block.kind === "records") {

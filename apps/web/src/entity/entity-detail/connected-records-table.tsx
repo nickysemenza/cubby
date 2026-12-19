@@ -1,10 +1,14 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import type { Entity } from "@cubby/schemas/entity";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
+import {
+  EntityDisplayImagesProvider,
+  entityDisplayImageKey,
+  type EntityDisplayImageMap,
+} from "~/entity/entity-media/entity-display-images";
 import {
   ConnectionPaths,
   connectionRefs,
@@ -138,9 +142,17 @@ export function ConnectedRecordsTable({
       limit: PAGE_SIZE,
     }),
   );
-  const items = query.data?.items ?? [];
+  const items = useMemo(() => query.data?.items ?? [], [query.data?.items]);
   const totalCount = query.data?.totalCount ?? 0;
   const ambiguous = ambiguousConnectionLabels(items.map((item) => item.target));
+  const seededTargetImages = useMemo<EntityDisplayImageMap>(() => {
+    const map: EntityDisplayImageMap = {};
+    for (const item of items) {
+      map[entityDisplayImageKey(item.target)] = item.target.image ?? null;
+    }
+    return map;
+  }, [items]);
+  const pathRefs = useMemo(() => connectionRefs(items), [items]);
   return (
     <RelationshipMovementProvider
       source={movementSource}
@@ -148,9 +160,7 @@ export function ConnectedRecordsTable({
       targetIds={items.map((item) => item.target.entityId)}
       operations={{}}
     >
-      <EntityDisplayImagesProvider
-        refs={[...items.map((item) => item.target), ...connectionRefs(items)]}
-      >
+      <EntityDisplayImagesProvider refs={pathRefs} seeded={seededTargetImages}>
         <RecordList
           // Named like the mobile card lists so record rows read the same.
           aria-label={`${pluralLabel(target)} list`}

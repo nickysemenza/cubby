@@ -325,6 +325,75 @@ const liveChecks = (t: Product, visible?: PurchaseVisibility) => ({
   }),
 });
 
+/**
+ * Compact snapshot overlay for Product's 4 household `liveChecks`: resolves
+ * the 3-level category ancestor chain (`commodity` + `feature`), `hasInventory`,
+ * `catalogResearchDoesNotApply`, and `productResearchApplies` once per row
+ * instead of repeating 24 recursive `ProductCategory` CTEs and 6 activity scans.
+ */
+const liveChecksOverlay = (t: Product): SQL => {
+  const serviceList = sql.join(
+    SERVICE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
+    sql`, `,
+  );
+  const durableList = sql.join(
+    DURABLE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
+    sql`, `,
+  );
+  const consumableList = sql.join(
+    CONSUMABLE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
+    sql`, `,
+  );
+  const na = sql`${entityQualityCheckState.enum.not_applicable}::text`;
+  const pass = sql`${entityQualityCheckState.enum.pass}::text`;
+  const gap = sql`${entityQualityCheckState.enum.gap}::text`;
+  return sql`(
+    SELECT jsonb_build_object(
+      'product_brand', CASE WHEN p_ov.skip OR NOT p_ov.applies THEN ${na}
+        WHEN ${t.brandId} IS NOT NULL THEN ${pass} ELSE ${gap} END,
+      'product_external_id', CASE WHEN p_ov.skip OR NOT p_ov.applies THEN ${na}
+        WHEN ${hasTextSql(sql`${t.model}`)} OR ${hasExternalId(t)} THEN ${pass} ELSE ${gap} END,
+      'product_category', CASE WHEN NOT p_ov.applies THEN ${na}
+        WHEN p_ov.has_cat THEN ${pass} ELSE ${gap} END,
+      'product_image', CASE WHEN NOT p_ov.has_inv OR p_ov.skip THEN ${na}
+        WHEN ${hasDisplayableImage(t)} THEN ${pass} ELSE ${gap} END
+    )
+    FROM (
+      SELECT
+        COALESCE(cat.has_cat, false) AS has_cat,
+        inv.has_inv,
+        (
+          ${t.commodity}
+          OR COALESCE(cat.is_commodity, false)
+          OR ${isMiscCollection(t)}
+          OR COALESCE(cat.eff_feature IN (${serviceList}), false)
+        ) AS skip,
+        COALESCE(
+          inv.has_inv
+          OR ${t.stockTracked} IS TRUE
+          OR ${isRecurringProduct(outer(t.id))}
+          OR (${t.kind} IS NOT DISTINCT FROM ${durableKind} OR (${t.kind} IS DISTINCT FROM ${consumableKind} AND COALESCE(cat.eff_feature IN (${durableList}), false)))
+          OR (
+            ${isActiveWithinYear(t)}
+            AND NOT (${t.kind} IS NOT DISTINCT FROM ${consumableKind} OR (${t.kind} IS DISTINCT FROM ${durableKind} AND COALESCE(cat.eff_feature IN (${consumableList}), false)))
+          ),
+          false
+        ) AS applies
+      FROM (SELECT ${hasInventory(t)} AS has_inv) inv
+      LEFT JOIN LATERAL (
+        SELECT
+          true AS has_cat,
+          COALESCE(c0."commodity", c1."commodity", c2."commodity", false) AS is_commodity,
+          COALESCE(c0."feature", c1."feature", c2."feature") AS eff_feature
+        FROM "ProductCategory" c0
+        LEFT JOIN "ProductCategory" c1 ON c1."id" = c0."parentId" AND ${notDeleted("c1")}
+        LEFT JOIN "ProductCategory" c2 ON c2."id" = c1."parentId" AND ${notDeleted("c2")}
+        WHERE c0."id" = ${outer(t.categoryId)} AND ${notDeleted("c0")}
+      ) cat ON true
+    ) p_ov
+  )`;
+};
+
 // An explicitly requested Product is relevant to this order. The household
 // evaluator also uses other orders, pricing and acquisition history. Those
 // checks and their waiver revisions must stay outside a member repair Run.
@@ -358,6 +427,7 @@ export const productChecks = defineStoredEntityChecks({
   rulesVersion: PRODUCT_QUALITY_RULES_VERSION,
   load: loadProductQualityRecords,
   liveChecks,
+  liveChecksOverlay,
   watchedColumns: {
     Purchase: PRODUCT_QUALITY_WATCHED_PURCHASE_COLUMNS,
   },

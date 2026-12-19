@@ -169,15 +169,18 @@ function ProvenanceFacts({
   latest?: AuditEntry;
 }) {
   const created = own.createdAt ?? origin?.createdAt;
+  const sourceLabel = origin?.writeSource
+    ? writeSourceLabels[origin.writeSource]
+    : (origin?.oauthClient?.name ?? origin?.device?.name ?? undefined);
   const source = origin?.runId ? (
-    <>
-      {origin.writeSource ? writeSourceLabels[origin.writeSource] + " " : null}
-      <EntityRefLink entity="run" id={origin.runId} />
-    </>
-  ) : origin?.writeSource ? (
-    writeSourceLabels[origin.writeSource]
+    <EntityRefLink
+      entity="run"
+      id={origin.runId}
+      name={sourceLabel ?? "Import run"}
+      qualifier={origin.runId}
+    />
   ) : (
-    (origin?.oauthClient?.name ?? origin?.device?.name ?? undefined)
+    sourceLabel
   );
   const createdBy = origin ? writerOf(origin) : null;
   const createdByValue = createdBy ? (

@@ -449,16 +449,148 @@ export const purchaseCoverageSql = (
   alias: string,
   transactionOverride?: SQL,
 ): SQL<PurchaseEvidenceCoverage> => {
-  const expectation = purchaseItemizationExpectationSql(
-    alias,
-    transactionOverride,
+  const vendorRole = sqlEnumConstant(
+    expenseEconomicRoleSchema,
+    expenseEconomicRoleSchema.enum.vendor,
   );
-  return sql<PurchaseEvidenceCoverage>`jsonb_build_object(
-    'expectation', ${expectation},
-    'booking', ${purchaseBookingSql(alias)},
-    ${"document"}::text, ${documentPresence(purchaseHasPrimaryDocumentSql(alias))},
-    'itemization', ${evidencePresence(purchaseHasItemizationSql(alias), effectivePurchaseItemizationExpectationSql(alias, transactionOverride))},
-    'products', ${purchaseProductsSql(alias)}
+  const principalKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.principal,
+  );
+  const unclassifiedKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.unclassified,
+  );
+  const itemLineBasis = sqlEnumConstant(
+    expenseLineBasisSchema,
+    expenseLineBasisSchema.enum.item_line,
+  );
+  const allocationBasis = sqlEnumConstant(
+    expenseLineBasisSchema,
+    expenseLineBasisSchema.enum.allocation,
+  );
+  const required = sqlEnumConstant(
+    itemizationExpectation,
+    itemizationExpectation.enum.required,
+  );
+  const notExpected = sqlEnumConstant(
+    financialTransactionCoverage.shape.products,
+    financialTransactionCoverage.shape.products.enum.not_expected,
+  );
+  const unknown = sqlEnumConstant(
+    financialTransactionCoverage.shape.products,
+    financialTransactionCoverage.shape.products.enum.unknown,
+  );
+  const present = sqlEnumConstant(
+    financialTransactionCoverage.shape.products,
+    financialTransactionCoverage.shape.products.enum.present,
+  );
+  const missing = sqlEnumConstant(
+    financialTransactionCoverage.shape.products,
+    financialTransactionCoverage.shape.products.enum.missing,
+  );
+  const partial = sqlEnumConstant(
+    financialTransactionCoverage.shape.products,
+    financialTransactionCoverage.shape.products.enum.partial,
+  );
+  const recorded = sqlEnumConstant(
+    financialTransactionCoverage.shape.booking,
+    financialTransactionCoverage.shape.booking.enum.recorded,
+  );
+
+  // Share one Purchase-scoped Expense scan (with per-line product expectation),
+  // one primary-document check, and one expectation lookup across booking,
+  // document, itemization, and products axes.
+  return sql<PurchaseEvidenceCoverage>`(
+    WITH ep_cov_lines AS MATERIALIZED (
+      SELECT ep_line.id,
+             ep_line."purchaseId",
+             ep_line."costMinor",
+             ep_line."lineKind",
+             ep_line."lineBasis",
+             ep_line."economicRole",
+             ep_line."productId",
+             (${sql.raw(actualExpenseSql("ep_line"))}) AS is_actual,
+             ${expenseProductExpectationSql("ep_line")} AS prod_exp
+      FROM "Expense" ep_line
+      WHERE ep_line."purchaseId" = ${column(alias, "id")}
+        AND ${notDeleted("ep_line")}
+    ),
+    ep_cov_agg AS (
+      SELECT
+        count(*) FILTER (WHERE is_actual) AS actual_count,
+        count(*) FILTER (
+          WHERE is_actual AND "costMinor" IS NULL
+            AND NOT ${unpricedForeignExpenseSql({ id: column("ep_cov_lines", "id"), purchaseId: column("ep_cov_lines", "purchaseId"), lineKind: column("ep_cov_lines", "lineKind"), cost: column("ep_cov_lines", "costMinor") })}
+        ) AS unpriced_actual_count,
+        count(*) FILTER (WHERE is_actual AND "costMinor" IS NULL) AS any_unpriced_actual_count,
+        count(*) FILTER (WHERE is_actual AND "lineBasis" = ${allocationBasis} AND "costMinor" IS NOT NULL) AS priced_alloc_count,
+        bool_or("lineKind" = ${unclassifiedKind}) AS has_unclassified,
+        bool_or(is_actual AND "economicRole" = ${vendorRole} AND "lineBasis" = ${allocationBasis}) AS has_allocation,
+        bool_or(is_actual AND "economicRole" = ${vendorRole} AND "lineKind" = ${principalKind} AND "lineBasis" = ${itemLineBasis}) AS has_principal_item,
+        bool_or(is_actual AND "productId" IS NULL AND prod_exp IN (${required}, ${unknown})) AS has_unlinked_required,
+        count(*) FILTER (WHERE prod_exp = ${required} AND "productId" IS NULL) AS req_unlinked_count,
+        count(*) FILTER (WHERE prod_exp = ${required} AND "productId" IS NOT NULL) AS req_linked_count,
+        count(*) FILTER (WHERE prod_exp = ${unknown}) AS unknown_prod_count,
+        count(*) FILTER (WHERE prod_exp = ${required}) AS req_prod_count
+      FROM ep_cov_lines
+    ),
+    ep_cov_policy AS (
+      SELECT ${purchaseHasPrimaryDocumentSql(alias)} AS has_doc,
+             ${purchaseItemizationExpectationSql(alias, transactionOverride)} AS expectation
+    ),
+    ep_cov_itemized AS (
+      SELECT (
+        NOT COALESCE(agg.has_unclassified, false) AND (
+          ${purchaseHasReceiptItemsSql(alias, true)}
+          OR (
+            (
+              (COALESCE(agg.has_principal_item, false) AND NOT COALESCE(agg.has_allocation, false))
+              OR (
+                COALESCE(agg.has_allocation, false)
+                AND EXISTS (
+                  SELECT 1 FROM "EntityLink" ep_linked_goods
+                  JOIN "Product" ep_linked_product
+                    ON ep_linked_product.id = ep_linked_goods."toEntityId"
+                    AND ${notDeleted("ep_linked_product")}
+                  WHERE ep_linked_goods."fromEntityId" = ${column(alias, "id")}
+                    AND ${notDeleted("ep_linked_goods")}
+                    AND ep_linked_goods.kind = 'purchaseProduct'
+                )
+              )
+            )
+            AND NOT COALESCE(agg.has_unlinked_required, false)
+          )
+        )
+      ) AS itemized
+      FROM ep_cov_agg agg
+    )
+    SELECT jsonb_build_object(
+      'expectation', pol.expectation,
+      'booking', CASE
+        WHEN agg.actual_count = 0 THEN ${missing}
+        WHEN agg.unpriced_actual_count > 0 THEN ${partial}
+        WHEN agg.any_unpriced_actual_count > 0 AND agg.priced_alloc_count = 0 THEN ${partial}
+        ELSE ${recorded}
+      END,
+      ${"document"}::text, CASE WHEN pol.has_doc THEN ${present} ELSE ${notExpected} END,
+      'itemization', CASE
+        WHEN itm.itemized THEN ${present}
+        WHEN pol.has_doc OR pol.expectation = ${required} THEN ${missing}
+        WHEN pol.expectation = ${notExpected} THEN ${notExpected}
+        ELSE ${unknown}
+      END,
+      'products', CASE
+        WHEN agg.req_unlinked_count > 0 THEN
+          CASE WHEN agg.req_linked_count > 0 THEN ${partial} ELSE ${missing} END
+        WHEN agg.unknown_prod_count > 0 THEN ${unknown}
+        WHEN agg.req_prod_count > 0 THEN ${present}
+        ELSE ${notExpected}
+      END
+    )
+    FROM ep_cov_agg agg
+    CROSS JOIN ep_cov_policy pol
+    CROSS JOIN ep_cov_itemized itm
   )`;
 };
 
