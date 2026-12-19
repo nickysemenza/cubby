@@ -2,7 +2,7 @@ import {
   AI_FUNDING_SOURCES,
   CREDIT_SOURCE_IDS,
   isCreditFunding,
-  type CreditSourceId,
+  type CreditFunding,
   type InferenceFunding,
 } from "@cubby/schemas/values/ai/funding";
 import { z } from "zod";
@@ -65,7 +65,9 @@ const BYOK_MISSING = /has no BYOK credential/u;
 const PLAN_QUOTA_CODE =
   /"(?:code|type)"\s*:\s*"(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)"|"detail"\s*:\s*"Rate limit exceeded"/u;
 const PLAN_UNSUPPORTED_CODE =
-  /"(?:code|type)"\s*:\s*"(?:subscription_sharing_unsupported_capability|(?:cubby_)?subscription_unavailable)"/u;
+  /"(?:code|type)"\s*:\s*"subscription_sharing_unsupported_capability"/u;
+const PLAN_UNAVAILABLE_CODE =
+  /"(?:code|type)"\s*:\s*"(?:cubby_)?subscription_unavailable"/u;
 const PLAN_BUDGET_CODE = /"(?:code|type)"\s*:\s*"cubby_plan_budget_reached"/u;
 const PLAN_QUOTA_TERMINAL =
   /^(?:Error Code )?(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded):/u;
@@ -151,8 +153,6 @@ function namedUntil(text: string, now: number): number | null {
   return relative ? now + Number(relative[1]) * 1000 : null;
 }
 
-type CreditFunding = (typeof AI_FUNDING_SOURCES)[CreditSourceId]["funding"];
-
 const CREDIT_FUNDINGS: CreditFunding[] = CREDIT_SOURCE_IDS.map(
   (id) => AI_FUNDING_SOURCES[id].funding,
 );
@@ -196,7 +196,8 @@ function kindOf({
   if (funding === "subscription") {
     if (http && status === 402) return null;
     if (PLAN_BUDGET_CODE.test(text)) return "plan_budget";
-    if (PLAN_UNSUPPORTED_CODE.test(text)) return "plan_unsupported";
+    if (PLAN_UNAVAILABLE_CODE.test(text) || PLAN_UNSUPPORTED_CODE.test(text))
+      return "plan_unsupported";
     if (http) return PLAN_QUOTA_CODE.test(text) ? "plan_quota" : null;
     return PLAN_QUOTA_TERMINAL.test(text) ||
       text === PLAN_QUOTA_SENTENCE ||
@@ -252,7 +253,11 @@ export function classifyFundingRefusal(
   return {
     funding: failure.funding,
     kind,
-    local: kind === "plan_budget" || LOCAL_REFUSAL.test(failure.text),
+    local:
+      kind === "plan_budget" ||
+      (kind === "plan_unsupported" &&
+        PLAN_UNAVAILABLE_CODE.test(failure.text)) ||
+      LOCAL_REFUSAL.test(failure.text),
     until: namedUntil(failure.text, now),
   };
 }
@@ -263,3 +268,17 @@ export function classifyFundingRefusal(
  */
 export const paidFundingRefusal = (text: string, now = Date.now()) =>
   classifyFundingRefusal({ text, funding: "paid" }, now);
+
+/** A gateway failure whose funding route is unknown. */
+export function gatewayFundingRefused(
+  status: number | undefined,
+  text: string,
+) {
+  return (
+    status === 402 ||
+    paidFundingRefusal(text) !== null ||
+    CREDIT_FUNDINGS.some((funding) =>
+      classifyFundingRefusal({ status, text, funding }),
+    )
+  );
+}

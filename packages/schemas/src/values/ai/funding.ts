@@ -33,6 +33,8 @@ export type CreditSourceId = {
     ? K
     : never;
 }[FundingSourceId];
+export type CreditFunding =
+  (typeof AI_FUNDING_SOURCES)[CreditSourceId]["funding"];
 
 export const CREDIT_SOURCE_IDS = FUNDING_SOURCE_IDS.filter(
   (id): id is CreditSourceId => "provider" in AI_FUNDING_SOURCES[id],

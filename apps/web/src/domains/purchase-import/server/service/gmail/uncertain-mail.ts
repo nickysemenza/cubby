@@ -34,7 +34,7 @@ import {
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { readOpenAiCreditRefusal } from "~/server/ai/funding";
+import { readGatewayRefusals } from "~/server/ai/funding-sources";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { DirectAnswerProduceSpec } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
@@ -320,7 +320,7 @@ function makeUncertainMailProduceSpec(
             "The original is no longer eligible for a classifier request.",
           ),
         );
-      const includedRoute = (await readOpenAiCreditRefusal())
+      const includedRoute = (await readGatewayRefusals()).openaiCredit
         ? null
         : ("openai_credit" as const);
       return {

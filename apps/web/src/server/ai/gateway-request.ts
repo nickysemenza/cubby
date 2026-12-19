@@ -1,6 +1,8 @@
 import {
   creditFundingFor,
+  creditSourceFor,
   isCreditFunding,
+  type CreditFunding,
   type InferenceFunding,
 } from "@cubby/schemas/values/ai/funding";
 import {
@@ -484,14 +486,14 @@ export function creditRefusedResponse(
     until: number;
     reason: string;
   },
-  provider = "anthropic",
+  funding: CreditFunding,
 ): Response {
   return Response.json(
     {
       type: "error",
       error: {
         type: "cubby_credit_refused",
-        funding: creditFundingFor(provider),
+        funding,
         message: `Provider credit refused until ${new Date(refusal.until).toISOString()}; Cubby skips it until then, probing once per six-hour window. Retry it in Settings → AI funding or MCP ai_funding.reset_funding_refusal. Upstream: ${refusal.reason}`,
       },
     },
@@ -893,16 +895,12 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
   });
 }
 
-/** The same credit identity owns native routing and shared capacity/cooldowns. */
-export function isSubscriberCreditRequest(
-  provider: string,
-  headers: Headers,
-): boolean {
-  return (
-    creditFundingFor(provider) !== undefined &&
-    headers.get("cf-aig-byok-alias") === "subscriber-credit" &&
+/** Select the credit source that owns capacity and cooldowns for this request. */
+export function subscriberCreditSource(provider: string, headers: Headers) {
+  return headers.get("cf-aig-byok-alias") === "subscriber-credit" &&
     headers.get("cf-aig-no-wholesale") === "true"
-  );
+    ? creditSourceFor(provider)
+    : undefined;
 }
 
 /** Preserve provider wire formats while selecting the funded gateway transport. */

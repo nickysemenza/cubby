@@ -116,11 +116,14 @@ it("advances past a credit attempt the egress object refuses from its recorded r
           { status: 429 },
         );
       if (funding === "subscriber_credit")
-        return creditRefusedResponse({
-          until: Date.parse("2099-11-01T00:00:00Z"),
-          reason:
-            '{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2099-11-01 at 00:00 UTC."}}',
-        });
+        return creditRefusedResponse(
+          {
+            until: Date.parse("2099-11-01T00:00:00Z"),
+            reason:
+              '{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2099-11-01 at 00:00 UTC."}}',
+          },
+          funding,
+        );
       return new Response(
         `data: ${JSON.stringify({ type: "response.completed", response: { id: "synthetic-response", status: "completed", output: [], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } })}\n\n`,
         { headers: { "content-type": "text/event-stream" } },
@@ -162,10 +165,13 @@ describe("a ladder that keeps the requested tier on every source", () => {
           .parse(JSON.parse(String(init?.body)));
         attempts.push(`${route}:${funding}:${body.model}`);
         if (funding === "subscriber_credit")
-          return creditRefusedResponse({
-            until: Date.parse("2099-11-01T00:00:00Z"),
-            reason: "Synthetic refusal",
-          });
+          return creditRefusedResponse(
+            {
+              until: Date.parse("2099-11-01T00:00:00Z"),
+              reason: "Synthetic refusal",
+            },
+            funding,
+          );
         if (funding === "openai_credit")
           return Response.json(
             { error: { code: "credit_balance_exhausted" } },

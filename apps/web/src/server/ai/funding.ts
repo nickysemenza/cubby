@@ -13,7 +13,6 @@ import {
 import { readFundingWaits } from "./funding-wait";
 
 export {
-  readOpenAiCreditRefusal,
   resetFundingRefusal,
   type FundingStatusPorts,
 } from "./funding-sources";

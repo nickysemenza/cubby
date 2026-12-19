@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { classifyFundingRefusal } from "./funding-refusal";
+import {
+  classifyFundingRefusal,
+  gatewayFundingRefused,
+} from "./funding-refusal";
 import {
   type GatewayQuery,
   creditRefusedResponse,
@@ -223,11 +226,13 @@ describe("inference funding", () => {
       reason: "Synthetic provider limit",
     };
     expect(
-      openAiCreditRefused(await creditRefusedResponse(refusal).text()),
+      openAiCreditRefused(
+        await creditRefusedResponse(refusal, "subscriber_credit").text(),
+      ),
     ).toBe(false);
     expect(
       openAiCreditRefused(
-        await creditRefusedResponse(refusal, "openai").text(),
+        await creditRefusedResponse(refusal, "openai_credit").text(),
       ),
     ).toBe(true);
   });
@@ -238,7 +243,7 @@ describe("inference funding", () => {
         until: Date.parse("2099-01-01T00:00:00Z"),
         reason: "Synthetic billing limit",
       },
-      "google-ai-studio",
+      "google_credit",
     ).json();
     expect(held).toMatchObject({
       error: { type: "cubby_credit_refused", funding: "google_credit" },
@@ -473,11 +478,21 @@ describe("inference funding", () => {
     },
   );
 
-  it("preserves the local subscription refusal marker without a separate code", () => {
+  it("recognizes a Google credit refusal without knowing the funding source", () => {
+    const body =
+      '{"error":{"message":"Your prepayment credits are depleted."}}';
+    expect(gatewayFundingRefused(400, body)).toBe(true);
+    expect(gatewayFundingRefused(401, body)).toBe(false);
+  });
+
+  it.each([
+    '{"error":{"type":"cubby_subscription_unavailable"}}',
+    '{"error":{"code":"subscription_unavailable"}}',
+  ])("recognizes a local subscription refusal in %s", (text) => {
     expect(
       classifyFundingRefusal({
         status: 429,
-        text: '{"error":{"type":"cubby_subscription_unavailable"}}',
+        text,
         funding: "subscription",
       }),
     ).toMatchObject({ kind: "plan_unsupported", local: true });

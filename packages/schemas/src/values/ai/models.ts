@@ -96,7 +96,6 @@ interface ModelDeclaration {
 
 interface ChatModelDeclaration extends ModelDeclaration {
   role: "chat";
-  /** `openai` is `/openai/responses`; `anthropic` is `/anthropic/v1/messages`. */
   gatewayProvider: ChatGatewayProvider;
   /** Explicit Cloudflare catalog id for the dedicated paid REST API. */
   unifiedModelId: string;

@@ -32,7 +32,7 @@ import { fundingResumeAt } from "~/server/ai/budget-window";
 import { readAiFundingStatus } from "~/server/ai/funding";
 import {
   classifyFundingRefusal,
-  paidFundingRefusal,
+  gatewayFundingRefused,
 } from "~/server/ai/funding-refusal";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import type { InferenceFunding } from "~/server/ai/gateway-request";
@@ -211,28 +211,15 @@ export async function dispatchImageProcessingWakeup(
       const refusal =
         !anyProviderCallReturned &&
         (fundingWait !== undefined ||
-          describeErrorCauses(error).causes.some(({ status, message }) =>
-            Boolean(
-              status === 402 ||
-              paidFundingRefusal(message) ||
-              (funding &&
-                funding !== "paid" &&
+          describeErrorCauses(error).causes.some(
+            ({ status, message }) =>
+              gatewayFundingRefused(status, message) ||
+              (funding === "subscription" &&
                 classifyFundingRefusal({
                   status,
                   text: message,
                   funding,
-                })) ||
-              classifyFundingRefusal({
-                status,
-                text: message,
-                funding: "openai_credit",
-              }) ||
-              classifyFundingRefusal({
-                status,
-                text: message,
-                funding: "subscriber_credit",
-              }),
-            ),
+                }) !== null),
           ));
       // Never release an attempt whose provider call returned (including a
       // partly successful identification or adoption failure after a paid
