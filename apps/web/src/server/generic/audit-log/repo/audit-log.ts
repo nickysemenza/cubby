@@ -262,7 +262,7 @@ export async function logAuditEntry(
   db: Database | DrizzleTransaction,
   actor: ActorContext,
   entry: AuditEntryInput,
-): Promise<void> {
+): Promise<string | null> {
   const [inserted] = await unwrapDb(db)
     .insert(auditLog)
     .values({
@@ -273,7 +273,11 @@ export async function logAuditEntry(
       ...auditActorColumns(actor),
       provenance: kernelApplyProvenance(entry.entityKind, entry.entityId),
     })
-    .returning({ id: auditLog.id, shortcode: auditSubjectShortcode() });
+    .returning({
+      id: auditLog.id,
+      createdAt: auditLog.createdAt,
+      shortcode: auditSubjectShortcode(),
+    });
   if (inserted) {
     captureAuditId(inserted.id);
     if (
@@ -299,7 +303,9 @@ export async function logAuditEntry(
           : null,
       },
     });
+    return encodeAuditCursor(inserted);
   }
+  return null;
 }
 
 const auditRecordKeys = [

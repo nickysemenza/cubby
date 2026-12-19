@@ -1,0 +1,467 @@
+import type {
+  ArtistShortcode,
+  ProductShortcode,
+} from "@cubby/schemas/identifiers";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entityDetailFor } from "~/entity/entity-detail";
+import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
+import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { Alert } from "~/ui/primitives/alert";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import {
+  Popover,
+  PopoverContent,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "~/ui/primitives/popover";
+import { Spinner } from "~/ui/primitives/spinner";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+export interface ProductArtistRef {
+  id: ArtistShortcode;
+  name: string;
+}
+
+function sameArtistSet(
+  left: readonly ProductArtistRef[],
+  right: readonly ProductArtistRef[],
+): boolean {
+  if (left.length !== right.length) return false;
+  const leftSorted = left.map((item) => item.id).sort();
+  const rightSorted = right.map((item) => item.id).sort();
+  return leftSorted.every((id, index) => id === rightSorted[index]);
+}
+
+function ArtistDraftEditorBody({
+  draft,
+  onAdd,
+  onRemove,
+  disabled,
+  error,
+}: {
+  draft: readonly ProductArtistRef[];
+  onAdd: (item: ComboboxItem<ArtistShortcode>) => void;
+  onRemove: (id: ArtistShortcode) => void;
+  disabled: boolean;
+  error: string | null;
+}) {
+  const [pickerValue, setPickerValue] =
+    useState<ComboboxItem<ArtistShortcode> | null>(null);
+
+  const selectedIds = useMemo(
+    () => new Set(draft.map((item) => item.id)),
+    [draft],
+  );
+
+  const mapItems = useCallback(
+    (items: ComboboxItem<ArtistShortcode>[]) =>
+      items.filter((item) => !selectedIds.has(item.id)),
+    [selectedIds],
+  );
+
+  return (
+    <Stack gap="sm">
+      {draft.length > 0 ? (
+        <Row wrap gap="xs">
+          {draft.map((item) => (
+            <span
+              key={item.id}
+              className="inline-flex h-6 items-center gap-1 rounded-chip border border-border bg-well pr-1 pl-2 text-xs font-medium text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-domain-plan"
+              />
+              <span className="max-w-44 truncate">{item.name}</span>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => onRemove(item.id)}
+                aria-label={`Remove ${item.name}`}
+                className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-fill-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              >
+                <CloseIcon className="size-3" />
+              </button>
+            </span>
+          ))}
+        </Row>
+      ) : (
+        <Description size="xs">
+          No artists linked yet. Search below or create a new artist.
+        </Description>
+      )}
+
+      <EntityReferencePicker
+        entity="artist"
+        label="Add artist"
+        placeholder="Search or create artist..."
+        creatable
+        disabled={disabled}
+        value={pickerValue}
+        mapItems={mapItems}
+        setValue={(next) => {
+          if (next) {
+            onAdd(next);
+          }
+          setPickerValue(null);
+        }}
+      />
+
+      {error ? <Alert variant="destructive">{error}</Alert> : null}
+    </Stack>
+  );
+}
+
+function useSaveProductArtists({
+  productId,
+  initialArtists,
+  onSaved,
+}: {
+  productId: ProductShortcode;
+  initialArtists: readonly ProductArtistRef[];
+  onSaved: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+
+  const undoMutation = useMutation({
+    ...outing.setProductArtists.mutationOptions(),
+    onSuccess: () => {
+      toast.success("Artist links restored");
+    },
+    onError: (err) => {
+      toast.error(getErrorMessage(err));
+    },
+  });
+
+  const saveMutation = useMutation({
+    ...outing.setProductArtists.mutationOptions(),
+    onSuccess: (result, variables) => {
+      setError(null);
+      onSaved();
+      const previousIds = initialArtists.map((item) => item.id);
+      const auditEntryKey = result.auditEntryKey;
+      toast.success(
+        variables.artistIds.length === 0
+          ? "Artist links cleared"
+          : "Artists updated",
+        auditEntryKey
+          ? {
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  undoMutation.mutate({
+                    productId,
+                    artistIds: previousIds,
+                    undoEntryKey: auditEntryKey,
+                  });
+                },
+              },
+            }
+          : undefined,
+      );
+    },
+    onError: (err) => {
+      setError(getErrorMessage(err));
+    },
+  });
+
+  return { saveMutation, error, clearError: () => setError(null) };
+}
+
+/**
+ * Compact Popover editor on desktop; switches to an Overlay dialog on phones
+ * or when opened from the Product actions menu.
+ */
+export function ProductArtistsField({
+  productId,
+  productName,
+  linkedArtists,
+}: {
+  productId: ProductShortcode;
+  productName: string;
+  linkedArtists: readonly ProductArtistRef[];
+}) {
+  const isMobile = useIsMobile();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<ProductArtistRef[]>(() => [
+    ...linkedArtists,
+  ]);
+
+  const { saveMutation, error, clearError } = useSaveProductArtists({
+    productId,
+    initialArtists: linkedArtists,
+    onSaved: () => setOpen(false),
+  });
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      setDraft([...linkedArtists]);
+      clearError();
+    }
+    setOpen(next);
+  };
+
+  const dirty = !sameArtistSet(draft, linkedArtists);
+
+  const handleAdd = (item: ComboboxItem<ArtistShortcode>) => {
+    setDraft((prev) =>
+      prev.some((existing) => existing.id === item.id)
+        ? prev
+        : [...prev, { id: item.id, name: item.name }],
+    );
+  };
+
+  const handleRemove = (id: ArtistShortcode) => {
+    setDraft((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleSave = () => {
+    saveMutation.mutate({
+      productId,
+      artistIds: draft.map((item) => item.id),
+    });
+  };
+
+  const triggerLabel = linkedArtists.length > 0 ? "Edit" : "Add artist";
+
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      mobileSize="touch"
+      aria-label={
+        linkedArtists.length > 0
+          ? `Edit linked artists for ${productName}`
+          : `Add artist to ${productName}`
+      }
+      className="h-6 border border-dashed border-border px-2 text-xs text-muted-foreground hover:border-solid hover:border-primary hover:bg-link-surface hover:text-primary"
+      onClick={isMobile ? () => handleOpenChange(true) : undefined}
+    >
+      {linkedArtists.length > 0 ? (
+        <EditIcon className="size-3" />
+      ) : (
+        <AddIcon className="size-3" />
+      )}
+      <span>{triggerLabel}</span>
+    </Button>
+  );
+
+  return (
+    <Row wrap align="center" gap="xs">
+      {linkedArtists.map((artist) => (
+        <EntityRefLink
+          key={artist.id}
+          entity="artist"
+          id={artist.id}
+          name={artist.name}
+        />
+      ))}
+
+      {isMobile ? (
+        <>
+          {triggerButton}
+          <Overlay
+            open={open}
+            onOpenChange={handleOpenChange}
+            title="Link artists"
+            description={productName}
+            size="sm"
+            pending={saveMutation.isPending}
+            primary={{
+              label: "Save",
+              pendingLabel: "Saving...",
+              pending: saveMutation.isPending,
+              disabled: !dirty,
+              onClick: handleSave,
+            }}
+          >
+            <ArtistDraftEditorBody
+              draft={draft}
+              onAdd={handleAdd}
+              onRemove={handleRemove}
+              disabled={saveMutation.isPending}
+              error={error}
+            />
+          </Overlay>
+        </>
+      ) : (
+        <Popover open={open} onOpenChange={handleOpenChange}>
+          <PopoverTrigger render={triggerButton} />
+          <PopoverContent
+            align="start"
+            side="bottom"
+            sideOffset={6}
+            className="w-80 gap-3"
+            onKeyDown={(event) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                event.key === "Enter" &&
+                dirty &&
+                !saveMutation.isPending
+              ) {
+                event.preventDefault();
+                handleSave();
+              }
+            }}
+          >
+            <PopoverHeader>
+              <PopoverTitle>Linked artists</PopoverTitle>
+              <Description size="xs">
+                Credit performers for vinyl, merch, posters, or gear.
+              </Description>
+            </PopoverHeader>
+
+            <ArtistDraftEditorBody
+              draft={draft}
+              onAdd={handleAdd}
+              onRemove={handleRemove}
+              disabled={saveMutation.isPending}
+              error={error}
+            />
+
+            <Row justify="end" gap="xs" className="border-t border-border pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saveMutation.isPending}
+                onClick={() => setOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!dirty || saveMutation.isPending}
+                onClick={handleSave}
+              >
+                {saveMutation.isPending ? "Saving..." : "Save"}
+              </Button>
+            </Row>
+          </PopoverContent>
+        </Popover>
+      )}
+    </Row>
+  );
+}
+
+/**
+ * Action-menu overlay so any Product (including non-music apparel, posters,
+ * books, or gear) can link or unlink Artists without cluttering its Identity
+ * section when empty.
+ */
+export function ProductArtistsDialog({
+  open,
+  onOpenChange,
+  productId,
+  productName,
+  initialArtists,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  productId: ProductShortcode;
+  productName: string;
+  initialArtists?: readonly ProductArtistRef[];
+}) {
+  const detailQuery = useQuery({
+    ...entityDetailFor("product").queryOptions(productId),
+    enabled: open && initialArtists === undefined,
+  });
+
+  const resolvedInitial = useMemo<readonly ProductArtistRef[]>(
+    () => initialArtists ?? detailQuery.data?.linkedArtists ?? [],
+    [initialArtists, detailQuery.data?.linkedArtists],
+  );
+  const ready = initialArtists !== undefined || !detailQuery.isPending;
+
+  const [draft, setDraft] = useState<ProductArtistRef[]>(() => [
+    ...resolvedInitial,
+  ]);
+  const [seededFor, setSeededFor] = useState<string | null>(null);
+
+  const seedKey =
+    ready && open
+      ? `${productId}:${resolvedInitial.map((a) => a.id).join(",")}`
+      : null;
+  useEffect(() => {
+    if (!open) {
+      setSeededFor(null);
+      return;
+    }
+    if (seedKey && seededFor !== seedKey) {
+      setDraft([...resolvedInitial]);
+      setSeededFor(seedKey);
+    }
+  }, [open, seedKey, seededFor, resolvedInitial]);
+
+  const { saveMutation, error, clearError } = useSaveProductArtists({
+    productId,
+    initialArtists: resolvedInitial,
+    onSaved: () => onOpenChange(false),
+  });
+
+  const dirty = ready && !sameArtistSet(draft, resolvedInitial);
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) clearError();
+        onOpenChange(next);
+      }}
+      title="Link artists"
+      description={productName}
+      size="sm"
+      pending={saveMutation.isPending}
+      primary={{
+        label: "Save",
+        pendingLabel: "Saving...",
+        pending: saveMutation.isPending,
+        disabled: !dirty,
+        onClick: () =>
+          saveMutation.mutate({
+            productId,
+            artistIds: draft.map((item) => item.id),
+          }),
+      }}
+    >
+      {!ready ? (
+        <Row align="center" gap="xs">
+          <Spinner />
+          <Description size="xs">Loading linked artists...</Description>
+        </Row>
+      ) : (
+        <ArtistDraftEditorBody
+          draft={draft}
+          onAdd={(item) =>
+            setDraft((prev) =>
+              prev.some((existing) => existing.id === item.id)
+                ? prev
+                : [...prev, { id: item.id, name: item.name }],
+            )
+          }
+          onRemove={(id) =>
+            setDraft((prev) => prev.filter((item) => item.id !== id))
+          }
+          disabled={saveMutation.isPending}
+          error={error}
+        />
+      )}
+    </Overlay>
+  );
+}

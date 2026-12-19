@@ -104,13 +104,15 @@ export const outingContract = defineContract(
       input: z.strictObject({
         productId: productShortcode,
         artistIds: z.array(artistShortcode).max(50),
+        undoEntryKey: z.string().min(1).optional(),
       }),
       output: z.object({
         artistIds: z.array(artistShortcode),
+        auditEntryKey: z.string().nullable(),
       }),
       invalidates: ["product", "artist"],
       description:
-        "Replace the set of Artists linked to a Product (merch, vinyl, poster, or gear).",
+        "Replace the set of Artists linked to a Product (merch, vinyl, poster, or gear). Pass auditEntryKey as undoEntryKey with the prior artistIds to revert when no later edit intervened.",
     }),
     placeOutings: query({
       exposure: "capability",

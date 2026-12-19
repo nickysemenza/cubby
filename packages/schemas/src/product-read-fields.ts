@@ -7,6 +7,7 @@ import { displayItems, listLabel } from "./entity-definitions/label-field";
 import { displayImagesField } from "./display-images";
 import { timestampedFields, plainDate } from "./base-entity";
 import {
+  artistShortcode,
   cookbookShortcode,
   ingredientShortcode,
   inventoryShortcode,
@@ -104,6 +105,13 @@ const productCookbookRefOut = z
     name: z.string(),
   })
   .meta({ id: "ProductCookbookRefOut" });
+
+export const productArtistRefOut = z
+  .object({
+    id: artistShortcode,
+    name: z.string(),
+  })
+  .meta({ id: "ProductArtistRefOut" });
 
 const productLocationRefOut = z.object({
   ...locationPathRefFields,
@@ -287,6 +295,8 @@ export function productReadSchemas<
     recipeUsages: z.array(recipeUsageOut),
     /** Live cookbooks whose physical copies are this product. */
     cookbooks: z.array(productCookbookRefOut),
+    /** Live artists associated with this product (vinyl, merch, posters, gear). */
+    linkedArtists: z.array(productArtistRefOut).optional(),
     // Server-composed text for the External IDs detail row (`display.detailLabelPath`).
     externalIdsLabel: listLabel,
     ...productQuantityFields,
