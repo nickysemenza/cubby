@@ -1,0 +1,173 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { corpusCase, corpusIndex } from "~/domains/system/corpus";
+import { Page } from "~/entity/page/page";
+import { authClient } from "~/lib/auth-client";
+import { Button } from "~/ui/primitives/button";
+import { Input } from "~/ui/primitives/input";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+
+async function readCorpus(
+  search: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch("/api/debug/capture-corpus" + search, {
+    signal,
+    cache: "no-store",
+  });
+  if (!response.ok)
+    throw new Error(
+      response.status === 409
+        ? "The corpus changed. Reload to see the latest revision."
+        : response.status === 404
+          ? "No corpus is available for this account."
+          : "Couldn’t load the private corpus.",
+    );
+  return response.json();
+}
+
+export function CorpusPage() {
+  const user = authClient.useSession().data?.user.id;
+  const [filter, setFilter] = useState("");
+  const [selected, select] = useState("");
+  const index = useQuery({
+    queryKey: ["capture-corpus", user],
+    enabled: !!user,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      corpusIndex.parse(await readCorpus("", signal)),
+  });
+  const revision = index.data?.revision;
+  const search = filter.trim().toLowerCase();
+  const cases = index.data?.cases.filter((item) => {
+    if (search === "reviewed" || search === "unreviewed")
+      return item.reviewed === (search === "reviewed");
+    return [item.site, item.title, item.id, item.kind].some((field) =>
+      field.toLowerCase().includes(search),
+    );
+  });
+  const current = cases?.find((item) => item.id === selected) ?? cases?.[0];
+  const id = current?.id;
+  const detail = useQuery({
+    queryKey: ["capture-corpus", user, revision, id],
+    enabled: !!id && !!user,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const data = corpusCase.parse(
+        await readCorpus(`?id=${id}&revision=${revision}`, signal),
+      );
+      if (data.id !== id)
+        throw new Error("The case ID changed. Reload the corpus.");
+      return data;
+    },
+  });
+  const entry = detail.data;
+  return (
+    <Page
+      variant="list"
+      title="Capture corpus"
+      layout="full"
+      bodyGutter="standard"
+    >
+      {index.error ? (
+        <p role="alert">{index.error.message}</p>
+      ) : !cases ? (
+        <p>Loading cases…</p>
+      ) : (
+        <div className="grid min-w-0 gap-6 md:grid-cols-[minmax(15rem,19rem)_minmax(0,1fr)]">
+          <section aria-label="Cases" className="min-w-0">
+            <Input
+              type="search"
+              aria-label="Search cases"
+              placeholder="Site, title, type or case ID"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <p className="py-2 text-xs text-muted-foreground">
+              {cases.length} cases · Revision{" "}
+              <code title={revision}>{revision?.slice(0, 8)}</code>
+            </p>
+            <div className="max-h-52 overflow-y-auto md:max-h-[65vh]">
+              {cases.map((item) => (
+                <Button
+                  key={item.id}
+                  variant={id === item.id ? "secondary" : "ghost"}
+                  aria-pressed={id === item.id}
+                  onClick={() => select(item.id)}
+                  className="h-auto w-full justify-start px-2 py-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate">
+                      {item.title || item.site}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {item.site} · {item.kind} · {item.observedAt.slice(0, 10)}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {item.reviewed ? "Expected results" : "Unreviewed"}
+                      {item.markup ? " · HTML" : ""} · {item.id.slice(0, 8)}
+                    </span>
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </section>
+          {!current ? (
+            <p>No matching cases.</p>
+          ) : detail.error ? (
+            <p role="alert">{detail.error.message}</p>
+          ) : !entry ? (
+            <p>Loading case…</p>
+          ) : (
+            <article className="min-w-0 space-y-4">
+              <header>
+                <h2 className="heading-page">
+                  {current.title || current.site}
+                </h2>
+                <p className="text-sm break-all">
+                  {entry.observation.finalUrl}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Case <code>{current.id}</code> · {current.observedAt}
+                </p>
+              </header>
+              <section>
+                <h3 className="font-medium">Expected results</h3>
+                {entry.expected ? (
+                  <pre className="max-h-72 overflow-auto bg-well p-3 text-xs">
+                    {JSON.stringify(entry.expected, null, 2)}
+                  </pre>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    No verified expectations yet.
+                  </p>
+                )}
+              </section>
+              <section>
+                <h3 className="font-medium">Captured text</h3>
+                <pre className="max-h-96 overflow-auto text-sm break-words whitespace-pre-wrap">
+                  {entry.observation.text}
+                </pre>
+              </section>
+              <Disclosure summary="Capture observation">
+                <pre className="max-h-96 overflow-auto text-xs">
+                  {JSON.stringify(entry.observation, null, 2)}
+                </pre>
+              </Disclosure>
+              {entry.html && (
+                <Disclosure summary="Rendered HTML">
+                  <pre className="max-h-96 overflow-auto text-xs">
+                    {entry.html}
+                  </pre>
+                </Disclosure>
+              )}
+            </article>
+          )}
+        </div>
+      )}
+    </Page>
+  );
+}

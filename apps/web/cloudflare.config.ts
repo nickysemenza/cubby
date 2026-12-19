@@ -131,6 +131,7 @@ export const productionWorker = defineWorker({
     R2_BUCKET_NAME: bindings.text(mediaBucketName),
     R2_PUBLIC_URL: bindings.text("https://cubby-media.nickysemenza.com"),
     R2_KEY_PREFIX: bindings.text("cubby"),
+    CAPTURE_CORPUS: bindings.artifacts({ namespace: "cubby-capture-dev" }),
     MEDIA_BUCKET: bindings.r2({
       name: mediaBucketName,
     }),

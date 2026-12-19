@@ -64,6 +64,7 @@ import {
   syncCommandDoorbell,
 } from "./command-doorbell.ts";
 import { waitForStableDom } from "./compact-bundle.ts";
+import { MAX_NATIVE_FRAME_BYTES } from "./corpus-snapshot.ts";
 import {
   carrierEligibility,
   orderCheckAccess,
@@ -1070,7 +1071,11 @@ async function handleBridgeLocalInspect(
   }
   const url = typeof data["url"] === "string" ? data["url"] : "";
   if (!url) return { ok: false, error: "Missing url." };
-  const result = await inspectUrlInBackground(url, inspectDebug);
+  const result = await inspectUrlInBackground(
+    url,
+    inspectDebug,
+    data["corpus"] === true,
+  );
   return result.ok
     ? { ok: true, data: result }
     : { ok: false, error: result.message };
@@ -1260,7 +1265,24 @@ function connectNativeHost() {
       void handleBridgeCommand(command, msg?.["payload"], null)
         .then((res) => {
           try {
-            port.postMessage({ id, ...res });
+            const reply = { id, ...res };
+            const payload = msg?.["payload"] as Record<string, unknown> | null;
+            if (
+              command === "inspectUrl" &&
+              payload?.["corpus"] === true &&
+              new TextEncoder().encode(
+                JSON.stringify(reply).replace(/[<>&\u2028\u2029]/gu, "______"),
+              ).length > MAX_NATIVE_FRAME_BYTES
+            ) {
+              port.postMessage({
+                id,
+                ok: false,
+                error:
+                  "Corpus response exceeded the native message size limit.",
+              });
+            } else {
+              port.postMessage(reply);
+            }
           } catch {
             // Port closed while processing.
           }
