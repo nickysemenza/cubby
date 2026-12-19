@@ -313,6 +313,12 @@ function expectedPanelCount(deskLayout: ExploreDeskLayout): number {
   return 1;
 }
 
+function deskLayoutForPanelCount(count: number): ExploreDeskLayout {
+  if (count >= 3) return "main-2";
+  if (count === 2) return "pair";
+  return "focus";
+}
+
 /** Resize panels to match `focus` (1), `pair` (2), or `main-2` (3). */
 export function resizeDeskPanels(
   panels: readonly ExplorePanelState[],
@@ -1018,6 +1024,16 @@ function parseReportParam(
   }
 }
 
+function isUnboundedAllTime(
+  from: string | undefined,
+  filters: readonly ExploreReportFilter[],
+): boolean {
+  return (
+    from === ALL_TIME_SEARCH_VALUE &&
+    !filters.some((filter) => Boolean(filter.dateSpan))
+  );
+}
+
 function parseDateRangeParams(
   rawFrom: string | undefined,
   rawTo: string | undefined,
@@ -1679,19 +1695,12 @@ export function parseExploreSearch(
     repairs,
   );
 
-  const deskLayout: ExploreDeskLayout = search.desk ?? "focus";
+  let deskLayout: ExploreDeskLayout = search.desk ?? "focus";
   const baseGranularity: PlotGranularity =
     search.granularity ??
     matchedStarter?.granularity ??
     matchedPreset?.granularity ??
     "month";
-  const baseCompare: PlotCompareMode =
-    from === ALL_TIME_SEARCH_VALUE
-      ? "none"
-      : (search.compare ??
-        matchedStarter?.compare ??
-        matchedPreset?.compare ??
-        "none");
   const baseLayout: PlotLayoutMode =
     search.layout ?? matchedStarter?.layout ?? matchedPreset?.layout ?? "auto";
   const baseTrendline: PlotTrendlineMode =
@@ -1733,6 +1742,18 @@ export function parseExploreSearch(
     seriesRejected = single.seriesRejected;
   }
 
+  if (
+    panelsRes.status === "ok" &&
+    panels.length < expectedPanelCount(deskLayout)
+  ) {
+    deskLayout = deskLayoutForPanelCount(panels.length);
+    repairs.push({
+      code: "invalid_panels_param",
+      message:
+        "Linked layout had fewer panels than requested; adjusted layout to match linked panels.",
+    });
+  }
+
   panels = repairPanelGranularities(
     resizeDeskPanels(panels, deskLayout, presets),
     baseGranularity,
@@ -1747,6 +1768,13 @@ export function parseExploreSearch(
     panelsRes.status === "rejected" ||
     seriesRejected ||
     filtersRes.status === "rejected";
+  const baseCompare: PlotCompareMode =
+    blocked || isUnboundedAllTime(from, filters)
+      ? "none"
+      : (search.compare ??
+        matchedStarter?.compare ??
+        matchedPreset?.compare ??
+        "none");
   if (blocked) {
     panels = panels.map((p) => ({
       ...p,
@@ -1872,8 +1900,9 @@ function serializeMultiPanelExploreState(
   serializedFilters: string | undefined,
   serializedReport: string | undefined,
 ): ExploreSearch {
-  const deskCompare =
-    state.from === ALL_TIME_SEARCH_VALUE ? "none" : state.compare;
+  const deskCompare = isUnboundedAllTime(state.from, state.filters)
+    ? "none"
+    : state.compare;
   const validActivePanel =
     state.activePanelId &&
     state.panels.some((p) => p.id === state.activePanelId) &&
@@ -1941,11 +1970,11 @@ export function serializeExploreState(
   }
 
   // Single-panel focus mode.
+  const unboundedAllTime = isUnboundedAllTime(state.from, state.filters);
   const primaryGranularity = primary.granularity ?? state.granularity;
-  const primaryCompare =
-    state.from === ALL_TIME_SEARCH_VALUE
-      ? "none"
-      : (primary.compare ?? state.compare);
+  const primaryCompare = unboundedAllTime
+    ? "none"
+    : (primary.compare ?? state.compare);
   const scaleMode = normalizeScaleMode(primary.scaleMode);
   const gapMode = normalizeGapMode(primary.gapMode);
   const relationship = normalizeRelationshipState(primary.relationship);
@@ -2044,12 +2073,11 @@ export function serializeExploreState(
     from: state.from,
     to: state.to,
     granularity: primaryGranularity,
-    compare:
-      state.from === ALL_TIME_SEARCH_VALUE
-        ? undefined
-        : primaryCompare !== defaultCompare
-          ? primaryCompare
-          : undefined,
+    compare: unboundedAllTime
+      ? undefined
+      : primaryCompare !== defaultCompare
+        ? primaryCompare
+        : undefined,
     layout: primary.layout !== defaultLayout ? primary.layout : undefined,
     trendline: explicitTrendline,
     scale: scaleMode,

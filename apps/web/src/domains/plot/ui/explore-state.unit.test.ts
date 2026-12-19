@@ -1963,3 +1963,230 @@ it("never fills an incomplete linked panel with default spending", () => {
     ).toBe(true);
   }
 });
+
+describe("incomplete explicit panels and bounded all-time comparisons", () => {
+  it("never fills missing slots of an incomplete explicit panels array across load, switch, and reload while preserving intended layout expansion", () => {
+    // Load: ?v=2&desk=pair&panels=[{"id":"p1","series":[{"metric":"shipment.count"}]}]
+    const pairLoaded = parseExploreQueryString(
+      `v=2&desk=pair&panels=${encodeURIComponent(
+        JSON.stringify([{ id: "p1", series: [{ metric: "shipment.count" }] }]),
+      )}`,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(pairLoaded.deskLayout).toBe("focus");
+    expect(pairLoaded.panels).toHaveLength(1);
+    expect(pairLoaded.panels[0]?.series).toEqual([
+      { seriesKey: "s0", metric: "shipment.count" },
+    ]);
+    expect(pairLoaded.repairs.map((r) => r.code)).toContain(
+      "invalid_panels_param",
+    );
+
+    // Reload: re-serializing and reparsing keeps only shipment.count (no unrelated spending)
+    const pairReloaded = parseExploreQueryString(
+      buildExploreLink(pairLoaded, PLOT_PRESETS).queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(pairReloaded.deskLayout).toBe("focus");
+    expect(pairReloaded.panels).toHaveLength(1);
+    expect(pairReloaded.panels[0]?.series).toEqual([
+      { seriesKey: "s0", metric: "shipment.count" },
+    ]);
+
+    // Main+2 with 1 explicit panel downgrades to focus; with 2 explicit panels downgrades to pair
+    const main2Single = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        desk: "main-2",
+        panels: JSON.stringify([
+          { id: "p1", series: [{ metric: "shipment.count" }] },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(main2Single.deskLayout).toBe("focus");
+    expect(main2Single.panels).toHaveLength(1);
+    expect(main2Single.panels[0]?.series).toEqual([
+      { seriesKey: "s0", metric: "shipment.count" },
+    ]);
+    expect(main2Single.repairs.map((r) => r.code)).toContain(
+      "invalid_panels_param",
+    );
+
+    const main2Two = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        desk: "main-2",
+        panels: JSON.stringify([
+          { id: "p1", series: [{ metric: "shipment.count" }] },
+          { id: "p2", series: [{ metric: "shipment.transit_p50_hours" }] },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(main2Two.deskLayout).toBe("pair");
+    expect(main2Two.panels).toHaveLength(2);
+    expect(main2Two.panels.map((p) => p.series[0]?.metric)).toEqual([
+      "shipment.count",
+      "shipment.transit_p50_hours",
+    ]);
+    expect(main2Two.repairs.map((r) => r.code)).toContain(
+      "invalid_panels_param",
+    );
+
+    // Switch view on reloaded state and reload again -> still no unrelated spending
+    const switchedToRows = parseExploreQueryString(
+      buildExploreLink({ ...pairReloaded, view: "rows" }, PLOT_PRESETS)
+        .queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(switchedToRows.deskLayout).toBe("focus");
+    expect(switchedToRows.view).toBe("rows");
+    expect(switchedToRows.panels).toHaveLength(1);
+    expect(switchedToRows.panels[0]?.series).toEqual([
+      { seriesKey: "s0", metric: "shipment.count" },
+    ]);
+
+    // Intended new layout flow 1: expanding from a valid focus panel to pair fills p2
+    const expandedToPair: ExploreDeskState = {
+      ...pairReloaded,
+      deskLayout: "pair",
+      panels: resizeDeskPanels(pairReloaded.panels, "pair", PLOT_PRESETS),
+    };
+    expect(expandedToPair.panels).toHaveLength(2);
+    expect(expandedToPair.panels[1]?.series.length).toBeGreaterThan(0);
+    const expandedReloaded = parseExploreQueryString(
+      buildExploreLink(expandedToPair, PLOT_PRESETS).queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(expandedReloaded.repairs).toEqual([]);
+    expect(expandedReloaded.panels).toHaveLength(2);
+    expect(expandedReloaded.panels[1]?.series.length).toBeGreaterThan(0);
+
+    // Intended new layout flow 2: ?preset=...&desk=pair without explicit panels expands p2
+    const implicitPair = parseExploreSearch(
+      exploreSearchSchema.parse({
+        preset: "shipments-carrier-volume",
+        desk: "pair",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(implicitPair.repairs).toEqual([]);
+    expect(implicitPair.panels).toHaveLength(2);
+    expect(implicitPair.panels[1]?.series.length).toBeGreaterThan(0);
+  });
+
+  it("preserves bounded activity comparison across focus rows, pivot, and chart switches and reloads", () => {
+    const activityFilter = {
+      id: "activity",
+      l: "Shipment activity",
+      d: {
+        from: "2025-03-01",
+        to: "2025-03-31",
+        basis: "shipment_activity" as const,
+        label: "March",
+      },
+    };
+
+    // Load: all-time report bounded by an activity dateSpan filter with previous_period
+    const loaded = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        from: "all",
+        panels: JSON.stringify([
+          {
+            id: "p1",
+            compare: "previous_period",
+            series: [{ metric: "shipment.count", groupBy: "carrier" }],
+          },
+        ]),
+        filters: JSON.stringify([activityFilter]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(loaded.from).toBe("all");
+    expect(loaded.panels[0]?.compare).toBe("previous_period");
+    expect(loaded.filters[0]?.dateSpan).toEqual(activityFilter.d);
+
+    // Switch through rows -> pivot -> chart, serializing and reloading each step
+    let current = loaded;
+    for (const nextView of ["rows", "pivot", "chart"] as const) {
+      const built = buildExploreLink(
+        { ...current, view: nextView },
+        PLOT_PRESETS,
+      );
+      expect(built.search.from).toBe("all");
+      expect(built.search.compare).toBe("previous_period");
+      expect(built.search.view).toBe(
+        nextView === "chart" ? undefined : nextView,
+      );
+
+      const reloaded = parseExploreQueryString(
+        built.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(reloaded.repairs).toEqual([]);
+      expect(reloaded.from).toBe("all");
+      expect(reloaded.view).toBe(nextView);
+      expect(reloaded.compare).toBe("previous_period");
+      expect(reloaded.filters[0]?.dateSpan).toEqual(activityFilter.d);
+      current = reloaded;
+    }
+
+    // Starter-backed focus link also preserves bounded activity comparison across views
+    const starter = SHIPPED_PLOT_STARTERS.find(
+      (s) => s.id === "shipping-transit-spread",
+    )!;
+    const starterBounded: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [panelFromStarter("p1", starter)],
+      activePanelId: "p1",
+      from: "all",
+      granularity: starter.granularity,
+      compare: "previous_period",
+      filters: [
+        {
+          id: activityFilter.id,
+          label: activityFilter.l,
+          dateSpan: activityFilter.d,
+        },
+      ],
+      view: "rows",
+      overlays: [],
+      repairs: [],
+    };
+    const starterBuilt = buildExploreLink(starterBounded, PLOT_PRESETS);
+    expect(starterBuilt.search.compare).toBe("previous_period");
+    expect(starterBuilt.search.view).toBe("rows");
+    const starterReloaded = parseExploreQueryString(
+      starterBuilt.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(starterReloaded.compare).toBe("previous_period");
+    expect(starterReloaded.view).toBe("rows");
+
+    // Removing the bounding dateSpan filter restores unbounded all-time compare=none
+    const unboundedBuilt = buildExploreLink(
+      { ...current, filters: [] },
+      PLOT_PRESETS,
+    );
+    expect(unboundedBuilt.search.compare).toBeUndefined();
+    const unboundedReloaded = parseExploreQueryString(
+      unboundedBuilt.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(unboundedReloaded.compare).toBe("none");
+  });
+});
