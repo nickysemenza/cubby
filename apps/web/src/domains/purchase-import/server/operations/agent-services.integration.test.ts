@@ -4350,9 +4350,28 @@ describe("non-agent host service authority", () => {
       status: "refused",
       reason: expect.stringContaining("verified link"),
     });
+    await failures(5);
     const queued = await follow(listing);
     expect(queued).toMatchObject({ status: "queued" });
-    await failures(55);
+    const status = await readBrowserRunStatusForGrant(
+      ctx.db,
+      {
+        grantId: crypto.randomUUID(),
+        deviceLabel: "Companion",
+        memberName: party.name,
+        member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+      },
+      owned.shortcode,
+    );
+    expect(status?.steps).toHaveLength(14);
+    expect(status?.steps.find((step) => step.url === listing)).toMatchObject({
+      status: "pending",
+    });
+    expect(
+      status?.steps.find((step) => step.status === "completed"),
+    ).toMatchObject({ title: "Order", evidenceRef: expect.any(String) });
+    expect(status?.stage).toBe("waiting_for_chrome");
+    await failures(50);
     expect(
       await enqueueBrowserCommand(ctx.db, owned.id, {
         generation,

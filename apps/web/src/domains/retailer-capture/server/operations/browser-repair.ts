@@ -7909,13 +7909,18 @@ export async function readBrowserRunStatusForGrant(
           kind: browserAgentCommand.kind,
           url: browserAgentCommand.url,
           status: browserAgentCommand.status,
-          observation: browserAgentCommand.observation,
+          title: sql<
+            string | null
+          >`${browserAgentCommand.observation}->>'title'`,
+          observed: sql<boolean>`${browserAgentCommand.observation} is not null`,
           completedAt: browserAgentCommand.completedAt,
         })
         .from(browserAgentCommand)
         .where(eq(browserAgentCommand.runId, row.id))
-        .orderBy(asc(browserAgentCommand.createdAt))
-        .limit(12),
+        .orderBy(
+          asc(browserAgentCommand.createdAt),
+          asc(browserAgentCommand.id),
+        ),
       shouldReadProgress
         ? readBrowserProgressFromAgent(row.id)
         : Promise.resolve(null),
@@ -8038,11 +8043,11 @@ export async function readBrowserRunStatusForGrant(
     steps: await Promise.all(
       commands.map(async (cmd) => ({
         ...(cmd.status === "completed" &&
-          cmd.observation && { evidenceRef: await browserEvidenceRef(cmd.id) }),
+          cmd.observed && { evidenceRef: await browserEvidenceRef(cmd.id) }),
         id: cmd.id,
         kind: cmd.kind,
         url: cmd.url,
-        title: cmd.observation?.title ?? null,
+        title: cmd.title,
         status: cmd.status,
         capturedAt: cmd.completedAt?.toISOString() ?? null,
       })),
