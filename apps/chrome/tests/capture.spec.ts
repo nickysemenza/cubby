@@ -50,6 +50,7 @@ test("the manifest asks for the companion's permissions and capture stays generi
     "tabGroups",
     "contextMenus",
     "nativeMessaging",
+    "pageCapture",
     "sidePanel",
   ]);
   expect(manifest["host_permissions"]).toEqual(["https://*/*"]);
