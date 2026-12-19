@@ -1,6 +1,7 @@
 import {
   browserEvidenceRef,
-  BROWSER_COMMAND_MAX_OBSERVATIONS,
+  BROWSER_READ_BATCH_SIZE,
+  browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
   browserRepairProposalPayload,
@@ -136,6 +137,7 @@ export type BrowserInvestigationDocState = {
   stageLabel: string;
   activeUrl: string;
   observationsUsed: number;
+  maxObservations?: number;
   pages: Record<string, StoredPageRecord>;
   pageOrder: string[];
   pendingIntervention: {
@@ -261,7 +263,7 @@ export function projectBrowserLiveState(
     stageLabel: doc.stageLabel,
     ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),
     observationsUsed: doc.observationsUsed,
-    maxObservations: BROWSER_COMMAND_MAX_OBSERVATIONS,
+    maxObservations: doc.maxObservations ?? BROWSER_READ_BATCH_SIZE,
     visitedPages: doc.pageOrder
       .map((ref) => doc.pages[ref])
       .filter((page): page is StoredPageRecord => Boolean(page))
@@ -832,7 +834,7 @@ const readInput = z.object({
   urls: z
     .array(z.url().max(2048))
     .min(1)
-    .max(BROWSER_COMMAND_MAX_OBSERVATIONS)
+    .max(BROWSER_READ_BATCH_SIZE)
     .optional()
     .describe(
       "Group only the approved pages needed for the task in one turn. Skip the order page for listing-only questions. Returns compact evidence in request order. Stops on a refusal or challenge.",
@@ -1175,6 +1177,9 @@ export function recordSavedEvidence(
   data: SavedEvidence,
   selection?: z.input<typeof repairContextSelection>,
 ) {
+  const limit = browserPageLimit(data);
+  if (limit === BROWSER_READ_BATCH_SIZE) delete doc.maxObservations;
+  else doc.maxObservations = limit;
   recordAccountPage(doc, data, selection);
   const products = [
     ...(data.product ? [data.product] : []),
@@ -1383,8 +1388,7 @@ export function browserRepairExtension(input: {
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
         outputLimits: {
-          maxBytes:
-            BROWSER_COMMAND_MAX_OBSERVATIONS * PAGE_PREVIEW_BYTES + 1024,
+          maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
         },
         replay: "safe",
         execute: async (rawArgs, api, context) => {

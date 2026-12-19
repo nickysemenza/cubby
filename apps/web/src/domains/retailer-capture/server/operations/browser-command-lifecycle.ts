@@ -1,7 +1,7 @@
 import {
   browserEvidenceRef,
   BROWSER_COMMAND_LEASE_MS,
-  BROWSER_COMMAND_MAX_OBSERVATIONS,
+  browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserAgentCommandResultInput,
   purchaseRepairRunInput,
@@ -891,10 +891,11 @@ export async function enqueueBrowserCommand(
       .select({ count: sql<number>`count(*)::int` })
       .from(browserAgentCommand)
       .where(eq(browserAgentCommand.runId, runId));
-    if ((countRow?.count ?? 0) >= BROWSER_COMMAND_MAX_OBSERVATIONS) {
+    const limit = browserPageLimit(loaded.input);
+    if ((countRow?.count ?? 0) >= limit) {
       return {
         status: "refused" as const,
-        reason: `Observation limit (${BROWSER_COMMAND_MAX_OBSERVATIONS}) reached for this Run.`,
+        reason: `Observation limit (${limit}) reached for this Run.`,
       };
     }
 

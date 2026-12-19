@@ -23,6 +23,7 @@ import {
   projectBrowserLiveState,
   discardRefusedContinuation,
   recordAccountPage,
+  recordSavedEvidence,
   type BrowserInvestigationDocState,
 } from "./browser-tools";
 
@@ -528,6 +529,29 @@ it.each(["approved", "rejected", "expired"] as const)(
     }
   },
 );
+
+it("shows the larger page budget only for account reconciliation", () => {
+  const doc = fromPartial<BrowserInvestigationDocState>({
+    pageOrder: [],
+    pages: {},
+  });
+  const limit = () => projectBrowserLiveState(doc)?.maxObservations;
+  expect(limit()).toBe(8);
+  for (const mode of ["fill_gaps", "refresh_all"] as const) {
+    recordSavedEvidence(
+      doc,
+      fromPartial({ targetKind: "vendor_account", reconciliation: { mode } }),
+    );
+    expect(limit()).toBe(64);
+    recordSavedEvidence(
+      doc,
+      fromPartial({ targetKind: "purchase", reconciliation: { mode } }),
+    );
+    expect(limit()).toBe(8);
+  }
+  recordSavedEvidence(doc, fromPartial({ targetKind: "vendor_account" }));
+  expect(limit()).toBe(8);
+});
 
 it("counts a continuous prefix of saved evidence across retries and lookups", () => {
   const doc = fromPartial<BrowserInvestigationDocState>({

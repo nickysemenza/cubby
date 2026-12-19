@@ -22,7 +22,17 @@ import {
 export const browserEvidenceRef = (commandId: string) =>
   sha256Hex(JSON.stringify(["browserAgentCommand", commandId]));
 
-export const BROWSER_COMMAND_MAX_OBSERVATIONS = 8;
+// A single response must fit the compact preview budget. Reconciling an
+// account may take several batches of history, order details and listings.
+export const BROWSER_READ_BATCH_SIZE = 8;
+export const ACCOUNT_RECONCILIATION_PAGE_LIMIT = 64;
+export const browserPageLimit = (scope: {
+  targetKind?: PurchaseRepairRunInput["targetKind"];
+  reconciliation?: AccountReconciliationRequest;
+}) =>
+  scope.targetKind === "vendor_account" && scope.reconciliation
+    ? ACCOUNT_RECONCILIATION_PAGE_LIMIT
+    : BROWSER_READ_BATCH_SIZE;
 const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
 const BROWSER_COMMAND_MAX_LINKS = 40;
 const BROWSER_COMMAND_MAX_IMAGES = 12;
