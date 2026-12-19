@@ -3,11 +3,11 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 
 import {
   vendor,
-  entityIdentity,
   location,
   productCategory,
   user,
 } from "../../src/server/db/schema";
+import { insertEntityIdentities } from "../../src/server/entity-kernel/repo/entity-identity-writer";
 import { taxonomyRootFixtures } from "../test/product-category-fixtures";
 
 /**
@@ -52,9 +52,9 @@ export async function seedBaseWorld(db: InsertClient): Promise<void> {
       })
       .onConflictDoNothing();
     // Fixed fixture identities are idempotent, and precede payload FK checks.
-    await tx
-      .insert(entityIdentity)
-      .values([
+    await insertEntityIdentities(
+      tx,
+      [
         {
           id: testEntityId("vendor", "f71dd50e-78f5-7661-8b15-6bd30011fcb0"),
           kind: "vendor",
@@ -73,8 +73,9 @@ export async function seedBaseWorld(db: InsertClient): Promise<void> {
           shortcode: row.shortcode,
           createdAt,
         })),
-      ])
-      .onConflictDoNothing({ target: entityIdentity.id });
+      ],
+      { onConflictDoNothing: "id" },
+    );
     await tx
       .insert(vendor)
       .values({

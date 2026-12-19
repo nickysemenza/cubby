@@ -155,7 +155,10 @@ import {
   needsYouQuestionStatus,
   needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
-import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  insertPayloadWithIdentity,
+  redirectAndTombstoneEntityIdentities,
+} from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -3924,18 +3927,12 @@ export async function mergeTwinFinancialTransactions(
       .set({ deletedAt: now, updatedAt: now })
       .where(eq(financialTransaction.id, loserEntityId));
 
-    await q
-      .update(entityIdentity)
-      .set({
-        mergedIntoId: keepEntityId,
-        deletedAt: sql`coalesce(${entityIdentity.deletedAt}, ${now})`,
-      })
-      .where(
-        or(
-          eq(entityIdentity.id, loserEntityId),
-          eq(entityIdentity.mergedIntoId, loserEntityId),
-        ),
-      );
+    await redirectAndTombstoneEntityIdentities(
+      tx,
+      keepEntityId,
+      [loserEntityId],
+      now,
+    );
 
     await q
       .update(searchDocument)

@@ -39,6 +39,7 @@ import type {
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { repositorySavepoint } from "~/server/db/repository-access.boundary";
 import {
+  insertEntityIdentities,
   insertPayloadsWithIdentities,
   isEntityShortcodeCollision,
 } from "~/server/entity-kernel/repo/entity-identity-writer";
@@ -392,19 +393,17 @@ export class EntityInsertLayer {
         );
       const reserved = new Set(
         (
-          await unwrapDb(this.tx)
-            .insert(entityIdentity)
-            .values(
-              pending.map(({ entity, row }) => ({
-                id: row.id,
-                kind: entity,
-                shortcode: row.shortcode,
-                createdAt: row.createdAt,
-                deletedAt: row.deletedAt,
-              })),
-            )
-            .onConflictDoNothing({ target: entityIdentity.shortcode })
-            .returning({ id: entityIdentity.id })
+          await insertEntityIdentities(
+            this.tx,
+            pending.map(({ entity, row }) => ({
+              id: row.id,
+              kind: entity,
+              shortcode: row.shortcode,
+              createdAt: row.createdAt,
+              deletedAt: row.deletedAt,
+            })),
+            { onConflictDoNothing: "shortcode" },
+          )
         ).map((row) => row.id),
       );
       for (const identity of pending)

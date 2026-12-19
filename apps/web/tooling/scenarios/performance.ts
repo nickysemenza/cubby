@@ -54,6 +54,7 @@ import {
   shipmentSourcePackage,
 } from "~/server/db/schema";
 import { entityAttachment } from "~/server/db/retained-tables";
+import { insertEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { writeOutcomeReceipts } from "~/domains/purchase-import/server/service/run-outcome.fixtures";
 import {
   logAuditEntries,
@@ -748,13 +749,15 @@ export async function seedPerformanceCorpus(
   await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     // A full corpus exceeds Postgres's bind limit with three binds per row.
-    // One JSON input preserves the bulk write and its ordinary FK/unique checks.
-    await tx.execute(sql`
-      INSERT INTO "Entity" ("id", "kind", "shortcode")
-      SELECT "id"::uuid, "kind", "shortcode"
-      FROM jsonb_to_recordset(${JSON.stringify(identities.filter((row) => !["purchase", "expense", "financialTransaction"].includes(row.kind)))}::jsonb)
-        AS identities("id" text, "kind" text, "shortcode" text)
-    `);
+    // `insertEntityIdentities` uses jsonb_to_recordset so the bulk write keeps
+    // ordinary FK/unique checks while maintaining EntityKindCountDelta.
+    await insertEntityIdentities(
+      tx,
+      identities.filter(
+        (row) =>
+          !["purchase", "expense", "financialTransaction"].includes(row.kind),
+      ),
+    );
     await tx.insert(vendor).values(suppliers);
     await tx.insert(vendorAccount).values(sourceAccounts);
     await tx.insert(financialAccount).values(tenders);
