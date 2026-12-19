@@ -417,6 +417,36 @@ for (const host of ["books.example.com", "www.shop.app"])
     },
   );
 
+test("a printed order must agree with the detail link’s explicit order key", async ({
+  page,
+}) => {
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Order history</h1>
+      <article>Order #SYN-1001 <a href="/order-details?orderId=SYN-1002">View order details</a></article>
+      <article>Order #SYN-1003 <a href="/details?order_number=SYN-10030">Details</a></article>
+      <article>Order #SYN-1004 <a href="/order-details?orderID=SYN-1004&amp;order_id=SYN-1005">View order details</a></article>
+      <article>Order #SYN-1006 <a href="/order-details?orderId=SYN-1006">View order details</a>
+        <a href="/summary/print.html?orderId=SYN-1006">View invoice</a></article>
+    </main>`,
+    }),
+  );
+  await page.goto("https://store.example/order-history");
+  const read = await page.evaluate(compactPageBundle, {
+    mode: "evidence" as const,
+    text: 4000,
+    recipeHtml: 0,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(read.orderRows.filter((row) => !row.conflictingDetail)).toEqual([
+    {
+      orderId: "SYN-1006",
+      detailUrl: "https://store.example/order-details?orderId=SYN-1006",
+    },
+  ]);
+});
+
 test("a repeated order must have one unambiguous destination in either direction", async () => {
   const harness = await launch("consented");
   const { mock } = harness;

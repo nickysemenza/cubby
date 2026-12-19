@@ -2910,6 +2910,14 @@ export function compactPageBundle(limits: {
       }
       if (chosen.length !== 1) continue;
       const detailUrl = chosen[0]!.href;
+      // A neighboring label cannot override a different explicit order
+      // reference. Keep the row for list classification and conflict checks.
+      let explicit = false;
+      for (const [name, value] of new URL(detailUrl).searchParams) {
+        if (!/^order_?(?:id|number)$/iu.test(name)) continue;
+        if (explicit || value.toUpperCase() !== key) conflicts.add(key);
+        explicit = true;
+      }
       const previous = pairs.get(key);
       if (previous && previous.detailUrl !== detailUrl) conflicts.add(key);
       if (!previous) pairs.set(key, { orderId, detailUrl });
