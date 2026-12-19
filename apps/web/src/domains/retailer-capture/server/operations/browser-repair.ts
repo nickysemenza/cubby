@@ -2697,25 +2697,29 @@ function pageAssociatesIdentifierWithTitles(
   );
 }
 
-/**
- * Checks whether an observed page associates `titles` with `productUrl`
- * (either via the verified final URL of a dedicated `"product"` observation, or
- * via an explicit product link whose anchor label corroborates `titles`).
- */
-function pageAssociatesProductUrlWithTitles(
-  page: RunObservedPageEvidence,
+// A repeated label can point to distinct variants. Require one destination
+// across this generation, and never let a link override its observed listing.
+function uniquelyObservedProductUrl(
+  pages: readonly RunObservedPageEvidence[],
   titles: readonly string[],
   normalizedUrl: string,
 ): boolean {
-  const { productTitle } = page;
-  if (productTitle && page.finalProductUrl === normalizedUrl) {
-    return titles.every((t) => tokenSetCorroboratesTitle(productTitle, t));
+  const matches = (tokens: ReadonlySet<string>) =>
+    titles.every((title) => tokenSetCorroboratesTitle(tokens, title));
+  let found = false;
+  for (const page of pages) {
+    if (page.productTitle && page.finalProductUrl) {
+      const selected = page.finalProductUrl === normalizedUrl;
+      if (selected !== matches(page.productTitle)) return false;
+      if (selected) found = true;
+    }
+    for (const link of page.productLinks) {
+      if (!matches(link.textTokens)) continue;
+      if (link.url !== normalizedUrl) return false;
+      found = true;
+    }
   }
-  return page.productLinks.some(
-    (link) =>
-      link.url === normalizedUrl &&
-      titles.every((t) => tokenSetCorroboratesTitle(link.textTokens, t)),
-  );
+  return found;
 }
 
 async function isVerifiedUniqueProductMatch(
@@ -2794,8 +2798,10 @@ async function isVerifiedUniqueProductMatch(
     }
     if (
       normalizedUrl &&
-      !observedEvidence.pages.some((p) =>
-        pageAssociatesProductUrlWithTitles(p, [expenseTitle], normalizedUrl),
+      !uniquelyObservedProductUrl(
+        observedEvidence.pages,
+        [expenseTitle],
+        normalizedUrl,
       )
     ) {
       return false;
@@ -2910,9 +2916,7 @@ function isObservedCreateProductEvidence(options: {
   }
   if (
     normalizedUrl &&
-    !observedEvidence.pages.some((p) =>
-      pageAssociatesProductUrlWithTitles(p, titles, normalizedUrl),
-    )
+    !uniquelyObservedProductUrl(observedEvidence.pages, titles, normalizedUrl)
   ) {
     return false;
   }

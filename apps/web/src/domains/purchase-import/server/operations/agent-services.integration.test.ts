@@ -1785,7 +1785,15 @@ describe("non-agent host service authority", () => {
     };
   }
 
-  it.each(["selected", "recommendation", "unrelated SKU", "inline SKU"])(
+  it.each([
+    "selected",
+    "recommendation",
+    "unrelated SKU",
+    "inline SKU",
+    "duplicate link",
+    "ambiguous link",
+    "contradicted link",
+  ])(
     "binds automatic Product creation to the selected listing (%s)",
     async (scenario) => {
       const url = "https://store.example/products/ceramic-mug";
@@ -1805,7 +1813,24 @@ describe("non-agent host service authority", () => {
         .where(eq(expense.shortcode, blue.expenseId));
       const sku = "MUG-317";
       const title =
-        scenario === "recommendation" ? "Synthetic ceramic mug ivory" : name;
+        scenario === "recommendation" || scenario === "contradicted link"
+          ? "Synthetic ceramic mug ivory"
+          : name;
+      const linked = scenario.endsWith("link");
+      const links = linked
+        ? [url, scenario === "ambiguous link" ? url + "-other" : url].map(
+            (href, i) => ({
+              ref: String(i + 1),
+              href,
+              label: name,
+              kind: "product" as const,
+            }),
+          )
+        : [];
+      const pageUrl =
+        linked && scenario !== "contradicted link"
+          ? "https://store.example/orders/TEST-495"
+          : url;
       await db.insert(browserAgentCommand).values({
         runId: owned.id,
         ledgerPartyId: member.id,
@@ -1813,17 +1838,17 @@ describe("non-agent host service authority", () => {
         generation,
         piTaskId: "read",
         kind: "read",
-        url,
+        url: pageUrl,
         expectedHost: "store.example",
         status: "completed",
         expiresAt: new Date(Date.now() + 60000),
         completedAt: new Date(),
         observation: {
-          url,
-          finalUrl: url,
+          url: pageUrl,
+          finalUrl: pageUrl,
           origin: new URL(url).origin,
           title,
-          kind: "product",
+          kind: pageUrl === url ? "product" : "order",
           headings: [title],
           text:
             scenario === "inline SKU"
@@ -1831,7 +1856,7 @@ describe("non-agent host service authority", () => {
               : title + "\nYou might also like\nViolet plate " + sku,
           tables: [],
           identifiers: { sku },
-          links: [],
+          links,
           images: [],
           challenge: { detected: false },
           truncated: false,
@@ -1861,7 +1886,10 @@ describe("non-agent host service authority", () => {
           ],
         },
       });
-      const automatic = scenario === "selected" || scenario === "inline SKU";
+      const automatic =
+        scenario === "selected" ||
+        scenario === "inline SKU" ||
+        scenario === "duplicate link";
       expect(result.autoApprovedActionIds).toEqual(automatic ? ["mug"] : []);
       expect(result.pendingReviewActionIds).toEqual(automatic ? [] : ["mug"]);
       const [line] = await db
