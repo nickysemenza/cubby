@@ -24,6 +24,8 @@ import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  email as emailTable,
+  emailPurchaseLink,
   product,
   purchase,
   expense,
@@ -50,6 +52,10 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
+import {
+  findPurchaseForShopOrderViaEmails,
+  loadEmailsByPurchaseIds,
+} from "../repo/shop-order-emails";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import {
   intakeShopOrder,
@@ -286,8 +292,60 @@ it.each([true, false])(
       ]),
     );
     expect(legs.length).toBeGreaterThanOrEqual(2);
+    const [order] = await q.select().from(purchase).where(notDeleted(purchase));
+    if (!order) throw new Error("Missing converged purchase");
+    await q
+      .update(emailPurchaseLink)
+      .set({ sourceOrderId: null })
+      .where(eq(emailPurchaseLink.purchaseId, order.id));
+    expect(
+      (await loadEmailsByPurchaseIds(ctx.db, [order.id])).get(order.id),
+    ).toHaveLength(1);
   },
 );
+it("ignores a projected acceptance without a bound receipt in Shop and Purchase reads", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const mapped = await mapShopOrder(shopOrderFixture());
+  await intakeShopOrder(ctx.db, ctx.actor, party.id, run, mapped);
+  const q = getDb(ctx.db);
+  const [order] = await q.select().from(purchase);
+  if (!order) throw new Error("Missing order");
+  const placedAt = new Date("2026-09-20T18:00:00Z");
+  await retainedMailFixture(ctx.db, {
+    ledgerPartyId: party.id,
+    messageId: "detached",
+    sender: "orders@synthetic.example",
+    checksum: "e".repeat(64),
+    receivedAt: placedAt,
+  });
+  const [receipt] = await q
+    .select()
+    .from(emailTable)
+    .where(eq(emailTable.messageId, "detached"));
+  if (!receipt) throw new Error("Missing receipt");
+  await q.insert(emailPurchaseLink).values({
+    emailId: receipt.id,
+    purchaseId: order.id,
+    kind: "accepted",
+    source: "import",
+  });
+  const match = await findPurchaseForShopOrderViaEmails(ctx.db, {
+    ledgerPartyId: party.id,
+    vendorId: order.vendorId,
+    source: "email",
+    displayName: "Synthetic order",
+    sellerName: "Synthetic",
+    sellerDomain: "synthetic.example",
+    placedAt,
+    rawPayload: {},
+  });
+  expect.soft(match).toBeNull();
+  expect(
+    (await loadEmailsByPurchaseIds(ctx.db, [order.id])).get(order.id) ?? [],
+  ).toEqual([]);
+});
+
 it("materializes email leads and requires more than a nearby purchase from the same seller", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");

@@ -1,4 +1,7 @@
-import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
+import {
+  emailLinkEvidenceKind,
+  emailPurchaseLinkState,
+} from "@cubby/schemas/email-fields";
 import {
   mailboxClassification,
   mailboxClassificationStage,
@@ -60,6 +63,18 @@ export const isHistoryDeferredEmail = (
 
 const { rule, decision, model, resolution } = mailboxClassificationStage.enum;
 const automatedStagesSql = sql`(${rule}, ${decision}, ${model})`;
+
+// Purchase and Shop reads join Email e to EmailPurchaseLink epl. An old
+// accepted projection can survive a detached receipt. Follow the live binding
+// (including merges and reimports) even when a legacy row lacks sourceOrderId.
+// Callers still apply their own purchase ownership and deletion predicates.
+export const boundEmailLinkSql = () => sql<boolean>`(
+  epl.kind = ${emailLinkEvidenceKind.enum.linked}
+  OR (epl.kind = ${emailLinkEvidenceKind.enum.accepted} AND EXISTS (
+    SELECT FROM ${acceptedOrdersForEmailSql(sql`e.id`, sql`e."ledgerPartyId"`)} receipt
+    WHERE receipt."boundPurchaseId" = epl."purchaseId"
+  ))
+)`;
 
 export const emailAcceptedEvidenceSql = (
   includeDeleted = false,
