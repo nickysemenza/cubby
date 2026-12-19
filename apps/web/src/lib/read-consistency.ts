@@ -367,7 +367,7 @@ export function commitShellBadgeSnapshot(
 }
 
 export function noteBadgeWrite() {
-  const nextBarrier = Math.max(freshReadAfter, Date.now() + cacheWindowMs);
+  const nextBarrier = Date.now() + cacheWindowMs;
   freshReadAfter = nextBarrier;
   clearShellBadgeStorage({ keepBarriers: true });
   if (currentActorScope !== null) {
