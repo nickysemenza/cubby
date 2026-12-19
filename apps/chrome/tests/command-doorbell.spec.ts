@@ -345,6 +345,14 @@ test("guards stale socket callbacks and cleans up promptly on pause, grant switc
       accepted: true,
     });
 
+    // Unpause starts its own config refresh. The socket can open before
+    // the heartbeat finishes and schedules that refresh's command poll.
+    // Drain it so it cannot satisfy the reload assertion below.
+    await expect
+      .poll(() => mock.callsTo("commands/next").length)
+      .toBeGreaterThan(pollsWhilePaused);
+    await waitForIdleRunner(harness);
+
     // Switching grants replaces the socket, resets revision, and ignores late
     // events from the old grant's socket.
     const conn2 = mock.doorbell.connections[0]!;
