@@ -3019,11 +3019,20 @@ export function compactPageBundle(limits: {
     };
     const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
-    for (const anchor of [
-      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].slice(0, 2_000)) {
+    let candidates = 0;
+    for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
+      "a[href]",
+    )) {
+      if (anchor.closest(SITE_CHROME)) continue;
       const candidate = orderLinkCandidate(anchor, here);
       if (!candidate) continue;
+      // Menus must not hide a later contradictory card. If the actual
+      // candidates exceed our scan budget, preserve list shape only.
+      if (++candidates > 2_000)
+        return pairOrderCards(byRow, ambiguous).map((pair) => ({
+          ...pair,
+          conflictingDetail: true,
+        }));
       const { url, sibling, label } = candidate;
       const isDetailPath = isOrderDetailUrl(url);
       // A shared store's numeric routing key can differ from the printed
@@ -3110,10 +3119,9 @@ export function compactPageBundle(limits: {
           !ambiguous.has(card)
         ) {
           const entry = byRow.get(card) ?? { orderId: pathId, links: [] };
-          if (
-            entry.orderId.toUpperCase() === pathId.toUpperCase() &&
-            !entry.links.some((link) => link.href === url.href)
-          ) {
+          if (entry.orderId.toUpperCase() !== pathId.toUpperCase()) {
+            ambiguous.add(card);
+          } else if (!entry.links.some((link) => link.href === url.href)) {
             entry.links.push({ href: url.href, strong: true });
             byRow.set(card, entry);
           }
