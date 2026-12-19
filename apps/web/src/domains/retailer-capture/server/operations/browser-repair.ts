@@ -3576,21 +3576,36 @@ export async function saveBrowserRepairProposal(
   }
   await validateParcelLines(db, parcelLines);
   for (const finding of input.proposal.findings) {
-    if (finding.sourceUrl) {
-      const parsed = parseVerifiedBrowserUrl(finding.sourceUrl);
+    if (finding.sourceUrl && !allowedSource(finding.sourceUrl)) {
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Finding ${finding.id} references a sourceUrl outside this Purchase's approved origins.`,
+      );
+    }
+    // A summary can combine distant rows. Keep the finding, but only
+    // present a contiguous excerpt from its own page as a quotation.
+    const quote = finding.evidenceQuote;
+    if (quote !== undefined) {
+      const source =
+        finding.sourceUrl &&
+        parseVerifiedBrowserUrl(finding.sourceUrl)?.toString();
       if (
-        !parsed ||
-        !isOriginAllowedForRun(
-          parsed.hostname,
-          loaded.input.allowedOrigins,
-          settings,
+        !quote ||
+        !source ||
+        !observedEvidence.observations.some(
+          (page) =>
+            !page.challenge.detected &&
+            page.finalUrl === source &&
+            (page.text.includes(quote) ||
+              page.title.includes(quote) ||
+              page.tables.some((table) =>
+                table.rows.some((row) =>
+                  row.some((cell) => cell.includes(quote)),
+                ),
+              )),
         )
-      ) {
-        throw createAppError(
-          "OPERATION_KIND_UNSUPPORTED",
-          `Finding ${finding.id} references a sourceUrl outside this Purchase's approved origins.`,
-        );
-      }
+      )
+        delete finding.evidenceQuote;
     }
   }
 
