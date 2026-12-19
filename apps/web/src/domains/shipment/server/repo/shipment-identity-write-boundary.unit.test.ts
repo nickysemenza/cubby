@@ -2,6 +2,7 @@ import { globSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -27,6 +28,7 @@ const WEB_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../../..",
 );
+const REPO_ROOT = resolve(WEB_ROOT, "../..");
 
 /**
  * The single owning runtime module allowed to execute direct `"Shipment"`
@@ -52,7 +54,8 @@ type AuditedGenericCallSite = {
   maxCount: number;
   requiresShipmentInsertGuard?: boolean;
   requiresShipmentRowGuard?: boolean;
-  requiresNonIdentityRawSqlSet?: boolean;
+  /** Strict allowlist for the raw SQL SET clause on non-identity UPDATE sites. */
+  allowedRawSqlSetPattern?: RegExp;
 };
 
 const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
@@ -62,7 +65,8 @@ const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
     kind: "raw_sql_mutation",
     excerptIncludes: 'UPDATE "Shipment" target SET',
     maxCount: 1,
-    requiresNonIdentityRawSqlSet: true,
+    allowedRawSqlSetPattern:
+      /^\s*"resolvedSellerVendorId"\s*=\s*[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?\s*$/u,
   },
   {
     file: "src/server/generic/shortcode/repo/shortcode-utils.ts",
@@ -93,6 +97,7 @@ const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
     kind: "raw_sql_mutation",
     excerptIncludes: 'UPDATE "Shipment" SET',
     maxCount: 1,
+    allowedRawSqlSetPattern: /^\s*"emoji"\s*=\s*__EXPR__\s*$/u,
   },
   {
     file: "src/server/generic/removal/repo/entity.ts",
@@ -178,12 +183,12 @@ const OBSERVATION_TABLE_TARGET = `(?:${SCHEMA_PREFIX}(?:"ShipmentObservation"|Sh
 const ALIAS_CLAUSE = `(?:\\s+(?:AS\\s+)?(?:${QUOTED_IDENT}|${UNQUOTED_IDENT}))?`;
 
 const RAW_SQL_SHIPMENT_MUTATION_RE = new RegExp(
-  `\\b(?:INSERT\\s+INTO\\s+${SHIPMENT_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${SHIPMENT_TABLE_TARGET}${ALIAS_CLAUSE}\\s+SET\\b|DELETE\\s+FROM(?:\\s+ONLY)?\\s+${SHIPMENT_TABLE_TARGET}(?=\\s|$|;))`,
+  `\\b(?:INSERT\\s+INTO\\s+${SHIPMENT_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${SHIPMENT_TABLE_TARGET}${ALIAS_CLAUSE}\\s+SET\\b|DELETE\\s+FROM(?:\\s+ONLY)?\\s+${SHIPMENT_TABLE_TARGET}(?=\\s|$|;)|MERGE\\s+INTO(?:\\s+ONLY)?\\s+${SHIPMENT_TABLE_TARGET}(?=\\s|$|;))`,
   "iu",
 );
 
 const RAW_SQL_OBSERVATION_MUTATION_RE = new RegExp(
-  `\\b(?:INSERT\\s+INTO\\s+${OBSERVATION_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${OBSERVATION_TABLE_TARGET}${ALIAS_CLAUSE}\\s+SET\\b|DELETE\\s+FROM(?:\\s+ONLY)?\\s+${OBSERVATION_TABLE_TARGET}(?=\\s|$|;))`,
+  `\\b(?:INSERT\\s+INTO\\s+${OBSERVATION_TABLE_TARGET}(?=\\s|\\(|$|;)|UPDATE(?:\\s+ONLY)?\\s+${OBSERVATION_TABLE_TARGET}${ALIAS_CLAUSE}\\s+SET\\b|DELETE\\s+FROM(?:\\s+ONLY)?\\s+${OBSERVATION_TABLE_TARGET}(?=\\s|$|;)|MERGE\\s+INTO(?:\\s+ONLY)?\\s+${OBSERVATION_TABLE_TARGET}(?=\\s|$|;))`,
   "iu",
 );
 
@@ -191,7 +196,7 @@ const LEGACY_SHIPMENT_SQL_FUNCTION_RE =
   /\bshipment_(?:event_day|carrier_key|tracking_key|tracking_refs|identity_window|identity_candidates|identity_lock|identity_check|tracking_key_sync_trigger)\s*\(/u;
 
 const RAW_SQL_SHIPMENT_IDENTITY_COL_RE =
-  /(?:"(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)"|\b(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)\b)\s*=/iu;
+  /(?:(?:"(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)"|\b(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)\b)\s*=|\([^)]*(?:"(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)"|\b(?:carrierId|trackingNumber|extraTrackingNumbers|deletedAt)\b)[^)]*\)\s*=)/iu;
 
 type AstNode = Record<string, unknown> & {
   type?: string;
@@ -206,6 +211,7 @@ type Scope = {
   aliases: Map<string, Set<{ scope: Scope; name: string }>>;
   constStrings: Map<string, string>;
   constObjects: Map<string, AstNode>;
+  recordEmojiFieldBindings: Set<string>;
   shipmentTypedBindings: Set<string>;
   tableEntryAliases: Set<string>;
 };
@@ -219,6 +225,7 @@ type BoundaryViolation = {
   callsShipmentInsertGuard: boolean;
   callsShipmentRowGuard: boolean;
   rawSqlTouchesIdentityColumn: boolean;
+  rawSqlSetClause: string | null;
   excerpt: string;
 };
 
@@ -337,6 +344,7 @@ function createScope(parent: Scope | null): Scope {
     aliases: new Map(),
     constStrings: new Map(),
     constObjects: new Map(),
+    recordEmojiFieldBindings: new Set(),
     shipmentTypedBindings: new Set(),
     tableEntryAliases: new Set(),
   };
@@ -693,6 +701,81 @@ function markMutatedBindings(
       }
     }
   }
+}
+
+/**
+ * Record every `CallExpression` / `NewExpression` that receives a binding (or
+ * any expression containing it, e.g. `{ inner: patch }`) as an argument so
+ * `isStaticallyNonIdentityShipmentPatch` treats any patch passed to another
+ * function (such as `mutatePatch(patch)`) as potentially mutated / opaque.
+ */
+function collectObjectCallUses(
+  nodes: readonly AstNode[],
+  nodeScope: WeakMap<AstNode, Scope>,
+): WeakMap<Scope, Map<string, Set<AstNode>>> {
+  const uses = new WeakMap<Scope, Map<string, Set<AstNode>>>();
+  const addUse = (scope: Scope, name: string, callNode: AstNode): void => {
+    let byName = uses.get(scope);
+    if (!byName) {
+      byName = new Map();
+      uses.set(scope, byName);
+    }
+    let set = byName.get(name);
+    if (!set) {
+      set = new Set();
+      byName.set(name, set);
+    }
+    set.add(callNode);
+  };
+
+  for (const node of nodes) {
+    if (node.type !== "CallExpression" && node.type !== "NewExpression") {
+      continue;
+    }
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    for (const arg of args) {
+      const refs: AstNode[] = [];
+      collectAliasedIdentifiers(arg, refs);
+      for (const ref of refs) {
+        if (typeof ref.name !== "string") continue;
+        const scope = findDeclaringScope(nodeScope.get(ref), ref.name);
+        if (scope) addUse(scope, ref.name, node);
+      }
+    }
+  }
+  return uses;
+}
+
+function bindingEscapedToOtherCall(
+  startScope: Scope,
+  startName: string,
+  owningCallNode: AstNode | null,
+  uses: WeakMap<Scope, Map<string, Set<AstNode>>>,
+): boolean {
+  const visited = new WeakMap<Scope, Set<string>>();
+  const queue: { scope: Scope; name: string }[] = [
+    { scope: startScope, name: startName },
+  ];
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head]!;
+    let seen = visited.get(current.scope);
+    if (!seen) {
+      seen = new Set();
+      visited.set(current.scope, seen);
+    }
+    if (seen.has(current.name)) continue;
+    seen.add(current.name);
+    const calls = uses.get(current.scope)?.get(current.name);
+    if (calls) {
+      for (const callNode of calls) {
+        if (callNode !== owningCallNode) return true;
+      }
+    }
+    for (const neighbor of current.scope.aliases.get(current.name) ?? []) {
+      queue.push(neighbor);
+    }
+  }
+  return false;
 }
 
 const SHIPMENT_INSERT_PREPARE_EXPORTS = new Set(["prepareShipmentInsertGuard"]);
@@ -1111,6 +1194,7 @@ function auditShipmentIdentityFile(
         callsShipmentInsertGuard: false,
         callsShipmentRowGuard: false,
         rawSqlTouchesIdentityColumn: false,
+        rawSqlSetClause: null,
         excerpt: `expected at most ${site.maxCount} pinned call(s) in ${site.enclosingFunction}, found ${hits.length}`,
       });
     }
@@ -1128,12 +1212,14 @@ function auditShipmentIdentityFile(
         });
       }
       if (
-        site.requiresNonIdentityRawSqlSet &&
-        hit.rawSqlTouchesIdentityColumn
+        site.allowedRawSqlSetPattern &&
+        (hit.rawSqlTouchesIdentityColumn ||
+          hit.rawSqlSetClause === null ||
+          !site.allowedRawSqlSetPattern.test(hit.rawSqlSetClause))
       ) {
         violations.push({
           ...hit,
-          excerpt: `audited non-identity raw SQL site mutated a Shipment identity column in ${site.enclosingFunction}: ${hit.excerpt}`,
+          excerpt: `audited non-identity raw SQL site mutated disallowed column(s) in ${site.enclosingFunction}: ${hit.excerpt} (SET ${hit.rawSqlSetClause?.trim() ?? "<none>"})`,
         });
       }
       matched.add(hit);
@@ -1150,7 +1236,7 @@ function findDirectShipmentIdentityMutationViolations(
   source: string,
 ): BoundaryViolation[] {
   if (
-    !/\bshipment\b|\bshipmentObservation\b|"Shipment"|"ShipmentObservation"|SHORTCODE_TABLE|schema\s*\[|\b(?:INSERT\s+INTO|UPDATE\b|DELETE\s+FROM)\b/iu.test(
+    !/\bshipment\b|\bshipmentObservation\b|"Shipment"|"ShipmentObservation"|SHORTCODE_TABLE|schema\s*\[|import\s+\*\s+as\b|\b(?:INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|MERGE\s+INTO)\b/iu.test(
       source,
     )
   ) {
@@ -1160,6 +1246,7 @@ function findDirectShipmentIdentityMutationViolations(
   const { program } = parseSync(relPath, source);
   const { nodes, parentMap, nodeScope } = buildScopeTree(program);
   markMutatedBindings(nodes, nodeScope);
+  const objectCallUses = collectObjectCallUses(nodes, nodeScope);
   const guardBindings = collectVerifiedShipmentGuardBindings(nodes, nodeScope);
 
   const staticStringValue = (raw: unknown): string | null => {
@@ -1246,6 +1333,25 @@ function findDirectShipmentIdentityMutationViolations(
           scope.constObjects.set(id.name, initExpr);
           constChanged = true;
         }
+        if (
+          initExpr?.type === "MemberExpression" &&
+          staticPropertyName(initExpr.property, Boolean(initExpr.computed)) ===
+            "recordEmojiField"
+        ) {
+          const obj = unwrapExpression(initExpr.object);
+          const root =
+            obj?.type === "MemberExpression"
+              ? unwrapExpression(obj.object)
+              : null;
+          if (
+            root?.type === "Identifier" &&
+            root.name === "entityKernelFacts" &&
+            !scope.recordEmojiFieldBindings.has(id.name)
+          ) {
+            scope.recordEmojiFieldBindings.add(id.name);
+            constChanged = true;
+          }
+        }
       }
     }
   };
@@ -1255,6 +1361,10 @@ function findDirectShipmentIdentityMutationViolations(
   const observationTableAliases = new Set<string>(["shipmentObservation"]);
   const schemaNamespaceAliases = new Set<string>(["schema"]);
   const tableMapAliases = new Set<string>(["SHORTCODE_TABLE"]);
+  const drizzleMethodAliases = new Map<
+    string,
+    "insert" | "update" | "delete"
+  >();
   const helperAliases = new Map<string, string>();
   for (const name of ALL_TRACKED_HELPER_NAMES) {
     helperAliases.set(name, name);
@@ -1334,6 +1444,21 @@ function findDirectShipmentIdentityMutationViolations(
   const isShipmentTableEntryExpr = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
     if (!expr) return false;
+    if (expr.type === "ConditionalExpression") {
+      return (
+        isShipmentTableEntryExpr(expr.consequent) ||
+        isShipmentTableEntryExpr(expr.alternate)
+      );
+    }
+    if (expr.type === "LogicalExpression") {
+      return (
+        isShipmentTableEntryExpr(expr.left) ||
+        isShipmentTableEntryExpr(expr.right)
+      );
+    }
+    if (expr.type === "SequenceExpression" && Array.isArray(expr.expressions)) {
+      return expr.expressions.some((sub) => isShipmentTableEntryExpr(sub));
+    }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       return hasScopedTableEntryAlias(expr);
     }
@@ -1357,6 +1482,20 @@ function findDirectShipmentIdentityMutationViolations(
   const isObservationTableExpr = (raw: unknown): boolean => {
     const expr = unwrapExpression(raw);
     if (!expr) return false;
+    if (expr.type === "ConditionalExpression") {
+      return (
+        isObservationTableExpr(expr.consequent) ||
+        isObservationTableExpr(expr.alternate)
+      );
+    }
+    if (expr.type === "LogicalExpression") {
+      return (
+        isObservationTableExpr(expr.left) || isObservationTableExpr(expr.right)
+      );
+    }
+    if (expr.type === "SequenceExpression" && Array.isArray(expr.expressions)) {
+      return expr.expressions.some((sub) => isObservationTableExpr(sub));
+    }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       return observationTableAliases.has(expr.name);
     }
@@ -1383,6 +1522,18 @@ function findDirectShipmentIdentityMutationViolations(
     if (isShipmentTableEntryExpr(raw)) return true;
     const expr = unwrapExpression(raw);
     if (!expr) return false;
+    if (expr.type === "ConditionalExpression") {
+      return (
+        isShipmentTableExpr(expr.consequent) ||
+        isShipmentTableExpr(expr.alternate)
+      );
+    }
+    if (expr.type === "LogicalExpression") {
+      return isShipmentTableExpr(expr.left) || isShipmentTableExpr(expr.right);
+    }
+    if (expr.type === "SequenceExpression" && Array.isArray(expr.expressions)) {
+      return expr.expressions.some((sub) => isShipmentTableExpr(sub));
+    }
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       return shipmentTableAliases.has(expr.name);
     }
@@ -1409,6 +1560,32 @@ function findDirectShipmentIdentityMutationViolations(
       }
     }
     return false;
+  };
+
+  const resolveDrizzleMethodKind = (
+    raw: unknown,
+  ): "insert" | "update" | "delete" | null => {
+    const expr = unwrapExpression(raw);
+    if (!expr) return null;
+    if (expr.type === "Identifier" && typeof expr.name === "string") {
+      return drizzleMethodAliases.get(expr.name) ?? null;
+    }
+    if (expr.type === "MemberExpression") {
+      const prop = staticPropertyName(expr.property, Boolean(expr.computed));
+      if (prop === "insert" || prop === "update" || prop === "delete") {
+        return prop;
+      }
+    }
+    if (expr.type === "CallExpression") {
+      const callee = unwrapExpression(expr.callee);
+      if (
+        callee?.type === "MemberExpression" &&
+        staticPropertyName(callee.property, Boolean(callee.computed)) === "bind"
+      ) {
+        return resolveDrizzleMethodKind(callee.object);
+      }
+    }
+    return null;
   };
 
   const resolveTargetTable = (
@@ -1459,6 +1636,18 @@ function findDirectShipmentIdentityMutationViolations(
     if (isObservationTableExpr(raw)) return true;
     const expr = unwrapExpression(raw);
     if (!expr) return false;
+    if (expr.type === "ConditionalExpression") {
+      return (
+        isObservationSqlTokenExpr(expr.consequent) ||
+        isObservationSqlTokenExpr(expr.alternate)
+      );
+    }
+    if (expr.type === "LogicalExpression") {
+      return (
+        isObservationSqlTokenExpr(expr.left) ||
+        isObservationSqlTokenExpr(expr.right)
+      );
+    }
     if (
       expr.type === "Identifier" &&
       typeof expr.name === "string" &&
@@ -1510,6 +1699,17 @@ function findDirectShipmentIdentityMutationViolations(
     if (isShipmentTableExpr(raw)) return true;
     const expr = unwrapExpression(raw);
     if (!expr) return false;
+    if (expr.type === "ConditionalExpression") {
+      return (
+        isShipmentSqlTokenExpr(expr.consequent) ||
+        isShipmentSqlTokenExpr(expr.alternate)
+      );
+    }
+    if (expr.type === "LogicalExpression") {
+      return (
+        isShipmentSqlTokenExpr(expr.left) || isShipmentSqlTokenExpr(expr.right)
+      );
+    }
     if (
       expr.type === "Identifier" &&
       typeof expr.name === "string" &&
@@ -1555,6 +1755,36 @@ function findDirectShipmentIdentityMutationViolations(
       );
     }
     return false;
+  };
+
+  const renderSqlIdentifierCall = (expr: AstNode): string | null => {
+    const callee = unwrapExpression(expr.callee);
+    const args = Array.isArray(expr.arguments) ? expr.arguments : [];
+    if (
+      callee?.type !== "MemberExpression" ||
+      staticPropertyName(callee.property, Boolean(callee.computed)) !==
+        "identifier" ||
+      args.length !== 1
+    ) {
+      return null;
+    }
+    const argExpr = unwrapExpression(args[0]);
+    const staticIdent = staticStringValue(argExpr);
+    if (staticIdent !== null) return `"${staticIdent}"`;
+    if (argExpr?.type === "Identifier" && typeof argExpr.name === "string") {
+      const declaring = findDeclaringScope(
+        nodeScope.get(argExpr),
+        argExpr.name,
+      );
+      if (
+        declaring &&
+        !declaring.mutated.has(argExpr.name) &&
+        declaring.recordEmojiFieldBindings.has(argExpr.name)
+      ) {
+        return '"emoji"';
+      }
+    }
+    return "__EXPR__";
   };
 
   const renderSqlExpr = (raw: unknown): string => {
@@ -1645,6 +1875,8 @@ function findDirectShipmentIdentityMutationViolations(
       return staticStringValue(expr) ?? "__EXPR__";
     }
     if (expr.type === "CallExpression") {
+      const renderedIdent = renderSqlIdentifierCall(expr);
+      if (renderedIdent !== null) return renderedIdent;
       const args = Array.isArray(expr.arguments) ? expr.arguments : [];
       if (args.length === 1) return renderSqlExpr(args[0]);
     }
@@ -1653,15 +1885,29 @@ function findDirectShipmentIdentityMutationViolations(
 
   /**
    * Returns `true` ONLY when `raw` resolves (in its lexical scope) to an
-   * unmutated object literal with NO spreads and NO keys in
+   * unmutated object literal that never escapes to any call other than
+   * `owningCallNode`, with NO spreads and NO keys in
    * `carrierId | trackingNumber | extraTrackingNumbers | deletedAt`.
    */
-  const isStaticallyNonIdentityShipmentPatch = (raw: unknown): boolean => {
+  const isStaticallyNonIdentityShipmentPatch = (
+    raw: unknown,
+    owningCallNode: AstNode | null,
+  ): boolean => {
     let expr = unwrapExpression(raw);
     if (!expr) return false;
     if (expr.type === "Identifier" && typeof expr.name === "string") {
       const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
       if (!declaring || declaring.mutated.has(expr.name)) return false;
+      if (
+        bindingEscapedToOtherCall(
+          declaring,
+          expr.name,
+          owningCallNode,
+          objectCallUses,
+        )
+      ) {
+        return false;
+      }
       const obj = declaring.constObjects.get(expr.name);
       if (!obj) return false;
       expr = obj;
@@ -1696,7 +1942,7 @@ function findDirectShipmentIdentityMutationViolations(
         if (!local) continue;
         if (
           spec.type === "ImportNamespaceSpecifier" &&
-          /(?:\/db\/schema|\/db\/tables\/|\/db\/retained-tables|drizzle-schema)/u.test(
+          /(?:\/db\/schema|\/db\/tables\/|\/db\/retained-tables|drizzle-schema|\/schema(?:\.ts)?$|\/shipments(?:\.ts)?$)/u.test(
             importSource,
           )
         ) {
@@ -1821,6 +2067,11 @@ function findDirectShipmentIdentityMutationViolations(
       helperAliases.set(name, helperKind);
       updated = true;
     }
+    const drizzleMethodKind = resolveDrizzleMethodKind(rhs);
+    if (drizzleMethodKind && !drizzleMethodAliases.has(name)) {
+      drizzleMethodAliases.set(name, drizzleMethodKind);
+      updated = true;
+    }
     if (isObservationSqlTokenExpr(rhs)) {
       updated ||= addAlias(observationSqlTokenAliases, name);
     } else if (isShipmentSqlTokenExpr(rhs)) {
@@ -1912,6 +2163,15 @@ function findDirectShipmentIdentityMutationViolations(
           helperAliases.set(localName, keyName);
           updated = true;
         }
+      } else if (
+        keyName === "insert" ||
+        keyName === "update" ||
+        keyName === "delete"
+      ) {
+        if (!drizzleMethodAliases.has(localName)) {
+          drizzleMethodAliases.set(localName, keyName);
+          updated = true;
+        }
       }
       if (
         initObjName !== null &&
@@ -2001,7 +2261,9 @@ function findDirectShipmentIdentityMutationViolations(
   };
   propagateLocalAliases();
 
-  const chainedSetArgForUpdate = (updateCall: AstNode): unknown => {
+  const chainedSetCallForUpdate = (
+    updateCall: AstNode,
+  ): { setArg: unknown; setCall: AstNode } | null => {
     let current: AstNode = updateCall;
     let parent = parentMap.get(current) ?? null;
     while (
@@ -2022,10 +2284,10 @@ function findDirectShipmentIdentityMutationViolations(
       const grand = parentMap.get(parent) ?? null;
       if (grand?.type === "CallExpression" && grand.callee === parent) {
         const setArgs = Array.isArray(grand.arguments) ? grand.arguments : [];
-        return setArgs[0];
+        return { setArg: setArgs[0], setCall: grand };
       }
     }
-    return undefined;
+    return null;
   };
 
   // Pass 3: detect direct Drizzle mutations, table helpers, and raw/interpolated/concatenated SQL DML.
@@ -2164,6 +2426,7 @@ function findDirectShipmentIdentityMutationViolations(
     target: BoundaryViolation["target"],
     excerpt: string,
     rawSqlTouchesIdentityColumn = false,
+    rawSqlSetClause: string | null = null,
   ): void => {
     const fnNode = enclosingFunctionNodeOf(node);
     violations.push({
@@ -2175,6 +2438,7 @@ function findDirectShipmentIdentityMutationViolations(
       callsShipmentInsertGuard: functionCallsShipmentInsertGuard(fnNode),
       callsShipmentRowGuard: functionCallsShipmentRowGuard(fnNode),
       rawSqlTouchesIdentityColumn,
+      rawSqlSetClause,
       excerpt,
     });
   };
@@ -2217,7 +2481,7 @@ function findDirectShipmentIdentityMutationViolations(
         target === "shipmentObservation" ||
         (target === "shipment" &&
           (args[2] === undefined ||
-            !isStaticallyNonIdentityShipmentPatch(args[2])))
+            !isStaticallyNonIdentityShipmentPatch(args[2], node)))
       ) {
         pushViolation(node, "table_helper_mutation", target, excerptFor(node));
         return;
@@ -2238,7 +2502,7 @@ function findDirectShipmentIdentityMutationViolations(
         target === "shipmentObservation" ||
         (target === "shipment" &&
           (args[4] === undefined ||
-            !isStaticallyNonIdentityShipmentPatch(args[4])))
+            !isStaticallyNonIdentityShipmentPatch(args[4], node)))
       ) {
         pushViolation(node, "table_helper_mutation", target, excerptFor(node));
         return;
@@ -2262,47 +2526,61 @@ function findDirectShipmentIdentityMutationViolations(
     }
   };
 
+  const inspectDrizzleMutationCall = (
+    node: AstNode,
+    method: "insert" | "update" | "delete",
+    tableArg: unknown,
+  ): void => {
+    const target = resolveTargetTable(tableArg);
+    if (!target) return;
+    const argExcerpt = isAstNode(tableArg) ? excerptFor(tableArg) : "";
+    if (method === "insert" || method === "delete") {
+      pushViolation(
+        node,
+        "drizzle_mutation",
+        target,
+        `.${method}(${argExcerpt})`,
+      );
+      return;
+    }
+    if (target === "shipmentObservation") {
+      pushViolation(node, "drizzle_mutation", target, `.update(${argExcerpt})`);
+      return;
+    }
+    const chainedSet = chainedSetCallForUpdate(node);
+    if (
+      !chainedSet ||
+      chainedSet.setArg === undefined ||
+      !isStaticallyNonIdentityShipmentPatch(
+        chainedSet.setArg,
+        chainedSet.setCall,
+      )
+    ) {
+      pushViolation(node, "drizzle_mutation", target, `.update(${argExcerpt})`);
+    }
+  };
+
   const inspectCallExpression = (node: AstNode): void => {
     const callee = unwrapExpression(node.callee);
     const args = Array.isArray(node.arguments) ? node.arguments : [];
-    if (callee?.type === "MemberExpression") {
-      const method = staticPropertyName(
+    const directMethod = resolveDrizzleMethodKind(callee);
+    if (directMethod && args.length >= 1) {
+      inspectDrizzleMutationCall(node, directMethod, args[0]);
+    } else if (callee?.type === "MemberExpression") {
+      const invokeProp = staticPropertyName(
         callee.property,
         Boolean(callee.computed),
       );
-      if ((method === "insert" || method === "delete") && args.length >= 1) {
-        const target = resolveTargetTable(args[0]);
-        if (target) {
-          pushViolation(
-            node,
-            "drizzle_mutation",
-            target,
-            `.${method}(${excerptFor(args[0] as AstNode)})`,
-          );
-        }
-      } else if (method === "update" && args.length >= 1) {
-        const target = resolveTargetTable(args[0]);
-        if (target === "shipmentObservation") {
-          pushViolation(
-            node,
-            "drizzle_mutation",
-            target,
-            `.update(${excerptFor(args[0] as AstNode)})`,
-          );
-        } else if (target === "shipment") {
-          const setArg = chainedSetArgForUpdate(node);
-          if (
-            setArg === undefined ||
-            !isStaticallyNonIdentityShipmentPatch(setArg)
-          ) {
-            pushViolation(
-              node,
-              "drizzle_mutation",
-              target,
-              `.update(${excerptFor(args[0] as AstNode)})`,
-            );
-          }
-        }
+      const receiverMethod = resolveDrizzleMethodKind(callee.object);
+      if (receiverMethod && invokeProp === "call" && args.length >= 2) {
+        inspectDrizzleMutationCall(node, receiverMethod, args[1]);
+      } else if (receiverMethod && invokeProp === "apply" && args.length >= 2) {
+        const argList = unwrapExpression(args[1]);
+        const firstApplyArg =
+          argList?.type === "ArrayExpression" && Array.isArray(argList.elements)
+            ? argList.elements[0]
+            : args[1];
+        inspectDrizzleMutationCall(node, receiverMethod, firstApplyArg);
       }
     }
     inspectTableHelperCall(node, callee, args);
@@ -2318,15 +2596,21 @@ function findDirectShipmentIdentityMutationViolations(
         "shipmentObservation",
         obsMatch[0].replaceAll(/\s+/gu, " ").trim(),
         true,
+        null,
       );
     }
     const shipMatch = RAW_SQL_SHIPMENT_MUTATION_RE.exec(cleaned);
     if (shipMatch) {
-      const tailAfterSet = cleaned.slice(shipMatch.index + shipMatch[0].length);
-      const setClause =
-        tailAfterSet.split(/\b(?:FROM|WHERE|RETURNING)\b/iu)[0] ?? "";
+      const isUpdate = /^UPDATE\b/iu.test(shipMatch[0]);
+      const tailAfterSet = isUpdate
+        ? cleaned.slice(shipMatch.index + shipMatch[0].length)
+        : "";
+      const setClause = isUpdate
+        ? (tailAfterSet.split(/\b(?:FROM|WHERE|RETURNING)\b/iu)[0] ?? "")
+        : null;
       const touchesIdentity =
-        !/^UPDATE\b/iu.test(shipMatch[0]) ||
+        !isUpdate ||
+        setClause === null ||
         RAW_SQL_SHIPMENT_IDENTITY_COL_RE.test(setClause);
       pushViolation(
         node,
@@ -2334,6 +2618,7 @@ function findDirectShipmentIdentityMutationViolations(
         "shipment",
         shipMatch[0].replaceAll(/\s+/gu, " ").trim(),
         touchesIdentity,
+        setClause,
       );
     }
   };
@@ -2375,7 +2660,17 @@ function findDirectShipmentIdentityMutationViolations(
 }
 
 describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary', () => {
-  it('forbids direct "Shipment" inserts/deletes/identity-column updates, ALL "ShipmentObservation" DML, and legacy shipment_* SQL calls across src/ and tooling/', () => {
+  it('forbids direct "Shipment" inserts/deletes/identity-column updates, ALL "ShipmentObservation" DML, and legacy shipment_* SQL calls across apps/, packages/, and tools/', () => {
+    // Guarantee `entity-emoji.ts` cannot target any Shipment identity column via `recordEmojiField`.
+    const shipmentEmojiField = entityKernelFacts.shipment.recordEmojiField;
+    expect(shipmentEmojiField === null || shipmentEmojiField === "emoji").toBe(
+      true,
+    );
+    expect(
+      shipmentEmojiField !== null &&
+        SHIPMENT_IDENTITY_COLUMNS.has(shipmentEmojiField),
+    ).toBe(false);
+
     const files = globSync("{src,tooling}/**/*.{ts,tsx}", { cwd: WEB_ROOT })
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
@@ -2408,38 +2703,72 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
     }
 
     const violations: BoundaryViolation[] = [];
-    const legacySqlFunctionCalls: string[] = [];
-
     for (const relPath of files) {
       const source = readFileSync(join(WEB_ROOT, relPath), "utf8");
       violations.push(...auditShipmentIdentityFile(relPath, source));
+    }
 
-      // Verify zero runtime calls to legacy shipment_* SQL functions (ignoring JSDoc/comments).
-      if (LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(source)) {
-        const { program } = parseSync(relPath, source);
-        const { nodes } = buildScopeTree(program);
-        for (const node of nodes) {
-          if (node.type === "TemplateElement") {
-            const val = node.value as
-              | { cooked?: string; raw?: string }
-              | undefined;
-            const text = val?.cooked ?? val?.raw ?? "";
-            if (LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(stripSqlComments(text))) {
-              legacySqlFunctionCalls.push(
-                `${relPath}:${lineNumberAt(source, node.start ?? 0)}`,
-              );
-            }
-          } else if (
-            node.type === "Literal" &&
-            typeof node.value === "string"
+    // Verify zero runtime calls to legacy shipment_* SQL functions across
+    // apps/, packages/, and tools/ (excluding migrations & shipment-identity-ddl.ts).
+    const repoSqlScanFiles = globSync(
+      "{apps,packages,tools}/**/*.{ts,tsx,mts,cts,js,mjs,cjs,sql}",
+      {
+        cwd: REPO_ROOT,
+        exclude: [
+          "**/node_modules/**",
+          "**/.next/**",
+          "**/dist/**",
+          "**/build/**",
+          "**/.build/**",
+          "**/coverage/**",
+          "**/target/**",
+          "apps/web/drizzle/**",
+        ],
+      },
+    )
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter(
+        (file) =>
+          file !== "apps/web/tooling/db-ddl/shipment-identity-ddl.ts" &&
+          !/\.(?:test|spec|fixtures|live-eval)\.[cm]?[jt]sx?$/u.test(file) &&
+          !file.endsWith(".d.ts") &&
+          !file.startsWith("apps/web/src/server/testing/") &&
+          !file.startsWith("apps/web/tooling/test/"),
+      )
+      .sort();
+    expect(repoSqlScanFiles.length).toBeGreaterThan(files.length);
+
+    const legacySqlFunctionCalls: string[] = [];
+    for (const relPath of repoSqlScanFiles) {
+      const source = readFileSync(join(REPO_ROOT, relPath), "utf8");
+      if (!LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(source)) continue;
+      if (relPath.endsWith(".sql")) {
+        const cleaned = stripSqlComments(source);
+        if (LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(cleaned)) {
+          legacySqlFunctionCalls.push(`${relPath}:1`);
+        }
+        continue;
+      }
+      const { program } = parseSync(relPath, source);
+      const { nodes } = buildScopeTree(program);
+      for (const node of nodes) {
+        if (node.type === "TemplateElement") {
+          const val = node.value as
+            | { cooked?: string; raw?: string }
+            | undefined;
+          const text = val?.cooked ?? val?.raw ?? "";
+          if (LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(stripSqlComments(text))) {
+            legacySqlFunctionCalls.push(
+              `${relPath}:${lineNumberAt(source, node.start ?? 0)}`,
+            );
+          }
+        } else if (node.type === "Literal" && typeof node.value === "string") {
+          if (
+            LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(stripSqlComments(node.value))
           ) {
-            if (
-              LEGACY_SHIPMENT_SQL_FUNCTION_RE.test(stripSqlComments(node.value))
-            ) {
-              legacySqlFunctionCalls.push(
-                `${relPath}:${lineNumberAt(source, node.start ?? 0)}`,
-              );
-            }
+            legacySqlFunctionCalls.push(
+              `${relPath}:${lineNumberAt(source, node.start ?? 0)}`,
+            );
           }
         }
       }
@@ -2452,7 +2781,7 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       ),
     ).toEqual([]);
     expect(legacySqlFunctionCalls).toEqual([]);
-  });
+  }, 15_000);
 
   it("rejects commented-out, removed, or shadowed guards at pinned generic and audited call sites", () => {
     const shortcodeFile =
@@ -2549,10 +2878,64 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
         file: vendorFile,
         enclosingFunction: "refreshShipmentSellers",
         excerpt: expect.stringContaining(
-          "audited non-identity raw SQL site mutated a Shipment identity column",
+          "audited non-identity raw SQL site mutated disallowed column(s)",
         ),
       }),
     ]);
+
+    // PostgreSQL tuple-assignment SET on shipment-vendor.ts MUST also fail.
+    const tupleVendorSql = `
+      export async function refreshShipmentSellers(tx) {
+        await tx.execute(sql\`UPDATE "Shipment" target SET ("trackingNumber", "deletedAt") = (NULL, NULL) FROM computed c WHERE target.id = c.id\`);
+      }
+    `;
+    expect(auditShipmentIdentityFile(vendorFile, tupleVendorSql)).toEqual([
+      expect.objectContaining({
+        file: vendorFile,
+        enclosingFunction: "refreshShipmentSellers",
+        excerpt: expect.stringContaining(
+          "audited non-identity raw SQL site mutated disallowed column(s)",
+        ),
+      }),
+    ]);
+
+    // Audited entity-emoji.ts site allows ONLY `SET ${sql.identifier(field)} = ${value}` (from `entityKernelFacts[...].recordEmojiField`).
+    const emojiFile = "src/server/entity-kernel/repo/entity-emoji.ts";
+    const safeEmojiSql = `
+      export async function writeRecordEmoji(db, actor, entity, id, value) {
+        const field = entityKernelFacts[entity].recordEmojiField;
+        const table = SHORTCODE_TABLE[entity];
+        await db.execute(sql\`UPDATE \${table} SET \${sql.identifier(field)} = \${value} WHERE \${table.id} = \${id}\`);
+      }
+    `;
+    expect(auditShipmentIdentityFile(emojiFile, safeEmojiSql)).toEqual([]);
+
+    for (const unsafeEmojiSql of [
+      `export async function writeRecordEmoji(db, actor, entity, id, value) {
+        const table = SHORTCODE_TABLE[entity];
+        await db.execute(sql\`UPDATE \${table} SET "trackingNumber" = \${value} WHERE \${table.id} = \${id}\`);
+      }`,
+      `export async function writeRecordEmoji(db, actor, entity, id, value) {
+        const table = SHORTCODE_TABLE[entity];
+        await db.execute(sql\`UPDATE \${table} SET \${sql.identifier("trackingNumber")} = \${value} WHERE \${table.id} = \${id}\`);
+      }`,
+      `export async function writeRecordEmoji(db, actor, entity, id, value) {
+        let field = entityKernelFacts[entity].recordEmojiField;
+        field = "trackingNumber";
+        const table = SHORTCODE_TABLE[entity];
+        await db.execute(sql\`UPDATE \${table} SET \${sql.identifier(field)} = \${value} WHERE \${table.id} = \${id}\`);
+      }`,
+    ]) {
+      expect(auditShipmentIdentityFile(emojiFile, unsafeEmojiSql)).toEqual([
+        expect.objectContaining({
+          file: emojiFile,
+          enclosingFunction: "writeRecordEmoji",
+          excerpt: expect.stringContaining(
+            "audited non-identity raw SQL site mutated disallowed column(s)",
+          ),
+        }),
+      ]);
+    }
 
     // Delegated per-function guard verification catches removing prepare OR finalize in removeRows / finalizeMerge.
     expect(
@@ -2611,19 +2994,33 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       `function a() { const patch = { notes: "ok" }; return patch; }\nfunction b() { const patch = { trackingNumber: "1Z1" }; return tx.update(shipment).set(patch); }`,
       `const patch = { notes: "ok" };\nfunction b(patch: Record<string, unknown>) { return tx.update(shipment).set(patch); }`,
       `function a() { const key = "notes"; return key; }\nfunction b() { const key = "carrierId"; return tx.update(shipment).set({ [key]: id }); }`,
-      // Mutated patch & aliased patch mutation chains
+      // Mutated patch, aliased patch mutation chains, and external/local helper mutation
       `const patch: Record<string, unknown> = { notes: "ok" };\npatch.trackingNumber = "1Z1";\nawait tx.update(shipment).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nObject.assign(patch, { deletedAt: null });\nawait tx.update(shipment).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nReflect.set(patch, "carrierId", id);\nawait tx.update(shipment).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nconst alias = patch;\nalias.extraTrackingNumbers = [];\nawait tx.update(shipment).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nconst wrap = { inner: patch };\nwrap.inner.deletedAt = null;\nawait tx.update(shipment).set(patch);`,
-      // Aliased imports & computed schema / SHORTCODE_TABLE lookups
+      `const patch: Record<string, unknown> = { notes: "ok" };\nmutatePatch(patch);\nawait tx.update(shipment).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nmutatePatch({ box: patch });\nawait tx.update(shipment).set(patch);`,
+      // Aliased imports, conditional table aliases, and computed namespace / SHORTCODE_TABLE lookups
       `import { shipment as sh } from "~/server/db/schema";\nawait tx.insert(sh).values({ shortcode: "SHIP-1", name: "Pkg" });`,
       `const sh = shipment;\nawait tx.update(sh).set({ trackingNumber: "1Z2" });`,
       `const { shipment: sh } = schema;\nawait tx.update(sh).set({ carrierId });`,
+      `const target = cond ? shipment : vendor;\nawait tx.update(target).set({ trackingNumber: "1Z2" });`,
+      `await tx.update(cond ? shipment : vendor).set({ deletedAt: null });`,
+      `await tx.insert(cond ? shipmentObservation : vendor).values({});`,
       `const key = "shipment" as const;\nawait tx.update(schema[key]).set({ deletedAt: null });`,
       `function writeAny(k: string) { return tx.update(schema[k]).set({ notes: "x" }); }`,
+      `import * as dbTables from "~/server/db/schema";\nexport function writeNs(k: string) { return tx.update(dbTables[k]).set({ notes: "x" }); }`,
+      `import * as dbTables from "~/server/db/schema";\nexport function insertNs(k: string) { return tx.insert(dbTables[k]).values({}); }`,
       `function writeSc(entity: "shipment" | "vendor") { return tx.insert(SHORTCODE_TABLE[entity]).values({}); }`,
+      // Bound / detached / .call / .apply Drizzle methods
+      `const upd = tx.update.bind(tx);\nawait upd(shipment).set({ trackingNumber: "1Z9" });`,
+      `const ins = tx.insert.bind(tx);\nawait ins(shipment).values({ shortcode: "SHIP-1", name: "Pkg" });`,
+      `const del = tx.delete.bind(tx);\nawait del(shipmentObservation).where(eq(shipmentObservation.id, id));`,
+      `const { update: upd } = tx;\nawait upd(shipment).set({ deletedAt: null });`,
+      `await tx.update.call(tx, shipment).set({ carrierId: nextCarrierId });`,
+      `await tx.update.apply(tx, [shipment]).set({ deletedAt: null });`,
       // ALL ShipmentObservation DML (insert, update, delete, aliased)
       `await tx.insert(shipmentObservation).values({ shipmentId, sourceCaptureId, sourceKey: "k", sourcePackageId, occurrenceKey: "o", fingerprint: "f", event: {}, firstSeenAt: new Date(), lastSeenAt: new Date() });`,
       `await tx.update(shipmentObservation).set({ event: {} }).where(eq(shipmentObservation.id, id));`,
@@ -2638,10 +3035,13 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       `await insertWithShortcode(tx, "shipment", values);`,
       `await updateAndReturn(tx, shipment, { trackingNumber: "1Z1" }, eq(shipment.id, id));`,
       `await repointEdge(tx, "vendor", "Shipment.carrierId", { from: [a], to: b, liveOnly: true });`,
-      // Raw, interpolated, concatenated, schema-qualified, and nested-comment SQL bypasses
+      // Raw, interpolated, concatenated, schema-qualified, MERGE INTO, and nested-comment SQL bypasses
       `await tx.execute(sql\`INSERT INTO "Shipment" (id, shortcode, name) VALUES (gen_random_uuid(), 'SHIP-1', 'x')\`);`,
       `await tx.execute(sql\`UPDATE "Shipment" SET "trackingNumber" = '1Z1' WHERE id = $1\`);`,
+      `await tx.execute(sql\`UPDATE "Shipment" SET ("trackingNumber", "deletedAt") = (NULL, NULL) WHERE id = $1\`);`,
       `await tx.execute(sql\`DELETE FROM "Shipment" WHERE id = $1\`);`,
+      `await tx.execute(sql\`MERGE INTO "Shipment" s USING (SELECT 1) src ON false WHEN NOT MATCHED THEN INSERT (id) VALUES (gen_random_uuid())\`);`,
+      `await tx.execute(sql\`MERGE INTO /* nested /* comment */ */ public."ShipmentObservation" o USING (SELECT 1) src ON false WHEN MATCHED THEN DELETE\`);`,
       `await tx.execute(sql\`INSERT INTO "ShipmentObservation" ("shipmentId") VALUES ($1)\`);`,
       `await tx.execute(sql\`UPDATE "ShipmentObservation" SET "shipmentId" = $1\`);`,
       `await tx.execute(sql\`DELETE FROM "ShipmentObservation" WHERE id = $1\`);`,

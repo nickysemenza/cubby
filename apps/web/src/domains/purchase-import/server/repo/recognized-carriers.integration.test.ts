@@ -65,7 +65,9 @@ describe("applyRecognizedCarriers", () => {
           ctx.db,
           ids.map((id) => ({ id, carrierId: carrier.id })),
         ),
-      { statements: 10, parameters: 20 },
+      // Constant O(1) across the page (includes the app-owned coarse-lock,
+      // FOR NO KEY UPDATE capture, and ShipmentIdentityLock guard statements).
+      { statements: 11, parameters: 20 },
     );
 
     expect(applied).toBe(2);

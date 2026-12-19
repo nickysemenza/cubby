@@ -22,6 +22,7 @@ import {
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import {
+  assertMutatedIdsWithinCaptured,
   finalizeShipmentRowsWriteGuard,
   prepareShipmentRowsWriteGuard,
   shipmentPatchTouchesIdentity,
@@ -511,13 +512,30 @@ async function writeFieldValue(
             patch: fieldPatch,
           })
         : null;
-    await repositoryQueries(tx)
-      .update(plan.table)
-      .set(fieldPatch)
-      .where(eq(plan.table.id, recordId));
+    if (!(
+      preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
+    )) {
+      const targetWhere = preparedShipment?.guarded
+        ? sql`${plan.table.id} = ANY(${uuidArrayParam(preparedShipment.capturedIds)})`
+        : eq(plan.table.id, recordId);
+      const written = await repositoryQueries(tx)
+        .update(plan.table)
+        .set(fieldPatch)
+        .where(targetWhere)
+        .returning({ id: plan.table.id });
+      if (preparedShipment?.guarded) {
+        assertMutatedIdsWithinCaptured(
+          preparedShipment.capturedIds,
+          written.map((row) => String(row.id)),
+          "Shipment",
+        );
+      }
+    }
     if (preparedShipment && preparedShipment.changedIds.length) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: preparedShipment.changedIds,
+        syncIds: preparedShipment.syncIds,
+        validateIds: preparedShipment.validateIds,
         syncTrackingKeys: preparedShipment.trackingKeysChanged,
         validate: true,
       });

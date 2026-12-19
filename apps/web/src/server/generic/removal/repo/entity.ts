@@ -41,7 +41,14 @@ import {
   type ImageShortcode,
   imageId as imageIdSchema,
 } from "@cubby/schemas/identifiers";
-import { and, getTableName, inArray, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  getTableColumns,
+  getTableName,
+  inArray,
+  or,
+  type SQL,
+} from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
@@ -180,19 +187,50 @@ const removeRows = async (
               },
         )
       : null;
+  const guardedCapture = preparedShipment?.guarded
+    ? {
+        tableLabel: "Shipment" as const,
+        capturedIds: preparedShipment.capturedIds,
+      }
+    : preparedObservation?.guarded
+      ? {
+          tableLabel: "ShipmentObservation" as const,
+          capturedIds: preparedObservation.capturedIds,
+        }
+      : null;
+  const tableColumns = getTableColumns(removal.table);
+  const hardWhere =
+    guardedCapture && "id" in tableColumns
+      ? inArray(tableColumns.id, guardedCapture.capturedIds)
+      : removal.where;
+  const softWhere =
+    guardedCapture && "id" in tableColumns
+      ? inArray(tableColumns.id, guardedCapture.capturedIds)
+      : and(removal.where, notDeleted(removal.table));
   // SAFETY: returning() without a selection yields whole rows of this table.
   const removed = (
-    removal.mode === "hard"
-      ? await tx.delete(removal.table).where(removal.where).returning()
-      : await tx
-          .update(removal.table)
-          .set({ deletedAt: at })
-          .where(and(removal.where, notDeleted(removal.table)))
-          .returning()
+    guardedCapture && guardedCapture.capturedIds.length === 0
+      ? []
+      : removal.mode === "hard"
+        ? await tx.delete(removal.table).where(hardWhere).returning()
+        : await tx
+            .update(removal.table)
+            .set({ deletedAt: at })
+            .where(softWhere)
+            .returning()
   ) as Record<string, unknown>[];
+  if (guardedCapture && shipmentGuard) {
+    shipmentGuard.assertMutatedIdsWithinCaptured(
+      guardedCapture.capturedIds,
+      removed.map((row) => String(row.id)),
+      guardedCapture.tableLabel,
+    );
+  }
   if (preparedShipment && shipmentGuard && preparedShipment.changedIds.length) {
     await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
       changedIds: preparedShipment.changedIds,
+      syncIds: preparedShipment.syncIds,
+      validateIds: preparedShipment.validateIds,
       syncTrackingKeys: preparedShipment.trackingKeysChanged,
       validate: removal.mode !== "hard",
     });

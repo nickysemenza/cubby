@@ -1,8 +1,5 @@
 import { parseEntityId, type ShipmentId } from "@cubby/schemas/identifiers";
-import {
-  SHIPMENT_IDENTITY_PERIOD_DAYS,
-  shipmentTrackingIdentityNumber,
-} from "@cubby/schemas/shipment-fields";
+import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 
 import {
@@ -233,31 +230,48 @@ function dedupeSortedCollateC(keys: Iterable<string>): string[] {
   return [...unique].sort(compareCollateC);
 }
 
-function normalizeRawTrackingKey(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  if (raw.replaceAll(/[ \t\n\r\f\v]/gu, "").length === 0) return null;
-  const key = shipmentTrackingIdentityNumber(raw);
-  return key.length > 0 ? key : null;
+/**
+ * Compute authoritative PostgreSQL-normalized tracking keys using the shared
+ * {@link shipmentTrackingKeySql} builder (matching `shipment_tracking_key()`
+ * and POSIX `[[:space:]]` semantics exactly, never JS `\s` regexes).
+ */
+function normalizedTrackingKeysArraySql(
+  trackingNumberExpr: SQL,
+  extraTrackingNumbersExpr: SQL,
+): SQL {
+  return sql`coalesce((
+    SELECT array_agg(tk ORDER BY tk COLLATE "C")
+    FROM (
+      SELECT DISTINCT ${shipmentTrackingKeySql(sql`raw.number`)} AS tk
+      FROM (
+        SELECT (${trackingNumberExpr})::text AS number
+        UNION ALL
+        SELECT ref->>'trackingNumber'
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof((${extraTrackingNumbersExpr})::jsonb) = 'array'
+            THEN (${extraTrackingNumbersExpr})::jsonb ELSE '[]'::jsonb END
+        ) ref
+      ) raw
+      WHERE nullif(regexp_replace(raw.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
+    ) norm
+    WHERE tk IS NOT NULL AND tk <> ''
+  ), ARRAY[]::text[])`;
 }
 
-function extractShipmentTrackingKeys(row: {
-  trackingNumber?: unknown;
-  extraTrackingNumbers?: unknown;
-}): string[] {
-  const keys = new Set<string>();
-  const primary = normalizeRawTrackingKey(row.trackingNumber);
-  if (primary) keys.add(primary);
-  if (Array.isArray(row.extraTrackingNumbers)) {
-    for (const ref of row.extraTrackingNumbers) {
-      if (ref && typeof ref === "object" && "trackingNumber" in ref) {
-        const extra = normalizeRawTrackingKey(
-          (ref as { trackingNumber?: unknown }).trackingNumber,
-        );
-        if (extra) keys.add(extra);
-      }
+/** Verify every mutated row ID belongs to the locked guard capture set. */
+export function assertMutatedIdsWithinCaptured(
+  capturedIds: readonly string[],
+  mutatedIds: readonly string[],
+  tableLabel: "Shipment" | "ShipmentObservation",
+): void {
+  const allowed = new Set(capturedIds);
+  for (const id of mutatedIds) {
+    if (!allowed.has(id)) {
+      throw new Error(
+        `${tableLabel} write mutated row ${id} outside the locked guard capture set`,
+      );
     }
   }
-  return dedupeSortedCollateC(keys);
 }
 
 function canonicalJsonValue(value: unknown): string {
@@ -284,11 +298,13 @@ function sameNullableDate(
 }
 
 type ShipmentLockSnapshot = {
-  id: string;
+  id: ShipmentId;
   carrierId: string | null;
   trackingNumber: string | null;
   extraTrackingNumbers: unknown;
   deletedAt: Date | null;
+  oldKeys: string[];
+  newKeys: string[];
 };
 
 type ShipmentObservationLockSnapshot = {
@@ -405,52 +421,95 @@ async function ensureShipmentWriteStatementLock(
 }
 
 /**
- * Single-statement statement-lock + `ORDER BY id FOR NO KEY UPDATE` snapshot
- * capture for `"Shipment"`. `_stmt_lock` is `MATERIALIZED`, so any exclusive
- * coarse advisory lock is acquired BEFORE PostgreSQL locks any `"Shipment"` row.
+ * Acquire the coarse statement-level advisory lock in a PRECEDING statement,
+ * then capture authoritative PostgreSQL `OLD` `"Shipment"` rows under
+ * `ORDER BY id FOR NO KEY UPDATE` alongside PostgreSQL-computed `oldKeys` and
+ * `newKeys` (via {@link shipmentTrackingKeySql}).
+ *
+ * Separating the coarse advisory lock into its own preceding statement is
+ * load-bearing under `READ COMMITTED`: PostgreSQL takes a statement's snapshot
+ * before evaluating CTEs, so acquiring the lock first guarantees the capture
+ * snapshot sees every row committed by a prior lock holder.
  */
 async function lockStatementAndCaptureShipments(
   tx: ShipmentIdentityTx,
   where: SQL | undefined,
+  nextValues:
+    | {
+        mode: "delete";
+      }
+    | {
+        mode: "update";
+        hasTrackingNumber: boolean;
+        trackingNumber: string | null;
+        hasExtraTrackingNumbers: boolean;
+        extraTrackingNumbers: unknown;
+      },
 ): Promise<{ lockState: ShipmentLockState; rows: ShipmentLockSnapshot[] }> {
+  const lockState = await ensureShipmentWriteStatementLock(tx);
   const client = executableOf(tx);
+  const oldKeysSql = normalizedTrackingKeysArraySql(
+    sql`s."trackingNumber"`,
+    sql`s."extraTrackingNumbers"`,
+  );
+  const computeNewKeysInSql =
+    nextValues.mode === "update" &&
+    (nextValues.hasTrackingNumber || nextValues.hasExtraTrackingNumbers);
+  const newKeysSql =
+    nextValues.mode === "delete"
+      ? sql`ARRAY[]::text[]`
+      : computeNewKeysInSql
+        ? normalizedTrackingKeysArraySql(
+            nextValues.hasTrackingNumber
+              ? sql`${nextValues.trackingNumber}::text`
+              : sql`s."trackingNumber"`,
+            nextValues.hasExtraTrackingNumbers
+              ? sql`${JSON.stringify(nextValues.extraTrackingNumbers ?? null)}::jsonb`
+              : sql`s."extraTrackingNumbers"`,
+          )
+        : sql`NULL::text[]`;
+
   const res = await client.execute<{
-    lockMode: string;
-    heldKeys: string;
-    id: string | null;
+    id: string;
     carrierId: string | null;
     trackingNumber: string | null;
     extraTrackingNumbers: unknown;
     deletedAt: Date | string | null;
+    oldKeys: string[] | null;
+    newKeys: string[] | null;
   }>(sql`
-    WITH ${STATEMENT_LOCK_CTES_SQL}
-    SELECT
-      ls.lock_mode AS "lockMode",
-      ls.held_keys AS "heldKeys",
-      s.id::text AS id,
-      s."carrierId"::text AS "carrierId",
-      s."trackingNumber" AS "trackingNumber",
-      s."extraTrackingNumbers" AS "extraTrackingNumbers",
-      s."deletedAt" AS "deletedAt"
-    FROM _lock_state ls
-    LEFT JOIN LATERAL (
+    WITH locked AS MATERIALIZED (
       SELECT id, "carrierId", "trackingNumber", "extraTrackingNumbers", "deletedAt"
       FROM "Shipment"
       WHERE ${where ?? sql`true`}
       ORDER BY id
       FOR NO KEY UPDATE
-    ) s ON true
+    )
+    SELECT
+      s.id::text AS id,
+      s."carrierId"::text AS "carrierId",
+      s."trackingNumber" AS "trackingNumber",
+      s."extraTrackingNumbers" AS "extraTrackingNumbers",
+      s."deletedAt" AS "deletedAt",
+      ${oldKeysSql} AS "oldKeys",
+      ${newKeysSql} AS "newKeys"
+    FROM locked s
+    ORDER BY s.id
   `);
-  const first = res.rows[0];
-  const lockState: ShipmentLockState = {
-    lockMode: first?.lockMode ?? "",
-    heldKeys: first?.heldKeys ?? "",
-  };
+
   const rows: ShipmentLockSnapshot[] = [];
   for (const row of res.rows) {
-    if (!row.id) continue;
+    const oldKeys = Array.isArray(row.oldKeys) ? row.oldKeys : [];
+    const newKeys =
+      nextValues.mode === "delete"
+        ? []
+        : computeNewKeysInSql
+          ? Array.isArray(row.newKeys)
+            ? row.newKeys
+            : []
+          : oldKeys;
     rows.push({
-      id: row.id,
+      id: parseEntityId("shipment", row.id),
       carrierId: row.carrierId,
       trackingNumber: row.trackingNumber,
       extraTrackingNumbers: row.extraTrackingNumbers,
@@ -460,14 +519,17 @@ async function lockStatementAndCaptureShipments(
           : typeof row.deletedAt === "string"
             ? new Date(row.deletedAt)
             : null,
+      oldKeys,
+      newKeys,
     });
   }
   return { lockState, rows };
 }
 
 /**
- * Single-statement statement-lock + `ORDER BY id FOR NO KEY UPDATE` snapshot
- * capture for `"ShipmentObservation"`.
+ * Acquire the coarse statement-level advisory lock in a PRECEDING statement,
+ * then capture authoritative PostgreSQL `OLD` `"ShipmentObservation"` rows
+ * under `ORDER BY id FOR NO KEY UPDATE` on a fresh `READ COMMITTED` snapshot.
  */
 async function lockStatementAndCaptureObservations(
   tx: ShipmentIdentityTx,
@@ -476,50 +538,33 @@ async function lockStatementAndCaptureObservations(
   lockState: ShipmentLockState;
   rows: ShipmentObservationLockSnapshot[];
 }> {
+  const lockState = await ensureShipmentWriteStatementLock(tx);
   const client = executableOf(tx);
   const res = await client.execute<{
-    lockMode: string;
-    heldKeys: string;
-    id: string | null;
-    shipmentId: string | null;
-    sourceCaptureId: string | null;
+    id: string;
+    shipmentId: string;
+    sourceCaptureId: string;
     supersededById: string | null;
     event: unknown;
   }>(sql`
-    WITH ${STATEMENT_LOCK_CTES_SQL}
     SELECT
-      ls.lock_mode AS "lockMode",
-      ls.held_keys AS "heldKeys",
-      o.id::text AS id,
-      o."shipmentId"::text AS "shipmentId",
-      o."sourceCaptureId"::text AS "sourceCaptureId",
-      o."supersededById"::text AS "supersededById",
-      o.event AS event
-    FROM _lock_state ls
-    LEFT JOIN LATERAL (
-      SELECT id, "shipmentId", "sourceCaptureId", "supersededById", event
-      FROM "ShipmentObservation"
-      WHERE ${where ?? sql`true`}
-      ORDER BY id
-      FOR NO KEY UPDATE
-    ) o ON true
+      id::text AS id,
+      "shipmentId"::text AS "shipmentId",
+      "sourceCaptureId"::text AS "sourceCaptureId",
+      "supersededById"::text AS "supersededById",
+      event AS event
+    FROM "ShipmentObservation"
+    WHERE ${where ?? sql`true`}
+    ORDER BY id
+    FOR NO KEY UPDATE
   `);
-  const first = res.rows[0];
-  const lockState: ShipmentLockState = {
-    lockMode: first?.lockMode ?? "",
-    heldKeys: first?.heldKeys ?? "",
-  };
-  const rows: ShipmentObservationLockSnapshot[] = [];
-  for (const row of res.rows) {
-    if (!row.id || !row.shipmentId || !row.sourceCaptureId) continue;
-    rows.push({
-      id: row.id,
-      shipmentId: row.shipmentId,
-      sourceCaptureId: row.sourceCaptureId,
-      supersededById: row.supersededById,
-      event: row.event,
-    });
-  }
+  const rows: ShipmentObservationLockSnapshot[] = res.rows.map((row) => ({
+    id: row.id,
+    shipmentId: row.shipmentId,
+    sourceCaptureId: row.sourceCaptureId,
+    supersededById: row.supersededById,
+    event: row.event,
+  }));
   return { lockState, rows };
 }
 
@@ -847,7 +892,16 @@ export async function deferShipmentIdentityCheck(
 /* Composable guard hooks for generic entity-kernel / removal / merge callers */
 /* -------------------------------------------------------------------------- */
 
+export type PreparedShipmentInsert = {
+  /** Inserted Shipment IDs that have at least one PostgreSQL-normalized tracking key. */
+  keyedIds: string[];
+};
+
 export type PreparedShipmentWrite = {
+  /** True when the guard acquired the coarse lock and captured target rows via `FOR NO KEY UPDATE`. */
+  guarded: boolean;
+  /** Exact locked Shipment IDs; callers MUST constrain DML to these IDs when `guarded` is true. */
+  capturedIds: ShipmentId[];
   changedIds: string[];
   syncIds: string[];
   validateIds: string[];
@@ -855,9 +909,10 @@ export type PreparedShipmentWrite = {
 };
 
 /**
- * Lock + revision-fence a batch of `"Shipment"` rows about to be inserted.
- * Call BEFORE executing `INSERT INTO "Shipment"`; follow with
- * {@link finalizeShipmentRowsWriteGuard} after the insert.
+ * Lock + revision-fence a batch of `"Shipment"` rows about to be inserted,
+ * computing authoritative normalized tracking keys in PostgreSQL via
+ * {@link shipmentTrackingKeySql}. Call BEFORE executing `INSERT INTO "Shipment"`;
+ * follow with {@link finalizeShipmentRowsWriteGuard} after the insert.
  */
 export async function prepareShipmentInsertGuard(
   tx: RepositoryQueryInput,
@@ -866,27 +921,66 @@ export async function prepareShipmentInsertGuard(
     trackingNumber?: string | null;
     extraTrackingNumbers?: unknown;
   }[],
-): Promise<void> {
-  if (rows.length === 0) return;
-  const lockState = await ensureShipmentWriteStatementLock(tx);
+): Promise<PreparedShipmentInsert> {
+  if (rows.length === 0) return { keyedIds: [] };
+  const payload = rows.map((row) => ({
+    id: row.id,
+    trackingNumber:
+      typeof row.trackingNumber === "string" ? row.trackingNumber : null,
+    extraTrackingNumbers: row.extraTrackingNumbers ?? [],
+  }));
+  const client = executableOf(tx);
+  const res = await client.execute<{
+    lockMode: string;
+    heldKeys: string;
+    id: string;
+    keys: string[] | null;
+  }>(sql`
+    WITH ${STATEMENT_LOCK_CTES_SQL}
+    SELECT
+      ls.lock_mode AS "lockMode",
+      ls.held_keys AS "heldKeys",
+      r.id AS id,
+      ${normalizedTrackingKeysArraySql(
+        sql`r."trackingNumber"`,
+        sql`r."extraTrackingNumbers"`,
+      )} AS keys
+    FROM _lock_state ls
+    CROSS JOIN LATERAL jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)
+      AS r(id text, "trackingNumber" text, "extraTrackingNumbers" jsonb)
+  `);
+  const first = res.rows[0];
+  const lockState: ShipmentLockState = {
+    lockMode: first?.lockMode ?? "",
+    heldKeys: first?.heldKeys ?? "",
+  };
+  const keysById = new Map<string, string[]>();
+  const keyedIds: string[] = [];
+  for (const row of res.rows) {
+    const keys = Array.isArray(row.keys) ? row.keys : [];
+    keysById.set(row.id, keys);
+    if (keys.length > 0) keyedIds.push(row.id);
+  }
   const lockKeys = computeShipmentRowLockKeys(
     rows.map((row) => ({
       id: row.id,
       op: "insert" as const,
       oldKeys: [],
-      newKeys: extractShipmentTrackingKeys(row),
+      newKeys: keysById.get(row.id) ?? [],
     })),
   );
   await acquireAndBumpShipmentIdentityLocks(tx, lockState, lockKeys);
+  return { keyedIds };
 }
 
 /**
- * Statement-lock, capture authoritative PostgreSQL `OLD` rows (`ORDER BY id
- * FOR NO KEY UPDATE`), compute sorted `COLLATE "C"` lock keys across `OLD` and
- * `NEW`, enforce `per_key` lock-set completeness, and bump `"ShipmentIdentityLock"`.
+ * Statement-lock (in a preceding statement), capture authoritative PostgreSQL
+ * `OLD` rows (`ORDER BY id FOR NO KEY UPDATE`) + PostgreSQL-normalized `oldKeys`
+ * and `newKeys`, enforce `per_key` lock-set completeness, and bump
+ * `"ShipmentIdentityLock"`.
  *
- * Call BEFORE updating or deleting `"Shipment"` rows; follow with
- * {@link finalizeShipmentRowsWriteGuard} after the DML completes.
+ * Call BEFORE updating or deleting `"Shipment"` rows, constrain the DML to
+ * `prepared.capturedIds`, and follow with {@link finalizeShipmentRowsWriteGuard}.
  */
 export async function prepareShipmentRowsWriteGuard(
   tx: RepositoryQueryInput,
@@ -903,6 +997,8 @@ export async function prepareShipmentRowsWriteGuard(
 ): Promise<PreparedShipmentWrite> {
   if (args.op === "update" && !shipmentPatchTouchesIdentity(args.patch)) {
     return {
+      guarded: false,
+      capturedIds: [],
       changedIds: [],
       syncIds: [],
       validateIds: [],
@@ -910,11 +1006,33 @@ export async function prepareShipmentRowsWriteGuard(
     };
   }
 
-  const { lockState, rows: lockedRows } =
-    await lockStatementAndCaptureShipments(tx, args.where);
+  const nextValues =
+    args.op === "delete"
+      ? ({ mode: "delete" } as const)
+      : {
+          mode: "update" as const,
+          hasTrackingNumber:
+            "trackingNumber" in args.patch &&
+            args.patch.trackingNumber !== undefined,
+          trackingNumber:
+            "trackingNumber" in args.patch &&
+            typeof args.patch.trackingNumber === "string"
+              ? args.patch.trackingNumber
+              : null,
+          hasExtraTrackingNumbers:
+            "extraTrackingNumbers" in args.patch &&
+            args.patch.extraTrackingNumbers !== undefined,
+          extraTrackingNumbers: args.patch.extraTrackingNumbers,
+        };
 
+  const { lockState, rows: lockedRows } =
+    await lockStatementAndCaptureShipments(tx, args.where, nextValues);
+
+  const capturedIds = lockedRows.map((row) => row.id);
   if (lockedRows.length === 0) {
     return {
+      guarded: true,
+      capturedIds: [],
       changedIds: [],
       syncIds: [],
       validateIds: [],
@@ -927,15 +1045,16 @@ export async function prepareShipmentRowsWriteGuard(
       lockedRows.map((row) => ({
         id: row.id,
         op: "delete" as const,
-        oldKeys: extractShipmentTrackingKeys(row),
+        oldKeys: row.oldKeys,
         newKeys: [],
       })),
     );
     await acquireAndBumpShipmentIdentityLocks(tx, lockState, lockKeys);
-    const ids = lockedRows.map((row) => row.id);
     return {
-      changedIds: ids,
-      syncIds: ids,
+      guarded: true,
+      capturedIds,
+      changedIds: capturedIds,
+      syncIds: capturedIds,
       validateIds: [],
       trackingKeysChanged: true,
     };
@@ -979,29 +1098,26 @@ export async function prepareShipmentRowsWriteGuard(
     const identityChanged = trackingChanged || row.carrierId !== nextCarrierId;
 
     if (!identityChanged) continue;
-    const oldKeys = extractShipmentTrackingKeys(row);
-    const newKeys = extractShipmentTrackingKeys({
-      trackingNumber: nextTrackingNumber,
-      extraTrackingNumbers: nextExtra,
-    });
     changedIds.push(row.id);
-    if (deletedChanged || !sameSortedKeys(oldKeys, newKeys)) {
+    if (deletedChanged || !sameSortedKeys(row.oldKeys, row.newKeys)) {
       syncIds.push(row.id);
     }
-    if (nextDeletedAt === null && newKeys.length > 0) {
+    if (nextDeletedAt === null && row.newKeys.length > 0) {
       validateIds.push(row.id);
     }
 
     lockEntries.push({
       id: row.id,
       op: "update",
-      oldKeys,
-      newKeys,
+      oldKeys: row.oldKeys,
+      newKeys: row.newKeys,
     });
   }
 
   if (lockEntries.length === 0) {
     return {
+      guarded: true,
+      capturedIds,
       changedIds: [],
       syncIds: [],
       validateIds: [],
@@ -1012,6 +1128,8 @@ export async function prepareShipmentRowsWriteGuard(
   const lockKeys = computeShipmentRowLockKeys(lockEntries);
   await acquireAndBumpShipmentIdentityLocks(tx, lockState, lockKeys);
   return {
+    guarded: true,
+    capturedIds,
     changedIds,
     syncIds,
     validateIds,
@@ -1050,15 +1168,19 @@ export async function finalizeShipmentRowsWriteGuard(
 }
 
 export type PreparedShipmentObservationWrite = {
+  /** True when the guard acquired the coarse lock and captured target observation rows via `FOR NO KEY UPDATE`. */
+  guarded: boolean;
+  /** Exact locked ShipmentObservation IDs; callers MUST constrain DML to these IDs when `guarded` is true. */
+  capturedIds: string[];
   affectedShipmentIds: string[];
 };
 
 /**
- * Statement-lock, capture authoritative PostgreSQL `OLD` rows (`ORDER BY id
- * FOR NO KEY UPDATE`) on `"ShipmentObservation"`, resolve lock keys across
- * BOTH `OLD.shipmentId` and `NEW.shipmentId` (including soft-deleted
- * `"Shipment"` rows), enforce `per_key` lock-set completeness, and bump
- * `"ShipmentIdentityLock"`.
+ * Statement-lock (in a preceding statement), capture authoritative PostgreSQL
+ * `OLD` rows (`ORDER BY id FOR NO KEY UPDATE`) on `"ShipmentObservation"`,
+ * resolve lock keys across BOTH `OLD.shipmentId` and `NEW.shipmentId`
+ * (including soft-deleted `"Shipment"` rows), enforce `per_key` lock-set
+ * completeness, and bump `"ShipmentIdentityLock"`.
  */
 export async function prepareShipmentObservationRowsWriteGuard(
   tx: RepositoryQueryInput,
@@ -1081,26 +1203,29 @@ export async function prepareShipmentObservationRowsWriteGuard(
     args.op === "update" &&
     !shipmentObservationPatchTouchesIdentity(args.patch)
   ) {
-    return { affectedShipmentIds: [] };
+    return { guarded: false, capturedIds: [], affectedShipmentIds: [] };
   }
 
   if (args.op === "insert") {
     const lockState = await ensureShipmentWriteStatementLock(tx);
     const affectedShipmentIds = [...new Set(args.shipmentIds)];
-    if (affectedShipmentIds.length === 0) return { affectedShipmentIds: [] };
+    if (affectedShipmentIds.length === 0) {
+      return { guarded: false, capturedIds: [], affectedShipmentIds: [] };
+    }
     const lockKeys = await resolveObservationTargetLockKeys(
       tx,
       affectedShipmentIds,
     );
     await acquireAndBumpShipmentIdentityLocks(tx, lockState, lockKeys);
-    return { affectedShipmentIds };
+    return { guarded: false, capturedIds: [], affectedShipmentIds };
   }
 
   const { lockState, rows: lockedRows } =
     await lockStatementAndCaptureObservations(tx, args.where);
 
+  const capturedIds = lockedRows.map((row) => row.id);
   if (lockedRows.length === 0) {
-    return { affectedShipmentIds: [] };
+    return { guarded: true, capturedIds: [], affectedShipmentIds: [] };
   }
 
   const targetIds = new Set<string>();
@@ -1141,7 +1266,7 @@ export async function prepareShipmentObservationRowsWriteGuard(
 
   const affectedShipmentIds = [...targetIds];
   if (affectedShipmentIds.length === 0) {
-    return { affectedShipmentIds: [] };
+    return { guarded: true, capturedIds, affectedShipmentIds: [] };
   }
 
   const lockKeys = await resolveObservationTargetLockKeys(
@@ -1149,7 +1274,7 @@ export async function prepareShipmentObservationRowsWriteGuard(
     affectedShipmentIds,
   );
   await acquireAndBumpShipmentIdentityLocks(tx, lockState, lockKeys);
-  return { affectedShipmentIds };
+  return { guarded: true, capturedIds, affectedShipmentIds };
 }
 
 /**
@@ -1176,7 +1301,7 @@ export async function insertShipmentWithIdentity(
   return inShipmentWriteTransaction(db, async (tx) => {
     const id = parseEntityId("shipment", values.id ?? crypto.randomUUID());
     const withId = { ...values, id };
-    await prepareShipmentInsertGuard(tx, [
+    const prepared = await prepareShipmentInsertGuard(tx, [
       {
         id,
         trackingNumber: withId.trackingNumber ?? null,
@@ -1189,9 +1314,8 @@ export async function insertShipmentWithIdentity(
       "shipment",
       withId,
     );
-    const newKeys = extractShipmentTrackingKeys(withId);
     const isLive = (withId.deletedAt ?? null) === null;
-    if (isLive && newKeys.length > 0) {
+    if (isLive && prepared.keyedIds.length > 0) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: [created.id],
         syncTrackingKeys: true,
@@ -1248,11 +1372,25 @@ export async function updateShipmentRowWithIdentity(
       where,
       patch: values,
     });
-    const [row] = await tx
+    if (prepared.guarded && prepared.capturedIds.length === 0) {
+      return undefined;
+    }
+    const targetWhere = prepared.guarded
+      ? inArray(shipment.id, prepared.capturedIds)
+      : where;
+    const written = await tx
       .update(shipment)
       .set(values)
-      .where(where)
+      .where(targetWhere)
       .returning();
+    if (prepared.guarded) {
+      assertMutatedIdsWithinCaptured(
+        prepared.capturedIds,
+        written.map((row) => row.id),
+        "Shipment",
+      );
+    }
+    const row = written[0];
     if (row && prepared.changedIds.length > 0) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: prepared.changedIds,
@@ -1280,7 +1418,22 @@ export async function updateShipmentRowsWithIdentity(
       where,
       patch: values,
     });
-    await tx.update(shipment).set(values).where(where);
+    if (prepared.guarded && prepared.capturedIds.length === 0) return;
+    const targetWhere = prepared.guarded
+      ? sql`${shipment.id} = ANY(${columnArrayParam(prepared.capturedIds)})`
+      : where;
+    const written = await tx
+      .update(shipment)
+      .set(values)
+      .where(targetWhere)
+      .returning({ id: shipment.id });
+    if (prepared.guarded) {
+      assertMutatedIdsWithinCaptured(
+        prepared.capturedIds,
+        written.map((row) => row.id),
+        "Shipment",
+      );
+    }
     if (prepared.changedIds.length > 0) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: prepared.changedIds,
@@ -1296,8 +1449,9 @@ export async function updateShipmentRowsWithIdentity(
 /**
  * Batch-assign `carrierId` onto `"Shipment"` rows where `"carrierId" IS NULL`
  * (used by `applyRecognizedCarriers`). Captures authoritative `OLD` rows under
- * `ORDER BY id FOR NO KEY UPDATE`, acquires/bumps `"ShipmentIdentityLock"`,
- * executes the set-based update, and schedules deferred identity validation.
+ * `ORDER BY id FOR NO KEY UPDATE` after the coarse lock statement, acquires /
+ * bumps `"ShipmentIdentityLock"`, constrains the set-based update to the
+ * captured IDs, and schedules deferred identity validation.
  */
 export async function assignShipmentCarriersWhereNullWithIdentity(
   db: RepositoryQueryInput,
@@ -1317,22 +1471,29 @@ export async function assignShipmentCarriersWhereNullWithIdentity(
           sql`${shipment.id} = ANY(${uuidArrayParam(targetIds)})`,
           isNull(shipment.carrierId),
         ),
+        {
+          mode: "update",
+          hasTrackingNumber: false,
+          trackingNumber: null,
+          hasExtraTrackingNumbers: false,
+          extraTrackingNumbers: undefined,
+        },
       );
 
     if (lockedRows.length === 0) return [];
 
+    const capturedIds = lockedRows.map((row) => row.id);
     const keyedIds = new Set<string>();
     const lockKeys = computeShipmentRowLockKeys(
       lockedRows.map((row) => {
-        const keys = extractShipmentTrackingKeys(row);
-        if (row.deletedAt === null && keys.length > 0) {
+        if (row.deletedAt === null && row.oldKeys.length > 0) {
           keyedIds.add(row.id);
         }
         return {
           id: row.id,
           op: "update" as const,
-          oldKeys: keys,
-          newKeys: keys,
+          oldKeys: row.oldKeys,
+          newKeys: row.oldKeys,
         };
       }),
     );
@@ -1343,10 +1504,17 @@ export async function assignShipmentCarriersWhereNullWithIdentity(
       SET "carrierId" = v."carrierId", "updatedAt" = now()
       FROM jsonb_to_recordset(${JSON.stringify(assignments)}::jsonb)
         AS v(id uuid, "carrierId" uuid)
-      WHERE s.id = v.id AND s."carrierId" IS NULL
+      WHERE s.id = v.id
+        AND s.id = ANY(${uuidArrayParam(capturedIds)})
+        AND s."carrierId" IS NULL
       RETURNING s.id::text AS id, s."carrierId"::text AS "carrierId"
     `);
     const written = writtenRes.rows;
+    assertMutatedIdsWithinCaptured(
+      capturedIds,
+      written.map((row) => row.id),
+      "Shipment",
+    );
     const validateIds = written
       .map((row) => row.id)
       .filter((id) => keyedIds.has(id));
@@ -1371,10 +1539,17 @@ export async function softDeleteShipmentsWithIdentity(
       where,
       patch: { deletedAt, updatedAt: deletedAt },
     });
-    await tx
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
       .update(shipment)
       .set({ deletedAt, updatedAt: deletedAt })
-      .where(where);
+      .where(inArray(shipment.id, prepared.capturedIds))
+      .returning({ id: shipment.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "Shipment",
+    );
     if (prepared.changedIds.length > 0) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: prepared.changedIds,
@@ -1401,7 +1576,17 @@ export async function restoreShipmentsWithIdentity(
       where,
       patch: { deletedAt: null, updatedAt },
     });
-    await tx.update(shipment).set({ deletedAt: null, updatedAt }).where(where);
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
+      .update(shipment)
+      .set({ deletedAt: null, updatedAt })
+      .where(inArray(shipment.id, prepared.capturedIds))
+      .returning({ id: shipment.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "Shipment",
+    );
     if (prepared.changedIds.length > 0) {
       await finalizeShipmentRowsWriteGuard(tx, {
         changedIds: prepared.changedIds,
@@ -1492,7 +1677,17 @@ export async function supersedeShipmentObservationByIdWithIdentity(
       where,
       patch: { supersededById },
     });
-    await tx.update(shipmentObservation).set({ supersededById }).where(where);
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
+      .update(shipmentObservation)
+      .set({ supersededById })
+      .where(inArray(shipmentObservation.id, prepared.capturedIds))
+      .returning({ id: shipmentObservation.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "ShipmentObservation",
+    );
     await finalizeShipmentObservationRowsWriteGuard(
       tx,
       prepared.affectedShipmentIds,
@@ -1522,10 +1717,17 @@ export async function supersedeShipmentObservationsWithIdentity(
       where,
       patch: { supersededById: args.supersededById },
     });
-    await tx
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
       .update(shipmentObservation)
       .set({ supersededById: args.supersededById })
-      .where(where);
+      .where(inArray(shipmentObservation.id, prepared.capturedIds))
+      .returning({ id: shipmentObservation.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "ShipmentObservation",
+    );
     await finalizeShipmentObservationRowsWriteGuard(
       tx,
       prepared.affectedShipmentIds,
@@ -1546,10 +1748,17 @@ export async function reassignShipmentObservationsByShipmentWithIdentity(
       where,
       patch: { shipmentId: toShipmentId },
     });
-    await tx
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
       .update(shipmentObservation)
       .set({ shipmentId: toShipmentId })
-      .where(where);
+      .where(inArray(shipmentObservation.id, prepared.capturedIds))
+      .returning({ id: shipmentObservation.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "ShipmentObservation",
+    );
     await finalizeShipmentObservationRowsWriteGuard(
       tx,
       prepared.affectedShipmentIds,
@@ -1570,10 +1779,17 @@ export async function reassignShipmentObservationsBySourcePackageWithIdentity(
       where,
       patch: { shipmentId: toShipmentId },
     });
-    await tx
+    if (prepared.capturedIds.length === 0) return;
+    const written = await tx
       .update(shipmentObservation)
       .set({ shipmentId: toShipmentId })
-      .where(where);
+      .where(inArray(shipmentObservation.id, prepared.capturedIds))
+      .returning({ id: shipmentObservation.id });
+    assertMutatedIdsWithinCaptured(
+      prepared.capturedIds,
+      written.map((row) => row.id),
+      "ShipmentObservation",
+    );
     await finalizeShipmentObservationRowsWriteGuard(
       tx,
       prepared.affectedShipmentIds,
@@ -1594,15 +1810,28 @@ export async function updateShipmentObservationRowWithIdentity(
       where,
       patch: values,
     });
-    const [row] = await tx
+    if (prepared.guarded && prepared.capturedIds.length === 0) {
+      return undefined;
+    }
+    const targetWhere = prepared.guarded
+      ? inArray(shipmentObservation.id, prepared.capturedIds)
+      : where;
+    const written = await tx
       .update(shipmentObservation)
       .set(values)
-      .where(where)
+      .where(targetWhere)
       .returning();
+    if (prepared.guarded) {
+      assertMutatedIdsWithinCaptured(
+        prepared.capturedIds,
+        written.map((row) => row.id),
+        "ShipmentObservation",
+      );
+    }
     await finalizeShipmentObservationRowsWriteGuard(
       tx,
       prepared.affectedShipmentIds,
     );
-    return row;
+    return written[0];
   });
 }

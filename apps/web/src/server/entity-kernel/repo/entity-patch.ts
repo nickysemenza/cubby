@@ -136,9 +136,25 @@ export async function patchEntityRows<T extends PatchTable>(
             patch: values,
           })
         : null;
+    const effectiveUpdateWhere = preparedShipment?.guarded
+      ? inArray(table.id, preparedShipment.capturedIds)
+      : updateWhere;
     const updated = writesColumns
-      ? await tx.update(updateTable).set(values).where(updateWhere).returning()
+      ? preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
+        ? []
+        : await tx
+            .update(updateTable)
+            .set(values)
+            .where(effectiveUpdateWhere)
+            .returning()
       : changes.map(({ row }) => row);
+    if (preparedShipment?.guarded && shipmentGuard) {
+      shipmentGuard.assertMutatedIdsWithinCaptured(
+        preparedShipment.capturedIds,
+        updated.map((row) => String((row as { id: unknown }).id)),
+        "Shipment",
+      );
+    }
     if (
       preparedShipment &&
       shipmentGuard &&
@@ -146,6 +162,8 @@ export async function patchEntityRows<T extends PatchTable>(
     ) {
       await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
         changedIds: preparedShipment.changedIds,
+        syncIds: preparedShipment.syncIds,
+        validateIds: preparedShipment.validateIds,
         syncTrackingKeys: preparedShipment.trackingKeysChanged,
         validate: true,
       });
@@ -301,7 +319,25 @@ export async function bulkPatchEntities<
               patch: authored,
             })
           : null;
-      await tx.update(table).set(set).where(bulkWhere);
+      const effectiveBulkWhere = preparedShipment?.guarded
+        ? inArray(table.id, preparedShipment.capturedIds)
+        : bulkWhere;
+      if (!(
+        preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
+      )) {
+        const written = await tx
+          .update(table)
+          .set(set)
+          .where(effectiveBulkWhere)
+          .returning({ id: table.id });
+        if (preparedShipment?.guarded && shipmentGuard) {
+          shipmentGuard.assertMutatedIdsWithinCaptured(
+            preparedShipment.capturedIds,
+            written.map((row) => String(row.id)),
+            "Shipment",
+          );
+        }
+      }
       if (
         preparedShipment &&
         shipmentGuard &&
@@ -309,6 +345,8 @@ export async function bulkPatchEntities<
       ) {
         await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
           changedIds: preparedShipment.changedIds,
+          syncIds: preparedShipment.syncIds,
+          validateIds: preparedShipment.validateIds,
           syncTrackingKeys: preparedShipment.trackingKeysChanged,
           validate: true,
         });

@@ -14,7 +14,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
  * so runtime callers never invoke database-stored `shipment_*(` functions.
  *
  * Every helper preserves exact PostgreSQL 17 semantics (timezone conversion,
- * invalid-datetime protection via `pg_input_is_valid`, USPS routing prefix
+ * `22007`/`22008`-only invalid-datetime handling via `pg_input_error_info`,
+ * strict `jsonb_array_elements` array validation, USPS routing prefix
  * normalization, recursive `Entity.mergedIntoId` carrier resolution, Email/SMS
  * window fallbacks, and ±60-day `ShipmentTrackingKey`-indexed candidate narrowing).
  */
@@ -29,31 +30,36 @@ const TIME_KIND_DATE_SQL = sql.raw("'date'");
 const TIME_KIND_LOCAL_SQL = sql.raw("'local'");
 const PG_TYPE_TIMESTAMPTZ_SQL = sql.raw("'timestamptz'");
 const PG_TYPE_DATE_SQL = sql.raw("'date'");
+const PG_ERR_INVALID_DATETIME_SQL = sql.raw("'22007'");
+const PG_ERR_DATETIME_OVERFLOW_SQL = sql.raw("'22008'");
 const VENDOR_ENTITY_KIND_SQL = sql.raw(`'${entitySchema.enum.vendor}'`);
 const SOURCE_KIND_EMAIL_SQL = sql.raw("'email'");
 
 /**
  * Inline SQL equivalent of `shipment_event_day(event jsonb) RETURNS date`.
  *
- * Uses PostgreSQL 16+ `pg_input_is_valid(...)` inside nested `CASE` expressions
- * so malformed timestamps or overflow dates (e.g. `2026-02-31`) evaluate to
- * `NULL::date` instead of throwing `invalid_datetime_format` or
- * `datetime_field_overflow`, and stays a pure scalar expression valid inside
- * aggregates (`min`, `max`, `FILTER`).
+ * Uses PostgreSQL 16+ `pg_input_error_info(...)` inside nested `CASE`
+ * expressions so ONLY `invalid_datetime_format` (`22007`) and
+ * `datetime_field_overflow` (`22008`) evaluate to `NULL::date` (matching the
+ * legacy `EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow`
+ * block) while other errors such as `22009` (`invalid_time_zone_displacement_value`)
+ * raise identically to legacy DDL.
  */
 export function shipmentEventDaySql(eventExpr: SQLWrapper): SQL<string | null> {
   return sql<string | null>`(CASE
     WHEN (${eventExpr})->>'timeBasis' = ${TIME_BASIS_ESTIMATE_SQL} THEN NULL::date
     WHEN (${eventExpr})->'time'->>'kind' = ${TIME_KIND_INSTANT_SQL} THEN
-      CASE WHEN pg_input_is_valid((${eventExpr})->'time'->>'value', ${PG_TYPE_TIMESTAMPTZ_SQL})
-        THEN (((${eventExpr})->'time'->>'value')::timestamptz AT TIME ZONE 'America/Los_Angeles')::date
-        ELSE NULL::date
+      CASE WHEN (pg_input_error_info((${eventExpr})->'time'->>'value', ${PG_TYPE_TIMESTAMPTZ_SQL})).sql_error_code
+        IN (${PG_ERR_INVALID_DATETIME_SQL}, ${PG_ERR_DATETIME_OVERFLOW_SQL})
+        THEN NULL::date
+        ELSE (((${eventExpr})->'time'->>'value')::timestamptz AT TIME ZONE 'America/Los_Angeles')::date
       END
     WHEN (${eventExpr})->'time'->>'kind' IN (${TIME_KIND_DATE_SQL}, ${TIME_KIND_LOCAL_SQL})
       AND (${eventExpr})->'time'->>'value' ~ '^\\d{4}-\\d{2}-\\d{2}($|T)' THEN
-      CASE WHEN pg_input_is_valid(left((${eventExpr})->'time'->>'value', 10), ${PG_TYPE_DATE_SQL})
-        THEN left((${eventExpr})->'time'->>'value', 10)::date
-        ELSE NULL::date
+      CASE WHEN (pg_input_error_info(left((${eventExpr})->'time'->>'value', 10), ${PG_TYPE_DATE_SQL})).sql_error_code
+        IN (${PG_ERR_INVALID_DATETIME_SQL}, ${PG_ERR_DATETIME_OVERFLOW_SQL})
+        THEN NULL::date
+        ELSE left((${eventExpr})->'time'->>'value', 10)::date
       END
     ELSE NULL::date
   END)`;
@@ -121,10 +127,7 @@ export function shipmentTrackingRefsSql(
       SELECT _s."trackingNumber" AS number, _v.shortcode AS carrier
       UNION ALL
       SELECT _ref->>'trackingNumber', _ref->>'carrierId'
-      FROM jsonb_array_elements(
-        CASE WHEN jsonb_typeof(_s."extraTrackingNumbers") = 'array'
-          THEN _s."extraTrackingNumbers" ELSE '[]'::jsonb END
-      ) _ref
+      FROM jsonb_array_elements(_s."extraTrackingNumbers") _ref
     ) _r
     WHERE _s.id = (${shipmentIdExpr})
       AND nullif(regexp_replace(_r.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
@@ -197,10 +200,7 @@ export function shipmentIdentityCandidatesSql(
         ${shipmentTrackingKeySql(sql`_b->>'trackingNumber'`)} AS tracking_key,
         _b->>'carrier' AS carrier_key
       FROM _params _pr
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(_pr.p_refs) = 'array'
-          THEN _pr.p_refs ELSE '[]'::jsonb END
-      ) _b
+      CROSS JOIN LATERAL jsonb_array_elements(_pr.p_refs) _b
       WHERE nullif(regexp_replace(_b->>'trackingNumber', '[[:space:]]', '', 'g'), '') IS NOT NULL
     ),
     _matched_shipments AS MATERIALIZED (

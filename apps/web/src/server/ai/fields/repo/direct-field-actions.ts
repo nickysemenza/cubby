@@ -17,12 +17,14 @@ import {
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import {
+  assertMutatedIdsWithinCaptured,
   finalizeShipmentRowsWriteGuard,
   prepareShipmentRowsWriteGuard,
   shipmentPatchTouchesIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
@@ -247,10 +249,30 @@ export async function applyDirectFieldAuthorityAction(
               patch: priorPatch,
             })
           : null;
-      await query.update(table).set(priorPatch).where(eq(table.id, recordId));
+      if (!(
+        preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
+      )) {
+        const targetWhere = preparedShipment?.guarded
+          ? sql`${table.id} = ANY(${uuidArrayParam(preparedShipment.capturedIds)})`
+          : eq(table.id, recordId);
+        const written = await query
+          .update(table)
+          .set(priorPatch)
+          .where(targetWhere)
+          .returning({ id: table.id });
+        if (preparedShipment?.guarded) {
+          assertMutatedIdsWithinCaptured(
+            preparedShipment.capturedIds,
+            written.map((row) => String(row.id)),
+            "Shipment",
+          );
+        }
+      }
       if (preparedShipment && preparedShipment.changedIds.length) {
         await finalizeShipmentRowsWriteGuard(tx, {
           changedIds: preparedShipment.changedIds,
+          syncIds: preparedShipment.syncIds,
+          validateIds: preparedShipment.validateIds,
           syncTrackingKeys: preparedShipment.trackingKeysChanged,
           validate: true,
         });

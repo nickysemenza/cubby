@@ -6,6 +6,7 @@ import type {
   RecordShipmentEvidenceInput,
   ShipmentEvidence,
 } from "@cubby/schemas/shipment-evidence";
+import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
 import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
@@ -29,6 +30,7 @@ import {
   insertShipmentObservationWithIdentity,
   insertShipmentWithIdentity,
   reassignShipmentObservationsByShipmentWithIdentity,
+  reassignShipmentObservationsBySourcePackageWithIdentity,
   restoreShipmentsWithIdentity,
   SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
   SHIPMENT_TRACKING_PERIOD_CHECK_CONSTRAINT,
@@ -709,6 +711,102 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
       ]);
       expect(inline).toEqual(legacy);
     }
+
+    // Malformed-input error-code parity against legacy DDL:
+    // 1. Invalid timezone offset (+16:00) MUST raise 22009 (not silently return NULL) in both.
+    const invalidTzEvent = JSON.stringify({
+      timeBasis: "stated_event",
+      time: { kind: "instant", value: "2026-03-01T12:00:00+16:00" },
+    });
+    const legacyTzErr = await q
+      .execute(sql`SELECT shipment_event_day(${invalidTzEvent}::jsonb)`)
+      .then(
+        () => null,
+        (err: unknown) => findPgError(err)?.code ?? null,
+      );
+    const inlineTzErr = await q
+      .execute(
+        sql`SELECT ${shipmentEventDaySql(sql`${invalidTzEvent}::jsonb`)}`,
+      )
+      .then(
+        () => null,
+        (err: unknown) => findPgError(err)?.code ?? null,
+      );
+    expect(legacyTzErr).toBe("22009");
+    expect(inlineTzErr).toBe(legacyTzErr);
+
+    // 2. Non-array JSONB passed to shipment_identity_candidates MUST raise 22023 in both.
+    for (const badRefs of ["{}", "null"]) {
+      const legacyCandErr = await q
+        .execute(
+          sql`SELECT * FROM shipment_identity_candidates(${badRefs}::jsonb, NULL::date, NULL::date)`,
+        )
+        .then(
+          () => null,
+          (err: unknown) => findPgError(err)?.code ?? null,
+        );
+      const inlineCandErr = await q
+        .execute(
+          sql`SELECT * FROM ${shipmentIdentityCandidatesSql(sql`${badRefs}::jsonb`, sql`NULL::date`, sql`NULL::date`)} c`,
+        )
+        .then(
+          () => null,
+          (err: unknown) => findPgError(err)?.code ?? null,
+        );
+      expect(legacyCandErr).toBe("22023");
+      expect(inlineCandErr).toBe(legacyCandErr);
+    }
+
+    // 3. Non-array extraTrackingNumbers on a Shipment row MUST raise 22023 in both shipment_tracking_refs and inline SQL.
+    for (const badExtras of ["{}", "null"]) {
+      const sentinelRollback = new Error("rollback-bad-extras");
+      let legacyRefsErr: string | null = null;
+      let inlineRefsErr: string | null = null;
+      await expect(
+        withTransaction(ctx.db, async (tx) => {
+          // Use raw SQL inside a rolled-back savepoint so only the malformed JSONB column is tested.
+          await tx.execute(sql`
+            UPDATE "Shipment"
+            SET "extraTrackingNumbers" = ${badExtras}::jsonb
+            WHERE id = ${shipEmailId}::uuid
+          `);
+          legacyRefsErr = await repositorySavepoint(tx, (sp) =>
+            sp.execute(
+              sql`SELECT shipment_tracking_refs(${shipEmailId}::uuid)`,
+            ),
+          ).then(
+            () => null,
+            (err: unknown) => findPgError(err)?.code ?? null,
+          );
+          inlineRefsErr = await repositorySavepoint(tx, (sp) =>
+            sp.execute(
+              sql`SELECT ${shipmentTrackingRefsSql(sql`${shipEmailId}::uuid`)}`,
+            ),
+          ).then(
+            () => null,
+            (err: unknown) => findPgError(err)?.code ?? null,
+          );
+          throw sentinelRollback;
+        }),
+      ).rejects.toBe(sentinelRollback);
+      expect(legacyRefsErr).toBe("22023");
+      expect(inlineRefsErr).toBe(legacyRefsErr);
+    }
+
+    // 4. Verify the inline candidate query plan uses the ShipmentTrackingKey btree index.
+    const explainLines = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const planRes = await tx.execute<{ "QUERY PLAN": string }>(
+        sql`EXPLAIN SELECT id, shortcode, purchase_id, first_day, last_day, carrier_conflict
+            FROM ${shipmentIdentityCandidatesSql(
+              sql`${JSON.stringify([{ trackingNumber: uspsCore, carrier: vA }])}::jsonb`,
+              sql`'2026-02-01'::date`,
+              sql`'2026-02-01'::date`,
+            )} c`,
+      );
+      return planRes.rows.map((row) => row["QUERY PLAN"]).join("\n");
+    });
+    expect(explainLines).toContain("ShipmentTrackingKey_trackingKey_shipment");
   });
 });
 
@@ -1228,6 +1326,7 @@ describe.each([
       let releaseTx1!: () => void;
       let markTx1Snapshotted!: () => void;
       let markTx2Snapshotted!: () => void;
+      let markTx1Written!: () => void;
       const tx1PidP = new Promise<number>((resolve) => {
         resolveTx1Pid = resolve;
       });
@@ -1239,6 +1338,9 @@ describe.each([
       });
       const tx2SnapP = new Promise<void>((resolve) => {
         markTx2Snapshotted = resolve;
+      });
+      const tx1WrittenP = new Promise<void>((resolve) => {
+        markTx1Written = resolve;
       });
       const tx1CommitGate = new Promise<void>((resolve) => {
         releaseTx1 = resolve;
@@ -1281,6 +1383,7 @@ describe.each([
               date: "2026-02-01",
             }),
           );
+          markTx1Written();
           await tx1CommitGate;
         },
         { isolationLevel: "repeatable read" },
@@ -1296,8 +1399,7 @@ describe.each([
           await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
           markTx2Snapshotted();
           await tx1SnapP;
-          // Wait briefly so tx1 acquires the lock first.
-          await delay(50);
+          await tx1WrittenP;
 
           const s = await insertShipmentWithIdentity(tx, {
             shortcode: "SHIP-RRA2",
@@ -1341,10 +1443,7 @@ describe.each([
 
       await tx1Promise;
       const tx2Outcome = await tx2Promise;
-      expect(tx2Outcome).toEqual({
-        ok: false,
-        code: expect.stringMatching(/^(?:40001|23505)$/u),
-      });
+      expect(tx2Outcome).toEqual({ ok: false, code: "40001" });
     });
 
     // 2. Soft-deleted Shipment restore vs ShipmentObservation update under REPEATABLE READ.
@@ -1375,6 +1474,7 @@ describe.each([
       let releaseTx1!: () => void;
       let markTx1Snap!: () => void;
       let markTx2Snap!: () => void;
+      let markTx1Written!: () => void;
       const tx1PidP = new Promise<number>((resolve) => {
         resolveTx1Pid = resolve;
       });
@@ -1386,6 +1486,9 @@ describe.each([
       });
       const tx2SnapP = new Promise<void>((resolve) => {
         markTx2Snap = resolve;
+      });
+      const tx1WrittenP = new Promise<void>((resolve) => {
+        markTx1Written = resolve;
       });
       const tx1Gate = new Promise<void>((resolve) => {
         releaseTx1 = resolve;
@@ -1408,6 +1511,7 @@ describe.each([
               time: { kind: "date", value: "2026-02-03" },
             },
           });
+          markTx1Written();
           await tx1Gate;
         },
         { isolationLevel: "repeatable read" },
@@ -1423,7 +1527,7 @@ describe.each([
           await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
           markTx2Snap();
           await tx1SnapP;
-          await delay(50);
+          await tx1WrittenP;
 
           await restoreShipmentsWithIdentity(tx, [restoreRow!.id]);
         },
@@ -1479,6 +1583,7 @@ describe.each([
       let releaseTx1!: () => void;
       let markTx1Snap!: () => void;
       let markTx2Snap!: () => void;
+      let markTx1Written!: () => void;
       const tx1PidP = new Promise<number>((resolve) => {
         resolveTx1Pid = resolve;
       });
@@ -1490,6 +1595,9 @@ describe.each([
       });
       const tx2SnapP = new Promise<void>((resolve) => {
         markTx2Snap = resolve;
+      });
+      const tx1WrittenP = new Promise<void>((resolve) => {
+        markTx1Written = resolve;
       });
       const tx1Gate = new Promise<void>((resolve) => {
         releaseTx1 = resolve;
@@ -1512,6 +1620,7 @@ describe.each([
               time: { kind: "date", value: "2026-02-04" },
             },
           });
+          markTx1Written();
           await tx1Gate;
         },
         { isolationLevel: "repeatable read" },
@@ -1527,7 +1636,7 @@ describe.each([
           await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
           markTx2Snap();
           await tx1SnapP;
-          await delay(50);
+          await tx1WrittenP;
 
           await updateShipmentRowWithIdentity(tx, tlShipId, {
             trackingNumber: "TL-NOW-TRACKED",
@@ -1646,5 +1755,260 @@ describe.each([
       .from(shipment)
       .where(eq(shipment.id, rowA!.id));
     expect(updated[0]?.trackingNumber).toBe("compat-key-a");
+  });
+
+  it("uses PostgreSQL tracking-key normalization for Unicode whitespace transitions (AB123 -> AB\\u00A0123 and AB\\uFEFF123) so ShipmentTrackingKey and uniqueness never drift", async () => {
+    await setupMode();
+    const q = getDb(ctx.db);
+    const cap = await seedPlainCapture(ctx.db, ctx.actor.userId, "nbsp");
+
+    // Verify both NBSP (differs from JS \s under C/C.UTF-8 locales) and BOM
+    // U+FEFF (stripped by JS \s everywhere, preserved by PostgreSQL POSIX
+    // [[:space:]] on every OS/locale).
+    const cases: Array<{
+      label: string;
+      raw: string;
+      requireStrictDivergenceFromJs: boolean;
+      shipIdHex: string;
+      code: string;
+      rivalCode: string;
+    }> = [
+      {
+        label: "nbsp",
+        raw: "AB\u00A0123",
+        requireStrictDivergenceFromJs: false,
+        shipIdHex: "60000000-0000-4000-8000-000000000001",
+        code: "SHIP-NB01",
+        rivalCode: "SHIP-NB02",
+      },
+      {
+        label: "bom",
+        raw: "AB\uFEFF123",
+        requireStrictDivergenceFromJs: true,
+        shipIdHex: "60000000-0000-4000-8000-000000000003",
+        code: "SHIP-NB03",
+        rivalCode: "SHIP-NB04",
+      },
+    ];
+
+    for (const tc of cases) {
+      expect(shipmentTrackingIdentityNumber(tc.raw)).toBe("AB123");
+      const pgKeyRes = await q.execute<{ tk: string }>(
+        sql`SELECT ${shipmentTrackingKeySql(sql`${tc.raw}::text`)} AS tk`,
+      );
+      const expectedPgKey = pgKeyRes.rows[0]!.tk;
+      expect(
+        !tc.requireStrictDivergenceFromJs ||
+          (expectedPgKey === tc.raw && expectedPgKey !== "AB123"),
+      ).toBe(true);
+
+      let shipId = parseEntityId("shipment", tc.shipIdHex);
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        const created = await insertShipmentWithIdentity(txDb, {
+          id: shipId,
+          shortcode: tc.code,
+          name: `Unicode whitespace ${tc.label}`,
+          trackingNumber: "AB123",
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+        });
+        shipId = created.id;
+        const pkg = await seedPackage(
+          txDb,
+          shipId,
+          cap.sourceKey,
+          `pkg-${tc.label}-1`,
+        );
+        await insertShipmentObservationWithIdentity(
+          txDb,
+          makeObservationInsert({
+            shipmentId: shipId,
+            captureId: cap.id,
+            sourceKey: cap.sourceKey,
+            packageId: pkg.id,
+            key: `ws-${tc.label}-1`,
+            date: "2026-03-01",
+          }),
+        );
+      });
+
+      await updateShipmentRowWithIdentity(ctx.db, shipId, {
+        trackingNumber: tc.raw,
+      });
+
+      const syncedKeys = (
+        await q
+          .select({ trackingKey: shipmentTrackingKey.trackingKey })
+          .from(shipmentTrackingKey)
+          .where(eq(shipmentTrackingKey.shipmentId, shipId))
+      ).map((row) => row.trackingKey);
+      expect(syncedKeys).toEqual([expectedPgKey]);
+
+      const overlapErr = await withTransactionDatabase(ctx.db, async (txDb) => {
+        const rival = await insertShipmentWithIdentity(txDb, {
+          shortcode: tc.rivalCode,
+          name: `Unicode whitespace rival ${tc.label}`,
+          trackingNumber: tc.raw,
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+        });
+        const pkg2 = await seedPackage(
+          txDb,
+          rival.id,
+          cap.sourceKey,
+          `pkg-${tc.label}-2`,
+        );
+        await insertShipmentObservationWithIdentity(
+          txDb,
+          makeObservationInsert({
+            shipmentId: rival.id,
+            captureId: cap.id,
+            sourceKey: cap.sourceKey,
+            packageId: pkg2.id,
+            key: `ws-${tc.label}-2`,
+            date: "2026-03-05",
+          }),
+        );
+      }).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(overlapErr).not.toBeNull();
+      expect(findPgError(overlapErr)).toMatchObject({
+        code: "23505",
+        constraint: SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
+      });
+
+      // Soft-delete before the next case so both cases can start from "AB123".
+      await softDeleteShipmentsWithIdentity(ctx.db, [shipId], new Date());
+    }
+  });
+
+  it("acquires the coarse lock before FOR NO KEY UPDATE capture under READ COMMITTED so concurrently committed rows cannot bypass fencing or validation", async () => {
+    await setupMode();
+    const cap = await seedPlainCapture(ctx.db, ctx.actor.userId, "rc-lock");
+
+    // Seed two Shipments >60 days apart: s1 (empty package source) and s2 (dated 2026-08-01).
+    let s1Id = parseEntityId(
+      "shipment",
+      "70000000-0000-4000-8000-000000000001",
+    );
+    let s2Id = parseEntityId(
+      "shipment",
+      "70000000-0000-4000-8000-000000000002",
+    );
+    let sharedPkgId = "";
+    await withTransactionDatabase(ctx.db, async (txDb) => {
+      const s1 = await insertShipmentWithIdentity(txDb, {
+        id: s1Id,
+        shortcode: "SHIP-RC01",
+        name: "RC source shipment",
+        trackingNumber: null,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+      });
+      s1Id = s1.id;
+      const pkg1 = await seedPackage(txDb, s1Id, cap.sourceKey, "pkg-rc-1");
+      sharedPkgId = pkg1.id;
+
+      const s2 = await insertShipmentWithIdentity(txDb, {
+        id: s2Id,
+        shortcode: "SHIP-RC02",
+        name: "RC destination shipment",
+        trackingNumber: "RC-LOCK-KEY",
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+      });
+      s2Id = s2.id;
+      const pkg2 = await seedPackage(txDb, s2Id, cap.sourceKey, "pkg-rc-2");
+      await insertShipmentObservationWithIdentity(
+        txDb,
+        makeObservationInsert({
+          shipmentId: s2Id,
+          captureId: cap.id,
+          sourceKey: cap.sourceKey,
+          packageId: pkg2.id,
+          key: "rc-s2",
+          date: "2026-08-01",
+        }),
+      );
+    });
+
+    await withRawPg(ctx.databaseUrl, async (observer) => {
+      let resolveTx1Pid!: (pid: number) => void;
+      let resolveTx2Pid!: (pid: number) => void;
+      let markTx1Locked!: () => void;
+      let releaseTx1!: () => void;
+      const tx1PidP = new Promise<number>((resolve) => {
+        resolveTx1Pid = resolve;
+      });
+      const tx2PidP = new Promise<number>((resolve) => {
+        resolveTx2Pid = resolve;
+      });
+      const tx1LockedP = new Promise<void>((resolve) => {
+        markTx1Locked = resolve;
+      });
+      const tx1GateP = new Promise<void>((resolve) => {
+        releaseTx1 = resolve;
+      });
+
+      const tx1P = withTransaction(ctx.db, async (tx) => {
+        const pidRes = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        resolveTx1Pid(pidRes.rows[0]!.pid);
+        // Hold the coarse advisory lock so tx2 blocks before its FOR NO KEY UPDATE capture.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
+                     set_config('cubby.ship_lock_mode', 'exclusive', true)`,
+        );
+        markTx1Locked();
+        await tx1GateP;
+        // Commit a brand-new observation matching sharedPkgId whose date (2026-02-01)
+        // exceeds the 60-day window of s2 (2026-08-01) if reassigned onto s2!
+        await insertShipmentObservationWithIdentity(
+          tx,
+          makeObservationInsert({
+            shipmentId: s1Id,
+            captureId: cap.id,
+            sourceKey: cap.sourceKey,
+            packageId: sharedPkgId,
+            key: "rc-late-row",
+            date: "2026-02-01",
+          }),
+        );
+      });
+
+      const tx2P = withTransaction(ctx.db, async (tx) => {
+        const pidRes = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        resolveTx2Pid(pidRes.rows[0]!.pid);
+        await tx1LockedP;
+        await reassignShipmentObservationsBySourcePackageWithIdentity(
+          tx,
+          sharedPkgId,
+          s2Id,
+        );
+      }).then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({
+          ok: false as const,
+          code: findPgError(err)?.code,
+          constraint: findPgError(err)?.constraint,
+        }),
+      );
+
+      const [pid1, pid2] = await Promise.all([tx1PidP, tx2PidP]);
+      await waitForBlocked(observer, pid1, pid2);
+      releaseTx1();
+
+      await tx1P;
+      expect(await tx2P).toEqual({
+        ok: false,
+        code: "23514",
+        constraint: SHIPMENT_TRACKING_PERIOD_CHECK_CONSTRAINT,
+      });
+    });
   });
 });
