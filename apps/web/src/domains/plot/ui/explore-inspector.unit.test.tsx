@@ -1106,4 +1106,183 @@ describe("ExploreInspector UI", () => {
     expect(screen.getByText("missing_order_date (2)")).toBeTruthy();
     expect(screen.getByText("missing_delivery_date (9)")).toBeTruthy();
   });
+
+  it("includes mounted specialized report in Filter report count, status, reason, and drops it on removal", () => {
+    const netSeries = makeSeries({
+      id: "s0:CAT-FOOD",
+      metric: "expense.spending_net",
+      label: "Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [5000, 6000, 7000],
+      total: 18000,
+    });
+    const plotData = makePlotData([netSeries]);
+    const panel = makePanel("p1", "expense.spending_net", {
+      series: [{ seriesKey: "s0", metric: "expense.spending_net" }],
+    });
+    const highlight: ExploreHighlight = {
+      sourcePanelId: "p1",
+      dimension: "spendingCategory",
+      key: "CAT-FOOD",
+      series: netSeries,
+      label: "Food",
+      bucketIndex: null,
+      bucket: null,
+      value: 18000,
+      dateBasis: "expense",
+    };
+    const metricById = new Map([
+      [
+        "expense.spending_net" as const,
+        makeMetricDescriptor("expense.spending_net", "Net spend", {
+          shortLabel: "Net spend",
+        }),
+      ],
+    ]);
+    const baseFilter = {
+      id: "spendingCategory:CAT-FOOD",
+      filterKey: "spendingCategory" as const,
+      value: "CAT-FOOD",
+      label: "Category: Food",
+    };
+
+    const baseProps = {
+      view: "chart" as const,
+      onViewChange: vi.fn(),
+      panels: [panel],
+      activePanel: panel,
+      dataByPanelId: new Map([["p1", plotData]]),
+      dateFrom: "2030-01-01",
+      dateTo: "2030-03-31",
+      granularity: "month" as const,
+      presets: [],
+      metricById,
+      highlight,
+      filters: [],
+      onApplyHighlightFilter: vi.fn(),
+      onClearHighlight: vi.fn(),
+      onInspectHighlight: vi.fn(),
+      onSelectSeriesRow: vi.fn(),
+      onInspectTarget: vi.fn(),
+    };
+
+    // 1. Compatible mounted report: count is (2/2), notice shows report title + will filter.
+    const { rerender } = render(
+      <ExploreInspector
+        {...baseProps}
+        filterPreview={{
+          filter: baseFilter,
+          matchingPanelIds: ["p1"],
+          partialPanelIds: [],
+          conflictingPanelIds: [],
+          unaffectedPanelIds: [],
+          panelPreviews: [
+            {
+              panelId: "p1",
+              status: "applied",
+              appliedSeriesKeys: ["s0"],
+              unaffectedSeriesKeys: [],
+              conflictingSeriesKeys: [],
+              conflictReasons: [],
+            },
+          ],
+          reportPreview: {
+            reportId: "entertainment_spending",
+            title: "Entertainment spending",
+            status: "applied",
+            reasons: [],
+          },
+        }}
+      />,
+    );
+
+    const compatibleBtn = screen.getByRole("button", {
+      name: /Filter report/i,
+    });
+    expect((compatibleBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(compatibleBtn.textContent).toContain("(2/2)");
+    expect(screen.getByText(/2 of 2 panels will filter by/i)).toBeTruthy();
+    expect(
+      screen.getByText("Entertainment spending: will filter."),
+    ).toBeTruthy();
+
+    // 2. Incompatible mounted report: count is (1/2), notice discloses unaffected report + reason.
+    rerender(
+      <ExploreInspector
+        {...baseProps}
+        filterPreview={{
+          filter: baseFilter,
+          matchingPanelIds: ["p1"],
+          partialPanelIds: [],
+          conflictingPanelIds: [],
+          unaffectedPanelIds: [],
+          panelPreviews: [
+            {
+              panelId: "p1",
+              status: "applied",
+              appliedSeriesKeys: ["s0"],
+              unaffectedSeriesKeys: [],
+              conflictingSeriesKeys: [],
+              conflictReasons: [],
+            },
+          ],
+          reportPreview: {
+            reportId: "year_in_music",
+            title: "My year in music",
+            status: "unaffected",
+            reasons: ["My year in music does not filter by spending category."],
+          },
+        }}
+      />,
+    );
+
+    const incompatibleBtn = screen.getByRole("button", {
+      name: /Filter report/i,
+    });
+    expect((incompatibleBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(incompatibleBtn.textContent).toContain("(1/2)");
+    expect(
+      screen.getByText(
+        /1 of 2 panels will filter by.*1 will remain unfiltered/i,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "My year in music does not filter by spending category.",
+      ),
+    ).toBeTruthy();
+
+    // 3. Removed mounted report: badge and preview notice disappear for clean single-panel apply.
+    rerender(
+      <ExploreInspector
+        {...baseProps}
+        filterPreview={{
+          filter: baseFilter,
+          matchingPanelIds: ["p1"],
+          partialPanelIds: [],
+          conflictingPanelIds: [],
+          unaffectedPanelIds: [],
+          panelPreviews: [
+            {
+              panelId: "p1",
+              status: "applied",
+              appliedSeriesKeys: ["s0"],
+              unaffectedSeriesKeys: [],
+              conflictingSeriesKeys: [],
+              conflictReasons: [],
+            },
+          ],
+        }}
+      />,
+    );
+
+    const removedBtn = screen.getByRole("button", { name: /Filter report/i });
+    expect((removedBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(removedBtn.textContent).not.toContain("(1/2)");
+    expect(removedBtn.textContent).not.toContain("(2/2)");
+    expect(screen.queryByText(/My year in music does not filter/i)).toBeNull();
+    expect(screen.queryByText(/Preview:/i)).toBeNull();
+  });
 });

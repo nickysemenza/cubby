@@ -106,6 +106,7 @@ import {
 } from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import { shareLayoutUnavailableReason } from "./plot-layout";
+import { evaluateReportFilters } from "./plot-report-linking";
 import { reportIdSchema, reportTitles } from "./plot-report-state";
 import { useAnalyticsWindow } from "./use-analytics-window";
 const ShipmentExploreEvidence = lazy(async () => ({
@@ -658,12 +659,15 @@ function ResolvedWorkbench({
         filters: deskState.filters,
         dateFrom,
         dateTo,
+        report: deskState.report,
+        evaluateReport: evaluateReportFilters,
       }),
     [
       dateFrom,
       dateTo,
       deskState.filters,
       deskState.panels,
+      deskState.report,
       highlight,
       metricById,
     ],

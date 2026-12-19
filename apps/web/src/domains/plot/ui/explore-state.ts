@@ -35,6 +35,7 @@ import {
   type ExploreReportFilter,
 } from "./explore-link";
 import { plotUnitLabel } from "./plot-format";
+import { reportTitles, type PlotReportState } from "./plot-report-state";
 
 export {
   EXPLORE_GRANULARITY_LABELS,
@@ -581,10 +582,41 @@ export function evaluatePanelFilters(
   };
 }
 
+export interface HighlightFilterReportEvaluation {
+  appliedFilters: readonly ExploreReportFilter[];
+  unaffectedFilters: readonly {
+    filter: ExploreReportFilter;
+    reason: string;
+  }[];
+  conflicts: readonly {
+    filter: ExploreReportFilter;
+    reason: string;
+  }[];
+}
+
+export type ReportFilterEvaluator = (
+  report: PlotReportState,
+  filters: readonly ExploreReportFilter[],
+  dateFrom: string,
+  dateTo: string,
+) => HighlightFilterReportEvaluation;
+
+export interface HighlightFilterReportPreview {
+  reportId: PlotReportState["id"];
+  title: string;
+  status: "applied" | "conflict" | "unaffected";
+  /** Human-readable conflict or incompatibility reason(s) for the mounted report. */
+  reasons: string[];
+}
+
 export interface HighlightFilterPreviewContext {
   filters?: readonly ExploreReportFilter[];
   dateFrom?: string;
   dateTo?: string;
+  /** Currently mounted specialized 3A report, if any. */
+  report?: PlotReportState;
+  /** Evaluator matching `PlotReport`'s `evaluateReportFilters` (injected to avoid circular imports). */
+  evaluateReport?: ReportFilterEvaluator;
 }
 
 interface HighlightFilterPanelPreview {
@@ -608,6 +640,8 @@ export interface HighlightFilterPreview {
   unaffectedPanelIds: string[];
   /** Per-panel preview breakdown against active dates and filters. */
   panelPreviews?: HighlightFilterPanelPreview[];
+  /** Preview for a mounted specialized 3A report, when present. */
+  reportPreview?: HighlightFilterReportPreview;
   /** True when the candidate filter is already in the active report filters. */
   alreadyApplied?: boolean;
   reason?: string;
@@ -691,6 +725,40 @@ function evaluateCandidateAcrossPanels(
     });
   }
 
+  let reportPreview: HighlightFilterReportPreview | undefined;
+  if (context?.report && context.evaluateReport) {
+    const reportRes = context.evaluateReport(
+      context.report,
+      evalFilters,
+      dateFrom,
+      dateTo,
+    );
+    const reportApplied = reportRes.appliedFilters.some(
+      (f) => f.id === candidate.id,
+    );
+    const reportConflicts = reportRes.conflicts.filter(
+      (c) => c.filter.id === candidate.id,
+    );
+    const reportUnaffected = reportRes.unaffectedFilters.filter(
+      (u) => u.filter.id === candidate.id,
+    );
+    const status: HighlightFilterReportPreview["status"] = reportApplied
+      ? "applied"
+      : reportConflicts.length > 0
+        ? "conflict"
+        : "unaffected";
+    const reasons = [
+      ...reportConflicts.map((c) => c.reason),
+      ...reportUnaffected.map((u) => u.reason),
+    ];
+    reportPreview = {
+      reportId: context.report.id,
+      title: reportTitles[context.report.id],
+      status,
+      reasons,
+    };
+  }
+
   return {
     filter: candidate,
     matchingPanelIds,
@@ -698,6 +766,7 @@ function evaluateCandidateAcrossPanels(
     conflictingPanelIds,
     unaffectedPanelIds,
     panelPreviews,
+    ...(reportPreview ? { reportPreview } : {}),
     alreadyApplied,
   };
 }

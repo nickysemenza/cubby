@@ -9,6 +9,8 @@ import {
   type ExplorePanelState,
   type ExploreReportFilter,
 } from "./explore-state";
+import { evaluateReportFilters } from "./plot-report-linking";
+import type { PlotReportState } from "./plot-report-state";
 
 const METRIC_BY_ID = new Map(PLOT_METRICS.map((m) => [m.id, m]));
 
@@ -371,5 +373,281 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
     });
     expect(preview.filter).toBeNull();
     expect(preview.reason).toContain("Direct-parent");
+  });
+
+  it("includes a mounted specialized report in preview matching evaluateReportFilters for compatible, incompatible, conflicting, and removed states", () => {
+    const memberA = testShortcode("ledgerParty", "member-a");
+    const memberB = testShortcode("ledgerParty", "member-b");
+    const panels: ExplorePanelState[] = [
+      {
+        id: "p1",
+        series: [
+          {
+            seriesKey: "s0",
+            metric: "expense.spending_net",
+            groupBy: "spendingCategory",
+          },
+        ],
+        layout: "breakdown",
+        trendline: "none",
+      },
+    ];
+
+    const categoryHighlight = buildHighlightFromTarget(
+      "p1",
+      panels[0]!,
+      {
+        series: syntheticSeriesOut({
+          breakdownKey: catChildA,
+          breakdownLabel: "Child A",
+          path: [
+            {
+              dimension: "spendingCategory",
+              key: catChildA,
+              label: "Child A",
+            },
+          ],
+        }),
+        bucket: null,
+        bucketIndex: null,
+        value: 3000,
+      },
+      METRIC_BY_ID,
+    );
+
+    // Compatible report: Entertainment spending supports spendingCategory.
+    const compatibleReport: PlotReportState = { id: "entertainment_spending" };
+    const compatiblePreview = previewHighlightAsFilter(
+      categoryHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: compatibleReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    const compatibleApplied = evaluateReportFilters(
+      compatibleReport,
+      [compatiblePreview.filter!],
+      "2026-01-01",
+      "2026-03-31",
+    );
+    expect(compatibleApplied.appliedFilters).toHaveLength(1);
+    expect(compatiblePreview.matchingPanelIds).toEqual(["p1"]);
+    expect(compatiblePreview.reportPreview).toEqual({
+      reportId: "entertainment_spending",
+      title: "Entertainment spending",
+      status: "applied",
+      reasons: [],
+    });
+
+    // Incompatible report: My year in music does not filter by spending category.
+    const incompatibleReport: PlotReportState = { id: "year_in_music" };
+    const incompatiblePreview = previewHighlightAsFilter(
+      categoryHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: incompatibleReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    const incompatibleApplied = evaluateReportFilters(
+      incompatibleReport,
+      [incompatiblePreview.filter!],
+      "2026-01-01",
+      "2026-03-31",
+    );
+    expect(incompatiblePreview.reportPreview).toEqual({
+      reportId: "year_in_music",
+      title: "My year in music",
+      status: "unaffected",
+      reasons: incompatibleApplied.unaffectedFilters.map((u) => u.reason),
+    });
+    expect(incompatiblePreview.reportPreview?.reasons[0]).toContain(
+      "My year in music does not filter by spending category.",
+    );
+
+    // Conflicting report: Entertainment spending already filtered to another category.
+    const existingCatFilter: ExploreReportFilter = {
+      id: `spendingCategory:${catChildB}`,
+      filterKey: "spendingCategory",
+      value: catChildB,
+      label: "Category: Child B",
+    };
+    const conflictPreview = previewHighlightAsFilter(
+      categoryHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [existingCatFilter],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: compatibleReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    const conflictApplied = evaluateReportFilters(
+      compatibleReport,
+      [existingCatFilter, conflictPreview.filter!],
+      "2026-01-01",
+      "2026-03-31",
+    );
+    expect(conflictPreview.reportPreview).toEqual({
+      reportId: "entertainment_spending",
+      title: "Entertainment spending",
+      status: "conflict",
+      reasons: conflictApplied.conflicts.map((c) => c.reason),
+    });
+
+    // Conflicting report member scope: My year in music already scoped to memberA.
+    const memberPanel: ExplorePanelState = {
+      id: "p1",
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "health.sleep_duration",
+          groupBy: "ledgerPartyId",
+        },
+      ],
+      layout: "breakdown",
+      trendline: "none",
+    };
+    const memberHighlight = buildHighlightFromTarget(
+      "p1",
+      memberPanel,
+      {
+        series: syntheticSeriesOut({
+          metric: "health.sleep_duration",
+          unit: "minutes",
+          breakdownKey: memberB,
+          breakdownLabel: "Member B",
+          path: [
+            {
+              dimension: "ledgerPartyId",
+              key: memberB,
+              label: "Member B",
+            },
+          ],
+        }),
+        bucket: null,
+        bucketIndex: null,
+        value: 450,
+      },
+      METRIC_BY_ID,
+    );
+    const scopedReport: PlotReportState = {
+      id: "year_in_music",
+      member: memberA,
+    };
+    const memberConflictPreview = previewHighlightAsFilter(
+      memberHighlight,
+      [memberPanel],
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: scopedReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    expect(memberConflictPreview.reportPreview?.status).toBe("conflict");
+    expect(memberConflictPreview.reportPreview?.title).toBe("My year in music");
+    expect(memberConflictPreview.reportPreview?.reasons[0]).toContain(
+      "already scoped to another member",
+    );
+
+    // Removed report: reportPreview is omitted.
+    const withoutReportPreview = previewHighlightAsFilter(
+      categoryHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: undefined,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    expect(withoutReportPreview.reportPreview).toBeUndefined();
+  });
+
+  it("matches evaluateReportFilters date-basis compatibility for mounted reports", () => {
+    const panels: ExplorePanelState[] = [
+      {
+        id: "p1",
+        series: [{ seriesKey: "s0", metric: "expense.spending_net" }],
+        layout: "overlay",
+        trendline: "none",
+      },
+    ];
+    const bucketHighlight = buildHighlightFromTarget(
+      "p1",
+      panels[0]!,
+      {
+        series: syntheticSeriesOut(),
+        bucket: {
+          key: "2026-02",
+          label: "Feb 2026",
+          start: "2026-02-01",
+          end: "2026-02-28",
+          isPartial: false,
+        },
+        bucketIndex: 0,
+        value: 1000,
+      },
+      METRIC_BY_ID,
+    );
+
+    const purchaseBasisReport: PlotReportState = {
+      id: "entertainment_spending",
+      spendingDateBasis: "purchase",
+    };
+    const purchasePreview = previewHighlightAsFilter(
+      bucketHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: purchaseBasisReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    expect(purchasePreview.reportPreview).toEqual({
+      reportId: "entertainment_spending",
+      title: "Entertainment spending",
+      status: "applied",
+      reasons: [],
+    });
+
+    const outingBasisReport: PlotReportState = {
+      id: "entertainment_spending",
+      spendingDateBasis: "outing",
+    };
+    const outingPreview = previewHighlightAsFilter(
+      bucketHighlight,
+      panels,
+      METRIC_BY_ID,
+      {
+        filters: [],
+        dateFrom: "2026-01-01",
+        dateTo: "2026-03-31",
+        report: outingBasisReport,
+        evaluateReport: evaluateReportFilters,
+      },
+    );
+    expect(outingPreview.reportPreview?.status).toBe("unaffected");
+    expect(outingPreview.reportPreview?.reasons[0]).toContain("Expense date");
+    expect(outingPreview.reportPreview?.reasons[0]).toContain("Record date");
   });
 });

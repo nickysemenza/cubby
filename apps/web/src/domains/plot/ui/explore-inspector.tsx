@@ -311,6 +311,10 @@ export function resolveHighlightSampleText(
   return `${formatCount(wholeCount)} ${noun}`;
 }
 
+function formatReportPreviewLine(title: string, reason: string): string {
+  return reason.startsWith(title) ? reason : `${title}: ${reason}`;
+}
+
 function buildFilterPreviewDetailLines(opts: {
   filterPreview: HighlightFilterPreview;
   panels: readonly ExplorePanelState[];
@@ -318,9 +322,11 @@ function buildFilterPreviewDetailLines(opts: {
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
 }): string[] {
   const { filterPreview, panels, presets, metricById } = opts;
-  if (!filterPreview.filter || !filterPreview.panelPreviews) return [];
+  if (!filterPreview.filter) return [];
+  const reportPreview = filterPreview.reportPreview;
+  const totalTargets = panels.length + (reportPreview ? 1 : 0);
   const lines: string[] = [];
-  for (const panelPreview of filterPreview.panelPreviews) {
+  for (const panelPreview of filterPreview.panelPreviews ?? []) {
     if (
       panelPreview.status !== "partial" &&
       panelPreview.status !== "conflict"
@@ -329,7 +335,7 @@ function buildFilterPreviewDetailLines(opts: {
     }
     const panel = panels.find((p) => p.id === panelPreview.panelId);
     const prefix =
-      panels.length > 1 && panel
+      totalTargets > 1 && panel
         ? `${panelDisplayTitle(panel, presets, metricById)}: `
         : "";
     const seriesLabel = (seriesKey: string): string => {
@@ -359,6 +365,21 @@ function buildFilterPreviewDetailLines(opts: {
       );
     }
   }
+  if (
+    reportPreview &&
+    (reportPreview.status === "conflict" ||
+      reportPreview.status === "unaffected")
+  ) {
+    if (reportPreview.reasons.length > 0) {
+      for (const reason of reportPreview.reasons) {
+        lines.push(formatReportPreviewLine(reportPreview.title, reason));
+      }
+    } else if (reportPreview.status === "conflict") {
+      lines.push(`${reportPreview.title}: conflicts with active report scope.`);
+    } else {
+      lines.push(`${reportPreview.title}: will remain unfiltered.`);
+    }
+  }
   return lines;
 }
 
@@ -374,14 +395,24 @@ function FilterPreviewNotice({
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
 }) {
   if (!filterPreview.filter) return null;
+  const reportPreview = filterPreview.reportPreview;
+  const totalCount = panels.length + (reportPreview ? 1 : 0);
+  const matchingCount =
+    filterPreview.matchingPanelIds.length +
+    (reportPreview?.status === "applied" ? 1 : 0);
   const partialCount = filterPreview.partialPanelIds?.length ?? 0;
-  const conflictCount = filterPreview.conflictingPanelIds?.length ?? 0;
-  const unaffectedCount = filterPreview.unaffectedPanelIds.length;
+  const conflictCount =
+    (filterPreview.conflictingPanelIds?.length ?? 0) +
+    (reportPreview?.status === "conflict" ? 1 : 0);
+  const unaffectedCount =
+    filterPreview.unaffectedPanelIds.length +
+    (reportPreview?.status === "unaffected" ? 1 : 0);
   if (
     unaffectedCount === 0 &&
     partialCount === 0 &&
     conflictCount === 0 &&
-    !filterPreview.alreadyApplied
+    !filterPreview.alreadyApplied &&
+    !reportPreview
   ) {
     return null;
   }
@@ -405,8 +436,8 @@ function FilterPreviewNotice({
           </>
         ) : (
           <>
-            Preview: {filterPreview.matchingPanelIds.length} of {panels.length}{" "}
-            {panels.length === 1 ? "panel" : "panels"} will filter by{" "}
+            Preview: {matchingCount} of {totalCount}{" "}
+            {totalCount === 1 ? "panel" : "panels"} will filter by{" "}
             <span className="font-medium text-foreground">
               {filterPreview.filter.label}
             </span>
@@ -419,6 +450,12 @@ function FilterPreviewNotice({
           </>
         )}
       </p>
+      {reportPreview?.status === "applied" ? (
+        <p className="text-muted-foreground">
+          {reportPreview.title}:{" "}
+          {filterPreview.alreadyApplied ? "filtered." : "will filter."}
+        </p>
+      ) : null}
       {detailLines.length > 0 ? (
         <output className="block space-y-0.5 text-warning-ink">
           {detailLines.map((line) => (
@@ -557,9 +594,15 @@ export function ExploreInspector({
         )
       : null;
 
+  const reportPreview = filterPreview.reportPreview;
+  const totalPreviewTargets = panels.length + (reportPreview ? 1 : 0);
+  const matchingPreviewTargets =
+    filterPreview.matchingPanelIds.length +
+    (reportPreview?.status === "applied" ? 1 : 0);
+
   const canApplyPreviewFilter = Boolean(
     filterPreview.filter &&
-    filterPreview.matchingPanelIds.length > 0 &&
+    matchingPreviewTargets > 0 &&
     !filterPreview.alreadyApplied,
   );
 
@@ -714,9 +757,9 @@ export function ExploreInspector({
                       ? "Filter applied"
                       : "Filter report"}
                   </span>
-                  {panels.length > 1 ? (
+                  {totalPreviewTargets > 1 ? (
                     <span className="font-mono text-2xs tabular-nums opacity-90">
-                      ({filterPreview.matchingPanelIds.length}/{panels.length})
+                      ({matchingPreviewTargets}/{totalPreviewTargets})
                     </span>
                   ) : null}
                 </Button>
