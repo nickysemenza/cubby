@@ -224,7 +224,10 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
-import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
+import {
+  repairPurchaseEvidence,
+  verifiedRepairSettlements,
+} from "../repo/repair-purchase-evidence";
 import {
   completedObservations,
   completedRunPages,
@@ -1044,6 +1047,7 @@ function purchaseRepairAssessment(snapshot: {
     productExpected: boolean;
     productHasImage: boolean;
   }>;
+  verifiedSettlement: boolean;
   financialAggregate: PurchaseFinancialAggregate;
 }) {
   const gaps: string[] = [];
@@ -1104,7 +1108,11 @@ function purchaseRepairAssessment(snapshot: {
   // The scoped aggregate omits mixed ownership as well as absent payments.
   // Neither establishes that a charge is pending.
   const settlementStatus =
-    reconciliation.transactionCount === 0 ? "unknown" : reconciliation.status;
+    reconciliation.transactionCount > 0
+      ? reconciliation.status
+      : snapshot.verifiedSettlement
+        ? "match"
+        : "unknown";
   return { gaps, settlementStatus };
 }
 
@@ -1681,7 +1689,8 @@ async function loadAccountRepairContextBranch(
         .map((row) => row.url),
     ),
   ];
-  const [items, financialAggregates] = await Promise.all([
+  const [settlements, items, financialAggregates] = await Promise.all([
+    verifiedRepairSettlements(db, member, purchaseIds),
     repairPurchaseEvidence(db, member, purchaseIds),
     loadPurchaseFinancialAggregates(db, purchaseIds, {
       tenderOwner: member.ledgerPartyId,
@@ -1701,6 +1710,7 @@ async function loadAccountRepairContextBranch(
         orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
+        verifiedSettlement: settlements.has(row.id),
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
       }),
@@ -1809,10 +1819,10 @@ export async function loadPurchaseRepairContext(
   const staleInitial =
     verifiedInitialUrl &&
     (await orderBinding(db, loaded, verifiedInitialUrl)) === false;
-  return loadSavedOrderContext(
+  return loadOrderContext(
     db,
     member,
-    { id: parseEntityId("purchase", input.purchaseId) },
+    { kind: "private_run", id: parseEntityId("purchase", input.purchaseId) },
     {
       mode: input.mode,
       reconciliation: input.reconciliation,
@@ -1826,7 +1836,17 @@ export async function loadPurchaseRepairContext(
 export async function loadSavedOrderContext(
   db: Database,
   member: CaptureMember,
-  target: { id: PurchaseId } | { shortcode: PurchaseShortcode },
+  target: { shortcode: PurchaseShortcode },
+): Promise<PurchaseRepairContextResult> {
+  return loadOrderContext(db, member, { kind: "saved", ...target });
+}
+
+async function loadOrderContext(
+  db: Database,
+  member: CaptureMember,
+  target:
+    | { kind: "private_run"; id: PurchaseId }
+    | { kind: "saved"; shortcode: PurchaseShortcode },
   options: Pick<
     PurchaseRepairContextResult,
     | "mode"
@@ -1897,7 +1917,10 @@ export async function loadSavedOrderContext(
         .limit(1)
     : [];
 
-  const [pages, items, financialAggregates] = await Promise.all([
+  const [settlements, pages, items, financialAggregates] = await Promise.all([
+    target.kind === "private_run"
+      ? verifiedRepairSettlements(db, member, [purchaseId])
+      : undefined,
     repairOrderPages(db, member, [purchaseId]),
     repairPurchaseEvidence(db, member, [purchaseId]),
     loadPurchaseFinancialAggregates(db, [purchaseId], {
@@ -1941,6 +1964,7 @@ export async function loadSavedOrderContext(
         orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
+        verifiedSettlement: settlements?.has(purchaseId) ?? false,
         financialAggregate:
           financialAggregates.get(purchaseId) ??
           emptyPurchaseFinancialAggregate(),
