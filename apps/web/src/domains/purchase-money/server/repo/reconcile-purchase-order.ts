@@ -87,8 +87,8 @@ import {
 } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
-  applyAllocationChanges,
-  readAllocations,
+  commitSettlementAllocations,
+  restoreSettlementAllocations,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
   createdMoneyChanges,
@@ -1887,6 +1887,7 @@ async function allocateBankTransactionToPurchase(
     targetShortcode: string;
     actor: ActorContext;
     confirmsMerchant: boolean;
+    acknowledgeSettlementConflicts?: boolean;
     shipmentProof?: {
       observationId: string;
       tracking: string;
@@ -1902,18 +1903,30 @@ async function allocateBankTransactionToPurchase(
     targetShortcode,
     actor,
     confirmsMerchant,
+    acknowledgeSettlementConflicts,
     shipmentProof,
   } = input;
-  const q = repositoryQueries(tx);
-  const [inserted] = await q
-    .insert(financialTransactionAllocation)
-    .values({
-      transactionId: ft.id,
-      purchaseId: targetPurchaseId,
-      amountMinor: ft.amount,
-      confirmsMerchant,
-    })
-    .returning({ id: financialTransactionAllocation.id });
+  const committed = await commitSettlementAllocations(
+    tx,
+    [
+      {
+        transactionId: ft.id,
+        next: [
+          {
+            purchaseId: targetPurchaseId,
+            amountMinor: ft.amount,
+            confirmsMerchant,
+          },
+        ],
+      },
+    ],
+    actor,
+    {
+      merchantConfirmation: "explicit",
+      acknowledgeSettlementConflicts,
+    },
+  );
+  const inserted = committed.allocationsByTransaction.get(ft.id)?.[0];
 
   await Promise.all([
     logAuditEntry(tx, actor, {
@@ -2093,7 +2106,7 @@ async function createPurchaseFromBankTransaction(
   });
 
   const { createdPurchase, createdExpense, createdAllocation } =
-    await repositoryTransaction(tx, async (innerTx) => {
+    await withTransaction(tx, async (innerTx) => {
       const insertedPurchase = await insertPayloadWithIdentity(
         innerTx,
         purchase,
@@ -2145,15 +2158,26 @@ async function createPurchaseFromBankTransaction(
         );
       }
 
-      const [insertedAllocation] = await innerTx
-        .insert(financialTransactionAllocation)
-        .values({
-          transactionId: ft.id,
-          purchaseId: insertedPurchase.id,
-          amountMinor: bookingPlan.allocation.amountMinor,
-          confirmsMerchant: bookingPlan.allocation.confirmsMerchant,
-        })
-        .returning({ id: financialTransactionAllocation.id });
+      const committed = await commitSettlementAllocations(
+        innerTx,
+        [
+          {
+            transactionId: ft.id,
+            next: [
+              {
+                purchaseId: insertedPurchase.id,
+                amountMinor: bookingPlan.allocation.amountMinor,
+                confirmsMerchant: bookingPlan.allocation.confirmsMerchant,
+              },
+            ],
+          },
+        ],
+        actor,
+        { merchantConfirmation: "explicit" },
+      );
+      const insertedAllocation = committed.allocationsByTransaction.get(
+        ft.id,
+      )?.[0];
 
       return {
         createdPurchase: insertedPurchase,
@@ -2594,7 +2618,7 @@ async function reconcileExplicitPurchaseTarget(
       activeTargetRow.displayLabel?.trim() ||
       "Reviewed spending"
     ).slice(0, 200);
-    const { createdExpense, createdAllocation } = await repositoryTransaction(
+    const { createdExpense, createdAllocation } = await withTransaction(
       scopeTx,
       async (innerTx) => {
         const insertedExpense = await insertPayloadWithIdentity(
@@ -2627,15 +2651,26 @@ async function reconcileExplicitPurchaseTarget(
             })),
           );
         }
-        const [insertedAllocation] = await innerTx
-          .insert(financialTransactionAllocation)
-          .values({
-            transactionId: ft.id,
-            purchaseId: targetRow.id,
-            amountMinor: ft.amount,
-            confirmsMerchant,
-          })
-          .returning({ id: financialTransactionAllocation.id });
+        const committed = await commitSettlementAllocations(
+          innerTx,
+          [
+            {
+              transactionId: ft.id,
+              next: [
+                {
+                  purchaseId: targetRow.id,
+                  amountMinor: ft.amount,
+                  confirmsMerchant,
+                },
+              ],
+            },
+          ],
+          actor,
+          { merchantConfirmation: "explicit" },
+        );
+        const insertedAllocation = committed.allocationsByTransaction.get(
+          ft.id,
+        )?.[0];
         return {
           createdExpense: insertedExpense,
           createdAllocation: insertedAllocation!,
@@ -5315,7 +5350,6 @@ export async function applyGroupedDuplicateSettlementReconcile(
       async (innerTx) => {
         const innerDb = databaseForTransaction(innerTx);
         const innerQ = repositoryQueries(innerDb);
-        const now = new Date();
 
         for (const donor of validatedDonors) {
           const isCrossVendor =
@@ -5334,24 +5368,18 @@ export async function applyGroupedDuplicateSettlementReconcile(
             },
           );
           if (donor.soleAlloc.confirmsMerchant !== nextConfirmsMerchant) {
-            await innerQ
-              .update(financialTransactionAllocation)
-              .set({
-                confirmsMerchant: nextConfirmsMerchant,
-                updatedAt: now,
-              })
-              .where(eq(financialTransactionAllocation.id, donor.soleAlloc.id));
-            await logAuditEntry(innerDb, actor, {
-              entityKind: "financialTransaction",
-              entityId: donor.linkedTx.id,
-              action: "update",
-              changes: {
-                confirmsMerchant: {
-                  from: donor.soleAlloc.confirmsMerchant,
-                  to: nextConfirmsMerchant,
-                },
+            await restoreSettlementAllocations(
+              innerTx,
+              {
+                updates: [
+                  {
+                    allocationId: donor.soleAlloc.id,
+                    confirmsMerchant: nextConfirmsMerchant,
+                  },
+                ],
               },
-            });
+              actor,
+            );
           }
 
           // Retire the donor's replaceable bank-lump Expense before folding so
@@ -5708,18 +5736,21 @@ export async function undoGroupedDuplicateSettlementReconcile(
       }
 
       // 3. Move each allocation back to its donor Purchase with original confirmsMerchant.
+      await restoreSettlementAllocations(
+        innerTx,
+        {
+          updates: receipt.donors.map((donor) => ({
+            allocationId: donor.allocationId,
+            purchaseId: parseEntityId("purchase", donor.lumpId),
+            confirmsMerchant: donor.originalConfirmsMerchant,
+          })),
+        },
+        actor,
+      );
       const existingSurvivorImages = new Set(receipt.survivorExistingImageIds);
       const addedImageIdsToRemove = new Set<string>();
       for (const donor of receipt.donors) {
         const donorLumpId = parseEntityId("purchase", donor.lumpId);
-        await innerQ
-          .update(financialTransactionAllocation)
-          .set({
-            purchaseId: donorLumpId,
-            confirmsMerchant: donor.originalConfirmsMerchant,
-            updatedAt: now,
-          })
-          .where(eq(financialTransactionAllocation.id, donor.allocationId));
 
         // 4. Restore moved donor attachments & email links.
         if (donor.attachmentIds.length > 0) {
@@ -6299,6 +6330,7 @@ async function reconcileBankTransactionTarget(
       targetShortcode: row.shortcode,
       actor,
       confirmsMerchant,
+      acknowledgeSettlementConflicts: samePurchaseIds.has(row.id),
     });
   };
 
@@ -9036,11 +9068,10 @@ async function tryAttachMultiLegUnallocatedTransactionsForOrder(
   }
 
   const { txById } = loaded;
-  const attachedIds: string[] = [];
-  for (const leg of plan.legs) {
-    if (leg.source !== "unallocated") continue;
+  const legsToAttach = plan.legs.flatMap((leg) => {
+    if (leg.source !== "unallocated") return [];
     const matchedTx = txById.get(leg.transactionId);
-    if (!matchedTx) continue;
+    if (!matchedTx) return [];
     if (
       allocationSetViolation({
         transactionAmountMinor: matchedTx.amount,
@@ -9048,20 +9079,29 @@ async function tryAttachMultiLegUnallocatedTransactionsForOrder(
         next: [{ purchaseId, amountMinor: leg.amountMinor }],
       }) !== null
     ) {
-      continue;
+      return [];
     }
-    const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
-      merchant: matchedTx.merchant,
-      rawDescription: matchedTx.rawDescription,
-      targetVendorId: effectiveVendorId,
-      requested: leg.confirmsMerchant,
-    });
-    await q.insert(financialTransactionAllocation).values({
-      transactionId: matchedTx.id,
-      purchaseId,
-      amountMinor: leg.amountMinor,
-      confirmsMerchant,
-    });
+    return [{ leg, matchedTx }];
+  });
+  if (legsToAttach.length > 0) {
+    await commitSettlementAllocations(
+      tx,
+      legsToAttach.map(({ leg, matchedTx }) => ({
+        transactionId: matchedTx.id,
+        next: [
+          {
+            purchaseId,
+            amountMinor: leg.amountMinor,
+            confirmsMerchant: leg.confirmsMerchant,
+          },
+        ],
+      })),
+      actor,
+      { merchantConfirmation: "policy" },
+    );
+  }
+  const attachedIds: string[] = [];
+  for (const { leg, matchedTx } of legsToAttach) {
     await Promise.all([
       logAuditEntry(tx, actor, {
         entityKind: "purchase",
@@ -9115,7 +9155,6 @@ async function tryAttachUnallocatedTransactionsForOrder(
   if (!orderDate || orderTotalMinor === null || orderTotalMinor === 0n) {
     return { matchedTransactionIds: [], paymentOutcomes: [] };
   }
-  const q = repositoryQueries(tx);
   const effectiveObs = { ...observation, orderVendorId: effectiveVendorId };
   const primaryPaymentKey =
     orderPaymentKeys(effectiveObs)[0] ?? `payment:source:${eventKey}`;
@@ -9269,11 +9308,10 @@ async function tryAttachUnallocatedTransactionsForOrder(
     }
   }
 
-  const attachedIds: string[] = [];
-  for (const leg of matched) {
+  const legsToAttach = matched.flatMap((leg) => {
     const matchedTx = txById.get(leg.transactionId);
     const cand = candidateById.get(leg.transactionId);
-    if (!matchedTx) continue;
+    if (!matchedTx) return [];
     if (
       allocationSetViolation({
         transactionAmountMinor: matchedTx.amount,
@@ -9281,20 +9319,29 @@ async function tryAttachUnallocatedTransactionsForOrder(
         next: [{ purchaseId, amountMinor: leg.amountMinor }],
       }) !== null
     ) {
-      continue;
+      return [];
     }
-    const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
-      merchant: matchedTx.merchant,
-      rawDescription: matchedTx.rawDescription,
-      targetVendorId: effectiveVendorId,
-      requested: cand?.confirmsMerchant ?? false,
-    });
-    await q.insert(financialTransactionAllocation).values({
-      transactionId: matchedTx.id,
-      purchaseId,
-      amountMinor: leg.amountMinor,
-      confirmsMerchant,
-    });
+    return [{ leg, matchedTx, cand }];
+  });
+  if (legsToAttach.length > 0) {
+    await commitSettlementAllocations(
+      tx,
+      legsToAttach.map(({ leg, matchedTx, cand }) => ({
+        transactionId: matchedTx.id,
+        next: [
+          {
+            purchaseId,
+            amountMinor: leg.amountMinor,
+            confirmsMerchant: cand?.confirmsMerchant ?? false,
+          },
+        ],
+      })),
+      actor,
+      { merchantConfirmation: "policy" },
+    );
+  }
+  const attachedIds: string[] = [];
+  for (const { leg, matchedTx } of legsToAttach) {
     await Promise.all([
       logAuditEntry(tx, actor, {
         entityKind: "purchase",
@@ -11943,31 +11990,18 @@ export async function undoOrderSettlementSetFold(
     const removedAllocationIds = receipt.createdAllocations.map(
       (a) => a.allocationId,
     );
-    await withTransaction(tx, async (inner) => {
-      const before = await readAllocations(inner, legTransactionIds);
-      for (const lump of receipt.retiredLumps) {
-        await inner
-          .update(financialTransactionAllocation)
-          .set({
-            purchaseId: parseEntityId("purchase", lump.purchaseId),
-            confirmsMerchant: lump.confirmsMerchant,
-            updatedAt: now,
-          })
-          .where(eq(financialTransactionAllocation.id, lump.allocationId));
-      }
-      if (removedAllocationIds.length > 0) {
-        await inner
-          .delete(financialTransactionAllocation)
-          .where(
-            inArray(financialTransactionAllocation.id, removedAllocationIds),
-          );
-      }
-      await applyAllocationChanges(inner, {
-        transactionIds: legTransactionIds,
-        before,
-        actor,
-      });
-    });
+    await restoreSettlementAllocations(
+      tx,
+      {
+        updates: receipt.retiredLumps.map((lump) => ({
+          allocationId: lump.allocationId,
+          purchaseId: parseEntityId("purchase", lump.purchaseId),
+          confirmsMerchant: lump.confirmsMerchant,
+        })),
+        removeAllocationIds: removedAllocationIds,
+      },
+      actor,
+    );
 
     // 4. Restore promoted proof tiers.
     for (const entry of receipt.promotedProofTiers) {
@@ -12352,6 +12386,10 @@ async function applyBankOrderSetFold(
       await validateProductPolicy(inner, { purchaseId: survivorRow.id });
     });
     // Ensure a bank lump never asserts confirmsMerchant=true when unmatched or blocked by policy.
+    const confirmsMerchantDowngrades: {
+      allocationId: string;
+      confirmsMerchant: boolean;
+    }[] = [];
     for (const leg of plan.legs) {
       if (leg.source === "bank_lump") {
         const lumpAlloc = lumpAllocByPurchaseId.get(
@@ -12368,13 +12406,20 @@ async function applyBankOrderSetFold(
               })
             : false;
           if (!nextConfirmsMerchant) {
-            await q
-              .update(financialTransactionAllocation)
-              .set({ confirmsMerchant: false, updatedAt: new Date() })
-              .where(eq(financialTransactionAllocation.id, lumpAlloc.id));
+            confirmsMerchantDowngrades.push({
+              allocationId: lumpAlloc.id,
+              confirmsMerchant: false,
+            });
           }
         }
       }
+    }
+    if (confirmsMerchantDowngrades.length > 0) {
+      await restoreSettlementAllocations(
+        tx,
+        { updates: confirmsMerchantDowngrades },
+        actor,
+      );
     }
   }
 
@@ -12385,54 +12430,61 @@ async function applyBankOrderSetFold(
     transactionId: string;
     amountMinor: string;
   }> = [];
-  for (const leg of plan.legs) {
-    if (leg.source !== "unallocated") continue;
-    const matchedTx = txById.get(leg.transactionId)!;
-    const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
-      merchant: matchedTx.merchant,
-      rawDescription: matchedTx.rawDescription,
-      targetVendorId: survivorRow.vendorId,
-      requested: leg.confirmsMerchant,
-    });
-    const [inserted] = await q
-      .insert(financialTransactionAllocation)
-      .values({
-        transactionId: matchedTx.id,
-        purchaseId: survivorRow.id,
-        amountMinor: leg.amountMinor,
-        confirmsMerchant,
-      })
-      .returning({ id: financialTransactionAllocation.id });
-    if (inserted) {
-      if (!firstUnallocatedAllocationId) {
-        firstUnallocatedAllocationId = inserted.id;
+  const unallocatedLegs = plan.legs.filter(
+    (leg) => leg.source === "unallocated",
+  );
+  if (unallocatedLegs.length > 0) {
+    const committed = await commitSettlementAllocations(
+      tx,
+      unallocatedLegs.map((leg) => ({
+        transactionId: txById.get(leg.transactionId)!.id,
+        next: [
+          {
+            purchaseId: survivorRow.id,
+            amountMinor: leg.amountMinor,
+            confirmsMerchant: leg.confirmsMerchant,
+          },
+        ],
+      })),
+      actor,
+      { merchantConfirmation: "policy" },
+    );
+    for (const leg of unallocatedLegs) {
+      const matchedTx = txById.get(leg.transactionId)!;
+      const inserted = committed.allocationsByTransaction.get(
+        matchedTx.id,
+      )?.[0];
+      if (inserted) {
+        if (!firstUnallocatedAllocationId) {
+          firstUnallocatedAllocationId = inserted.id;
+        }
+        createdAllocations.push({
+          allocationId: inserted.id,
+          transactionId: matchedTx.id,
+          amountMinor: leg.amountMinor.toString(),
+        });
       }
-      createdAllocations.push({
-        allocationId: inserted.id,
-        transactionId: matchedTx.id,
-        amountMinor: leg.amountMinor.toString(),
-      });
-    }
-    await Promise.all([
-      withKernelApply(provenance, () =>
-        logAuditEntry(tx, actor, {
-          entityKind: "purchase",
-          entityId: survivorRow.id,
-          action: "update",
-          changes: {
-            allocationAdded: {
-              from: null,
-              to: {
-                transactionId: matchedTx.id,
-                transactionShortcode: matchedTx.shortcode,
-                amountMinor: leg.amountMinor.toString(),
+      await Promise.all([
+        withKernelApply(provenance, () =>
+          logAuditEntry(tx, actor, {
+            entityKind: "purchase",
+            entityId: survivorRow.id,
+            action: "update",
+            changes: {
+              allocationAdded: {
+                from: null,
+                to: {
+                  transactionId: matchedTx.id,
+                  transactionShortcode: matchedTx.shortcode,
+                  amountMinor: leg.amountMinor.toString(),
+                },
               },
             },
-          },
-        }),
-      ),
-      dismissNeedsYouForRecord(tx, "financialTransaction", matchedTx.id),
-    ]);
+          }),
+        ),
+        dismissNeedsYouForRecord(tx, "financialTransaction", matchedTx.id),
+      ]);
+    }
   }
 
   // 6. Promote all order-proven transactions.
@@ -13892,7 +13944,6 @@ async function handleCancelledExistingOrderPurchase(
     purchaserId,
     actor,
   } = input;
-  const q = repositoryQueries(tx);
   if (!incomplete && candidate.payments.length > 0) {
     const proof = await checkOrderBankProof(tx, {
       effectiveVendorId,
@@ -13912,20 +13963,21 @@ async function handleCancelledExistingOrderPurchase(
         actor,
       );
       if (restoreResult.restored) {
-        for (const leg of proof) {
-          const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
-            merchant: leg.tx.merchant,
-            rawDescription: leg.tx.rawDescription,
-            targetVendorId: effectiveVendorId,
-            requested: leg.confirmsMerchant,
-          });
-          await q.insert(financialTransactionAllocation).values({
+        await commitSettlementAllocations(
+          tx,
+          proof.map((leg) => ({
             transactionId: leg.tx.id,
-            purchaseId: existingRow.id,
-            amountMinor: leg.amountMinor,
-            confirmsMerchant,
-          });
-        }
+            next: [
+              {
+                purchaseId: existingRow.id,
+                amountMinor: leg.amountMinor,
+                confirmsMerchant: leg.confirmsMerchant,
+              },
+            ],
+          })),
+          actor,
+          { merchantConfirmation: "policy" },
+        );
         await promoteOrderProvenTransactions(tx, {
           purchaseId: existingRow.id,
           transactions: proof.map((leg) => leg.tx),
@@ -14875,20 +14927,22 @@ async function tryHandleBankProvenOrderRevision(
   });
   if (!rewritten) return null;
 
-  const q = repositoryQueries(tx);
-  for (const leg of bankProof) {
-    const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
-      merchant: leg.tx.merchant,
-      rawDescription: leg.tx.rawDescription,
-      targetVendorId: existingRow.vendorId,
-      requested: leg.confirmsMerchant,
-    });
-    await q.insert(financialTransactionAllocation).values({
+  await commitSettlementAllocations(
+    tx,
+    bankProof.map((leg) => ({
       transactionId: leg.tx.id,
-      purchaseId: existingRow.id,
-      amountMinor: leg.amountMinor,
-      confirmsMerchant,
-    });
+      next: [
+        {
+          purchaseId: existingRow.id,
+          amountMinor: leg.amountMinor,
+          confirmsMerchant: leg.confirmsMerchant,
+        },
+      ],
+    })),
+    actor,
+    { merchantConfirmation: "policy" },
+  );
+  for (const leg of bankProof) {
     await dismissNeedsYouForRecord(tx, "financialTransaction", leg.tx.id);
   }
   await promoteOrderProvenTransactions(tx, {
