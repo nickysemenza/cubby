@@ -179,6 +179,16 @@ Two synthetic Product lookups per case through the scripted coordinator in worke
 
 **G5 remains open.** Overlap is real. Median active lookup time did not improve. One sequential case took almost 32 seconds in dispatch and settlement. Worker startup also varied. Do not attribute the suite time difference to concurrency. Prefer one bulk lookup when available. Measure expensive independent sources and browser pickup on matched installed clients next.
 
+### Tool timing
+
+Use Pi’s recorded tool duration for each completed call. Subtracting the
+assistant timestamp from the result time also counts model generation and
+can count a sibling call. For older results without a measured duration,
+estimate from the model response end when available. With neither duration
+the entire request-to-result interval is an upper bound. A parked tool may
+include time waiting for Chrome or a member. Compare against the individual
+command phases before attributing latency to the browser.
+
 ### Sequential Chrome pickup
 
 G3 and J5 · Disposable Chromium against a simulated Worker, based on `b7470610bd`. Six fictional listings completed in both runs. Each follow-up became ready 150 ms after the preceding report reached the server. The mock recorded time from queue insertion to claim.

@@ -213,6 +213,10 @@ function userMessage(
   };
 }
 
+function elapsed(ms: number | undefined) {
+  return ms !== undefined && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 function assistantMessage(
   id: string,
   message: AssistantMessage,
@@ -234,6 +238,9 @@ function assistantMessage(
       : undefined;
   let assignedReasoningDuration = false;
 
+  // Pi timestamps the assistant at request start, before it generates tool arguments.
+  const responseEnd =
+    message.timestamp + (isPartial ? 0 : (elapsed(message.durationMs) ?? 0));
   const parts = message.content.map((block): AgentConversationPart => {
     if (block.type === "text") return { type: "text", text: block.text };
     if (block.type === "thinking") {
@@ -250,12 +257,19 @@ function assistantMessage(
     }
     const result = results.get(block.id);
     const parsedInput = z.json().parse(block.arguments);
+    // Per-call measurements also exclude waits for sibling tools in the turn.
+    // Legacy entries can only approximate the start from the model response.
+    const measured = elapsed(result?.durationMs);
+    const startedAt =
+      result && measured !== undefined
+        ? result.timestamp - measured
+        : responseEnd;
     const part = {
       type: "tool" as const,
       toolCallId: block.id,
       toolName: block.name,
       input: parsedInput,
-      startedAt: timeOf(message.timestamp),
+      startedAt: timeOf(startedAt),
     };
     if (!result) {
       const refs = extractToolRefs(parsedInput, undefined);
@@ -265,7 +279,7 @@ function assistantMessage(
         ...(refs ? { refs } : {}),
       };
     }
-    const durationMs = Math.max(0, result.timestamp - message.timestamp);
+    const durationMs = measured ?? Math.max(0, result.timestamp - startedAt);
     const parsedDetails = z.json().safeParse(result.details);
     const details =
       result.details === undefined

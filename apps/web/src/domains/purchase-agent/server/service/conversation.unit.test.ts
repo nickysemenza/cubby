@@ -189,6 +189,51 @@ describe("projectConversation", () => {
     ]);
   });
 
+  it.each([
+    [250, false, 250, "02.750"],
+    [0, true, 0, "03.000"],
+    [undefined, false, 500, "02.500"],
+    [-1, true, 500, "02.500"],
+  ] as const)(
+    "separates model time from tool time (%s ms, error %s)",
+    (measured, isError, durationMs, start) => {
+      const timed = entries.map((entry) => {
+        const message = entry.model?.[0];
+        if (message?.role === "assistant")
+          return { ...entry, model: [{ ...message, durationMs: 1500 }] };
+        if (message?.role === "toolResult")
+          return {
+            ...entry,
+            model: [
+              {
+                ...message,
+                isError,
+                ...(measured !== undefined && { durationMs: measured }),
+              },
+            ],
+          };
+        return entry;
+      });
+      const result = projectConversation({
+        entries: timed,
+        contextCalls: new Map(),
+        running: true,
+        settlements: [],
+      });
+      const parts = result.messages[1]!.parts;
+      expect(parts[1]).toMatchObject({
+        startedAt: "2026-10-04T10:00:" + start + "Z",
+        durationMs,
+        state: isError ? "output-error" : "output-available",
+      });
+      expect(parts[2]).toMatchObject({
+        startedAt: "2026-10-04T10:00:02.500Z",
+        state: "input-available",
+      });
+      expect(parts[2]).not.toHaveProperty("durationMs");
+    },
+  );
+
   // The run page's work summary counts tool parts by state; a call without a
   // result yet must stay running rather than read as completed.
   it("joins tool results onto their calls and leaves unanswered calls running", () => {
