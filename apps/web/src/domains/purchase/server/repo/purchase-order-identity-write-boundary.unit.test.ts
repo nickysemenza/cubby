@@ -34,11 +34,90 @@ const OWNING_PURCHASE_ORDER_IDENTITY_WRITER =
   "src/domains/purchase/server/repo/purchase-order-identity.ts";
 
 /**
- * Vendor merge is permitted only its single audited `repointEdge` call on
- * `"Purchase.vendorId"`, which delegates to `deferPurchaseVendorOrderIdentity`
- * inside `src/server/generic/merge/repo/core.ts`.
+ * Audited generic multi-entity infrastructure call sites that dynamically index
+ * `purchaseEventTables[entity]`, `SHORTCODE_TABLE[entity]`, or `repointEdge`.
+ * Every entry is pinned by exact file, enclosing function name, kind, excerpt
+ * match, and max count — never a whole-file bypass — and sites that mutate
+ * Purchase identity columns must invoke `deferPurchaseVendorOrderIdentity` in
+ * the same function (or delegate to a verified guarded helper).
  */
-const VENDOR_MERGE_REPO = "src/domains/vendor/server/repo/vendor.ts";
+type AuditedGenericCallSite = {
+  file: string;
+  enclosingFunction: string;
+  kind: BoundaryViolation["kind"];
+  excerptIncludes: string;
+  maxCount: number;
+  requiresOrderIdentityGuard?: boolean;
+};
+
+const AUDITED_GENERIC_CALL_SITES: readonly AuditedGenericCallSite[] = [
+  {
+    file: "src/domains/vendor/server/repo/vendor.ts",
+    enclosingFunction: "foldPurchases",
+    kind: "table_helper_mutation",
+    excerptIncludes: 'repointEdge(tx, "vendor", "Purchase.vendorId"',
+    maxCount: 1,
+  },
+  {
+    file: "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts",
+    enclosingFunction: "updatePurchaseEventRecordsReturning",
+    kind: "table_helper_mutation",
+    excerptIncludes: "moneyPatchSql(table, group)",
+    maxCount: 1,
+  },
+  {
+    file: "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts",
+    enclosingFunction: "updatePurchaseEventWhere",
+    kind: "raw_sql_mutation",
+    excerptIncludes: 'UPDATE "Purchase" SET',
+    maxCount: 1,
+    requiresOrderIdentityGuard: true,
+  },
+  {
+    file: "src/domains/financial-transaction/server/repo/purchase-event-mutations.ts",
+    enclosingFunction: "rejectPurchaseEventWhere",
+    kind: "drizzle_mutation",
+    excerptIncludes: ".update(table)",
+    maxCount: 1,
+  },
+  {
+    file: "src/server/generic/shortcode/repo/shortcode-utils.ts",
+    enclosingFunction: "insertManyWithShortcode",
+    kind: "table_helper_mutation",
+    excerptIncludes: "insertPayloadsWithIdentities(",
+    maxCount: 1,
+    requiresOrderIdentityGuard: true,
+  },
+  {
+    file: "src/server/generic/shortcode/repo/shortcode-utils.ts",
+    enclosingFunction: "EntityInsertLayer.insert",
+    kind: "drizzle_mutation",
+    excerptIncludes: ".insert(table)",
+    maxCount: 1,
+    requiresOrderIdentityGuard: true,
+  },
+  {
+    file: "src/server/entity-kernel/repo/column-update.ts",
+    enclosingFunction: "updateColumns",
+    kind: "table_helper_mutation",
+    excerptIncludes: "bulkPatchEntities(",
+    maxCount: 1,
+  },
+  {
+    file: "src/server/entity-kernel/repo/entity-emoji.ts",
+    enclosingFunction: "writeRecordEmoji",
+    kind: "raw_sql_mutation",
+    excerptIncludes: 'UPDATE "Purchase" SET',
+    maxCount: 1,
+  },
+  {
+    file: "src/server/generic/removal/repo/entity.ts",
+    enclosingFunction: "removeEntity",
+    kind: "table_helper_mutation",
+    excerptIncludes: "removeRows(tx, { table, where, mode:",
+    maxCount: 2,
+  },
+];
 
 const IDENTITY_COLUMNS = new Set(["vendorId", "orderId", "deletedAt"]);
 
@@ -123,15 +202,19 @@ type Scope = {
   parent: Scope | null;
   declared: Set<string>;
   mutated: Set<string>;
+  aliases: Map<string, Set<{ scope: Scope; name: string }>>;
   constStrings: Map<string, string>;
   constObjects: Map<string, AstNode>;
   purchaseTypedBindings: Set<string>;
+  tableEntryAliases: Set<string>;
 };
 
 type BoundaryViolation = {
   file: string;
   line: number;
   kind: "drizzle_mutation" | "table_helper_mutation" | "raw_sql_mutation";
+  enclosingFunction: string;
+  callsOrderIdentityGuard: boolean;
   excerpt: string;
 };
 
@@ -166,11 +249,69 @@ function unwrapExpression(node: unknown): AstNode | null {
   return current;
 }
 
+// Strip PostgreSQL line comments (`-- ...\n`) and arbitrarily nested block
+// comments (`/* ... /* ... */ ... */`) while preserving single-quoted strings
+// (`'...'` with `''` escapes) and double-quoted identifiers (`"..."` with `""`
+// escapes) verbatim.
 function stripSqlComments(sqlText: string): string {
-  return sqlText.replace(
-    /'(?:''|[^'])*'|"(?:""|[^"])*"|\/\*[\s\S]*?\*\/|--[^\n]*/gu,
-    (match) => (match.startsWith("'") || match.startsWith('"') ? match : " "),
-  );
+  let out = "";
+  let i = 0;
+  const len = sqlText.length;
+  while (i < len) {
+    const ch = sqlText[i]!;
+    const next = i + 1 < len ? sqlText[i + 1] : "";
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const cur = sqlText[i]!;
+        out += cur;
+        i += 1;
+        if (cur === quote) {
+          if (i < len && sqlText[i] === quote) {
+            out += sqlText[i]!;
+            i += 1;
+            continue;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      out += " ";
+      i += 2;
+      while (i < len && sqlText[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (sqlText[i] === "/" && i + 1 < len && sqlText[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (
+          sqlText[i] === "*" &&
+          i + 1 < len &&
+          sqlText[i + 1] === "/"
+        ) {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function isPurchaseSqlIdentifierText(text: string): boolean {
@@ -183,9 +324,11 @@ function createScope(parent: Scope | null): Scope {
     parent,
     declared: new Set(),
     mutated: new Set(),
+    aliases: new Map(),
     constStrings: new Map(),
     constObjects: new Map(),
     purchaseTypedBindings: new Set(),
+    tableEntryAliases: new Set(),
   };
 }
 
@@ -272,14 +415,6 @@ function addAlias(set: Set<string>, name: string): boolean {
   if (set.has(name)) return false;
   set.add(name);
   return true;
-}
-
-function addAliases(set: Set<string>, names: readonly string[]): boolean {
-  let updated = false;
-  for (const name of names) {
-    updated ||= addAlias(set, name);
-  }
-  return updated;
 }
 
 function recordScopeDeclarations(
@@ -398,23 +533,110 @@ function buildScopeTree(program: unknown): {
   return { nodes, parentMap, nodeScope };
 }
 
+function linkScopeBindings(s1: Scope, n1: string, s2: Scope, n2: string): void {
+  if (s1 === s2 && n1 === n2) return;
+  let edges1 = s1.aliases.get(n1);
+  if (!edges1) {
+    edges1 = new Set();
+    s1.aliases.set(n1, edges1);
+  }
+  edges1.add({ scope: s2, name: n2 });
+  let edges2 = s2.aliases.get(n2);
+  if (!edges2) {
+    edges2 = new Set();
+    s2.aliases.set(n2, edges2);
+  }
+  edges2.add({ scope: s1, name: n1 });
+}
+
+function collectAliasedIdentifiers(raw: unknown, out: AstNode[]): void {
+  const expr = unwrapExpression(raw);
+  if (!expr) return;
+  if (expr.type === "Identifier" && typeof expr.name === "string") {
+    out.push(expr);
+    return;
+  }
+  if (expr.type === "ConditionalExpression") {
+    collectAliasedIdentifiers(expr.consequent, out);
+    collectAliasedIdentifiers(expr.alternate, out);
+    return;
+  }
+  if (expr.type === "LogicalExpression") {
+    collectAliasedIdentifiers(expr.left, out);
+    collectAliasedIdentifiers(expr.right, out);
+    return;
+  }
+  if (expr.type === "ObjectExpression" && Array.isArray(expr.properties)) {
+    for (const prop of expr.properties) {
+      if (isAstNode(prop) && prop.type === "Property") {
+        collectAliasedIdentifiers(prop.value, out);
+      }
+    }
+    return;
+  }
+  if (expr.type === "ArrayExpression" && Array.isArray(expr.elements)) {
+    for (const el of expr.elements) {
+      if (isAstNode(el) && el.type !== "SpreadElement") {
+        collectAliasedIdentifiers(el, out);
+      }
+    }
+  }
+}
+
 function markMutatedBindings(
   nodes: readonly AstNode[],
   nodeScope: WeakMap<AstNode, Scope>,
 ): void {
+  const mutatedQueue: { scope: Scope; name: string }[] = [];
   const markIdent = (ident: AstNode | null): void => {
     if (ident?.type !== "Identifier" || typeof ident.name !== "string") return;
     const scope = findDeclaringScope(nodeScope.get(ident), ident.name);
-    if (scope) scope.mutated.add(ident.name);
+    if (scope && !scope.mutated.has(ident.name)) {
+      scope.mutated.add(ident.name);
+      mutatedQueue.push({ scope, name: ident.name });
+    }
+  };
+  const linkTargetToRhs = (
+    targetScope: Scope | null,
+    targetName: string,
+    rhs: unknown,
+  ): void => {
+    if (!targetScope) return;
+    const refs: AstNode[] = [];
+    collectAliasedIdentifiers(rhs, refs);
+    for (const ref of refs) {
+      if (typeof ref.name !== "string") continue;
+      const refScope = findDeclaringScope(nodeScope.get(ref), ref.name);
+      if (refScope)
+        linkScopeBindings(targetScope, targetName, refScope, ref.name);
+    }
   };
 
   for (const node of nodes) {
-    if (node.type === "AssignmentExpression") {
+    if (node.type === "VariableDeclarator" && node.init) {
+      const id = isAstNode(node.id) ? node.id : null;
+      if (id?.type === "Identifier" && typeof id.name === "string") {
+        const declScope = findDeclaringScope(nodeScope.get(node), id.name);
+        linkTargetToRhs(declScope, id.name, node.init);
+      }
+    } else if (node.type === "AssignmentExpression") {
       const left = unwrapExpression(node.left);
-      if (left?.type === "Identifier") {
-        markIdent(left);
-      } else if (left?.type === "MemberExpression") {
-        markIdent(rootIdentifierOfMember(left));
+      const targetIdent =
+        left?.type === "Identifier"
+          ? left
+          : left?.type === "MemberExpression"
+            ? rootIdentifierOfMember(left)
+            : null;
+      markIdent(targetIdent);
+      if (
+        targetIdent?.type === "Identifier" &&
+        typeof targetIdent.name === "string"
+      ) {
+        const targetScope = findDeclaringScope(
+          nodeScope.get(targetIdent),
+          targetIdent.name,
+        );
+        linkTargetToRhs(targetScope, targetIdent.name, node.right);
       }
     } else if (node.type === "UpdateExpression") {
       const arg = unwrapExpression(node.argument);
@@ -446,6 +668,19 @@ function markMutatedBindings(
         else if (target?.type === "MemberExpression") {
           markIdent(rootIdentifierOfMember(target));
         }
+      }
+    }
+  }
+
+  // Propagate mutations across lexical object-alias chains (`const alias = patch; alias.orderId = ...`).
+  for (let head = 0; head < mutatedQueue.length; head += 1) {
+    const { scope, name } = mutatedQueue[head]!;
+    const neighbors = scope.aliases.get(name);
+    if (!neighbors) continue;
+    for (const neighbor of neighbors) {
+      if (!neighbor.scope.mutated.has(neighbor.name)) {
+        neighbor.scope.mutated.add(neighbor.name);
+        mutatedQueue.push(neighbor);
       }
     }
   }
@@ -563,7 +798,6 @@ function findDirectPurchaseIdentityMutationViolations(
     "purchaseEventTables",
     "SHORTCODE_TABLE",
   ]);
-  const tableEntryAliases = new Set<string>();
   const helperAliases = new Map<string, string>();
   for (const name of ALL_TRACKED_HELPER_NAMES) {
     helperAliases.set(name, name);
@@ -571,6 +805,23 @@ function findDirectPurchaseIdentityMutationViolations(
   const sqlTokenAliases = new Set<string>();
   const objectPropertyTableAliases = new Map<string, Set<string>>();
   const objectPropertySqlTokenAliases = new Map<string, Set<string>>();
+
+  const addScopedTableEntryAlias = (node: AstNode, name: string): boolean => {
+    const scope =
+      findDeclaringScope(nodeScope.get(node), name) ?? nodeScope.get(node);
+    if (!scope || scope.tableEntryAliases.has(name)) return false;
+    scope.tableEntryAliases.add(name);
+    return true;
+  };
+
+  const hasScopedTableEntryAlias = (expr: AstNode): boolean => {
+    if (expr.type !== "Identifier" || typeof expr.name !== "string") {
+      return false;
+    }
+    const declaring = findDeclaringScope(nodeScope.get(expr), expr.name);
+    if (declaring) return declaring.tableEntryAliases.has(expr.name);
+    return nodeScope.get(expr)?.tableEntryAliases.has(expr.name) ?? false;
+  };
 
   const addObjectPropAlias = (
     map: Map<string, Set<string>>,
@@ -621,13 +872,17 @@ function findDirectPurchaseIdentityMutationViolations(
     const expr = unwrapExpression(raw);
     if (!expr) return false;
     if (expr.type === "Identifier" && typeof expr.name === "string") {
-      return tableEntryAliases.has(expr.name);
+      return hasScopedTableEntryAlias(expr);
     }
     if (expr.type === "MemberExpression") {
       if (isPurchaseTableEntryExpr(expr.object)) return true;
       if (isTableMapExpr(expr.object)) {
         const prop = staticPropertyName(expr.property, Boolean(expr.computed));
         if (prop === "purchase") return true;
+        // Any computed lookup on a table map holding `purchase` (e.g.
+        // `purchaseEventTables[entity].table` or `SHORTCODE_TABLE[entity]`)
+        // that is not statically proven to name another key fails closed.
+        if (Boolean(expr.computed) && prop === null) return true;
         if (
           Boolean(expr.computed) &&
           isPurchaseTypedIdentifier(unwrapExpression(expr.property))
@@ -909,15 +1164,45 @@ function findDirectPurchaseIdentityMutationViolations(
   };
   collectImportAliases();
 
-  const propagateIdentifierAlias = (name: string, rhs: unknown): boolean => {
+  const exprContainsPurchaseTable = (raw: unknown): boolean => {
+    if (isPurchaseTableExpr(raw)) return true;
+    const expr = unwrapExpression(raw);
+    if (!expr) return false;
+    if (expr.type === "ObjectExpression" && Array.isArray(expr.properties)) {
+      return expr.properties.some(
+        (prop) =>
+          isAstNode(prop) &&
+          prop.type === "Property" &&
+          exprContainsPurchaseTable(prop.value),
+      );
+    }
+    if (expr.type === "ArrayExpression" && Array.isArray(expr.elements)) {
+      return expr.elements.some(
+        (el) => isAstNode(el) && exprContainsPurchaseTable(el),
+      );
+    }
+    return false;
+  };
+
+  const propagateIdentifierAlias = (
+    declNode: AstNode,
+    name: string,
+    rhs: unknown,
+  ): boolean => {
     let updated = false;
-    if (isPurchaseTableExpr(rhs)) updated ||= addAlias(tableAliases, name);
+    if (isPurchaseTableExpr(rhs)) {
+      if (isPurchaseTableEntryExpr(rhs)) {
+        updated ||= addScopedTableEntryAlias(declNode, name);
+      } else {
+        updated ||= addAlias(tableAliases, name);
+      }
+    }
     if (isSchemaNamespaceExpr(rhs)) {
       updated ||= addAlias(schemaNamespaceAliases, name);
     }
     if (isTableMapExpr(rhs)) updated ||= addAlias(tableMapAliases, name);
     if (isPurchaseTableEntryExpr(rhs)) {
-      updated ||= addAlias(tableEntryAliases, name);
+      updated ||= addScopedTableEntryAlias(declNode, name);
     }
     const helperKind = resolveHelperKind(rhs);
     if (helperKind && !helperAliases.has(name)) {
@@ -928,6 +1213,12 @@ function findDirectPurchaseIdentityMutationViolations(
       updated ||= addAlias(sqlTokenAliases, name);
     }
     const expr = unwrapExpression(rhs);
+    if (
+      (expr?.type === "ObjectExpression" || expr?.type === "ArrayExpression") &&
+      exprContainsPurchaseTable(expr)
+    ) {
+      updated ||= addAlias(tableMapAliases, name);
+    }
     if (expr?.type === "ObjectExpression" && Array.isArray(expr.properties)) {
       for (const prop of expr.properties) {
         if (!isAstNode(prop) || prop.type !== "Property") continue;
@@ -983,26 +1274,27 @@ function findDirectPurchaseIdentityMutationViolations(
     return null;
   };
 
-  const taintPattern = (
+  const taintScopedTableEntryPattern = (
+    declNode: AstNode,
     target: unknown,
-    sets: readonly Set<string>[],
   ): boolean => {
     const names: string[] = [];
     collectBoundPatternNames(target, names);
     let updated = false;
-    for (const set of sets) {
-      updated ||= addAliases(set, names);
+    for (const name of names) {
+      updated ||= addScopedTableEntryAlias(declNode, name);
     }
     return updated;
   };
 
   const propagateObjectPatternAliases = (
+    declNode: AstNode,
     pattern: AstNode,
     init: unknown,
   ): boolean => {
     if (!Array.isArray(pattern.properties)) return false;
     if (isPurchaseTableEntryExpr(init)) {
-      return taintPattern(pattern, [tableAliases, tableEntryAliases]);
+      return taintScopedTableEntryPattern(declNode, pattern);
     }
     const initExpr = unwrapExpression(init);
     const initObjName =
@@ -1014,7 +1306,7 @@ function findDirectPurchaseIdentityMutationViolations(
       if (!isAstNode(prop) || prop.type !== "Property") continue;
       const keyName = staticPropertyName(prop.key, Boolean(prop.computed));
       if (keyName === "purchase" && isTableMapExpr(init)) {
-        updated ||= taintPattern(prop.value, [tableAliases, tableEntryAliases]);
+        updated ||= taintScopedTableEntryPattern(declNode, prop.value);
         continue;
       }
       const localName = patternLocalName(
@@ -1058,16 +1350,16 @@ function findDirectPurchaseIdentityMutationViolations(
           const id = isAstNode(node.id) ? node.id : null;
           if (!id || !node.init) continue;
           if (id.type === "Identifier" && typeof id.name === "string") {
-            changed ||= propagateIdentifierAlias(id.name, node.init);
+            changed ||= propagateIdentifierAlias(node, id.name, node.init);
           } else if (id.type === "ObjectPattern") {
-            changed ||= propagateObjectPatternAliases(id, node.init);
+            changed ||= propagateObjectPatternAliases(node, id, node.init);
           }
         } else if (node.type === "AssignmentExpression") {
           const left = isAstNode(node.left) ? node.left : null;
           if (left?.type === "Identifier" && typeof left.name === "string") {
-            changed ||= propagateIdentifierAlias(left.name, node.right);
+            changed ||= propagateIdentifierAlias(left, left.name, node.right);
           } else if (left?.type === "ObjectPattern") {
-            changed ||= propagateObjectPatternAliases(left, node.right);
+            changed ||= propagateObjectPatternAliases(left, left, node.right);
           } else if (left?.type === "MemberExpression") {
             const obj = unwrapExpression(left.object);
             const propName = staticPropertyName(
@@ -1138,6 +1430,110 @@ function findDirectPurchaseIdentityMutationViolations(
           .trim()
       : "";
 
+  const enclosingFunctionNodeOf = (node: AstNode): AstNode | null => {
+    let current: AstNode | null = node;
+    while (current) {
+      if (
+        current.type === "FunctionDeclaration" ||
+        current.type === "FunctionExpression" ||
+        current.type === "ArrowFunctionExpression"
+      ) {
+        return current;
+      }
+      current = parentMap.get(current) ?? null;
+    }
+    return null;
+  };
+
+  const enclosingFunctionNameOf = (fnNode: AstNode | null): string => {
+    if (!fnNode) return "<top-level>";
+    if (
+      fnNode.type === "FunctionDeclaration" &&
+      isAstNode(fnNode.id) &&
+      typeof fnNode.id.name === "string"
+    ) {
+      return fnNode.id.name;
+    }
+    const parent = parentMap.get(fnNode) ?? null;
+    if (parent?.type === "MethodDefinition") {
+      const methodName = staticPropertyName(
+        parent.key,
+        Boolean(parent.computed),
+      );
+      let cursor: AstNode | null = parentMap.get(parent) ?? null;
+      while (cursor && cursor.type !== "ClassDeclaration") {
+        cursor = parentMap.get(cursor) ?? null;
+      }
+      const className =
+        cursor && isAstNode(cursor.id) && typeof cursor.id.name === "string"
+          ? cursor.id.name
+          : null;
+      if (methodName) {
+        return className ? `${className}.${methodName}` : methodName;
+      }
+    }
+    if (
+      parent?.type === "VariableDeclarator" &&
+      isAstNode(parent.id) &&
+      parent.id.type === "Identifier" &&
+      typeof parent.id.name === "string"
+    ) {
+      return parent.id.name;
+    }
+    if (parent?.type === "Property") {
+      const propName = staticPropertyName(parent.key, Boolean(parent.computed));
+      if (propName) return propName;
+    }
+    // Walk out of inline callbacks (e.g., `withTransaction(db, async (tx) => ...)`)
+    // to report the owning named function/method.
+    return enclosingFunctionNameOf(
+      parent ? enclosingFunctionNodeOf(parent) : null,
+    );
+  };
+
+  const functionCallsOrderIdentityGuard = (fnNode: AstNode | null): boolean => {
+    if (!fnNode) return false;
+    // Walk up to the nearest named function/method so callbacks inside
+    // `withTransaction` / `repositorySavepoint` still see the owning function's guard.
+    let target: AstNode = fnNode;
+    while (true) {
+      const parent = parentMap.get(target) ?? null;
+      const isNamed =
+        (target.type === "FunctionDeclaration" && isAstNode(target.id)) ||
+        parent?.type === "MethodDefinition" ||
+        (parent?.type === "VariableDeclarator" &&
+          isAstNode(parent.id) &&
+          parent.id.type === "Identifier");
+      if (isNamed || !parent) break;
+      const outer = enclosingFunctionNodeOf(parent);
+      if (!outer) break;
+      target = outer;
+    }
+    if (typeof target.start !== "number" || typeof target.end !== "number") {
+      return false;
+    }
+    const fnText = source.slice(target.start, target.end);
+    return /\b(?:deferPurchaseVendorOrderIdentity|assertPurchaseVendorOrderIdentity)\s*\(/u.test(
+      fnText,
+    );
+  };
+
+  const pushViolation = (
+    node: AstNode,
+    kind: BoundaryViolation["kind"],
+    excerpt: string,
+  ): void => {
+    const fnNode = enclosingFunctionNodeOf(node);
+    violations.push({
+      file: relPath,
+      line: lineNumberAt(source, node.start ?? 0),
+      kind,
+      enclosingFunction: enclosingFunctionNameOf(fnNode),
+      callsOrderIdentityGuard: functionCallsOrderIdentityGuard(fnNode),
+      excerpt,
+    });
+  };
+
   const inspectTableHelperCall = (
     node: AstNode,
     callee: AstNode | null,
@@ -1165,12 +1561,7 @@ function findDirectPurchaseIdentityMutationViolations(
         args.length >= 3 &&
         staticStringValue(args[2]) === "Purchase.vendorId");
     if (isViolation) {
-      violations.push({
-        file: relPath,
-        line: lineNumberAt(source, node.start ?? 0),
-        kind: "table_helper_mutation",
-        excerpt: excerptFor(node),
-      });
+      pushViolation(node, "table_helper_mutation", excerptFor(node));
     }
   };
 
@@ -1187,12 +1578,11 @@ function findDirectPurchaseIdentityMutationViolations(
         args.length >= 1 &&
         isPurchaseTableExpr(args[0])
       ) {
-        violations.push({
-          file: relPath,
-          line: lineNumberAt(source, node.start ?? 0),
-          kind: "drizzle_mutation",
-          excerpt: `.insert(${excerptFor(args[0] as AstNode)})`,
-        });
+        pushViolation(
+          node,
+          "drizzle_mutation",
+          `.insert(${excerptFor(args[0] as AstNode)})`,
+        );
       } else if (
         method === "update" &&
         args.length >= 1 &&
@@ -1200,12 +1590,11 @@ function findDirectPurchaseIdentityMutationViolations(
       ) {
         const setArg = chainedSetArgForUpdate(node);
         if (setArg === undefined || !isStaticallyNonIdentityPatch(setArg)) {
-          violations.push({
-            file: relPath,
-            line: lineNumberAt(source, node.start ?? 0),
-            kind: "drizzle_mutation",
-            excerpt: `.update(${excerptFor(args[0] as AstNode)})`,
-          });
+          pushViolation(
+            node,
+            "drizzle_mutation",
+            `.update(${excerptFor(args[0] as AstNode)})`,
+          );
         }
       }
     }
@@ -1215,12 +1604,11 @@ function findDirectPurchaseIdentityMutationViolations(
   const recordSqlMatch = (node: AstNode, rendered: string): void => {
     const match = RAW_SQL_MUTATION_RE.exec(stripSqlComments(rendered));
     if (match) {
-      violations.push({
-        file: relPath,
-        line: lineNumberAt(source, node.start ?? 0),
-        kind: "raw_sql_mutation",
-        excerpt: match[0].replaceAll(/\s+/gu, " ").trim(),
-      });
+      pushViolation(
+        node,
+        "raw_sql_mutation",
+        match[0].replaceAll(/\s+/gu, " ").trim(),
+      );
     }
   };
 
@@ -1278,16 +1666,20 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       .sort();
 
     expect(files).toContain(OWNING_PURCHASE_ORDER_IDENTITY_WRITER);
-    expect(files).toContain(VENDOR_MERGE_REPO);
     expect(files).toContain("tooling/scenarios/performance.ts");
+    for (const site of AUDITED_GENERIC_CALL_SITES) {
+      expect(files).toContain(site.file);
+    }
 
-    // Verify merge/repo/core.ts enforces deferred validation on Purchase.vendorId repoints.
-    expect(
-      readFileSync(
-        join(WEB_ROOT, "src/server/generic/merge/repo/core.ts"),
-        "utf8",
-      ),
-    ).toContain("deferPurchaseVendorOrderIdentity");
+    // Verify delegated generic write helpers enforce deferred order-identity validation.
+    for (const delegatedGuardFile of [
+      "src/server/generic/merge/repo/core.ts",
+      "src/server/entity-kernel/repo/entity-patch.ts",
+    ]) {
+      expect(
+        readFileSync(join(WEB_ROOT, delegatedGuardFile), "utf8"),
+      ).toContain("deferPurchaseVendorOrderIdentity");
+    }
 
     const violations: BoundaryViolation[] = [];
     for (const relPath of files) {
@@ -1297,32 +1689,51 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
         relPath,
         source,
       );
-      if (relPath === VENDOR_MERGE_REPO) {
-        // Vendor merge may only perform its single audited `repointEdge` call
-        // on `"Purchase.vendorId"`, which runs `deferPurchaseVendorOrderIdentity`
-        // inside `merge/repo/core.ts`.
-        const allowed = found.filter(
-          (v) =>
-            v.kind === "table_helper_mutation" &&
-            v.excerpt.includes('repointEdge(tx, "vendor", "Purchase.vendorId"'),
-        );
-        const unexpected = found.filter((v) => !allowed.includes(v));
-        if (allowed.length > 1) {
-          violations.push({
-            file: relPath,
-            line: 1,
-            kind: "table_helper_mutation",
-            excerpt: `expected at most 1 repointEdge("Purchase.vendorId") call, found ${allowed.length}`,
-          });
-        }
-        violations.push(...unexpected);
+      const pinnedSites = AUDITED_GENERIC_CALL_SITES.filter(
+        (site) => site.file === relPath,
+      );
+      if (pinnedSites.length === 0) {
+        violations.push(...found);
         continue;
       }
-      violations.push(...found);
+      const matched = new Set<BoundaryViolation>();
+      for (const site of pinnedSites) {
+        const hits = found.filter(
+          (v) =>
+            v.enclosingFunction === site.enclosingFunction &&
+            v.kind === site.kind &&
+            v.excerpt.includes(site.excerptIncludes),
+        );
+        if (hits.length > site.maxCount) {
+          violations.push({
+            file: relPath,
+            line: hits[0]?.line ?? 1,
+            kind: site.kind,
+            enclosingFunction: site.enclosingFunction,
+            callsOrderIdentityGuard: false,
+            excerpt: `expected at most ${site.maxCount} pinned call(s) in ${site.enclosingFunction}, found ${hits.length}`,
+          });
+        }
+        for (const hit of hits) {
+          if (site.requiresOrderIdentityGuard && !hit.callsOrderIdentityGuard) {
+            violations.push({
+              ...hit,
+              excerpt: `missing deferPurchaseVendorOrderIdentity guard in ${site.enclosingFunction}: ${hit.excerpt}`,
+            });
+          }
+          matched.add(hit);
+        }
+      }
+      for (const v of found) {
+        if (!matched.has(v)) violations.push(v);
+      }
     }
 
     expect(
-      violations.map((v) => `${v.file}:${v.line} [${v.kind}] ${v.excerpt}`),
+      violations.map(
+        (v) =>
+          `${v.file}:${v.line} (${v.enclosingFunction}) [${v.kind}] ${v.excerpt}`,
+      ),
     ).toEqual([]);
   });
 
@@ -1343,11 +1754,14 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `function a() { const patch = { notes: "ok" }; return patch; }\nfunction b() { const patch = { orderId: "X" }; return tx.update(purchase).set(patch); }`,
       `const patch = { notes: "ok" };\nfunction b(patch: Record<string, unknown>) { return tx.update(purchase).set(patch); }`,
       `function a() { const key = "notes"; return key; }\nfunction b() { const key = "orderId"; return tx.update(purchase).set({ [key]: "X" }); }`,
-      // Mutated patch object bypasses
+      // Mutated patch object & aliased patch mutation bypasses
       `const patch: Record<string, unknown> = { notes: "ok" };\npatch.orderId = "X";\nawait tx.update(purchase).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\npatch["vendorId"] = nextVendorId;\nawait tx.update(purchase).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nObject.assign(patch, { deletedAt: null });\nawait tx.update(purchase).set(patch);`,
       `const patch: Record<string, unknown> = { notes: "ok" };\nReflect.set(patch, "orderId", "X");\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nconst alias = patch;\nalias.orderId = "X";\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nconst hop1 = patch;\nconst hop2 = hop1;\nObject.assign(hop2, { vendorId: nextVendorId });\nawait tx.update(purchase).set(patch);`,
+      `const patch: Record<string, unknown> = { notes: "ok" };\nconst wrap = { inner: patch };\nwrap.inner.deletedAt = null;\nawait tx.update(purchase).set(patch);`,
       // Aliased imports, local / destructured / chained / const-computed / parameter-computed schema lookups
       `import { purchase as pur } from "~/server/db/schema";\nawait tx.insert(pur).values({ vendorId, orderId: "ORD-1", shortcode });`,
       `const pur = purchase;\nawait tx.update(pur).set({ orderId: "ORD-2" });`,
@@ -1361,9 +1775,12 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `const first = schema["purchase"];\nconst second = first;\nawait tx.update(second).set({ deletedAt: null });`,
       `const obj = { table: purchase };\nconst alias = obj;\nawait tx.update(alias.table).set({ orderId: "ORD-4" });`,
       `const obj = { table: purchase };\nconst { table: pur } = obj;\nawait tx.insert(pur).values(row);`,
-      // Table registry lookups (`purchaseEventTables`, `SHORTCODE_TABLE`)
+      // Table registry & computed table member lookups (`purchaseEventTables`, `SHORTCODE_TABLE`, local containers)
       `await tx.update(purchaseEventTables.purchase.table).set({ orderId: "ORD-5" });`,
       `const k = "purchase";\nawait tx.insert(purchaseEventTables[k].table).values(row);`,
+      `function write(entity: PurchaseEventTable) { const table = purchaseEventTables[entity].table; return tx.update(table).set({ orderId }); }`,
+      `function write(entity: ShortcodeType) { const table = SHORTCODE_TABLE[entity]; return tx.update(table).set({ orderId }); }`,
+      `const map = { purchase: { table: purchase }, expense: { table: expense } };\nfunction write(entity: string) { const table = map[entity].table; return tx.update(table).set({ orderId }); }`,
       `const { purchase: { table } } = purchaseEventTables;\nawait tx.update(table).set({ vendorId });`,
       `const k = "purchase";\nawait tx.insert(SHORTCODE_TABLE[k]).values(row);`,
       // Generic table-mutating helpers
@@ -1407,10 +1824,12 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
       `await tx.execute(sql\`UPDATE "public"."Purchase" AS "p" SET "orderId" = \${oid}\`);`,
       `await client.query(\`UPDATE "\${getTableName(purchase)}" SET "orderId" = $1\`, [oid]);`,
       `await client.query('UPDATE public."Purchase" SET "deletedAt" = NULL WHERE id = $1', [id]);`,
-      // SQL comments between INTO/UPDATE and table name
+      // SQL comments (including PostgreSQL nested block comments) between INTO/UPDATE and table name
       `await tx.execute(sql\`INSERT INTO /* bypass */ "Purchase" (id) VALUES (\${id})\`);`,
       `await tx.execute(sql\`INSERT /* bypass */ INTO /* bypass */ public."Purchase" (id) VALUES (\${id})\`);`,
       `await tx.execute(sql\`UPDATE /* bypass */ "Purchase" /* alias */ SET "orderId" = \${oid}\`);`,
+      `await tx.execute(sql\`UPDATE /* outer /* inner */ end */ "Purchase" SET "deletedAt" = NULL\`);`,
+      `await tx.execute(sql\`INSERT INTO /* a /* b /* c */ d */ e */ "Purchase" (id) VALUES (\${id})\`);`,
       `await client.query("UPDATE -- comment\\n \\"Purchase\\" SET \\"vendorId\\" = $1", [vid]);`,
     ];
 

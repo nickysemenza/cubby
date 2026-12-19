@@ -529,21 +529,15 @@ export async function updatePurchaseEventRecordsReturning<
     const now = new Date();
     const subjectEntity = target.entity ?? target.name;
     const hasUpdatedAt = "updatedAt" in columns;
-    const purchaseBeforeById = new Map<string, PurchaseOrderIdentitySnapshot>();
-    if (entity === "purchase") {
-      for (const row of existingRows as (typeof purchase.$inferSelect)[]) {
-        purchaseBeforeById.set(row.id, {
-          vendorId: row.vendorId,
-          orderId: row.orderId,
-          deletedAt: row.deletedAt,
-        });
-      }
-    }
 
     for (const run of distinctRuns(changes)) {
       const assignments: (typeof decision.$inferInsert)[] = [];
       const patches: MoneyPatch[] = [];
       const audits: AuditEntryInput[] = [];
+      const runPurchaseBeforeById = new Map<
+        string,
+        PurchaseOrderIdentitySnapshot
+      >();
 
       for (const change of run) {
         const beforeRow = rowById.get(change.id)!;
@@ -583,6 +577,15 @@ export async function updatePurchaseEventRecordsReturning<
         const values = Object.fromEntries(definedEntries);
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
+        if (entity === "purchase") {
+          // SAFETY: narrowed by `entity === "purchase"`.
+          const beforePurchase = beforeRow as typeof purchase.$inferSelect;
+          runPurchaseBeforeById.set(change.id, {
+            vendorId: beforePurchase.vendorId,
+            orderId: beforePurchase.orderId,
+            deletedAt: beforePurchase.deletedAt,
+          });
+        }
         patches.push({ id: change.id, values });
         if (entity === "purchase" || entity === "expense") {
           audits.push({
@@ -622,7 +625,7 @@ export async function updatePurchaseEventRecordsReturning<
             single.id,
             single.values,
             entity === "purchase"
-              ? (purchaseBeforeById.get(single.id) ?? null)
+              ? (runPurchaseBeforeById.get(single.id) ?? null)
               : undefined,
           );
           if (updated) rowById.set(single.id, updated);
@@ -630,7 +633,7 @@ export async function updatePurchaseEventRecordsReturning<
           await patchPurchaseRowsWithOrderIdentity(
             tx,
             group,
-            purchaseBeforeById,
+            runPurchaseBeforeById,
           );
         } else {
           await q.execute(moneyPatchSql(table, group));

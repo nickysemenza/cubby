@@ -9,6 +9,7 @@ import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order
 import { textArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries,
+  repositoryTransaction,
   repositoryTryEnrollBeforeCommitValidation,
   type RepositoryQueryClient,
   type RepositoryQueryInput,
@@ -121,21 +122,48 @@ export function purchasePatchTouchesOrderIdentity(
 function normalizeValidationEntries(
   targets: readonly (string | PurchaseOrderIdentityValidationEntry)[],
 ): PurchaseOrderIdentityValidationEntry[] {
-  // Keep the earliest baseline per Purchase in this transaction so an insert
-  // always validates if final-live, and repeated updates compare the row's
-  // final state against its pre-transaction live state (matching DEFERRABLE
-  // INITIALLY DEFERRED trigger semantics).
-  const byId = new Map<string, PurchaseOrderIdentityValidationEntry>();
+  // Preserve every distinct pre-write `(vendorId, orderId)` transition per
+  // Purchase so a round-trip update (`ABC -> XYZ -> ABC`) still carries the
+  // `XYZ` prior snapshot and triggers validation, while formatting-only chains
+  // (`ABC -> Order #abc`) carry only matching priors and skip validation cleanly.
+  // Any unconditional event (insert, restore, or unknown `before`) supersedes
+  // conditional update entries for that Purchase.
+  const forcedIds = new Set<string>();
+  const byKey = new Map<string, PurchaseOrderIdentityValidationEntry>();
   for (const target of targets) {
     const entry: PurchaseOrderIdentityValidationEntry =
       typeof target === "string"
         ? { purchaseId: target, baseline: { kind: "insert" } }
         : target;
-    if (!byId.has(entry.purchaseId)) {
-      byId.set(entry.purchaseId, entry);
+    if (forcedIds.has(entry.purchaseId)) continue;
+    const unchangedCandidate =
+      entry.baseline.kind === "update" &&
+      entry.baseline.before !== null &&
+      entry.baseline.before.deletedAt === null &&
+      entry.baseline.before.vendorId !== null &&
+      entry.baseline.before.orderId !== null
+        ? entry.baseline.before
+        : null;
+    if (unchangedCandidate === null) {
+      forcedIds.add(entry.purchaseId);
+      const prefix = `${entry.purchaseId}\0`;
+      for (const existingKey of byKey.keys()) {
+        if (existingKey.startsWith(prefix)) {
+          byKey.delete(existingKey);
+        }
+      }
+      byKey.set(entry.purchaseId, {
+        purchaseId: entry.purchaseId,
+        baseline: { kind: "insert" },
+      });
+      continue;
+    }
+    const dedupeKey = `${entry.purchaseId}\0${unchangedCandidate.vendorId}\0${unchangedCandidate.orderId}`;
+    if (!byKey.has(dedupeKey)) {
+      byKey.set(dedupeKey, entry);
     }
   }
-  return [...byId.values()];
+  return [...byKey.values()];
 }
 
 type LivePurchaseIdentityTarget = {
@@ -198,7 +226,7 @@ export async function assertPurchaseVendorOrderIdentity(
       FROM jsonb_to_recordset(${JSON.stringify(entryPayload)}::jsonb)
         AS e("id" uuid, "priorVendorId" uuid, "priorOrderId" text)
     )
-    SELECT
+    SELECT DISTINCT
       current_setting('transaction_isolation') AS "isolation",
       p."id"::text AS "id",
       p."vendorId"::text AS "vendorId",
@@ -341,94 +369,130 @@ export async function deferPurchaseVendorOrderIdentity(
 /* Owning guarded `"Purchase"` write helpers                                  */
 /* -------------------------------------------------------------------------- */
 
+function isRepositoryTransaction(
+  client: RepositoryQueryClient,
+): client is RepositoryQueryTransaction {
+  return "rollback" in client;
+}
+
+/**
+ * Ensure `"Purchase"` DML and order-identity validation execute inside one
+ * transaction so advisory locks hold through commit and validation failures
+ * roll back the write atomically. Existing transactions (including
+ * transaction-bound `Database` handles) are joined directly with no extra
+ * savepoint; pooled handles open a `repositoryTransaction`.
+ */
+function inPurchaseWriteTransaction<T>(
+  db: RepositoryQueryInput,
+  run: (tx: RepositoryQueryTransaction) => Promise<T>,
+): Promise<T> {
+  if ("rollback" in db) return run(db);
+  const client = repositoryQueries(db);
+  if (isRepositoryTransaction(client)) return run(client);
+  return repositoryTransaction(db, run);
+}
+
 /** Insert a `"Purchase"` row with its `"Entity"` identity and schedule order-identity validation. */
 export async function insertPurchaseWithIdentity(
-  tx: RepositoryQueryTransaction,
+  db: RepositoryQueryInput,
   values: EntityPayloadValues<typeof purchase>,
 ): Promise<typeof purchase.$inferSelect> {
-  const created = await insertPayloadWithIdentity(
-    tx,
-    purchase,
-    "purchase",
-    values,
-  );
-  await deferPurchaseVendorOrderIdentity(tx, [
-    { purchaseId: created.id, baseline: { kind: "insert" } },
-  ]);
-  return created;
+  return inPurchaseWriteTransaction(db, async (tx) => {
+    const created = await insertPayloadWithIdentity(
+      tx,
+      purchase,
+      "purchase",
+      values,
+    );
+    await deferPurchaseVendorOrderIdentity(tx, [
+      { purchaseId: created.id, baseline: { kind: "insert" } },
+    ]);
+    return created;
+  });
 }
 
 /** Update a single `"Purchase"` row and schedule order-identity validation when identity columns are touched. */
 export async function updatePurchaseRowWithOrderIdentity(
-  tx: RepositoryQueryInput,
+  db: RepositoryQueryInput,
   id: string,
   values: Partial<typeof purchase.$inferInsert>,
   before: PurchaseOrderIdentitySnapshot | null,
 ): Promise<typeof purchase.$inferSelect | undefined> {
-  const [row] = await repositoryQueries(tx)
-    .update(purchase)
-    .set(values)
-    .where(eq(purchase.id, parseEntityId("purchase", id)))
-    .returning();
-  if (row && purchasePatchTouchesOrderIdentity(values)) {
-    await deferPurchaseVendorOrderIdentity(tx, [
-      { purchaseId: id, baseline: { kind: "update", before } },
-    ]);
-  }
-  return row;
+  return inPurchaseWriteTransaction(db, async (tx) => {
+    const [row] = await tx
+      .update(purchase)
+      .set(values)
+      .where(eq(purchase.id, parseEntityId("purchase", id)))
+      .returning();
+    if (row && purchasePatchTouchesOrderIdentity(values)) {
+      await deferPurchaseVendorOrderIdentity(tx, [
+        { purchaseId: id, baseline: { kind: "update", before } },
+      ]);
+    }
+    return row;
+  });
 }
 
 /** Batch-patch `"Purchase"` rows via `moneyPatchSql` and schedule order-identity validation for identity-touching patches. */
 export async function patchPurchaseRowsWithOrderIdentity(
-  tx: RepositoryQueryInput,
+  db: RepositoryQueryInput,
   patches: MoneyPatch[],
   beforeById: ReadonlyMap<string, PurchaseOrderIdentitySnapshot>,
 ): Promise<void> {
   if (patches.length === 0) return;
-  await repositoryQueries(tx).execute(moneyPatchSql(purchase, patches));
-  const entries: PurchaseOrderIdentityValidationEntry[] = [];
-  for (const patch of patches) {
-    if (purchasePatchTouchesOrderIdentity(patch.values)) {
-      entries.push({
-        purchaseId: patch.id,
-        baseline: { kind: "update", before: beforeById.get(patch.id) ?? null },
-      });
+  return inPurchaseWriteTransaction(db, async (tx) => {
+    await tx.execute(moneyPatchSql(purchase, patches));
+    const entries: PurchaseOrderIdentityValidationEntry[] = [];
+    for (const patch of patches) {
+      if (purchasePatchTouchesOrderIdentity(patch.values)) {
+        entries.push({
+          purchaseId: patch.id,
+          baseline: {
+            kind: "update",
+            before: beforeById.get(patch.id) ?? null,
+          },
+        });
+      }
     }
-  }
-  if (entries.length > 0) {
-    await deferPurchaseVendorOrderIdentity(tx, entries);
-  }
+    if (entries.length > 0) {
+      await deferPurchaseVendorOrderIdentity(tx, entries);
+    }
+  });
 }
 
 /** Restore soft-deleted `"Purchase"` rows (`deletedAt = NULL`) and schedule order-identity validation. */
 export async function restorePurchasesWithOrderIdentity(
-  tx: RepositoryQueryInput,
+  db: RepositoryQueryInput,
   ids: readonly PurchaseId[],
   updatedAt: Date,
 ): Promise<void> {
   if (ids.length === 0) return;
-  await repositoryQueries(tx)
-    .update(purchase)
-    .set({ deletedAt: null, updatedAt })
-    .where(inArray(purchase.id, [...ids]));
-  await deferPurchaseVendorOrderIdentity(
-    tx,
-    ids.map((purchaseId) => ({
-      purchaseId,
-      baseline: { kind: "update", before: null },
-    })),
-  );
+  return inPurchaseWriteTransaction(db, async (tx) => {
+    await tx
+      .update(purchase)
+      .set({ deletedAt: null, updatedAt })
+      .where(inArray(purchase.id, [...ids]));
+    await deferPurchaseVendorOrderIdentity(
+      tx,
+      ids.map((purchaseId) => ({
+        purchaseId,
+        baseline: { kind: "update", before: null },
+      })),
+    );
+  });
 }
 
 /** Soft-delete `"Purchase"` rows (`deletedAt = at`). Soft-deletion cannot introduce a live duplicate. */
 export async function softDeletePurchasesWithOrderIdentity(
-  tx: RepositoryQueryInput,
+  db: RepositoryQueryInput,
   ids: readonly PurchaseId[],
   deletedAt: Date,
 ): Promise<void> {
   if (ids.length === 0) return;
-  await repositoryQueries(tx)
-    .update(purchase)
-    .set({ deletedAt, updatedAt: deletedAt })
-    .where(inArray(purchase.id, [...ids]));
+  return inPurchaseWriteTransaction(db, async (tx) => {
+    await tx
+      .update(purchase)
+      .set({ deletedAt, updatedAt: deletedAt })
+      .where(inArray(purchase.id, [...ids]));
+  });
 }

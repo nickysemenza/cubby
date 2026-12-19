@@ -10,6 +10,7 @@ import type { Database } from "~/server/db/database";
 import {
   getDb,
   parentTransactionDatabase,
+  withBeforeCommitSavepoint,
   withTransaction,
   withTransactionDatabase,
   runAfterCommit,
@@ -104,7 +105,7 @@ export async function repositorySavepoint<T>(
     ): Promise<R>;
   };
   instrumentTransactionForMoneyLock(client);
-  return client.transaction(async (tx) => {
+  return withBeforeCommitSavepoint(db, client, async (tx) => {
     instrumentTransactionForMoneyLock(tx);
     return run(tx);
   });

@@ -13,6 +13,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   assertPurchaseVendorOrderIdentity,
+  restorePurchasesWithOrderIdentity,
   updatePurchaseRowWithOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
@@ -22,6 +23,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { repositorySavepoint } from "~/server/db/repository-access.boundary";
 import { purchase } from "~/server/db/schema";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
@@ -938,6 +940,305 @@ describe.each([
         code: "40001",
         message: "Order identity writes require read committed",
       });
+    });
+
+    it("preserves actual identity transitions across coalesced round-trip updates (ABC -> XYZ -> ABC) under REPEATABLE READ and READ COMMITTED", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Round-Trip Merchant");
+
+      const row = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "ABC" },
+        ctx.actor,
+      );
+
+      // 1. Multi-step formatting-only chain ("ABC" -> "Order #abc" -> "order no: abc")
+      // under REPEATABLE READ still skips validation because normalized key never changed.
+      await withTransactionDatabase(
+        ctx.db,
+        async (txDb) => {
+          await updatePurchaseEventRecords(
+            txDb,
+            "purchase",
+            [
+              { id: row.id, values: { orderId: "Order #abc" } },
+              { id: row.id, values: { orderId: "order no: abc" } },
+            ],
+            ctx.actor,
+          );
+        },
+        { isolationLevel: "repeatable read" },
+      );
+
+      // Reset cleanly to "ABC" under READ COMMITTED.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { orderId: "ABC" },
+        eq(purchase.id, row.id),
+        ctx.actor,
+      );
+
+      // 2. Two successive calls doing ABC -> XYZ -> ABC under REPEATABLE READ
+      // must NOT skip validation and must throw 40001.
+      let twoCallRoundTripErr: unknown;
+      try {
+        await withTransactionDatabase(
+          ctx.db,
+          async (txDb) => {
+            await updatePurchaseEventRecords(
+              txDb,
+              "purchase",
+              [{ id: row.id, values: { orderId: "XYZ" } }],
+              ctx.actor,
+            );
+            await updatePurchaseEventRecords(
+              txDb,
+              "purchase",
+              [{ id: row.id, values: { orderId: "ABC" } }],
+              ctx.actor,
+            );
+          },
+          { isolationLevel: "repeatable read" },
+        );
+      } catch (error) {
+        twoCallRoundTripErr = error;
+      }
+      expect(findPgError(twoCallRoundTripErr)).toMatchObject({
+        code: "40001",
+        message: "Order identity writes require read committed",
+      });
+
+      // 3. Single updatePurchaseEventRecords call with repeated ID doing ABC -> XYZ -> ABC
+      // under REPEATABLE READ must also throw 40001 (per-run baseline tracking).
+      let repeatedIdRoundTripErr: unknown;
+      try {
+        await withTransactionDatabase(
+          ctx.db,
+          async (txDb) => {
+            await updatePurchaseEventRecords(
+              txDb,
+              "purchase",
+              [
+                { id: row.id, values: { orderId: "XYZ" } },
+                { id: row.id, values: { orderId: "ABC" } },
+              ],
+              ctx.actor,
+            );
+          },
+          { isolationLevel: "repeatable read" },
+        );
+      } catch (error) {
+        repeatedIdRoundTripErr = error;
+      }
+      expect(findPgError(repeatedIdRoundTripErr)).toMatchObject({
+        code: "40001",
+        message: "Order identity writes require read committed",
+      });
+
+      // 4. Under READ COMMITTED, when a previously Member-distinct peer's decision
+      // was superseded by `same`, a round-trip ABC -> XYZ -> ABC revalidates and rejects.
+      const peer = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: null },
+        ctx.actor,
+      );
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await appendDecisionFixtures(txDb, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "distinct",
+            subject: recordScopeKey("purchase", row.id),
+            field: recordScopeKey("purchase", peer.id),
+          },
+        ]);
+      });
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { orderId: "ABC" },
+        eq(purchase.id, peer.id),
+        ctx.actor,
+      );
+      // Supersede distinct -> same while both live rows carry "ABC".
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        await appendDecisionFixtures(txDb, ctx.actor, [
+          {
+            channel: "identity",
+            kind: "same",
+            subject: recordScopeKey("purchase", row.id),
+            field: recordScopeKey("purchase", peer.id),
+          },
+        ]);
+      });
+
+      let supersededRoundTripErr: unknown;
+      try {
+        await withTransactionDatabase(ctx.db, async (txDb) => {
+          await updatePurchaseEventRecords(
+            txDb,
+            "purchase",
+            [
+              { id: row.id, values: { orderId: "XYZ" } },
+              { id: row.id, values: { orderId: "ABC" } },
+            ],
+            ctx.actor,
+          );
+        });
+      } catch (error) {
+        supersededRoundTripErr = error;
+      }
+      expectOrderIdentityViolation(supersededRoundTripErr);
+    });
+
+    it("promotes deferred validation across repositorySavepoint (insertWithShortcode) on release and discards it on savepoint rollback", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Savepoint Merchant");
+
+      const original = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "SP-REPLACE-1" },
+        ctx.actor,
+      );
+
+      // 1. Insert replacement via insertWithShortcode (which uses repositorySavepoint)
+      // with colliding (vendorId, orderId), then retire previous owner before outer commit.
+      const replacement = await withTransactionDatabase(
+        ctx.db,
+        async (txDb) => {
+          const inserted = await insertWithShortcode(txDb, "purchase", {
+            vendorId: vendor.id,
+            orderId: "Order #sp-replace-1",
+          });
+          await updatePurchaseEventWhere(
+            txDb,
+            "purchase",
+            { deletedAt: new Date("2026-10-01T00:00:00Z") },
+            eq(purchase.id, original.id),
+            ctx.actor,
+          );
+          return inserted;
+        },
+      );
+
+      const liveAfterSwap = await livePurchaseRows(vendor.id);
+      expect(liveAfterSwap).toHaveLength(1);
+      expect(liveAfterSwap[0]?.id).toBe(replacement.id);
+
+      // 2. If the previous owner is NOT retired before outer commit, the promoted
+      // validation rejects at outer commit and rolls back cleanly.
+      let unretiredErr: unknown;
+      try {
+        await withTransactionDatabase(ctx.db, async (txDb) => {
+          await insertWithShortcode(txDb, "purchase", {
+            vendorId: vendor.id,
+            orderId: "sp-replace-1",
+          });
+        });
+      } catch (error) {
+        unretiredErr = error;
+      }
+      expectOrderIdentityViolation(unretiredErr);
+      expect(await livePurchaseRows(vendor.id)).toHaveLength(1);
+
+      // 3. If a savepoint inserts a colliding Purchase via insertWithShortcode
+      // and then aborts, its deferred validation entry is discarded and the outer
+      // transaction commits cleanly.
+      await withTransactionDatabase(ctx.db, async (txDb) => {
+        try {
+          await repositorySavepoint(txDb, async (spTx) => {
+            await insertWithShortcode(spTx, "purchase", {
+              vendorId: vendor.id,
+              orderId: "SP-REPLACE-1",
+            });
+            throw new Error("intentional savepoint rollback");
+          });
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !== "intentional savepoint rollback"
+          ) {
+            throw error;
+          }
+        }
+      });
+      const liveAfterAbort = await livePurchaseRows(vendor.id);
+      expect(liveAfterAbort).toHaveLength(1);
+      expect(liveAfterAbort[0]?.id).toBe(replacement.id);
+    });
+
+    it("wraps pooled Database writes in a transaction inside exported guarded helpers so colliding writes roll back atomically", async () => {
+      await setupMode();
+      const vendor = await seedVendor("Synthetic Pooled Helper Merchant");
+
+      const first = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "POOLED-1" },
+        ctx.actor,
+      );
+      const other = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: vendor.id, orderId: "POOLED-2" },
+        ctx.actor,
+      );
+
+      // 1. Direct call to updatePurchaseRowWithOrderIdentity with pooled ctx.db
+      // rejects and rolls back the UPDATE with zero leaked write.
+      let pooledUpdateErr: unknown;
+      try {
+        await updatePurchaseRowWithOrderIdentity(
+          ctx.db,
+          other.id,
+          { orderId: "Order #pooled-1" },
+          { vendorId: vendor.id, orderId: "POOLED-2", deletedAt: null },
+        );
+      } catch (error) {
+        pooledUpdateErr = error;
+      }
+      expectOrderIdentityViolation(pooledUpdateErr);
+      const [otherAfter] = await getDb(ctx.db)
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(eq(purchase.id, other.id));
+      expect(otherAfter?.orderId).toBe("POOLED-2");
+
+      // 2. Direct call to restorePurchasesWithOrderIdentity with pooled ctx.db
+      // rejects and leaves the row soft-deleted.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { deletedAt: new Date("2026-10-02T00:00:00Z") },
+        eq(purchase.id, first.id),
+        ctx.actor,
+      );
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { orderId: "POOLED-1" },
+        eq(purchase.id, other.id),
+        ctx.actor,
+      );
+      let pooledRestoreErr: unknown;
+      try {
+        await restorePurchasesWithOrderIdentity(
+          ctx.db,
+          [first.id],
+          new Date("2026-10-03T00:00:00Z"),
+        );
+      } catch (error) {
+        pooledRestoreErr = error;
+      }
+      expectOrderIdentityViolation(pooledRestoreErr);
+      const [firstAfter] = await getDb(ctx.db)
+        .select({ deletedAt: purchase.deletedAt })
+        .from(purchase)
+        .where(eq(purchase.id, first.id));
+      expect(firstAfter?.deletedAt).not.toBeNull();
     });
   },
 );

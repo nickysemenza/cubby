@@ -184,6 +184,60 @@ export function tryEnrollBeforeCommitValidation<T>(
   return true;
 }
 
+const flushBeforeCommitQueue = async (
+  tx: DrizzleTransaction,
+  entries: readonly BeforeCommitEntry[],
+): Promise<void> => {
+  for (const commitPhase of [
+    "validation",
+    "fence",
+    "capture",
+    "publication",
+  ] as const) {
+    for (const entry of entries.filter((item) => item.phase === commitPhase)) {
+      if ("flush" in entry) await entry.flush(tx, entry.items);
+      else await entry.effect(tx);
+    }
+  }
+};
+
+/**
+ * Run a native Drizzle transaction or savepoint with its own child before-commit
+ * queue so deferred validations behave identically to `withTransaction`:
+ * - Inside an enclosing `withTransaction` (or outer `repositorySavepoint`),
+ *   entries enrolled on `tx` promote into the parent queue ONLY after the
+ *   savepoint succeeds and are discarded if the savepoint rolls back.
+ * - On a standalone pooled handle with no enclosing queue, entries flush right
+ *   before this transaction commits (rolling back cleanly on validation failure).
+ */
+export async function withBeforeCommitSavepoint<T>(
+  parent: object,
+  client: object & {
+    transaction<R>(
+      run: (tx: RepositoryQueryTransaction) => Promise<R>,
+    ): Promise<R>;
+  },
+  run: (tx: RepositoryQueryTransaction) => Promise<T>,
+): Promise<T> {
+  const parentBefore =
+    beforeCommitQueues.get(parent) ?? beforeCommitQueues.get(client);
+  const childBefore: BeforeCommitEntry[] = [];
+  const result = await client.transaction(async (tx) => {
+    beforeCommitQueues.set(tx, childBefore);
+    const value = await run(tx);
+    if (!parentBefore) {
+      // SAFETY: `client` is a native Drizzle pool/transaction whose callback
+      // yields a `DrizzleTransaction` projected as `RepositoryQueryTransaction`.
+      await flushBeforeCommitQueue(tx as DrizzleTransaction, childBefore);
+    }
+    return value;
+  });
+  if (parentBefore) {
+    for (const entry of childBefore) enrollBeforeCommit(parentBefore, entry);
+  }
+  return result;
+}
+
 /** Metadata follows all business writes, including successfully released savepoints. */
 const runBeforeCommit = async (
   db: Database | RepositoryQueryTransaction,
@@ -400,18 +454,7 @@ export const withTransaction = async <T>(
         if (!parentBefore) {
           // Capture may wait for another writer. Recheck live ownership
           // after that work, then complete Jobs in the same transaction.
-          for (const commitPhase of [
-            "validation",
-            "fence",
-            "capture",
-            "publication",
-          ] as const)
-            for (const entry of before.filter(
-              (entry) => entry.phase === commitPhase,
-            )) {
-              if ("flush" in entry) await entry.flush(tx, entry.items);
-              else await entry.effect(tx);
-            }
+          await flushBeforeCommitQueue(tx, before);
         }
         return value;
       } catch (error) {
