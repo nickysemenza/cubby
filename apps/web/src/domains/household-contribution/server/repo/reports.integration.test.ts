@@ -1051,4 +1051,138 @@ describe("household contribution reports", () => {
       },
     ]);
   });
+
+  it("suppresses unpriced_expense on purchases already accounted for while flagging genuinely unpriced expenses", async () => {
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Unpriced itemization fixture",
+    });
+    const { output: vendor } = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Ticket Vendor",
+    });
+
+    // 1. Purchase whose priced allocation line covers 100% of statedTotal -> unpriced item line suppressed.
+    const { output: coveredPurchase } = await createRepoEntity(
+      ctx,
+      "purchase",
+      {
+        vendorId: vendor.id,
+        date: "2030-04-10",
+        statedTotal: 80,
+      },
+    );
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic ticket lump",
+      cost: 80,
+      date: "2030-04-10",
+      costType: "services",
+      trade: "other",
+      lineBasis: "allocation",
+      purchaseId: coveredPurchase.id,
+      projectId: project.id,
+    });
+    const { output: coveredUnpriced } = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic ticket itemization",
+      cost: null,
+      date: "2030-04-10",
+      costType: "services",
+      trade: "other",
+      lineBasis: "item_line",
+      purchaseId: coveredPurchase.id,
+      projectId: project.id,
+    });
+
+    // 2. $0-total loyalty/free purchase -> unpriced line suppressed.
+    const { output: zeroTotalPurchase } = await createRepoEntity(
+      ctx,
+      "purchase",
+      {
+        vendorId: vendor.id,
+        date: "2030-04-11",
+        statedTotal: 0,
+      },
+    );
+    const { output: zeroTotalUnpriced } = await createRepoEntity(
+      ctx,
+      "expense",
+      {
+        name: "Synthetic loyalty upgrade",
+        cost: null,
+        date: "2030-04-11",
+        costType: "services",
+        trade: "other",
+        purchaseId: zeroTotalPurchase.id,
+        projectId: project.id,
+      },
+    );
+
+    // 3. Partially priced purchase (statedTotal $100, priced sibling only $40) -> STILL flagged.
+    const { output: partialPurchase } = await createRepoEntity(
+      ctx,
+      "purchase",
+      {
+        vendorId: vendor.id,
+        date: "2030-04-12",
+        statedTotal: 100,
+      },
+    );
+    await createRepoEntity(ctx, "expense", {
+      name: "Priced part",
+      cost: 40,
+      date: "2030-04-12",
+      costType: "services",
+      trade: "other",
+      purchaseId: partialPurchase.id,
+      projectId: project.id,
+    });
+    const { output: partialUnpriced } = await createRepoEntity(ctx, "expense", {
+      name: "Missing price part",
+      cost: null,
+      date: "2030-04-12",
+      costType: "services",
+      trade: "other",
+      purchaseId: partialPurchase.id,
+      projectId: project.id,
+    });
+
+    // 4. Standalone unpriced expense with no purchase -> STILL flagged.
+    const { output: standaloneUnpriced } = await createRepoEntity(
+      ctx,
+      "expense",
+      {
+        name: "Standalone unpriced",
+        cost: null,
+        date: "2030-04-13",
+        costType: "services",
+        trade: "other",
+        projectId: project.id,
+      },
+    );
+
+    const [household, projectReport] = await Promise.all([
+      householdContributionLedger(ctx.db, {
+        since: "2030-04-01",
+        asOf: "2030-04-30",
+      }),
+      projectContribution(ctx.db, {
+        projectId: project.id,
+        includeSubprojects: true,
+      }),
+    ]);
+
+    const householdUnpricedIds = household.gaps
+      .filter((g) => g.code === "unpriced_expense")
+      .flatMap((g) => g.targetIds);
+    expect(householdUnpricedIds).toContain(partialUnpriced.id);
+    expect(householdUnpricedIds).toContain(standaloneUnpriced.id);
+    expect(householdUnpricedIds).not.toContain(coveredUnpriced.id);
+    expect(householdUnpricedIds).not.toContain(zeroTotalUnpriced.id);
+
+    const projectUnpricedIds = projectReport.gaps
+      .filter((g) => g.code === "unpriced_expense")
+      .flatMap((g) => g.targetIds);
+    expect(projectUnpricedIds).toContain(partialUnpriced.id);
+    expect(projectUnpricedIds).toContain(standaloneUnpriced.id);
+    expect(projectUnpricedIds).not.toContain(coveredUnpriced.id);
+    expect(projectUnpricedIds).not.toContain(zeroTotalUnpriced.id);
+  });
 });
