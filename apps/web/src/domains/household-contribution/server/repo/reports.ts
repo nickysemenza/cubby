@@ -66,30 +66,40 @@ const sum = (values: Iterable<bigint>): bigint => {
 
 type PartyDirectory = {
   parties: Map<LedgerPartyId, Party>;
+  guestPartyIds: Set<LedgerPartyId>;
 };
 
 async function loadPartyDirectory(
   db: Database | DrizzleTransaction,
 ): Promise<PartyDirectory> {
+  // Include soft-deleted guests in `guestPartyIds` so retained attributions or
+  // transfers referencing a deleted guest remain excluded rather than falling
+  // back into unattributed totals or counterparty lookups.
   const rows = await unwrapDb(db)
     .select({
       id: ledgerParty.id,
       shortcode: ledgerParty.shortcode,
       name: ledgerParty.name,
       kind: ledgerParty.kind,
+      deletedAt: ledgerParty.deletedAt,
     })
-    .from(ledgerParty)
-    .where(notDeleted(ledgerParty));
+    .from(ledgerParty);
 
   const parties = new Map<LedgerPartyId, Party>();
+  const guestPartyIds = new Set<LedgerPartyId>();
   for (const row of rows) {
+    if (row.kind === "guest") {
+      guestPartyIds.add(row.id);
+      continue;
+    }
+    if (row.deletedAt !== null) continue;
     parties.set(row.id, {
       id: parseShortcodeFor("ledgerParty", row.shortcode),
       name: row.name,
       kind: row.kind,
     });
   }
-  return { parties };
+  return { parties, guestPartyIds };
 }
 
 type ExpenseFact = {
@@ -470,7 +480,14 @@ export async function householdContributionLedger(
 
   let unattributedConsumption = 0n;
   let unattributedFunding = 0n;
+  let guestConsumedCents = 0n;
+  let guestFundedCents = 0n;
   for (const row of allocations) {
+    if (row.ledgerPartyId && directory.guestPartyIds.has(row.ledgerPartyId)) {
+      if (row.role === "beneficiary") guestConsumedCents += row.cents;
+      else guestFundedCents += row.cents;
+      continue;
+    }
     const balance = row.ledgerPartyId
       ? balances.get(row.ledgerPartyId)
       : undefined;
@@ -488,6 +505,12 @@ export async function householdContributionLedger(
   let singleAccountTransferCount = 0;
   let singleAccountTransferCents = 0n;
   for (const transfer of transfers) {
+    if (
+      directory.guestPartyIds.has(transfer.fromPartyId) ||
+      directory.guestPartyIds.has(transfer.toPartyId)
+    ) {
+      continue;
+    }
     const cents = BigInt(transfer.cents);
     const from = balances.get(transfer.fromPartyId);
     const to = balances.get(transfer.toPartyId);
@@ -552,11 +575,13 @@ export async function householdContributionLedger(
     ...fundingParties,
   ].sort((a, b) => a.party.name.localeCompare(b.party.name));
 
-  const expenseTotalCents = sum(
+  const rawExpenseTotalCents = sum(
     expenseFacts.flatMap((row) =>
       row.costCents === null ? [] : [BigInt(row.costCents)],
     ),
   );
+  const expenseTotalCents = rawExpenseTotalCents - guestConsumedCents;
+  const fundedExpenseTotalCents = rawExpenseTotalCents - guestFundedCents;
   const consumedTotalCents = sum(
     [...balances.values()].map((row) => row.consumed),
   );
@@ -595,6 +620,7 @@ export async function householdContributionLedger(
     },
     checks: {
       expenseTotal: money(expenseTotalCents),
+      fundedExpenseTotal: money(fundedExpenseTotalCents),
       consumedTotal: money(consumedTotalCents),
       fundedTotal: money(fundedTotalCents),
       transferNet: money(transferNetCents),
@@ -629,10 +655,24 @@ export async function projectContribution(
 
   const consumed = new Map<LedgerPartyId, bigint>();
   const initiallyFunded = new Map<LedgerPartyId, bigint>();
+  const guestConsumedByExpense = new Map<string, bigint>();
+  const nonGuestBeneficiaryExpenses = new Set<string>();
+  const guestBeneficiaryExpenses = new Set<string>();
   let unattributedConsumption = 0n;
   let unattributedInitialFunding = 0n;
   for (const row of allocations) {
+    if (row.ledgerPartyId && directory.guestPartyIds.has(row.ledgerPartyId)) {
+      if (row.role === "beneficiary") {
+        guestBeneficiaryExpenses.add(row.expenseShortcode);
+        guestConsumedByExpense.set(
+          row.expenseShortcode,
+          (guestConsumedByExpense.get(row.expenseShortcode) ?? 0n) + row.cents,
+        );
+      }
+      continue;
+    }
     if (row.role === "beneficiary") {
+      nonGuestBeneficiaryExpenses.add(row.expenseShortcode);
       if (row.ledgerPartyId && directory.parties.has(row.ledgerPartyId)) {
         consumed.set(
           row.ledgerPartyId,
@@ -665,11 +705,6 @@ export async function projectContribution(
       directory.parties.get(sourceId)?.kind === "household" ? [cents] : [],
     ),
   );
-  const guestInitialFunding = sum(
-    [...initiallyFunded.entries()].flatMap(([sourceId, cents]) =>
-      directory.parties.get(sourceId)?.kind === "guest" ? [cents] : [],
-    ),
-  );
   const gaps: Gap[] = newestGapsFirst([
     ...attributionGaps(allocations, factDates(facts)),
     ...facts
@@ -684,12 +719,26 @@ export async function projectContribution(
   // thousands of unaggregated gap rows.
   const gapLimit = 200;
 
-  // The same decomposition the project budget already shows, computed
-  // from the identical helper so the two panels cannot disagree about what
-  // "committed" means. `wholeGroupCost` stays the blended figure it always was.
+  // Exclude guest-consumed shares from project spend figures so actual,
+  // committed, credits, and total cost match household-only spending summaries.
+  const householdFacts = facts.flatMap((row) => {
+    const isGuestOnly =
+      guestBeneficiaryExpenses.has(row.shortcode) &&
+      !nonGuestBeneficiaryExpenses.has(row.shortcode);
+    if (isGuestOnly) return [];
+    const guestCents = guestConsumedByExpense.get(row.shortcode) ?? 0n;
+    const adjustedCents =
+      row.costCents === null ? null : BigInt(row.costCents) - guestCents;
+    return [
+      {
+        ...row,
+        adjustedCents,
+      },
+    ];
+  });
   const spend = splitExpenseSpend(
-    facts.map((row) => ({
-      cost: row.costCents === null ? null : money(BigInt(row.costCents)),
+    householdFacts.map((row) => ({
+      cost: row.adjustedCents === null ? null : money(row.adjustedCents),
       future: row.future,
     })),
   );
@@ -698,8 +747,8 @@ export async function projectContribution(
     projectId: input.projectId,
     wholeGroupCost: money(
       sum(
-        facts.flatMap((row) =>
-          row.costCents === null ? [] : [BigInt(row.costCents)],
+        householdFacts.flatMap((row) =>
+          row.adjustedCents === null ? [] : [row.adjustedCents],
         ),
       ),
     ),
@@ -707,7 +756,6 @@ export async function projectContribution(
     committedSpend: spend.committed,
     creditsReceived: spend.credits,
     householdInitialExposure: money(householdInitialExposure),
-    guestInitialFunding: money(guestInitialFunding),
     unattributedConsumption: money(unattributedConsumption),
     unattributedInitialFunding: money(unattributedInitialFunding),
     householdConsumed: money(
@@ -821,6 +869,12 @@ export async function householdContributionTermEvidence(
     resolveOrThrow(db, "ledgerParty", input.partyId),
     loadPartyDirectory(db),
   ]);
+  if (directory.guestPartyIds.has(partyId)) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Guests are excluded from household contribution reports.",
+    );
+  }
   const party = directory.parties.get(partyId);
   if (!party) {
     throw createAppError(
@@ -908,6 +962,12 @@ export async function householdContributionTermEvidence(
   const transfers = await loadTransfers(db, asOf, since);
   const matchingTransfers = transfers.filter((transfer) => {
     if (transfer.fromPartyId === transfer.toPartyId) return false;
+    if (
+      directory.guestPartyIds.has(transfer.fromPartyId) ||
+      directory.guestPartyIds.has(transfer.toPartyId)
+    ) {
+      return false;
+    }
     return input.term === "transfers_sent"
       ? transfer.fromPartyId === partyId
       : transfer.toPartyId === partyId;

@@ -1,7 +1,10 @@
 import { PLOT_METRIC_BY_ID } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
-import { apportionSharesAcrossParties } from "~/domains/expense/server/repo/flow-sankey";
+import {
+  apportionExpenseSharesForParties,
+  apportionSharesAcrossParties,
+} from "~/domains/expense/server/repo/flow-sankey";
 import {
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
@@ -1298,5 +1301,55 @@ describe("expense pivot engine", () => {
       [3n, 2n],
       [0n, 0n],
     ]);
+  });
+
+  it("redistributes only Household's awarded share cells on effective split without shifting guest cents across categories", () => {
+    const members = [
+      { key: "LPY-A", label: "Alex" },
+      { key: "LPY-B", label: "Blair" },
+    ];
+
+    // 3¢ split 8:7 awards Guest 2¢ and Household 1¢.
+    const rawParties3 = [
+      { key: "LPY-GUEST", label: "Guest", kind: "guest", weight: 8n },
+      { key: "LPY-HH", label: "Household", kind: "household", weight: 7n },
+    ];
+    const sumVisible = (
+      res: ReturnType<typeof apportionExpenseSharesForParties>,
+    ) =>
+      res.parts.map((row) =>
+        row.reduce(
+          (sum, cents, idx) =>
+            res.parties[idx]?.kind === "guest" ? sum : sum + cents,
+          0n,
+        ),
+      );
+    expect(
+      sumVisible(apportionExpenseSharesForParties([3n], rawParties3, [])),
+    ).toEqual([1n]);
+    expect(
+      sumVisible(apportionExpenseSharesForParties([3n], rawParties3, members)),
+    ).toEqual([1n]);
+
+    // 2¢ with two 1¢ shares and equal Guest/Household weights: expanding Household
+    // across members sorting before Guest must keep visible per-share cents [0, 1].
+    const rawParties2 = [
+      { key: "LPY-GUEST", label: "Guest", kind: "guest", weight: 1n },
+      { key: "LPY-HH", label: "Household", kind: "household", weight: 1n },
+    ];
+    expect(
+      sumVisible(apportionExpenseSharesForParties([1n, 1n], rawParties2, [])),
+    ).toEqual([0n, 1n]);
+    expect(
+      sumVisible(
+        apportionExpenseSharesForParties([1n, 1n], rawParties2, members),
+      ),
+    ).toEqual([0n, 1n]);
+    // Symmetric for refunds.
+    expect(
+      sumVisible(
+        apportionExpenseSharesForParties([-1n, -1n], rawParties2, members),
+      ),
+    ).toEqual([0n, -1n]);
   });
 });

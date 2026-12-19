@@ -43,6 +43,7 @@ import {
   executeExpenseDerivedBatch,
   expenseSelectionForWhere,
 } from "~/domains/expense/server/repo/expense-derived-read";
+import { prepareGuestBeneficiaryExclusionWeightsSql } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -183,6 +184,8 @@ export async function projectPortfolioAnalytics(
   );
   const expenseScopeWithDate = and(expenseScope, isNotNull(expense.date));
 
+  const guestBeneficiaryWeightsSql =
+    await prepareGuestBeneficiaryExclusionWeightsSql(db);
   const { monthlyRows, plannedVsActualRows, tradeRows, taskHeatmapRows } =
     await executeExpenseDerivedBatch(
       db,
@@ -240,6 +243,7 @@ export async function projectPortfolioAnalytics(
             effectiveFieldSql<ProjectId | null>("task", "projectId", "Task"),
           ),
       }),
+      { guestBeneficiaryWeightsSql },
     );
 
   const openTaskCountByProject = new Map<ProjectId, number>();

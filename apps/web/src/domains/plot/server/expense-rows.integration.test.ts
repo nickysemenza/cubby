@@ -6,6 +6,10 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  expenseMonthlySummary,
+  expenseSpendSummary,
+} from "~/domains/expense/server/repo/analytics";
 import { expenseFlowSankey } from "~/domains/expense/server/repo/flow-sankey";
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -1388,5 +1392,384 @@ describe("executePlotExpenseRows", () => {
 
     // Finance anomalies completes cleanly with attribution scope.
     expect(anomalies).toBeDefined();
+  });
+
+  it("excludes guest shares from expense plots, drill rows, and Sankey without inflating member shares", async () => {
+    const context = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const { output: alex } = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Alex",
+      kind: "member",
+    });
+    const { output: household } = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Household",
+      kind: "household",
+    });
+    const { output: guest } = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Guest",
+      kind: "guest",
+    });
+    const cat = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic Tickets",
+    });
+
+    // $200 funded by Alex, split 50/50 beneficiary between Alex ($100) and Guest ($100).
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic split ticket",
+      cost: 200,
+      date: "2026-07-10",
+      costType: "services",
+      trade: "other",
+      spendingCategoryId: cat.shortcode,
+      funders: [{ partyId: alex.id, weight: 1 }],
+      beneficiaries: [
+        { partyId: alex.id, weight: 1 },
+        { partyId: guest.id, weight: 1 },
+      ],
+    });
+    // $50 funded by Guest, consumed by Household.
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic guest-funded treat",
+      cost: 50,
+      date: "2026-07-12",
+      costType: "services",
+      trade: "other",
+      spendingCategoryId: cat.shortcode,
+      funders: [{ partyId: guest.id, weight: 1 }],
+      beneficiaries: [{ partyId: household.id, weight: 1 }],
+    });
+
+    const dateFrom = "2026-07-01";
+    const dateTo = "2026-07-31";
+
+    const [
+      catDefault,
+      byBeneficiary,
+      catFunderRole,
+      byFunder,
+      drillBeneficiary,
+      sankeyBeneficiary,
+      sankeyFunder,
+    ] = await Promise.all([
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "cat",
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "ben",
+              metric: "expense.spending_net",
+              groupBy: "beneficiary",
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "cat_f",
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: { attributionRole: "funder" },
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "fun",
+              metric: "expense.spending_net",
+              groupBy: "funder",
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+      expenseFlowSankey(ctx.db, {
+        dateFrom,
+        dateTo,
+        future: false,
+        attributionRole: "beneficiary",
+      }),
+      expenseFlowSankey(ctx.db, {
+        dateFrom,
+        dateTo,
+        future: false,
+        attributionRole: "funder",
+      }),
+    ]);
+
+    // Beneficiary lens: $100 Alex + $50 Household = $150 (Guest $100 excluded; Alex NOT inflated to $200).
+    expect(catDefault.series.find((s) => s.role === "rollup")?.total).toBe(
+      15000,
+    );
+    expect(
+      byBeneficiary.series.find((s) => s.breakdownKey === guest.id),
+    ).toBeUndefined();
+    expect(
+      byBeneficiary.series.find((s) => s.breakdownKey === alex.id)?.total,
+    ).toBe(10000);
+    expect(
+      byBeneficiary.series.find((s) => s.breakdownKey === household.id)?.total,
+    ).toBe(5000);
+    expect(byBeneficiary.series.find((s) => s.role === "rollup")?.total).toBe(
+      15000,
+    );
+    expect(drillBeneficiary.summary.allocatedNetCents).toBe(15000);
+    expect(Math.round(sankeyBeneficiary.totals.linked * 100)).toBe(15000);
+    expect(sankeyBeneficiary.nodes.some((n) => n.id.includes(guest.id))).toBe(
+      false,
+    );
+
+    // Funder lens: $200 Alex only (Guest $50 excluded).
+    expect(catFunderRole.series.find((s) => s.role === "rollup")?.total).toBe(
+      20000,
+    );
+    expect(
+      byFunder.series.find((s) => s.breakdownKey === guest.id),
+    ).toBeUndefined();
+    expect(byFunder.series.find((s) => s.breakdownKey === alex.id)?.total).toBe(
+      20000,
+    );
+    expect(byFunder.series.find((s) => s.role === "rollup")?.total).toBe(20000);
+    expect(Math.round(sankeyFunder.totals.linked * 100)).toBe(20000);
+    expect(sankeyFunder.nodes.some((n) => n.id.includes(guest.id))).toBe(false);
+
+    // Exact-category sparklines exclude guest shares in both default beneficiary
+    // and unfiltered funder roles (reconciling with anomalies and Spending).
+    const [sparkBeneficiary, sparkFunder] = await Promise.all([
+      executePlotSparklines(
+        context,
+        plotSparklinesInputSchema.parse({
+          metric: "expense.spending_net",
+          dimension: "spendingCategory",
+          categoryMode: "exact",
+          ids: [cat.shortcode],
+          dateFrom,
+          dateTo,
+          granularity: "month",
+        }),
+      ),
+      executePlotSparklines(
+        context,
+        plotSparklinesInputSchema.parse({
+          metric: "expense.spending_net",
+          dimension: "spendingCategory",
+          categoryMode: "exact",
+          ids: [cat.shortcode],
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          filters: { attributionRole: "funder" },
+        }),
+      ),
+    ]);
+    expect(sparkBeneficiary.seriesById[cat.shortcode]?.values).toEqual([15000]);
+    expect(sparkFunder.seriesById[cat.shortcode]?.values).toEqual([20000]);
+
+    // Home monthly spend & expense spend summary also exclude guest beneficiary shares ($150 net).
+    const [monthlySummary, spendSummary, bothRoleMatrix, bothRoleDrill] =
+      await Promise.all([
+        expenseMonthlySummary(ctx.db, { dateFrom, dateTo }),
+        expenseSpendSummary(ctx.db, { dateFrom, dateTo }),
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "bf",
+                metric: "expense.spending_net",
+                dimensions: ["beneficiary", "funder"],
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotExpenseRows(context, {
+          metric: "expense.spending_net",
+          dateFrom,
+          dateTo,
+          filters: { attributionRole: "both" },
+          mode: "contributions",
+          page: 1,
+          pageSize: 50,
+          sortBy: "date",
+          sortDirection: "asc",
+        }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+      ]);
+    expect(monthlySummary.map((m) => m.net)).toEqual([150]);
+    expect(spendSummary.net).toBe(150);
+    // Mixed beneficiary × funder grand-total drill excludes guests on BOTH axes
+    // ($100 Alex-consumed/Alex-funded only; the $50 Guest-funded treat is excluded).
+    expect(bothRoleMatrix.series.find((s) => s.role === "rollup")?.total).toBe(
+      10000,
+    );
+    expect(bothRoleDrill.summary.allocatedNetCents).toBe(10000);
+
+    // Finance anomalies keeps an unrelated unsettled purchase with no priced
+    // expenses even when guest exclusion activates.
+    const vendorRow = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Unsettled Vendor",
+    });
+    const unsettledPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendorRow.id,
+      date: "2026-07-01",
+    });
+    const anomalies = await readFinanceAnomalies(
+      ctx.db,
+      new Date("2026-08-15T12:00:00Z"),
+    );
+    expect(
+      anomalies.unsettledPurchases.some(
+        (p) => p.purchaseShortcode === unsettledPurchase.shortcode,
+      ),
+    ).toBe(true);
+
+    // 3¢ expense with Guest weight 8 and Household weight 7: effective Household
+    // split across two members must keep visible household at 1¢ (never 2¢).
+    await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Member Blair",
+      kind: "member",
+    });
+    const catPenny = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic Penny Split",
+    });
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic 3-cent split",
+      cost: 0.03,
+      date: "2026-07-20",
+      costType: "services",
+      trade: "other",
+      spendingCategoryId: catPenny.shortcode,
+      funders: [{ partyId: household.id, weight: 1 }],
+      beneficiaries: [
+        { partyId: guest.id, weight: 8 },
+        { partyId: household.id, weight: 7 },
+      ],
+    });
+    const [pennyRecorded, pennyEffective, pennySparkEffective, pennySankeyEff] =
+      await Promise.all([
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "rec",
+                metric: "expense.spending_net",
+                groupBy: "beneficiary",
+                filters: { spendingCategory: catPenny.shortcode },
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "eff",
+                metric: "expense.spending_net",
+                groupBy: "beneficiary",
+                filters: {
+                  spendingCategory: catPenny.shortcode,
+                  effectiveHouseholdSplit: true,
+                },
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotSparklines(
+          context,
+          plotSparklinesInputSchema.parse({
+            metric: "expense.spending_net",
+            dimension: "spendingCategory",
+            categoryMode: "exact",
+            ids: [catPenny.shortcode],
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            filters: { effectiveHouseholdSplit: true },
+          }),
+        ),
+        expenseFlowSankey(ctx.db, {
+          dateFrom,
+          dateTo,
+          future: false,
+          attributionRole: "beneficiary",
+          effectiveHouseholdSplit: true,
+          spendingCategoryId: catPenny.shortcode,
+        }),
+      ]);
+    expect(pennyRecorded.series.find((s) => s.role === "rollup")?.total).toBe(
+      1,
+    );
+    expect(pennyEffective.series.find((s) => s.role === "rollup")?.total).toBe(
+      1,
+    );
+    expect(pennySparkEffective.seriesById[catPenny.shortcode]?.values).toEqual([
+      1,
+    ]);
+    expect(Math.round(pennySankeyEff.totals.linked * 100)).toBe(1);
   });
 });

@@ -119,7 +119,7 @@ final class ProjectSummaryReports {
     }
     var funding: [SummarySplitSegment] {
         guard let report = contribution?.presentation else { return [] }
-        let labels = ["Household initial exposure", "Guest initial funding", "Unattributed funding"]
+        let labels = ["Household initial exposure", "Unattributed funding"]
         return labels.enumerated().compactMap { index, label in
             guard let figure = report.figure(label), let value = figure.value, value > 0 else { return nil }
             let short = label.replacingOccurrences(of: " initial exposure", with: "")

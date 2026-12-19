@@ -414,6 +414,45 @@ describe("plot-evidence-inspector-model", () => {
       includeFuture: true,
     });
 
+    const funderRequests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "byFunder",
+        metric: "expense.spending_net",
+        groupBy: "funder",
+      },
+      {
+        seriesKey: "catByFunder",
+        metric: "expense.spending_net",
+        dimensions: ["spendingCategory", "funder"],
+      },
+      {
+        seriesKey: "benByFunder",
+        metric: "expense.spending_net",
+        dimensions: ["beneficiary", "funder"],
+      },
+      {
+        seriesKey: "funderWithBenFilter",
+        metric: "expense.spending_net",
+        groupBy: "funder",
+        filters: { beneficiaries: ["LPY-A"] },
+      },
+    ];
+    expect(findRequestFiltersForSeries(funderRequests, "byFunder")).toEqual({
+      attributionRole: "funder",
+    });
+    expect(findRequestFiltersForSeries(funderRequests, "catByFunder")).toEqual({
+      attributionRole: "funder",
+    });
+    expect(findRequestFiltersForSeries(funderRequests, "benByFunder")).toEqual({
+      attributionRole: "both",
+    });
+    expect(
+      findRequestFiltersForSeries(funderRequests, "funderWithBenFilter"),
+    ).toEqual({
+      beneficiaries: ["LPY-A"],
+      attributionRole: "both",
+    });
+
     const rollup = makeSeries({
       id: "cat:__rollup__",
       requestId: "cat",

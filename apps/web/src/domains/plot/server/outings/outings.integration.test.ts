@@ -768,4 +768,110 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       1300,
     );
   });
+
+  it("excludes guest shares from household entertainment_spending including purchase adjustments", async () => {
+    const [memberA, guest, vendor, venue] = await Promise.all([
+      insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Member Epsilon",
+        kind: "member",
+      }),
+      insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Guest Visitor",
+        kind: "guest",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Ticket Vendor",
+      }),
+      insertFieldsFixture(ctx.db, "place", {
+        name: "Synthetic Theater",
+        kind: "venue",
+      }),
+    ]);
+
+    const show = await insertFieldsFixture(ctx.db, "outing", {
+      name: "Synthetic Guest Split Show",
+      kind: "concert",
+      startDate: "2026-05-10",
+      placeId: venue.id,
+    });
+
+    const ticketPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-05-01",
+      defaultOutingId: show.id,
+    });
+
+    const [splitTicket, _fee, guestOnlyTicket] = await Promise.all([
+      createPurchaseEventRecord(ctx.db, "expense", {
+        name: "Synthetic Split Tickets",
+        date: "2026-05-01",
+        cost: 10000n,
+        costType: "services",
+        future: false,
+        lineKind: "principal",
+        trade: "other",
+        purchaseId: ticketPurchase.id,
+      }),
+      createPurchaseEventRecord(ctx.db, "expense", {
+        name: "Synthetic Order Fee",
+        date: "2026-05-01",
+        cost: 1000n,
+        costType: "services",
+        future: false,
+        lineKind: "fee",
+        trade: "other",
+        purchaseId: ticketPurchase.id,
+      }),
+      createPurchaseEventRecord(ctx.db, "expense", {
+        name: "Synthetic Guest-Only Ticket",
+        date: "2026-05-02",
+        cost: 5000n,
+        costType: "services",
+        future: false,
+        lineKind: "principal",
+        trade: "other",
+        outingId: show.id,
+      }),
+    ]);
+
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: splitTicket.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 1,
+      },
+      {
+        expenseId: splitTicket.id,
+        role: "beneficiary",
+        ledgerPartyId: guest.id,
+        weight: 1,
+      },
+      {
+        expenseId: guestOnlyTicket.id,
+        role: "beneficiary",
+        ledgerPartyId: guest.id,
+        weight: 1,
+      },
+    ]);
+
+    const opContext = makeContext(memberA);
+    const out = await executePlotOutings(
+      opContext,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2026-05-01",
+        dateTo: "2026-05-31",
+        report: "entertainment_spending",
+        spendingDateBasis: "outing",
+      }),
+    );
+
+    // (10000 + 1000 fee) split 1:1 between Member A and Guest = 5500 household;
+    // Guest-only 5000 ticket is dropped completely.
+    expect(out.entertainmentSpending!.summary.ticketsCents).toBe(5500);
+    expect(out.entertainmentSpending!.summary.totalCents).toBe(5500);
+    expect(out.members.map((m) => m.id)).toEqual([
+      parseShortcodeFor("ledgerParty", memberA.shortcode),
+    ]);
+  });
 });

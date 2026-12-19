@@ -679,7 +679,9 @@ export type MealNutritionRowsQuery =
 export async function getMealNutritionRows(
   db: Database,
   input: MealNutritionRowsQuery,
+  options?: { membersOnly?: boolean },
 ) {
+  const membersOnly = options?.membersOnly ?? false;
   const memberId = "memberId" in input ? input.memberId : undefined;
   const mealId =
     "mealId" in input ? await resolveOrThrow(db, "meal", input.mealId) : null;
@@ -755,6 +757,7 @@ export async function getMealNutritionRows(
             and(
               eq(mealRecipePortion.ledgerPartyId, ledgerParty.id),
               notDeleted(ledgerParty),
+              membersOnly ? eq(ledgerParty.kind, "member") : undefined,
             ),
           )
           .where(
@@ -785,6 +788,7 @@ export async function getMealNutritionRows(
             and(
               eq(mealFoodEntry.ledgerPartyId, ledgerParty.id),
               notDeleted(ledgerParty),
+              membersOnly ? eq(ledgerParty.kind, "member") : undefined,
             ),
           )
           // includes-deleted: a corrupted out-of-band Product deletion must not

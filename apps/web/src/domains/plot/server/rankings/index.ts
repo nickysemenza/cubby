@@ -10,7 +10,7 @@ import type {
   PlotRankingsInput,
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type {
   RankingTarget,
@@ -60,7 +60,7 @@ async function loadMemberParties(db: Database): Promise<RankingMember[]> {
       name: ledgerParty.name,
     })
     .from(ledgerParty)
-    .where(and(ne(ledgerParty.kind, "household"), notDeleted(ledgerParty)));
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
 
   return rows
     .map((row) => ({

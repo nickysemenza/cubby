@@ -51,6 +51,7 @@ import {
   expenseAllocationScopeConditionSql,
   type ExpenseAllocationProjectScope,
 } from "~/domains/expense/server/repo/expense-project-allocation";
+import { prepareGuestBeneficiaryExclusionWeightsSql } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
@@ -834,6 +835,8 @@ export const loadExpenseAnalysisPeriod = async (
   const allocated =
     isAllocatedDimension(rowDimension) ||
     (columnDimension != null && isAllocatedDimension(columnDimension));
+  const guestBeneficiaryWeightsSql =
+    await prepareGuestBeneficiaryExclusionWeightsSql(db);
   const projections = await executeExpenseDerivedBatch(
     db,
     {
@@ -885,6 +888,7 @@ export const loadExpenseAnalysisPeriod = async (
         read,
       ),
     }),
+    { guestBeneficiaryWeightsSql },
   );
   const rows = projections.rows.map((row) => ({
     ...row,
@@ -1049,9 +1053,11 @@ export const loadExpenseAnalysisCauses = async (
   where: SQL | undefined,
   allocationScope?: ExpenseAllocationProjectScope,
   prepared?: ExpenseAnalysisCauses,
-): Promise<ExpenseAnalysisCauses> =>
-  prepared ??
-  analysisCausesFromRows(
+): Promise<ExpenseAnalysisCauses> => {
+  if (prepared) return prepared;
+  const guestBeneficiaryWeightsSql =
+    await prepareGuestBeneficiaryExclusionWeightsSql(db);
+  return analysisCausesFromRows(
     await executeExpenseDerivedBatch(
       db,
       {
@@ -1060,8 +1066,10 @@ export const loadExpenseAnalysisCauses = async (
         expenseIds: expenseSelectionForWhere(where),
       },
       (read) => analysisCausesQueries(db, input, where, allocationScope, read),
+      { guestBeneficiaryWeightsSql },
     ),
   );
+};
 
 /** Axes whose bucket keys are shortcodes of records that carry an emoji. */
 const markedDimensionEntities = {

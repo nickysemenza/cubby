@@ -54,8 +54,8 @@ function resolvePartyColorVar(
 
 /**
  * Merges the live LedgerParty roster with the current window's attribution
- * breakdown so pills stay stable, ordered (Household → Members → Guests →
- * Unattributed), and show live window totals.
+ * breakdown so pills stay stable, ordered (Household → Members → Unattributed),
+ * omit guests, and show live window totals.
  */
 export function buildSpendingParties({
   roster,
@@ -103,8 +103,8 @@ export function buildSpendingParties({
         ? item.kind
         : "guest";
     const totalCents = totalsByKey.get(item.id) ?? 0;
-    // Skip inactive guests with $0 spend in this window to keep the pill row scannable.
-    if (kind === "guest" && totalCents === 0) continue;
+    // Guests are excluded from household summaries, charts, and attribution pills.
+    if (kind === "guest") continue;
     const colorVar = resolvePartyColorVar(
       kind,
       kind === "household" ? 0 : memberIdx,

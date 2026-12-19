@@ -153,6 +153,7 @@ export const plotFilterKeySchema = z.enum([
   "includeFuture",
   "beneficiaries",
   "funders",
+  "attributionRole",
   "effectiveHouseholdSplit",
   "member",
   ...entityDimensionKeys,

@@ -1,4 +1,5 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
   type ExpenseFlowSankeyInput,
   type ExpenseFlowSankeyLink,
@@ -6,7 +7,7 @@ import {
   type ExpenseFlowSankeyOut,
   HOUSEHOLD_PROJECT_SHORTCODE,
 } from "@cubby/schemas/project";
-import { and, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedReadSql } from "~/domains/expense/server/repo/expense-derived-read";
@@ -19,7 +20,7 @@ import {
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, project } from "~/server/db/schema";
+import { expense, ledgerParty, project } from "~/server/db/schema";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 
 import {
@@ -41,7 +42,12 @@ type Bucket = {
   label: string;
   filter: Record<string, string> | null;
 };
-type Funder = { key: string; label: string; weight: bigint };
+type Funder = {
+  key: string;
+  label: string;
+  kind: string | null;
+  weight: bigint;
+};
 
 /**
  * Split `cents` across weights in whole cents by largest remainder, ties to
@@ -72,16 +78,14 @@ const splitCents = (cents: bigint, weights: readonly bigint[]) => {
 };
 
 /**
- * Split one Expense's complete set of shares across its parties using
- * Proportional Floor + Residual Interval Overlap — mathematically identical
- * to `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`:
- *   - Every share sums to its original `shares[j]` cents.
- *   - Every party sums to its exact whole-expense largest-remainder total.
- *   - Every cell preserves the expense sign (never manufactures opposite-sign cents).
+ * Apportion one Expense's shares given precomputed non-negative per-party
+ * absolute totals whose sum equals `|sum(shares)|`, using Proportional Floor +
+ * Residual Interval Overlap — mathematically identical to
+ * `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`.
  */
-export const apportionSharesAcrossParties = (
+const apportionSharesWithPartyTotals = (
   shares: readonly bigint[],
-  weights: readonly bigint[],
+  absPartyTotals: readonly bigint[],
 ): bigint[][] => {
   const total = shares.reduce((sum, cents) => sum + cents, 0n);
   const sign = total < 0n ? -1n : 1n;
@@ -93,9 +97,8 @@ export const apportionSharesAcrossParties = (
     );
   const absTotal = total * sign;
   if (absTotal === 0n) {
-    return shares.map(() => weights.map(() => 0n));
+    return shares.map(() => absPartyTotals.map(() => 0n));
   }
-  const absPartyTotals = splitCents(absTotal, weights);
   const absShares = shares.map((cents) => cents * sign);
   const bases = absShares.map((s) =>
     absPartyTotals.map((p) => (s * p) / absTotal),
@@ -130,6 +133,102 @@ export const apportionSharesAcrossParties = (
       return (bases[j]![i]! + extra) * sign;
     }),
   );
+};
+
+/**
+ * Apportion one Expense's complete set of shares across raw recorded parties
+ * first, then (when `effectiveMembers` is non-empty) redistribute ONLY
+ * Household's already-allocated share cells across active members while
+ * preserving every non-household cell and every Household share total
+ * identically. Mathematically identical to `expenseAllocationRelationWithAttribution`.
+ */
+export const apportionExpenseSharesForParties = <
+  T extends { key: string; label: string; kind: string | null; weight: bigint },
+>(
+  shares: readonly bigint[],
+  rawParties: readonly T[],
+  effectiveMembers: readonly { key: string; label: string }[],
+): {
+  parties: Array<{ key: string; label: string; kind: string | null }>;
+  parts: bigint[][];
+} => {
+  const rawParts = apportionSharesAcrossParties(
+    shares,
+    rawParties.map((party) => party.weight),
+  );
+  if (effectiveMembers.length === 0) {
+    return {
+      parties: rawParties.map((party) => ({
+        key: party.key,
+        label: party.label,
+        kind: party.kind,
+      })),
+      parts: rawParts,
+    };
+  }
+  const memberOnes = effectiveMembers.map(() => 1n);
+  const merged = new Map<
+    string,
+    { key: string; label: string; kind: string | null; perShare: bigint[] }
+  >();
+  const addColumn = (
+    key: string,
+    label: string,
+    kind: string | null,
+    col: readonly bigint[],
+  ) => {
+    const existing = merged.get(key);
+    if (existing) {
+      for (let j = 0; j < shares.length; j++) {
+        existing.perShare[j] = (existing.perShare[j] ?? 0n) + (col[j] ?? 0n);
+      }
+      return;
+    }
+    merged.set(key, { key, label, kind, perShare: [...col] });
+  };
+
+  rawParties.forEach((party, partyIndex) => {
+    const col = shares.map((_, j) => rawParts[j]?.[partyIndex] ?? 0n);
+    if (party.kind === ledgerPartyKind.enum.household) {
+      const memberMatrix = apportionSharesAcrossParties(col, memberOnes);
+      effectiveMembers.forEach((member, memberIndex) => {
+        addColumn(
+          member.key,
+          member.label,
+          ledgerPartyKind.enum.member,
+          shares.map((_, j) => memberMatrix[j]?.[memberIndex] ?? 0n),
+        );
+      });
+      return;
+    }
+    addColumn(party.key, party.label, party.kind, col);
+  });
+
+  const sorted = [...merged.values()].sort((a, b) =>
+    a.key.localeCompare(b.key),
+  );
+  return {
+    parties: sorted.map(({ key, label, kind }) => ({ key, label, kind })),
+    parts: shares.map((_, j) => sorted.map((p) => p.perShare[j] ?? 0n)),
+  };
+};
+
+/**
+ * Split one Expense's complete set of shares across its parties using
+ * Proportional Floor + Residual Interval Overlap — mathematically identical
+ * to `expenseAllocationRelationWithAttribution` in `plot/server/sources/expense.ts`:
+ *   - Every share sums to its original `shares[j]` cents.
+ *   - Every party sums to its exact whole-expense largest-remainder total.
+ *   - Every cell preserves the expense sign (never manufactures opposite-sign cents).
+ */
+export const apportionSharesAcrossParties = (
+  shares: readonly bigint[],
+  weights: readonly bigint[],
+): bigint[][] => {
+  const total = shares.reduce((sum, cents) => sum + cents, 0n);
+  const absTotal = total < 0n ? -total : total;
+  const absPartyTotals = splitCents(absTotal, weights);
+  return apportionSharesWithPartyTotals(shares, absPartyTotals);
 };
 
 const dollars = (cents: bigint) => Number(cents) / 100;
@@ -239,6 +338,25 @@ export async function expenseFlowSankey(
   const unattributedLabel =
     attributionRole === "beneficiary" ? "Unattributed" : "Unknown funder";
 
+  const effectiveMembers: Array<{ key: string; label: string }> =
+    effectiveHouseholdSplit && expenseIds.length > 0
+      ? (
+          await unwrapDb(db)
+            .select({
+              key: ledgerParty.shortcode,
+              label: ledgerParty.name,
+            })
+            .from(ledgerParty)
+            .where(
+              and(
+                eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+                notDeleted(ledgerParty),
+              ),
+            )
+            .orderBy(asc(ledgerParty.shortcode))
+        ).map((member) => ({ key: member.key, label: member.label }))
+      : [];
+
   const fundersByExpense = new Map<string, Funder[]>();
   if (expenseIds.length > 0) {
     const scope = { expenseIds, includeFuture: true };
@@ -249,18 +367,19 @@ export async function expenseFlowSankey(
       dirty,
       unattributedKey: unattributedSentinel,
       unattributedLabel,
-      effectiveHouseholdSplit,
     });
     const weightRows = await unwrapDb(db).execute<{
       expenseId: string;
       partyKey: string;
       partyLabel: string;
+      partyKind: string | null;
       weight: string;
     }>(sql`
       SELECT
         w."expenseId"::text AS "expenseId",
         w."partyKey",
         w."partyLabel",
+        w."partyKind",
         w.weight::text AS weight
       FROM (${weightsSql}) w
       ORDER BY w."expenseId", w."partyKey" ASC
@@ -271,13 +390,14 @@ export async function expenseFlowSankey(
       const key =
         row.partyKey === unattributedSentinel ? UNKNOWN : row.partyKey;
       const list = fundersByExpense.get(row.expenseId) ?? [];
-      list.push({ key, label: row.partyLabel, weight });
+      list.push({ key, label: row.partyLabel, kind: row.partyKind, weight });
       fundersByExpense.set(row.expenseId, list);
     }
   }
   const unknownFunder: Funder = {
     key: UNKNOWN,
     label: unattributedLabel,
+    kind: null,
     weight: 1n,
   };
   const selectedPartySet =
@@ -317,14 +437,14 @@ export async function expenseFlowSankey(
     const funders = (fundersByExpense.get(expenseId) ?? []).filter(
       (funder) => funder.weight > 0n,
     );
-    const split = funders.length > 0 ? funders : [unknownFunder];
-    const parts = apportionSharesAcrossParties(
-      expenseShares.map((share) => BigInt(share.cents)),
-      split.map((funder) => funder.weight),
-    );
+    const rawSplit = funders.length > 0 ? funders : [unknownFunder];
+    const shareCents = expenseShares.map((share) => BigInt(share.cents));
+    const { parties: allocatedParties, parts } =
+      apportionExpenseSharesForParties(shareCents, rawSplit, effectiveMembers);
     expenseShares.forEach((share, shareIndex) => {
       if (!share.inScope) return;
-      split.forEach((funderOf, funderIndex) => {
+      allocatedParties.forEach((funderOf, funderIndex) => {
+        if (funderOf.kind === "guest") return;
         if (!partyAllowed(funderOf.key)) return;
         const part = parts[shareIndex]?.[funderIndex] ?? 0n;
         if (part === 0n) return;

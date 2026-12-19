@@ -564,10 +564,14 @@ describe("meal nutrition intake unification", () => {
 
       // Single batched DB read + single batched field envelope hydration across all 3 dates!
       expect(rowsSpy).toHaveBeenCalledTimes(1);
-      expect(rowsSpy).toHaveBeenCalledWith(expect.anything(), {
-        from: "2026-08-14",
-        to: "2026-08-16",
-      });
+      expect(rowsSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          from: "2026-08-14",
+          to: "2026-08-16",
+        },
+        { membersOnly: true },
+      );
       expect(envelopeSpy).toHaveBeenCalledTimes(1);
       expect([...range.keys()]).toEqual([
         "2026-08-14",

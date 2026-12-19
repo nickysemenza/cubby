@@ -1,4 +1,5 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import type { PlotGranularity, PlotSeriesRequest } from "@cubby/schemas/plot";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
@@ -22,8 +23,10 @@ import {
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
 import {
+  activeHouseholdMembersSql,
   buildExpenseContributionWeightsSql,
   checkDirtyExpenseContributions,
+  hasGuestExpenseAttribution,
 } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { formatCount } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -71,19 +74,25 @@ import {
 import type { TimeSpine } from "../spine";
 import type { PlotSourceContext, PlotSourceResult } from "../types";
 
-export type ExpensePlotFilterInput = Pick<
-  NonNullable<PlotSeriesRequest["filters"]>,
-  | "spendingCategoryParent"
-  | "spendingCategory"
-  | "vendor"
-  | "project"
-  | "costType"
-  | "lineKind"
-  | "includeFuture"
-  | "beneficiaries"
-  | "funders"
-  | "effectiveHouseholdSplit"
->;
+export type ExpensePlotFilterInput = Omit<
+  Pick<
+    NonNullable<PlotSeriesRequest["filters"]>,
+    | "spendingCategoryParent"
+    | "spendingCategory"
+    | "vendor"
+    | "project"
+    | "costType"
+    | "lineKind"
+    | "includeFuture"
+    | "beneficiaries"
+    | "funders"
+    | "attributionRole"
+    | "effectiveHouseholdSplit"
+  >,
+  "attributionRole"
+> & {
+  attributionRole?: "beneficiary" | "funder" | "both";
+};
 
 export interface PreparedExpenseAttribution {
   needBeneficiary: boolean;
@@ -103,15 +112,32 @@ export async function prepareExpenseAttribution(params: {
   dateTo?: string;
 }): Promise<PreparedExpenseAttribution | undefined> {
   const { db, filters, dimensions, dateFrom, dateTo } = params;
-  const needBeneficiary =
+  let needBeneficiary =
     dimensions.includes("beneficiary") ||
     Boolean(filters?.beneficiaries && filters.beneficiaries.length > 0);
-  const needFunder =
+  let needFunder =
     dimensions.includes("funder") ||
     Boolean(filters?.funders && filters.funders.length > 0);
 
-  if (!needBeneficiary && !needFunder) {
-    return undefined;
+  if (filters?.attributionRole === "both") {
+    const [hasBenGuests, hasFunGuests] = await Promise.all([
+      needBeneficiary
+        ? Promise.resolve(true)
+        : hasGuestExpenseAttribution(db, "beneficiary"),
+      needFunder
+        ? Promise.resolve(true)
+        : hasGuestExpenseAttribution(db, "funder"),
+    ]);
+    if (hasBenGuests) needBeneficiary = true;
+    if (hasFunGuests) needFunder = true;
+    if (!needBeneficiary && !needFunder) return undefined;
+  } else if (!needBeneficiary && !needFunder) {
+    const defaultRole = filters?.attributionRole ?? "beneficiary";
+    if (!(await hasGuestExpenseAttribution(db, defaultRole))) {
+      return undefined;
+    }
+    if (defaultRole === "funder") needFunder = true;
+    else needBeneficiary = true;
   }
 
   const effectiveHouseholdSplit = Boolean(filters?.effectiveHouseholdSplit);
@@ -135,7 +161,6 @@ export async function prepareExpenseAttribution(params: {
           dirty,
           unattributedKey: UNATTRIBUTED_BENEFICIARY_BUCKET,
           unattributedLabel: "Unattributed",
-          effectiveHouseholdSplit,
         })
       : undefined,
     funderWeightsSql: needFunder
@@ -145,7 +170,6 @@ export async function prepareExpenseAttribution(params: {
           dirty,
           unattributedKey: UNATTRIBUTED_FUNDER_BUCKET,
           unattributedLabel: "Unknown funder",
-          effectiveHouseholdSplit,
         })
       : undefined,
   };
@@ -183,6 +207,12 @@ export function expenseAllocationRelationWithAttribution(
     return prepared.allocations;
   }
 
+  const householdKind = ledgerPartyKind.enum.household;
+  const memberKind = ledgerPartyKind.enum.member;
+  const effectiveMembersCte = attribution.effectiveHouseholdSplit
+    ? sql`effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),`
+    : sql``;
+
   const stage1 = attribution.needBeneficiary
     ? sql`
       b_weights AS (${attribution.beneficiaryWeightsSql!}),
@@ -201,6 +231,7 @@ export function expenseAllocationRelationWithAttribution(
           et._exp_unpriced,
           coalesce(w."partyKey", ${UNATTRIBUTED_BENEFICIARY_BUCKET}) AS _party_key,
           coalesce(w."partyLabel", 'Unattributed') AS _party_label,
+          w."partyKind" AS _party_kind,
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM b_exp_totals et
@@ -226,6 +257,7 @@ export function expenseAllocationRelationWithAttribution(
           pb._exp_unpriced,
           pb._party_key,
           pb._party_label,
+          pb._party_kind,
           CASE
             WHEN pb._exp_unpriced THEN NULL::bigint
             WHEN pb._exp_total = 0 THEN 0::bigint
@@ -249,6 +281,7 @@ export function expenseAllocationRelationWithAttribution(
           pa._exp_unpriced,
           pa._party_key AS "beneficiaryKey",
           pa._party_label AS "beneficiaryLabel",
+          pa._party_kind AS "beneficiaryKind",
           pa._abs_party_cents,
           CASE
             WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
@@ -296,6 +329,7 @@ export function expenseAllocationRelationWithAttribution(
       ),
       after_b AS (
         SELECT
+          c._exp_share_idx,
           row_number() OVER (
             PARTITION BY c."expenseId"
             ORDER BY c._exp_share_idx, c."beneficiaryKey" ASC
@@ -328,7 +362,8 @@ export function expenseAllocationRelationWithAttribution(
           c.trade,
           c."costType",
           c."beneficiaryKey",
-          c."beneficiaryLabel"
+          c."beneficiaryLabel",
+          c."beneficiaryKind"
         FROM b_cells c
         JOIN b_row_deficits rd
           ON rd."expenseId" = c."expenseId" AND rd._exp_share_idx = c._exp_share_idx
@@ -339,6 +374,7 @@ export function expenseAllocationRelationWithAttribution(
     : sql`
       after_b AS (
         SELECT
+          s._exp_share_idx,
           s._exp_share_idx AS _stage1_exp_idx,
           s."expenseId",
           s."purchaseId",
@@ -361,7 +397,8 @@ export function expenseAllocationRelationWithAttribution(
           s.trade,
           s."costType",
           NULL::text AS "beneficiaryKey",
-          NULL::text AS "beneficiaryLabel"
+          NULL::text AS "beneficiaryLabel",
+          NULL::text AS "beneficiaryKind"
         FROM base_shares s
       )
     `;
@@ -384,6 +421,7 @@ export function expenseAllocationRelationWithAttribution(
           et._exp_unpriced,
           coalesce(w."partyKey", ${UNATTRIBUTED_FUNDER_BUCKET}) AS _party_key,
           coalesce(w."partyLabel", 'Unknown funder') AS _party_label,
+          w."partyKind" AS _party_kind,
           coalesce(w.weight::numeric, 1::numeric) AS _weight,
           sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM f_exp_totals et
@@ -409,6 +447,7 @@ export function expenseAllocationRelationWithAttribution(
           pb._exp_unpriced,
           pb._party_key,
           pb._party_label,
+          pb._party_kind,
           CASE
             WHEN pb._exp_unpriced THEN NULL::bigint
             WHEN pb._exp_total = 0 THEN 0::bigint
@@ -432,6 +471,7 @@ export function expenseAllocationRelationWithAttribution(
           pa._exp_unpriced,
           pa._party_key AS "funderKey",
           pa._party_label AS "funderLabel",
+          pa._party_kind AS "funderKind",
           pa._abs_party_cents,
           CASE
             WHEN pa._exp_unpriced OR s."attributedCents" IS NULL THEN NULL::bigint
@@ -477,8 +517,9 @@ export function expenseAllocationRelationWithAttribution(
           GROUP BY "expenseId", "funderKey"
         ) cd
       ),
-      final_shares AS (
+      final_shares_raw AS (
         SELECT
+          c._exp_share_idx,
           c."expenseId",
           c."purchaseId",
           c."principalExpenseId",
@@ -508,8 +549,10 @@ export function expenseAllocationRelationWithAttribution(
           c."costType",
           c."beneficiaryKey",
           c."beneficiaryLabel",
+          c."beneficiaryKind",
           c."funderKey",
-          c."funderLabel"
+          c."funderLabel",
+          c."funderKind"
         FROM f_cells c
         JOIN f_row_deficits rd
           ON rd."expenseId" = c."expenseId" AND rd._stage1_exp_idx = c._stage1_exp_idx
@@ -518,8 +561,9 @@ export function expenseAllocationRelationWithAttribution(
       )
     `
     : sql`
-      final_shares AS (
+      final_shares_raw AS (
         SELECT
+          s._exp_share_idx,
           s."expenseId",
           s."purchaseId",
           s."principalExpenseId",
@@ -542,16 +586,278 @@ export function expenseAllocationRelationWithAttribution(
           s."costType",
           s."beneficiaryKey",
           s."beneficiaryLabel",
+          s."beneficiaryKind",
           NULL::text AS "funderKey",
-          NULL::text AS "funderLabel"
+          NULL::text AS "funderLabel",
+          NULL::text AS "funderKind"
         FROM after_b s
       )
     `;
 
+  // Cell-level Household redistribution AFTER both raw attribution stages so
+  // toggling `effectiveHouseholdSplit` never moves a guest cent across
+  // categories or changes mixed-role totals.
+  const redistributeHouseholdRoleSql = (
+    inputAlias: string,
+    outputAlias: string,
+    prefix: string,
+    role: "beneficiary" | "funder",
+  ): SQL => {
+    const kindCol =
+      role === "beneficiary" ? `"beneficiaryKind"` : `"funderKind"`;
+    const isBen = role === "beneficiary";
+    return sql`
+      ${sql.raw(`${prefix}_hh_rows`)} AS (
+        SELECT
+          row_number() OVER (
+            PARTITION BY r."expenseId"
+            ORDER BY r._exp_share_idx, coalesce(r."beneficiaryKey", ''), coalesce(r."funderKey", '')
+          ) AS _hh_row_idx,
+          sum(r."attributedCents") OVER (PARTITION BY r."expenseId")::bigint AS _hh_exp_total,
+          bool_or(r."attributedCents" IS NULL) OVER (PARTITION BY r."expenseId") AS _hh_exp_unpriced,
+          r.*
+        FROM ${sql.raw(inputAlias)} r
+        WHERE r.${sql.raw(kindCol)} = ${householdKind}
+          AND EXISTS (SELECT 1 FROM effective_members)
+      ),
+      ${sql.raw(`${prefix}_hh_cells`)} AS (
+        SELECT
+          r.*,
+          em._member_key,
+          em._member_label,
+          CASE
+            WHEN r._hh_exp_unpriced THEN NULL::bigint
+            WHEN r._hh_exp_total = 0 THEN 0::bigint
+            ELSE (
+              (abs(r._hh_exp_total) / em._member_count)
+              + CASE WHEN em._member_rank <= (abs(r._hh_exp_total) % em._member_count) THEN 1 ELSE 0 END
+            )::bigint
+          END AS _abs_member_cents,
+          CASE
+            WHEN r._hh_exp_unpriced OR r."attributedCents" IS NULL THEN NULL::bigint
+            WHEN r._hh_exp_total = 0 THEN 0::bigint
+            ELSE floor(
+              abs(r."attributedCents")::numeric
+              * (
+                (abs(r._hh_exp_total) / em._member_count)
+                + CASE WHEN em._member_rank <= (abs(r._hh_exp_total) % em._member_count) THEN 1 ELSE 0 END
+              )::numeric
+              / abs(r._hh_exp_total)::numeric
+            )::bigint
+          END AS _cell_base
+        FROM ${sql.raw(`${prefix}_hh_rows`)} r
+        CROSS JOIN effective_members em
+      ),
+      ${sql.raw(`${prefix}_hh_row_def`)} AS (
+        SELECT
+          "expenseId",
+          _hh_row_idx,
+          sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _hh_row_idx)::bigint AS _r_end,
+          (sum(_row_def) OVER (PARTITION BY "expenseId" ORDER BY _hh_row_idx) - _row_def)::bigint AS _r_start
+        FROM (
+          SELECT
+            "expenseId",
+            _hh_row_idx,
+            CASE
+              WHEN bool_or(_hh_exp_unpriced) THEN 0::bigint
+              ELSE (abs(max("attributedCents"))::bigint - sum(_cell_base))::bigint
+            END AS _row_def
+          FROM ${sql.raw(`${prefix}_hh_cells`)}
+          GROUP BY "expenseId", _hh_row_idx
+        ) rd
+      ),
+      ${sql.raw(`${prefix}_hh_col_def`)} AS (
+        SELECT
+          "expenseId",
+          _member_key,
+          sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _member_key ASC)::bigint AS _c_end,
+          (sum(_col_def) OVER (PARTITION BY "expenseId" ORDER BY _member_key ASC) - _col_def)::bigint AS _c_start
+        FROM (
+          SELECT
+            "expenseId",
+            _member_key,
+            CASE
+              WHEN bool_or(_hh_exp_unpriced) THEN 0::bigint
+              ELSE (max(_abs_member_cents) - sum(_cell_base))::bigint
+            END AS _col_def
+          FROM ${sql.raw(`${prefix}_hh_cells`)}
+          GROUP BY "expenseId", _member_key
+        ) cd
+      ),
+      ${sql.raw(`${prefix}_combined`)} AS (
+        SELECT
+          r._exp_share_idx,
+          r."expenseId",
+          r."purchaseId",
+          r."principalExpenseId",
+          r."projectId",
+          r."projectShortcode",
+          r."projectName",
+          r."productCategoryId",
+          r."productCategoryShortcode",
+          r."productCategoryName",
+          r."productCategoryRemainder",
+          r."spendingCategoryId",
+          r."spendingCategoryShortcode",
+          r."spendingCategoryName",
+          r."sourceCents",
+          r."attributedCents",
+          r.basis,
+          r.incomplete,
+          r."categoryIncomplete",
+          r.trade,
+          r."costType",
+          r."beneficiaryKey",
+          r."beneficiaryLabel",
+          r."beneficiaryKind",
+          r."funderKey",
+          r."funderLabel",
+          r."funderKind"
+        FROM ${sql.raw(inputAlias)} r
+        WHERE r.${sql.raw(kindCol)} IS DISTINCT FROM ${householdKind}
+           OR NOT EXISTS (SELECT 1 FROM effective_members)
+        UNION ALL
+        SELECT
+          c._exp_share_idx,
+          c."expenseId",
+          c."purchaseId",
+          c."principalExpenseId",
+          c."projectId",
+          c."projectShortcode",
+          c."projectName",
+          c."productCategoryId",
+          c."productCategoryShortcode",
+          c."productCategoryName",
+          c."productCategoryRemainder",
+          c."spendingCategoryId",
+          c."spendingCategoryShortcode",
+          c."spendingCategoryName",
+          c."sourceCents",
+          CASE
+            WHEN c._hh_exp_unpriced OR c."attributedCents" IS NULL THEN NULL::bigint
+            WHEN c._hh_exp_total = 0 THEN 0::bigint
+            ELSE (
+              CASE WHEN c._hh_exp_total < 0 THEN -1 ELSE 1 END
+              * (c._cell_base + greatest(0::bigint, least(rd._r_end, cd._c_end) - greatest(rd._r_start, cd._c_start)))
+            )::bigint
+          END AS "attributedCents",
+          c.basis,
+          c.incomplete,
+          c."categoryIncomplete",
+          c.trade,
+          c."costType",
+          ${isBen ? sql`c._member_key` : sql`c."beneficiaryKey"`} AS "beneficiaryKey",
+          ${isBen ? sql`c._member_label` : sql`c."beneficiaryLabel"`} AS "beneficiaryLabel",
+          ${isBen ? sql`${memberKind}::text` : sql`c."beneficiaryKind"`} AS "beneficiaryKind",
+          ${isBen ? sql`c."funderKey"` : sql`c._member_key`} AS "funderKey",
+          ${isBen ? sql`c."funderLabel"` : sql`c._member_label`} AS "funderLabel",
+          ${isBen ? sql`c."funderKind"` : sql`${memberKind}::text`} AS "funderKind"
+        FROM ${sql.raw(`${prefix}_hh_cells`)} c
+        JOIN ${sql.raw(`${prefix}_hh_row_def`)} rd
+          ON rd."expenseId" = c."expenseId" AND rd._hh_row_idx = c._hh_row_idx
+        JOIN ${sql.raw(`${prefix}_hh_col_def`)} cd
+          ON cd."expenseId" = c."expenseId" AND cd._member_key = c._member_key
+      ),
+      ${sql.raw(outputAlias)} AS (
+        SELECT
+          _exp_share_idx,
+          "expenseId",
+          "purchaseId",
+          "principalExpenseId",
+          "projectId",
+          "projectShortcode",
+          "projectName",
+          "productCategoryId",
+          "productCategoryShortcode",
+          "productCategoryName",
+          "productCategoryRemainder",
+          "spendingCategoryId",
+          "spendingCategoryShortcode",
+          "spendingCategoryName",
+          "sourceCents",
+          CASE
+            WHEN bool_or("attributedCents" IS NULL) THEN NULL::bigint
+            ELSE sum("attributedCents")::bigint
+          END AS "attributedCents",
+          basis,
+          bool_or(incomplete) AS incomplete,
+          bool_or("categoryIncomplete") AS "categoryIncomplete",
+          trade,
+          "costType",
+          "beneficiaryKey",
+          min("beneficiaryLabel") AS "beneficiaryLabel",
+          min("beneficiaryKind") AS "beneficiaryKind",
+          "funderKey",
+          min("funderLabel") AS "funderLabel",
+          min("funderKind") AS "funderKind"
+        FROM ${sql.raw(`${prefix}_combined`)}
+        GROUP BY
+          _exp_share_idx,
+          "expenseId",
+          "purchaseId",
+          "principalExpenseId",
+          "projectId",
+          "projectShortcode",
+          "projectName",
+          "productCategoryId",
+          "productCategoryShortcode",
+          "productCategoryName",
+          "productCategoryRemainder",
+          "spendingCategoryId",
+          "spendingCategoryShortcode",
+          "spendingCategoryName",
+          "sourceCents",
+          basis,
+          trade,
+          "costType",
+          "beneficiaryKey",
+          "funderKey"
+      )
+    `;
+  };
+
+  let effectiveStage = sql``;
+  let finalAlias = "final_shares_raw";
+  if (attribution.effectiveHouseholdSplit) {
+    const stages: SQL[] = [];
+    if (attribution.needBeneficiary) {
+      stages.push(
+        redistributeHouseholdRoleSql(
+          finalAlias,
+          "final_shares_eff_b",
+          "eff_b",
+          "beneficiary",
+        ),
+      );
+      finalAlias = "final_shares_eff_b";
+    }
+    if (attribution.needFunder) {
+      stages.push(
+        redistributeHouseholdRoleSql(
+          finalAlias,
+          "final_shares_eff_f",
+          "eff_f",
+          "funder",
+        ),
+      );
+      finalAlias = "final_shares_eff_f";
+    }
+    if (stages.length > 0) {
+      effectiveStage = sql`, ${sql.join(stages, sql`, `)}`;
+    }
+  }
+
   const filterConds: SQL[] = [];
+  const guestKind = ledgerPartyKind.enum.guest;
   if (prepared.scope) {
     const scopeCond = expenseAllocationScopeConditionSql("fs", prepared.scope);
     if (scopeCond) filterConds.push(scopeCond);
+  }
+  if (attribution.needBeneficiary) {
+    filterConds.push(sql`fs."beneficiaryKind" IS DISTINCT FROM ${guestKind}`);
+  }
+  if (attribution.needFunder) {
+    filterConds.push(sql`fs."funderKind" IS DISTINCT FROM ${guestKind}`);
   }
   if (attribution.beneficiaries && attribution.beneficiaries.length > 0) {
     filterConds.push(
@@ -569,7 +875,7 @@ export function expenseAllocationRelationWithAttribution(
       : sql``;
 
   return sql`(
-    WITH base_shares AS (
+    WITH ${effectiveMembersCte} base_shares AS (
       SELECT
         row_number() OVER (
           PARTITION BY allocation."expenseId"
@@ -587,9 +893,9 @@ export function expenseAllocationRelationWithAttribution(
       FROM ${prepared.unscopedAllocations}
     ),
     ${stage1},
-    ${stage2}
+    ${stage2}${effectiveStage}
     SELECT fs.*
-    FROM final_shares fs
+    FROM ${sql.raw(finalAlias)} fs
     ${whereClause}
   ) allocation`;
 }
@@ -1446,10 +1752,70 @@ export async function readExactCategorySparklineBuckets(
   const selectedParties = attribution.needFunder
     ? attribution.funders
     : attribution.beneficiaries;
+  const guestKind = ledgerPartyKind.enum.guest;
+  const householdKind = ledgerPartyKind.enum.household;
+  const memberKind = ledgerPartyKind.enum.member;
   const partyFilter =
     selectedParties && selectedParties.length > 0
-      ? sql`WHERE a.party_key = ANY(${textArrayParam(selectedParties)})`
-      : sql``;
+      ? sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind} AND a.party_key = ANY(${textArrayParam(selectedParties)})`
+      : sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind}`;
+
+  const effectiveAllocCtes = attribution.effectiveHouseholdSplit
+    ? sql`
+    effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),
+    allocated AS (
+      SELECT
+        category_key,
+        bucket_day,
+        party_key,
+        min(party_kind) AS party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * sum(abs_party_cents)
+        )::bigint AS attributed_cents
+      FROM (
+        SELECT
+          r.expense_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          r.party_key,
+          r.party_kind,
+          r.abs_party_cents
+        FROM raw_allocated r
+        WHERE r.party_kind IS DISTINCT FROM ${householdKind}
+           OR NOT EXISTS (SELECT 1 FROM effective_members)
+        UNION ALL
+        SELECT
+          r.expense_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          em._member_key AS party_key,
+          ${memberKind}::text AS party_kind,
+          (
+            (r.abs_party_cents / em._member_count)
+            + CASE WHEN em._member_rank <= (r.abs_party_cents % em._member_count) THEN 1 ELSE 0 END
+          )::bigint AS abs_party_cents
+        FROM raw_allocated r
+        CROSS JOIN effective_members em
+        WHERE r.party_kind = ${householdKind}
+      ) expanded
+      GROUP BY expense_id, category_key, bucket_day, cost_cents, party_key
+    )`
+    : sql`
+    allocated AS (
+      SELECT
+        category_key,
+        bucket_day,
+        party_key,
+        party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * abs_party_cents
+        )::bigint AS attributed_cents
+      FROM raw_allocated
+    )`;
 
   const rows = await unwrapDb(db).execute<{
     key: string;
@@ -1482,6 +1848,7 @@ export async function readExactCategorySparklineBuckets(
         m.bucket_day,
         m.cost_cents,
         coalesce(w."partyKey", ${unattributedKey}) AS party_key,
+        w."partyKind" AS party_kind,
         coalesce(w.weight::numeric, 1::numeric) AS weight,
         sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY m.expense_id) AS total_weight
       FROM matched m
@@ -1494,15 +1861,15 @@ export async function readExactCategorySparklineBuckets(
         mod(abs(s.cost_cents)::numeric * s.weight, s.total_weight) AS rem
       FROM seeded s
     ),
-    allocated AS (
+    raw_allocated AS (
       SELECT
+        b.expense_id,
         b.category_key,
         b.bucket_day,
+        b.cost_cents,
         b.party_key,
-        (
-          CASE WHEN b.cost_cents < 0 THEN -1 ELSE 1 END
-          * (b.base_cents + CASE WHEN b.r <= abs(b.cost_cents) - b.assigned THEN 1 ELSE 0 END)
-        )::bigint AS attributed_cents
+        b.party_kind,
+        (b.base_cents + CASE WHEN b.r <= abs(b.cost_cents) - b.assigned THEN 1 ELSE 0 END)::bigint AS abs_party_cents
       FROM (
         SELECT
           based.*,
@@ -1513,7 +1880,8 @@ export async function readExactCategorySparklineBuckets(
           ) AS r
         FROM based
       ) b
-    )
+    ),
+    ${effectiveAllocCtes}
     SELECT
       a.category_key AS key,
       a.bucket_day AS day,

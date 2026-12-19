@@ -10,6 +10,7 @@ import {
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import { contributionRole } from "./ledger-party-fields";
 import { outingKindSchema } from "./outing-fields";
 import { partyFilter } from "./pagination";
 import {
@@ -205,6 +206,7 @@ const plotSeriesFiltersSchema = z
     includeFuture: z.boolean().optional(),
     beneficiaries: z.array(z.string().min(1)).min(1).max(32).optional(),
     funders: z.array(z.string().min(1)).min(1).max(32).optional(),
+    attributionRole: contributionRole.optional(),
     effectiveHouseholdSplit: z.boolean().optional(),
     member: ledgerPartyShortcode.optional(),
     purpose: z.string().min(1).optional(),
@@ -448,6 +450,7 @@ export const plotSparklinesInputSchema = z
     const exactCategoryAllowedFilters = new Set([
       "beneficiaries",
       "funders",
+      "attributionRole",
       "effectiveHouseholdSplit",
     ]);
     if (
@@ -652,6 +655,7 @@ const FINANCE_FILTERS: PlotFilterKey[] = [
   "includeFuture",
   "beneficiaries",
   "funders",
+  "attributionRole",
   "effectiveHouseholdSplit",
 ];
 const MEMBER_FILTERS: PlotFilterKey[] = ["member"];

@@ -279,7 +279,7 @@ export interface ResolvePlotEvidencePlanInput {
   windowRange?: PlotDrillRange;
   granularity?: PlotGranularity;
   siblingSeries?: readonly PlotSeriesOut[];
-  requestFilters?: PlotSeriesRequest["filters"];
+  requestFilters?: ResolvedSeriesRequestFilters;
 }
 
 const SKIPPED_KEYS = new Set([
@@ -646,16 +646,54 @@ export function describeEvidenceTimeBasis(
   return { label: "Plotted period" };
 }
 
-/** Find the originating `PlotSeriesRequest["filters"]` matching a series `requestId`. */
+export type ResolvedSeriesRequestFilters =
+  | (Omit<NonNullable<PlotSeriesRequest["filters"]>, "attributionRole"> & {
+      attributionRole?: "beneficiary" | "funder" | "both";
+    })
+  | undefined;
+
+/**
+ * Find the originating `PlotSeriesRequest["filters"]` matching a series
+ * `requestId`, preserving `attributionRole` (`"funder"` or `"both"`) when a
+ * funder-grouped or mixed beneficiary × funder request has no explicit party
+ * filter so rollup/intermediate drills do not drop guest exclusion on an axis.
+ */
 export function findRequestFiltersForSeries(
   requests: readonly PlotSeriesRequest[] | undefined,
   requestId: string,
-): PlotSeriesRequest["filters"] | undefined {
+): ResolvedSeriesRequestFilters {
   if (!requests || requests.length === 0) return undefined;
   const match = requests.find(
     (req, index) => (req.seriesKey ?? `s${index}`) === requestId,
   );
-  return match?.filters;
+  if (!match) return undefined;
+  const reqDimensions =
+    match.dimensions && match.dimensions.length > 0
+      ? match.dimensions
+      : match.groupBy
+        ? [match.groupBy]
+        : [];
+  const hasBeneficiaryAxis =
+    reqDimensions.includes("beneficiary") ||
+    Boolean(match.filters?.beneficiaries?.length);
+  const hasFunderAxis =
+    reqDimensions.includes("funder") || Boolean(match.filters?.funders?.length);
+  if (hasBeneficiaryAxis && hasFunderAxis) {
+    return {
+      ...match.filters,
+      attributionRole: "both",
+    };
+  }
+  const funderOnlyRequest =
+    hasFunderAxis &&
+    !hasBeneficiaryAxis &&
+    !match.filters?.funders?.length &&
+    !match.filters?.attributionRole;
+  if (!funderOnlyRequest) return match.filters;
+  return {
+    ...match.filters,
+    attributionRole: "funder",
+  };
 }
 
 /**
@@ -782,7 +820,7 @@ function joinFilterValues(
 export function inferExpenseRowsFilters(
   series: PlotSeriesOut,
   siblings: readonly PlotSeriesOut[] | undefined,
-  explicitFilters?: PlotSeriesRequest["filters"],
+  explicitFilters?: ResolvedSeriesRequestFilters,
 ): PlotExpenseRowsFilters {
   if (explicitFilters) {
     const candidate: Record<string, unknown> = {};
@@ -812,6 +850,9 @@ export function inferExpenseRowsFilters(
     }
     if (explicitFilters.funders !== undefined) {
       candidate.funders = explicitFilters.funders;
+    }
+    if (explicitFilters.attributionRole !== undefined) {
+      candidate.attributionRole = explicitFilters.attributionRole;
     }
     if (explicitFilters.effectiveHouseholdSplit !== undefined) {
       candidate.effectiveHouseholdSplit =
@@ -888,6 +929,18 @@ export function inferExpenseRowsFilters(
     }
   }
 
+  const hasFunderSibling = sameRequest?.some((s) =>
+    s.path?.some((seg) => seg.dimension === "funder"),
+  );
+  const hasBeneficiarySibling = sameRequest?.some((s) =>
+    s.path?.some((seg) => seg.dimension === "beneficiary"),
+  );
+  if (hasFunderSibling && hasBeneficiarySibling) {
+    candidate.attributionRole = "both";
+  } else if (hasFunderSibling && !hasBeneficiarySibling) {
+    candidate.attributionRole = "funder";
+  }
+
   if (Object.keys(candidate).length === 0) return undefined;
   const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);
   return parsed.success ? parsed.data : undefined;
@@ -896,7 +949,7 @@ export function inferExpenseRowsFilters(
 function resolveShipmentCarrierScope(
   series: PlotSeriesOut,
   siblings: readonly PlotSeriesOut[] | undefined,
-  explicitFilters?: PlotSeriesRequest["filters"],
+  explicitFilters?: ResolvedSeriesRequestFilters,
 ):
   | {
       ok: true;

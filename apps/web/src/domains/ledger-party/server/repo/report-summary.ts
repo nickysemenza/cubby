@@ -18,8 +18,14 @@ export async function partyContributionSummary(
   const ledger = await householdContributionLedger(db, {});
   const partyCode = parseShortcodeFor("ledgerParty", code);
   const party = ledger.parties.find((row) => row.party.id === partyCode);
-  if (!party)
-    throw new Error("Ledger party is absent from the contribution ledger.");
+  if (!party) {
+    return [
+      {
+        kind: "note",
+        text: "Guests are excluded from household contribution summaries and reports.",
+      },
+    ];
+  }
   return [
     {
       kind: "stats",

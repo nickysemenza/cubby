@@ -33,6 +33,7 @@ import type {
 import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
 import { alias, type SelectedFields } from "drizzle-orm/pg-core";
 
+import { prepareGuestBeneficiaryExclusionWeightsSql } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import type { Database } from "~/server/db";
 import {
   EXPENSE_MONTH_BUCKET as MONTH_BUCKET,
@@ -74,10 +75,52 @@ export async function expenseMonthlySummary(
   filters: ExpenseFilters,
   { daily = false }: { daily?: boolean } = {},
 ): Promise<ExpenseMonthlySummaryOut> {
-  const read = await prepareExpenseDerivedRead(db, filters);
+  const [read, guestBeneficiaryWeightsSql] = await Promise.all([
+    prepareExpenseDerivedRead(db, filters),
+    prepareGuestBeneficiaryExclusionWeightsSql(db),
+  ]);
   const { where: whereClause } = read;
-  const aggregate = read.aggregate;
   const datedWhereClause = and(whereClause, isNotNull(expense.date));
+  if (guestBeneficiaryWeightsSql) {
+    if (daily) {
+      const { rows } = await executeExpenseDerivedBatch(
+        db,
+        read,
+        (batchRead) => ({
+          rows: batchRead
+            .select({
+              month: MONTH_BUCKET,
+              date: sql<string | null>`${expense.date}::text`,
+              ...batchRead.aggregate,
+            })
+            .where(datedWhereClause)
+            .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
+            .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`),
+        }),
+        { guestBeneficiaryWeightsSql },
+      );
+      const months: ExpenseMonthlySummaryOut = [];
+      for (const { month, date, ...totals } of rows) {
+        if (date === null) months.push({ month, ...totals, daily: [] });
+        else months.at(-1)?.daily?.push({ date, ...totals });
+      }
+      return months;
+    }
+    const { rows } = await executeExpenseDerivedBatch(
+      db,
+      read,
+      (batchRead) => ({
+        rows: batchRead
+          .select({ month: MONTH_BUCKET, ...batchRead.aggregate })
+          .where(datedWhereClause)
+          .groupBy(MONTH_BUCKET)
+          .orderBy(MONTH_BUCKET),
+      }),
+      { guestBeneficiaryWeightsSql },
+    );
+    return rows;
+  }
+  const aggregate = read.aggregate;
   if (daily) {
     // ROLLUP keeps monthly totals in the ledger's exact allocation arithmetic.
     // The subtotal sorts before its days. Null-dated expenses are excluded above.
@@ -114,8 +157,26 @@ export async function expenseSpendSummary(
   filters: ExpenseFilters,
   prepared?: PreparedExpenseDerivedRead,
 ): Promise<ExpenseAnalyticsOut["summary"]> {
-  const read = prepared ?? (await prepareExpenseDerivedRead(db, filters));
+  const [read, guestBeneficiaryWeightsSql] = await Promise.all([
+    prepared
+      ? Promise.resolve(prepared)
+      : prepareExpenseDerivedRead(db, filters),
+    prepareGuestBeneficiaryExclusionWeightsSql(db),
+  ]);
   const { where: whereClause } = read;
+  if (guestBeneficiaryWeightsSql) {
+    const { rows } = await executeExpenseDerivedBatch(
+      db,
+      read,
+      (batchRead) => ({
+        rows: batchRead
+          .select(summaryFields(batchRead.cost))
+          .where(whereClause),
+      }),
+      { guestBeneficiaryWeightsSql },
+    );
+    return rows[0]!;
+  }
   const [summary] = await read
     .select(summaryFields(read.cost))
     .where(whereClause);
@@ -128,7 +189,12 @@ export async function expenseAnalytics(
   filters: ExpenseFilters,
   prepared?: PreparedExpenseDerivedRead,
 ): Promise<ExpenseAnalyticsOut> {
-  const context = prepared ?? (await prepareExpenseDerivedRead(db, filters));
+  const [context, guestBeneficiaryWeightsSql] = await Promise.all([
+    prepared
+      ? Promise.resolve(prepared)
+      : prepareExpenseDerivedRead(db, filters),
+    prepareGuestBeneficiaryExclusionWeightsSql(db),
+  ]);
   const { where: whereClause } = context;
   // Null-date rows belong in lifetime totals, but have no month bucket.
   const datedWhereClause = and(whereClause, isNotNull(expense.date));
@@ -140,62 +206,70 @@ export async function expenseAnalytics(
     monthly,
     byProjectResult,
     byVendor,
-  } = await executeExpenseDerivedBatch(db, context, (read) => {
-    const shareTrade = sql<Trade | null>`allocation.trade`;
-    const shareCostType = sql<CostType>`allocation."costType"`;
-    const shares = <K extends SelectedFields>(keys: K) =>
-      getDb(db)
-        .select({ ...keys, ...expenseShareAggregateFields() })
-        .from(expense)
-        .innerJoin(
-          read.allocations,
-          sql`allocation."expenseId" = ${expense.id}`,
-        )
-        .where(whereClause);
-    return {
-      summaryRows: read.select(summaryFields(read.cost)).where(whereClause),
-      byCostType: shares({ costType: shareCostType }).groupBy(shareCostType),
-      byTrade: shares({ trade: shareTrade }).groupBy(shareTrade),
-      tradeCostMatrix: shares({
-        trade: shareTrade,
-        costType: shareCostType,
-      }).groupBy(shareTrade, shareCostType),
-      monthly: read
-        .select({ month: MONTH_BUCKET, ...read.aggregate })
-        .where(datedWhereClause)
-        .groupBy(MONTH_BUCKET)
-        .orderBy(MONTH_BUCKET),
-      // Only live projects receive named buckets; unassigned shares remain
-      // in the summary, preserving the visible attribution gap.
-      byProjectResult: shares({
-        projectShortcode: project.shortcode,
-        projectName: project.name,
-      })
-        .innerJoin(
-          project,
-          and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
-        )
-        .groupBy(project.shortcode, project.name),
-      // Use a separate Purchase alias because ledger vendor/order predicates
-      // already select the unaliased Purchase table in their own scope.
-      byVendor: read
-        .select({
-          vendorShortcode: vendor.shortcode,
-          vendorName: vendor.name,
-          ...read.aggregate,
+  } = await executeExpenseDerivedBatch(
+    db,
+    context,
+    (read) => {
+      const shareTrade = sql<Trade | null>`allocation.trade`;
+      const shareCostType = sql<CostType>`allocation."costType"`;
+      const shares = <K extends SelectedFields>(keys: K) =>
+        getDb(db)
+          .select({ ...keys, ...expenseShareAggregateFields() })
+          .from(expense)
+          .innerJoin(
+            read.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(whereClause);
+      return {
+        summaryRows: read.select(summaryFields(read.cost)).where(whereClause),
+        byCostType: shares({ costType: shareCostType }).groupBy(shareCostType),
+        byTrade: shares({ trade: shareTrade }).groupBy(shareTrade),
+        tradeCostMatrix: shares({
+          trade: shareTrade,
+          costType: shareCostType,
+        }).groupBy(shareTrade, shareCostType),
+        monthly: read
+          .select({ month: MONTH_BUCKET, ...read.aggregate })
+          .where(datedWhereClause)
+          .groupBy(MONTH_BUCKET)
+          .orderBy(MONTH_BUCKET),
+        // Only live projects receive named buckets; unassigned shares remain
+        // in the summary, preserving the visible attribution gap.
+        byProjectResult: shares({
+          projectShortcode: project.shortcode,
+          projectName: project.name,
         })
-        .innerJoin(
-          chargeJoin,
-          and(eq(expense.purchaseId, chargeJoin.id), notDeleted(chargeJoin)),
-        )
-        .innerJoin(
-          vendor,
-          and(eq(chargeJoin.vendorId, vendor.id), notDeleted(vendor)),
-        )
-        .where(whereClause)
-        .groupBy(vendor.shortcode, vendor.name),
-    };
-  });
+          .innerJoin(
+            project,
+            and(
+              sql`${project.id} = allocation."projectId"`,
+              notDeleted(project),
+            ),
+          )
+          .groupBy(project.shortcode, project.name),
+        // Use a separate Purchase alias because ledger vendor/order predicates
+        // already select the unaliased Purchase table in their own scope.
+        byVendor: read
+          .select({
+            vendorShortcode: vendor.shortcode,
+            vendorName: vendor.name,
+            ...read.aggregate,
+          })
+          .innerJoin(
+            chargeJoin,
+            and(eq(expense.purchaseId, chargeJoin.id), notDeleted(chargeJoin)),
+          )
+          .innerJoin(
+            vendor,
+            and(eq(chargeJoin.vendorId, vendor.id), notDeleted(vendor)),
+          )
+          .where(whereClause)
+          .groupBy(vendor.shortcode, vendor.name),
+      };
+    },
+    { guestBeneficiaryWeightsSql },
+  );
 
   // A GROUP-BY-less aggregate always returns exactly one row, even over zero
   // matching expenses (every sum/count just comes back 0).
