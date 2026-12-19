@@ -190,6 +190,16 @@ describe("createCubbyGatewayFetch", () => {
                 },
                 { status: 429 },
               );
+            if (source === "google_credit")
+              return Response.json(
+                {
+                  error: {
+                    code: 402,
+                    message: "Your prepayment credits are depleted.",
+                  },
+                },
+                { status: 402 },
+              );
             return completedResponse();
           },
         },
@@ -205,9 +215,14 @@ describe("createCubbyGatewayFetch", () => {
         paid.mockClear();
         const result = await models.completeSimple(
           model,
-          { messages: [] },
+          {
+            messages: [
+              { role: "user", content: "Synthetic request", timestamp: 0 },
+            ],
+          },
           {
             maxRetries: 0,
+            ...(search && { requiresHostedSearch: true as const }),
             onPayload: (payload, route) =>
               search ? withHostedWebSearch(payload, route.api) : undefined,
           },
@@ -216,6 +231,7 @@ describe("createCubbyGatewayFetch", () => {
           "openai_credit",
           "subscriber_credit",
           "subscription",
+          ...(search ? [] : ["google_credit"]),
           ...(includedOnly ? [] : ["paid"]),
         ]);
         expect(result.stopReason === "error").toBe(includedOnly);

@@ -1,4 +1,9 @@
 import {
+  creditFundingFor,
+  isCreditFunding,
+  type InferenceFunding,
+} from "@cubby/schemas/values/ai/funding";
+import {
   getChatModelConfig,
   supportedChatModelSchema,
 } from "@cubby/schemas/values/ai/models";
@@ -44,6 +49,7 @@ export function gatewayBaseURL(provider: string): string {
 const STRIPPED_SDK_HEADERS = [
   "authorization",
   "x-api-key",
+  "x-goog-api-key",
   "content-length",
 ] as const;
 
@@ -464,27 +470,13 @@ async function observeGatewayResponse(
 /** What carried a model request: the household ChatGPT plan or the gateway. */
 type GatewayTransport = "gateway" | "chatgpt";
 
-export type InferenceFunding =
-  | "subscriber_credit"
-  | "openai_credit"
-  | "subscription"
-  | "paid";
-
-/** The provider-owned credit a stored subscriber key draws, when it has one. */
-export const creditFundingFor = (
-  provider: string,
-): "subscriber_credit" | "openai_credit" | undefined =>
-  provider === "anthropic"
-    ? "subscriber_credit"
-    : provider === "openai"
-      ? "openai_credit"
-      : undefined;
+export { creditFundingFor, isCreditFunding, type InferenceFunding };
 
 /** Named BYOK is opt-in; the default key must remain unset for paid fallback. */
 export function inferenceFundingHeaders(
   funding: InferenceFunding,
 ): Record<string, string> {
-  return funding === "subscriber_credit" || funding === "openai_credit"
+  return isCreditFunding(funding)
     ? {
         "cf-aig-byok-alias": "subscriber-credit",
         "cf-aig-no-wholesale": "true",
@@ -510,7 +502,8 @@ export function creditRefusedResponse(
       type: "error",
       error: {
         type: "cubby_credit_refused",
-        message: `${provider === "openai" ? "OpenAI" : "Claude"} credit refused until ${new Date(refusal.until).toISOString()}; Cubby skips it until then, probing once per six-hour window. Retry it in Settings → AI funding or MCP ai_funding.reset_funding_refusal. Provider: ${refusal.reason}`,
+        funding: creditFundingFor(provider),
+        message: `Provider credit refused until ${new Date(refusal.until).toISOString()}; Cubby skips it until then, probing once per six-hour window. Retry it in Settings → AI funding or MCP ai_funding.reset_funding_refusal. Upstream: ${refusal.reason}`,
       },
     },
     { status: 400 },
@@ -1107,10 +1100,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
     const observe = async (response: Response) =>
       observeGatewayResponse(response, routes, await streamRequested());
 
-    if (
-      routes.funding === "subscriber_credit" ||
-      routes.funding === "openai_credit"
-    )
+    if (isCreditFunding(routes.funding))
       await routes.beforeCreditRequest?.(request);
 
     const testPeer = routes.testPeer?.();
@@ -1119,11 +1109,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       // unavailable subscription capacity instead of purchasing this attempt.
       if (routes.funding)
         request.headers.set("x-cubby-inference-funding", routes.funding);
-      if (
-        routes.funding !== "subscriber_credit" &&
-        routes.funding !== "openai_credit" &&
-        routes.funding !== "subscription"
-      )
+      if (!isCreditFunding(routes.funding) && routes.funding !== "subscription")
         await routes.beforePaidRequest?.(request);
       else await admitHostedTools();
       routes.onTransport?.("gateway");
@@ -1183,10 +1169,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
     }
     if (requireSubscription) throw new SubscriptionRequiredError();
     request.signal?.throwIfAborted();
-    if (
-      routes.funding !== "subscriber_credit" &&
-      routes.funding !== "openai_credit"
-    )
+    if (!isCreditFunding(routes.funding))
       await routes.beforePaidRequest?.(request);
     else await admitHostedTools();
     request.signal?.throwIfAborted();
@@ -1350,7 +1333,7 @@ export function isSubscriberCreditRequest(
   headers: Headers,
 ): boolean {
   return (
-    (provider === "openai" || provider === "anthropic") &&
+    creditFundingFor(provider) !== undefined &&
     headers.get("cf-aig-byok-alias") === "subscriber-credit" &&
     headers.get("cf-aig-no-wholesale") === "true"
   );

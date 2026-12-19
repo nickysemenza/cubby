@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import { mailSearchProgress } from "./mailbox-research";
+import { CREDIT_SOURCE_IDS, FUNDING_SOURCE_IDS } from "./values/ai/funding";
+import { mapRecord } from "./values/record";
 
 const mailboxId = z.string().min(1);
 
@@ -20,17 +22,13 @@ const sourceUse = z.strictObject({ spentUsd: z.number().nonnegative() });
 
 /**
  * Frontier chat-model spend in the current fixed UTC window, reported for
- * diagnostics only: no source has a spend limit (ADR 0027). `credit`,
- * `openaiCredit` and `plan` sum standard API cost separately for the two
- * provider credit pools and ChatGPT plan; `paid` sums charged cost.
+ * diagnostics only (ADR 0027). Each included source sums standard API cost.
+ * Paid sums charged cost.
  */
 const aiBudgetStatus = z.strictObject({
   windowStart: z.iso.datetime(),
   windowEnd: z.iso.datetime(),
-  credit: sourceUse,
-  openaiCredit: sourceUse,
-  plan: sourceUse,
-  paid: sourceUse,
+  ...mapRecord(FUNDING_SOURCE_IDS, () => sourceUse),
 });
 export type AiBudgetStatus = z.infer<typeof aiBudgetStatus>;
 
@@ -64,7 +62,10 @@ const fundingRefusalState = z.strictObject({
 });
 
 /** The funding sources whose recorded refusal a member can clear. */
-export const fundingRefusalSource = z.enum(["credit", "openaiCredit", "paid"]);
+export const fundingRefusalSource = z.enum([
+  ...CREDIT_SOURCE_IDS,
+  "paid",
+] as const);
 export type FundingRefusalSource = z.infer<typeof fundingRefusalSource>;
 
 /**
@@ -104,10 +105,9 @@ export const aiFundingStatus = aiBudgetStatus.extend({
     runs: z.number().int().nonnegative(),
     work: z.number().int().nonnegative(),
   }),
-  credit: sourceUse.extend(fundingRefusalState.shape).extend(withAvailability),
-  openaiCredit: sourceUse
-    .extend(fundingRefusalState.shape)
-    .extend(withAvailability),
+  ...mapRecord(CREDIT_SOURCE_IDS, () =>
+    sourceUse.extend(fundingRefusalState.shape).extend(withAvailability),
+  ),
   plan: sourceUse
     .extend(chatGptPlanAvailability.shape)
     .extend(withAvailability),

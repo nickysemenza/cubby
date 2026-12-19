@@ -1,3 +1,4 @@
+import { FUNDING_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
 /** Pure model Ask declarations, schemas, and admission shared by Ask definitions and runners. */
 import {
   openAiEffortSchema,
@@ -130,10 +131,9 @@ export async function admitModel(
     return;
   const status = await readAiFundingStatus(db);
   if (
-    (planAndPaidOnly
-      ? [status.plan, status.paid]
-      : [status.credit, status.openaiCredit, status.plan, status.paid]
-    ).some((route) => route.availability.usable)
+    (planAndPaidOnly ? (["plan", "paid"] as const) : FUNDING_SOURCE_IDS).some(
+      (id) => status[id].availability.usable,
+    )
   )
     return;
   throw new AiBudgetExhaustedError(status);

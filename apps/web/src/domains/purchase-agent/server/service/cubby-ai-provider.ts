@@ -83,6 +83,7 @@ function withSequentialToolCalls(
   route: ChatGatewayProvider,
   body: GatewayQuery,
 ): GatewayQuery {
+  if (route === "google-ai-studio") return body;
   const topLevelTools = Array.isArray(body.tools) && body.tools.length > 0;
   const transcriptTools =
     route === "openai" &&
@@ -141,7 +142,8 @@ function withWorkItemCaching(
   body: GatewayQuery,
   cacheKey: string | undefined,
 ): GatewayQuery {
-  if (route !== "anthropic")
+  if (route === "google-ai-studio") return body;
+  if (route === "openai")
     return cacheKey && body.prompt_cache_key === undefined
       ? { ...body, prompt_cache_key: cacheKey }
       : body;
@@ -396,6 +398,7 @@ export function cubbyAgentProviders(
           fundedCubbyPiProviders(fetchFor, onRefused, {
             paid: input.allowPaid ?? true,
             pinned: input.pinnedModel,
+            singleToolCall: true,
           })
       : cubbyPiProviders;
   const routed = providers((route, onUnbilledResponse, funding) => {

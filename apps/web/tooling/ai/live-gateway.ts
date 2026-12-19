@@ -5,6 +5,7 @@ import {
 } from "../../src/server/ai/gateway-metadata";
 import { classifyFundingRefusal } from "../../src/server/ai/funding-refusal";
 import {
+  creditFundingFor,
   gatewayProviderUrl,
   strippedHeaders,
   workersAiModel,
@@ -63,7 +64,7 @@ async function reserveEvaluation(
   model: string | undefined,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
-  const frontier = route === "openai" || route === "anthropic";
+  const frontier = creditFundingFor(route) !== undefined;
   const paid =
     env.ALLOW_PAID === "1" &&
     route === "openai" &&
@@ -132,12 +133,13 @@ async function reportEvaluationFailure(
   // failed receipt with no usage before releasing it.
   let refused = false;
   try {
-    if (upstream && (route === "openai" || route === "anthropic"))
+    const funding = route && creditFundingFor(route);
+    if (upstream && funding)
       refused =
         classifyFundingRefusal({
           status: upstream.status,
           text: await upstream.clone().text(),
-          funding: route === "openai" ? "openai_credit" : "subscriber_credit",
+          funding,
         }) !== null;
   } finally {
     await fetch(env.EVAL_BUDGET_URL, {
@@ -312,7 +314,10 @@ export default {
         }),
       ).buffer;
     }
-    const model = body && wireModel(body);
+    const model =
+      route === "google-ai-studio"
+        ? /\/models\/([^:]+):/u.exec(url.pathname)?.[1]
+        : body && wireModel(body);
     const admission = await reserveEvaluation(env, request, route, body, model);
     if (admission instanceof Response) return admission;
     const metadata = proxiedAiGatewayMetadata(

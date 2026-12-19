@@ -1,7 +1,12 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
 import type { AiBudgetStatus } from "@cubby/schemas/mail-import-settings";
-import { AI_MODELS, aiProviderSchema } from "@cubby/schemas/values/ai/models";
+import {
+  CREDIT_SOURCE_IDS,
+  creditProvider,
+} from "@cubby/schemas/values/ai/funding";
+import { AI_MODELS } from "@cubby/schemas/values/ai/models";
 import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
+import { mapRecord } from "@cubby/schemas/values/record";
 import { and, gte, inArray, sql } from "drizzle-orm";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -66,8 +71,11 @@ export async function readAiBudget(
   const window = aiBudgetWindow(now);
   const [row] = await getDb(db)
     .select({
-      credit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${aiProviderSchema.enum.anthropic}), 0)::double precision`,
-      openaiCredit: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${aiProviderSchema.enum.openai}), 0)::double precision`,
+      ...mapRecord(
+        CREDIT_SOURCE_IDS,
+        (id) =>
+          sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${creditProvider(id)}), 0)::double precision`,
+      ),
       plan: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${planUsageRow}), 0)::double precision`,
       paid: sql<number>`COALESCE(sum(COALESCE(${aiUsage.chargedCost}, ${aiUsage.standardCost}, 0)) FILTER (WHERE (${creditUsageRow}) IS NOT TRUE), 0)::double precision`,
     })
@@ -81,8 +89,9 @@ export async function readAiBudget(
   return {
     windowStart: window.start.toISOString(),
     windowEnd: window.end.toISOString(),
-    credit: { spentUsd: Math.max(0, row?.credit ?? 0) },
-    openaiCredit: { spentUsd: Math.max(0, row?.openaiCredit ?? 0) },
+    ...mapRecord(CREDIT_SOURCE_IDS, (id) => ({
+      spentUsd: Math.max(0, row?.[id] ?? 0),
+    })),
     plan: { spentUsd: Math.max(0, row?.plan ?? 0) },
     paid: { spentUsd: Math.max(0, row?.paid ?? 0) },
   };

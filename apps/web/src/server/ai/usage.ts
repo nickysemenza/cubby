@@ -20,7 +20,11 @@ import type { z } from "zod";
 import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
-import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
+import {
+  creditFundingFor,
+  isCreditFunding,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
 import type { AiFeature } from "~/server/ai/policy/features";
 import { insideProduce, recordProducedCost } from "~/server/ai/produce-ledger";
 import type { ApplicationCacheStatus } from "~/server/ai/response-cache";
@@ -226,9 +230,7 @@ export async function recordFeatureUsage(
       rung:
         ctx.funding ??
         (outcome.costEvidence?.billingReason === "subscriber_credit"
-          ? providerFor(spec.model) === "openai"
-            ? "openai_credit"
-            : "subscriber_credit"
+          ? (creditFundingFor(providerFor(spec.model)) ?? "unknown")
           : outcome.transport === "chatgpt"
             ? "subscription"
             : outcome.transport === "gateway"
@@ -255,9 +257,7 @@ export async function recordFeatureUsage(
       standardCost: outcome.standardCost ?? null,
       costEvidence:
         outcome.costEvidence ??
-        ((ctx.funding === "openai_credit" ||
-          ctx.funding === "subscriber_credit") &&
-        outcome.status === "succeeded"
+        (isCreditFunding(ctx.funding) && outcome.status === "succeeded"
           ? {
               standard: null,
               charged: null,

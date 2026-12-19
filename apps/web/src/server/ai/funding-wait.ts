@@ -1,5 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { FUNDING_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
 import { sql } from "drizzle-orm";
 
 import {
@@ -111,11 +112,9 @@ export async function readFundingWaits(db: Database, now = new Date()) {
 
 export async function fundingWakeOptions(now: Date) {
   const sources = await readAiFundingSources({ now });
-  const includedAvailable = [
-    sources.credit,
-    sources.openaiCredit,
-    sources.plan,
-  ].some((source) => source.availability.usable);
+  const includedAvailable = FUNDING_SOURCE_IDS.some(
+    (id) => id !== "paid" && sources[id].availability.usable,
+  );
   if (!includedAvailable && !sources.paid.availability.usable) return null;
   return { includedAvailable };
 }

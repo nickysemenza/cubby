@@ -1,4 +1,8 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
+import {
+  AI_FUNDING_SOURCES,
+  CREDIT_SOURCE_IDS,
+} from "@cubby/schemas/values/ai/funding";
 import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -75,8 +79,13 @@ export function gatewayProviderStop(status: number, body: string) {
   if (
     status === 402 ||
     paidFundingRefusal(body) ||
-    classifyFundingRefusal({ status, text: body, funding: "openai_credit" }) ||
-    classifyFundingRefusal({ status, text: body, funding: "subscriber_credit" })
+    CREDIT_SOURCE_IDS.some((id) =>
+      classifyFundingRefusal({
+        status,
+        text: body,
+        funding: AI_FUNDING_SOURCES[id].funding,
+      }),
+    )
   )
     return new GatewayProviderStopError("funding", status, body);
   if (status === 401 || status === 403)

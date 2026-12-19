@@ -9,6 +9,7 @@ import {
   type AnthropicOptions,
   type AssistantMessage,
   type Context,
+  type GoogleOptions,
   type Model,
   type ModelsApiStreamOptions,
   type OpenAIResponsesOptions,
@@ -159,7 +160,7 @@ export function chatCompletionOptionsFor(
     effort?: OpenAiEffort | AnthropicEffort;
   },
   toolName: string,
-): OpenAIResponsesOptions | AnthropicOptions {
+): OpenAIResponsesOptions | AnthropicOptions | GoogleOptions {
   switch (getChatModelConfig(model).gatewayProvider) {
     case "openai": {
       const options: OpenAIResponsesOptions = {
@@ -174,6 +175,8 @@ export function chatCompletionOptionsFor(
       }
       return options;
     }
+    case "google-ai-studio":
+      return { maxTokens: args.maxTokens, toolChoice: "any" };
     case "anthropic": {
       // Thinking rejects a forced tool_choice (400); the single respond tool
       // still answers under "auto".

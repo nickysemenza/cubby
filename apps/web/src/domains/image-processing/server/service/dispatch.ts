@@ -6,6 +6,10 @@ import {
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
+import {
+  AI_FUNDING_SOURCES,
+  FUNDING_SOURCE_IDS,
+} from "@cubby/schemas/values/ai/funding";
 import { providerFor } from "@cubby/schemas/values/ai/models";
 
 import {
@@ -75,10 +79,10 @@ const cloudExecutor = (name: string) => ({
 
 async function descriptionFunding(db: Database): Promise<InferenceFunding> {
   const status = await readAiFundingStatus(db);
-  if (status.openaiCredit.availability.usable) return "openai_credit";
-  if (status.credit.availability.usable) return "subscriber_credit";
-  if (status.plan.availability.usable) return "subscription";
-  if (status.paid.availability.usable) return "paid";
+  const source = FUNDING_SOURCE_IDS.find(
+    (id) => status[id].availability.usable,
+  );
+  if (source) return AI_FUNDING_SOURCES[source].funding;
   throw new WorkDeferredError(
     "Every image description funding source is unavailable",
     fundingResumeAt(status.windowEnd),

@@ -1,4 +1,4 @@
-import { createModels } from "@earendil-works/pi-ai";
+import { createModels, type Context } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -307,6 +307,90 @@ it("records subscriber-credit cost separately and skips later funding on success
   expect(piTokenUsage(response).standardCost).toBeGreaterThan(0);
 });
 
+const syntheticContext: Context = {
+  messages: [{ role: "user", content: "Synthetic request", timestamp: 0 }],
+};
+const geminiDepleted = () =>
+  Response.json(
+    { error: { code: 402, message: "Your prepayment credits are depleted." } },
+    { status: 402 },
+  );
+
+it.each([
+  ["gpt-6-luna", "gemini-4-hydrogen"],
+  ["gpt-6.1-terra", "gemini-4-neon"],
+  ["gpt-6.1-sol", "gemini-4-carbon"],
+])(
+  "answers %s with %s after the ChatGPT plan refuses",
+  async (requested, gemini) => {
+    const models = createModels();
+    for (const provider of fundedCubbyPiProviders(
+      (_route, _unbilled, funding) => async (input) => {
+        if (funding === "openai_credit")
+          return Response.json(
+            { error: { code: "credit_balance_exhausted" } },
+            { status: 429 },
+          );
+        if (funding === "subscriber_credit")
+          return Response.json(
+            { error: { message: "Your credit balance is too low" } },
+            { status: 400 },
+          );
+        if (funding === "subscription")
+          return Response.json(
+            { error: { code: "subscription_unavailable" } },
+            { status: 429 },
+          );
+        expect(funding).toBe("google_credit");
+        expect(String(input)).toContain(
+          `/google-ai-studio/v1beta/models/${gemini}:streamGenerateContent`,
+        );
+        const chunk = {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  { functionCall: { name: "first", args: {} } },
+                  { functionCall: { name: "second", args: {} } },
+                ],
+              },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 100,
+            candidatesTokenCount: 10,
+            totalTokenCount: 110,
+          },
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+      undefined,
+      { paid: true, singleToolCall: true },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel("openai", requested);
+    if (!model) throw new Error(`Missing ${requested}`);
+    const stream = models.streamSimple(model, syntheticContext);
+    const tools: string[] = [];
+    for await (const event of stream)
+      if (event.type === "toolcall_end") tools.push(event.toolCall.name);
+    const answer = await stream.result();
+    expect(answer.errorMessage).toBeUndefined();
+    expect(answer.model).toBe(gemini);
+    expect(tools).toEqual(["first"]);
+    expect(answer.content).toMatchObject([{ type: "toolCall", name: "first" }]);
+    expect(piTokenUsage(answer)).toMatchObject({
+      inputTokens: 100,
+      chargedCost: 0,
+      costEvidence: { billingReason: "subscriber_credit" },
+    });
+  },
+);
+
 it("discards a partial tool call before falling through both included funding routes", async () => {
   const attempts: string[] = [];
   const refused: string[] = [];
@@ -353,6 +437,7 @@ it("discards a partial tool call before falling through both included funding ro
           { error: { code: "usage_limit_reached" } },
           { status: 429 },
         );
+      if (funding === "google_credit") return geminiDepleted();
       return openAiCompleted();
     },
     async (message) => {
@@ -362,7 +447,7 @@ it("discards a partial tool call before falling through both included funding ro
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6.1-sol");
   if (!model) throw new Error("Missing Sol");
-  const stream = models.streamSimple(model, { messages: [] });
+  const stream = models.streamSimple(model, syntheticContext);
   const emitted: string[] = [];
   for await (const event of stream) emitted.push(event.type);
   const result = await stream.result();
@@ -371,9 +456,15 @@ it("discards a partial tool call before falling through both included funding ro
     "openai_credit",
     "subscriber_credit",
     "subscription",
+    "google_credit",
     "paid",
   ]);
-  expect(refused).toEqual(["gpt-6.1-sol", "claude-sonnet-5-5", "gpt-6.1-sol"]);
+  expect(refused).toEqual([
+    "gpt-6.1-sol",
+    "claude-sonnet-5-5",
+    "gpt-6.1-sol",
+    "gemini-4-carbon",
+  ]);
   expect(emitted).not.toContain("toolcall_start");
   expect(piTokenUsage(result).costEvidence?.billingReason).toBe("standard");
 });
@@ -420,18 +511,20 @@ it.each(["error", "response.failed", "named_error"])(
             headers: { "content-type": "text/event-stream" },
           });
         }
+        if (funding === "google_credit") return geminiDepleted();
         return openAiCompleted();
       },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6.1-sol");
     if (!model) throw new Error("Missing Sol");
-    const response = await models.completeSimple(model, { messages: [] });
+    const response = await models.completeSimple(model, syntheticContext);
     expect(response.errorMessage).toBeUndefined();
     expect(attempts).toEqual([
       "openai_credit",
       "subscriber_credit",
       "subscription",
+      "google_credit",
       "paid",
     ]);
   },
@@ -439,8 +532,20 @@ it.each(["error", "response.failed", "named_error"])(
 
 // A request the plan cannot carry is a funding refusal, not a model error.
 it.each([
-  [true, ["openai_credit", "subscriber_credit", "subscription", "paid"]],
-  [false, ["openai_credit", "subscriber_credit", "subscription"]],
+  [
+    true,
+    [
+      "openai_credit",
+      "subscriber_credit",
+      "subscription",
+      "google_credit",
+      "paid",
+    ],
+  ],
+  [
+    false,
+    ["openai_credit", "subscriber_credit", "subscription", "google_credit"],
+  ],
 ] as const)(
   "advances past an unsupported plan request only when paid is allowed (paid=%s)",
   async (paid, expected) => {
@@ -470,6 +575,7 @@ it.each([
             },
             { status: 400 },
           );
+        if (funding === "google_credit") return geminiDepleted();
         return openAiCompleted();
       },
       undefined,
@@ -478,9 +584,9 @@ it.each([
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6-luna");
     if (!model) throw new Error("Missing Luna");
-    const response = await models.completeSimple(model, { messages: [] });
+    const response = await models.completeSimple(model, syntheticContext);
     expect(attempts).toEqual(expected);
-    expect(response.model).toBe("gpt-6-luna");
+    expect(response.model).toBe(paid ? "gpt-6-luna" : "gemini-4-hydrogen");
     expect(Boolean(response.errorMessage)).toBe(!paid);
   },
 );

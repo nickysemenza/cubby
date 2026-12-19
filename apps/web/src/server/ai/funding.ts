@@ -1,4 +1,6 @@
 import type { AiFundingStatus } from "@cubby/schemas/mail-import-settings";
+import { CREDIT_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
+import { mapRecord } from "@cubby/schemas/values/record";
 
 import type { Database } from "~/server/db";
 
@@ -34,8 +36,10 @@ export async function readAiFundingStatus(
           ? fundingResumeAt(budget.windowEnd).toISOString()
           : null,
     },
-    credit: { ...budget.credit, ...sources.credit },
-    openaiCredit: { ...budget.openaiCredit, ...sources.openaiCredit },
+    ...mapRecord(CREDIT_SOURCE_IDS, (id) => ({
+      ...budget[id],
+      ...sources[id],
+    })),
     plan: { ...budget.plan, ...sources.plan },
     paid: { ...budget.paid, ...sources.paid },
   };
