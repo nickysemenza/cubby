@@ -32,13 +32,25 @@ const matchesKey = (key: OperationKey) =>
     eq(runOperation.operationId, key.operationId),
   );
 
-const matchesLease = (key: OperationKey, fingerprint?: string) =>
-  fingerprint === undefined
+const matchesUpdatedAt = (updatedAt: Date) =>
+  sql`date_trunc('milliseconds', ${runOperation.updatedAt}) = ${updatedAt.toISOString()}::timestamptz`;
+
+const matchesLease = (
+  key: OperationKey,
+  fingerprint?: string,
+  leaseUpdatedAt?: Date,
+) =>
+  fingerprint === undefined && leaseUpdatedAt === undefined
     ? matchesKey(key)
     : and(
         matchesKey(key),
         eq(runOperation.state, "started"),
-        eq(runOperation.inputFingerprint, fingerprint),
+        ...(fingerprint === undefined
+          ? []
+          : [eq(runOperation.inputFingerprint, fingerprint)]),
+        ...(leaseUpdatedAt === undefined
+          ? []
+          : [matchesUpdatedAt(leaseUpdatedAt)]),
       );
 
 // Fence status/retirement writes without blocking child Run foreign-key checks.
@@ -91,6 +103,50 @@ type OperationRow = OperationKey & {
   executor?: typeof runOperation.$inferInsert.executor;
 };
 
+async function insertOperationRows(
+  client: Client,
+  rows: OperationRow | OperationRow[],
+  options: { ifAbsent?: boolean } = {},
+): Promise<{ id: string; updatedAt: Date }[]> {
+  const list = Array.isArray(rows) ? rows : [rows];
+  if (list.length === 0) return [];
+  return client.transaction(async (tx) => {
+    const scopes = await tx
+      .select({ retiredAt: run.retiredAt })
+      .from(run)
+      .where(inArray(run.id, [...new Set(list.map((row) => row.runId))]))
+      .orderBy(asc(run.id))
+      .for("no key update");
+    if (scopes.some((scope) => scope.retiredAt !== null)) {
+      if (options.ifAbsent) return [];
+      throw new Error("This Run is retired; its operations are closed.");
+    }
+    const now = new Date(Date.now());
+    const insert = tx.insert(runOperation).values(
+      list.map((row) => ({
+        runId: row.runId,
+        operationId: row.operationId,
+        kind: row.kind,
+        inputFingerprint: row.inputFingerprint,
+        state: row.state ?? "started",
+        result: row.result,
+        error: row.error === undefined ? undefined : row.error,
+        executor: row.executor,
+        completedAt: row.state === "completed" ? now : undefined,
+        updatedAt: now,
+      })),
+    );
+    return options.ifAbsent
+      ? insert
+          .onConflictDoNothing()
+          .returning({ id: runOperation.id, updatedAt: runOperation.updatedAt })
+      : insert.returning({
+          id: runOperation.id,
+          updatedAt: runOperation.updatedAt,
+        });
+  });
+}
+
 /**
  * Record one or more new operations, `started` unless a state is given. A
  * duplicate key throws, except with `ifAbsent` (`ON CONFLICT DO NOTHING`),
@@ -102,37 +158,21 @@ export async function insertOperation(
   rows: OperationRow | OperationRow[],
   options: { ifAbsent?: boolean } = {},
 ) {
-  const list = Array.isArray(rows) ? rows : [rows];
-  if (list.length === 0) return 0;
-  return client.transaction(async (tx) => {
-    const scopes = await tx
-      .select({ retiredAt: run.retiredAt })
-      .from(run)
-      .where(inArray(run.id, [...new Set(list.map((row) => row.runId))]))
-      .orderBy(asc(run.id))
-      .for("no key update");
-    if (scopes.some((scope) => scope.retiredAt !== null)) {
-      if (options.ifAbsent) return 0;
-      throw new Error("This Run is retired; its operations are closed.");
-    }
-    const insert = tx.insert(runOperation).values(
-      list.map((row) => ({
-        runId: row.runId,
-        operationId: row.operationId,
-        kind: row.kind,
-        inputFingerprint: row.inputFingerprint,
-        state: row.state ?? "started",
-        result: row.result,
-        error: row.error === undefined ? undefined : row.error,
-        executor: row.executor,
-        completedAt: row.state === "completed" ? new Date() : undefined,
-      })),
-    );
-    const inserted = options.ifAbsent
-      ? await insert.onConflictDoNothing().returning({ id: runOperation.id })
-      : await insert.returning({ id: runOperation.id });
-    return inserted.length;
-  });
+  const inserted = await insertOperationRows(client, rows, options);
+  return inserted.length;
+}
+
+/**
+ * Claim a fresh `started` operation lease if absent. Returns the lease
+ * `updatedAt` timestamp written by this attempt, or `null` when a row already
+ * exists or the Run is retired.
+ */
+export async function claimOperation(
+  client: Client,
+  row: OperationRow,
+): Promise<Date | null> {
+  const inserted = await insertOperationRows(client, row, { ifAbsent: true });
+  return inserted[0]?.updatedAt ?? null;
 }
 
 type PurchaseImportDebugEvent = z.output<typeof purchaseImportDebugEvent>;
@@ -165,57 +205,82 @@ export function insertDebugEventOperations(
 
 /**
  * Take over a `failed` or abandoned `started` row for a new attempt. A
- * compare-and-set on the state and fingerprint the caller read, so two
- * deliveries that read the same row cannot both claim it.
+ * compare-and-set on the state, fingerprint, and lease timestamp the caller
+ * read, so two deliveries that read the same row cannot both claim it. Returns
+ * the new lease `updatedAt` timestamp when claimed, or `null` if another
+ * attempt moved the row first.
  */
 export async function reclaimOperation(
   client: Client,
   key: OperationKey,
   input: {
-    read: { state: string; inputFingerprint: string; updatedAt: Date };
+    read: {
+      kind?: string;
+      state: string;
+      inputFingerprint: string;
+      updatedAt: Date;
+    };
     inputFingerprint: string;
   },
-) {
-  const claimed = await client
-    .update(runOperation)
-    .set({
-      state: "started",
-      error: null,
-      inputFingerprint: input.inputFingerprint,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        matchesKey(key),
-        eq(runOperation.state, input.read.state),
-        eq(runOperation.inputFingerprint, input.read.inputFingerprint),
-        sql`date_trunc('milliseconds', ${runOperation.updatedAt}) = ${input.read.updatedAt.toISOString()}::timestamptz`,
-      ),
-    )
-    .returning({ id: runOperation.id });
-  return claimed.length > 0;
+): Promise<Date | null> {
+  return client.transaction(async (tx) => {
+    if (await lockOperationRun(tx, key))
+      throw new Error("This Run is retired; its operations are closed.");
+    const nowMs = Date.now();
+    const readMs = input.read.updatedAt.getTime();
+    const nextUpdatedAt = new Date(nowMs <= readMs ? readMs + 1 : nowMs);
+    const claimed = await tx
+      .update(runOperation)
+      .set({
+        state: "started",
+        error: null,
+        inputFingerprint: input.inputFingerprint,
+        updatedAt: nextUpdatedAt,
+      })
+      .where(
+        and(
+          matchesKey(key),
+          ...(input.read.kind === undefined
+            ? []
+            : [eq(runOperation.kind, input.read.kind)]),
+          eq(runOperation.state, input.read.state),
+          eq(runOperation.inputFingerprint, input.read.inputFingerprint),
+          matchesUpdatedAt(input.read.updatedAt),
+        ),
+      )
+      .returning({ updatedAt: runOperation.updatedAt });
+    return claimed[0]?.updatedAt ?? null;
+  });
 }
 
-/** Store the operation's replayable result and mark it `completed`. */
+/**
+ * Store the operation's replayable result and mark it `completed`. Returns
+ * `true` when this attempt still held the matching lease and updated the row,
+ * or `false` when another attempt reclaimed or replaced it first.
+ */
 export async function completeOperation(
   client: Client,
   key: OperationKey,
   result: OperationResult,
   fingerprint?: string,
-) {
-  await client.transaction(async (tx) => {
+  leaseUpdatedAt?: Date,
+): Promise<boolean> {
+  return client.transaction(async (tx) => {
     if (await lockOperationRun(tx, key))
       throw new Error("This Run is retired; its operations are closed.");
-    await tx
+    const completedAt = new Date(Date.now());
+    const updated = await tx
       .update(runOperation)
       .set({
         state: "completed",
         result,
         error: null,
-        completedAt: new Date(),
-        updatedAt: new Date(),
+        completedAt,
+        updatedAt: completedAt,
       })
-      .where(matchesLease(key, fingerprint));
+      .where(matchesLease(key, fingerprint, leaseUpdatedAt))
+      .returning({ id: runOperation.id });
+    return updated.length > 0;
   });
 }
 
@@ -238,25 +303,32 @@ export async function setOperationResult(
   });
 }
 
-/** Mark the operation `failed` with a bounded diagnostic. */
+/**
+ * Mark the operation `failed` with a bounded diagnostic. Returns `true` when
+ * this attempt still held the matching lease and updated the row, or `false`
+ * when the Run was retired or another attempt reclaimed the lease first.
+ */
 export async function failOperation(
   client: Client,
   key: OperationKey,
   error: string,
   result?: OperationResult,
   fingerprint?: string,
-) {
-  await client.transaction(async (tx) => {
-    if (await lockOperationRun(tx, key)) return;
-    await tx
+  leaseUpdatedAt?: Date,
+): Promise<boolean> {
+  return client.transaction(async (tx) => {
+    if (await lockOperationRun(tx, key)) return false;
+    const updated = await tx
       .update(runOperation)
       .set({
         state: "failed",
         error: error,
         result,
-        updatedAt: new Date(),
+        updatedAt: new Date(Date.now()),
       })
-      .where(matchesLease(key, fingerprint));
+      .where(matchesLease(key, fingerprint, leaseUpdatedAt))
+      .returning({ id: runOperation.id });
+    return updated.length > 0;
   });
 }
 
