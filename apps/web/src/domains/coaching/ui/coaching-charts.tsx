@@ -432,7 +432,7 @@ export function WeightTrendChart({
         id: IMPORTED_TREND_SERIES_ID,
         name: IMPORTED_TREND_SERIES_ID,
         type: "line",
-        smooth: 0.2,
+        smooth: 0,
         connectNulls: false,
         showSymbol: false,
         lineStyle: { color: benchColor, width: 1.5, type: [4, 4] },
@@ -444,7 +444,7 @@ export function WeightTrendChart({
       id: `${WEIGHT_TREND_SERIES_ID}:active`,
       name: WEIGHT_TREND_SERIES_ID,
       type: "line",
-      smooth: 0.2,
+      smooth: 0,
       connectNulls: false,
       showSymbol: false,
       lineStyle: { color: trendColor, width: 2.25 },
@@ -476,7 +476,7 @@ export function WeightTrendChart({
         id: `${WEIGHT_TREND_SERIES_ID}:carried`,
         name: "Carried trend",
         type: "line",
-        smooth: 0.2,
+        smooth: 0,
         connectNulls: false,
         showSymbol: false,
         lineStyle: { color: trendColor, width: 2, type: [5, 4] },
@@ -489,7 +489,7 @@ export function WeightTrendChart({
         id: GOAL_PACE_SERIES_ID,
         name: GOAL_PACE_SERIES_ID,
         type: "line",
-        smooth: 0.2,
+        smooth: 0,
         connectNulls: false,
         showSymbol: false,
         lineStyle: { color: trendColor, width: 1.75, type: "dotted" },
@@ -762,6 +762,7 @@ export function WeightTrendChart({
             option={option}
             ariaLabel={chartAriaLabel}
             periods={allDates}
+            formatPeriod={(date) => formatCalendarDay(date, "dateShort")}
             initial={latestTrendDay?.date}
             describe={(i, date) => {
               const trend = trendPoints[i]?.y,
@@ -1176,7 +1177,7 @@ export function ExpenditureIntakeChart({
         id: IMPORTED_EXPENDITURE_SERIES_ID,
         name: IMPORTED_EXPENDITURE_SERIES_ID,
         type: "line",
-        smooth: 0.2,
+        smooth: 0,
         connectNulls: false,
         showSymbol: false,
         lineStyle: { color: benchColor, width: 1.5, type: [4, 4] },
@@ -1188,7 +1189,7 @@ export function ExpenditureIntakeChart({
       id: `${EXPENDITURE_SERIES_ID}:active`,
       name: EXPENDITURE_SERIES_ID,
       type: "line",
-      smooth: 0.2,
+      smooth: 0,
       connectNulls: false,
       showSymbol: false,
       lineStyle: { color: trendColor, width: 2.25 },
@@ -1214,7 +1215,7 @@ export function ExpenditureIntakeChart({
         id: `${EXPENDITURE_SERIES_ID}:paused`,
         name: "Paused expenditure",
         type: "line",
-        smooth: 0.2,
+        smooth: 0,
         connectNulls: false,
         showSymbol: false,
         lineStyle: { color: mutedColor, width: 2, type: [5, 4] },
@@ -1623,13 +1624,25 @@ export function ExpenditureIntakeChart({
             option={option}
             ariaLabel={chartAriaLabel}
             periods={dates}
-            describe={(i) => {
+            formatPeriod={(date) => formatCalendarDay(date, "dateShort")}
+            describe={(i, date) => {
               const energy = expenditurePoints[i]?.y,
                 intake = intakePoints[i]?.y;
+              const intakeLabel = fastingDates.has(date)
+                ? "Explicit fasting (0 kcal)"
+                : intake != null
+                  ? `Intake ${formatKcal(intake)}${
+                      partialDates.has(date)
+                        ? " (partial)"
+                        : estimatedDates.has(date)
+                          ? " (includes estimates)"
+                          : ""
+                    }`
+                  : "Not logged";
               return (
                 [
                   energy != null && "Expenditure " + formatKcal(energy),
-                  intake != null && "Intake " + formatKcal(intake),
+                  intakeLabel,
                 ]
                   .filter(Boolean)
                   .join(" · ") || "No reading"

@@ -4,6 +4,7 @@ import {
   listGroupMetricSchema,
   listGroupMembershipSchema,
   listGroupSummarySchema,
+  MAX_GROUP_DIMENSIONS,
 } from "@cubby/schemas/pagination";
 import { SQL, sql } from "drizzle-orm";
 import type { PgAsyncSelect, PgTable } from "drizzle-orm/pg-core";
@@ -24,10 +25,80 @@ const resultSchema = z.object({
   margins: z.array(listGroupMarginSchema),
   metrics: z.record(z.string(), listGroupMetricSchema),
 });
+export type GroupedQueryResult = z.infer<typeof resultSchema>;
 
-/** The non-prefix dimension combinations a pivot's totals read. */
-const marginDimensions = (depth: number): number[][] =>
+/** A requested non-prefix margin specified by dimension key or 0-based index. */
+export type GroupedQueryMarginSpec = readonly (number | string)[];
+
+interface ResolvedMargin {
+  readonly dimensions: readonly number[];
+  readonly dimensionKeys: readonly string[];
+}
+
+/** The non-prefix dimension combinations a default generic list pivot reads. */
+const defaultMarginDimensions = (depth: number): number[][] =>
   depth === 3 ? [[1], [0, 2]] : depth === 2 ? [[1]] : [];
+
+/** Resolve requested margins against the compiled group dimensions. */
+export function resolveRequestedMargins(
+  groups: readonly ListGroupSql[],
+  requested: readonly GroupedQueryMarginSpec[] | undefined,
+): ResolvedMargin[] {
+  if (groups.length > MAX_GROUP_DIMENSIONS) {
+    throw new Error(
+      `Grouped query supports at most ${MAX_GROUP_DIMENSIONS} dimensions, received ${groups.length}`,
+    );
+  }
+  const specs: readonly GroupedQueryMarginSpec[] =
+    requested === undefined
+      ? defaultMarginDimensions(groups.length)
+      : requested;
+  if (specs.length === 0 || groups.length < 2) return [];
+
+  const indexByKey = new Map(
+    groups.map((group, index) => [group.choice.key, index]),
+  );
+  const seen = new Set<string>();
+  const resolved: ResolvedMargin[] = [];
+
+  for (const spec of specs) {
+    if (spec.length === 0 || spec.length >= groups.length) {
+      throw new Error(
+        `Requested margin must select between 1 and ${groups.length - 1} dimensions`,
+      );
+    }
+    const dimensions: number[] = [];
+    const dimensionKeys: string[] = [];
+    const used = new Set<number>();
+    for (const selector of spec) {
+      const index =
+        typeof selector === "number" ? selector : indexByKey.get(selector);
+      if (
+        index === undefined ||
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= groups.length
+      ) {
+        throw new Error(
+          `Unknown grouped query margin dimension: ${String(selector)}`,
+        );
+      }
+      if (used.has(index)) {
+        throw new Error(
+          `Duplicate dimension in grouped query margin: ${groups[index]!.choice.key}`,
+        );
+      }
+      used.add(index);
+      dimensions.push(index);
+      dimensionKeys.push(groups[index]!.choice.key);
+    }
+    const signature = JSON.stringify(dimensions);
+    if (seen.has(signature)) continue;
+    seen.add(signature);
+    resolved.push({ dimensions, dimensionKeys });
+  }
+  return resolved;
+}
 
 /** A section's ORDER BY: each part ascends with NULLS LAST. */
 export const groupOrderBy = (group: ListGroupSql): SQL[] =>
@@ -83,6 +154,8 @@ export async function readGroupedQuery(input: {
   where: SQL | undefined;
   joins?: (query: PgAsyncSelect) => PgAsyncSelect;
   groups: readonly ListGroupSql[];
+  /** Explicit margins to compute, keyed by dimension key or 0-based index. Omit for default list pivot margins. */
+  margins?: readonly GroupedQueryMarginSpec[];
   metrics: readonly { key: string; value: SQL }[];
   evidence?: ReturnType<typeof compileEvidenceMetrics>;
   /** The record order within sections; sections lead it. */
@@ -99,14 +172,14 @@ export async function readGroupedQuery(input: {
     !(input.source instanceof SQL) &&
     !input.joins &&
     groups.every((group) => group.members === undefined);
-  const marginSets = marginDimensions(groups.length);
+  const marginSets = resolveRequestedMargins(groups, input.margins);
   const evidence = input.evidence?.(
     [
       [],
       ...groups.map((_, index) =>
         Array.from({ length: index + 1 }, (_, dimension) => dimension),
       ),
-      ...marginSets,
+      ...marginSets.map(({ dimensions }) => [...dimensions]),
     ],
     { uniqueRoots },
   );
@@ -242,22 +315,24 @@ export async function readGroupedQuery(input: {
   const marginsCte = marginSets.length
     ? sql`,
     margins AS (${sql.join(
-      marginSets.map((dimensions) => {
+      marginSets.map(({ dimensions, dimensionKeys }) => {
         const parts = dimensions.map(
           (dimension) => sql`path[${sql.raw(String(dimension + 1))}]`,
         );
         const key = sql`ARRAY[${sql.join(parts, sql`, `)}]::text[]`;
+        const dimensionsJson = sql`${JSON.stringify(dimensions)}::jsonb`;
+        const dimensionKeysJson = sql`${JSON.stringify(dimensionKeys)}::jsonb`;
         if (uniqueRoots) {
           const marginEvidence =
             evidence?.object(dimensions, key) ?? sql`'{}'::jsonb`;
-          return sql`SELECT ${sql.raw(`'${JSON.stringify(dimensions)}'`)}::jsonb AS dimensions, ${key} AS path, count(*)::int AS count,
+          return sql`SELECT ${dimensionsJson} AS dimensions, ${dimensionKeysJson} AS dimension_keys, ${key} AS path, count(*)::int AS count,
             ${metricObject} || ${marginEvidence} AS metrics
             FROM memberships GROUP BY ${key}`;
         }
         const marginEvidence =
           evidence?.object(dimensions, sql`margin_roots.path`) ??
           sql`'{}'::jsonb`;
-        return sql`SELECT ${sql.raw(`'${JSON.stringify(dimensions)}'`)}::jsonb AS dimensions, margin_roots.path, count(*)::int AS count,
+        return sql`SELECT ${dimensionsJson} AS dimensions, ${dimensionKeysJson} AS dimension_keys, margin_roots.path, count(*)::int AS count,
             ${metricObject} || ${marginEvidence} AS metrics
             FROM (SELECT DISTINCT id, ${key} AS path${extraColumns} FROM memberships) margin_roots GROUP BY margin_roots.path`;
       }),
@@ -291,7 +366,7 @@ export async function readGroupedQuery(input: {
         'subtree', s.subtree, 'metrics', s.metrics
       ) ORDER BY s.ordinal, cardinality(s.path)) FROM summaries s LEFT JOIN summaries parent ON parent.path = s.path[1:cardinality(s.path)-1]), '[]'::jsonb)`;
   const marginsExpr = marginSets.length
-    ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('dimensions', m.dimensions, 'path', m.path, 'count', m.count, 'metrics', m.metrics)) FROM margins m), '[]'::jsonb)`
+    ? sql`coalesce((SELECT jsonb_agg(jsonb_build_object('dimensions', m.dimensions, 'dimensionKeys', m.dimension_keys, 'path', m.path, 'count', m.count, 'metrics', m.metrics)) FROM margins m), '[]'::jsonb)`
     : sql`'[]'::jsonb`;
   const relation = sql`(
     WITH ${membershipsCte}${evidence?.ctes ?? sql``}${summariesCtes}${marginsCte},

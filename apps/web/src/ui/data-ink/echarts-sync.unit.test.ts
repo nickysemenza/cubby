@@ -4,7 +4,9 @@ import {
   axisPointerIndex,
   BucketSync,
   brushRange,
+  extractAxisPointerTriggerOn,
   normalizeBucket,
+  stepBucketIndex,
 } from "./echarts-sync";
 
 /** A chart that, like ECharts, emits updateAxisPointer synchronously on showTip. */
@@ -87,6 +89,26 @@ describe("BucketSync", () => {
     sync.apply(chart, 2);
     expect(actions).toEqual([]);
   });
+
+  it("falls back to dataIndex showTip when convertToPixel is non-finite and exposes current()", () => {
+    const sync = new BucketSync();
+    const actions: Record<string, unknown>[] = [];
+    const chart = {
+      getHeight: () => 120,
+      convertToPixel: () => Number.NaN,
+      isDisposed: () => false,
+      dispatchAction(action: Record<string, unknown>) {
+        actions.push(action);
+      },
+    };
+    expect(sync.current()).toBeNull();
+    sync.apply(chart, 3);
+    expect(sync.current()).toBe(3);
+    expect(actions).toEqual([
+      { type: "showTip", seriesIndex: 0, dataIndex: 3 },
+      { type: "highlight", dataIndex: 3 },
+    ]);
+  });
 });
 
 describe("event parsing", () => {
@@ -109,5 +131,24 @@ describe("event parsing", () => {
     expect(normalizeBucket(-1)).toBeNull();
     expect(normalizeBucket(undefined)).toBeNull();
     expect(normalizeBucket(2)).toBe(2);
+  });
+
+  it("steps bucket indexes for keyboard navigation and extracts triggerOn", () => {
+    expect(stepBucketIndex(null, 5, "ArrowLeft")).toBe(4);
+    expect(stepBucketIndex(null, 5, "ArrowRight")).toBe(0);
+    expect(stepBucketIndex(2, 5, "ArrowLeft")).toBe(1);
+    expect(stepBucketIndex(0, 5, "ArrowLeft")).toBe(0);
+    expect(stepBucketIndex(4, 5, "ArrowRight")).toBe(4);
+    expect(stepBucketIndex(2, 5, "Home")).toBe(0);
+    expect(stepBucketIndex(2, 5, "End")).toBe(4);
+    expect(stepBucketIndex(2, 5, "Escape")).toBeNull();
+    expect(stepBucketIndex(2, 5, "Tab")).toBeUndefined();
+    expect(stepBucketIndex(0, 0, "ArrowRight")).toBeUndefined();
+
+    expect(
+      extractAxisPointerTriggerOn({ axisPointer: { triggerOn: "click" } }),
+    ).toBe("click");
+    expect(extractAxisPointerTriggerOn({ axisPointer: {} })).toBeUndefined();
+    expect(extractAxisPointerTriggerOn(null)).toBeUndefined();
   });
 });

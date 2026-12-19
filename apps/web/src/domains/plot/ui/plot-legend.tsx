@@ -109,9 +109,21 @@ export interface PlotLegendProps {
   primaryUnit: PlotSeriesOut["unit"];
   /** Why the requested layout was swapped (e.g. Donut on averages). */
   layoutNote?: string | null;
+  /** Explicit index=100 base note when in normalized layout. */
+  indexBaseNote?: string | null;
+  /** Disclosure when single-bucket gap connectors are drawn. */
+  gapBridgeNote?: string | null;
+  /** Linear time-trend slope and R² summary. */
+  trendNote?: string | null;
+  /** Scale fallback explanation (e.g. log unavailable with zero/negatives). */
+  scaleNote?: string | null;
   footnote?: ReactNode;
   /** Legend rows are buttons when the host can inspect a series. */
   onSelectSeries?: (series: PlotSeriesOut) => void;
+  /** Active isolated series id, dimming sibling series in overlay/trends views. */
+  isolatedSeriesId?: string | null;
+  /** Toggle isolation on a series (pass null to restore all). */
+  onIsolateSeries?: (seriesId: string | null) => void;
 }
 
 /** Legend under single-canvas charts: swatch, label, role, total, and overlays. */
@@ -131,14 +143,23 @@ export function PlotLegend({
   omittedDonutNegativeSum,
   primaryUnit,
   layoutNote,
+  indexBaseNote,
+  gapBridgeNote,
+  trendNote,
+  scaleNote,
   footnote,
   onSelectSeries,
+  isolatedSeriesId,
+  onIsolateSeries,
 }: PlotLegendProps) {
+  const canIsolate = Boolean(onIsolateSeries && series.length > 1);
   return (
     <div className="space-y-1.5 pt-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         {series.map((s) => {
           const style = styles.get(s.id);
+          const isIsolated = isolatedSeriesId === s.id;
+          const isDimmed = Boolean(isolatedSeriesId && !isIsolated);
           const showRole =
             s.role === "other" ||
             (s.role === "unresolved" && hasCurrentGapData(s));
@@ -155,26 +176,56 @@ export function PlotLegend({
               </span>
             </>
           );
-          return onSelectSeries ? (
+          const interactiveAction = onSelectSeries || canIsolate;
+          return interactiveAction ? (
             <button
               key={s.id}
               type="button"
-              onClick={() => onSelectSeries(s)}
+              onClick={(event) => {
+                if (canIsolate && (event.altKey || !onSelectSeries)) {
+                  onIsolateSeries?.(isIsolated ? null : s.id);
+                  return;
+                }
+                onSelectSeries?.(s);
+              }}
+              aria-pressed={canIsolate ? isIsolated : undefined}
               title={
-                s.count !== null
-                  ? formatSeriesSampleCount(s, s.count)
-                  : undefined
+                [
+                  s.count !== null ? formatSeriesSampleCount(s, s.count) : null,
+                  canIsolate
+                    ? isIsolated
+                      ? "Click to show all series"
+                      : onSelectSeries
+                        ? "Option-click to isolate"
+                        : "Click to isolate"
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined
               }
-              className="inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground-strong focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className={`inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground-strong focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${isDimmed ? "opacity-45" : ""}`}
             >
               {content}
             </button>
           ) : (
-            <span key={s.id} className="inline-flex items-center gap-1.5">
+            <span
+              key={s.id}
+              className={`inline-flex items-center gap-1.5 ${isDimmed ? "opacity-45" : ""}`}
+            >
               {content}
             </span>
           );
         })}
+
+        {canIsolate && isolatedSeriesId ? (
+          <button
+            type="button"
+            onClick={() => onIsolateSeries?.(null)}
+            className="cursor-pointer font-medium text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            Show all
+          </button>
+        ) : null}
 
         {layout === "breakdown" &&
         breakdownMode === "amount" &&
@@ -220,9 +271,19 @@ export function PlotLegend({
       {partialBucket ||
       omittedDonutNegativeSum < 0 ||
       footnote ||
-      layoutNote ? (
+      layoutNote ||
+      indexBaseNote ||
+      gapBridgeNote ||
+      trendNote ||
+      scaleNote ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
           {layoutNote ? <span>{layoutNote}</span> : null}
+          {scaleNote ? <span>{scaleNote}</span> : null}
+          {indexBaseNote ? <span>{indexBaseNote}</span> : null}
+          {trendNote ? (
+            <span className="font-mono tabular-nums">{trendNote}</span>
+          ) : null}
+          {gapBridgeNote ? <span>{gapBridgeNote}</span> : null}
           {partialBucket ? (
             <span>
               * {partialBucket.label} so far (through{" "}

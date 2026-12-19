@@ -1,6 +1,16 @@
 import {
   plotCatalogInputSchema,
   plotCatalogOutputSchema,
+  plotOutingsInputSchema,
+  plotOutingsOutputSchema,
+  plotExpenseRowsInputSchema,
+  plotExpenseRowsOutputSchema,
+  plotRankingsInputSchema,
+  plotRankingsOutputSchema,
+  plotEventsInputSchema,
+  plotEventsOutputSchema,
+  plotShipmentRowsInputSchema,
+  plotShipmentRowsOutputSchema,
   plotQueryInputSchema,
   plotQueryOutputSchema,
   plotSparklinesInputSchema,
@@ -41,6 +51,72 @@ export const plotContract = defineContract(
         profile: "live-status",
       },
     }),
+    outings: query({
+      input: plotOutingsInputSchema,
+      output: plotOutingsOutputSchema,
+      description:
+        "Read attendance, artist and place history, taste comparisons, spending and collection overlap for the selected dates.",
+      cache: {
+        tags: [
+          ["outing"],
+          ["artist"],
+          ["place"],
+          ["ranking"],
+          ["expense"],
+          ["project"],
+          ["purchase"],
+          ["spendingCategory"],
+          ["product"],
+          ["productCategory"],
+          ["inventory"],
+          ["ledgerParty"],
+        ],
+        profile: "live-status",
+      },
+    }),
+    expenseRows: query({
+      input: plotExpenseRowsInputSchema,
+      output: plotExpenseRowsOutputSchema,
+      description:
+        "Inspect signed expense allocations or distinct receipts behind a spending selection. Allocated cents and full receipt cents have different scopes.",
+      cache: { tags: [...metricTags], profile: "live-status" },
+    }),
+    rankings: query({
+      input: plotRankingsInputSchema,
+      output: plotRankingsOutputSchema,
+      description:
+        "Reconstruct ranking sessions, compare judgments and inspect recipe preferences alongside actual meal history. Show and recipe rankings use separate scales.",
+      cache: {
+        tags: [
+          ["ranking"],
+          ["outing"],
+          ["recipe"],
+          ["meal"],
+          ["ledgerParty"],
+          ["expense"],
+          ["product"],
+          ["purchase"],
+        ],
+        profile: "live-status",
+      },
+    }),
+    shipmentRows: query({
+      input: plotShipmentRowsInputSchema,
+      output: plotShipmentRowsOutputSchema,
+      description:
+        "Inspect package timing by confirmed delivery day, including eligible observations, exclusions and percentiles. Choose order, notice or verified carrier evidence.",
+      cache: {
+        tags: [["shipment"], ["purchase"], ["vendor"], ["expense"]],
+        profile: "live-status",
+      },
+    }),
+    events: query({
+      input: plotEventsInputSchema,
+      output: plotEventsOutputSchema,
+      description:
+        "Read attended outings overlapping the chart window and confirmed set dates for a member. Event labels are separate from measurement values.",
+      cache: { tags: [["outing"], ["ledgerParty"]], profile: "live-status" },
+    }),
     query: query({
       exposure: "capability",
       readPolicy: "strong",
@@ -48,7 +124,7 @@ export const plotContract = defineContract(
       native: { method: "plotQuery" },
       output: plotQueryOutputSchema,
       description:
-        "Query up to 6 aligned time-series or grouped breakdown series across household domains on one canonical time spine. Returns integer cents for spending metrics, conflict-resolved interval unions for sleep, live coaching replay for weight/calories/macros, and evidence-backed carrier transit percentiles for shipments.",
+        "Query up to six measures by day, week or month. Group by up to three compatible dimensions. Spending uses integer cents. Package waits use calendar days and verified carrier transit uses hours.",
       cache: {
         tags: [
           ...metricTags,

@@ -12,7 +12,15 @@ export const spendingSearchSchema = z.object({
   parent: z.string().optional(),
   parentLabel: z.string().optional(),
   tab: z
-    .enum(["categories", "vendors", "ytd", "distribution", "flow", "anomalies"])
+    .enum([
+      "categories",
+      "vendors",
+      "projects",
+      "ytd",
+      "distribution",
+      "flow",
+      "anomalies",
+    ])
     .optional(),
 });
 export type SpendingSearch = z.infer<typeof spendingSearchSchema>;

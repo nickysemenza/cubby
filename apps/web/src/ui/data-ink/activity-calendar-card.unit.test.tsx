@@ -56,3 +56,138 @@ it("hydrates calendar days and keeps the date drill when tooltip code loads", as
   expect(selected).toEqual(["2026-02-03", "2026-02-03"]);
   expect(errors).toEqual([]);
 });
+
+function stubMatchMedia() {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+}
+
+it("distinguishes missing days from observed zero in blocks, legend, and rows", async () => {
+  stubMatchMedia();
+  const view = render(
+    <ActivityCalendarCard
+      rowsLabel="Daily observations"
+      from="2026-02-01"
+      to="2026-02-04"
+      days={[
+        { date: "2026-02-01", count: 0 },
+        { date: "2026-02-02", count: 5 },
+      ]}
+      missingDates={["2026-02-03"]}
+      dayStates={{ "2026-02-04": "partial" }}
+      missingLabel="No import"
+    />,
+  );
+
+  const observedZero = view.container.querySelector('[data-date="2026-02-01"]');
+  const observedPos = view.container.querySelector('[data-date="2026-02-02"]');
+  const missingDay = view.container.querySelector('[data-date="2026-02-03"]');
+  const partialDay = view.container.querySelector('[data-date="2026-02-04"]');
+
+  expect(observedZero?.getAttribute("data-state")).toBe("observed");
+  expect(observedZero?.getAttribute("fill")).toBe("var(--secondary)");
+  expect(observedZero?.getAttribute("aria-label")).toBe("2026-02-01 · 0");
+
+  expect(observedPos?.getAttribute("data-state")).toBe("observed");
+  expect(observedPos?.getAttribute("aria-label")).toBe("2026-02-02 · 5");
+
+  expect(missingDay?.getAttribute("data-state")).toBe("missing");
+  expect(missingDay?.getAttribute("fill")).toBe("transparent");
+  expect(missingDay?.getAttribute("stroke")).toBe("var(--border)");
+  expect(missingDay?.getAttribute("aria-label")).toBe("2026-02-03 · No import");
+
+  expect(partialDay?.getAttribute("data-state")).toBe("partial");
+  expect(partialDay?.getAttribute("aria-label")).toBe(
+    "2026-02-04 · 0 · partial",
+  );
+
+  expect(
+    view.container.querySelector(
+      '[data-slot="activity-calendar-missing-legend"]',
+    )?.textContent,
+  ).toContain("No import");
+
+  fireEvent.click(view.getByRole("button", { name: "Rows" }));
+  expect(await view.findByText("2026-02-03")).toBeTruthy();
+  expect(view.getByText("—")).toBeTruthy();
+});
+
+it("marks unlisted dates as missing when treatUnlistedAsMissing is enabled", () => {
+  stubMatchMedia();
+  const view = render(
+    <ActivityCalendarCard
+      rowsLabel="Attendance"
+      from="2026-02-01"
+      to="2026-02-03"
+      days={[{ date: "2026-02-02", count: 0 }]}
+      treatUnlistedAsMissing
+    />,
+  );
+  expect(
+    view.container
+      .querySelector('[data-date="2026-02-01"]')
+      ?.getAttribute("data-state"),
+  ).toBe("missing");
+  expect(
+    view.container
+      .querySelector('[data-date="2026-02-02"]')
+      ?.getAttribute("data-state"),
+  ).toBe("observed");
+  expect(
+    view.container
+      .querySelector('[data-date="2026-02-03"]')
+      ?.getAttribute("data-state"),
+  ).toBe("missing");
+});
+
+it("supports roving-tabindex keyboard navigation and Enter/Space selection", () => {
+  stubMatchMedia();
+  const selected: string[] = [];
+  const view = render(
+    <ActivityCalendarCard
+      rowsLabel="Daily runs"
+      from="2026-02-01"
+      to="2026-02-04"
+      days={[{ date: "2026-02-02", count: 3 }]}
+      onSelectDay={(date) => selected.push(date)}
+      weekStart={1}
+    />,
+  );
+
+  const feb01 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-01"]',
+  )!;
+  const feb02 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-02"]',
+  )!;
+  const feb03 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-03"]',
+  )!;
+  const feb04 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-04"]',
+  )!;
+
+  expect(feb02.getAttribute("tabindex")).toBe("0");
+  expect(feb01.getAttribute("tabindex")).toBe("-1");
+
+  feb02.focus();
+  fireEvent.keyDown(feb02, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(feb03);
+  expect(feb03.getAttribute("tabindex")).toBe("0");
+
+  fireEvent.keyDown(feb03, { key: "Enter" });
+  fireEvent.keyDown(feb03, { key: "End" });
+  expect(document.activeElement).toBe(feb04);
+
+  fireEvent.keyDown(feb04, { key: "Home" });
+  expect(document.activeElement).toBe(feb01);
+
+  fireEvent.keyDown(feb01, { key: " " });
+  expect(selected).toEqual(["2026-02-03", "2026-02-01"]);
+});

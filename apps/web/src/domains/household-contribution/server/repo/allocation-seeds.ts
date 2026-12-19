@@ -1,8 +1,11 @@
-import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import {
+  householdContributionAllocationBasis as basis,
+  type HouseholdContributionAllocationBasis as AllocationBasis,
+} from "@cubby/schemas/household-contribution";
 import type {
   ExpenseId,
   LedgerPartyId,
@@ -31,30 +34,6 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-
-/**
- * Where a row's party came from. One boolean could not carry this once funder
- * rows became derivable, and a boolean-plus-enum pair would drift.
- */
-type AllocationBasis =
-  /** An explicit `ExpenseAttribution` row. Always wins for its role. */
-  | "recorded"
-  /** Funder from dated funding evidence, or beneficiary from account ownership. */
-  | "derived_from_payment"
-  /** Beneficiary inherited from the Purchase's effective purchaser. */
-  | "derived_from_purchaser"
-  /** Funder inherited from an unambiguous live member purchaser before the household started. */
-  | "assumed_solo_purchaser"
-  /** Beneficiary defaulted to the singleton household party. */
-  | "assumed_household"
-  /** Paid from an account with no funding party known for that payment. */
-  | "unowned_account"
-  /** Funder of a future expense: not due yet, so nobody has paid it. */
-  | "not_yet_paid"
-  /** Funder of an uncharged cancelled or $0-billed discounted Purchase: no money moved. */
-  | "not_charged"
-  /** No signal at all — the residual seed. */
-  | "unknown";
 
 export const DELETED_PARTY_ALLOCATION_PREFIX = "~deleted-party:";
 
@@ -168,26 +147,20 @@ export const expenseAllocationSeedsSql = (
     ledgerPartyKind,
     ledgerPartyKind.enum.household,
   );
-  const basisRecorded = sqlEnumConstant(
-    expenseBeneficiaryEvidence.shape.basis,
-    expenseBeneficiaryEvidence.shape.basis.enum.recorded,
-  );
+  const basisRecorded = sqlEnumConstant(basis, basis.enum.recorded);
   const basisDerivedPayment = sqlEnumConstant(
-    expenseBeneficiaryEvidence.shape.basis,
-    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment,
+    basis,
+    basis.enum.derived_from_payment,
   );
   const basisDerivedPurchaser = sqlEnumConstant(
-    expenseBeneficiaryEvidence.shape.basis,
-    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser,
+    basis,
+    basis.enum.derived_from_purchaser,
   );
   const basisAssumedHousehold = sqlEnumConstant(
-    expenseBeneficiaryEvidence.shape.basis,
-    expenseBeneficiaryEvidence.shape.basis.enum.assumed_household,
+    basis,
+    basis.enum.assumed_household,
   );
-  const basisUnknown = sqlEnumConstant(
-    expenseBeneficiaryEvidence.shape.basis,
-    expenseBeneficiaryEvidence.shape.basis.enum.unknown,
-  );
+  const basisUnknown = sqlEnumConstant(basis, basis.enum.unknown);
   return sql`
     WITH scoped_expense AS (
       SELECT
@@ -427,7 +400,7 @@ export const expenseAllocationSeedsSql = (
         false AS "partyDeleted",
         n.weight_cents AS weight,
         CASE WHEN n.owner_party_id IS NOT NULL
-          THEN ${basisDerivedPayment} ELSE 'unowned_account' END AS basis
+          THEN ${basisDerivedPayment} ELSE ${sqlEnumConstant(basis, basis.enum.unowned_account)} END AS basis
       FROM scoped_expense e
       JOIN funder_weight n ON n."expenseId" = e."expenseId"
       LEFT JOIN ${ledgerParty} p
@@ -489,7 +462,7 @@ export const expenseAllocationSeedsSql = (
         '~not-charged'::text AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        'not_charged'::text AS basis
+        ${sqlEnumConstant(basis, basis.enum.not_charged)}::text AS basis
       FROM scoped_expense e
       JOIN purchase_not_charged nc ON nc."purchaseId" = e."purchaseId"
       WHERE NOT e.future
@@ -517,7 +490,7 @@ export const expenseAllocationSeedsSql = (
         purchaser_party.shortcode AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        'assumed_solo_purchaser'::text AS basis
+        ${sqlEnumConstant(basis, basis.enum.assumed_solo_purchaser)}::text AS basis
       FROM scoped_expense e
       JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
       CROSS JOIN household_party h
@@ -581,7 +554,7 @@ export const expenseAllocationSeedsSql = (
         false AS "partyDeleted",
         1::bigint AS weight,
         CASE WHEN r.role = ${roleFunder} AND e.future
-          THEN 'not_yet_paid' ELSE ${basisUnknown} END AS basis
+          THEN ${sqlEnumConstant(basis, basis.enum.not_yet_paid)} ELSE ${basisUnknown} END AS basis
       FROM scoped_expense e
       CROSS JOIN roles r
       WHERE NOT EXISTS (

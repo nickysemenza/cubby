@@ -4,12 +4,29 @@ import { entitySchema, type Entity } from "./entity-core";
 import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures.gen";
 import {
   ledgerPartyShortcode,
+  outingShortcode,
   projectShortcode,
   shortcodeSchema,
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import { outingKindSchema } from "./outing-fields";
 import { partyFilter } from "./pagination";
+import {
+  PLOT_FORMULA_MAX_FORMULAS,
+  plotFormulaRequestSchema,
+  plotFormulaSeriesOutSchema,
+} from "./plot-formula";
+import { plotShipmentRowsInputSchema as shipmentRows } from "./plot-shipment-rows";
+export {
+  plotShipmentRowsOutputSchema,
+  type PlotShipmentRowsInput,
+  type PlotShipmentRowsOutput,
+  type PlotShipmentRow,
+} from "./plot-shipment-rows";
+export * from "./plot-formula";
+export * from "./plot-formula-eval";
+export * from "./plot-formula-starters";
 import {
   plotAggregationSchema,
   plotCompareModeSchema,
@@ -87,6 +104,10 @@ export const plotMetricIdSchema = z.enum([
   "health.body_fat",
   // Shipments (evidence-backed timeline & transit percentiles)
   "shipment.count",
+  "shipment.order_to_delivery_p50_days",
+  "shipment.order_to_delivery_p90_days",
+  "shipment.notice_to_delivery_p50_days",
+  "shipment.notice_to_delivery_p90_days",
   "shipment.transit_p50_hours",
   "shipment.transit_p90_hours",
   // System / AI
@@ -130,6 +151,7 @@ export const plotSeriesRequestSchema = z.object({
   seriesKey: z.string().min(1).max(64).optional(),
   metric: plotMetricIdSchema,
   groupBy: plotGroupBySchema.nullish(),
+  dimensions: z.array(plotGroupBySchema).min(1).max(3).optional(),
   topN: z.number().int().min(1).max(20).optional(),
   filters: plotSeriesFiltersSchema,
 });
@@ -183,6 +205,34 @@ function validatePlotDateRange(
   }
 }
 
+export const plotShipmentRowsInputSchema = shipmentRows.superRefine(
+  validatePlotDateRange,
+);
+
+/** Outings stay on their own calendar and never become metric samples. */
+export const plotEventsInputSchema = z
+  .strictObject({
+    dateFrom: plainDateSchema,
+    dateTo: plainDateSchema,
+    member: ledgerPartyShortcode.optional(),
+  })
+  .superRefine(validatePlotDateRange);
+export type PlotEventsInput = z.infer<typeof plotEventsInputSchema>;
+
+export const plotEventsOutputSchema = z.object({
+  events: z.array(
+    z.object({
+      outingId: outingShortcode,
+      name: z.string(),
+      kind: outingKindSchema,
+      start: plainDateSchema,
+      end: plainDateSchema,
+      attendedSetDates: z.array(plainDateSchema),
+    }),
+  ),
+});
+export type PlotEventsOutput = z.infer<typeof plotEventsOutputSchema>;
+
 export const plotQueryInputSchema = z
   .object({
     dateFrom: plainDateSchema,
@@ -191,9 +241,63 @@ export const plotQueryInputSchema = z
     compare: plotCompareModeSchema.default("none"),
     /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
     trimLeadingEmpty: z.boolean().optional(),
+    /** Request every named group for a paged ledger, subject to the query cell budget. */
+    exactPivot: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
+    formulas: z
+      .array(plotFormulaRequestSchema)
+      .max(PLOT_FORMULA_MAX_FORMULAS)
+      .optional(),
   })
-  .superRefine(validatePlotDateRange);
+  .superRefine(validatePlotDateRange)
+  .superRefine(({ series, formulas }, ctx) => {
+    const keys = new Set<string>();
+    series.forEach((request, index) => {
+      const key = request.seriesKey ?? `s${index}`;
+      if (keys.has(key))
+        ctx.addIssue({
+          code: "custom",
+          path: ["series", index, "seriesKey"],
+          message: "Each measure needs a unique key.",
+        });
+      keys.add(key);
+      const dimensions = request.dimensions;
+      if (!dimensions) return;
+      if (request.groupBy || new Set(dimensions).size !== dimensions.length) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["series", index, "dimensions"],
+          message:
+            "Choose each dimension once and omit groupBy when using dimensions.",
+        });
+      }
+    });
+    const ids = new Set<string>();
+    formulas?.forEach((formula, index) => {
+      if (keys.has(formula.id) || ids.has(formula.id))
+        ctx.addIssue({
+          code: "custom",
+          path: ["formulas", index, "id"],
+          message: "Choose a unique formula ID.",
+        });
+      ids.add(formula.id);
+      formula.expression.nodes.forEach((node, position) => {
+        if (node.op === "ref" && !keys.has(node.requestId))
+          ctx.addIssue({
+            code: "custom",
+            path: [
+              "formulas",
+              index,
+              "expression",
+              "nodes",
+              position,
+              "requestId",
+            ],
+            message: "Add the referenced measure to this query first.",
+          });
+      });
+    });
+  });
 export type PlotQueryInput = z.infer<typeof plotQueryInputSchema>;
 
 /** @public Shared time bucket in generated Swift plot models. */
@@ -311,11 +415,35 @@ const plotSeriesMetaSchema = z
     creditsCents: z.number().int().optional(),
     unpricedCount: z.number().int().nonnegative().optional(),
     sampleCount: z.number().int().nonnegative().optional(),
+    sampleCounts: z.array(z.number().int().nonnegative()).optional(),
+    eligibleCounts: z.array(z.number().int().nonnegative()).optional(),
+    /** Compact per-bucket 31-bit day-of-bucket coverage bitmask (week/month grain only). */
+    dayMasks: z.array(z.number().int().min(0).max(0x7fffffff)).optional(),
+    exclusions: z
+      .array(
+        z.object({ reason: z.string(), count: z.number().int().nonnegative() }),
+      )
+      .optional(),
+    quality: z
+      .array(
+        z.enum(["observed", "missing", "partial", "estimated", "projected"]),
+      )
+      .optional(),
     positiveShareDenominatorCents: z.number().int().nonnegative().optional(),
   })
   .optional();
 
 const plotSeriesOutSchema = z.object({
+  path: z
+    .array(
+      z.object({
+        dimension: plotGroupBySchema,
+        key: z.string(),
+        label: z.string(),
+      }),
+    )
+    .max(3)
+    .optional(),
   id: z.string(),
   requestId: z.string(),
   metric: plotMetricIdSchema,
@@ -359,6 +487,7 @@ export const plotQueryOutputSchema = z.object({
     .nullable(),
   buckets: z.array(plotBucketSchema),
   series: z.array(plotSeriesOutSchema),
+  formulas: z.array(plotFormulaSeriesOutSchema).optional(),
   warnings: z.array(z.string()),
 });
 export type PlotQueryOutput = z.infer<typeof plotQueryOutputSchema>;
@@ -493,7 +622,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["spendingCategory", "vendor", "project", "costType"],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -513,7 +648,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["spendingCategory", "vendor", "project"],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -554,7 +695,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -752,7 +899,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["sleepStage"],
     supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "health.steps",
@@ -890,6 +1037,31 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     requiresHealthAccess: false,
     supportsCompare: true,
   },
+  ...(["order", "notice"] as const).flatMap((basis) =>
+    (["p50", "p90"] as const).map((percentile): PlotMetricDescriptor => {
+      const start = basis === "order" ? "Order" : "Shipping notice";
+      return {
+        id: `shipment.${basis}_to_delivery_${percentile}_days`,
+        source: "shipment",
+        label: `${start} to package delivery (${percentile})`,
+        shortLabel: `${start} wait ${percentile}`,
+        domain: "shipments",
+        description: `${percentile === "p50" ? "Median" : "90th percentile"} calendar days from ${basis === "order" ? "purchase date" : "first shipping notice"} to delivery per incoming package, grouped by delivery date.`,
+        unit: "days",
+        missingPolicy: "gap",
+        defaultAggregation: percentile,
+        defaultChart: "line",
+        additive: false,
+        countNoun: ["package", "packages"],
+        entity: "shipment",
+        supportedGranularities: ["day", "week", "month"],
+        supportedGroupBys: ["carrier"],
+        supportedFilters: SHIPMENT_FILTERS,
+        requiresHealthAccess: false,
+        supportsCompare: false,
+      };
+    }),
+  ),
   {
     id: "shipment.transit_p50_hours",
     source: "shipment",
@@ -953,7 +1125,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "ai.standard_cost",
@@ -972,7 +1144,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "ai.calls_count",
@@ -991,7 +1163,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
 ];
 
@@ -1169,6 +1341,25 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     compare: "none",
     series: [{ metric: "shipment.count", groupBy: "carrier", topN: 8 }],
   },
+  ...(["order", "notice"] as const).map((basis): PlotPreset => ({
+    id: `shipments-${basis}-to-delivery`,
+    title:
+      basis === "order"
+        ? "Order to package delivery"
+        : "Shipping notice to delivery",
+    subtitle:
+      "Median and 90th percentile in calendar days per incoming package",
+    domain: "shipments",
+    featured: basis === "order",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "overlay",
+    compare: "none",
+    series: [
+      { metric: `shipment.${basis}_to_delivery_p50_days` },
+      { metric: `shipment.${basis}_to_delivery_p90_days` },
+    ],
+  })),
   {
     id: "shipments-transit-time",
     title: "Carrier transit time (p50 & p90)",
@@ -1233,3 +1424,11 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     series: [{ metric: "ai.charged_cost", groupBy: "aiFeature", topN: 7 }],
   },
 ];
+
+export * from "./plot-outings";
+
+export * from "./plot-expense-rows";
+
+export * from "./plot-rankings";
+
+export type PlotAggregation = z.infer<typeof plotAggregationSchema>;

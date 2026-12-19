@@ -4,6 +4,38 @@ import { z } from "zod";
 export const plotTrendlineModeSchema = z.enum(["none", "rolling", "linear"]);
 export type PlotTrendlineMode = z.infer<typeof plotTrendlineModeSchema>;
 
+export interface RollingAverageDetail {
+  values: Array<number | null>;
+  /** Finite readings inside the trailing window for each bucket (0 when emitted null). */
+  sampleCounts: number[];
+  windowSize: number;
+  requiredSamples: number;
+}
+
+export interface LinearTrendDetail {
+  values: Array<number | null>;
+  slopePerBucket: number;
+  intercept: number;
+  rSquared: number;
+  sampleCount: number;
+  firstIndex: number;
+  lastIndex: number;
+}
+
+export interface BuiltTrendlineSeries {
+  mode: Exclude<PlotTrendlineMode, "none">;
+  values: Array<number | null>;
+  label: string;
+  /** Per-bucket window sample counts for rolling means. */
+  sampleCounts?: number[];
+  windowSize?: number;
+  /** Time-trend regression summary for linear fits. */
+  slopePerBucket?: number;
+  intercept?: number;
+  rSquared?: number;
+  sampleCount?: number;
+}
+
 export function rollingWindowForGranularity(
   granularity: PlotGranularity,
   bucketCount: number,
@@ -24,6 +56,72 @@ export function rollingWindowForGranularity(
 }
 
 /**
+ * Gap-aware trailing rolling average with per-bucket window coverage.
+ * When `requireCurrent` is true (default for chart overlays), a missing current
+ * bucket emits `null` and trailing windows split at runs of `maxGapRun` or more
+ * consecutive missing buckets so outages never bridge into a synthetic tail.
+ */
+export function computeRollingAverageDetailed(
+  values: readonly (number | null)[],
+  windowSize: number,
+  minSamples = 2,
+  options?: { requireCurrent?: boolean; maxGapRun?: number },
+): RollingAverageDetail {
+  const win = Math.max(1, Math.floor(windowSize));
+  const required = Math.max(1, Math.min(minSamples, win));
+  const requireCurrent = options?.requireCurrent ?? false;
+  const maxGapRun = options?.maxGapRun ?? Math.max(2, Math.floor(win / 2));
+
+  const out: Array<number | null> = [];
+  const sampleCounts: number[] = [];
+
+  for (let i = 0; i < values.length; i++) {
+    const current = values[i];
+    if (
+      requireCurrent &&
+      (current === null || current === undefined || !Number.isFinite(current))
+    ) {
+      out.push(null);
+      sampleCounts.push(0);
+      continue;
+    }
+
+    const start = Math.max(0, i - win + 1);
+    let sum = 0;
+    let count = 0;
+    let gapRun = 0;
+    for (let j = i; j >= start; j--) {
+      const v = values[j];
+      if (v !== null && v !== undefined && Number.isFinite(v)) {
+        gapRun = 0;
+        sum += v;
+        count += 1;
+      } else {
+        gapRun += 1;
+        if (requireCurrent && gapRun >= maxGapRun) {
+          break;
+        }
+      }
+    }
+
+    if (count < required) {
+      out.push(null);
+      sampleCounts.push(count);
+    } else {
+      out.push(Math.round((sum / count) * 100) / 100);
+      sampleCounts.push(count);
+    }
+  }
+
+  return {
+    values: out,
+    sampleCounts,
+    windowSize: win,
+    requiredSamples: required,
+  };
+}
+
+/**
  * Gap-aware trailing rolling average. Averages all finite readings inside
  * `[max(0, i - window + 1), i]` and emits `null` whenever fewer than
  * `minSamples` readings fall in the window so multi-week outages stay blank
@@ -34,32 +132,19 @@ export function computeRollingAverage(
   windowSize: number,
   minSamples = 2,
 ): Array<number | null> {
-  const win = Math.max(1, Math.floor(windowSize));
-  const required = Math.max(1, Math.min(minSamples, win));
-  return values.map((_, i) => {
-    const start = Math.max(0, i - win + 1);
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j <= i; j++) {
-      const v = values[j];
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
-        sum += v;
-        count += 1;
-      }
-    }
-    if (count < required) return null;
-    return Math.round((sum / count) * 100) / 100;
-  });
+  return computeRollingAverageDetailed(values, windowSize, minSamples, {
+    requireCurrent: false,
+  }).values;
 }
 
 /**
- * Ordinary least-squares linear trend across all finite `(index, value)` pairs,
- * evaluated from the first observed index to the last observed index.
- * Requires at least 3 finite readings.
+ * Ordinary least-squares linear time trend with slope per bucket, intercept,
+ * and R², evaluated strictly between the first and last observed indices.
+ * Suppresses undefined fits when fewer than 3 readings exist or values are constant.
  */
-export function computeLinearTrend(
+export function computeLinearTrendDetailed(
   values: readonly (number | null)[],
-): Array<number | null> {
+): LinearTrendDetail | null {
   const points: Array<[number, number]> = [];
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
@@ -68,7 +153,7 @@ export function computeLinearTrend(
     }
   }
   if (points.length < 3) {
-    return values.map(() => null);
+    return null;
   }
   const n = points.length;
   let sumX = 0;
@@ -79,40 +164,88 @@ export function computeLinearTrend(
   }
   const meanX = sumX / n;
   const meanY = sumY / n;
-  let num = 0;
-  let den = 0;
+  let sxy = 0;
+  let sxx = 0;
+  let syy = 0;
   for (const [x, y] of points) {
     const dx = x - meanX;
-    num += dx * (y - meanY);
-    den += dx * dx;
+    const dy = y - meanY;
+    sxy += dx * dy;
+    sxx += dx * dx;
+    syy += dy * dy;
   }
-  if (den === 0) {
-    return values.map(() => null);
+  if (sxx === 0 || syy === 0) {
+    return null;
   }
-  const slope = num / den;
+  const slope = sxy / sxx;
   const intercept = meanY - slope * meanX;
-  const firstX = points[0]![0];
-  const lastX = points[points.length - 1]![0];
+  let ssRes = 0;
+  for (const [x, y] of points) {
+    const residual = y - (intercept + slope * x);
+    ssRes += residual * residual;
+  }
+  const rSquared = Math.max(0, Math.min(1, 1 - ssRes / syy));
+  const firstIndex = points[0]![0];
+  const lastIndex = points[points.length - 1]![0];
 
-  return values.map((_, i) => {
-    if (i < firstX || i > lastX) return null;
-    return Math.round((intercept + slope * i) * 100) / 100;
-  });
+  return {
+    values: values.map((_, i) => {
+      if (i < firstIndex || i > lastIndex) return null;
+      return Math.round((intercept + slope * i) * 100) / 100;
+    }),
+    slopePerBucket: slope,
+    intercept,
+    rSquared,
+    sampleCount: n,
+    firstIndex,
+    lastIndex,
+  };
+}
+
+/**
+ * Ordinary least-squares linear trend across all finite `(index, value)` pairs,
+ * evaluated from the first observed index to the last observed index.
+ * Requires at least 3 finite readings.
+ */
+export function computeLinearTrend(
+  values: readonly (number | null)[],
+): Array<number | null> {
+  const detail = computeLinearTrendDetailed(values);
+  return detail ? detail.values : values.map(() => null);
 }
 
 export function buildTrendlineSeries(
   values: readonly (number | null)[],
   mode: PlotTrendlineMode,
   granularity: PlotGranularity,
-): { values: Array<number | null>; label: string } | null {
+): BuiltTrendlineSeries | null {
   if (mode === "none") return null;
   if (mode === "linear") {
-    const line = computeLinearTrend(values);
-    if (!line.some((v) => v !== null)) return null;
-    return { values: line, label: "Linear trend" };
+    const detail = computeLinearTrendDetailed(values);
+    if (!detail || !detail.values.some((v) => v !== null)) return null;
+    return {
+      mode: "linear",
+      values: detail.values,
+      label: "Linear trend",
+      slopePerBucket: detail.slopePerBucket,
+      intercept: detail.intercept,
+      rSquared: detail.rSquared,
+      sampleCount: detail.sampleCount,
+    };
   }
   const cfg = rollingWindowForGranularity(granularity, values.length);
-  const rolled = computeRollingAverage(values, cfg.window, cfg.minSamples);
-  if (!rolled.some((v) => v !== null)) return null;
-  return { values: rolled, label: cfg.label };
+  const rolled = computeRollingAverageDetailed(
+    values,
+    cfg.window,
+    cfg.minSamples,
+    { requireCurrent: true },
+  );
+  if (!rolled.values.some((v) => v !== null)) return null;
+  return {
+    mode: "rolling",
+    values: rolled.values,
+    label: cfg.label,
+    sampleCounts: rolled.sampleCounts,
+    windowSize: rolled.windowSize,
+  };
 }

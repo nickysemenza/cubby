@@ -1,0 +1,216 @@
+import { act, fireEvent, render } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+
+import { LivelineCard, retainLivelinePoints } from "./liveline-chart";
+
+function createIntersectionObserverMock() {
+  let callback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null =
+    null;
+  class FakeIntersectionObserver {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      callback = cb;
+    }
+    observe = vi.fn();
+    disconnect = vi.fn();
+    unobserve = vi.fn();
+  }
+  return {
+    FakeIntersectionObserver,
+    trigger(isIntersecting: boolean) {
+      act(() => {
+        callback?.([{ isIntersecting }]);
+      });
+    },
+  };
+}
+
+describe("retainLivelinePoints", () => {
+  it("bounds points to window lookback plus left anchor and hard maxPoints cap without mutating", () => {
+    const input = [
+      { time: 100, value: 1 },
+      { time: 140, value: 2 },
+      { time: 155, value: 3 },
+      { time: 170, value: 4 },
+      { time: 200, value: 5 },
+    ];
+    const snapshot = structuredClone(input);
+
+    expect(retainLivelinePoints(input, { windowSecs: 30 })).toEqual([
+      { time: 140, value: 2 },
+      { time: 155, value: 3 },
+      { time: 170, value: 4 },
+      { time: 200, value: 5 },
+    ]);
+    expect(input).toEqual(snapshot);
+
+    expect(retainLivelinePoints(input, { maxPoints: 2 })).toEqual([
+      { time: 170, value: 4 },
+      { time: 200, value: 5 },
+    ]);
+  });
+});
+
+describe("LivelineCard lifecycle and accessibility", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+  });
+
+  it("stops live streaming when paused and freezes the displayed snapshot until resumed", () => {
+    const initial = [
+      { time: 10, value: 100 },
+      { time: 20, value: 140 },
+    ];
+    const view = render(
+      <LivelineCard
+        ariaLabel="Live context tokens"
+        data={initial}
+        value={140}
+        paused
+        formatValue={(v) => `${v} tok`}
+      />,
+    );
+
+    const card = view.getByRole("region", { name: "Live context tokens" });
+    expect(card.getAttribute("data-streaming")).toBe("idle");
+    expect(
+      view.container.querySelector('[data-slot="liveline-static"]'),
+    ).not.toBeNull();
+    expect(card.textContent).toContain("140 tok · paused");
+
+    view.rerender(
+      <LivelineCard
+        ariaLabel="Live context tokens"
+        data={[...initial, { time: 30, value: 999 }]}
+        value={999}
+        paused
+        formatValue={(v) => `${v} tok`}
+      />,
+    );
+    expect(card.textContent).toContain("140 tok · paused");
+
+    view.rerender(
+      <LivelineCard
+        ariaLabel="Live context tokens"
+        data={[...initial, { time: 30, value: 999 }]}
+        value={999}
+        paused={false}
+        formatValue={(v) => `${v} tok`}
+      />,
+    );
+    expect(card.getAttribute("data-streaming")).toBe("active");
+    expect(
+      view.container.querySelector('[data-slot="liveline-static"]'),
+    ).toBeNull();
+  });
+
+  it("defers live canvas while offscreen or in a hidden tab and resumes on reactivation", () => {
+    const io = createIntersectionObserverMock();
+    vi.stubGlobal("IntersectionObserver", io.FakeIntersectionObserver);
+
+    const view = render(
+      <LivelineCard
+        ariaLabel="Operation latency"
+        data={[
+          { time: 1, value: 12 },
+          { time: 2, value: 18 },
+        ]}
+        value={18}
+      />,
+    );
+
+    const card = view.getByRole("region", { name: "Operation latency" });
+    expect(card.getAttribute("data-streaming")).toBe("idle");
+
+    io.trigger(true);
+    expect(card.getAttribute("data-streaming")).toBe("active");
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(card.getAttribute("data-streaming")).toBe("idle");
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(card.getAttribute("data-streaming")).toBe("active");
+  });
+
+  it("provides accessible summary, keyboard scrubber, and optional pause toggle", () => {
+    const hovered: Array<{ time: number; value: number } | null> = [];
+    const pausedChanges: boolean[] = [];
+    const view = render(
+      <LivelineCard
+        ariaLabel="Token stream"
+        data={[
+          { time: 100, value: 10 },
+          { time: 105, value: 25 },
+          { time: 110, value: 40 },
+        ]}
+        value={40}
+        allowPauseToggle
+        onPausedChange={(next) => pausedChanges.push(next)}
+        onHover={(pt) =>
+          hovered.push(pt ? { time: pt.time, value: pt.value } : null)
+        }
+        formatValue={(v) => `${v}ms`}
+        formatTime={(t) => `t=${t}`}
+      />,
+    );
+
+    const card = view.getByRole("region", { name: "Token stream" });
+    const descId = card.getAttribute("aria-describedby");
+    expect(descId).toBeTruthy();
+    expect(document.getElementById(descId!)?.textContent).toContain(
+      "Latest 40ms, range 10ms to 40ms across 3 observations.",
+    );
+
+    const slider = view.getByRole("slider", {
+      name: "Token stream observations",
+    });
+    fireEvent.change(slider, { target: { value: "1" } });
+    expect(slider.getAttribute("aria-valuetext")).toBe("t=105: 25ms");
+    fireEvent.keyDown(slider, { key: "Escape" });
+    expect(hovered).toEqual([{ time: 105, value: 25 }, null]);
+
+    const toggle = view.getByRole("button", { name: "Pause" });
+    fireEvent.click(toggle);
+    expect(pausedChanges).toEqual([true]);
+    expect(card.getAttribute("data-streaming")).toBe("idle");
+    expect(view.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+});

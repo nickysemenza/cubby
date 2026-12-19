@@ -83,7 +83,7 @@ describe("plot time spine", () => {
     ).toBeNull();
   });
 
-  it("shifts rolling non-aligned windows by exact civil days with no gap", () => {
+  it("aligns rolling windows to disjoint matching calendar buckets", () => {
     // 1Y rolling window (Dec 17, 2025 -> Dec 16, 2026, 365 days) under month granularity
     expect(
       computeCompareRange(
@@ -96,7 +96,7 @@ describe("plot time spine", () => {
       dateFrom: "2024-12-17",
       dateTo: "2025-12-16",
     });
-    // 90-day rolling window ending Dec 16, 2026 -> Jun 20..Sep 17, 2026
+    // Keep the same elapsed days in the first and last partial months.
     expect(
       computeCompareRange(
         "2026-09-18",
@@ -105,8 +105,8 @@ describe("plot time spine", () => {
         "month",
       ),
     ).toEqual({
-      dateFrom: "2026-06-20",
-      dateTo: "2026-09-17",
+      dateFrom: "2026-06-18",
+      dateTo: "2026-09-16",
     });
     // Non-aligned weekly window shifts by exact inclusive days
     expect(
@@ -119,6 +119,28 @@ describe("plot time spine", () => {
     ).toEqual({
       dateFrom: "2026-02-18",
       dateTo: "2026-03-03",
+    });
+    expect(
+      computeCompareRange(
+        "2026-03-04",
+        "2026-03-13",
+        "previous_period",
+        "week",
+      ),
+    ).toEqual({
+      dateFrom: "2026-02-18",
+      dateTo: "2026-02-27",
+    });
+    expect(
+      computeCompareRange(
+        "2026-03-01",
+        "2026-03-14",
+        "previous_period",
+        "month",
+      ),
+    ).toEqual({
+      dateFrom: "2026-02-01",
+      dateTo: "2026-02-14",
     });
     // Unequal bucket counts refuse index-padded overlays
     expect(pairCompareValues([10, 20, 30], 4)).toBeNull();
@@ -154,6 +176,8 @@ it("buckets only observed finite days within partial periods", () => {
   expect(bucketDaily(days, spine, "month", "avg")).toEqual({
     values: [3, null, 9],
     sampleCount: 3,
+    sampleCounts: [2, 0, 1],
+    dayMasks: [(1 << 2) | (1 << 3), 0, 1 << 0],
     total: 5,
   });
   expect(
@@ -164,6 +188,53 @@ it("buckets only observed finite days within partial periods", () => {
   ).toEqual({
     values: [0, null, 9],
     sampleCount: 2,
+    sampleCounts: [1, 0, 1],
+    dayMasks: [1 << 3, 0, 1 << 0],
     total: 9,
   });
+});
+
+it("emits compact 31-bit dayMasks only at week and month grains", () => {
+  // Day grain omits dayMasks entirely.
+  const daySpine = buildTimeSpine("2026-01-05", "2026-01-06", "day");
+  const dayOut = bucketDaily(
+    new Map([
+      ["2026-01-05", 10],
+      ["2026-01-06", 20],
+    ]),
+    daySpine,
+    "day",
+    "avg",
+  );
+  expect("dayMasks" in dayOut).toBe(false);
+
+  // Week grain uses Mon=0..Sun=6 offsets.
+  // 2026-01-05 is Monday (bit 0), 2026-01-09 is Friday (bit 4), 2026-01-11 is Sunday (bit 6).
+  const weekSpine = buildTimeSpine("2026-01-05", "2026-01-11", "week");
+  const weekOut = bucketDaily(
+    new Map([
+      ["2026-01-05", 10],
+      ["2026-01-09", 20],
+      ["2026-01-11", 30],
+    ]),
+    weekSpine,
+    "week",
+    "avg",
+  );
+  expect(weekOut.dayMasks).toEqual([(1 << 0) | (1 << 4) | (1 << 6)]);
+
+  // Month grain supports full 31-day months (day 31 -> bit 30, non-negative int32).
+  const monthSpine = buildTimeSpine("2026-01-01", "2026-01-31", "month");
+  const monthOut = bucketDaily(
+    new Map([
+      ["2026-01-01", 10],
+      ["2026-01-31", 30],
+    ]),
+    monthSpine,
+    "month",
+    "avg",
+  );
+  expect(monthOut.dayMasks).toEqual([(1 << 0) | (1 << 30)]);
+  expect(monthOut.dayMasks![0]).toBeGreaterThan(0);
+  expect(monthOut.dayMasks![0]).toBeLessThanOrEqual(0x7fffffff);
 });

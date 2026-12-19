@@ -2,6 +2,10 @@ import type { ParcelCarrierCode } from "@cubby/schemas/parcel";
 import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+} from "@cubby/schemas/values/filter";
+import {
   GENERIC_SENDER_ADDRESSES,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
@@ -217,6 +221,61 @@ export const shipmentSellerIdSql = sql`CASE
   WHEN NOT (${SHIPMENT_SELLER_DIRTY_SQL}) THEN ${outer(shipment.resolvedSellerVendorId)}
   ELSE (${liveShipmentSellerIdSql})
 END`;
+
+export { SHIPMENT_MULTIPLE_MERCHANTS_KEY, SHIPMENT_MULTIPLE_MERCHANTS_LABEL };
+
+/**
+ * Distinct live merchant Vendors associated with a Shipment across both direct
+ * seller evidence (direct Purchase link or unlinked incoming capture) and
+ * item-level Purchase links (`ShipmentItem -> Expense -> Purchase`).
+ */
+const shipmentMerchantEvidenceSql = sql`
+  SELECT DISTINCT v.id, v.shortcode, v.name
+  FROM (
+    SELECT (${shipmentSellerIdSql}) AS vendor_id
+    UNION ALL
+    SELECT p2."vendorId" AS vendor_id
+    FROM "ShipmentItem" si
+    JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
+    JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
+    WHERE si."shipmentId" = ${outer(shipment.id)}
+      AND p2."vendorId" IS NOT NULL
+  ) ev
+  JOIN "Vendor" v ON v.id = ev.vendor_id AND ${notDeleted("v")}
+`;
+
+/**
+ * Additive merchant grouping key for a Shipment:
+ * - single live merchant -> that Vendor's shortcode
+ * - multiple distinct live merchants -> {@link SHIPMENT_MULTIPLE_MERCHANTS_KEY}
+ * - no resolved merchant -> NULL (unresolved)
+ */
+export const shipmentMerchantGroupKeySql = sql<string | null>`(
+  SELECT CASE
+    WHEN count(*) = 1 THEN min(m.shortcode)
+    WHEN count(*) > 1 THEN ${SHIPMENT_MULTIPLE_MERCHANTS_KEY}::text
+    ELSE NULL::text
+  END
+  FROM (${shipmentMerchantEvidenceSql}) m
+)`;
+
+/** Distinct count of live merchant Vendors associated with a Shipment. */
+export const shipmentMerchantCountSql = sql<number>`(
+  SELECT count(*)::int
+  FROM (${shipmentMerchantEvidenceSql}) m
+)`;
+
+/**
+ * Nullable single-merchant Vendor UUID across direct and item Purchase evidence.
+ * Returns the live Vendor ID only when a Shipment resolves to exactly one merchant.
+ */
+export const shipmentSingleMerchantIdSql = sql<string | null>`(
+  SELECT CASE
+    WHEN count(*) = 1 THEN (array_agg(m.id))[1]
+    ELSE NULL::uuid
+  END
+  FROM (${shipmentMerchantEvidenceSql}) m
+)`;
 
 /**
  * Recompute and materialize `Shipment.resolvedSellerVendorId` for the given

@@ -15,6 +15,7 @@ import {
   count,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -88,6 +89,10 @@ export async function requireHealthAccess(
 ) {
   const owner = await currentMemberLedgerParty(db, actor);
   if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
+  assertHealthReader(actor);
+}
+
+function assertHealthReader(actor: ActorContext) {
   if (direct(actor)) return;
   if (
     (actor.channel === "mcp" || actor.channel === "api") &&
@@ -117,10 +122,10 @@ export async function archiveMember(
         ),
       );
     if (!target) denied();
-    await requireHealthAccess(db, actor, target.id, "read");
+    assertHealthReader(actor);
     return { id: target.id, shortcode: member, owner: false };
   }
-  await requireHealthAccess(db, actor, owner.id, "read");
+  assertHealthReader(actor);
   return { id: owner.id, shortcode: owner.shortcode, owner: true };
 }
 
@@ -1145,6 +1150,92 @@ export async function browseHealth(
     })),
   };
 }
+
+/**
+ * Browse health readings whose `[start, end)` interval overlaps `[from, before)`.
+ * Matches sleep wake-window aggregation semantics: positive-duration intervals
+ * with `end > from` and `start < before`, optionally scoped to specific stage
+ * labels. Keeps `browseHealth` start-bounded semantics untouched for other callers.
+ */
+export async function browseOverlappingHealth(
+  db: Database,
+  id: LedgerPartyId,
+  input: {
+    type: string;
+    from?: string;
+    before?: string;
+    labels?: readonly string[];
+    limit: number;
+    cursor?: string;
+  },
+) {
+  const fromDate = input.from ? new Date(input.from) : undefined;
+  const beforeDate = input.before ? new Date(input.before) : undefined;
+  if (fromDate && beforeDate && fromDate >= beforeDate) {
+    return { nextCursor: null, samples: [] };
+  }
+  const labels = input.labels?.length ? [...new Set(input.labels)] : undefined;
+  const [date, uuid] = input.cursor?.split("/") ?? [];
+  const cursor = date && uuid ? { start: date, uuid } : undefined;
+  const useGistRange = Boolean(fromDate && beforeDate && labels);
+  const rows = await getDb(db)
+    .select({
+      uuid: reading.uuid,
+      start: reading.start,
+      end: reading.end,
+      source: origin.source,
+      label: reading.label,
+      value: reading.value,
+      unit: origin.unit,
+      parts: reading.parts,
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .where(
+      and(
+        inStream(db, id, input.type),
+        isNotNull(reading.start),
+        isNotNull(reading.end),
+        lt(reading.start, reading.end),
+        fromDate ? gt(reading.end, fromDate) : undefined,
+        beforeDate ? lt(reading.start, beforeDate) : undefined,
+        labels
+          ? and(isNotNull(reading.label), inArray(reading.label, labels))
+          : undefined,
+        useGistRange
+          ? and(
+              lte(reading.start, reading.end),
+              sql`tsrange(${reading.start}, ${reading.end}, '[]') && tsrange((${fromDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), (${beforeDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), '[)')`,
+            )
+          : undefined,
+        cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
+        cursor
+          ? or(
+              lt(reading.start, new Date(cursor.start)),
+              and(
+                eq(reading.start, new Date(cursor.start)),
+                lt(reading.uuid, cursor.uuid),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(reading.start), desc(reading.uuid))
+    .limit(input.limit + 1);
+  const last = rows[input.limit - 1];
+  return {
+    nextCursor:
+      rows.length > input.limit && last?.start
+        ? `${last.start.toISOString()}/${last.uuid}`
+        : null,
+    samples: rows.slice(0, input.limit).map((row) => ({
+      ...row,
+      start: row.start!.toISOString(),
+      end: row.end!.toISOString(),
+      source: row.source,
+    })),
+  };
+}
 export async function healthDetail(
   db: Database,
   id: LedgerPartyId,
@@ -1309,13 +1400,18 @@ export async function readDailyHealthQuantity(
   type: string,
   dateFrom: string,
   dateTo: string,
+  resolveStream: (
+    load: () => ReturnType<typeof lookupStreamRollupState>,
+  ) => ReturnType<typeof lookupStreamRollupState> = (load) => load(),
 ) {
   const name = type.startsWith(QUANTITY_PREFIX)
     ? type.slice(QUANTITY_PREFIX.length)
     : type;
   const sum = cumulative.test(name);
   const normalizer = quantityNormalizer(name);
-  const found = await lookupStreamRollupState(db, memberId, type);
+  const found = await resolveStream(() =>
+    lookupStreamRollupState(db, memberId, type),
+  );
   if (!found)
     return { byDay: new Map<string, number>(), unit: null, cumulative: sum };
 

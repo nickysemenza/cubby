@@ -51,6 +51,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "$";
     case "count":
       return "count";
+    case "days":
+      return "days";
     case "hours":
       return "h";
     case "minutes":
@@ -100,6 +102,8 @@ export function formatPlotValue(
       return compact
         ? `${fmtNum(value, 0)} steps`
         : `${formatCount(Math.round(value))} steps`;
+    case "days":
+      return `${fmtNum(value, 1)} ${value === 1 ? "day" : "days"}`;
     case "hours":
       return formatHoursMinutes(value);
     case "minutes":
@@ -131,6 +135,8 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
       return formatCompactCurrency(value / 100);
     case "usd":
       return formatCompactCurrency(value);
+    case "days":
+      return `${fmtNum(value, 1)}d`;
     case "hours":
       return Number.isInteger(value)
         ? `${fmtNum(value, 0)}h`
@@ -252,7 +258,7 @@ export function downloadPlotCsv(
 }
 
 /** URL search token for "All time" presets across analytics hubs. */
-export const ALL_TIME_SEARCH_VALUE = "all";
+export { ALL_TIME_SEARCH_VALUE } from "./plot-window";
 /** Lookback days for "All time" queries (~20 years; stays within 240 monthly buckets). */
 export const ALL_TIME_LOOKBACK_DAYS = 7270;
 

@@ -129,6 +129,8 @@ type DerivedPart =
       readonly direction?: "asc" | "desc";
       /** A selective predicate for supported selections; otherwise use the scalar. */
       readonly match?: (selection: DerivedSelection) => SQL | undefined;
+      /** Non-record sentinel group keys and display labels preserved by projectedRecord grouping. */
+      readonly groupSentinels?: Readonly<Record<string, string>>;
     };
 
 /**
@@ -506,6 +508,26 @@ export const derivedValueMatch = (
   return parts.length === 1 && part && !(part instanceof SQL)
     ? part.match?.(selection)
     : undefined;
+};
+
+/** Non-record sentinel group keys and labels declared on a derived value. */
+const derivedGroupSentinels = (
+  entity: Entity,
+  derived: AnyDerivedSql,
+  key: string,
+  context: ListContext,
+): readonly (readonly [string, string])[] => {
+  const parts = derivedValueParts(entity, derived, key, context);
+  const [part] = parts;
+  if (
+    parts.length !== 1 ||
+    !part ||
+    part instanceof SQL ||
+    !part.groupSentinels
+  ) {
+    return [];
+  }
+  return Object.entries(part.groupSentinels);
 };
 
 /** A derived value field's single SQL expression in `context`. */
@@ -1223,6 +1245,12 @@ function projectedRecordGroupSql({
   if (target.dbTable === null) throw new Error(`${value.target} has no table`);
   const targetTable = target.dbTable;
   const reference = derivedValueSql(entity, derived, value.field, context);
+  const sentinels = derivedGroupSentinels(
+    entity,
+    derived,
+    value.field,
+    context,
+  );
   const leaf = sql`list_projected_record`;
   const leafId = sql`${leaf}."id"`;
   const id =
@@ -1233,14 +1261,34 @@ function projectedRecordGroupSql({
     level === undefined
       ? sql`${leaf}.${sql.identifier(column)}`
       : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
-  const select = (expression: SQL) => sql`(SELECT ${expression}
+  const select = (
+    expression: SQL,
+    matchValue: SQL = reference,
+  ) => sql`(SELECT ${expression}
           FROM ${sql.identifier(targetTable)} ${leaf}
-          WHERE ${leaf}.${sql.identifier(value.referenceColumn ?? "id")} = ${reference}
+          WHERE ${leaf}.${sql.identifier(value.referenceColumn ?? "id")} = ${matchValue}
           ${target.softDelete ? sql`AND ${notDeleted("list_projected_record")}` : sql``})`;
+  const withSentinels = (
+    expression: SQL,
+    project: (entry: readonly [string, string]) => string,
+  ): SQL => {
+    if (sentinels.length === 0) return select(expression);
+    const refValue = sql`__projected_ref.v`;
+    return sql`(SELECT CASE ${sql.join(
+      sentinels.map(
+        (entry) =>
+          sql`WHEN (${refValue})::text = ${entry[0]} THEN ${project(entry)}::text`,
+      ),
+      sql` `,
+    )} ELSE ${select(expression, refValue)} END FROM LATERAL (SELECT (${reference}) AS v) __projected_ref)`;
+  };
   return {
     choice,
-    key: select(at("shortcode")),
-    label: select(recordLabel(id, at)),
+    key: withSentinels(at("shortcode"), ([sentinelKey]) => sentinelKey),
+    label: withSentinels(
+      recordLabel(id, at),
+      ([, sentinelLabel]) => sentinelLabel,
+    ),
     order: ["label", "key"],
     subtree:
       level === undefined

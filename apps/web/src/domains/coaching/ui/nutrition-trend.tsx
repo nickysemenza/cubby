@@ -6,12 +6,17 @@ import {
   type DayOfWeek,
 } from "@cubby/schemas/coaching";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type { PlotSeriesRequest } from "@cubby/schemas/plot";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { AnalyticsRangeControls } from "~/domains/plot/ui/analytics-chrome";
+import {
+  AnalyticsRangeControls,
+  AnalyticsToolbar,
+} from "~/domains/plot/ui/analytics-chrome";
+import { buildExploreSearch } from "~/domains/plot/ui/plot-format";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
@@ -739,15 +744,32 @@ export function NutritionTrend({
     selectedMember;
   const members = healthStatus.data?.members ?? [];
 
+  const exploreMember = selectedMember ?? activeMemberId;
+  const exploreSearch = useMemo(() => {
+    const filters = exploreMember ? { member: exploreMember } : undefined;
+    const series: PlotSeriesRequest[] = [
+      { metric: "coaching.trend_weight", filters },
+      { metric: "coaching.expenditure", filters },
+      { metric: "coaching.intake", filters },
+    ];
+    return buildExploreSearch({
+      from: analyticsWindow.storedFrom,
+      to: analyticsWindow.isAllTime ? undefined : analyticsWindow.dateTo,
+      granularity: analyticsWindow.granularity,
+      layout: "lanes",
+      series,
+    });
+  }, [
+    analyticsWindow.dateTo,
+    analyticsWindow.granularity,
+    analyticsWindow.isAllTime,
+    analyticsWindow.storedFrom,
+    exploreMember,
+  ]);
+
   return (
     <Stack gap="md">
-      <Row
-        justify="between"
-        align="center"
-        gap="sm"
-        wrap
-        className="border-b border-border pb-3"
-      >
+      <AnalyticsToolbar exploreSearch={exploreSearch}>
         {!hideMemberPicker ||
         (overviewQuery.data && !overviewQuery.data.member.isOwner) ? (
           <Row as="fieldset" align="center" gap="xs" wrap aria-label="Member">
@@ -782,13 +804,11 @@ export function NutritionTrend({
           </Row>
         ) : null}
 
-        <Row align="center" gap="sm" wrap>
-          <AnalyticsRangeControls
-            analyticsWindow={analyticsWindow}
-            label="Trend window"
-          />
-        </Row>
-      </Row>
+        <AnalyticsRangeControls
+          analyticsWindow={analyticsWindow}
+          label="Trend window"
+        />
+      </AnalyticsToolbar>
 
       {overviewQuery.isError ? (
         <ErrorDisplay

@@ -24,6 +24,11 @@ export const CURRENT_MEMBER_FILTER = "@me" as const;
 export const OWNER_FILTER_HOUSEHOLD = "@household" as const;
 export const OWNER_FILTER_UNKNOWN = "@unknown" as const;
 
+/** Shipment merchant group state when a shipment spans multiple live merchants. */
+export const SHIPMENT_MULTIPLE_MERCHANTS_KEY =
+  "__multiple_merchants__" as const;
+export const SHIPMENT_MULTIPLE_MERCHANTS_LABEL = "Multiple merchants" as const;
+
 /**
  * The household's current day, as a date range bound (#2415). `@today`,
  * `@today-30d`, and `@today+7d` are values like `@me`: saved views, URLs,

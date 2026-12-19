@@ -8,8 +8,8 @@ import { formatCount } from "~/lib/number-format";
 
 export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
-/** Suffixes PlotCanvas appends to derived ECharts series (compare, trend). */
-const AUX_SERIES_SUFFIX = /__(?:compare|trend)$/;
+/** Suffixes PlotCanvas appends to derived ECharts series (compare, trend, gap bridge). */
+const AUX_SERIES_SUFFIX = /__(?:compare|trend|gap_bridge)$/;
 /** The dashed tail `splitPartialLineSeries` draws into a partial bucket. */
 const PARTIAL_SUFFIX = /:partial$/;
 /** Synthetic overlay series drawn on breakdown charts. */
@@ -51,48 +51,94 @@ export function splitRollupSeries(series: readonly PlotSeriesOut[]): {
   const plotted: PlotSeriesOut[] = [];
   const rollups: PlotSeriesOut[] = [];
   for (const s of series) {
-    if (s.role === "rollup") rollups.push(s);
-    else plotted.push(s);
+    if (s.role !== "rollup") plotted.push(s);
+    else if (!s.path?.length) rollups.push(s);
   }
   return { plotted, rollups };
 }
 
+/** True when any drawn series contains negative values/totals (or active negated keys). */
+export function hasSignedValues(
+  series: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
+): boolean {
+  return series.some((s) => {
+    if (s.role === "rollup") return false;
+    const isNegated =
+      s.breakdownKey !== null && Boolean(negativeKeys?.has(s.breakdownKey));
+    if (isNegated) {
+      return (
+        (s.total !== null &&
+          s.total !== undefined &&
+          Number.isFinite(s.total) &&
+          s.total !== 0) ||
+        s.values.some(
+          (v) => v !== null && v !== undefined && Number.isFinite(v) && v !== 0,
+        )
+      );
+    }
+    return (
+      (s.total !== null &&
+        s.total !== undefined &&
+        Number.isFinite(s.total) &&
+        s.total < 0) ||
+      s.values.some(
+        (v) => v !== null && v !== undefined && Number.isFinite(v) && v < 0,
+      )
+    );
+  });
+}
+
 /**
  * Donut slices and 100% share bars only mean something when siblings add up
- * to a whole: one request, one unit, and every series flagged `additive`.
+ * to a nonnegative whole: one request, one unit, every series flagged
+ * `additive`, and no negative / negated contributions.
  */
-export function canUseShareLayout(series: readonly PlotSeriesOut[]): boolean {
+export function canUseShareLayout(
+  series: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
+): boolean {
   const drawn = series.filter((s) => s.role !== "rollup");
   if (drawn.length === 0) return false;
   const units = new Set(drawn.map((s) => s.unit));
   const requests = new Set(drawn.map((s) => s.requestId));
   return (
-    units.size === 1 && requests.size === 1 && drawn.every((s) => s.additive)
+    units.size === 1 &&
+    requests.size === 1 &&
+    drawn.every((s) => s.additive) &&
+    !hasSignedValues(drawn, negativeKeys)
   );
 }
 
 /** Why Donut / % share is unavailable, phrased for a disabled control. */
 export function shareLayoutUnavailableReason(
   series: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
 ): string | null {
-  if (canUseShareLayout(series)) return null;
+  if (canUseShareLayout(series, negativeKeys)) return null;
   const drawn = series.filter((s) => s.role !== "rollup");
   if (drawn.length === 0) return "Nothing to divide into shares";
   if (new Set(drawn.map((s) => s.unit)).size > 1)
     return "Shares need one unit across all series";
   if (new Set(drawn.map((s) => s.requestId)).size > 1)
     return "Shares need a single measure split into parts";
-  return "These values do not add up to a whole (averages or percentiles)";
+  if (!drawn.every((s) => s.additive))
+    return "These values do not add up to a whole (averages or percentiles)";
+  if (hasSignedValues(drawn, negativeKeys))
+    return "Shares require nonnegative values (credits or negative amounts present)";
+  return "Shares are unavailable for these series";
 }
 
 /**
- * Pick the layout PlotCanvas actually draws. Never stacks unlike units or
- * independent requests on one axis, and never draws non-additive siblings as
- * a donut or stacked whole.
+ * Pick the layout PlotCanvas actually draws. Never draws dual axes for unlike
+ * units (routes them to synced lanes unless explicit normalization or scatter
+ * is requested), never stacks unlike units or independent requests on one axis,
+ * and never draws non-additive or signed siblings as a donut or share whole.
  */
 export function resolveEffectiveLayout(
   requested: PlotLayoutMode,
   series: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
 ): EffectivePlotLayout {
   const drawn = series.filter((s) => s.role !== "rollup");
   if (drawn.length === 0) {
@@ -109,7 +155,7 @@ export function resolveEffectiveLayout(
       return additive ? "breakdown" : "overlay";
     }
     if (
-      units.size > 2 ||
+      units.size > 1 ||
       drawn.length >= 3 ||
       (hasBreakdown && !singleBreakdown)
     ) {
@@ -119,7 +165,7 @@ export function resolveEffectiveLayout(
   }
 
   if (requested === "donut") {
-    if (canUseShareLayout(drawn)) return "donut";
+    if (canUseShareLayout(drawn, negativeKeys)) return "donut";
     if (!singleBreakdown) return "lanes";
     return additive ? "breakdown" : "overlay";
   }
@@ -129,7 +175,7 @@ export function resolveEffectiveLayout(
     if (drawn.length > 1 && !additive) return "overlay";
     return "breakdown";
   }
-  if (requested === "overlay" && units.size > 2) return "lanes";
+  if (requested === "overlay" && units.size > 1) return "lanes";
   if (requested === "scatter" && drawn.length < 2) return "overlay";
   return requested;
 }
@@ -163,38 +209,6 @@ export function usesScaledYAxis(unit: PlotSeriesOut["unit"]): boolean {
   return (
     unit === "pounds" || unit === "kilograms" || unit === "bpm" || unit === "ms"
   );
-}
-
-export function pearsonCorrelation(
-  xs: readonly (number | null)[],
-  ys: readonly (number | null)[],
-): number | null {
-  const pairs: Array<[number, number]> = [];
-  const len = Math.min(xs.length, ys.length);
-  for (let i = 0; i < len; i++) {
-    const x = xs[i];
-    const y = ys[i];
-    if (x !== null && x !== undefined && y !== null && y !== undefined) {
-      pairs.push([x, y]);
-    }
-  }
-  if (pairs.length < 3) return null;
-  const n = pairs.length;
-  const meanX = pairs.reduce((sum, p) => sum + p[0], 0) / n;
-  const meanY = pairs.reduce((sum, p) => sum + p[1], 0) / n;
-  let num = 0;
-  let denX = 0;
-  let denY = 0;
-  for (const [x, y] of pairs) {
-    const dx = x - meanX;
-    const dy = y - meanY;
-    num += dx * dy;
-    denX += dx * dx;
-    denY += dy * dy;
-  }
-  const den = Math.sqrt(denX * denY);
-  if (den === 0) return null;
-  return num / den;
 }
 
 function sumCompareValues(
@@ -242,15 +256,19 @@ export function resolveBreakdownTotals(input: {
     s.breakdownKey !== null && negativeKeys.has(s.breakdownKey);
 
   let compareTotal: (number | null)[] | null = null;
-  if (rollup?.compareValues?.length === bucketCount) {
+  const included = plotted.filter((s) => !isNegated(s));
+  if (
+    rollup?.compareValues?.length === bucketCount &&
+    negativeKeys.size === 0 &&
+    !input.hideRemainder
+  ) {
     compareTotal = [...rollup.compareValues];
   } else if (
     !input.hideRemainder &&
     data.compare !== "none" &&
-    plotted.length > 0 &&
-    plotted.every((s) => s.compareValues?.length === bucketCount)
+    included.some((s) => s.compareValues?.length === bucketCount)
   ) {
-    compareTotal = sumCompareValues(plotted, bucketCount);
+    compareTotal = sumCompareValues(included, bucketCount);
   }
 
   const diverges =
@@ -276,15 +294,17 @@ export function resolveBreakdownTotals(input: {
   return { compareTotal, netTotal };
 }
 
-/** Donut slices draw positive totals only; negatives are footnoted. */
+/** Donut slices draw positive totals only; negatives (and `negativeKeys`) are footnoted/excluded. */
 export function summarizeDonut(
   layout: EffectivePlotLayout,
   plotted: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
 ): { positiveCount: number; omittedNegativeSum: number } {
   if (layout !== "donut") return { positiveCount: 0, omittedNegativeSum: 0 };
   let positiveCount = 0;
   let omittedNegativeSum = 0;
   for (const s of plotted) {
+    if (s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)) continue;
     const total = s.total ?? 0;
     if (total > 0) positiveCount += 1;
     else if (total < 0) omittedNegativeSum += total;
@@ -350,20 +370,29 @@ export function rollupForPlotted(
 
 /**
  * ChartCard's total line: the server rollup when present, else the sum of
- * additive summed siblings; null when a sum would be meaningless.
+ * additive summed siblings (excluding `negativeKeys`); null when a sum would
+ * be meaningless.
  */
 export function resolveCardTotal(
   rollup: PlotSeriesOut | null,
   plotted: readonly PlotSeriesOut[],
   singleUnit: boolean,
+  negativeKeys?: ReadonlySet<string>,
 ): number | null {
-  if (rollup?.total !== null && rollup?.total !== undefined) {
+  const hasNegated = (negativeKeys?.size ?? 0) > 0;
+  if (!hasNegated && rollup?.total !== null && rollup?.total !== undefined) {
     return rollup.total;
   }
+  const included = hasNegated
+    ? plotted.filter(
+        (s) => !(s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)),
+      )
+    : plotted;
   const summable =
     singleUnit &&
-    plotted.length > 0 &&
-    plotted.every((s) => s.additive) &&
-    plotted[0]?.aggregation === "sum";
-  return summable ? plotted.reduce((sum, s) => sum + (s.total ?? 0), 0) : null;
+    included.length > 0 &&
+    included.every((s) => s.additive) &&
+    (included[0]?.aggregation === "sum" ||
+      (hasNegated && included[0]?.aggregation === "avg"));
+  return summable ? included.reduce((sum, s) => sum + (s.total ?? 0), 0) : null;
 }

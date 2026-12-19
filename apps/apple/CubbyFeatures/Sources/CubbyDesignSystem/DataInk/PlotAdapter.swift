@@ -66,13 +66,15 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
     /// Where a value draws: a below-zero lane mirrors under the zero line.
     package nonisolated func plotted(_ value: Double) -> Double { belowZero ? -abs(value) : value }
 
-    /// The window's figure: the total of an additive series, else the mean of observed buckets.
+    /// Percentiles require a pooled provider value. Bucket percentiles cannot be averaged.
     package nonisolated var figure: Double? {
-        total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
+        if aggregation == .p50 || aggregation == .p90 { return total }
+        return total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
     }
 
     /// The comparison period's figure on the same rule, when there is one.
     package nonisolated var compareFigure: Double? {
+        if aggregation == .p50 || aggregation == .p90 { return compareTotal }
         guard let comparePoints else { return nil }
         return compareTotal
             ?? (sums ? comparePoints.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(comparePoints))
@@ -277,6 +279,7 @@ nonisolated package enum PlotAdapter {
                 : ValueFormat.currency(value)
         case .count: return ValueFormat.count(value.rounded())
         case .steps: return "\(ValueFormat.count(value.rounded())) steps"
+        case .days: return value == 1 ? "1 day" : "\(ValueFormat.count(value, maxFractionDigits: 1)) days"
         case .hours: return hoursMinutes(value)
         case .minutes: return abs(value) >= 60 ? hoursMinutes(value / 60) : "\(ValueFormat.count(value))m"
         case .kcal: return "\(ValueFormat.count(value.rounded())) kcal"

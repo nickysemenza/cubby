@@ -599,9 +599,87 @@ function CashFlowProjection({
     firstMonth && lastMonth
       ? `${monthLabel(firstMonth.month)} – ${monthLabel(lastMonth.month)}`
       : undefined;
+  const peakMonth = data.months.reduce(
+    (max, month) => (!max || month.outflow > max.outflow ? month : max),
+    data.months[0],
+  );
+  const scenarioDelta =
+    data.totals.horizonOutflow - data.totals.currentPlanOutflow;
 
   return (
     <Stack gap="sm">
+      <div className="space-y-1.5 border-b border-border pb-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold tracking-[-0.02em] text-foreground-strong">
+            {peakMonth
+              ? `${money(data.totals.horizonOutflow)} projected outflow over ${countLabel(data.months.length, "month")}, peaking in ${monthLabel(peakMonth.month)} at ${money(peakMonth.outflow)}`
+              : "No upcoming cash flow projected"}
+          </h2>
+          {horizonRange ? (
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {horizonRange}
+            </span>
+          ) : null}
+        </div>
+        <p className="my-0 text-xs text-muted-foreground">
+          Baseline {money(data.totals.baselineMonthly)}/mo from{" "}
+          {formatHumanDateRange(
+            data.baselineWindow.from,
+            data.baselineWindow.to,
+          )}
+          {" · "}
+          {data.estimateCoverage.projectsCovered} of{" "}
+          {data.estimateCoverage.projectsInScope} eligible projects estimated
+          {data.history.incompleteMonths > 0
+            ? ` · ${countLabel(data.history.incompleteMonths, "incomplete historical month")}`
+            : ""}
+          {scenarioCount > 0 && scenarioDelta !== 0
+            ? ` · scenarios shift outflow by ${scenarioDelta > 0 ? "+" : "−"}${money(Math.abs(scenarioDelta))}`
+            : ""}
+        </p>
+        <Disclosure summary="How calculated" className="text-xs">
+          <dl className="grid gap-1.5 pt-1 text-xs text-muted-foreground sm:grid-cols-[auto_1fr] sm:gap-x-4">
+            <dt className="font-medium text-foreground">Formula</dt>
+            <dd>
+              Forecast outflow = regular baseline + irregular baseline +
+              scheduled project envelopes + committed future expenses + scenario
+              outflows − committed credits. Modeled net = scenario inflow −
+              forecast outflow.
+            </dd>
+            <dt className="font-medium text-foreground">
+              Date basis &amp; units
+            </dt>
+            <dd>
+              Calendar months in household USD. Baseline averages the trailing
+              12 complete months (
+              {formatHumanDateRange(
+                data.baselineWindow.from,
+                data.baselineWindow.to,
+              )}
+              ); commitments follow their recorded or what-if date.
+            </dd>
+            <dt className="font-medium text-foreground">
+              Exclusions &amp; coverage
+            </dt>
+            <dd>
+              {countLabel(data.estimateCoverage.excludedProjects, "project")}{" "}
+              excluded by status or the not-started filter. Parent project
+              estimates cover sub-projects unless marked extra. Unpriced
+              expenses contribute $0 and mark their month incomplete; import
+              completeness is unknown.
+              {data.totals.upperEstimateExtra > 0
+                ? ` Upper project estimates add up to ${money(data.totals.upperEstimateExtra)} across all projects.`
+                : ""}
+            </dd>
+            <dt className="font-medium text-foreground">Scenarios</dt>
+            <dd>
+              What-if scenarios and commitment moves live in this page&apos;s
+              URL only and are never saved to the household ledger.
+            </dd>
+          </dl>
+        </Disclosure>
+      </div>
+
       <KeyNumbers
         layout="strip"
         label="Cash flow totals"
@@ -660,18 +738,6 @@ function CashFlowProjection({
           },
         ]}
       />
-
-      <Description className="my-0">
-        Project estimates cover {data.estimateCoverage.projectsCovered} of{" "}
-        {data.estimateCoverage.projectsInScope} eligible projects.{" "}
-        {countLabel(data.estimateCoverage.excludedProjects, "project")} excluded
-        by status or the not-started filter. A counted parent estimate covers
-        its sub-projects unless one is marked extra. Remaining scheduled costs
-        and commitments are included once.
-        {data.totals.upperEstimateExtra > 0
-          ? ` Across all projects, including unscheduled work and later months, upper estimates add up to ${money(data.totals.upperEstimateExtra)} in additional costs.`
-          : null}
-      </Description>
 
       <IndexedSections
         groups={cashFlowGroups({
@@ -751,21 +817,42 @@ function ScenarioComparison({
             id: "change",
             header: "Outflow change",
             headClassName: numeric,
-            cellClassName: numeric,
-            cell: (row) => money(row.outflow - row.currentPlanOutflow),
+            cellProps: (row) => {
+              const delta = row.outflow - row.currentPlanOutflow;
+              return {
+                className:
+                  delta > 0
+                    ? `${numeric} font-mono text-destructive`
+                    : delta < 0
+                      ? `${numeric} font-mono text-positive`
+                      : `${numeric} font-mono text-muted-foreground`,
+              };
+            },
+            cell: (row) => {
+              const delta = row.outflow - row.currentPlanOutflow;
+              if (Math.round(delta * 100) === 0) return money(0);
+              return `${delta > 0 ? "+" : "−"}${money(Math.abs(delta))}`;
+            },
           },
           {
             id: "inflow",
             header: "Scenario inflow",
             headClassName: numeric,
-            cellClassName: numeric,
+            cellClassName: `${numeric} font-mono text-positive`,
             cell: (row) => money(row.scenarioInflow),
           },
           {
             id: "net",
             header: "Modeled net",
             headClassName: numeric,
-            cellClassName: numeric,
+            cellProps: (row) => ({
+              className:
+                row.net > 0
+                  ? `${numeric} font-mono font-medium text-positive`
+                  : row.net < 0
+                    ? `${numeric} font-mono font-medium text-destructive`
+                    : `${numeric} font-mono`,
+            }),
             cell: (row) => money(row.net),
           },
         ]}

@@ -56,6 +56,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   browseHealth,
+  browseOverlappingHealth,
   connectHealth,
   disconnectHealth,
   getHealthWeights,
@@ -779,6 +780,157 @@ describe("Health archive", () => {
     expect(
       (await browseHealth(ctx.db, owner.id, { type, limit: 1 })).nextCursor,
     ).toBeNull();
+  });
+  it("browses overlapping intervals without changing start-bounded browseHealth semantics", async () => {
+    const { phone, owner } = await setup();
+    const sleepType = "HKCategoryTypeIdentifierSleepAnalysis";
+    const generation = randomUUID();
+    await connectHealth(phone, { types: [sleepType], generation });
+    const straddleStart = randomUUID();
+    const insideRem = randomUUID();
+    const insideAwake = randomUUID();
+    const touchingBefore = randomUUID();
+    const touchingAfter = randomUUID();
+    const straddleEnd = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: sleepType,
+      complete: true,
+      deleted: [],
+      samples: [
+        // 17:45 -> 18:15 PDT on 2030-03-14 (straddles 18:00 start bound)
+        {
+          uuid: straddleStart,
+          start: "2030-03-15T00:45:00.000Z",
+          end: "2030-03-15T01:15:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "asleepCore",
+        },
+        // Inside window
+        {
+          uuid: insideRem,
+          start: "2030-03-15T05:00:00.000Z",
+          end: "2030-03-15T06:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "asleepREM",
+        },
+        // Awake inside window
+        {
+          uuid: insideAwake,
+          start: "2030-03-15T06:00:00.000Z",
+          end: "2030-03-15T06:15:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "awake",
+        },
+        // Ends at exact start bound -> 0 overlap
+        {
+          uuid: touchingBefore,
+          start: "2030-03-15T00:00:00.000Z",
+          end: "2030-03-15T01:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "asleepCore",
+        },
+        // Starts at exact end bound -> 0 overlap
+        {
+          uuid: touchingAfter,
+          start: "2030-03-16T01:00:00.000Z",
+          end: "2030-03-16T02:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "asleepCore",
+        },
+        // 17:45 -> 18:15 PDT on 2030-03-15 (straddles 18:00 end bound)
+        {
+          uuid: straddleEnd,
+          start: "2030-03-16T00:45:00.000Z",
+          end: "2030-03-16T01:15:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          detail: "{}",
+          parts: 0,
+          label: "asleepDeep",
+        },
+      ],
+    });
+
+    const from = "2030-03-15T01:00:00.000Z";
+    const before = "2030-03-16T01:00:00.000Z";
+
+    // Existing browseHealth remains strictly start-bounded: omits straddleStart.
+    const startBounded = await browseHealth(ctx.db, owner.id, {
+      type: sleepType,
+      from,
+      before,
+      limit: 20,
+    });
+    expect(startBounded.samples.map((s) => s.uuid)).not.toContain(
+      straddleStart,
+    );
+
+    // browseOverlappingHealth includes both straddling intervals and excludes touching bounds.
+    const asleepPage = await browseOverlappingHealth(ctx.db, owner.id, {
+      type: sleepType,
+      from,
+      before,
+      labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+      limit: 20,
+    });
+    expect(asleepPage.samples.map((s) => s.uuid)).toEqual([
+      straddleEnd,
+      insideRem,
+      straddleStart,
+    ]);
+    expect(asleepPage.nextCursor).toBeNull();
+
+    // Cursor pagination works over overlapping results.
+    const paged1 = await browseOverlappingHealth(ctx.db, owner.id, {
+      type: sleepType,
+      from,
+      before,
+      labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+      limit: 2,
+    });
+    expect(paged1.samples.map((s) => s.uuid)).toEqual([straddleEnd, insideRem]);
+    expect(paged1.nextCursor).toBeTruthy();
+    const paged2 = await browseOverlappingHealth(ctx.db, owner.id, {
+      type: sleepType,
+      from,
+      before,
+      labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+      limit: 2,
+      cursor: paged1.nextCursor ?? undefined,
+    });
+    expect(paged2.samples.map((s) => s.uuid)).toEqual([straddleStart]);
+    expect(paged2.nextCursor).toBeNull();
+
+    // Empty/inverted range returns empty immediately.
+    const inverted = await browseOverlappingHealth(ctx.db, owner.id, {
+      type: sleepType,
+      from: before,
+      before: from,
+      limit: 10,
+    });
+    expect(inverted).toEqual({ nextCursor: null, samples: [] });
   });
   it("rejects stale consent, missing devices, unselected types and delegated Pi runs while admitting member MCP sessions", async () => {
     const { phone, owner, batch } = await setup();

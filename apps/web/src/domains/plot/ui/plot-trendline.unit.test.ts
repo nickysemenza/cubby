@@ -3,7 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildTrendlineSeries,
   computeLinearTrend,
+  computeLinearTrendDetailed,
   computeRollingAverage,
+  computeRollingAverageDetailed,
   rollingWindowForGranularity,
 } from "./plot-trendline";
 
@@ -44,5 +46,35 @@ describe("plot-trendline", () => {
     expect(rollingWindowForGranularity("day", 14).label).toBe("7d avg");
     expect(rollingWindowForGranularity("week", 26).label).toBe("4w avg");
     expect(rollingWindowForGranularity("month", 12).label).toBe("3m avg");
+  });
+
+  it("requires a current observation, discloses window coverage, and splits at long gaps", () => {
+    const values = [10, 20, null, null, null, 40, 50];
+    const detailed = computeRollingAverageDetailed(values, 5, 2, {
+      requireCurrent: true,
+      maxGapRun: 2,
+    });
+    expect(detailed.values[0]).toBeNull();
+    expect(detailed.values[1]).toBe(15);
+    expect(detailed.sampleCounts[1]).toBe(2);
+    // Missing current observations emit null instead of trailing phantom values.
+    expect(detailed.values[2]).toBeNull();
+    expect(detailed.values[3]).toBeNull();
+    expect(detailed.values[4]).toBeNull();
+    // After a 3-bucket gap, index 5 only sees [40] (split at gap), so null until index 6.
+    expect(detailed.values[5]).toBeNull();
+    expect(detailed.sampleCounts[5]).toBe(1);
+    expect(detailed.values[6]).toBe(45);
+    expect(detailed.sampleCounts[6]).toBe(2);
+  });
+
+  it("computes time-trend slope and R² and suppresses constant inputs", () => {
+    const linear = computeLinearTrendDetailed([10, 12, 14, 16]);
+    expect(linear).not.toBeNull();
+    expect(linear?.slopePerBucket).toBeCloseTo(2, 6);
+    expect(linear?.rSquared).toBeCloseTo(1, 6);
+    expect(linear?.sampleCount).toBe(4);
+
+    expect(computeLinearTrendDetailed([5, 5, 5, 5])).toBeNull();
   });
 });

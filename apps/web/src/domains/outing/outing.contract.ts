@@ -58,7 +58,7 @@ export const outingContract = defineContract(
       }),
       invalidates: ["outing"],
       description:
-        "Create or update a member's attendance, tier, rating, review, site publishing flag, or historical ticket price fallback on an Outing.",
+        "Create or update a member's attendance, tier, rating, review, or site publishing flag on an Outing. Ticket costs come from the expense ledger.",
     }),
     deleteAttendance: mutation({
       exposure: "capability",

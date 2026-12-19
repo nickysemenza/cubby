@@ -1,0 +1,1131 @@
+import type {
+  PlotShipmentRow,
+  PlotShipmentRowsOutput,
+  PlotUnit,
+} from "@cubby/schemas/plot";
+import { humanize } from "@cubby/schemas/values/text-case";
+import { cn } from "cn";
+import { useState } from "react";
+
+import { QueryErrorSheet } from "~/domains/plot/ui/analytics-chrome";
+import {
+  formatHumanDateRange,
+  formatPlotValue,
+} from "~/domains/plot/ui/plot-format";
+import { PlotSeriesRoleBadge } from "~/domains/plot/ui/plot-legend";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { formatCalendarDay } from "~/lib/date-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
+import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
+import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { ShipmentIcon } from "~/ui/icons/shipment.gen";
+import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
+import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
+import { UnknownIcon } from "~/ui/icons/unknown.gen";
+import { UnsortedIcon } from "~/ui/icons/unsorted.gen";
+import { Badge } from "~/ui/primitives/badge";
+import { Button, buttonVariants } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "~/ui/primitives/table";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+import {
+  describeCarrierTiming,
+  entityInitials,
+  formatExclusionReason,
+  isNamedCarrierKey,
+  isOtherCarrierKey,
+  isUnknownCarrierKey,
+  type RankedCarrierRow,
+  type ShipmentTimingExclusionReason,
+  type ShipmentTimingInclusion,
+  type ShipmentTimingSortBy,
+  type ShipmentTimingSortDir,
+  type ShipmentTimingViewSpec,
+} from "./shipment-timing-model";
+
+/** Carrier or merchant identity mark: mapped logo when present, initials or neutral icon otherwise. */
+function VendorMark({
+  name,
+  logoUrl,
+  kind,
+}: {
+  name: string;
+  logoUrl?: string | null;
+  kind: "named" | "other" | "unresolved" | "multiple";
+}) {
+  if (logoUrl && kind === "named") {
+    return (
+      <img
+        src={logoUrl}
+        alt=""
+        aria-hidden="true"
+        className="size-4 shrink-0 rounded-[4px] border border-hairline-soft bg-sheet object-contain"
+        loading="lazy"
+      />
+    );
+  }
+  if (kind === "unresolved") {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 text-muted-foreground"
+      >
+        <UnknownIcon className="size-3" />
+      </span>
+    );
+  }
+  if (kind === "other" || kind === "multiple") {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 text-muted-foreground"
+      >
+        <ShipmentIcon className="size-3" />
+      </span>
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 font-mono text-2xs font-semibold text-foreground-secondary"
+    >
+      {entityInitials(name)}
+    </span>
+  );
+}
+
+/** Shared-scale p50–p90 timing pill with full accessible text label. */
+function TimingRangePill({
+  p50,
+  p90,
+  scale,
+  unit,
+  ariaLabel,
+  color,
+  width = 112,
+}: {
+  p50: number | null;
+  p90: number | null;
+  scale: number;
+  unit: Extract<PlotUnit, "days" | "hours">;
+  ariaLabel: string;
+  color?: string;
+  width?: number;
+}) {
+  if (p50 === null || p90 === null || scale <= 0) return null;
+  return (
+    <EChartRangePill
+      min={0}
+      max={scale}
+      low={p50}
+      high={p90}
+      p50={p50}
+      width={width}
+      height={16}
+      color={color}
+      label={`${ariaLabel} (${formatPlotValue(p50, unit)} median, ${formatPlotValue(p90, unit)} p90)`}
+    />
+  );
+}
+
+const DEFAULT_VISIBLE_NAMED_CARRIERS = 8;
+
+export interface CarrierBreakdownTableProps {
+  rows: readonly RankedCarrierRow[];
+  timingSpec: ShipmentTimingViewSpec;
+  timingScale: number;
+  highlightedCarrier: string | null;
+  carrierLogosByKey?: ReadonlyMap<string, string | null>;
+  activityDateRange?: { from: string; to: string };
+  deliveryDateRange?: { from: string; to: string };
+  hasIncompatibleOther?: boolean;
+  unfilteredLabel?: string | null;
+  isUpdating?: boolean;
+  onSelectCarrier: (row: RankedCarrierRow) => void;
+  onInspectCarrier?: (row: RankedCarrierRow) => void;
+}
+
+/**
+ * Ranked carrier breakdown table combining activity-date volume/share/change
+ * and delivery-date sample-backed timing on one shared scale. Preserves Other
+ * and Unassigned separately and never displays unavailable volume as zero.
+ */
+export function CarrierBreakdownTable({
+  rows,
+  timingSpec,
+  timingScale,
+  highlightedCarrier,
+  carrierLogosByKey,
+  activityDateRange,
+  deliveryDateRange,
+  hasIncompatibleOther = false,
+  unfilteredLabel,
+  isUpdating = false,
+  onSelectCarrier,
+  onInspectCarrier,
+}: CarrierBreakdownTableProps) {
+  const [showAllNamed, setShowAllNamed] = useState(false);
+
+  if (rows.length === 0) return null;
+
+  const namedRows = rows.filter((r) => r.role === "named");
+  const tailRows = rows.filter((r) => r.role !== "named");
+  const hasOverflowNamed = namedRows.length > DEFAULT_VISIBLE_NAMED_CARRIERS;
+  const visibleNamedRows =
+    showAllNamed || !hasOverflowNamed
+      ? namedRows
+      : (() => {
+          const top = namedRows.slice(0, DEFAULT_VISIBLE_NAMED_CARRIERS);
+          if (
+            highlightedCarrier &&
+            !top.some((r) => r.key === highlightedCarrier)
+          ) {
+            const selected = namedRows.find(
+              (r) => r.key === highlightedCarrier,
+            );
+            if (selected) return [...top, selected];
+          }
+          return top;
+        })();
+  const visibleRows = [...visibleNamedRows, ...tailRows];
+
+  const activityRangeText = activityDateRange
+    ? formatHumanDateRange(activityDateRange.from, activityDateRange.to)
+    : null;
+  const deliveryRangeText = deliveryDateRange
+    ? formatHumanDateRange(deliveryDateRange.from, deliveryDateRange.to)
+    : null;
+
+  return (
+    <Panel
+      tone="default"
+      flush
+      aria-busy={isUpdating || undefined}
+      className={cn(
+        "overflow-hidden transition-opacity",
+        isUpdating && "opacity-75",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3">
+        <div>
+          <Row gap="xs" align="center" className="flex-wrap">
+            <h3 className="text-sm font-semibold text-foreground-strong">
+              Carrier breakdown
+            </h3>
+            {unfilteredLabel ? (
+              <Badge variant="outline" size="xs">
+                {unfilteredLabel}
+              </Badge>
+            ) : null}
+            {isUpdating ? (
+              <Badge variant="secondary" size="xs">
+                Updating…
+              </Badge>
+            ) : null}
+          </Row>
+          <p className="text-xs text-muted-foreground">
+            Activity volume
+            {activityRangeText ? ` (${activityRangeText})` : " (activity date)"}
+            , share, and prior-period change alongside{" "}
+            {timingSpec.shortLabel.toLowerCase()}
+            {deliveryRangeText
+              ? ` (${deliveryRangeText})`
+              : " (delivery date)"}{" "}
+            in {timingSpec.unit} on one shared scale. Select a row to highlight
+            without changing totals.
+            {hasIncompatibleOther
+              ? " Other rows are shown separately by cohort because activity and delivery folded different carriers."
+              : ""}
+          </p>
+        </div>
+        <Row gap="xs" align="center">
+          {hasOverflowNamed ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setShowAllNamed((prev) => !prev)}
+            >
+              {showAllNamed
+                ? `Show top ${DEFAULT_VISIBLE_NAMED_CARRIERS}`
+                : `Show all ${formatCount(namedRows.length)} carriers`}
+            </Button>
+          ) : null}
+          {highlightedCarrier ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                const current = rows.find((r) => r.key === highlightedCarrier);
+                if (current) onSelectCarrier(current);
+              }}
+            >
+              Clear highlight
+            </Button>
+          ) : null}
+        </Row>
+      </div>
+
+      <Table aria-label="Carrier volume, share, change, and timing breakdown">
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col" className="sticky left-0 z-10 bg-card">
+              Carrier
+            </TableHead>
+            <TableHead scope="col" className="text-right">
+              Shipments (activity)
+            </TableHead>
+            <TableHead scope="col" className="text-right">
+              Share
+            </TableHead>
+            <TableHead scope="col" className="text-right">
+              Change
+            </TableHead>
+            <TableHead scope="col" className="text-right">
+              {timingSpec.shortLabel} (delivery)
+            </TableHead>
+            <TableHead scope="col" className="text-right">
+              Coverage (delivery)
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {visibleRows.map((row) => {
+            const isHighlighted = highlightedCarrier === row.key;
+            const isDimmed =
+              highlightedCarrier !== null && highlightedCarrier !== row.key;
+            const logoUrl = carrierLogosByKey?.get(row.key) ?? null;
+            const markKind =
+              row.role === "unresolved"
+                ? "unresolved"
+                : row.role === "other"
+                  ? "other"
+                  : "named";
+            const timingDescription = describeCarrierTiming(
+              row,
+              timingSpec.unit,
+            );
+
+            return (
+              <TableRow
+                key={row.key}
+                tabIndex={0}
+                aria-selected={isHighlighted}
+                data-selected={isHighlighted || undefined}
+                className={cn(
+                  "cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                  isHighlighted && "bg-fill-1",
+                  isDimmed && "opacity-55 hover:opacity-100",
+                )}
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button")) return;
+                  onSelectCarrier(row);
+                }}
+                onKeyDown={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button")) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectCarrier(row);
+                  }
+                }}
+              >
+                <TableCell
+                  className={cn(
+                    "sticky left-0 z-10",
+                    isHighlighted ? "bg-fill-1" : "bg-card",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ChartSwatch color={row.color} />
+                    <VendorMark
+                      name={row.label}
+                      logoUrl={logoUrl}
+                      kind={markKind}
+                    />
+                    {row.role === "named" && isNamedCarrierKey(row.key) ? (
+                      <span className="min-w-0 truncate font-medium text-foreground-strong">
+                        <EntityRefLink
+                          entity="vendor"
+                          id={row.key}
+                          name={row.label}
+                          bare
+                        />
+                      </span>
+                    ) : (
+                      <span className="min-w-0 truncate font-medium text-foreground-strong">
+                        {row.label}
+                      </span>
+                    )}
+                    <PlotSeriesRoleBadge series={{ role: row.role }} />
+                    {onInspectCarrier && row.volumeSeries ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="ms-auto hidden text-muted-foreground sm:inline-flex"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInspectCarrier(row);
+                        }}
+                      >
+                        Inspect
+                      </Button>
+                    ) : null}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right font-mono tabular-nums">
+                  {row.volumeCount !== null ? (
+                    formatCount(row.volumeCount)
+                  ) : (
+                    <span
+                      className="text-muted-foreground"
+                      title="Activity volume unavailable or folded into activity Other"
+                    >
+                      —
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
+                  {row.volumeShare !== null
+                    ? formatPercent(row.volumeShare, {
+                        maximumFractionDigits: 1,
+                      })
+                    : "—"}
+                </TableCell>
+                <TableCell className="text-right font-mono tabular-nums">
+                  {row.volumeDeltaText ? (
+                    <span
+                      className={cn(
+                        row.volumeDeltaDirection === "up" &&
+                          "text-foreground-strong",
+                        row.volumeDeltaDirection === "down" &&
+                          "text-muted-foreground",
+                      )}
+                    >
+                      {row.volumeDeltaText}
+                      {row.volumeDeltaPctText ? (
+                        <span className="ms-1 text-muted-foreground">
+                          ({row.volumeDeltaPctText})
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  {!row.timingAvailable ? (
+                    <span
+                      className="text-muted-foreground"
+                      title="Delivery timing unavailable or folded into delivery Other"
+                    >
+                      —
+                    </span>
+                  ) : row.p50 !== null ? (
+                    <div
+                      className="inline-flex items-center justify-end gap-2"
+                      aria-label={timingDescription}
+                    >
+                      <span className="hidden md:inline-flex">
+                        <TimingRangePill
+                          p50={row.p50}
+                          p90={row.p90}
+                          scale={timingScale}
+                          unit={timingSpec.unit}
+                          ariaLabel={row.label}
+                          color={row.color}
+                        />
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        <span className="font-medium text-foreground-strong">
+                          {formatPlotValue(row.p50, timingSpec.unit)}
+                        </span>
+                        {row.p90 !== null ? (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            · p90 {formatPlotValue(row.p90, timingSpec.unit)}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-muted-foreground">No sample</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
+                  {row.timingAvailable && row.timingCohortCount > 0 ? (
+                    <span>
+                      {formatCount(row.timingSampleCount)}/
+                      {formatCount(row.timingCohortCount)}
+                      {row.timingCoverageShare !== null ? (
+                        <span className="ms-1">
+                          (
+                          {formatPercent(row.timingCoverageShare, {
+                            maximumFractionDigits: 0,
+                          })}
+                          )
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </Panel>
+  );
+}
+
+export interface ShipmentContributingTableProps {
+  timingSpec: ShipmentTimingViewSpec;
+  dateFrom: string;
+  dateTo: string;
+  /** Exact server-side contributing rows from `plot.shipmentRows`. */
+  rowsData: PlotShipmentRowsOutput | null | undefined;
+  error?: unknown;
+  isLoading?: boolean;
+  isUpdating?: boolean;
+  inclusion: ShipmentTimingInclusion;
+  onInclusionChange: (inclusion: ShipmentTimingInclusion) => void;
+  sortBy: ShipmentTimingSortBy;
+  sortDir: ShipmentTimingSortDir;
+  onSortChange: (
+    sortBy: ShipmentTimingSortBy,
+    sortDir: ShipmentTimingSortDir,
+  ) => void;
+  page: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  appliedCarrier: string | null;
+  appliedCarrierLabel: string | null;
+  onClearAppliedCarrier: () => void;
+  exclusionFilter: ShipmentTimingExclusionReason | null;
+  onSelectExclusion: (reason: ShipmentTimingExclusionReason | null) => void;
+  /** Transient highlight (visual only; does not filter or alter totals). */
+  highlightedCarrier: string | null;
+  highlightedExcludeCarriers?: readonly string[];
+  highlightedDeliveryRange?: { start: string; end: string } | null;
+  unfilteredLabel?: string | null;
+  listHref: string;
+  pivotHref: string;
+}
+
+function formatStatusLabel(status: string): string {
+  return humanize(status.replaceAll("_", " "));
+}
+
+function matchesHighlightedCarrier(
+  row: PlotShipmentRow,
+  highlightedCarrier: string | null,
+  excludeCarriers?: readonly string[],
+): boolean {
+  if (!highlightedCarrier) return false;
+  if (isUnknownCarrierKey(highlightedCarrier)) {
+    return row.carrierId === null;
+  }
+  if (isOtherCarrierKey(highlightedCarrier)) {
+    return (
+      row.carrierId !== null && !(excludeCarriers ?? []).includes(row.carrierId)
+    );
+  }
+  return row.carrierId === highlightedCarrier;
+}
+
+function matchesHighlightedDeliveryRange(
+  row: PlotShipmentRow,
+  range: { start: string; end: string } | null | undefined,
+): boolean {
+  if (!range) return false;
+  return row.cohortDate >= range.start && row.cohortDate <= range.end;
+}
+
+function renderScanCell(
+  row: PlotShipmentRow,
+  timingSpec: ShipmentTimingViewSpec,
+) {
+  if (timingSpec.id === "order") {
+    if (!row.orderDate) return "—";
+    const dateText = formatCalendarDay(row.orderDate, "dateShort");
+    if (row.purchaseId) {
+      return (
+        <EntityRefLink
+          entity="purchase"
+          id={row.purchaseId}
+          name={dateText}
+          bare
+        />
+      );
+    }
+    return dateText;
+  }
+  if (timingSpec.id === "notice") {
+    if (!row.dispatchDate) return "—";
+    const basisTag =
+      row.dispatchTimeBasis === "notification_received"
+        ? " · notice"
+        : row.dispatchSourceKind === "carrier_possession"
+          ? " · scan"
+          : "";
+    return `${formatCalendarDay(row.dispatchDate, "dateShort")}${basisTag}`;
+  }
+  if (!row.carrierScanDate) return "—";
+  return (
+    <span title={row.carrierScanAt ?? undefined}>
+      {formatCalendarDay(row.carrierScanDate, "dateShort")}
+    </span>
+  );
+}
+
+function ShipmentContributingRow({
+  row,
+  timingSpec,
+  isHighlighted,
+  isDimmed,
+}: {
+  row: PlotShipmentRow;
+  timingSpec: ShipmentTimingViewSpec;
+  isHighlighted: boolean;
+  isDimmed: boolean;
+}) {
+  const isMultiMerchant = row.merchantCount > 1;
+  return (
+    <TableRow
+      data-selected={isHighlighted || undefined}
+      className={cn(
+        "transition-opacity",
+        isHighlighted && "bg-fill-1",
+        isDimmed && "opacity-50",
+      )}
+    >
+      <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+        {formatCalendarDay(row.cohortDate, "dateShort")}
+      </TableCell>
+      <TableCell
+        className={cn(
+          "sticky left-0 z-10 max-w-[240px] truncate",
+          isHighlighted ? "bg-fill-1" : "bg-card",
+        )}
+      >
+        <EntityRefLink
+          entity="shipment"
+          id={row.shipmentId}
+          name={row.shipmentName}
+        />
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        {isMultiMerchant ? (
+          <span className="inline-flex items-center gap-1.5">
+            <VendorMark name="Multiple merchants" kind="multiple" />
+            <Badge variant="secondary" size="xs">
+              Multiple merchants
+            </Badge>
+          </span>
+        ) : row.merchantId && row.merchantName ? (
+          <span className="inline-flex items-center gap-1.5">
+            <VendorMark
+              name={row.merchantName}
+              logoUrl={row.merchantLogoUrl}
+              kind="named"
+            />
+            <EntityRefLink
+              entity="vendor"
+              id={row.merchantId}
+              name={row.merchantName}
+              bare
+            />
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5">
+          <VendorMark
+            name={row.carrierName}
+            logoUrl={row.carrierLogoUrl}
+            kind={row.carrierId ? "named" : "unresolved"}
+          />
+          {row.carrierId ? (
+            <EntityRefLink
+              entity="vendor"
+              id={row.carrierId}
+              name={row.carrierName}
+              bare
+            />
+          ) : (
+            <span className="text-muted-foreground">{row.carrierName}</span>
+          )}
+        </span>
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        <Badge
+          variant={row.status === "delivered" ? "positive" : "secondary"}
+          size="xs"
+        >
+          {formatStatusLabel(row.status)}
+        </Badge>
+      </TableCell>
+      <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+        {renderScanCell(row, timingSpec)}
+      </TableCell>
+      <TableCell
+        title={row.deliveredAt ?? undefined}
+        className="font-mono whitespace-nowrap text-muted-foreground tabular-nums"
+      >
+        {row.deliveredDate
+          ? formatCalendarDay(row.deliveredDate, "dateShort")
+          : "—"}
+      </TableCell>
+      <TableCell className="text-right font-mono whitespace-nowrap tabular-nums">
+        {row.elapsed !== null ? (
+          <span className="font-medium text-foreground-strong">
+            {formatPlotValue(row.elapsed, timingSpec.unit)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        {row.exclusionReason ? (
+          <Badge variant="warning" size="xs">
+            {formatExclusionReason(row.exclusionReason)}
+          </Badge>
+        ) : row.legacyTimeBasis ? (
+          <Badge variant="outline" size="xs">
+            Legacy date basis
+          </Badge>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function SortableHeaderCell({
+  column,
+  label,
+  sortBy,
+  sortDir,
+  alignRight = false,
+  onToggle,
+}: {
+  column: ShipmentTimingSortBy;
+  label: string;
+  sortBy: ShipmentTimingSortBy;
+  sortDir: ShipmentTimingSortDir;
+  alignRight?: boolean;
+  onToggle: (key: ShipmentTimingSortBy) => void;
+}) {
+  const ariaSort =
+    sortBy !== column ? "none" : sortDir === "asc" ? "ascending" : "descending";
+  return (
+    <TableHead
+      scope="col"
+      className={alignRight ? "text-right" : undefined}
+      aria-sort={ariaSort}
+    >
+      <button
+        type="button"
+        onClick={() => onToggle(column)}
+        className="inline-flex items-center gap-1 font-medium"
+      >
+        {label}{" "}
+        {sortBy !== column ? (
+          <UnsortedIcon aria-hidden="true" className="size-3 opacity-50" />
+        ) : sortDir === "asc" ? (
+          <SortAscendingIcon aria-hidden="true" className="size-3" />
+        ) : (
+          <SortDescendingIcon aria-hidden="true" className="size-3" />
+        )}
+      </button>
+    </TableHead>
+  );
+}
+
+/**
+ * Server-paginated, server-sorted contributing records table below the Shipping
+ * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
+ * complement, and percentiles reconcile with the delivery-cohort timing metrics.
+ */
+export function ShipmentContributingTable({
+  timingSpec,
+  dateFrom,
+  dateTo,
+  rowsData,
+  error,
+  isLoading = false,
+  isUpdating = false,
+  inclusion,
+  onInclusionChange,
+  sortBy,
+  sortDir,
+  onSortChange,
+  page,
+  pageSize,
+  onPageChange,
+  appliedCarrier,
+  appliedCarrierLabel,
+  onClearAppliedCarrier,
+  exclusionFilter,
+  onSelectExclusion,
+  highlightedCarrier,
+  highlightedExcludeCarriers,
+  highlightedDeliveryRange,
+  unfilteredLabel,
+  listHref,
+  pivotHref,
+}: ShipmentContributingTableProps) {
+  if (error) {
+    return <QueryErrorSheet label="contributing shipment rows" error={error} />;
+  }
+
+  const rows = rowsData?.rows ?? [];
+  const filteredTotal = rowsData?.filteredTotal ?? 0;
+  const effectivePageSize = rowsData?.pageSize ?? pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / effectivePageSize));
+  const safePage = Math.min(Math.max(1, rowsData?.page ?? page), totalPages);
+  const rangeStart =
+    filteredTotal > 0 ? (safePage - 1) * effectivePageSize + 1 : 0;
+  const rangeEnd = Math.min(safePage * effectivePageSize, filteredTotal);
+  const hasTransientHighlight = Boolean(
+    highlightedCarrier || highlightedDeliveryRange,
+  );
+
+  const toggleSort = (key: ShipmentTimingSortBy) => {
+    if (sortBy === key) {
+      onSortChange(key, sortDir === "asc" ? "desc" : "asc");
+    } else {
+      onSortChange(key, key === "date" || key === "elapsed" ? "desc" : "asc");
+    }
+  };
+
+  const showExclusionChips =
+    Boolean(rowsData && rowsData.exclusions.length > 0) &&
+    (inclusion === "excluded" || exclusionFilter !== null);
+
+  return (
+    <Panel
+      tone="default"
+      flush
+      aria-busy={isLoading || isUpdating || undefined}
+      className={cn(
+        "overflow-hidden transition-opacity",
+        isUpdating && "opacity-75",
+      )}
+    >
+      <Stack gap="xs" className="border-b border-hairline-soft px-4 py-3">
+        <Row align="center" justify="between" gap="sm" className="flex-wrap">
+          <div>
+            <Row gap="xs" align="center" className="flex-wrap">
+              <h3 className="text-sm font-semibold text-foreground-strong">
+                Contributing shipments
+              </h3>
+              {unfilteredLabel ? (
+                <Badge variant="outline" size="xs">
+                  {unfilteredLabel}
+                </Badge>
+              ) : null}
+              {isUpdating ? (
+                <Badge variant="secondary" size="xs">
+                  Updating…
+                </Badge>
+              ) : null}
+            </Row>
+            <p className="text-xs text-muted-foreground">
+              {rowsData ? (
+                <>
+                  {formatCount(rowsData.eligibleCount)} measured and{" "}
+                  {formatCount(rowsData.excludedCount)} excluded across{" "}
+                  {formatCount(rowsData.totalCohort)} incoming{" "}
+                  {rowsData.totalCohort === 1 ? "package" : "packages"}{" "}
+                  delivered {rowsData.dateFrom} to {rowsData.dateTo}
+                  {rowsData.p50 !== null
+                    ? ` · p50 ${formatPlotValue(rowsData.p50, rowsData.unit)}${
+                        rowsData.p90 !== null
+                          ? `, p90 ${formatPlotValue(rowsData.p90, rowsData.unit)}`
+                          : ""
+                      }`
+                    : ""}
+                  {rowsData.legacyTimeBasisCount > 0
+                    ? ` · ${formatCount(rowsData.legacyTimeBasisCount)} legacy date basis`
+                    : ""}
+                  {(rowsData.undatedDeliveryCount ?? 0) > 0
+                    ? ` · ${formatCount(rowsData.undatedDeliveryCount!)} undated ${
+                        rowsData.undatedDeliveryCount === 1
+                          ? "delivery"
+                          : "deliveries"
+                      } outside window`
+                    : ""}
+                  .
+                </>
+              ) : (
+                `Loading delivery-cohort packages (${dateFrom} to ${dateTo})…`
+              )}
+            </p>
+          </div>
+          <Row gap="xs" align="center" className="flex-wrap">
+            <Picker
+              mode="segmented"
+              compact
+              label="Row inclusion"
+              value={exclusionFilter ? "excluded" : inclusion}
+              onValueChange={(v) => {
+                const next = v as ShipmentTimingInclusion;
+                onInclusionChange(next);
+              }}
+              options={[
+                {
+                  value: "all",
+                  label: rowsData
+                    ? `All (${formatCount(rowsData.totalCohort)})`
+                    : "All",
+                },
+                {
+                  value: "eligible",
+                  label: rowsData
+                    ? `Measured (${formatCount(rowsData.eligibleCount)})`
+                    : "Measured",
+                },
+                {
+                  value: "excluded",
+                  label: rowsData
+                    ? `Excluded (${formatCount(rowsData.excludedCount)})`
+                    : "Excluded",
+                },
+              ]}
+            />
+            <a
+              href={listHref}
+              title="Opens the Shipment list filtered by activity date"
+              className={cn(
+                buttonVariants({ size: "sm", variant: "outline" }),
+                "gap-1.5",
+              )}
+            >
+              Open list
+              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+            </a>
+            <a
+              href={pivotHref}
+              title="Opens the Shipment pivot filtered by activity date"
+              className={cn(
+                buttonVariants({ size: "sm", variant: "ghost" }),
+                "gap-1.5",
+              )}
+            >
+              Open pivot
+              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+            </a>
+          </Row>
+        </Row>
+
+        {appliedCarrierLabel || exclusionFilter ? (
+          <Row gap="xs" align="center" className="flex-wrap pt-1">
+            {appliedCarrier && appliedCarrierLabel ? (
+              <Badge variant="secondary" size="sm" className="gap-1.5">
+                <span>Carrier: {appliedCarrierLabel}</span>
+                <button
+                  type="button"
+                  onClick={onClearAppliedCarrier}
+                  aria-label={`Clear carrier filter ${appliedCarrierLabel}`}
+                  className="hover:text-foreground-strong"
+                >
+                  ×
+                </button>
+              </Badge>
+            ) : null}
+            {exclusionFilter ? (
+              <Badge variant="warning" size="sm" className="gap-1.5">
+                <span>Excluded: {formatExclusionReason(exclusionFilter)}</span>
+                <button
+                  type="button"
+                  onClick={() => onSelectExclusion(null)}
+                  aria-label="Clear exclusion filter"
+                  className="hover:text-foreground-strong"
+                >
+                  ×
+                </button>
+              </Badge>
+            ) : null}
+          </Row>
+        ) : null}
+
+        {showExclusionChips && rowsData ? (
+          <Row gap="xs" align="center" className="flex-wrap pt-1">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Exclusion reason:
+            </span>
+            {rowsData.exclusions.map((item) => {
+              const active = exclusionFilter === item.reason;
+              return (
+                <button
+                  key={item.reason}
+                  type="button"
+                  aria-label={`Filter excluded by ${formatExclusionReason(item.reason)} (${formatCount(item.count)})`}
+                  onClick={() => onSelectExclusion(active ? null : item.reason)}
+                  className="focus-visible:outline-none"
+                >
+                  <Badge
+                    variant={active ? "warning" : "outline"}
+                    size="xs"
+                    className="cursor-pointer gap-1"
+                  >
+                    <span>{formatExclusionReason(item.reason)}</span>
+                    <span className="font-mono tabular-nums">
+                      {formatCount(item.count)}
+                    </span>
+                  </Badge>
+                </button>
+              );
+            })}
+          </Row>
+        ) : null}
+      </Stack>
+
+      {isLoading && rows.length === 0 ? (
+        <div className="p-4">
+          <Skeleton className="h-44 w-full rounded-control" />
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+          No contributing shipments match the current selection.
+        </div>
+      ) : (
+        <>
+          <Table aria-label="Contributing shipment records">
+            <TableHeader>
+              <TableRow>
+                <SortableHeaderCell
+                  column="date"
+                  label="Date"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <TableHead scope="col" className="sticky left-0 z-10 bg-card">
+                  Shipment
+                </TableHead>
+                <SortableHeaderCell
+                  column="merchant"
+                  label="Merchant"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <SortableHeaderCell
+                  column="carrier"
+                  label="Carrier"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <SortableHeaderCell
+                  column="status"
+                  label="Status"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <TableHead scope="col">{timingSpec.scanColumnLabel}</TableHead>
+                <TableHead scope="col">Delivery</TableHead>
+                <SortableHeaderCell
+                  column="elapsed"
+                  label="Elapsed"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  alignRight
+                  onToggle={toggleSort}
+                />
+                <TableHead scope="col">Exclusion</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => {
+                const carrierMatch =
+                  highlightedCarrier === null ||
+                  matchesHighlightedCarrier(
+                    row,
+                    highlightedCarrier,
+                    highlightedExcludeCarriers,
+                  );
+                const deliveryMatch =
+                  !highlightedDeliveryRange ||
+                  matchesHighlightedDeliveryRange(
+                    row,
+                    highlightedDeliveryRange,
+                  );
+                const isHighlighted =
+                  hasTransientHighlight && carrierMatch && deliveryMatch;
+                const isDimmed = hasTransientHighlight && !isHighlighted;
+
+                return (
+                  <ShipmentContributingRow
+                    key={row.shipmentId}
+                    row={row}
+                    timingSpec={timingSpec}
+                    isHighlighted={isHighlighted}
+                    isDimmed={isDimmed}
+                  />
+                );
+              })}
+            </TableBody>
+          </Table>
+
+          {filteredTotal > effectivePageSize ? (
+            <Row
+              align="center"
+              justify="between"
+              className="border-t border-hairline-soft px-4 py-2.5 text-xs text-muted-foreground"
+            >
+              <span className="font-mono tabular-nums">
+                Showing {formatCount(rangeStart)}–{formatCount(rangeEnd)} of{" "}
+                {formatCount(filteredTotal)}
+              </span>
+              <Row gap="xs" align="center">
+                <span className="font-mono tabular-nums">
+                  Page {formatCount(safePage)} of {formatCount(totalPages)}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => onPageChange(Math.max(1, safePage - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() =>
+                    onPageChange(Math.min(totalPages, safePage + 1))
+                  }
+                >
+                  Next
+                </Button>
+              </Row>
+            </Row>
+          ) : null}
+        </>
+      )}
+    </Panel>
+  );
+}

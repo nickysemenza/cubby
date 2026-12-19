@@ -38,7 +38,12 @@ it("locks a canvas reading from an SVG peer and releases it on Escape", async ()
       />
     </SeriesCursorProvider>,
   );
-  const plot = await screen.findByRole("img", { name: "Volume" });
+  // The first chart loads the renderer chunk on a cold browser.
+  const plot = await screen.findByRole(
+    "img",
+    { name: "Volume" },
+    { timeout: 5000 },
+  );
   const spark = screen.getByRole("button", { name: /Orders/ });
   await waitFor(() => expect(plot.querySelector("canvas")).toBeTruthy());
   const chart = getInstanceByDom(plot);

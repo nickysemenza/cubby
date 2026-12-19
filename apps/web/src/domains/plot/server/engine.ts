@@ -1,5 +1,6 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
+  evaluatePlotFormulas,
   PLOT_METRIC_BY_ID,
   PLOT_METRICS,
   PLOT_PRESETS,
@@ -11,7 +12,8 @@ import {
 } from "@cubby/schemas/plot";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
-import { AppError } from "~/server/errors/app-error";
+import { householdLocalDate } from "~/lib/household-date";
+import { AppError, constraintViolation } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { runAiPlotSource } from "./sources/ai";
@@ -144,6 +146,13 @@ export function trimLeadingEmptyBuckets(input: {
   const series = input.series.map((s) => ({
     ...s,
     values: s.values.slice(firstIdx),
+    meta: s.meta && {
+      ...s.meta,
+      sampleCounts: s.meta.sampleCounts?.slice(firstIdx),
+      dayMasks: s.meta.dayMasks?.slice(firstIdx),
+      eligibleCounts: s.meta.eligibleCounts?.slice(firstIdx),
+      quality: s.meta.quality?.slice(firstIdx),
+    },
     compareValues: s.compareValues ? s.compareValues.slice(firstIdx) : null,
   }));
   return {
@@ -190,6 +199,22 @@ export async function executePlotQuery(
         }
       : null;
 
+  // Count plotted values across both windows before any source loads. Grouped
+  // charts reserve space for the rollup, unknown and remaining groups.
+  const windowSize = spine.buckets.length + (compareSpine?.buckets.length ?? 0);
+  const seriesBudget = input.series.reduce((total, request) => {
+    if (request.metric === "health.sleep_stages") return total + 5;
+    return (
+      total +
+      (request.groupBy || request.dimensions ? (request.topN ?? 7) + 3 : 1)
+    );
+  }, 0);
+  if (seriesBudget * windowSize > 100_000) {
+    constraintViolation(
+      "This chart could exceed 100,000 values. Choose a shorter period, fewer groups or a coarser interval.",
+    );
+  }
+
   const warnings: string[] = [];
   const queryCache = new Map<string, Promise<unknown>>();
   const sources: Record<PlotSourceId, PlotSourceRunner> = {
@@ -202,6 +227,7 @@ export async function executePlotQuery(
   };
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
+  const deniedRequestIds = new Set<string>();
   const authRefusal: { firstError?: AppError } = {};
   let succeededCount = 0;
 
@@ -226,11 +252,15 @@ export async function executePlotQuery(
         };
       }
 
-      if (req.groupBy && !descriptor.supportedGroupBys.includes(req.groupBy)) {
+      const groups = req.dimensions ?? (req.groupBy ? [req.groupBy] : []);
+      const unsupportedGroup = groups.find(
+        (group) => !descriptor.supportedGroupBys.includes(group),
+      );
+      if (unsupportedGroup) {
         return {
           series: [],
           warnings: [
-            `Metric ${req.metric} does not support groupBy=${req.groupBy}.`,
+            `Metric ${req.metric} does not support groupBy=${unsupportedGroup}.`,
           ],
         };
       }
@@ -264,7 +294,13 @@ export async function executePlotQuery(
         compareRange: compareUnsupported ? null : compareRange,
         spine,
         compareSpine: compareUnsupported ? null : compareSpine,
-        request: req,
+        request: {
+          ...req,
+          ...(groups.length === 1
+            ? { groupBy: groups[0], dimensions: undefined }
+            : {}),
+          ...(input.exactPivot && groups.length ? { topN: 10_000 } : {}),
+        },
         requestId: req.seriesKey ?? `s${idx}`,
         descriptor,
         seriesIndex: idx,
@@ -279,6 +315,7 @@ export async function executePlotQuery(
         };
       } catch (error) {
         if (isAuthRefusal(error)) {
+          deniedRequestIds.add(sourceCtx.requestId);
           authRefusal.firstError ??= error;
           return {
             series: [],
@@ -299,8 +336,27 @@ export async function executePlotQuery(
 
   const rawSeries: PlotSeriesOut[] = [];
   for (const res of results) {
+    if (
+      (rawSeries.length + res.series.length + (input.formulas?.length ?? 0)) *
+        windowSize >
+      100_000
+    ) {
+      constraintViolation(
+        "This result exceeds 100,000 values. Use a shorter period, fewer groups or a coarser interval.",
+      );
+    }
     rawSeries.push(...res.series);
     warnings.push(...res.warnings);
+  }
+
+  if (
+    compareSpine &&
+    compareSpine.buckets.length !== spine.buckets.length &&
+    rawSeries.some((s) => s.compareTotal !== null)
+  ) {
+    warnings.push(
+      "The periods have different numbers of calendar buckets. Compare the period totals instead of individual points.",
+    );
   }
 
   const trimmed = input.trimLeadingEmpty
@@ -316,12 +372,8 @@ export async function executePlotQuery(
         trimmedCount: 0,
       };
 
-  // Report truncation unless leading empty trimming proved all data starts
-  // strictly after the truncation boundary.
-  if (
-    spine.truncated &&
-    !(input.trimLeadingEmpty && trimmed.trimmedCount > 0)
-  ) {
+  // Trimming empty buckets cannot establish coverage before the query boundary.
+  if (spine.truncated) {
     const hint =
       input.granularity === "day"
         ? " Switch to Week or Month for earlier history."
@@ -333,6 +385,7 @@ export async function executePlotQuery(
     );
   }
 
+  const today = householdLocalDate();
   return {
     dateFrom: trimmed.dateFrom,
     dateTo: effectiveDateTo,
@@ -341,6 +394,31 @@ export async function executePlotQuery(
     compareRange,
     buckets: trimmed.buckets,
     series: trimmed.series,
+    formulas: input.formulas?.length
+      ? evaluatePlotFormulas(input.formulas, {
+          bucketCount: trimmed.buckets.length,
+          granularity: input.granularity,
+          series: trimmed.series.map((series) => ({
+            ...series,
+            meta: {
+              ...series.meta,
+              quality: trimmed.buckets.map((bucket, i) => {
+                const supplied = series.meta?.quality?.[i];
+                if (series.values[i] == null || supplied === "missing")
+                  return "missing" as const;
+                if (bucket.start > today) return "projected" as const;
+                if (supplied && supplied !== "observed") return supplied;
+                return bucket.isPartial ||
+                  bucket.start < effectiveDateFrom ||
+                  bucket.end > effectiveDateTo
+                  ? ("partial" as const)
+                  : ("observed" as const);
+              }),
+            },
+          })),
+          deniedRequestIds,
+        })
+      : undefined,
     warnings,
   };
 }

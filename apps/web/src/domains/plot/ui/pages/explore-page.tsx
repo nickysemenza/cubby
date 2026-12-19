@@ -1,23 +1,32 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { ExploreWorkbench } from "~/domains/plot/ui/explore-workbench";
+import {
+  ExploreWorkbench,
+  type ExploreWorkbenchSlots,
+} from "~/domains/plot/ui/explore-workbench";
 import { Page } from "~/entity/page/page";
 
 const route = getRouteApi("/_authenticated/explore");
 
-export function ExplorePage() {
+export function ExplorePage({
+  slots,
+}: {
+  /** Optional ROOT-mounted extension slots (formula builder, event bands, pivot, reports). */
+  slots?: ExploreWorkbenchSlots;
+} = {}) {
   const search = route.useSearch();
   const navigate = route.useNavigate();
 
   return (
     <Page variant="list" title="Explore" layout="full">
-      <div className="mx-auto w-full max-w-6xl px-4 py-4 md:px-6">
+      <div className="mx-auto w-full max-w-[90rem] px-4 py-4 md:px-6">
         <ExploreWorkbench
           search={search}
-          onSearchChange={(next) =>
+          slots={slots}
+          onSearchChange={(next, options) =>
             void navigate({
               search: next,
-              replace: true,
+              replace: options?.replace ?? false,
             })
           }
         />

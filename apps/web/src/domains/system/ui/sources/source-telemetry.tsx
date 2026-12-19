@@ -102,6 +102,7 @@ export function SourceTelemetry({
       }
       periods={periods}
       partialIndexes={[last]}
+      formatPeriod={(day) => `${formatCalendarDay(day, "dateShort")} UTC`}
       summary={display(receiptRows)}
       describe={(index) => display(receiptsByDay[index] ?? [])}
       legend={[

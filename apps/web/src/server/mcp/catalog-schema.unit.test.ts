@@ -551,6 +551,9 @@ describe("MCP catalog schemas", () => {
       "entity_graph_read.trace.id",
       // The dimension selects the expected kind, or a Run purpose vocabulary.
       "plot.sparklines.ids",
+      // Formula keys are local to the current request, checked against its series keys.
+      "plot.query.formulas[].id",
+      "plot.query.formulas[].expression.nodes[].requestId",
       "entity.create.data.externalIds[].id",
       "entity.create.data.sections[].id",
       "entity.create.data.sections[].ingredients[].id",
@@ -799,6 +802,26 @@ describe("MCP catalog schemas", () => {
     expect(
       [...uuidExceptions].filter((key) => !stillExceptional.has(key)).sort(),
     ).toEqual([]);
+  });
+
+  it("publishes chart dimensions and package timing without accepting event payloads", () => {
+    const plot = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "plot");
+    if (!plot) throw new Error("Missing plot tool");
+    const actions = describeMcpActions(plot, ["query", "events"]).actions;
+    const query = JSON.stringify(
+      actions.find((entry) => entry.action === "query")?.inputSchema,
+    );
+    expect(query).toContain("dimensions");
+    expect(query).toContain("shipment.order_to_delivery_p50_days");
+    const events = JSON.stringify(
+      actions.find((entry) => entry.action === "events")?.inputSchema,
+    );
+    expect(events).toContain("dateFrom");
+    expect(events).toContain("member");
+    expect(events).not.toContain("attendedSetDates");
   });
 
   it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {

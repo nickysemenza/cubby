@@ -180,9 +180,19 @@ export function bucketDaily(
   granularity: PlotGranularity,
   mode: "avg" | "sum",
   clamp = { dateFrom: spine.effectiveDateFrom, dateTo: spine.effectiveDateTo },
-): { values: (number | null)[]; sampleCount: number; total: number | null } {
+): {
+  values: (number | null)[];
+  sampleCount: number;
+  sampleCounts: number[];
+  dayMasks?: number[];
+  total: number | null;
+} {
   const sums = Array<number>(spine.buckets.length).fill(0);
   const counts = Array<number>(spine.buckets.length).fill(0);
+  const trackDayMasks = granularity === "week" || granularity === "month";
+  const dayMasks = trackDayMasks
+    ? Array<number>(spine.buckets.length).fill(0)
+    : undefined;
   let sampleCount = 0;
   let periodSum = 0;
   for (const [day, value] of dayMap) {
@@ -197,6 +207,12 @@ export function bucketDaily(
     if (index === undefined) continue;
     sums[index]! += value;
     counts[index]! += 1;
+    if (dayMasks) {
+      const offset = plainDateDaysBetween(spine.buckets[index]!.start, day);
+      if (offset >= 0 && offset < 31) {
+        dayMasks[index] = dayMasks[index]! | (1 << offset);
+      }
+    }
     sampleCount++;
     periodSum += value;
   }
@@ -205,6 +221,8 @@ export function bucketDaily(
   return {
     values: sums.map((sum, index) => aggregate(sum, counts[index]!)),
     sampleCount,
+    sampleCounts: counts,
+    ...(dayMasks ? { dayMasks } : {}),
     total: aggregate(periodSum, sampleCount),
   };
 }
@@ -241,10 +259,9 @@ export function pairCompareValues<T>(
 /**
  * Compute a comparison window for `previous_period` or `prior_year`.
  *
- * Whole-calendar-month and whole-ISO-week ranges shift by whole calendar units
- * so buckets pair 1:1. Rolling non-aligned ranges (e.g. trailing 90/180/365
- * days) shift by their exact inclusive civil day span so no gap opens between
- * the prior and current windows.
+ * Day windows are contiguous. For weekly and monthly overlays, shift by the
+ * smallest whole number of buckets that leaves the windows disjoint. That
+ * pairs Wednesday with Wednesday and month-to-date with month-to-date.
  */
 export function computeCompareRange(
   dateFrom: string,
@@ -255,39 +272,27 @@ export function computeCompareRange(
   if (compare === "none") return null;
 
   if (compare === "previous_period") {
+    const spanDays = plainDateDaysBetween(dateFrom, dateTo) + 1;
     if (granularity === "month") {
-      const fromMonth = dateFrom.slice(0, 7);
-      const toMonth = dateTo.slice(0, 7);
-      const isWholeMonths =
-        dateFrom === `${fromMonth}-01` && dateTo === monthEndPlainDate(toMonth);
-      if (isWholeMonths) {
-        const [fy, fm] = fromMonth.split("-").map(Number);
-        const [ty, tm] = toMonth.split("-").map(Number);
-        const monthSpan = ty! * 12 + tm! - (fy! * 12 + fm!) + 1;
-        return {
-          dateFrom: shiftPlainDateByMonths(dateFrom, -monthSpan, false),
-          dateTo: shiftPlainDateByMonths(dateTo, -monthSpan, true),
-        };
-      }
+      const [startYear, startMonth] = dateFrom.split("-").map(Number);
+      const [endYear, endMonth] = dateTo.split("-").map(Number);
+      const distance = (endYear! - startYear!) * 12 + endMonth! - startMonth!;
+      const months =
+        shiftPlainDateByMonths(dateTo, -distance, true) < dateFrom
+          ? distance
+          : distance + 1;
+      return {
+        dateFrom: shiftPlainDateByMonths(dateFrom, -months, false),
+        dateTo: shiftPlainDateByMonths(dateTo, -months, true),
+      };
     }
     if (granularity === "week") {
-      const firstWeek = weekStartPlainDate(dateFrom);
-      const nextDayAfterTo = shiftPlainDate(dateTo, 1);
-      const isWholeWeeks =
-        dateFrom === firstWeek &&
-        nextDayAfterTo === weekStartPlainDate(nextDayAfterTo);
-      if (isWholeWeeks) {
-        const lastWeek = weekStartPlainDate(dateTo);
-        const weekSpan =
-          Math.floor(plainDateDaysBetween(firstWeek, lastWeek) / 7) + 1;
-        const shiftDays = weekSpan * 7;
-        return {
-          dateFrom: shiftPlainDate(dateFrom, -shiftDays),
-          dateTo: shiftPlainDate(dateTo, -shiftDays),
-        };
-      }
+      const shift = Math.ceil(spanDays / 7) * 7;
+      return {
+        dateFrom: shiftPlainDate(dateFrom, -shift),
+        dateTo: shiftPlainDate(dateTo, -shift),
+      };
     }
-    const spanDays = plainDateDaysBetween(dateFrom, dateTo) + 1;
     return {
       dateFrom: shiftPlainDate(dateFrom, -spanDays),
       dateTo: shiftPlainDate(dateFrom, -1),

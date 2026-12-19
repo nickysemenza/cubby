@@ -2,6 +2,10 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
+import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+} from "@cubby/schemas/values/filter";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { shortcodeSchema } from "../identifier-fields";
@@ -320,6 +324,7 @@ const { definition, readSchemas } = defineEntityModel({
     grouping: [
       "purchaseAssociationReviewed",
       "vendorId",
+      "merchantGroupId",
       "shipmentStatus",
       "activityDate",
     ],
@@ -410,6 +415,14 @@ const { definition, readSchemas } = defineEntityModel({
       readField("vendorName", "text", z.string().nullable(), {
         nullable: true,
       }),
+      {
+        key: "merchantGroupId",
+        kind: "identifier",
+        nullable: true,
+        output: false,
+        label: "Merchant",
+        reference: { entity: "vendor" },
+      },
       {
         audit: true,
         key: "carrierId",
@@ -657,6 +670,7 @@ const { definition, readSchemas } = defineEntityModel({
 
     derived: {
       vendorId: { type: "text" },
+      merchantGroupId: { type: "text" },
       firstEventDate: {
         type: "date",
         fromResult: { key: "eventSummary", path: ["firstEventDate"] },
@@ -1000,6 +1014,25 @@ const { definition, readSchemas } = defineEntityModel({
         brandRef: { entity: "vendor" },
         deriveSchema: true,
         placeholder: "Filter vendors...",
+      },
+      {
+        columnId: "merchantGroupId",
+        derived: "merchantGroupId",
+        nullable: {
+          field: "merchantGroupIdPresenceFilter",
+          label: "merchant",
+        },
+        kind: "idMulti",
+        brandRef: { entity: "vendor" },
+        deriveSchema: true,
+        label: "Merchant",
+        placeholder: "Filter merchants...",
+        sentinels: [
+          {
+            value: SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+            label: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+          },
+        ],
       },
       {
         columnId: "carrierId",

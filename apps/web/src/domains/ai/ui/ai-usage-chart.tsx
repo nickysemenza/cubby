@@ -623,6 +623,7 @@ export function AiUsageChart({
               <PeriodChart
                 option={option}
                 periods={periods}
+                formatPeriod={(day) => formatCalendarDay(day, "dateShort")}
                 describe={(index, day) => {
                   const row = byDay.get(day);
                   const share = cacheShares[index];
@@ -676,6 +677,11 @@ export function AiUsageChart({
               dimmed={dimmed}
               onSelectKey={select}
             />
+            <p className="text-2xs text-muted-foreground">
+              Household local days · USD. Today is partial (dashed outline).
+              Unpriced calls are excluded from dollar totals and counted
+              separately.
+            </p>
           </>
         )}
       </div>

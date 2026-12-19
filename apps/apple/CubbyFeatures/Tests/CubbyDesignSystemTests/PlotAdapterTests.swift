@@ -161,6 +161,13 @@ struct PlotAdapterTests {
         #expect(frame.summedParts.map(\.id) == ["s-deep", "s-core"])
     }
 
+    @Test func missingPooledPercentilesStayUnavailable() throws {
+        for aggregation in ["p50", "p90"] {
+            let frame = try sleepFrame(aggregation: aggregation)
+            #expect(frame.lanes.first?.figure == nil)
+        }
+    }
+
     @Test func summedStagesTotalWithoutTheAwakeLane() throws {
         let frame = try sleepFrame(aggregation: "sum")
         #expect(frame.sumsParts)
@@ -198,6 +205,8 @@ struct PlotAdapterTests {
         (0.0042, .usd, "$0.0042"),
         (14.8, .usd, "$14.80"),
         (3.0, .count, "3"),
+        (1.0, .days, "1 day"),
+        (2.5, .days, "2.5 days"),
         (7.5667, .hours, "7h 34m"),
         (0.75, .hours, "45m"),
         (-1.5, .hours, "−1h 30m"),
@@ -209,6 +218,27 @@ struct PlotAdapterTests {
     ])
     func valuesPrintInTheirUnitAsTheWebDoes(value: Double, unit: PlotUnit, text: String) {
         #expect(PlotAdapter.format(value, unit: unit) == text)
+    }
+
+    @Test func packageTimingCatalogDecodesCalendarDays() throws {
+        let json = """
+            {
+              "healthAuthorized": false, "presets": [],
+              "metrics": [{
+                "id": "shipment.order_to_delivery_p50_days", "source": "shipment",
+                "label": "Order to package delivery", "shortLabel": "Order wait",
+                "domain": "shipments", "description": "Calendar days", "unit": "days",
+                "missingPolicy": "gap", "defaultAggregation": "p50", "defaultChart": "line",
+                "additive": false, "countNoun": ["package", "packages"],
+                "supportedGranularities": ["week", "month"], "supportedGroupBys": ["carrier"],
+                "supportedFilters": ["carrier"], "requiresHealthAccess": false, "supportsCompare": false
+              }]
+            }
+            """
+        let catalog = try JSONDecoder().decode(PlotCatalogOutput.self, from: Data(json.utf8))
+        let metric = try #require(catalog.metrics.first)
+        #expect(metric.id == .shipmentOrderToDeliveryP50Days)
+        #expect(metric.unit == .days)
     }
 
     @Test func aLoneLaneComparesEachBucketWithThePriorPeriod() throws {

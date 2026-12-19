@@ -291,13 +291,16 @@ function deriveWaterfallMarkers(
  */
 export function useRunConsoleData(
   record: RunOut,
-  { includeTimeline = false } = {},
+  {
+    includeTimeline = false,
+    paused = false,
+  }: { includeTimeline?: boolean; paused?: boolean } = {},
 ) {
   const queryClient = useQueryClient();
   const runQuery = useRun(record.id);
   const run = runQuery.data;
   const health = run?.health;
-  const polling = () => runHealthPollInterval(health);
+  const polling = () => (paused ? false : runHealthPollInterval(health));
 
   useEffect(() => {
     if (run && run.status !== record.status) {
@@ -316,7 +319,7 @@ export function useRunConsoleData(
   const hasAgent = Boolean(run && (runHasAgent(run) || isAgentPurpose));
   const active = Boolean(run && isActiveRunStatus(run.status));
   const observing = Boolean(
-    run && runPollInterval(run, 2_500) && runHasAgent(run),
+    !paused && run && runPollInterval(run, 2_500) && runHasAgent(run),
   );
 
   const observation = useAgentObservation(run?.publicId ?? "", observing);
@@ -329,14 +332,16 @@ export function useRunConsoleData(
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
-    enabled: Boolean(run && hasAgent && !observing),
+    enabled: Boolean(!paused && run && hasAgent && !observing),
     refetchInterval: (query) =>
-      query.state.data?.status === "running" &&
-      run?.endedAt !== null &&
-      run?.endedAt !== undefined &&
-      Date.now() < Date.parse(run.endedAt) + USAGE_SETTLE_MS
-        ? 1_000
-        : false,
+      paused
+        ? false
+        : query.state.data?.status === "running" &&
+            run?.endedAt !== null &&
+            run?.endedAt !== undefined &&
+            Date.now() < Date.parse(run.endedAt) + USAGE_SETTLE_MS
+          ? 1_000
+          : false,
   });
 
   const agentSnapshot: AgentConversationObservationSnapshot = observing
@@ -371,12 +376,14 @@ export function useRunConsoleData(
     }),
     enabled: Boolean(run),
     refetchInterval: (query) =>
-      run?.endedAt !== null &&
-      run?.endedAt !== undefined &&
-      Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt) <=
-        settledAt
-        ? 5_000
-        : runPollInterval(run, 5_000),
+      paused
+        ? false
+        : run?.endedAt !== null &&
+            run?.endedAt !== undefined &&
+            Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt) <=
+              settledAt
+          ? 5_000
+          : runPollInterval(run, 5_000),
   });
   const usageSettled = aiUsage.dataUpdatedAt > settledAt;
 
@@ -387,7 +394,9 @@ export function useRunConsoleData(
     refetchInterval: polling,
   });
 
-  const now = useSecondClock(Boolean(health && health.verdict !== "ended"));
+  const now = useSecondClock(
+    Boolean(!paused && health && health.verdict !== "ended"),
+  );
 
   const stepOverview = useMemo(
     () =>

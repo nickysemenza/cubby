@@ -1,0 +1,134 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+
+import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
+import * as echart from "~/ui/data-ink/echarts";
+
+import { RunTelemetryCharts } from "./run-telemetry-charts";
+import { operationSamples, telemetrySamples } from "./run-telemetry-series";
+
+beforeAll(() => {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
+});
+
+const clock = { start: 0, end: 60_000 };
+const iso = (atMs: number) => new Date(atMs).toISOString();
+const operations = operationSamples([
+  {
+    operationId: "op-1",
+    kind: "record_read",
+    state: "completed",
+    startedAt: iso(1_000),
+    completedAt: iso(2_500),
+    error: null,
+  },
+]);
+const samples = telemetrySamples(
+  clock,
+  [
+    {
+      atMs: 2_000,
+      calls: 1,
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 0,
+      chargedCost: 0.01,
+      chargedUnpricedCount: 0,
+    },
+  ],
+  operations,
+  [],
+);
+
+describe("RunTelemetryCharts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("pauses and resumes live Liveline streams with zero-rAF static fallback", () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onPausedChange = vi.fn();
+    const { container } = render(
+      <ColorSchemeOverrideProvider value="dark">
+        <RunTelemetryCharts
+          live
+          active
+          clock={clock}
+          samples={samples}
+          operations={operations}
+          selected={null}
+          locked={false}
+          onPausedChange={onPausedChange}
+          onPreview={() => undefined}
+          onLock={() => undefined}
+          onClear={() => undefined}
+        />
+      </ColorSchemeOverrideProvider>,
+    );
+
+    const button = screen.getByRole("button", { name: "Pause stream" });
+    expect(button).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(button);
+    expect(onPausedChange).toHaveBeenCalledWith(true);
+    expect(
+      screen.getByRole("button", { name: "Resume stream" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      container.querySelectorAll(
+        '[data-slot="liveline-static"][data-state="paused"]',
+      ).length,
+    ).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "Resume stream" }));
+    expect(onPausedChange).toHaveBeenLastCalledWith(false);
+    expect(container.querySelector('[data-state="paused"]')).toBeNull();
+  });
+
+  it("supplies keyboard navigation and ARIA description on the historical EChart", () => {
+    let capturedProps: echart.EChartProps | undefined;
+    vi.spyOn(echart, "EChart").mockImplementation((props) => {
+      capturedProps = props;
+      return <span data-testid="mock-echart" />;
+    });
+
+    render(
+      <RunTelemetryCharts
+        live={false}
+        active={false}
+        clock={clock}
+        samples={samples}
+        operations={operations}
+        selected={null}
+        locked={false}
+        onPreview={() => undefined}
+        onLock={() => undefined}
+        onClear={() => undefined}
+      />,
+    );
+
+    expect(capturedProps?.ariaDescription).toContain("arrow keys");
+    expect(capturedProps?.keyboardNavigation?.bucketCount).toBe(samples.length);
+    const desc = capturedProps?.keyboardNavigation?.describeBucket?.(
+      samples.length - 1,
+    );
+    expect(desc).toContain("T+");
+    expect(desc).toContain("Context");
+  });
+});

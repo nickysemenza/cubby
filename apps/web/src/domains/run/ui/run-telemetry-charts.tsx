@@ -1,5 +1,5 @@
 import type { AiRunUsage } from "@cubby/schemas/ai";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { TelemetryKey } from "~/domains/system/ui/telemetry-period-chart";
 import {
@@ -19,6 +19,7 @@ import {
 import { EChart } from "~/ui/data-ink/echarts";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
+import { Button } from "~/ui/primitives/button";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
 import { RUN_CLOCK_GRID, type RunClock } from "./run-phase-waterfall";
@@ -87,6 +88,8 @@ export function DeckTelemetryReadings({
 export function RunTelemetryCharts({
   live,
   active,
+  paused,
+  onPausedChange,
   clock,
   samples,
   operations,
@@ -98,6 +101,8 @@ export function RunTelemetryCharts({
 }: {
   live: boolean;
   active: boolean;
+  paused?: boolean;
+  onPausedChange?: (paused: boolean) => void;
   clock: RunClock;
   samples: readonly TelemetrySample[];
   operations: readonly OperationSample[];
@@ -108,6 +113,12 @@ export function RunTelemetryCharts({
   onClear: () => void;
 }) {
   const tokens = useChartTokens();
+  const [internalPaused, setInternalPaused] = useState(false);
+  const streamPaused = paused ?? internalPaused;
+  const setStreamPaused = (next: boolean) => {
+    if (paused === undefined) setInternalPaused(next);
+    onPausedChange?.(next);
+  };
   const last = samples.at(-1);
   const hasContext = samples.some(
     (sample) => sample.calls > 0 && sample.context !== null,
@@ -206,7 +217,20 @@ export function RunTelemetryCharts({
     const window = Math.max(10, (clock.end - clock.start) / 1_000);
     return (
       <section className="grid gap-2 border-t border-border pt-2">
-        <Eyebrow as="h3">Live telemetry</Eyebrow>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Eyebrow as="h3">
+            Live telemetry{streamPaused ? " · paused" : ""}
+          </Eyebrow>
+          <Button
+            type="button"
+            size="xs"
+            variant={streamPaused ? "secondary" : "outline"}
+            aria-pressed={streamPaused}
+            onClick={() => setStreamPaused(!streamPaused)}
+          >
+            {streamPaused ? "Resume stream" : "Pause stream"}
+          </Button>
+        </div>
         <div className="grid min-w-0 gap-2 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">
@@ -216,6 +240,8 @@ export function RunTelemetryCharts({
               theme="dark"
               height={84}
               window={window}
+              paused={streamPaused}
+              onPausedChange={setStreamPaused}
               data={context}
               value={context.at(-1)?.value ?? 0}
               ariaLabel="Live cumulative recorded context tokens"
@@ -231,6 +257,8 @@ export function RunTelemetryCharts({
               theme="dark"
               height={84}
               window={window}
+              paused={streamPaused}
+              onPausedChange={setStreamPaused}
               color="var(--chart-6)"
               data={latency}
               value={latency.at(-1)?.value ?? 0}
@@ -272,10 +300,34 @@ export function RunTelemetryCharts({
           >
             <EChart
               ariaLabel={label}
+              ariaDescription="Cumulative recorded context tokens, per-tick max operation latency, HTTP 429 rate limits, and errors. Use arrow keys to step across ticks, Enter to lock, and Escape to clear."
               activeBucketIndex={selected}
               cursorLocked={locked}
               onBucketFocus={onPreview}
               onBucketLeave={() => onPreview(null)}
+              keyboardNavigation={{
+                bucketCount: samples.length,
+                label: "Telemetry timeline ticks",
+                describeBucket: (bucketIndex) => {
+                  const sample = samples[bucketIndex];
+                  if (!sample) return "";
+                  const offset = formatDuration(sample.atMs - clock.start);
+                  const parts = [
+                    `T+${offset}`,
+                    sample.context != null
+                      ? `Context ${formatCompactCount(sample.context, 1)} tok`
+                      : null,
+                    sample.latency != null
+                      ? `Max latency ${formatDuration(sample.latency)}`
+                      : null,
+                    sample.rateLimited ? "HTTP 429" : null,
+                    sample.error ? "Error" : null,
+                  ].filter(Boolean);
+                  return parts.join(" · ");
+                },
+                onSelectBucket: onLock,
+                onClear,
+              }}
               interactive
               onClick={({ dataIndex }) => onLock(dataIndex)}
               option={option}

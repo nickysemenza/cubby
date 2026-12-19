@@ -214,6 +214,11 @@ export const buildTakeSkip = (pagination: PaginationParams) => {
 export type PaginationParams = z.infer<typeof paginationParams>;
 export type SortParams = z.infer<typeof sortParams>;
 
+/** Maximum categorical (non-time-bucketed) dimensions in a grouped query. */
+const MAX_GROUP_CATEGORICAL_DIMENSIONS = 3;
+/** Maximum total dimensions in a grouped query (3 categorical + 1 time bucket). */
+export const MAX_GROUP_DIMENSIONS = 4;
+
 /** One dimension; ordering in a request is the grouping hierarchy. */
 const listGroupBySchema = z
   .object({
@@ -226,17 +231,23 @@ const listGroupBySchema = z
 export type ListGroupBy = z.infer<typeof listGroupBySchema>;
 export const listGroupByDimensionsSchema = z
   .array(listGroupBySchema)
-  .max(3)
+  .max(MAX_GROUP_DIMENSIONS)
   .refine(
     (dimensions) =>
       new Set(dimensions.map(({ key }) => key)).size === dimensions.length,
     "Group dimensions must have distinct keys",
+  )
+  .refine(
+    (dimensions) =>
+      dimensions.length <= MAX_GROUP_CATEGORICAL_DIMENSIONS ||
+      dimensions.filter(({ bucket }) => bucket !== undefined).length === 1,
+    "A fourth group dimension requires one time-bucketed dimension alongside three categorical dimensions",
   );
 
 export const listGroupMembershipSchema = z
   .object({
     id: z.string().min(1),
-    path: z.array(z.string()).min(1).max(3),
+    path: z.array(z.string()).min(1).max(MAX_GROUP_DIMENSIONS),
   })
   .meta({ id: "ListGroupMembership" });
 export type ListGroupMembership = z.infer<typeof listGroupMembershipSchema>;
@@ -256,7 +267,7 @@ export const listGroupSummarySchema = z
   .object({
     /** JSON-encoded path; never join path components with a delimiter. */
     key: z.string().min(1),
-    path: z.array(z.string()).min(1).max(3),
+    path: z.array(z.string()).min(1).max(MAX_GROUP_DIMENSIONS),
     label: z.string().min(1),
     count: z.number().int().positive(),
     parentCount: z.number().int().nonnegative(),
@@ -270,17 +281,35 @@ export type ListGroupSummary = z.infer<typeof listGroupSummarySchema>;
 
 /**
  * A distinct canonical count over a non-prefix combination of group
- * dimensions: each column value alone (`[1]`) and, with three dimensions,
- * each row and sub-row pair (`[0, 2]`). Prefix summaries cannot supply these
- * when a dimension holds several values per record, because summing cells
- * then counts a record once per cell.
+ * dimensions: each column value alone (`[1]`), row and sub-row pairs
+ * (`[0, 2]`), or explicitly requested time/prefix margins in up to four-key
+ * queries. Prefix summaries cannot supply these when a dimension holds several
+ * values per record, because summing cells then counts a record once per cell.
  */
 export const listGroupMarginSchema = z
   .object({
     /** Zero-based group dimensions, in request order. */
-    dimensions: z.array(z.number().int().min(0).max(2)).min(1).max(2),
+    dimensions: z
+      .array(
+        z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_GROUP_DIMENSIONS - 1),
+      )
+      .min(1)
+      .max(MAX_GROUP_DIMENSIONS - 1),
+    /** Dimension keys matching `dimensions`, avoiding positional assumptions. */
+    dimensionKeys: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(MAX_GROUP_DIMENSIONS - 1)
+      .optional(),
     /** One group key per dimension, encoded like `ListGroupSummary.path`. */
-    path: z.array(z.string()).min(1).max(2),
+    path: z
+      .array(z.string())
+      .min(1)
+      .max(MAX_GROUP_DIMENSIONS - 1),
     count: z.number().int().positive(),
     metrics: z.record(z.string(), listGroupMetricSchema).optional(),
   })

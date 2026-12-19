@@ -10,7 +10,11 @@ import {
   resolveSeriesStyles,
   type PlotMainOptionInput,
 } from "./plot-options";
-import { priorBucketValue, resolvePlotReadout } from "./plot-readout";
+import {
+  priorBucketValue,
+  readSeriesBucketMeta,
+  resolvePlotReadout,
+} from "./plot-readout";
 import { data, series } from "./plot-readout.fixtures";
 
 function option(
@@ -186,5 +190,133 @@ describe("plot options", () => {
     expect(ids).toContain("p50");
     expect(ids).not.toContain("p90");
     expect(ids.filter((id) => id.startsWith("band:"))).toHaveLength(2);
+  });
+
+  it("bridges only single-bucket internal gaps as an auxiliary markLine without mutating data", () => {
+    const hrv = series({
+      id: "hrv",
+      metric: "health.hrv",
+      unit: "ms",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [50, null, 60],
+    });
+    const opt = option({
+      plotted: [hrv],
+      primaryUnit: "ms",
+      gapMode: "bridge_single",
+    });
+    expect(opt.series.some((s) => s.id === "hrv__gap_bridge")).toBe(true);
+    expect(isAuxSeriesId("hrv__gap_bridge")).toBe(true);
+    // Original series values remain untouched (null stays null).
+    expect(hrv.values).toEqual([50, null, 60]);
+  });
+
+  it("avoids double smoothing coaching.trend_weight when rolling trendline is requested", () => {
+    const trendWeight = series({
+      id: "tw",
+      metric: "coaching.trend_weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [165, 164.8, 164.6],
+    });
+    const opt = option({
+      plotted: [trendWeight],
+      primaryUnit: "pounds",
+      trendline: "rolling",
+    });
+    expect(opt.series.some((s) => s.id === "tw__trend")).toBe(false);
+  });
+
+  it("renders rich numeric floating tooltip when showFloatingTooltip is enabled", () => {
+    const hrv = series({
+      id: "hrv",
+      label: "HRV",
+      metric: "health.hrv",
+      unit: "ms",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [48, 52, 55],
+      compareValues: [45, 50, 51],
+      meta: {
+        sampleCounts: [30, 28, 15],
+        eligibleCounts: [31, 28, 15],
+        quality: ["observed", "observed", "partial"],
+      },
+    });
+    const opt = option({
+      plotted: [hrv],
+      primaryUnit: "ms",
+      trendline: "rolling",
+      showFloatingTooltip: true,
+    });
+    const formatter = opt.tooltip.formatter as (p: {
+      dataIndex: number;
+    }) => string;
+    expect(typeof formatter).toBe("function");
+    const html = formatter({ dataIndex: 1 });
+    expect(html).toContain("HRV (ms)");
+    expect(html).toContain("52 ms");
+    expect(html).toContain("prior: 50 ms");
+    expect(html).toContain("28 expenses");
+    expect(html).toContain("3m avg");
+    expect(readSeriesBucketMeta(hrv, 1)).toMatchObject({
+      sampleCount: 28,
+      eligibleCount: 28,
+      quality: "observed",
+    });
+  });
+
+  it("excludes Awake from sleep stage readout sums and per-bucket compareValues", () => {
+    const deep = series({
+      id: "deep",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "asleepDeep",
+      values: [1.5, 1.4, 1.6],
+      compareValues: [1.3, 1.2, 1.5],
+      total: 1.5,
+      compareTotal: 1.33,
+    });
+    const core = series({
+      id: "core",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "asleepCore",
+      values: [4.5, 4.6, 4.4],
+      compareValues: [4.2, 4.3, 4.1],
+      total: 4.5,
+      compareTotal: 4.2,
+    });
+    const awake = series({
+      id: "awake",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "awake",
+      values: [0.8, 0.7, 0.9],
+      compareValues: [0.9, 0.8, 0.6],
+      total: 0.8,
+      compareTotal: 0.77,
+    });
+    const source = resolvePlotReadout({
+      data: data([deep, core, awake]),
+      plotted: [deep, core, awake],
+      rollup: null,
+      negativeKeys: new Set(["awake"]),
+    });
+    expect(source?.kind).toBe("sum");
+    expect(source?.total).toBeCloseTo(6, 6);
+    expect(source?.compareTotal).toBeCloseTo(5.53, 6);
+    expect(source?.compareValues?.[0]).toBeCloseTo(5.5, 6);
   });
 });

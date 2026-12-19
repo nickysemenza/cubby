@@ -63,6 +63,7 @@ const SLEEP_STAGES: ReadonlyArray<{
 ];
 
 async function querySleepRange(
+  ctx: PlotSourceContext,
   db: Database,
   memberId: LedgerPartyId,
   dateFrom: string,
@@ -72,16 +73,21 @@ async function querySleepRange(
   const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
   const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
-  const [sleepStream] = await getDb(db)
-    .select({ id: stream.id })
-    .from(stream)
-    .where(
-      and(
-        eq(stream.memberId, memberId),
-        eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
-      ),
-    )
-    .limit(1);
+  const [sleepStream] = await memoizePlotQuery(
+    ctx,
+    JSON.stringify(["sleep-stream", memberId]),
+    async () =>
+      getDb(db)
+        .select({ id: stream.id })
+        .from(stream)
+        .where(
+          and(
+            eq(stream.memberId, memberId),
+            eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
+          ),
+        )
+        .limit(1),
+  );
   if (!sleepStream) return aggregateSleepByWakeDate([], { dateFrom, dateTo });
 
   // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`
@@ -130,25 +136,35 @@ export async function runHealthPlotSource(
     return memoizePlotQuery(
       ctx,
       JSON.stringify(["health-sleep", member.id, from, to]),
-      () => querySleepRange(db, member.id, from, to),
+      () => querySleepRange(ctx, db, member.id, from, to),
     );
   };
 
   if (metric === "health.sleep_stages") {
     const nights = await loadSleep(ctx.spine);
+    const priorNights = ctx.compareSpine
+      ? await loadSleep(ctx.compareSpine)
+      : null;
     const series = SLEEP_STAGES.flatMap(
       ({ key, label, semanticTone, optionalIfZero }) => {
-        const days = new Map(
-          [...nights].map(([day, night]) => [day, night.stages[key]]),
-        );
-        if (optionalIfZero && ![...days.values()].some((hours) => hours > 0))
+        const projectStage = (source: typeof nights, spine: TimeSpine) => {
+          const days = new Map(
+            [...source].map(([day, night]) => [day, night.stages[key]]),
+          );
+          return bucketDaily(days, spine, ctx.granularity, "avg");
+        };
+        const current = projectStage(nights, ctx.spine);
+        const previous =
+          priorNights && ctx.compareSpine
+            ? projectStage(priorNights, ctx.compareSpine)
+            : null;
+        if (
+          optionalIfZero &&
+          !current.values.some((v) => v != null && v > 0) &&
+          !previous?.values.some((v) => v != null && v > 0)
+        )
           return [];
-        const { values, total, sampleCount } = bucketDaily(
-          days,
-          ctx.spine,
-          ctx.granularity,
-          "avg",
-        );
+        const { values, total, sampleCount, sampleCounts, dayMasks } = current;
         return [
           plotSeries(ctx, {
             id: `${ctx.requestId}:${key}`,
@@ -159,7 +175,15 @@ export async function runHealthPlotSource(
             values,
             total,
             count: sampleCount,
-            meta: { sampleCount },
+            compareValues: previous
+              ? pairCompareValues(previous.values, values.length)
+              : null,
+            compareTotal: previous?.total ?? null,
+            meta: {
+              sampleCount,
+              sampleCounts,
+              ...(dayMasks ? { dayMasks } : {}),
+            },
           }),
         ];
       },
@@ -186,6 +210,12 @@ export async function runHealthPlotSource(
               QUANTITY_TYPES[metric as QuantityMetric],
               spine.effectiveDateFrom,
               spine.effectiveDateTo,
+              (load) =>
+                memoizePlotQuery(
+                  ctx,
+                  JSON.stringify(["quantity-stream", member.id, metric]),
+                  load,
+                ),
             )
           ).byDay;
     return bucketDaily(days, spine, ctx.granularity, "avg");
@@ -202,7 +232,11 @@ export async function runHealthPlotSource(
           ? pairCompareValues(previous.values, current.values.length)
           : null,
         compareTotal: previous?.total ?? null,
-        meta: { sampleCount: current.sampleCount },
+        meta: {
+          sampleCount: current.sampleCount,
+          sampleCounts: current.sampleCounts,
+          ...(current.dayMasks ? { dayMasks: current.dayMasks } : {}),
+        },
       }),
     ],
     warnings: [],

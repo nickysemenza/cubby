@@ -1,5 +1,9 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { testShortcode } from "@cubby/schemas/testing";
+import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  UNRESOLVABLE_ENTITY_FILTER,
+} from "@cubby/schemas/values/filter";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
@@ -350,6 +354,39 @@ describe("resolveDateRange", () => {
       { id: "locationId", value: [testShortcode("location", "LOC-2M9P")] },
     ]);
     expect(step.previousGroupBy).toEqual(groupBy);
+  });
+  it("preserves the Multiple merchants sentinel on merchantGroupId without broadening vendorId", () => {
+    const fields = getEntityFilters(queryClient, "shipment");
+    const drilled = groupPathFilters(
+      {
+        groupBy: [{ key: "merchantGroupId" }],
+        grouping: entityMetadata(queryClient, "shipment").listFields.grouping,
+        fields,
+        groups: [],
+      },
+      [SHIPMENT_MULTIPLE_MERCHANTS_KEY],
+    );
+    expect(drilled).toEqual([
+      { id: "merchantGroupId", value: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
+    ]);
+    expect(
+      buildFiltersFromManifest(
+        fields,
+        filterGetterFromColumnFilters(drilled ?? []),
+      ),
+    ).toEqual({
+      merchantGroupId: [SHIPMENT_MULTIPLE_MERCHANTS_KEY],
+    });
+    expect(
+      buildFiltersFromManifest(
+        fields,
+        filterGetterFromColumnFilters([
+          { id: "vendorId", value: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
+        ]),
+      ),
+    ).toEqual({
+      vendorId: [UNRESOLVABLE_ENTITY_FILTER],
+    });
   });
   it("anchors today to the household day across UTC midnight", () => {
     vi.useFakeTimers();

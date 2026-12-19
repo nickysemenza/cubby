@@ -2,12 +2,14 @@ import type { CoachingOverviewOut } from "@cubby/schemas/coaching";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
+import { testShortcode } from "@cubby/schemas/testing";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { readDailyHealthQuantity } from "~/domains/health/server/repo/archive";
 import { summarizeAiUsage } from "~/server/ai/repo/ai-usage";
 import { createDatabase } from "~/server/db/database-runtime";
+import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery, trimLeadingEmptyBuckets } from "./engine";
@@ -53,6 +55,36 @@ function makeSeries(
 }
 
 describe("trimLeadingEmptyBuckets", () => {
+  it("keeps coverage, quality and comparison data on the same dates", () => {
+    const result = trimLeadingEmptyBuckets({
+      buckets: [makeBucket("2026-01"), makeBucket("2026-02")],
+      dateFrom: "2026-01-01",
+      series: [
+        makeSeries({
+          values: [null, 0],
+          compareValues: [2, 1],
+          missingPolicy: "gap",
+          meta: {
+            sampleCounts: [0, 3],
+            dayMasks: [0, 7],
+            eligibleCounts: [0, 4],
+            quality: ["missing", "partial"],
+          },
+        }),
+      ],
+    });
+    expect(result.series[0]).toMatchObject({
+      values: [0],
+      compareValues: [1],
+      meta: {
+        sampleCounts: [3],
+        dayMasks: [7],
+        eligibleCounts: [4],
+        quality: ["partial"],
+      },
+    });
+  });
+
   it("trims leading zero buckets for zero-filled metrics and advances dateFrom", () => {
     const buckets = [
       makeBucket("2020-01"),
@@ -377,8 +409,28 @@ it("shares transit observations and rolls up percentiles over all eligible shipm
           ["two-end", "two", observation("delivered", "2026-01-06T16:00:00Z")],
         ]
       : [
-          ["one", created, "VND-TEST", "Example carrier", null],
-          ["two", created, null, null, null],
+          [
+            "one",
+            created,
+            "VND-TEST",
+            "Example carrier",
+            null,
+            "SHP-TEST",
+            null,
+            null,
+            "incoming",
+          ],
+          [
+            "two",
+            created,
+            null,
+            null,
+            null,
+            "SHP-DEMO",
+            null,
+            null,
+            "incoming",
+          ],
         ],
   );
   const context = {
@@ -513,4 +565,100 @@ it("preserves observed zero and reports missing summaries and undefined deltas",
     priorPeriodDeltaPct: null,
   });
   expect(summarizeSparkline([0, 4]).priorPeriodDeltaPct).toBeNull();
+});
+
+it("budgets grouped values across both periods before loading a source", async () => {
+  const context = {
+    actorContext: { channel: "web" },
+  } as AuthenticatedOperationContext;
+  const loadCoachingOverview = vi.fn();
+  await expect(
+    executePlotQuery(
+      context,
+      {
+        dateFrom: "2021-01-01",
+        dateTo: "2025-12-31",
+        granularity: "day",
+        compare: "previous_period",
+        series: [
+          { metric: "coaching.scale_weight" },
+          { metric: "shipment.count", groupBy: "carrier", topN: 20 },
+          { metric: "expense.spending_net", groupBy: "vendor", topN: 20 },
+        ],
+      },
+      { loadCoachingOverview },
+    ),
+  ).rejects.toThrow("fewer groups");
+  expect(loadCoachingOverview).not.toHaveBeenCalled();
+});
+
+it("keeps denied formula inputs separate from another member's visible series", async () => {
+  const denied = testShortcode("ledgerParty", "denied");
+  const allowed = testShortcode("ledgerParty", "allowed");
+  const output = await executePlotQuery(
+    { actorContext: { channel: "web" } } as AuthenticatedOperationContext,
+    {
+      dateFrom: "2026-01-01",
+      dateTo: "2026-01-01",
+      granularity: "day",
+      compare: "none",
+      series: [
+        {
+          seriesKey: "a",
+          metric: "coaching.scale_weight",
+          filters: { member: allowed },
+        },
+        {
+          seriesKey: "b",
+          metric: "coaching.scale_weight",
+          filters: { member: denied },
+        },
+      ],
+      formulas: ["a", "b"].map((requestId) => ({
+        id: "copy-" + requestId,
+        label: "Scale",
+        expression: { nodes: [{ op: "ref", requestId }] },
+      })),
+    },
+    {
+      loadCoachingOverview: async (_, input) => {
+        if (input.memberId === denied)
+          throw createAppError("HOUSEHOLD_MEMBER_REQUIRED", "Member required");
+        return {
+          series: [{ date: "2026-01-01", scaleWeightKg: 70 }],
+        } as unknown as CoachingOverviewOut;
+      },
+    },
+  );
+  expect(output.series).toHaveLength(1);
+  expect(output.formulas?.[0]?.values[0]).toBeGreaterThan(0);
+  expect(output.formulas?.[1]?.formula.reasonCode).toBe("denied_dependency");
+  expect(output.formulas?.[1]?.values).toEqual([null]);
+});
+
+it("keeps a clamped monthly formula partial without source metadata", async () => {
+  const output = await executePlotQuery(
+    { actorContext: { channel: "web" } } as AuthenticatedOperationContext,
+    {
+      dateFrom: "2024-01-15",
+      dateTo: "2024-01-31",
+      granularity: "month",
+      compare: "none",
+      series: [{ metric: "coaching.scale_weight", seriesKey: "scale" }],
+      formulas: [
+        {
+          id: "copy",
+          label: "Scale",
+          expression: { nodes: [{ op: "ref", requestId: "scale" }] },
+        },
+      ],
+    },
+    {
+      loadCoachingOverview: async () =>
+        ({
+          series: [{ date: "2024-01-20", scaleWeightKg: 70 }],
+        }) as unknown as CoachingOverviewOut,
+    },
+  );
+  expect(output.formulas?.[0]?.meta?.quality).toEqual(["partial"]);
 });

@@ -5,6 +5,8 @@ import { z } from "zod";
 import {
   buildPaginatedResponse,
   listGroupByDimensionsSchema,
+  listGroupMarginSchema,
+  listGroupSummarySchema,
   createPaginatedResponseSchema,
   createPaginatedResponseSchemaWithContext,
   createSortPaginationFields,
@@ -225,7 +227,59 @@ it("validates ordered dimensions with per-dimension buckets and ancestor levels"
     "category",
     [{ key: "category" }, { key: "category" }],
     ["a", "b", "c", "d"].map((key) => ({ key })),
+    [
+      { key: "a" },
+      { key: "b" },
+      { key: "d1", bucket: "month" },
+      { key: "d2", bucket: "day" },
+    ],
+    [
+      { key: "a" },
+      { key: "b" },
+      { key: "c" },
+      { key: "d" },
+      { key: "date", bucket: "month" },
+    ],
     [{ key: "date", bucket: "hour" }],
   ])
     expect(listGroupByDimensionsSchema.safeParse(input).success).toBe(false);
+
+  expect(
+    listGroupByDimensionsSchema.parse([
+      { key: "carrierId" },
+      { key: "shipmentStatus" },
+      { key: "vendorId" },
+      { key: "activityDate", bucket: "month" },
+    ]),
+  ).toHaveLength(4);
+  expect(
+    listGroupByDimensionsSchema.parse([
+      { key: "activityDate", bucket: "week" },
+      { key: "carrierId" },
+      { key: "shipmentStatus" },
+      { key: "vendorId" },
+    ]),
+  ).toHaveLength(4);
+  expect(
+    listGroupSummarySchema.parse({
+      key: JSON.stringify(["c1", "s1", "v1", "2026-04-01"]),
+      path: ["c1", "s1", "v1", "2026-04-01"],
+      label: "2026-04-01",
+      count: 2,
+      parentCount: 5,
+      fraction: 0.4,
+      overlapping: false,
+    }).path,
+  ).toHaveLength(4);
+  expect(
+    listGroupMarginSchema.parse({
+      dimensions: [0, 1, 3],
+      dimensionKeys: ["carrierId", "shipmentStatus", "activityDate"],
+      path: ["c1", "s1", "2026-04-01"],
+      count: 3,
+    }),
+  ).toMatchObject({
+    dimensions: [0, 1, 3],
+    dimensionKeys: ["carrierId", "shipmentStatus", "activityDate"],
+  });
 });
