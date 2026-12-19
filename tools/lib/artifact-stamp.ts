@@ -43,6 +43,15 @@ export interface ArtifactStampSpec {
   readonly optionalFiles?: readonly string[];
   /** Files that must exist as regular files; any missing file fails closed. */
   readonly requiredFiles?: readonly string[];
+  /**
+   * Files verified by SHA-256 content digest of their on-disk bytes. When
+   * `precomputedFileDigests` supplies the exact in-memory SHA-256 for a file
+   * during stamp writing, `writeArtifactStamp` binds that expected digest
+   * directly without re-reading the file from disk.
+   */
+  readonly contentFiles?: readonly string[];
+  /** In-memory expected SHA-256 hex digests for `contentFiles` (write-side only). */
+  readonly precomputedFileDigests?: Readonly<Record<string, string>>;
   /** Directory trees whose full entry layout and file stats must stay identical. */
   readonly trees: readonly StampTreeSpec[];
   /** Output trees that must exist and contain at least one file. */
@@ -255,6 +264,28 @@ export function computeArtifactStampDigest(
       .update(file)
       .update("\0")
       .update(formatStat(stat))
+      .update("\0");
+  }
+
+  for (const file of spec.contentFiles ?? []) {
+    const precomputed = spec.precomputedFileDigests?.[file];
+    let fileSha256: string;
+    if (precomputed !== undefined) {
+      fileSha256 = precomputed;
+    } else {
+      try {
+        fileSha256 = createHash("sha256")
+          .update(readFileSync(file))
+          .digest("hex");
+      } catch {
+        return null;
+      }
+    }
+    hash
+      .update("C\0")
+      .update(file)
+      .update("\0")
+      .update(fileSha256)
       .update("\0");
   }
 

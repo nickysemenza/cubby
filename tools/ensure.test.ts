@@ -1022,27 +1022,25 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
   assert.equal(ciRun.cached, false);
   assert.equal(calls, 3);
 
-  // TOCTOU #1: mutating a Rust source file mid-flight during computeKeys leaves
-  // wasm-keys uncertified (no stamp written), so the next call misses.
+  // TOCTOU #1: transient mid-flight Rust mutation retries cleanly before
+  // publishing keys; persistent instability across bounded retries throws
+  // WITHOUT writing/publishing uncertified keys or certifying the stamp.
   rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"), { force: true });
   const rustSrc = join(root, "crates/cubby-capture/src/lib.rs");
-  const midFlightRun = await ensureWasmKeys(
+  let transientDone = false;
+  const transientRun = await ensureWasmKeys(
     root,
     ordinaryEnv,
     async (baseEnv) => {
       const result = await computeKeys(baseEnv);
-      write(rustSrc, "pub fn capture_mutated_mid_flight() {}\n");
+      if (!transientDone) {
+        transientDone = true;
+        write(rustSrc, "pub fn capture_mutated_transient() {}\n");
+      }
       return result;
     },
   );
-  assert.equal(midFlightRun.cached, false);
-  assert.equal(
-    existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
-    false,
-    "Mid-flight Rust mutation must prevent certifying wasm-keys stamp",
-  );
-  const afterMidFlight = await ensureWasmKeys(root, ordinaryEnv, computeKeys);
-  assert.equal(afterMidFlight.cached, false);
+  assert.equal(transientRun.cached, false);
   assert.equal(
     existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
     true,
@@ -1076,9 +1074,54 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
   );
   assert.equal(calls, callsBeforeRace + 2);
 
-  // TOCTOU #3: cold/new `[patch]` crate root discovered during computeKeys
-  // runs a stability pass over the newly discovered root, so mutating a file
-  // inside that newly discovered patch root mid-computation fails closed.
+  // TOCTOU #3 (output tamper before writeArtifactStamp): replacing wasm.key
+  // with another 64-char hex string right before writeArtifactStamp must NOT
+  // stamp the tampered file as valid — the next call must miss and restore
+  // canonical wasm.key.
+  const canonicalWasmKey = `${"a".repeat(64)}\n`;
+  const tamperedWasmKey = `${"f".repeat(64)}\n`;
+  const canonicalCompute = async () => ({
+    keys: { "capture-web": `${"b".repeat(64)}\n`, wasm: canonicalWasmKey },
+    localRoots: [join(root, "crates/cubby-capture")],
+    rustcBinary: realRustc,
+  });
+  rmSync(join(root, ".cubby-tasks/wasm-keys-stamp.json"), { force: true });
+  const outputTamperRun = await ensureWasmKeys(
+    root,
+    ordinaryEnv,
+    canonicalCompute,
+    {
+      onBeforeWriteStamp: () => {
+        writeFileSync(join(root, ".cubby-tasks/wasm.key"), tamperedWasmKey);
+      },
+    },
+  );
+  assert.equal(outputTamperRun.cached, false);
+  assert.equal(
+    readFileSync(join(root, ".cubby-tasks/wasm.key"), "utf8"),
+    tamperedWasmKey,
+  );
+  const afterOutputTamper = await ensureWasmKeys(
+    root,
+    ordinaryEnv,
+    canonicalCompute,
+  );
+  assert.equal(
+    afterOutputTamper.cached,
+    false,
+    "Tampered wasm.key before writeArtifactStamp must miss on next call",
+  );
+  assert.equal(
+    readFileSync(join(root, ".cubby-tasks/wasm.key"), "utf8"),
+    canonicalWasmKey,
+  );
+  assert.equal(
+    (await ensureWasmKeys(root, ordinaryEnv, canonicalCompute)).cached,
+    true,
+  );
+
+  // TOCTOU #4: persistently unstable `[patch]` crate root or compiler identity
+  // during cold discovery throws WITHOUT publishing uncertified key files.
   const externalPatch = mkdtempSync(join(tmpdir(), "cubby-new-patch-"));
   t.onTestFinished(() =>
     rmSync(externalPatch, { recursive: true, force: true, maxRetries: 5 }),
@@ -1087,15 +1130,13 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
   write(join(externalPatch, "src/lib.rs"), "pub fn patch_v1() {}\n");
   rmSync(join(root, ".cubby-tasks"), { recursive: true, force: true });
   let patchCalls = 0;
-  const patchCompute = async () => {
+  const unstablePatchCompute = async () => {
     patchCalls++;
-    if (patchCalls === 2) {
-      // Stability pass: mutate the newly discovered patch root mid-computation.
-      write(
-        join(externalPatch, "src/lib.rs"),
-        "pub fn patch_v2_mid_flight() {}\n",
-      );
-    }
+    // Mutate the newly discovered patch root on every pass so it never stabilizes.
+    write(
+      join(externalPatch, "src/lib.rs"),
+      `pub fn patch_mutated_${patchCalls}() {}\n`,
+    );
     return {
       keys: {
         "capture-web": `cap-patch-${patchCalls}\n`,
@@ -1105,22 +1146,49 @@ test("ensureWasmKeys hits on back-to-back runs in an ordinary environment withou
       rustcBinary: realRustc,
     };
   };
-  const coldPatchRun = await ensureWasmKeys(root, ordinaryEnv, patchCompute);
-  assert.equal(coldPatchRun.cached, false);
-  assert.equal(patchCalls, 2);
+  await assert.rejects(
+    ensureWasmKeys(root, ordinaryEnv, unstablePatchCompute),
+    /refusing to publish uncertified keys/i,
+  );
+  assert.equal(patchCalls, 3);
+  assert.equal(existsSync(join(root, ".cubby-tasks/wasm.key")), false);
+  assert.equal(existsSync(join(root, ".cubby-tasks/capture-web.key")), false);
+  assert.equal(existsSync(join(root, ".cubby-tasks/wasm-roots.json")), false);
+  assert.equal(
+    existsSync(join(root, ".cubby-tasks/wasm-toolchain.json")),
+    false,
+  );
   assert.equal(
     existsSync(join(root, ".cubby-tasks/wasm-keys-stamp.json")),
     false,
-    "Mid-computation edit inside newly discovered patch root must fail closed",
   );
-  const nextPatchRun = await ensureWasmKeys(root, ordinaryEnv, patchCompute);
-  assert.equal(nextPatchRun.cached, false);
-  assert.equal(patchCalls, 3);
+
+  // Once the newly discovered patch root stabilizes, ensureWasmKeys succeeds
+  // and hits on the subsequent run.
+  let stablePatchCalls = 0;
+  const stablePatchCompute = async () => {
+    stablePatchCalls++;
+    return {
+      keys: {
+        "capture-web": `${"c".repeat(64)}\n`,
+        wasm: `${"d".repeat(64)}\n`,
+      },
+      localRoots: [join(root, "crates/cubby-capture"), externalPatch],
+      rustcBinary: realRustc,
+    };
+  };
+  const coldStable = await ensureWasmKeys(
+    root,
+    ordinaryEnv,
+    stablePatchCompute,
+  );
+  assert.equal(coldStable.cached, false);
+  assert.equal(stablePatchCalls, 2);
   assert.equal(
-    (await ensureWasmKeys(root, ordinaryEnv, patchCompute)).cached,
+    (await ensureWasmKeys(root, ordinaryEnv, stablePatchCompute)).cached,
     true,
   );
-  assert.equal(patchCalls, 3);
+  assert.equal(stablePatchCalls, 2);
 });
 
 test("outer readiness stamps (prepare-web and capture-web) require valid inner prerequisite stamps", (t) => {
@@ -1585,6 +1653,41 @@ test("publishContracts hits stamp on leaf UI edits and invalidates/repairs on sn
       join(root, "apps/web/src/server/generated/playbooks.gen.ts"),
       "utf8",
     ).includes("Cubby README v5"),
+  );
+  assert.equal((await publishContracts(root, {})).cached, true);
+
+  // 15. Output tamper right before writeArtifactStamp: replacing
+  // playbooks.gen.ts with wrong content via onBeforeWriteStamp must NOT stamp
+  // the tampered output as valid — the next call must miss and restore the
+  // canonical playbooks.gen.ts.
+  const playbooksRel = "apps/web/src/server/generated/playbooks.gen.ts";
+  const canonicalPlaybooks = readFileSync(join(root, playbooksRel), "utf8");
+  rmSync(join(root, PUBLISH_STAMP_REL), { force: true });
+  const outputRaceRun = await publishContracts(
+    root,
+    {},
+    {
+      onBeforeWriteStamp: () => {
+        write(
+          playbooksRel,
+          `${generatedHeader}export const TAMPERED = true;\n`,
+        );
+      },
+    },
+  );
+  assert.equal(outputRaceRun.cached, false);
+  assert.ok(
+    readFileSync(join(root, playbooksRel), "utf8").includes("TAMPERED"),
+  );
+  const afterOutputRace = await publishContracts(root, {});
+  assert.equal(
+    afterOutputRace.cached,
+    false,
+    "Tampered playbooks.gen.ts before writeArtifactStamp must miss on next call",
+  );
+  assert.equal(
+    readFileSync(join(root, playbooksRel), "utf8"),
+    canonicalPlaybooks,
   );
   assert.equal((await publishContracts(root, {})).cached, true);
 });
