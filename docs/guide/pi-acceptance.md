@@ -653,6 +653,12 @@ and a purchase cursor in 12.90 seconds, with three model turns and no
 navigation. This leaves source verification, hosted replay after eviction
 and large-account latency open.
 
+A complete scan of saved purchases can miss orders in the store. Test
+progress with overlapping history pages and a detail link beyond the model
+preview. Count distinct paired destinations in the current generation and
+show how many opened as order pages. A visit alone proves neither identity
+nor a successful import. Links without a paired order stay out of both counts.
+
 J1, G4 · Six synthetic PostgreSQL cases reproduced automatic acceptance
 of unsupported order numbers or receipt links. For automatic repair, require
 a complete detail page with the same printed number as the Purchase or its

@@ -162,15 +162,67 @@ test("a dated account reconciliation excludes the current page and order hints",
     };
     status.savedOrders = { loaded: 25, total: 77 };
     const progress = popup.locator(".run-progress");
-    await expect(progress).toContainText(
+    const lines = popup.locator(".run-progress > div");
+    await expect(lines).toHaveText([
       "Fill gaps · 2026-05-01 to 2026-05-30",
-    );
-    await expect(progress).toContainText("25 of 77 saved orders loaded");
-    status.savedOrders = { loaded: 77, total: 77 };
-    await expect(progress).toContainText("77 of 77 saved orders loaded");
+      "25 of 77 saved orders loaded",
+    ]);
+    status.savedOrders = {
+      loaded: 25,
+      total: 77,
+      storeDetails: { opened: 0, total: 14 },
+    };
+    await expect(lines).toHaveText([
+      "Fill gaps · 2026-05-01 to 2026-05-30",
+      "25 of 77 saved orders loaded",
+      "0 of 14 store order details opened",
+    ]);
+    status.savedOrders = {
+      loaded: 25,
+      total: 77,
+      storeDetails: { opened: 6, total: 14 },
+    };
+    await expect(lines).toHaveText([
+      "Fill gaps · 2026-05-01 to 2026-05-30",
+      "25 of 77 saved orders loaded",
+      "6 of 14 store order details opened",
+    ]);
+    status.savedOrders = {
+      loaded: 77,
+      total: 77,
+      storeDetails: { opened: 6, total: 14 },
+    };
+    await expect(lines).toHaveText([
+      "Fill gaps · 2026-05-01 to 2026-05-30",
+      "77 of 77 saved orders loaded",
+      "6 of 14 store order details opened",
+    ]);
     await expect(progress).not.toContainText("verified");
     expect(
-      await progress.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      await progress.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= window.innerWidth,
+      ),
+    ).toBe(true);
+
+    const panel = await harness.context.newPage();
+    await panel.goto(
+      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
+    );
+    await panel.setViewportSize({ width: 320, height: 720 });
+    const panelProgress = panel.locator(".run-progress");
+    await expect(panel.locator(".run-progress > div")).toHaveText([
+      "Fill gaps · 2026-05-01 to 2026-05-30",
+      "77 of 77 saved orders loaded",
+      "6 of 14 store order details opened",
+    ]);
+    expect(
+      await panelProgress.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= window.innerWidth,
+      ),
     ).toBe(true);
   } finally {
     await harness.cleanup();

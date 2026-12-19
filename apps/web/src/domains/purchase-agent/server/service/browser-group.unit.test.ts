@@ -71,7 +71,12 @@ it.each(["challenge", "refusal", "complete", "full"])(
             finalUrl: url,
             origin: new URL(url).origin,
             title: "Listing " + visited.length,
-            kind: mode === "complete" ? "order_list" : "product",
+            kind:
+              mode === "complete"
+                ? url === third
+                  ? "order"
+                  : "order_list"
+                : "product",
             ...(mode === "complete" && {
               visibleOrders: [
                 { orderId: "SYN-FIRST", linkRef: "l0" },
@@ -87,7 +92,7 @@ it.each(["challenge", "refusal", "complete", "full"])(
                       index === 0
                         ? "View receipt"
                         : "Item " + index + " 🧶".repeat(75),
-                    href: first + "/long-link-" + index,
+                    href: index === 0 ? third : first + "/long-link-" + index,
                   }))
                 : [],
             images: [],
@@ -168,6 +173,36 @@ it.each(["challenge", "refusal", "complete", "full"])(
           : mode === "complete"
             ? [first, second, third]
             : [first, second],
+      );
+      const snapshot = await pi.snapshot(
+        BrowserInvestigationDoc,
+        root.id,
+        context,
+      );
+      if (!snapshot) throw Error("Missing grouped observations");
+      const scan = {
+        revision: "a".repeat(64),
+        afterPurchase: null,
+        evidence: null,
+        loaded: 1,
+        total: 1,
+      };
+      const doc = { ...snapshot, accountScan: scan };
+      const counts = () => projectBrowserLiveState(doc)?.savedOrders;
+      // Both listings point to the same pair, including a link beyond
+      // the model preview. Only one detail was opened.
+      const details = mode === "complete" ? { opened: 1, total: 2 } : undefined;
+      expect(counts()).toEqual({ loaded: 1, total: 1, storeDetails: details });
+      doc.pageOrder = [...doc.pageOrder].reverse();
+      expect(counts()?.storeDetails).toEqual(details);
+      doc.pages = Object.fromEntries(
+        Object.entries(doc.pages).map(([ref, page]) => [
+          ref,
+          page.openedOrder ? { ...page, generation: "previous" } : page,
+        ]),
+      );
+      expect(counts()?.storeDetails).toEqual(
+        details && { opened: 0, total: 2 },
       );
       expect(transcript.includes("View receipt")).toBe(mode === "complete");
       expect(transcript.includes("omittedLinks")).toBe(mode === "complete");
