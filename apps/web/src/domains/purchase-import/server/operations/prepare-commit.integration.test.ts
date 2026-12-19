@@ -234,6 +234,69 @@ describe("caller-driven purchase import", () => {
     mail: Awaited<ReturnType<typeof retainedMail>>;
   };
 
+  it("returns each unbalanced order's own printed and item totals on commit and replay", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "two-imbalances",
+      checksum: checksum("d"),
+    });
+    const input = {
+      key: "two-imbalances",
+      defaultTrade: "other" as const,
+      orders: [10, 20].map((amount, i) => ({
+        stableOrderId: "order-" + i,
+        vendorId: vendor.shortcode,
+        source: mailSource(mail),
+        extraction: {
+          status: "needs_review" as const,
+          reason: "sum_mismatch" as const,
+          detail: "The printed total includes an unexplained difference.",
+          candidate: {
+            orderId: "SYN-100" + i,
+            orderedAt: "2026-09-20T12:00:00.000Z",
+            merchant: vendor.name,
+            currency: "USD",
+            printedGrandTotal: amount + i + 1,
+            lines: [
+              {
+                title: "Synthetic service",
+                amount,
+                quantity: 1,
+                lineKind: "principal" as const,
+              },
+            ],
+            payments: [],
+            allShipmentsDelivered: false,
+          },
+        },
+      })),
+    };
+    const { committed } = await memberImport(ctx.db, ctx.actor, input);
+    expect(
+      committed.items.toSorted((a, b) =>
+        a.stableOrderId.localeCompare(b.stableOrderId),
+      ),
+    ).toMatchObject([
+      {
+        stableOrderId: "order-0",
+        outcome: "conflict",
+        purchaseId: null,
+        totalMismatch: { printedMinor: "1100", linesMinor: "1000" },
+      },
+      {
+        stableOrderId: "order-1",
+        outcome: "conflict",
+        purchaseId: null,
+        totalMismatch: { printedMinor: "2200", linesMinor: "2000" },
+      },
+    ]);
+    expect((await memberImport(ctx.db, ctx.actor, input)).committed).toEqual(
+      committed,
+    );
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
+  });
+
   async function importConfirmation(
     unpriced = false,
     hooks: {
@@ -562,6 +625,7 @@ describe("caller-driven purchase import", () => {
         status: "needs_review",
         items: [{ outcome, purchaseId, findingCount: 1 }],
       });
+      expect(committed.items[0]).not.toHaveProperty("totalMismatch");
       const status = await purchaseImportOperationStatus(
         ctx.db,
         { _runExecution: commitInput._runExecution },

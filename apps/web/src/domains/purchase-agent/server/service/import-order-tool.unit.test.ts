@@ -207,7 +207,12 @@ function writerPeer(
               stableOrderId: parsed.resolutions[0]?.stableOrderId,
               outcome: options.conflict ? "conflict" : "created",
               purchaseId: options.conflict ? null : "PUR-2222",
-              findingCount: options.conflict ? 1 : 0,
+              findingCount: 0,
+              ...(options.conflict
+                ? {
+                    totalMismatch: { printedMinor: "1100", linesMinor: "1000" },
+                  }
+                : {}),
             },
           ],
         }),
@@ -366,7 +371,16 @@ describe("ordinary Email extraction", () => {
       );
       expect(first.structuredOutput).toMatchObject({
         kind: "commit_result",
-        result: { items: [{ outcome: conflict ? "conflict" : "created" }] },
+        result: {
+          items: [
+            conflict
+              ? {
+                  outcome: "conflict",
+                  totalMismatch: { printedMinor: "1100", linesMinor: "1000" },
+                }
+              : { outcome: "created" },
+          ],
+        },
       });
       expect(replay.structuredOutput).toEqual(first.structuredOutput);
       expect(peer.commits).toEqual([
