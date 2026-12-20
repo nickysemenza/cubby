@@ -376,12 +376,12 @@ describe("buildShoppingColumns", () => {
   const meals = shoppingListOut.shape.meals.parse([
     {
       id: testShortcode("meal", "MEL-2"),
-      name: "Dinner",
+      displayName: "Dinner",
       date: "2026-06-16",
     },
     {
       id: testShortcode("meal", "MEL-1"),
-      name: "Lunch",
+      displayName: "Lunch",
       date: "2026-06-15",
     },
   ]);
@@ -593,12 +593,12 @@ describe("shopping decision helpers", () => {
     const meals = shoppingListOut.shape.meals.parse([
       {
         id: testShortcode("meal", "MEL-2"),
-        name: "Dinner",
+        displayName: "Dinner",
         date: "2026-06-16",
       },
       {
         id: testShortcode("meal", "MEL-1"),
-        name: "Lunch",
+        displayName: "Lunch",
         date: "2026-06-15",
       },
     ]);

@@ -1,8 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ReactNode } from "react";
 import { createContext, Fragment, useContext, useMemo, useRef } from "react";
 
 import { useEntityMetadata } from "~/entity/metadata";
+import { readPathValue } from "~/entity/read-path";
 import { copyIdentifiers, copyShortcodes } from "~/lib/clipboard";
 import type {
   BulkAction,
@@ -32,12 +34,28 @@ export interface EntityActionRow {
   id: string;
   /** Used for display only; absent where a surface knows only the code. */
   name?: string | null;
+  /** The computed title of an entity whose own name may be blank. */
+  displayName?: string | null;
   /** Optional detail metadata consumed by entity-specific action dialogs. */
   subtaskCount?: number;
   recipeCount?: number;
   filename?: string;
   book?: string;
 }
+
+/** How an action dialog names a row: its title, never its code unless nothing else is known. */
+export const entityActionRowTitle = (
+  row: EntityActionRow,
+  entity?: Entity,
+): string => {
+  const title = entity && readPathValue(row, entityRoster[entity].titleField);
+  return (
+    (typeof title === "string" && title) ||
+    row.displayName ||
+    row.name ||
+    row.id
+  );
+};
 
 /**
  * The record a row is *about*, when that differs from the row itself.

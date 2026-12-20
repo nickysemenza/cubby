@@ -135,7 +135,6 @@ const partyKind = z.enum(["member", "guest", "household"]);
 const ledgerTransferScaffold = listScaffold("ledgerTransfer", ledgerTransfer, {
   readSchema: ledgerTransferRepositoryReadSchema,
   read: {
-    title: transferTitleSql,
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
       // includes-deleted: `displayName` is the entity's non-null titleField

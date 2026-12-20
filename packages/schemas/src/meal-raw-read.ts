@@ -13,7 +13,7 @@ export type RawMealOutput = z.output<typeof rawMealOutput>;
 export const rawUpcomingMealSummary = z.object({
   id: mealShortcode,
   date: mealDate,
-  name: z.string().nullable(),
+  displayName: z.string(),
   mealType: mealTypeSchema.nullable(),
   mealKind: mealKindSchema,
   totals: mealTotals,

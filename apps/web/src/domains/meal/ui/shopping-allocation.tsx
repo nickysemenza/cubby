@@ -209,7 +209,7 @@ export function StockByMeal({
             <EntityRefLink
               entity="meal"
               id={c.mealId}
-              name={c.mealName || "Meal"}
+              name={c.mealName}
               qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
               bare
             />

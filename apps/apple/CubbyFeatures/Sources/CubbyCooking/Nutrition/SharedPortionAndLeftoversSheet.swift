@@ -386,18 +386,14 @@ struct SharedPortionAndLeftoversSheet: View {
         let date =
             DatePresentation.format(day: details.sourceMeal.date.rawValue, as: .weekdayMonthDay)
             ?? details.sourceMeal.date.rawValue
-        if let name = details.sourceMeal.name, !name.isEmpty {
-            return "Cooked \(date) · \(name)"
-        }
-        return "Cooked \(date)"
+        return "Cooked \(date) · \(details.sourceMeal.displayName)"
     }
 
     private func portionWhere(_ portion: GetMealPreparationsOutPreparationsItemPortionsItem) -> String {
         let date =
             DatePresentation.format(day: portion.targetMeal.date.rawValue, as: .weekdayMonthDay)
             ?? portion.targetMeal.date.rawValue
-        let meal = portion.targetMeal.name.flatMap { $0.isEmpty ? nil : $0 }
-        return [date, meal].compactMap { $0 }.joined(separator: " · ")
+        return "\(date) · \(portion.targetMeal.displayName)"
     }
 
     private func remainingFigures(_ summary: GetMealPreparationsOutPreparationsItemSourceSummary) -> some View

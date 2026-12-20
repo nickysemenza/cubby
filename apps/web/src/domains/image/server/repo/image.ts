@@ -106,6 +106,7 @@ import { displayableImageWhere } from "~/domains/image/server/repo/image-display
 import type { BoundImageUpload } from "~/domains/image/server/repo/image-storage";
 import { imageSearch } from "~/domains/image/server/repo/search-read-image";
 import { persistVerifiedUpload } from "~/domains/image/server/repo/verified-upload";
+import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import { localPhotoAnalysisSchema } from "~/domains/photo-import/photo-import.contract";
 import { photoRunImageOrder } from "~/domains/photo-import/server/repo/photo-import";
 import { cancelCoverLookupsForDeletedImages } from "~/domains/product/server/repo/cover-lookup-intent";
@@ -723,8 +724,7 @@ type ImageWithRelations = typeof image.$inferSelect & {
         location: { name: string };
       } | null;
       meal: {
-        name: string | null;
-        date: string;
+        title: string;
         shortcode: string;
         deletedAt: Date | null;
       } | null;
@@ -1150,8 +1150,7 @@ const attachmentAssociation = (
     return {
       entityKind: "meal",
       entityId: meal.shortcode,
-      // Matches `displayName` exactly (`name?.trim() || date`).
-      entityName: meal.name?.trim() || meal.date,
+      entityName: meal.title,
       role,
     };
   for (const owner of namedImageOwners) {
@@ -1217,7 +1216,11 @@ const imageEntityRelations = {
         },
       },
       meal: {
-        columns: { name: true, date: true, shortcode: true, deletedAt: true },
+        columns: { shortcode: true, deletedAt: true },
+        extras: {
+          title: (table: PgTable) =>
+            relationalSql(table, mealTitleSql().as("title")),
+        },
       },
     },
   },

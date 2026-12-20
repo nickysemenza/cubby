@@ -101,9 +101,8 @@ function ImpactRows({
           return (
             <div key={`${targetMeal.id}/${eater.id}`}>
               <dt className="font-medium">
-                {eater.name} ·{" "}
-                {targetMeal.name ??
-                  formatCalendarDay(targetMeal.date, "monthDay")}
+                {eater.name} · {targetMeal.displayName} ·{" "}
+                {formatCalendarDay(targetMeal.date, "monthDay")}
                 {leftover && " · Leftovers"}
               </dt>
               <dd>

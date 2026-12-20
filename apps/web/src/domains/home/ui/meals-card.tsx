@@ -6,7 +6,6 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import { mealListLabel } from "~/domains/meal/ui/meal-format";
 import { actionsForSurface } from "~/entity/actions/action-items";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
@@ -133,11 +132,7 @@ function TodayMealsContent({
             <HomeList label="Meals ahead">
               {meals.slice(0, MEAL_ROWS).map((item) => {
                 const mealType = fieldValueOf(item.fields.mealType);
-                const label = mealListLabel({
-                  name: item.name,
-                  date: item.date,
-                  mealType,
-                });
+                const label = item.displayName;
                 const slot = mealType ? MEAL_TYPE_LABELS[mealType] : null;
                 return (
                   <HomeRow

@@ -51,7 +51,7 @@ const view = getMealPreparationsOut.parse({
       sourceMeal: {
         id: testShortcode("meal", "MEL-4K7M"),
         date: "2026-08-31",
-        name: "Dinner",
+        displayName: "Dinner",
       },
       recipe: { id: testShortcode("recipe", "RCP-4K7M"), name: "Pasta" },
       scale: 1,
@@ -72,7 +72,7 @@ const view = getMealPreparationsOut.parse({
           targetMeal: {
             id: testShortcode("meal", "MEL-4K7M"),
             date: "2026-08-31",
-            name: "Dinner",
+            displayName: "Dinner",
           },
           eater: {
             id: testShortcode("ledgerParty", "LPY-4K7M"),
@@ -147,7 +147,7 @@ describe("PortionSheet", () => {
               servedHere: false,
               targetMeal: {
                 id: testShortcode("meal", "MEL-5K7M"),
-                name: "Lunch",
+                displayName: "Lunch",
                 date: "2026-09-01",
               },
             },
@@ -157,7 +157,7 @@ describe("PortionSheet", () => {
               servedHere: false,
               targetMeal: {
                 id: testShortcode("meal", "MEL-6K7M"),
-                name: "Skipped lunch",
+                displayName: "Skipped lunch",
                 date: "2026-09-02",
               },
             },
@@ -216,7 +216,7 @@ describe("PortionSheet", () => {
       await screen.findByRole("button", { name: "Batch and portion details" }),
     );
     expect(
-      await screen.findByText("Member A · Lunch · Leftovers"),
+      await screen.findByText("Member A · Lunch · Sep 1 · Leftovers"),
     ).toBeVisible();
     expect(screen.getAllByText("600 kcal")).toHaveLength(2);
     expect(screen.queryByText(/Skipped lunch/)).toBeNull();

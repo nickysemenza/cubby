@@ -55,7 +55,6 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
   onInspectRow,
   includeCatalogActions,
   selectable,
-  deleteEmptyLabel,
   selectionScope,
 }: {
   entity: BrowserRoutedEntity;
@@ -66,7 +65,6 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
   includeCatalogActions?: boolean;
   /** See `useListBulkActions`: no checkbox column or bulk bar, row menu kept. */
   selectable?: boolean;
-  deleteEmptyLabel?: (row: TData) => string;
   selectionScope: (tableState: TableStateReturn) => SelectionScope;
 }) {
   const queryClient = useQueryClient();
@@ -78,7 +76,6 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
     requestDelete,
   } = useOptimisticDelete<TData>({
     deletable,
-    emptyLabel: deleteEmptyLabel,
   });
   const additionalActions = useMemo(
     () => (deleteActionDefinition ? [deleteActionDefinition] : []),

@@ -142,7 +142,7 @@ export function useMealPreparationController({
           {
             id: target.id,
             date: target.date,
-            name: target.name,
+            displayName: target.displayName,
             mealKind,
             mealKindEmptyLabel: fieldEmptyLabel(target.fields.mealKind),
           },

@@ -282,7 +282,7 @@ const selectShoppingRequirements = (
     .filter((m) => !contributesToShoppingList(m.mealKind))
     .map((m) => ({
       id: m.id,
-      name: m.name,
+      displayName: m.displayName,
       date: m.date,
       omission: {
         reason: mealKindSchema.exclude(["cooked"]).parse(m.mealKind),
@@ -299,7 +299,7 @@ const selectShoppingRequirements = (
       });
       lineMeta.push({
         mealId: m.id,
-        mealName: m.name,
+        mealName: m.displayName,
         date: m.date,
         mealRecipeId: mr.id,
         recipeId: mr.recipeId,
@@ -359,7 +359,11 @@ const presentShoppingRequirements = ({
   return {
     from: input.from,
     to: input.to,
-    meals: cookedMeals.map((m) => ({ id: m.id, name: m.name, date: m.date })),
+    meals: cookedMeals.map((m) => ({
+      id: m.id,
+      displayName: m.displayName,
+      date: m.date,
+    })),
     omittedMeals,
     items,
     estimatedTotal: costs.usedTotal,
@@ -623,7 +627,7 @@ export function dailyIntake(
           nextTransitionAt,
         }) => ({
           mealId: meal.id,
-          name: meal.name,
+          name: meal.displayName,
           hasEstimates,
           projectedHasEstimates,
           nextTransitionAt,
@@ -692,7 +696,7 @@ export function addedMealRecipe(
   return {
     id: meal.id,
     mealRecipeId: result.mealRecipeId,
-    name: meal.name ?? meal.mealType ?? meal.date,
+    name: meal.displayName,
     coverage: {
       cost: compactValue(meal.totals.cost),
       kcal: compactValue(meal.totals.nutrition.kcal),

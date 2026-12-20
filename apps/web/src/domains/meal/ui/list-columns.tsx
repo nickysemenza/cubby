@@ -3,7 +3,6 @@ import type { MealFilters } from "@cubby/schemas/meal";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { useMemo } from "react";
 
-import { mealDateLabel } from "~/domains/meal/ui/meal-format";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
@@ -94,9 +93,6 @@ export const mealListOverride = defineListOverride<MealListItem, MealFilters>({
         deletable: true as const,
         nameClassName: "w-56",
         nameEditable,
-        // Same fallback the Name column uses, so the confirm dialog names an
-        // unnamed meal by its date instead of its id.
-        deleteEmptyLabel: mealDateLabel,
       }),
       [nameEditable],
     );

@@ -14,6 +14,7 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 import { VerbMenuItem, verbBulkAction } from "../actions/action-verb-ui";
 import { DeleteEntityDialog } from "../actions/delete-entity-action";
 import { defineEntityAction } from "../actions/entity-action-definition";
+import { entityActionRowTitle } from "../actions/entity-action-runtime";
 import type { EntityActionRow } from "../actions/entity-actions";
 import type { ImpactPreviewOperations } from "../actions/entity-operation-impact-preview";
 import type {
@@ -36,20 +37,12 @@ type OptimisticDeleteMutationOptions = UseMutationOptions<
   DeleteMutationVariables
 >;
 
-interface UseOptimisticDeleteOptions<TData extends { id: string }> {
+interface UseOptimisticDeleteOptions {
   deletable: DeletableConfig | undefined;
   /** Testable command boundary; production uses the registered entity command. */
   commandPort?: DeleteCommandPort;
   /** Test-injectable seam for the confirm dialog's impact preview. */
   impactPreviewOperations?: ImpactPreviewOperations;
-  /**
-   * How to name a row in the confirm dialog when `row.name` is null/empty.
-   * Without it such a row is listed by its raw UUID, which tells the user
-   * nothing about what they're about to delete — the same problem
-   * `createNameColumn`'s `emptyLabel` solves in the table cell, and it should
-   * give the same answer.
-   */
-  emptyLabel?: (row: TData) => string;
 }
 
 interface UseOptimisticDeleteReturn<TData extends { id: string }> {
@@ -80,8 +73,8 @@ export function useOptimisticDelete<
   deletable,
   commandPort,
   impactPreviewOperations,
-  emptyLabel,
-}: UseOptimisticDeleteOptions<TData>): UseOptimisticDeleteReturn<TData> {
+}: UseOptimisticDeleteOptions): UseOptimisticDeleteReturn<TData> {
+  const titledEntity = deletable?.entity;
   const registeredDelete =
     deletable?.entity !== undefined && deletable.entity !== "image";
   const commandEntity: EditableEntity =
@@ -162,19 +155,22 @@ export function useOptimisticDelete<
       setDeleteTargets([
         {
           ...item,
-          displayName: item.name || emptyLabel?.(item) || item.id,
+          displayName: entityActionRowTitle(item, titledEntity),
         },
       ]);
     },
-    [emptyLabel],
+    [titledEntity],
   );
 
-  const requestActionRowDelete = useCallback((item: EntityActionRow) => {
-    bulkResolveRef.current = null;
-    setDeleteTargets([
-      { ...item, displayName: item.name || item.filename || item.id },
-    ]);
-  }, []);
+  const requestActionRowDelete = useCallback(
+    (item: EntityActionRow) => {
+      bulkResolveRef.current = null;
+      setDeleteTargets([
+        { ...item, displayName: entityActionRowTitle(item, titledEntity) },
+      ]);
+    },
+    [titledEntity],
+  );
 
   // Settle the bulk action's held-open promise, if this dialog session came
   // from the toolbar. `success: true` lets `useBulkActions.executeAction`
@@ -209,15 +205,12 @@ export function useOptimisticDelete<
           setDeleteTargets(
             selectedRows.map((row) => ({
               ...row.original,
-              displayName:
-                row.original.name ||
-                emptyLabel?.(row.original) ||
-                row.original.id,
+              displayName: entityActionRowTitle(row.original, titledEntity),
             })),
           );
         }),
     });
-  }, [deletable, emptyLabel]);
+  }, [deletable, titledEntity]);
 
   const requestBulkDelete = useCallback(
     (rows: readonly EntityActionRow[]) =>
@@ -226,11 +219,11 @@ export function useOptimisticDelete<
         setDeleteTargets(
           rows.map((row) => ({
             ...row,
-            displayName: row.name || row.filename || row.id,
+            displayName: entityActionRowTitle(row, titledEntity),
           })),
         );
       }),
-    [],
+    [titledEntity],
   );
 
   const combinedExtraActions = useMemo(() => {

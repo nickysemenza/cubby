@@ -672,7 +672,7 @@ describe("entity graph repository", () => {
     });
     expect(
       graph.nodes.find((node) => node.entityId === withVariety.id)?.label,
-    ).toBe("Graph label tomato");
+    ).toBe("Graph label tomato · Tomato");
     expect(
       graph.nodes.find((node) => node.entityId === withoutVariety.id)?.label,
     ).toBe("Graph label tomato");

@@ -401,15 +401,12 @@ function ShoppingListContent({
               render={
                 <button
                   type="button"
-                  aria-label={`Toggle ${m.name || formatCalendarDay(m.date, "weekdayNumeric")}`}
+                  aria-label={`Toggle ${m.displayName}`}
                   onClick={() => onToggleExcluded(m.id)}
                 />
               }
             >
-              {m.name || formatCalendarDay(m.date, "weekdayNumeric")}
-              {m.name
-                ? ` · ${formatCalendarDay(m.date, "weekdayNumeric")}`
-                : ""}
+              {m.displayName} · {formatCalendarDay(m.date, "weekdayNumeric")}
             </Badge>
           );
         })}
@@ -598,15 +595,8 @@ function ShoppingDecisionsDisclosure({
                 <EntityRefLink
                   entity="meal"
                   id={group.mealId}
-                  name={
-                    group.mealName ||
-                    formatCalendarDay(group.date, "weekdayNumeric")
-                  }
-                  qualifier={
-                    group.mealName
-                      ? formatCalendarDay(group.date, "weekdayNumeric")
-                      : null
-                  }
+                  name={group.mealName}
+                  qualifier={formatCalendarDay(group.date, "weekdayNumeric")}
                 />
                 <span aria-hidden className="text-muted-foreground">
                   /

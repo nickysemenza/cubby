@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordUI
 import SwiftUI
 
 /// ⌘K: one field over Go destinations (the sidebar's rows, in sidebar order and under the
@@ -18,13 +19,21 @@ struct CommandPalette: View {
     enum Item: Identifiable, Hashable {
         case go(label: String, symbol: CubbyIcon, destination: SidebarDestination)
         case designSystem
-        case record(RecordSelection, title: String, context: String?)
+        case hit(RecordSelection, SearchHit)
+        case recent(RecordSelection, EntityRow)
+
+        var isRecord: Bool {
+            switch self {
+            case .go, .designSystem: false
+            case .hit, .recent: true
+            }
+        }
 
         var id: String {
             switch self {
             case .go(let label, _, _): "go:\(label)"
             case .designSystem: "action:designSystem"
-            case .record(let record, _, _): "record:\(record.id)"
+            case .hit(let record, _), .recent(let record, _): "record:\(record.id)"
             }
         }
     }
@@ -69,7 +78,7 @@ struct CommandPalette: View {
                 }
             }
             .contextMenu(forSelectionType: Item.ID.self) { ids in
-                if let item = items.first(where: { ids.contains($0.id) }), case .record = item {
+                if let item = items.first(where: { ids.contains($0.id) }), item.isRecord {
                     Button("Open in New Window") { open(item, inNewWindow: true) }
                 }
             } primaryAction: { ids in
@@ -98,16 +107,11 @@ struct CommandPalette: View {
                 Label(label, icon: symbol)
             case .designSystem:
                 Label("Design System", icon: .appearance)
-            case .record(let record, let title, let context):
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                        Text(context ?? EntityCatalog[record.key].singular)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(entitySymbol(for: record.key))
-                }
+            case .hit(let record, let hit):
+                SearchHitRow(hit: hit, fallbackContext: EntityCatalog[record.key].singular)
+            case .recent(let record, let recent):
+                EntityRowView(
+                    key: record.key, row: recent, note: .init(EntityCatalog[record.key].singular))
             }
         }
         .tag(item.id)
@@ -154,7 +158,7 @@ struct CommandPalette: View {
                 return label.localizedCaseInsensitiveContains(needle)
             case .designSystem:
                 return "Design System Kitchen Sink UI".localizedCaseInsensitiveContains(needle)
-            case .record:
+            case .hit, .recent:
                 return false
             }
         }
@@ -166,14 +170,12 @@ struct CommandPalette: View {
         case .results(let groups) where !query.isEmpty:
             return groups.flatMap { group in
                 group.hits.map {
-                    .record(RecordSelection(key: group.key, id: $0.id), title: $0.title, context: $0.context)
+                    .hit(RecordSelection(key: group.key, id: $0.id), $0)
                 }
             }
         case .idle where query.isEmpty:
             return search.recents.prefix(8).map {
-                .record(
-                    RecordSelection(key: $0.key, id: $0.row.id), title: $0.row.title, context: $0.row.subtitle
-                )
+                .recent(RecordSelection(key: $0.key, id: $0.row.id), $0.row)
             }
         default:
             return []
@@ -195,7 +197,7 @@ struct CommandPalette: View {
             model.navigator.macDestination = destination
         case .designSystem:
             model.navigator.openDesignSystem()
-        case .record(let record, _, _):
+        case .hit(let record, _), .recent(let record, _):
             if inNewWindow {
                 openWindow(id: RecordWindowScene.id, value: record)
             } else {

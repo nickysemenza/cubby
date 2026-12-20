@@ -650,7 +650,7 @@ export function buildShoppingByMealTree({
       id: `meal:${m.id}`,
       kind: "meal",
       mealId: m.id,
-      name: m.name || "Meal",
+      name: m.displayName,
       date: m.date,
       recipeCount: recipeRows.length,
       buyCount: 0,

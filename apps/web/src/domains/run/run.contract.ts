@@ -142,7 +142,7 @@ const runDetail = z
     affectedPurchases: z.array(
       z.object({
         shortcode: z.string().min(1),
-        displayName: z.string().nullable(),
+        displayName: z.string(),
         orderId: z.string().nullable(),
       }),
     ),

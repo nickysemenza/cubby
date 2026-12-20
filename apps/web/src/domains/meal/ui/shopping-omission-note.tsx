@@ -102,12 +102,13 @@ export function ShoppingOmissionNote({
                   <EntityRefLink
                     entity="meal"
                     id={m.id}
-                    name={
-                      m.name || formatCalendarDay(m.date, "weekdayMonthDay")
-                    }
+                    name={m.displayName}
                     bare
                   />
-                  <span>{m.omission.label}</span>
+                  <span>
+                    {formatCalendarDay(m.date, "weekdayMonthDay")} ·{" "}
+                    {m.omission.label}
+                  </span>
                 </Row>
               ))}
             </Stack>

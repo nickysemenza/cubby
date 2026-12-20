@@ -89,6 +89,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
+import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
@@ -97,7 +98,7 @@ import {
 } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { quotedTable } from "~/server/db/helpers/related";
+import { outer, quotedTable } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
@@ -171,7 +172,11 @@ export const financialTransactionScaffold = listScaffold(
       descriptorProcessor: descriptorProcessorSql,
     },
     read: {
-      title: sql`COALESCE(${financialTransaction.merchant}::text, ${financialTransaction.rawDescription}::text, initcap(${financialTransaction.kind}::text))`,
+      title: sql`COALESCE(
+        NULLIF(${trimTextSql(outer(financialTransaction.merchant))}, ''),
+        NULLIF(${trimTextSql(outer(financialTransaction.rawDescription))}, ''),
+        upper(left(${outer(financialTransaction.kind)}::text, 1)) || replace(substr(${outer(financialTransaction.kind)}::text, 2), '_', ' ')
+      )`,
       search: financialTransactionSearch,
       // Keys outside the read schema are helper columns the bindings read.
       columns: {

@@ -112,16 +112,6 @@ extension UpcLookupOutputValue {
 
 // MARK: - Meals and nutrition
 
-extension NutritionMeal {
-    public var displayName: String {
-        if let name, !name.isEmpty { return name }
-        if let mealType = FieldEnvelope(fields.mealType)?.effectiveValue?.stringValue {
-            return mealType.capitalized
-        }
-        return "Meal"
-    }
-}
-
 extension MealNutritionPerson: Identifiable {
     public var id: String { eater.id }
     public var name: String { eater.name }

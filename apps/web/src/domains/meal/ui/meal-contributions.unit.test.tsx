@@ -43,6 +43,7 @@ function food(
     isEstimate: false,
     meal: {
       id: testShortcode("meal", "MEL-2AAA"),
+      displayName: "Breakfast",
       name: null,
       date: "2026-01-01",
       fields: {

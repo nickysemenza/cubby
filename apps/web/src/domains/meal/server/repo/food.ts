@@ -40,6 +40,7 @@ import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
+import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import { productEvidence } from "~/lib/label-nutrition";
 import {
@@ -699,6 +700,7 @@ export async function getMealNutritionRows(
       shortcode: meal.shortcode,
       date: meal.date,
       name: meal.name,
+      displayName: mealTitleSql(),
       mealType: meal.mealType,
     })
     .from(meal)

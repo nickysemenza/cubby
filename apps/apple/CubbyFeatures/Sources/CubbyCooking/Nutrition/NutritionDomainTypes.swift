@@ -805,10 +805,6 @@ enum MealHistoryExtractor {
         var results: [RecipePreparationCandidate] = []
         for row in mealRows {
             let mealDate = row.raw.recordValue("date")?.stringValue ?? ""
-            let mealName =
-                row.raw.recordValue("name")?.stringValue
-                ?? row.raw.recordValue("mealType")?.stringValue?.capitalized
-                ?? row.title
             for item in row.raw["recipes"]?.arrayValue ?? [] {
                 guard let mealRecipeID = item["id"]?.stringValue,
                     let recipeID = item["recipeId"]?.stringValue ?? item["recipe"]?["id"]?.stringValue
@@ -827,7 +823,7 @@ enum MealHistoryExtractor {
                 results.append(
                     RecipePreparationCandidate(
                         mealRecipeID: mealRecipeID, sourceMealID: row.id,
-                        sourceMealDate: mealDate, sourceMealName: mealName,
+                        sourceMealDate: mealDate, sourceMealName: row.title,
                         recipeID: recipeID, recipeName: recipeName, scale: scale,
                         recipeServings: servings, recipeYieldGrams: yield,
                         recipeYields: RecipeSummaryModel.yieldAmounts(in: recipe),

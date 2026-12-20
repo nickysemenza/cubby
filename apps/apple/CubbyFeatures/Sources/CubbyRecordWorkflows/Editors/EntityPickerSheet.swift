@@ -334,43 +334,13 @@ package struct EntityPickerSheet: View {
 
     private func pickRow(_ row: EntityRow) -> some View {
         let isSelected = selected.contains { $0.id == row.id }
-        let status = EntityRowPresentation.status(descriptor: descriptor, row: row)
-        let detailParts: [String] =
-            [row.subtitle.flatMap { $0 != row.id && !$0.isEmpty ? $0 : nil }].compactMap { $0 }
-            + EntityRowPresentation.rail(descriptor: descriptor, row: row)
-            .compactMap { cell in cell.value.map { "\(cell.label) \($0)" } }
         return HStack(spacing: CubbyTokens.Space.xs) {
             Button {
                 choose(row)
             } label: {
-                CompactEntityRow(
-                    title: title(of: row),
-                    imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
-                    emoji: descriptor.recordEmoji(in: row), titleLineLimit: 2
-                ) {
-                    HStack(spacing: CubbyTokens.Space.xs) {
-                        if let status {
-                            HStack(spacing: 2) {
-                                Image(status.option?.glyph ?? .valuePresent)
-                                    .imageScale(.small)
-                                Text(status.text)
-                            }
-                            .foregroundStyle(
-                                CubbyTokens.optionColor(status.option?.color) ?? .secondary
-                            )
-                            .fixedSize()
-                        }
-                        if !detailParts.isEmpty {
-                            Text(detailParts.prefix(2).joined(separator: " · "))
-                        }
-                    }
-                } rail: {
-                    if isSelected {
-                        Image(.check)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(CubbyTokens.interaction)
-                    }
-                }
+                EntityRowView(
+                    key: descriptor.key, row: row, title: title(of: row),
+                    accessory: .choice(isSelected: isSelected))
             }
             .buttonStyle(.plain)
             .focused($focusedResult, equals: row.id)
