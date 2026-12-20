@@ -448,7 +448,6 @@ struct TodayContent: View {
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
     var onCreate: ((TodayCreation) -> Void)?
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -493,11 +492,7 @@ struct TodayContent: View {
                 .frame(minWidth: 360, minHeight: 280)
             #endif
         }
-        #if os(iOS)
-            .navigationSubtitle(dynamicTypeSize.isAccessibilitySize ? "" : dateText)
-        #else
-            .navigationSubtitle(dateText)
-        #endif
+        .navigationSubtitle(dateText)
     }
 
     #if os(iOS)
@@ -507,10 +502,6 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        Text(dateText).font(.subheadline).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     CalendarWeekGlance()
                     if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
                     TodayGroup(section: .tasks) { taskContent }
@@ -774,7 +765,7 @@ struct TodayContent: View {
         private var macDashboard: some View {
             ScrollView {
                 Group {
-                    if dynamicTypeSize.isAccessibilitySize || macDashboardWidth < 760 {
+                    if macDashboardWidth < 760 {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                             macLeftColumn
                             macRightColumn

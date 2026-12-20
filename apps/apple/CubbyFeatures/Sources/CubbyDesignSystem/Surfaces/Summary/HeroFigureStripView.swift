@@ -25,7 +25,6 @@ package struct HeroFigureStripView: View {
     private let secondary: [SummaryFigure]
     private let split: [SummarySplitSegment]
     private let splitCaption: String?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     package init(
         hero: SummaryFigure, secondary: [SummaryFigure] = [], split: [SummarySplitSegment] = [],
@@ -39,13 +38,9 @@ package struct HeroFigureStripView: View {
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            if dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                oneLine
                 stacked
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    oneLine
-                    stacked
-                }
             }
             if split.contains(where: { $0.value > 0 }) {
                 SummaryProportionBar(segments: split, caption: splitCaption)
@@ -75,18 +70,12 @@ package struct HeroFigureStripView: View {
         }
     }
 
-    @ViewBuilder private var secondaryRow: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                ForEach(secondary) { SummaryFigureCell(figure: $0, prominent: false) }
-            }
-        } else {
-            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                ForEach(Array(secondary.enumerated()), id: \.element.id) { index, figure in
-                    if index > 0 { SummaryVerticalRule() }
-                    SummaryFigureCell(figure: figure, prominent: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+    private var secondaryRow: some View {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+            ForEach(Array(secondary.enumerated()), id: \.element.id) { index, figure in
+                if index > 0 { SummaryVerticalRule() }
+                SummaryFigureCell(figure: figure, prominent: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

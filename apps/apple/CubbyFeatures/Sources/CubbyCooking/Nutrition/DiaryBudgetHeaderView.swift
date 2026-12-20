@@ -10,13 +10,6 @@ struct DiaryBudgetHeaderView: View {
     let onOpenDetails: () -> Void
 
     @State private var showProjected = true
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var budgetLayout: AnyLayout {
-        dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-    }
 
     private var scopeOptions: [(value: NutritionDiaryModel.DiaryScope, label: String)] {
         var options = model.people.map { (NutritionDiaryModel.DiaryScope.person($0.id), $0.name) }
@@ -47,7 +40,7 @@ struct DiaryBudgetHeaderView: View {
     @ViewBuilder private var scopePicker: some View {
         if scopeOptions.count > 1 {
             let selection = Binding(get: { model.scope }, set: { model.selectScope($0) })
-            if dynamicTypeSize.isAccessibilitySize || scopeOptions.contains(where: { $0.label.count > 10 }) {
+            if scopeOptions.contains(where: { $0.label.count > 10 }) {
                 Menu {
                     Picker("Person", selection: selection) {
                         ForEach(scopeOptions, id: \.value) { option in
@@ -97,12 +90,12 @@ struct DiaryBudgetHeaderView: View {
 
     @ViewBuilder private func personBudget(_ progress: NutritionDayProgress) -> some View {
         let shown = showProjected ? progress.projected : progress.consumed
-        budgetLayout {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 NutritionMetricIcon(icon: DiaryNutrient.calories.icon)
                 Text(eyebrow(progress)).cubbyEyebrow()
             }
-            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.xs) }
+            Spacer(minLength: CubbyTokens.Space.xs)
             if progress.hasPlannedItems { plannedToggle }
         }
         if let status = progress.goalProgress(.calories, projected: showProjected) {
@@ -113,13 +106,13 @@ struct DiaryBudgetHeaderView: View {
                     fill: DiaryNutrient.calories.fill)
             }
         } else {
-            budgetLayout {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(shown.label(.calories))
                     .font(.cubbyFigure)
                     .foregroundStyle(CubbyTokens.foreground)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(shown.spoken(.calories))
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                Spacer()
                 CubbyButton("Set up program", icon: .coaching, role: .quiet, action: onEditTargets)
             }
         }
@@ -252,11 +245,11 @@ struct DiaryBudgetHeaderView: View {
         let status = item.goalProgress(.calories)
         let share = DiaryShare(foods: foods(item.personID))
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            budgetLayout {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(item.personName)
                     .font(.cubbyTitle)
                     .foregroundStyle(CubbyTokens.foreground)
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
+                Spacer(minLength: CubbyTokens.Space.sm)
                 Text(status?.label(style: .calories) ?? item.projected.label(.calories))
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(status?.isOver == true ? CubbyTokens.urgency : CubbyTokens.foreground)
@@ -318,32 +311,24 @@ private struct DiaryMacroTiles: View {
     let progress: NutritionDayProgress
     let showProjected: Bool
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private static let nutrients: [DiaryNutrient] = [.protein, .carbs, .fat, .fiber]
 
     private var shown: MacroRollup { showProjected ? progress.projected : progress.consumed }
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
                 ForEach(Self.nutrients) { tile($0) }
             }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                    ForEach(Self.nutrients) { tile($0) }
-                }
-                Grid(
-                    alignment: .topLeading, horizontalSpacing: CubbyTokens.Space.md,
-                    verticalSpacing: CubbyTokens.Space.sm
-                ) {
-                    GridRow { ForEach(Self.nutrients.prefix(2)) { tile($0) } }
-                    GridRow { ForEach(Self.nutrients.suffix(2)) { tile($0) } }
-                }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ForEach(Self.nutrients) { tile($0) }
-                }
+            Grid(
+                alignment: .topLeading, horizontalSpacing: CubbyTokens.Space.md,
+                verticalSpacing: CubbyTokens.Space.sm
+            ) {
+                GridRow { ForEach(Self.nutrients.prefix(2)) { tile($0) } }
+                GridRow { ForEach(Self.nutrients.suffix(2)) { tile($0) } }
+            }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                ForEach(Self.nutrients) { tile($0) }
             }
         }
     }
@@ -361,7 +346,7 @@ private struct DiaryMacroTiles: View {
             Text(shown.label(nutrient))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
+                .fixedSize(horizontal: true, vertical: true)
             if let goal, let target {
                 NutrientProgressBar(
                     consumed: progress.consumed[nutrient], shown: shown[nutrient], goal: goal,

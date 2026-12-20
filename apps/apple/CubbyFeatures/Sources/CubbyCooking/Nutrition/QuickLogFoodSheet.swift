@@ -8,13 +8,6 @@ import SwiftUI
 /// and Shared Portions sheets so diners immediately see how a log affects one or both budgets.
 struct BothBudgetsImpactCard: View {
     let impacts: [BudgetImpactPreview]
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var rowLayout: AnyLayout {
-        dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-    }
 
     var body: some View {
         if !impacts.isEmpty {
@@ -22,7 +15,7 @@ struct BothBudgetsImpactCard: View {
                 Text(impacts.count > 1 ? "Both budgets after saving" : "Budget after saving")
                     .cubbyEyebrow()
                 ForEach(impacts) { item in
-                    rowLayout {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.personName)
                                 .font(.subheadline.weight(.semibold))
@@ -35,10 +28,8 @@ struct BothBudgetsImpactCard: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
-                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
-                        VStack(
-                            alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2
-                        ) {
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        VStack(alignment: .trailing, spacing: 2) {
                             let calories = item.goalProgress(.calories)
                             metric(
                                 calories?.label(style: .calories)
@@ -53,7 +44,7 @@ struct BothBudgetsImpactCard: View {
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
-                        .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                        .multilineTextAlignment(.trailing)
                     }
                     .padding(CubbyTokens.Space.sm)
                     .background(

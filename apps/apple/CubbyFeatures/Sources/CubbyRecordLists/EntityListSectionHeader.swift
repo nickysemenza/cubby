@@ -153,33 +153,23 @@ package struct EntityListSectionHeader: View {
 }
 
 /// Rail totals flush at the trailing edge over the values they sum; columns without totals
-/// take no horizontal width. At accessibility sizes totals read as one labeled line instead.
+/// take no horizontal width.
 struct RecordRailTotals: View {
     let cells: [RecordRailCell]
-    @Environment(\.dynamicTypeSize) private var textSize
 
     private var visible: [RecordRailCell] { cells.filter { $0.value != nil } }
 
     var body: some View {
         if !visible.isEmpty {
-            if textSize.isAccessibilitySize {
-                Text(
-                    visible.compactMap { cell in cell.value.map { "\(cell.label) \($0)" } }
-                        .joined(separator: " · ")
-                )
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-            } else {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    ForEach(visible) { cell in
-                        if let value = cell.value {
-                            Text(value)
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .accessibilityLabel("\(cell.label) total \(value)")
-                        }
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ForEach(visible) { cell in
+                    if let value = cell.value {
+                        Text(value)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .accessibilityLabel("\(cell.label) total \(value)")
                     }
                 }
             }
@@ -192,19 +182,14 @@ struct RecordRailTotals: View {
 struct EntityListSummary: View {
     let text: String
     var totals: [RecordRailCell] = []
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        let layout =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-        layout {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Text(text)
                 .font(.caption)
-                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(1)
                 .truncationMode(.tail)
-            if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Spacer(minLength: 0)
             RecordRailTotals(cells: totals)
         }
         .foregroundStyle(.secondary)

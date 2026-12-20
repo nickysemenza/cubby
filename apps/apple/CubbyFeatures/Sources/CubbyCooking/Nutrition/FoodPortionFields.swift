@@ -2,8 +2,6 @@ import CubbyDesignSystem
 import SwiftUI
 
 struct FoodPortionFields: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     let amountLabel: String
     let unitLabel: String
     let draft: () -> FoodPortionContext.Draft
@@ -11,12 +9,8 @@ struct FoodPortionFields: View {
     let portionContext: FoodPortionContext
 
     var body: some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            layout {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 TextField(
                     amountLabel,
                     text: Binding(

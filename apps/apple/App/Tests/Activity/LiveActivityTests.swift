@@ -59,7 +59,7 @@ struct LiveActivityTests {
             #expect(state.headline == "2 USPS packages delivered")
             #expect(state.items.map(\.trackingSuffix) == ["4821", "7360"])
             #expect(state.items[0].destination != state.items[1].destination)
-            #expect(state.visibleCount(.accessibility5) == 1)
+            #expect(state.visibleCount == 2)
             let single = DeliveryActivityAttributes.ContentState(
                 .init(items: [first], totalCount: 1, allDelivered: true), thumbnailKeys: [:], now: .now)
             #expect(single.items.first?.trackingSuffix == nil)

@@ -1,8 +1,13 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import CubbyDesignSystem
 @testable import CubbyDesignSystemKitchenSink
+
+#if os(macOS)
+    import AppKit
+#endif
 
 @Suite("Design system catalog completeness")
 struct DesignSystemCatalogCompletenessTests {
@@ -100,4 +105,20 @@ struct DesignSystemCatalogCompletenessTests {
     func queryValueResolvesKitchenSinkFilter(input: String?, expected: KitchenSinkFilter) {
         #expect(KitchenSinkFilter.from(queryValue: input) == expected)
     }
+
+    #if os(macOS)
+        @MainActor
+        @Test func macKitchenSinkFitsWithinWindowWidth() {
+            for layer in ["tokens", "machinery"] {
+                for width in [CGFloat(1000), CGFloat(520)] {
+                    let view = DesignSystemKitchenSinkView(initialLayer: layer)
+                        .frame(width: width, height: 850)
+                    let host = NSHostingView(rootView: view)
+                    host.frame = NSRect(x: 0, y: 0, width: width, height: 850)
+                    host.layoutSubtreeIfNeeded()
+                    #expect(host.fittingSize.width <= width + 1)
+                }
+            }
+        }
+    #endif
 }

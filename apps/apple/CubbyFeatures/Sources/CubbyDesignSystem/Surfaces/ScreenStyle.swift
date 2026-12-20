@@ -428,7 +428,6 @@ private struct RestorePresentationColorScheme: ViewModifier {
 
 private struct NativeSheetPresentation: ViewModifier {
     let purpose: NativeSheetPurpose
-    @Environment(\.dynamicTypeSize) private var textSize
     @State private var detent: PresentationDetent = .medium
     #if os(macOS)
         // Q1b: the photo review sheet tracks the window instead of a fixed size that clipped on
@@ -473,24 +472,15 @@ private struct NativeSheetPresentation: ViewModifier {
             switch purpose {
             case .adjustment, .errorReport:
                 base.presentationSizing(.form)
-                    .presentationDetents(
-                        textSize.isAccessibilitySize ? [.large] : [.medium, .large], selection: $detent
-                    )
+                    .presentationDetents([.medium, .large], selection: $detent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { detent = textSize.isAccessibilitySize ? .large : .medium }
-                    .onChange(of: textSize) { if textSize.isAccessibilitySize { detent = .large } }
             case .picker, .editor:
                 base.presentationSizing(.form).presentationDetents([.large])
             case .photoImport:
                 base.presentationSizing(.form)
                     .presentationBackground(CubbyTokens.canvas)
-                    .presentationDetents(
-                        textSize.isAccessibilitySize ? [.large] : [.medium, .large],
-                        selection: $detent
-                    )
+                    .presentationDetents([.medium, .large], selection: $detent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { detent = textSize.isAccessibilitySize ? .large : .medium }
-                    .onChange(of: textSize) { if textSize.isAccessibilitySize { detent = .large } }
             case .photo, .photoReview, .preview:
                 base.presentationSizing(.page).presentationDetents([.large])
             }

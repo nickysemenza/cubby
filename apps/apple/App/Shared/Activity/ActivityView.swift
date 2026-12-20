@@ -421,14 +421,13 @@ struct LocalActivityDetailView: View {
     /// The queue needs the run title and outcome. Cost, traces and individual steps live in detail.
     private struct WorkRunRow: View {
         let row: EntityRow
-        @Environment(\.dynamicTypeSize) private var textSize
 
         var body: some View {
             let descriptor = EntityCatalog[.run]
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(row.title)
                     .font(.subheadline.weight(.medium))
-                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let state = descriptor.recordState(in: row.raw) {

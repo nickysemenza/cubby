@@ -68,7 +68,6 @@ struct GlanceSpendCell: View {
     let source: EntityRef
     let viewKey: String
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var points: [PeriodPoint]?
     @State private var failure: String?
     @State private var selection = MarkSelection()
@@ -101,11 +100,7 @@ struct GlanceSpendCell: View {
 
     /// The reading and one action in a fixed place: the locked month's Expenses, or the full trend.
     private func footer(_ points: [PeriodPoint]) -> some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-        return layout {
+        HStack(spacing: CubbyTokens.Space.sm) {
             PeriodReadout(points: points, selection: selection, resting: SpendTrendView.average(points))
             if let month = points.first(where: { $0.id == selection.locked }),
                 let route = SpendSource(source: source, viewKey: viewKey).expenses(in: month.id)

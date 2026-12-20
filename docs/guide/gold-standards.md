@@ -49,7 +49,7 @@ disciplines so decisions follow proven standards rather than ad-hoc intuition.
 - **Lead with scale and tone, not heavy weight** (_Butterick_, _Bringhurst_): build visual hierarchy through type size, spacing, and ink contrast (`foreground-strong` → `foreground` → `muted-foreground`) rather than bolding everything; keep KPI, readout, and hero figures at regular weight (`400`) in tabular mono across `KeyNumbers`, `ChartCard`, and `LiveReadout`, reserving semibold strictly for summary/total rows.
 - **Control reading measure**: keep narrative and summary prose between 55 and 75 characters per line with generous line-height; keep dense controls and table cells crisp with `tabular-nums` on every count, price, date, and shortcode.
 - **Use real typographic punctuation**: en-dash (`–`) for date/number ranges, em-dash (`—`) for empty values or asides, middle dot (`·`) for inline metadata separators, true multiplication (`×`) for matrix axes and dimensions, single-glyph ellipsis (`…`), and straight quotes only in code.
-- **Respect the legibility floor**: keep all web text at `≥11px` (`text-2xs`), use Dynamic Type styles on Apple, and pair any truncation with a full-value tooltip or wrapping at accessibility sizes.
+- **Respect the legibility floor**: keep all web text at `≥11px` (`text-2xs`), use semantic text styles on Apple, and pair any truncation with a full-value tooltip.
 
 ## 4. Color & perceptual contrast
 

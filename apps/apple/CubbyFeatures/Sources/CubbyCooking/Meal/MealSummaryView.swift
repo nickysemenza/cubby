@@ -106,13 +106,10 @@ private struct MealMatrixLens: View {
     let mealID: String
     let facts: MealSummaryFacts
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var plans: [String: RecipeCookPlan] = [:]
     @State private var failure: String?
     @State private var units: MealUnitPreference = .match
     @State private var checked: Set<String> = []
-
-    private var groupsByRecipe: Bool { typeSize >= .xxLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
@@ -165,22 +162,13 @@ private struct MealMatrixLens: View {
                 Text("Check off recipe ingredients here. Checks reset when you leave this view.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                if groupsByRecipe {
-                    Picker("Units", selection: $units) {
-                        ForEach(MealUnitPreference.allCases, id: \.self) { unit in
-                            Text(unit.title).tag(unit)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                } else {
-                    ChoiceStrip(
-                        "Units", selection: $units,
-                        options: MealUnitPreference.allCases.map { ($0, $0.title) }
-                    )
-                    .fixedSize()
-                }
+                ChoiceStrip(
+                    "Units", selection: $units,
+                    options: MealUnitPreference.allCases.map { ($0, $0.title) }
+                )
+                .fixedSize()
                 MealMatrixGrid(
-                    recipes: facts.recipes, rows: rows, units: units, groupsByRecipe: groupsByRecipe,
+                    recipes: facts.recipes, rows: rows, units: units,
                     checked: $checked)
             }
         } else if let failure {
@@ -374,18 +362,13 @@ private struct MealMatrixGrid: View {
     let recipes: [MealSummaryFacts.Recipe]
     let rows: [MealMatrixRow]
     let units: MealUnitPreference
-    let groupsByRecipe: Bool
     @Binding var checked: Set<String>
     @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .subheadline) private var ingredientWidth: CGFloat = 116
     @ScaledMetric(relativeTo: .subheadline) private var recipeWidth: CGFloat = 132
 
     var body: some View {
-        if groupsByRecipe {
-            recipeGroups
-        } else {
-            grid
-        }
+        grid
     }
 
     private var grid: some View {
@@ -466,35 +449,6 @@ private struct MealMatrixGrid: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, CubbyTokens.Space.md)
             .frame(width: recipeWidth, alignment: .trailing)
-    }
-
-    private var recipeGroups: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
-            ForEach(recipes) { recipe in
-                let ingredients = rows.filter { $0.cells[recipe.id] != nil }
-                if !ingredients.isEmpty {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        Text(recipe.name)
-                            .font(.headline)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(ingredients) { row in
-                            Divider()
-                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.name).font(.body)
-                                    Text(amountText(row.cells[recipe.id] ?? []) ?? "Amount not specified")
-                                        .font(.subheadline.monospacedDigit())
-                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                                checklistToggle(row)
-                            }
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
     }
 
     private func amountText(_ lines: [(amounts: [IngredientParser.Amount], scale: Double)]) -> String? {

@@ -450,15 +450,9 @@ struct CodeEntryField: View {
     let actionTitle: String
     var disabled = false
     let submit: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // Accessibility sizes put the button under the field so neither is squeezed.
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-        layout {
+        HStack(spacing: CubbyTokens.Space.sm) {
             TextField(prompt, text: $text)
                 .keyboardDismissBar()
                 .font(.cubbyCode)

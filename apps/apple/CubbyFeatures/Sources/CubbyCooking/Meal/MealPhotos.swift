@@ -57,8 +57,6 @@ struct MealPhotoSelection: Identifiable {
 struct MealLeadPhoto: View {
     let photos: [PhotoAttachment]
     let mealName: String
-    /// Full width above the meal instead of a square beside it.
-    var isWide = false
 
     @ScaledMetric(relativeTo: .title3) private var side: CGFloat = 104
     @State private var selection: MealPhotoSelection?
@@ -69,11 +67,9 @@ struct MealLeadPhoto: View {
                 selection = MealPhotoSelection(id: lead.id, photos: photos)
             } label: {
                 Color.clear
-                    .frame(width: isWide ? nil : side, height: isWide ? 200 : side)
-                    .frame(maxWidth: isWide ? .infinity : nil)
+                    .frame(width: side, height: side)
                     .overlay {
-                        PhotoAttachmentImage(
-                            photo: lead, renderedWidth: isWide ? 480 : side, contentMode: .fill)
+                        PhotoAttachmentImage(photo: lead, renderedWidth: side, contentMode: .fill)
                     }
                     .background(CubbyTokens.well)
                     .clipShape(shape)

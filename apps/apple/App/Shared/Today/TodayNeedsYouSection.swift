@@ -75,19 +75,14 @@ private struct NeedsYouClusterRow: View {
     let refresh: () async -> Void
 
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingReview = false
 
     var body: some View {
         let primary = group.sample.primaryRef
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
         Button {
             showingReview = true
         } label: {
-            layout {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if isAlert {
                         Image(.warning).symbolVariant(.fill)

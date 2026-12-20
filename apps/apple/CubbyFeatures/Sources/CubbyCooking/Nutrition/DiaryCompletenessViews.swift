@@ -12,16 +12,14 @@ extension DiaryDayRecord {
     }
 }
 
-/// How complete each day's record is. A month is a calendar; a week, or any period at accessibility
-/// sizes, is a list that states each record in words. Choosing a day opens it.
+/// How complete each day's record is. A month is a calendar; a week is a list that states each
+/// record in words. Choosing a day opens it.
 struct DiaryCompletenessSection: View {
     let dates: [String]
     let days: [String: DiaryWeekDaySummary]
     let today: String
     let isMonth: Bool
     let onSelectDay: (String) -> Void
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let counts = DiaryCompleteness(dates: dates, days: days, today: today)
@@ -31,7 +29,7 @@ struct DiaryCompletenessSection: View {
                 .font(.subheadline)
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if isMonth, !dynamicTypeSize.isAccessibilitySize {
+            if isMonth {
                 calendar
                 legend
             } else {

@@ -10,7 +10,6 @@ import SwiftUI
 /// past the limit pulses it.
 struct PhotoPickerDock: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: PhotoPickerModel
     let canAct: Bool
@@ -90,7 +89,7 @@ struct PhotoPickerDock: View {
                     Text(hint)
                         .font(.caption)
                         .foregroundStyle(model.message == nil ? .secondary : CubbyTokens.destructive)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,35 +136,22 @@ struct PhotoPickerDock: View {
     }
 }
 
-/// The grid's match filter: a glass segmented control, or a menu at accessibility text sizes
-/// where four segments can't fit.
+/// The grid's match filter: a glass segmented control.
 private struct PhotoScopeControl: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: PhotoPickerModel
 
     var body: some View {
         let binding = Binding(get: { model.grid.scope }, set: { model.setScope($0) })
-        let picker = Picker("Show", selection: binding) {
+        Picker("Show", selection: binding) {
             ForEach(PhotoPickerScope.allCases) { scope in
                 Text(model.mode.attachTarget != nil && scope == .inCubby ? "Likely Matches" : scope.title)
                     .tag(scope)
             }
         }
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                picker
-                    .pickerStyle(.menu)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .frame(minHeight: CubbyTokens.touchTarget)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-            } else {
-                picker
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .padding(CubbyTokens.Space.xs)
-                    .glassEffect(.regular, in: .capsule)
-            }
-        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(CubbyTokens.Space.xs)
+        .glassEffect(.regular, in: .capsule)
         .frame(maxWidth: 420)
         .accessibilityIdentifier("photos.filter")
     }

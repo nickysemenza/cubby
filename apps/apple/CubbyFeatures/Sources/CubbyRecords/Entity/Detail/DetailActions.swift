@@ -19,7 +19,6 @@ struct DetailActionBar: View {
     var busy = false
     let perform: (PlacedAction) -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var unavailableReason: String?
 
     var body: some View {
@@ -46,11 +45,7 @@ struct DetailActionBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         #else
-            let layout =
-                dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
-                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-            layout {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions) { action in tile(action) }
             }
         #endif
@@ -76,7 +71,7 @@ struct DetailActionBar: View {
                         Text(action.label)
                     }
                     .fixedSize()
-                    if actions.count <= 2 || dynamicTypeSize.isAccessibilitySize {
+                    if actions.count <= 2 {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             Image(action.symbol)
                             Text(action.label).multilineTextAlignment(.center)

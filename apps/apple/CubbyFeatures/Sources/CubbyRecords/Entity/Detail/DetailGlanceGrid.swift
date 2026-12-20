@@ -15,7 +15,6 @@ import SwiftUI
 struct DetailGlanceGrid: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var wide: Set<String> = []
 
     /// How many declared cells native reads as the glance.
@@ -55,30 +54,19 @@ struct DetailGlanceGrid: View {
     }
 
     @ViewBuilder private func grid(_ cells: [DetailSummarySlot]) -> some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Self.spacing) {
-                    ForEach(Array(cells.enumerated()), id: \.element.id) { index, slot in
-                        if index > 0 { Self.rowDivider }
-                        cell(slot, hero: index == 0)
+        Grid(
+            alignment: .topLeading, horizontalSpacing: Self.spacing,
+            verticalSpacing: Self.spacing
+        ) {
+            ForEach(Array(rows(cells).enumerated()), id: \.element.first?.id) { index, pair in
+                if index > 0 { Self.rowDivider.gridCellUnsizedAxes(.horizontal) }
+                if pair.count == 2 {
+                    GridRow {
+                        cell(pair[0])
+                        cell(pair[1]).glanceColumnRule(spacing: Self.spacing)
                     }
-                }
-            } else {
-                Grid(
-                    alignment: .topLeading, horizontalSpacing: Self.spacing,
-                    verticalSpacing: Self.spacing
-                ) {
-                    ForEach(Array(rows(cells).enumerated()), id: \.element.first?.id) { index, pair in
-                        if index > 0 { Self.rowDivider.gridCellUnsizedAxes(.horizontal) }
-                        if pair.count == 2 {
-                            GridRow {
-                                cell(pair[0])
-                                cell(pair[1]).glanceColumnRule(spacing: Self.spacing)
-                            }
-                        } else if let only = pair.first {
-                            GridRow { cell(only, hero: index == 0).gridCellColumns(2) }
-                        }
-                    }
+                } else if let only = pair.first {
+                    GridRow { cell(only, hero: index == 0).gridCellColumns(2) }
                 }
             }
         }

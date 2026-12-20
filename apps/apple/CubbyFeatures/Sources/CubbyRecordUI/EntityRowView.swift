@@ -70,7 +70,6 @@ package struct EntityRowView: View {
     package var title: String? = nil
     package var note: Note? = nil
     package var accessory: Accessory? = nil
-    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(AppModel.self) private var appModel: AppModel?
 
     package init(
@@ -211,14 +210,9 @@ package struct EntityRowView: View {
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
-            // CompactEntityRow owns line 2's clamp (one line, unbounded at accessibility sizes); a
-            // nested limit here would still truncate context there. Accessibility sizes stack
-            // the status mark over the facts instead of sharing one cramped line.
-            let lineLayout =
-                textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.xs))
-            lineLayout {
+            // CompactEntityRow owns line 2's one-line clamp; a nested limit here would still
+            // truncate context there.
+            HStack(spacing: CubbyTokens.Space.xs) {
                 if let marker = currentMarker { CurrentDeviceBadge(label: marker) }
                 FieldValueStatus(raw: row.raw)
                 if let status = layout.status { statusMark(status) }

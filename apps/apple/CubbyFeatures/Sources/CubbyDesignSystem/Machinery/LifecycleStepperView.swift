@@ -4,7 +4,6 @@ import SwiftUI
 /// A stateful record's lifecycle, as a Clearbill-style stepper: done steps are filled pine, the
 /// current step is ringed, later steps are hollow. Purchases read `Ordered → Shipped → Delivered →
 /// Stocked → Reconciled`; Products read `Identified → Priced → Stocked → Nutrition → Verified`.
-/// At accessibility sizes the steps stack vertically so labels never truncate.
 package struct LifecycleStepperView: View {
     package let steps: [String]
     /// The index of the current step; `steps.count` means every step is done.
@@ -19,15 +18,10 @@ package struct LifecycleStepperView: View {
         self.failed = failed
     }
 
-    @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 16
 
     package var body: some View {
-        let layout =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-        layout {
+        HStack(alignment: .top, spacing: 0) {
             // Step names are unique within a lifecycle, so each step keeps its identity (and its
             // animation) when the list changes.
             ForEach(Array(steps.enumerated()), id: \.element) { index, step in
@@ -63,32 +57,25 @@ package struct LifecycleStepperView: View {
             }
         }
         .frame(width: markSize, height: markSize)
-        if textSize.isAccessibilitySize {
-            HStack(spacing: CubbyTokens.Space.sm) {
+        VStack(spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: 0) {
+                connector(visible: index > 0, done: index <= current && !isStuck)
                 mark
-                Text(title).font(.footnote.weight(isCurrent ? .semibold : .regular))
+                connector(visible: index < steps.count - 1, done: index < current)
             }
-        } else {
-            VStack(spacing: CubbyTokens.Space.xs) {
-                HStack(spacing: 0) {
-                    connector(visible: index > 0, done: index <= current && !isStuck)
-                    mark
-                    connector(visible: index < steps.count - 1, done: index < current)
-                }
-                let titleWeight: Font.Weight =
-                    isCurrent || (finished && index == current) ? .semibold : .regular
-                Text(title)
-                    .font(.caption2.weight(titleWeight))
-                    .foregroundStyle(
-                        isStuck
-                            ? CubbyTokens.destructive
-                            : (done || isCurrent ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
-                    )
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
+            let titleWeight: Font.Weight =
+                isCurrent || (finished && index == current) ? .semibold : .regular
+            Text(title)
+                .font(.caption2.weight(titleWeight))
+                .foregroundStyle(
+                    isStuck
+                        ? CubbyTokens.destructive
+                        : (done || isCurrent ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func connector(visible: Bool, done: Bool) -> some View {

@@ -21,18 +21,17 @@ struct CheckOutcomeTests {
     }
 
     @Test func narrowRowsWrapAndKeepTheirValues() throws {
-        func height(_ width: CGFloat, _ size: DynamicTypeSize) throws -> Int {
+        func height(_ width: CGFloat) throws -> Int {
             let row = CheckOutcomeRow(
                 label: "Acquisition evidence recorded", outcome: .result(.pass), points: "+14.3"
             )
-            .environment(\.dynamicTypeSize, size)
             .frame(width: width)
             let image = try #require(ImageRenderer(content: row).cgImage)
             #expect(image.width == Int(width))
             return image.height
         }
-        let wide = try height(480, .large)
-        let narrow = try height(208, .large)
+        let wide = try height(480)
+        let narrow = try height(208)
         #expect(wide > 0)
         #expect(narrow > wide)
     }

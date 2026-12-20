@@ -112,7 +112,7 @@ private struct KitchenSinkTokensSpecimen: View {
                         .font(.caption2)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 112), spacing: CubbyTokens.Space.xs)],
+                        columns: [GridItem(.adaptive(minimum: 140), spacing: CubbyTokens.Space.xs)],
                         alignment: .leading,
                         spacing: CubbyTokens.Space.xs
                     ) {
@@ -238,7 +238,8 @@ private struct KitchenSinkTokensSpecimen: View {
             Text(name)
                 .font(.caption2.monospaced())
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

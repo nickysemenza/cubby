@@ -9,24 +9,45 @@ package struct WrappingFactsLayout: Layout {
     }
 
     private func arrangement(width: CGFloat, subviews: Subviews) -> (CGSize, [CGRect]) {
-        var frames: [CGRect] = []
+        var rows: [[(index: Int, size: CGSize)]] = []
+        var currentRow: [(index: Int, size: CGSize)] = []
         var x: CGFloat = 0
-        var y: CGFloat = 0
-        var lineHeight: CGFloat = 0
-        for view in subviews {
+        for (index, view) in subviews.enumerated() {
             let ideal = view.sizeThatFits(.unspecified)
+            let proposedWidth = width > 0 ? min(ideal.width, width) : ideal.width
             let size = view.sizeThatFits(
-                ProposedViewSize(width: min(ideal.width, width), height: nil))
-            if x > 0, x + size.width > width {
+                ProposedViewSize(width: proposedWidth, height: nil))
+            if !currentRow.isEmpty, x + size.width > width {
+                rows.append(currentRow)
+                currentRow = []
                 x = 0
-                y += lineHeight + spacing
-                lineHeight = 0
             }
-            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            currentRow.append((index, size))
             x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
         }
-        return (CGSize(width: width, height: y + lineHeight), frames)
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        var frames = Array(repeating: CGRect.zero, count: subviews.count)
+        var y: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+        for (rowIndex, row) in rows.enumerated() {
+            if rowIndex > 0 { y += spacing }
+            let rowHeight = row.map(\.size.height).max() ?? 0
+            var rowX: CGFloat = 0
+            for item in row {
+                let offsetY = (rowHeight - item.size.height) / 2
+                frames[item.index] = CGRect(
+                    origin: CGPoint(x: rowX, y: y + offsetY),
+                    size: item.size
+                )
+                rowX += item.size.width + spacing
+            }
+            maxRowWidth = max(maxRowWidth, max(0, rowX - spacing))
+            y += rowHeight
+        }
+        return (CGSize(width: width > 0 ? width : maxRowWidth, height: y), frames)
     }
 
     package func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
