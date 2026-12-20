@@ -228,12 +228,16 @@ export async function readRepairReceipt(
     contentObjectKey: row.contentObjectKey,
     headers: null,
   });
-  const { bodyText, compacted, truncated, nextByteOffset } = mailReadContent(
-    content,
-    {
-      byteOffset: continuation?.byteOffset,
-    },
-  );
+  const {
+    bodyText,
+    compacted,
+    truncated,
+    nextByteOffset,
+    images,
+    imagesOmitted,
+  } = mailReadContent(content, {
+    byteOffset: continuation?.byteOffset,
+  });
   const current = await source();
   if (
     !bodyText ||
@@ -245,7 +249,13 @@ export async function readRepairReceipt(
       "RUN_CONTROL_REFUSED",
       "This receipt is unavailable for the current repair.",
     );
+  // Alt text can be the only place a variant or quantity appears. It also
+  // labels recommendations, so keep it separate from the paged receipt.
+  const imageLabels = continuation
+    ? []
+    : images.map(({ alt }) => alt.trim()).filter(Boolean);
   return {
+    ...(imageLabels.length && { imageLabels }),
     ...(purchaseShortcode
       ? { purchaseShortcode }
       : { orderId: request.orderId }),
@@ -256,7 +266,7 @@ export async function readRepairReceipt(
       compacted || continuation || truncated
         ? bodyText
         : receiptText(bodyText, content.bodyHtml),
-    truncated,
+    truncated: truncated || imagesOmitted > 0,
     ...(nextByteOffset !== null && {
       continuation: { checksum: row.checksum, byteOffset: nextByteOffset },
     }),
