@@ -570,7 +570,24 @@ function summarizeObservationForModel(
     }
     return value;
   };
-  for (const candidate of [listing, preview]) {
+  // Reserve room for photos and the links their order cards refer to before
+  // unrelated navigation. Fall back to the usual preview if any card is lost.
+  const orderRefs = new Set(full.visibleOrders?.map((row) => row.linkRef));
+  const compactLinks = full.links.map(({ href: _href, ...link }) => link);
+  for (const mode of ["history", "listing", "preview"]) {
+    const prioritized = mode === "history";
+    const candidate = mode === "preview" ? preview : listing;
+    if (
+      prioritized &&
+      (!full.visibleOrders?.some((row) => row.imageRefs?.length) ||
+        bytes({
+          ...listing,
+          images: full.images,
+          visibleOrders: full.visibleOrders,
+          links: compactLinks,
+        }) <= PAGE_PREVIEW_BYTES)
+    )
+      continue;
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
     if (obs.challenge.detected) return candidate;
     if (!full.links.length) return withImages(candidate);
@@ -582,14 +599,30 @@ function summarizeObservationForModel(
     > = [];
     let remaining =
       PAGE_PREVIEW_BYTES -
-      bytes({ ...candidate, links, omittedLinks: full.links.length });
-    if (remaining < 0) return candidate;
-    for (const { ref, label, kind, precedingText } of full.links) {
+      bytes({
+        ...candidate,
+        images: prioritized ? full.images : candidate.images,
+        links,
+        omittedLinks: full.links.length,
+      });
+    if (remaining < 0) {
+      if (prioritized) continue;
+      return candidate;
+    }
+    const ordered = prioritized
+      ? compactLinks.toSorted(
+          (a, b) => Number(orderRefs.has(b.ref)) - Number(orderRefs.has(a.ref)),
+        )
+      : compactLinks;
+    for (const { ref, label, kind, precedingText } of ordered) {
       const link = {
         ref,
         label,
         kind,
-        ...(precedingText ? { precedingText } : {}),
+        // The printed order ID already disambiguates this label.
+        ...(precedingText && !(prioritized && orderRefs.has(ref))
+          ? { precedingText }
+          : {}),
       };
       // Keep each printed order with its verified reference. Never attribute
       // an order by label or leave a pointer to a link outside this preview.
@@ -606,6 +639,8 @@ function summarizeObservationForModel(
       visibleOrders.push(...rows);
       remaining -= size;
     }
+    if (prioritized && visibleOrders.length !== full.visibleOrders?.length)
+      continue;
     const omittedLinks = full.links.length - links.length;
     const result = withImages({
       ...candidate,
