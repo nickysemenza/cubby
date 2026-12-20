@@ -218,15 +218,18 @@ export function expenseCategoryRepeatsSql(
   draft?: ExpenseSpendingCategoryResolutionDraft,
   subject?: SQL,
 ): SQL {
+  const direct = storedExpenseSpendingCategorySql("line", draft);
+  // Only the inspected line needs a match. Other lines without an
+  // override cannot contribute, so skip them before normalizing names.
   const scope = subject
     ? sql`JOIN "Expense" subject ON subject.id=${subject}
+    AND (line.id=${subject} OR ${direct} IS NOT NULL)
     JOIN "Purchase" origin ON origin.id=subject."purchaseId"
     AND (line."productId"=subject."productId" OR
       (subject."productId" IS NULL AND line."productId" IS NULL AND p."vendorId"=origin."vendorId"))`
     : sql``;
   const normalized = (value: SQL) =>
     sql`regexp_replace(${matchDescription(value)}, '[[:space:]]+', ' ', 'g')`;
-  const direct = storedExpenseSpendingCategorySql("line", draft);
   return sql`WITH items AS (
     SELECT line.id, line.shortcode, line."productId", p."vendorId",
       CASE WHEN line."productId" IS NULL THEN ${normalized(sql`line.name`)} END AS description,

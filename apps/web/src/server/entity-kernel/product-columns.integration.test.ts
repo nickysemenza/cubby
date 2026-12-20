@@ -156,7 +156,9 @@ describe("Product column follow-ups", () => {
             ids: rows.map((r) => r.id),
             data: { model: "Shared" },
           }),
-        { statements: 15, parameters: 256 },
+        // One post-commit lookup finds affected spending records for the
+        // entire batch, regardless of how many products changed.
+        { statements: 16, parameters: 256 },
       );
       expect(wakes()).toHaveLength(1);
     },

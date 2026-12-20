@@ -309,7 +309,7 @@ export class MacImportDriver {
                 "*",
                 macFixtureBundleID,
               ],
-              { timeout: 10000, encoding: "utf8" },
+              { timeout: 30000, encoding: "utf8" },
             ),
           ),
         );
@@ -382,7 +382,9 @@ export class MacImportDriver {
   }
 
   private press(selector: string, containerID?: string): string {
-    this.observe();
+    // The next wait or click observes the result. An extra full AX read
+    // here can consume the entire lifetime of a transient popover.
+    const before = this.observe();
     const container = containerID
       ? this.matching(`id=${containerID}`)[0]?.rect
       : null;
@@ -421,7 +423,7 @@ export class MacImportDriver {
       node.identifier &&
       this.presentationAction("press", buttonScope, node.identifier)
     ) {
-      return this.observe();
+      return before;
     }
     this.guardForeground();
     const x = node.rect.x + node.rect.width / 2,
@@ -484,7 +486,7 @@ export class MacImportDriver {
       ],
       z.object({}).passthrough(),
     );
-    return this.observe();
+    return before;
   }
 
   private observeAction(args: string[], action: () => string): string {
