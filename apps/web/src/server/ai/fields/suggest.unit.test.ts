@@ -1115,7 +1115,7 @@ describe("suggestFields", () => {
     expect(tradeCall?.[0].state).not.toContain("Kitchen Remodel");
   });
 
-  it("chains an untouched unresolved suggested project into an unresolved trade", async () => {
+  it("keeps a proposed project out of an unresolved trade decision", async () => {
     const decisionPort = decisionPortPicking("Kitchen Remodel", "electrical:");
     const unresolved = {
       mode: "inherit" as const,
@@ -1155,10 +1155,11 @@ describe("suggestFields", () => {
         label.startsWith("electrical:"),
       ),
     );
-    expect(tradeCall?.[0].state).toContain("Kitchen Remodel");
+    expect(tradeCall).toBeDefined();
+    expect(tradeCall?.[0].state).not.toContain("Kitchen Remodel");
   });
 
-  it("chains a resolved target's value into a sibling target's basis, uses a client value when sent, and carries the resolved display name into the sibling's subject", async () => {
+  it("uses only the supplied project label as evidence for an expense trade", async () => {
     const decisionPort = decisionPortPicking("Kitchen Remodel", "electrical:");
     const resolveLabels = vi.fn(
       async (_db: Database, codes: readonly string[]) => {
@@ -1173,10 +1174,7 @@ describe("suggestFields", () => {
       },
     );
 
-    // `projectId: null` — the request's own `projectId` target hasn't been
-    // given a client value, so `trade` (whose basis includes `projectId`)
-    // must chain the value `projectId` itself just resolved.
-    const chained = await suggestFields(
+    const independent = await suggestFields(
       fakeDb,
       { runId: fixtureRunId },
       {
@@ -1195,12 +1193,16 @@ describe("suggestFields", () => {
         registry: { "expense.projectId": fakeProjectSpec() },
       },
     );
-    expect(chained.suggestions.projectId?.value).toBe("PRJ-AAAA");
-    expect(chained.suggestions.trade?.value).toBe("electrical");
-    // The reference basis key resolved to its display name before being
-    // rendered into the sibling target's subject.
-    const tradeCall = decisionPort.mock.calls.at(-1)?.[0];
-    expect(tradeCall?.state).toContain('Project: "Kitchen Remodel"');
+    expect(independent.suggestions.projectId?.value).toBe("PRJ-AAAA");
+    expect(independent.suggestions.trade?.value).toBe("electrical");
+    const tradeRequest = (port: typeof decisionPort) =>
+      port.mock.calls.find(([call]) =>
+        Object.values(call.questions.selection.criteria).some((label) =>
+          label.startsWith("electrical:"),
+        ),
+      )?.[0];
+    expect(tradeRequest(decisionPort)).toBeDefined();
+    expect(tradeRequest(decisionPort)?.state).not.toContain("Kitchen Remodel");
 
     // A client-supplied `projectId` wins over the sibling target's own
     // resolution, even though `projectId` is requested in the same call.
@@ -1228,7 +1230,7 @@ describe("suggestFields", () => {
       },
     );
     expect(explicit.suggestions.trade?.value).toBe("electrical");
-    const explicitTradeCall = explicitDecisionPort.mock.calls.at(-1)?.[0];
+    const explicitTradeCall = tradeRequest(explicitDecisionPort);
     expect(explicitTradeCall?.state).toContain('Project: "Explicit Project"');
   });
 });

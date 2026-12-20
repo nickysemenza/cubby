@@ -468,14 +468,6 @@ export const aiUsageSummaryOut = z.object({
 });
 export type AiUsageSummaryRow = z.infer<typeof aiUsageSummaryRowSchema>;
 
-/**
- * `ai.suggestFields` — one request per record or form. Independent targets
- * resolve concurrently; only `suggested` mode chains dependencies. `targets`
- * and the keys of `basis` are bare manifest field keys of `entity` (not
- * `entity.field` composites — `entity` already scopes them); `basis` values
- * are shortcodes for reference fields and plain text otherwise, `null` when
- * unset/unknown. `provided` mode never uses another target's proposal as evidence.
- */
 const suggestionPurchaseEvidenceSchema = z
   .object({
     principalLineCount: z.number().int(),
@@ -538,6 +530,7 @@ export const fieldSuggestionsInput = z.object({
   savedRecord: z.boolean().optional(),
   /** False replays a saved record's question without household precedents. */
   precedents: z.boolean().optional(),
+  /** Both modes evaluate fields independently. Suggested skips resolved fields. */
   basisMode: z.enum(["provided", "suggested"]),
   entity: z.enum(shortcodeEntities),
   targets: z.array(z.string().min(1)).min(1),

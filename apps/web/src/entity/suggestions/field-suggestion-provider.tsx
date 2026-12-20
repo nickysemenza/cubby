@@ -157,16 +157,13 @@ export function useFieldSuggestionContext(): FieldSuggestionContextValue | null 
  * for `provided` alternatives.
  *
  * **Why batched requests, not one per field**: a per-field query cascades (the
- * expense capture dialog alone would fire ~8 calls per settled name) and
- * cannot express dependency ordering (`expense.trade`'s basis includes
- * `projectId`, itself a target). The server resolves every requested target
- * in one round trip, in dependency order.
+ * expense capture dialog alone would fire ~8 calls per settled name).
+ * The server evaluates each target independently from the same draft.
  *
  * **Why the client never re-keys on its own writes**: once a target is
  * silently auto-filled, its watched value in the form IS the suggestion —
  * sending that back as basis would have the client parrot its own guess
- * rather than let the server re-derive it fresh (and chain it into
- * dependent targets) on every subsequent keystroke elsewhere in the form.
+ * when another field changes.
  * `autoFilledRef` tracks which targets are in that state; `markAutoFilled`/
  * `clearAutoFilled` (called by `useAutoFieldSuggestion`, the field-level half
  * of this system) keep it in sync with each field's real dirty state.

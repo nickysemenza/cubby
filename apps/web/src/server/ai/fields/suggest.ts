@@ -14,11 +14,9 @@ import type {
  * `ai.suggestFields`: resolve every requested target of one entity's basis in
  * one round trip. Each target runs through {@link FIELD_SUGGEST_REGISTRY}'s
  * matching spec — enum targets classify with the decision model, reference/text targets pick
- * from a roster with `runAiSelection`. In suggested-basis mode, a target
- * whose own basis names another requested target (`expense.trade`'s basis
- * includes `projectId`, itself a target when the caller asks for both) sees
- * that target's freshly resolved value when the client sent none of its own.
- * Provided-basis mode evaluates every target concurrently from supplied values.
+ * from a roster with `runAiSelection`.
+ * Each field reads the same draft and trusted inheritance. A fresh proposal
+ * in this batch has no independent qualification to inform another field.
  * Every requested target also gets an `outcomes` entry naming why it does or
  * doesn't carry a `suggestions` proposal — see `FieldSuggestionOutcome`.
  */
@@ -335,30 +333,6 @@ function resolveTargetSpecs(
   return targetSpecs;
 }
 
-/** This target's raw `{key: value}` basis: the client's own value when
- * sent, else — only when the key is itself a requested target — that
- * target's just-resolved raw value. */
-function effectiveRawBasis(
-  basisKeys: readonly string[],
-  clientBasis: ReadonlyMap<string, string | null>,
-  requestedTargets: ReadonlySet<string>,
-  resolvedRawByTarget: ReadonlyMap<string, string | null>,
-  authoritativeKeys: ReadonlySet<string>,
-): RawBasis {
-  return Object.fromEntries(
-    basisKeys.map((key) => {
-      const clientValue = clientBasis.get(key) ?? null;
-      const value = authoritativeKeys.has(key)
-        ? clientValue
-        : (clientValue ??
-          (requestedTargets.has(key)
-            ? (resolvedRawByTarget.get(key) ?? null)
-            : null));
-      return [key, value] as const;
-    }),
-  );
-}
-
 /**
  * Resolves a target's reference-typed basis keys (shortcodes) to display
  * names, leaving every other basis key's raw value untouched. `rawBasis`
@@ -398,12 +372,8 @@ async function resolveDisplayBasis(
   );
 }
 
-/** One target's resolved outcome: the suggestion to return, the raw value
- * (shortcode/enum member/string) a dependent sibling target chains, and the
- * `outcome` explaining why `suggestion` is or isn't a proposal. */
 interface TargetResolution {
   suggestion: FieldSuggestion | null;
-  rawValue: string | null;
   outcome: FieldSuggestionOutcome;
 }
 
@@ -413,7 +383,6 @@ function skipped(
 ): TargetResolution {
   return {
     suggestion: null,
-    rawValue: null,
     outcome: { kind: "skipped", reason },
   };
 }
@@ -452,7 +421,6 @@ async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
   if (!reason) throw error;
   return {
     suggestion: null,
-    rawValue: null,
     outcome: { kind: "failed", reason },
   };
 }
@@ -466,7 +434,6 @@ function declined(args: {
 }): TargetResolution {
   return {
     suggestion: null,
-    rawValue: null,
     outcome: {
       kind: "evaluated",
       answer: "none",
@@ -558,7 +525,6 @@ async function resolveEnumTarget(
       operation: "set",
       removals: [],
     },
-    rawValue: result.value,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -615,7 +581,6 @@ async function resolveEnumOverflow(
       operation: "set",
       removals: [],
     },
-    rawValue: value,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -750,7 +715,6 @@ async function resolveReferenceTarget(
         operation: "set",
         removals: [],
       },
-      rawValue: value,
       outcome: {
         kind: "evaluated",
         answer: "pick",
@@ -857,7 +821,6 @@ async function resolveTextTarget(
       operation: "set",
       removals: [],
     },
-    rawValue: outcome.selected,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -1106,7 +1069,6 @@ async function resolvePruneTarget(
       operation: "remove",
       removals,
     },
-    rawValue: null,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -1287,13 +1249,6 @@ export async function suggestFields(
     { ...input, targets: eligibleTargets },
     ports,
   );
-  const requestedTargets = new Set(targetSpecs.keys());
-
-  const targetBasisKeys = new Map<string, readonly string[]>();
-  for (const target of requestedTargets) {
-    targetBasisKeys.set(target, targetBasisKeysFor(model, target));
-  }
-
   const clientBasis = new Map<string, string | null>();
   for (const [key, value] of Object.entries(input.basis)) {
     clientBasis.set(
@@ -1301,17 +1256,6 @@ export async function suggestFields(
       normalizeBasisValue(value, basisValueLimitFor(input.entity, key)),
     );
   }
-  const authoritativeKeys = new Set(
-    Object.entries(fieldResolutions)
-      .filter(
-        ([key, resolution]) =>
-          input.basisMode === "provided" ||
-          !requestedTargets.has(key) ||
-          resolution.mode !== "inherit" ||
-          resolution.value !== null,
-      )
-      .map(([key]) => key),
-  );
   for (const [key, resolution] of Object.entries(fieldResolutions)) {
     clientBasis.set(key, scalarBasisValue(resolution.value));
   }
@@ -1321,36 +1265,19 @@ export async function suggestFields(
     ports?.categoryOptions ?? createProductCategoryOptionsReader(db);
   const admits =
     ports?.classification ?? (await prepareSuggestionClassification(db));
-  const resolvedRawByTarget = new Map<string, string | null>();
+  const savedBasis =
+    financeContext && new Map(Object.entries(financeContext.basis));
   const suggestions: Record<string, FieldSuggestion | null> = {};
 
-  const pending = new Map<string, Promise<void>>();
-  const resolveTarget = (target: string): Promise<void> => {
-    const existing = pending.get(target);
-    if (existing) return existing;
-    // Defer execution until registered: siblings share one dependency promise.
-    const task = Promise.resolve().then(async () => {
-      if (input.basisMode === "suggested") {
-        await Promise.all(
-          (targetBasisKeys.get(target) ?? [])
-            .filter((key) => key !== target && requestedTargets.has(key))
-            .map(resolveTarget),
-        );
-      }
-      const spec = targetSpecs.get(target)!;
-      const basisKeys = targetBasisKeys.get(target) ?? [];
-
+  await Promise.all(
+    [...targetSpecs].map(async ([target, spec]) => {
+      const basisKeys = targetBasisKeysFor(model, target);
       const linkedContext = financeReviewContext(input.entity, target)
         ? financeContext
         : null;
-      const rawBasis = effectiveRawBasis(
-        basisKeys,
-        linkedContext
-          ? new Map(Object.entries(linkedContext.basis))
-          : clientBasis,
-        requestedTargets,
-        input.basisMode === "suggested" ? resolvedRawByTarget : new Map(),
-        linkedContext ? new Set(basisKeys) : authoritativeKeys,
+      const source = linkedContext && savedBasis ? savedBasis : clientBasis;
+      const rawBasis: RawBasis = Object.fromEntries(
+        basisKeys.map((key) => [key, source.get(key) ?? null]),
       );
       const resolvedBasis = await resolveDisplayBasis(
         db,
@@ -1366,7 +1293,6 @@ export async function suggestFields(
       if (!hasSignal || linkedContext?.truncated) {
         suggestions[target] = null;
         outcomes[target] = { kind: "skipped", reason: "no_signal" };
-        resolvedRawByTarget.set(target, null);
         return;
       }
       // Ask only questions that apply: never a field the record's
@@ -1381,7 +1307,6 @@ export async function suggestFields(
       ) {
         suggestions[target] = null;
         outcomes[target] = { kind: "skipped", reason: "no_candidates" };
-        resolvedRawByTarget.set(target, null);
         return;
       }
 
@@ -1419,7 +1344,7 @@ export async function suggestFields(
               spec.kind !== "prune"
             ? await fieldPrecedents(db, input.entity, target, ports.recordId)
             : null;
-      const { suggestion, rawValue, outcome } = await resolveOrFail(resolve);
+      const { suggestion, outcome } = await resolveOrFail(resolve);
       if (
         suggestion &&
         linkedContext &&
@@ -1437,7 +1362,6 @@ export async function suggestFields(
             ? { semanticUnavailable: outcome.semanticUnavailable }
             : {}),
         };
-        resolvedRawByTarget.set(target, null);
         return;
       }
       suggestions[target] = reviewedSuggestion(
@@ -1447,12 +1371,8 @@ export async function suggestFields(
         suggestion,
       );
       outcomes[target] = outcome;
-      resolvedRawByTarget.set(target, rawValue);
-    });
-    pending.set(target, task);
-    return task;
-  };
-  await Promise.all([...requestedTargets].map(resolveTarget));
+    }),
+  );
 
   return {
     suggestions,
