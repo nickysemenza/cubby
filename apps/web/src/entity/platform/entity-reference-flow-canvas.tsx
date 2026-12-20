@@ -9,12 +9,12 @@ import {
   type EdgeProps,
   MarkerType,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeProps,
   Panel,
   ReactFlow,
   type ReactFlowInstance,
-  useStore,
+  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -456,7 +456,9 @@ function LayoutModeIcon({ mode }: { mode: GraphMapLayoutMode }) {
 }
 
 function ZoomReadoutButton({ onReset }: { onReset: () => void }) {
-  const zoomPercent = useStore((state) => Math.round(state.transform[2] * 100));
+  const zoomPercent = useViewportStore((state) =>
+    Math.round(state.transform[2] * 100),
+  );
   return (
     <LazyTooltip content="Reset zoom to 100%">
       <Button
@@ -903,7 +905,7 @@ export function EntityReferenceFlowCanvas({
 
   const fitAll = useCallback((duration = 240) => {
     void flowRef.current?.fitView({
-      padding: 0.14,
+      padding: "6.14%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.25,
       duration,
@@ -935,7 +937,7 @@ export function EntityReferenceFlowCanvas({
     if (matchingNodes.length === 0) return;
     void flowRef.current?.fitView({
       nodes: matchingNodes,
-      padding: 0.25,
+      padding: "10%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.2,
       duration: 240,
@@ -951,7 +953,7 @@ export function EntityReferenceFlowCanvas({
   );
 
   const handleNodesChange = useCallback(
-    (changes: NodeChange<SchemaEntityFlowNode>[]) => {
+    (changes: NodeChangeset<SchemaEntityFlowNode>) => {
       const nextOffsets: Record<string, { x: number; y: number }> = {};
       let moved = false;
       for (const change of changes) {
@@ -984,7 +986,7 @@ export function EntityReferenceFlowCanvas({
           <ReactFlow<SchemaEntityFlowNode, SchemaRelationFlowEdge>
             className="opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none"
             data-ready={ready}
-            colorMode={colorScheme}
+            forceColorMode={colorScheme}
             nodes={flowNodes}
             edges={flowEdges}
             nodeTypes={SCHEMA_NODE_TYPES}
@@ -993,7 +995,7 @@ export function EntityReferenceFlowCanvas({
               flowRef.current = instance;
               requestAnimationFrame(() => {
                 void instance.fitView({
-                  padding: 0.14,
+                  padding: "6.14%",
                   minZoom: MIN_ZOOM,
                   maxZoom: 1.25,
                   duration: 0,

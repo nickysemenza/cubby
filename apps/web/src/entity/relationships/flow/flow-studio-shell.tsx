@@ -8,9 +8,9 @@ import {
   ReactFlow,
   type ReactFlowProps,
   ReactFlowProvider,
-  type ReactFlowState,
   SelectionMode,
-  useStore,
+  type ViewportStore,
+  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -35,7 +35,7 @@ export type FlowToolMode = "select" | "pan";
 
 export type FlowZoomTier = "macro" | "standard" | "detail";
 
-const selectZoomTier = (state: ReactFlowState): FlowZoomTier =>
+const selectZoomTier = (state: ViewportStore): FlowZoomTier =>
   state.transform[2] < 0.45
     ? "macro"
     : state.transform[2] < 0.85
@@ -47,15 +47,15 @@ const selectZoomTier = (state: ReactFlowState): FlowZoomTier =>
  * so nodes never re-render on intermediate zoom frames.
  */
 export function useFlowZoomTier(): FlowZoomTier {
-  return useStore(selectZoomTier);
+  return useViewportStore(selectZoomTier);
 }
 
-const selectShowEdgeLabels = (state: ReactFlowState): boolean =>
+const selectShowEdgeLabels = (state: ViewportStore): boolean =>
   state.transform[2] >= 0.72;
 
 /** Subscribes only to the `0.72` zoom threshold for displaying edge pill labels. */
 export function useFlowShowEdgeLabels(): boolean {
-  return useStore(selectShowEdgeLabels);
+  return useViewportStore(selectShowEdgeLabels);
 }
 
 /**
@@ -129,7 +129,10 @@ export function useFlowStudioKeyboard({
 export interface FlowStudioShellProps<
   N extends Node,
   E extends Edge,
-> extends Omit<ReactFlowProps<N, E>, "children" | "className" | "colorMode"> {
+> extends Omit<
+  ReactFlowProps<N, E>,
+  "children" | "className" | "forceColorMode"
+> {
   /** Accessible name of the canvas region. */
   canvasLabel: string;
   canvasRef?: Ref<HTMLElement>;
@@ -198,7 +201,7 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
             <ReactFlow<N, E>
               className="opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none"
               data-ready={ready}
-              colorMode={colorScheme}
+              forceColorMode={colorScheme}
               edgesReconnectable={false}
               deleteKeyCode={null}
               onlyRenderVisibleElements
