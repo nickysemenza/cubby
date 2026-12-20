@@ -723,38 +723,27 @@ export function resolvedTableColumnWidths(
           )
         : (column.columnDef.maxSize ?? Number.POSITIVE_INFINITY),
   );
-  // Pass 2: if identity stopped short of filling the pane, let prose or
-  // truncated non-numeric columns absorb leftover slack up to their cap so
-  // operational tables don't truncate a route/description beside a wide spacer.
+  // Pass 2: if identity stopped short of filling the pane, let explicit prose
+  // columns absorb leftover slack up to their cap so operational tables don't
+  // truncate a route or description beside a wide trailing spacer.
   if (remaining > 0 && flexible.length > 0) {
     const secondaryTargets = columns.filter((column) => {
       const meta = column.columnDef.meta;
-      if (
-        isLockedColumn(column) ||
-        userSized.has(column.id) ||
-        collapsed.has(column.id) ||
-        meta?.entityColumnRole === "identity" ||
-        meta?.numeric
-      ) {
-        return false;
-      }
-      if (meta?.prose) return true;
-      const fit = measured[column.id];
-      return fit !== undefined && fit > (widths[column.id] ?? 0);
+      return (
+        Boolean(meta?.prose) &&
+        !isLockedColumn(column) &&
+        !userSized.has(column.id) &&
+        !collapsed.has(column.id) &&
+        meta?.entityColumnRole !== "identity" &&
+        !meta?.numeric
+      );
     });
     if (secondaryTargets.length > 0) {
       remaining = distributeSlack(
         widths,
         secondaryTargets,
         remaining,
-        (column) => {
-          const maxCap = column.columnDef.maxSize ?? Number.POSITIVE_INFINITY;
-          if (column.columnDef.meta?.prose) return maxCap;
-          return Math.min(
-            maxCap,
-            measured[column.id] ?? widths[column.id] ?? 0,
-          );
-        },
+        (column) => column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
       );
     }
   }
