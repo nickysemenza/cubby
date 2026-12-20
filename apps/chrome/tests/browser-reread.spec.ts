@@ -1022,6 +1022,11 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
       "image/svg+xml",
     );
     await harness.serve(
+      "https://" + host + "/spacer.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
       url,
       `<title>Order history</title>
       <nav aria-label="Departments">${menuHrefs
@@ -1041,7 +1046,7 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
           .map(
             ({ orderId, href }, index) =>
               `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a>
-              <a href="/items/${index}" aria-hidden="true" tabindex="-1"><img alt="Kettle ${index}" width="120" height="120" src="/photo.svg"></a>
+              <a href="/items/${index}" aria-hidden="true" tabindex="-1"><img alt="Kettle ${index}" width="120" height="120" src="${index < 3 ? "/photo.svg" : index % 2 ? "/spacer.svg" : ""}"></a>
               <a href="/items/${index}">Kettle ${index}</a></article>`,
           )
           .join("")}
@@ -1071,6 +1076,10 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
     const hrefs = links.map((link) => link.href);
     const refByHref = new Map(links.map((link) => [link.href, link.ref]));
 
+    // The visible listing title is still useful when its thumbnail fails.
+    expect(
+      result.observation.images.some((img) => img.src.endsWith("/spacer.svg")),
+    ).toBe(false);
     expect(hrefs.filter((href) => href.includes("/items/"))).toEqual(
       orders.map((_, i) => "https://" + host + "/items/" + i),
     );

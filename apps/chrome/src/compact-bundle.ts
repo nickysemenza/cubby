@@ -1190,12 +1190,20 @@ export function compactPageBundle(limits: {
       if (
         !anchor ||
         !image.alt.trim() ||
-        image.naturalWidth < 100 ||
-        image.naturalHeight < 100 ||
         anchor.closest(AD_OR_CHROME_IMAGE) ||
         !readableImage(image)
       )
         continue;
+      // A visible title can still lead to the product when its thumbnail
+      // fails. Use the reserved slot for link priority only, never as pixels.
+      if (image.naturalWidth < 100 || image.naturalHeight < 100) {
+        if (!rendered(image)) continue;
+        const hasSlot = [image, anchor].some((element) => {
+          const { width, height } = element.getBoundingClientRect();
+          return width >= 32 && height >= 32;
+        });
+        if (!hasSlot) continue;
+      }
       photoHrefs.add(anchor.href);
     }
     return photoHrefs;
