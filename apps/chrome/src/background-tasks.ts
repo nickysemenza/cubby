@@ -15,6 +15,8 @@
  */
 import {
   BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
+  BROWSER_COMMAND_NAVIGATION_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
 import type { WorkerRequest } from "./messages.ts";
@@ -1685,6 +1687,8 @@ function agentLinksFromBundle(
     kind: "product" | "other";
   }[] = [];
   for (const link of bundle.links ?? []) {
+    if (links.length >= BROWSER_COMMAND_NAVIGATION_LINKS && !link.photo)
+      continue;
     const cleanHref = canonicalAgentHref(
       link.href,
       bundle.pageUrl,
@@ -1707,7 +1711,7 @@ function agentLinksFromBundle(
       href: cleanHref,
       kind: link.product ? "product" : "other",
     });
-    if (links.length === 40) break;
+    if (links.length === BROWSER_COMMAND_MAX_LINKS) break;
   }
   return links;
 }

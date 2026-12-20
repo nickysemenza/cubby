@@ -1017,6 +1017,11 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
     await harness.serve(
+      "https://" + host + "/photo.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
       url,
       `<title>Order history</title>
       <nav aria-label="Departments">${menuHrefs
@@ -1029,10 +1034,15 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
         <h1>Order history</h1>
         <p>Orders placed</p>
         <section aria-label="Featured">${unrelatedLinks}</section>
+        <a href="/items/hidden" aria-hidden="true" tabindex="-1"><img alt="Hidden" width="120" height="120" src="/photo.svg"></a>
+        <a href="/items/hidden" hidden>Hidden</a>
+        <a href="/items/action" onclick="return false"><img alt="Action" width="120" height="120" src="/photo.svg">Action</a>
         ${orders
           .map(
-            ({ orderId, href }) =>
-              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a></article>`,
+            ({ orderId, href }, index) =>
+              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a>
+              <a href="/items/${index}" aria-hidden="true" tabindex="-1"><img alt="Kettle ${index}" width="120" height="120" src="/photo.svg"></a>
+              <a href="/items/${index}">Kettle ${index}</a></article>`,
           )
           .join("")}
       </main>
@@ -1061,7 +1071,10 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
     const hrefs = links.map((link) => link.href);
     const refByHref = new Map(links.map((link) => [link.href, link.ref]));
 
-    expect(links.length).toBeLessThanOrEqual(40);
+    expect(hrefs.filter((href) => href.includes("/items/"))).toEqual(
+      orders.map((_, i) => "https://" + host + "/items/" + i),
+    );
+    expect(links.length).toBeLessThanOrEqual(40 + orders.length);
     expect(hrefs).toEqual(
       expect.arrayContaining(orders.map((order) => order.href)),
     );

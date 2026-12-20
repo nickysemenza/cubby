@@ -111,8 +111,10 @@ permission, deny policy and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
 `/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
 or 64 for account reconciliation, including a page attached at launch.
-Each observation can include 24,000 characters of text, 40 links, 40 image
-references and parsed tables. Capture stages at most four image files per
+Each observation can include 24,000 characters of text, 40 navigation links,
+40 image references and parsed tables. On crowded pages Capture can include
+up to 40 extra visible links that share a destination with a labeled photo.
+The usual navigation checks still apply. Capture stages at most four image files per
 page. Pi can inspect the remaining labels and dimensions in the full
 observation. A reference alone doesn't establish a Product match.
 When a page is crowded, Pi can reread from an exact visible heading to
