@@ -127,6 +127,7 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 };
 
 export interface SuggestFieldsPorts {
+  funding?: AiSelectionUsage["funding"];
   /** The caller already resolved this saved subject in its finite batch. */
   recordId?: string;
   /** False replays a question without household precedents. */
@@ -183,6 +184,7 @@ function suggestionUsage(
       ? { entityKind: input.entity, entityId: ports.recordId }
       : null,
     cacheStatus: "none",
+    funding: ports?.funding,
     force: ports?.force,
     applicationCache: ports?.applicationCache,
   };

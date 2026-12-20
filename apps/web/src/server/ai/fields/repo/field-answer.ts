@@ -1,5 +1,6 @@
 /** The saved Answer shape shared by field producers and review readers. */
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
@@ -80,6 +81,13 @@ export async function fieldQuestionInput(
   };
 }
 
+// Browse-only product predictions. Only a funding refusal may advance
+// to the other provider. Neither route grants permission to edit a field.
+export const productPredictionModels = [
+  "gemini-decision-2",
+  "classifier:gpt-6-luna",
+] as const satisfies readonly SupportedDecisionModel[];
+
 export async function fieldPredictionHash(
   db: RepositoryQueryInput,
   input: FieldAskInput,
@@ -88,7 +96,7 @@ export async function fieldPredictionHash(
   const basis = independentCategory(input.entity, input.field)
     ? {
         ...input,
-        model: feature.model,
+        models: productPredictionModels,
         classificationEvidence: await getProductClassificationEvidence(
           db,
           parseEntityId("product", input.recordId),

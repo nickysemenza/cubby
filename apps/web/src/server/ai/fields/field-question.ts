@@ -3,6 +3,7 @@
  * precedents and the fully prepared model questions. Its hash keys the
  * field's `Answer`, so an unchanged question reuses the stored answer.
  */
+import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
@@ -15,6 +16,7 @@ const fieldAskInput = z.object({
   /** The record's stored basis and field columns, by column key. */
   row: z.record(z.string(), z.json()),
   precedents: z.array(precedentSchema),
+  includedModel: supportedDecisionModelSchema.optional(),
   questions: z.array(preparedQuestion).optional(),
 });
 export type FieldAskInput = z.infer<typeof fieldAskInput>;

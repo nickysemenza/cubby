@@ -1,15 +1,3 @@
-/**
- * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
- * run from a queue message instead of a kernel `fields` scope.
- *
- * It reads the record, its assignment and veto `Decision`s, its precedents
- * and the values each field held before, asks the field question for every
- * open or Cubby-held field ADR 0028's rules may still change, and stores the
- * result as an `Answer` keyed `entity:id`. A `write` verdict updates the
- * column directly, re-checked under a row lock, with an `AuditLog` row whose
- * provenance names that Answer, so Why this value (`field-origin.ts`) reads
- * it exactly as it read a kernel apply.
- */
 import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
@@ -27,6 +15,19 @@ import {
   prepareShipmentRowsWriteGuard,
   shipmentPatchTouchesIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
+/**
+ * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
+ * run from a queue message instead of a kernel `fields` scope.
+ *
+ * It reads the record, its assignment and veto `Decision`s, its precedents
+ * and the values each field held before, asks the field question for every
+ * open or Cubby-held field ADR 0028's rules may still change, and stores the
+ * result as an `Answer` keyed `entity:id`. A `write` verdict updates the
+ * column directly, re-checked under a row lock, with an `AuditLog` row whose
+ * provenance names that Answer, so Why this value (`field-origin.ts`) reads
+ * it exactly as it read a kernel apply.
+ */
+import { findFundingWait } from "~/server/ai/budget";
 import {
   prepareFieldQuestions,
   produceFieldAnswer,
@@ -80,6 +81,7 @@ import {
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 import {
   locationDescriptionInput,
@@ -94,6 +96,7 @@ import {
   fieldPredictionHash,
   fieldQuestionInput,
   independentCategory,
+  productPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -122,6 +125,7 @@ export type FieldFillJobInput = {
 /** Test seam: a synthetic producer answers in place of the decision model. */
 export type FieldFillPorts = {
   produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
+  enqueue?: typeof enqueueBackgroundJob;
 };
 
 export type FieldFillOutcome = {
@@ -266,7 +270,6 @@ async function fieldQuestionAnswer(
   input: FieldAskInput,
   runId: string | null,
   ports: FieldFillPorts,
-  cacheOnly: boolean,
 ): Promise<
   | { kind: "answered"; inputHash: string; output: FieldAnswer }
   | { kind: "skipped"; reason: string }
@@ -287,32 +290,57 @@ async function fieldQuestionAnswer(
       inputHash: researchHash,
       output: researched.data,
     };
-  if (cacheOnly && !ports.produce)
-    return {
-      kind: "skipped",
-      reason: "Waiting for included prediction capacity",
-    };
-  let output: FieldAnswer;
-  const usage: Pick<
-    typeof answer.$inferInsert,
-    "model" | "tier" | "costMicros"
-  > = {};
-  if (ports.produce) {
-    output = fieldAnswer.parse(await ports.produce(input));
-  } else {
-    const [prepared] = await prepareFieldQuestions(db, [input], {
-      readQueryEmbedding: (_input, text) => readQueryEmbedding(db, text),
-    });
-    if (!prepared || prepared.incomplete || !prepared.questions.length)
-      return { kind: "skipped", reason: "The field question is not ready" };
-    const produced = await runProduce(() =>
-      produceFieldAnswer(
+  const models = independentCategory(input.entity, input.field)
+    ? productPredictionModels
+    : [undefined];
+  for (const includedModel of models) {
+    const question = includedModel ? { ...input, includedModel } : input;
+    const produced = await runProduce(async () => {
+      if (ports.produce)
+        return {
+          output: await ports.produce(question),
+          model: includedModel,
+          tier: feature.tier,
+        };
+      const [prepared] = await prepareFieldQuestions(db, [question], {
+        readQueryEmbedding: includedModel
+          ? undefined
+          : (_input, text) => readQueryEmbedding(db, text),
+      });
+      if (!prepared || prepared.incomplete || !prepared.questions.length)
+        return null;
+      return produceFieldAnswer(
         db,
-        { ...input, questions: prepared.questions },
+        { ...question, questions: prepared.questions },
         runId,
-      ),
-    );
-    if (produced.status === "failed")
+      );
+    });
+    if (produced.status === "failed") {
+      const wait = includedModel && findFundingWait(produced.error);
+      if (wait) {
+        if (includedModel !== models.at(-1)) continue;
+        const queued = await (ports.enqueue ?? enqueueBackgroundJob)(
+          {
+            version: 4,
+            kind: "field_fill",
+            entity: input.entity,
+            recordId: input.recordId,
+            fields: [input.field],
+            ...(runId ? { runId } : {}),
+          },
+          {
+            delaySeconds: Math.max(
+              1,
+              Math.ceil((wait.until.getTime() - Date.now()) / 1000),
+            ),
+          },
+        );
+        if (!queued) throw wait;
+        return {
+          kind: "skipped",
+          reason: "Queued until included prediction capacity returns",
+        };
+      }
       return {
         kind: "skipped",
         reason:
@@ -320,29 +348,32 @@ async function fieldQuestionAnswer(
             ? produced.error.message
             : "Cubby could not answer this field",
       };
-    output = fieldAnswer.parse(produced.value.output);
-    usage.model = produced.value.model ?? null;
-    usage.tier = produced.value.tier ?? null;
-    usage.costMicros = produced.costMicros;
+    }
+    if (!produced.value)
+      return { kind: "skipped", reason: "The field question is not ready" };
+    let output = fieldAnswer.parse(produced.value.output);
+    const [saved] = await repositoryQueries(db)
+      .insert(answer)
+      .values({
+        inputHash,
+        feature: feature.feature,
+        producer: "model",
+        promptVersion: feature.promptVersion,
+        output,
+        model: produced.value.model ?? null,
+        tier: produced.value.tier ?? null,
+        costMicros: produced.costMicros,
+        runId,
+        field: input.field,
+        recordKey: recordScopeKey(input.entity, input.recordId),
+      })
+      .onConflictDoNothing()
+      .returning({ inputHash: answer.inputHash });
+    // A concurrent job can win the insert. Apply only the value its receipt names.
+    if (!saved) output = fieldAnswer.parse(await storedAnswer(db, inputHash));
+    return { kind: "answered", inputHash, output };
   }
-  const [saved] = await repositoryQueries(db)
-    .insert(answer)
-    .values({
-      inputHash,
-      feature: feature.feature,
-      producer: "model",
-      promptVersion: feature.promptVersion,
-      output,
-      ...usage,
-      runId,
-      field: input.field,
-      recordKey: recordScopeKey(input.entity, input.recordId),
-    })
-    .onConflictDoNothing()
-    .returning({ inputHash: answer.inputHash });
-  // A concurrent job can win the insert. Apply only the value its receipt names.
-  if (!saved) output = fieldAnswer.parse(await storedAnswer(db, inputHash));
-  return { kind: "answered", inputHash, output };
+  throw new Error("A field question requires a model");
 }
 
 /** Each referenced id that still names a live record of its entity. */
@@ -564,13 +595,7 @@ export async function runFieldFillJob(
     )
       continue;
     const askInput = await fieldQuestionInput(db, plan, field, recordId, row);
-    const answered = await fieldQuestionAnswer(
-      db,
-      askInput,
-      runId,
-      ports,
-      held,
-    );
+    const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
     if (answered.kind === "skipped") {
       outcomes.push({
         field: field.key,

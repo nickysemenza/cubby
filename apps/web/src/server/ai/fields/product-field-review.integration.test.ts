@@ -1,7 +1,8 @@
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, product } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -16,6 +17,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { insertFieldsFixture, setFieldsFixture } from "./fields.fixtures";
 import { runFieldFillJob } from "./fill-job";
 import { prepareSavedFields } from "./prepare";
+import { prepareFieldQuestions } from "./produce";
 import { assignmentsInForce, settleFieldEdits } from "./repo/field-decisions";
 import { describeFieldOrigin, readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf } from "./repo/plan";
@@ -200,6 +202,94 @@ describe("Product field review and correction", () => {
       },
     );
     expect(calls).toBe(1);
+  });
+
+  it("queues only an unfunded category, retries the other credit route and reuses its answer", async () => {
+    const { show } = await fixture();
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic gear",
+    });
+    const job = {
+      entity: "product",
+      recordId: show.id,
+      fields: ["categoryId"],
+    };
+    const models: string[] = [];
+    const enqueue = vi.fn(async () => true);
+    const run = () =>
+      runFieldFillJob(ctx.db, job, {
+        enqueue,
+        produce: async (input) => {
+          const [prepared] = await prepareFieldQuestions(ctx.db, [input]);
+          expect(prepared?.questions.length).toBeGreaterThan(0);
+          expect(
+            prepared?.questions.every((q) => q.model === input.includedModel),
+          ).toBe(true);
+          models.push(input.includedModel ?? "paid");
+          if (models.length < 4)
+            throw new GatewayProviderStopError("funding", 402, "Exhausted");
+          return {
+            proposal: {
+              value: category.id,
+              label: null,
+              confidence: 1,
+              runnerUp: null,
+            },
+            outcome: "synthetic",
+          };
+        },
+      });
+    expect(await run()).toMatchObject([{ result: "skipped", inputHash: null }]);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+      { version: 4, kind: "field_fill", ...job },
+      { delaySeconds: expect.any(Number) },
+    );
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
+    ).toBeNull();
+    const [retry] = await run();
+    expect(retry?.result).toBe("review");
+    expect(await run()).toEqual([retry]);
+    expect(models).toEqual([
+      "gemini-decision-2",
+      "classifier:gpt-6-luna",
+      "gemini-decision-2",
+      "classifier:gpt-6-luna",
+    ]);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
+    ).toMatchObject({ value: category.shortcode });
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, show.id));
+    expect(stored?.categoryId).toBeNull();
+  });
+
+  it("does not treat a provider configuration error as credit exhaustion", async () => {
+    const { show } = await fixture();
+    const enqueue = vi.fn(async () => true);
+    const produce = vi.fn(async () => {
+      throw new GatewayProviderStopError(
+        "configuration",
+        401,
+        "Invalid credential",
+      );
+    });
+    const result = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: show.id, fields: ["categoryId"] },
+      { produce, enqueue },
+    );
+    expect(result).toMatchObject([
+      {
+        result: "skipped",
+        reason: expect.stringContaining("Invalid credential"),
+      },
+    ]);
+    expect(produce).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it("keeps a category prediction independent of edits and retires it when the taxonomy changes", async () => {

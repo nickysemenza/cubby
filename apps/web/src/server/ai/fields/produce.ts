@@ -219,7 +219,8 @@ async function evaluateField(
         },
         {
           applicationCache: false,
-          decisionModel: FIELD_SUGGESTION_FEATURE.model,
+          decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
+          funding: input.includedModel ? "included" : undefined,
           recordId: input.recordId,
           precedentText,
           resolveLabels,
