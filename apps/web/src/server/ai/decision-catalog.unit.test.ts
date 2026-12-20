@@ -51,6 +51,16 @@ describe("decisionCatalogRows", () => {
     }
   });
 
+  it("keeps automatic edit thresholds out of review and picker prompts", () => {
+    for (const row of fieldDecisionRows()) {
+      if (row.apply === "auto") continue;
+      expect(row.rules).not.toMatch(/filled automatically/i);
+      expect(JSON.stringify(row.prompt.input)).not.toMatch(
+        /filled automatically/i,
+      );
+    }
+  });
+
   it("keeps fieldDecisionRows free of UI icon fields so policy fingerprints stay stable", () => {
     for (const row of fieldDecisionRows()) {
       for (const item of row.basis) {

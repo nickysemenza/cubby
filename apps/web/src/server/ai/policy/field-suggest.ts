@@ -134,9 +134,9 @@ function spendingCategoryDecision(
     maxCandidates: Number.MAX_SAFE_INTEGER,
     rules:
       (entity === "purchase"
-        ? "This proposal changes an explicit fallback only; it never classifies all linked Expense lines or replaces mixed line classifications. "
+        ? "Suggest a purchase fallback only. Preserve distinct classifications for individual Expense lines. "
         : "Classify this Expense line only, using its own purpose and Product evidence. Preserve adjustment and reimbursement roles; a transaction link alone supplies no item-dollar attribution. A refund, return credit or price adjustment line takes the category of the goods or service it reverses, never a category for refunds, income or payments; choose none when the reversed item is unknown. Classify goods by their use, not their form: cookware, cooking thermometers, cutting boards and food containers are kitchenware, not tools. ") +
-      "Choose the most specific existing spending category supported by the transaction or purchase evidence. Saved linked evidence preserves signed amounts, principal versus adjustment lines, reimbursement roles and split settlements. When saved purpose or linked spending clearly identifies what a reimbursement repays, choose that original spending category (for example restaurant dinner), without treating the reimbursement as new purchased goods. A payment provider name, credit/debit direction, or income/refund kind alone cannot establish that purpose. Do not count tax, shipping, refunds or reimbursements as separate purchased goods; mixed goods or split allocations can support different categories, so choose none when no single category represents the reviewed subject. Truncated evidence is incomplete. Compare the full tree and parent names. The imported bank/CSV Source Category is a clue, not an authoritative household category. Never create or invent categories. Choose none when the roster or evidence does not support a choice. Return a proposal with calibrated confidence; eligible empty fields may be filled automatically at 95% with sufficient evidence and a clear winner. Preserve explicit saved categories; changes to populated values require member acceptance.",
+      "Choose the most specific existing spending category supported by the transaction or purchase evidence. Saved linked evidence preserves signed amounts, principal versus adjustment lines, reimbursement roles and split settlements. When saved purpose or linked spending clearly identifies what a reimbursement repays, choose that original spending category (for example restaurant dinner), without treating the reimbursement as new purchased goods. A payment provider name, credit/debit direction, or income/refund kind alone cannot establish that purpose. Do not count tax, shipping, refunds or reimbursements as separate purchased goods; mixed goods or split allocations can support different categories, so choose none when no single category represents the reviewed subject. Truncated evidence is incomplete. Compare the full tree and parent names. The imported bank/CSV Source Category is a clue, not an authoritative household category. Never create or invent categories. Choose none when the roster or evidence does not support a choice. Return a proposal with calibrated confidence.",
     subject: (basis) => renderSubject(entity, basis),
   };
 }
@@ -386,7 +386,7 @@ export function emojiDecision(entity: string): EnumSuggestDecision<string> {
     },
     labelOf: (value) => value,
     rules:
-      "Choose one emoji that makes this record easy to recognize from its saved identity and category context. Use none when there is insufficient evidence. Eligible empty fields may be filled automatically at 95% with sufficient evidence and a clear winner. Preserve every explicit saved value or rejection; changes to populated values require member acceptance.",
+      "Choose one emoji that makes this record easy to recognize from its saved identity and category context. Use none when there is insufficient evidence.",
     subject: (basis) => renderSubject(entity, basis),
   };
 }
