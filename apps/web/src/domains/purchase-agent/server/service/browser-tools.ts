@@ -513,7 +513,22 @@ function summarizeObservationForModel(
       ...value,
       images: full.images.filter((image) => image.stagedMediaKey),
     };
-    return bytes(staged) <= PAGE_PREVIEW_BYTES ? staged : value;
+    if (bytes(staged) <= PAGE_PREVIEW_BYTES) return staged;
+    // Keep the selected links and staged labels together. Shorten only
+    // the prose excerpt, leaving the saved observation intact.
+    if (
+      staged.images.length &&
+      "text" in value &&
+      typeof value.text === "string"
+    ) {
+      const prose = Array.from(value.text);
+      while (prose.length) {
+        prose.length = Math.floor(prose.length / 2);
+        const shorter = { ...staged, text: prose.join("") };
+        if (bytes(shorter) <= PAGE_PREVIEW_BYTES) return shorter;
+      }
+    }
+    return value;
   };
   for (const candidate of [listing, preview]) {
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
