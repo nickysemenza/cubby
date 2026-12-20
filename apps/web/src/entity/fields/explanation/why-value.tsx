@@ -116,12 +116,16 @@ function ownCheckFact(value: ExplanationValue, data: FieldExplanationOutput) {
   );
 }
 
-function visibleSources(data: FieldExplanationOutput) {
+function currentSource(data: FieldExplanationOutput) {
+  const { result } = data.envelope;
+  if (result.kind === "cached" && result.freshness === "stale") return null;
   const provenance = fieldDecisionOf(data.envelope)?.provenance;
-  const named =
-    provenance?.kind === "inherited" || provenance?.kind === "default"
-      ? provenance.source
-      : null;
+  return provenance?.kind === "inherited" || provenance?.kind === "default"
+    ? provenance.source
+    : null;
+}
+function visibleSources(data: FieldExplanationOutput) {
+  const named = currentSource(data);
   return data.sources.flatMap((source) => {
     if (
       named &&
@@ -165,11 +169,7 @@ function ExplanationSources({
   data: FieldExplanationOutput;
   sources: readonly ExplanationSource[];
 }) {
-  const provenance = fieldDecisionOf(data.envelope)?.provenance ?? null;
-  const winner =
-    provenance?.kind === "inherited" || provenance?.kind === "default"
-      ? provenance.source
-      : null;
+  const winner = currentSource(data);
   return (
     <SourceStack
       label="Evidence sources"
@@ -187,7 +187,7 @@ function ExplanationSources({
               source.entity?.entityKind === winner.entityKind &&
               source.entity.entityId === winner.entityId
                 ? "deciding"
-                : "skipped",
+                : "context",
             title: (
               <>
                 {source.label !== name || !source.entity ? (

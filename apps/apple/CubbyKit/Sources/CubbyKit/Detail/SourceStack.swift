@@ -60,7 +60,8 @@ public enum SourceStack {
             case .fallback?: status = .fallback
             case .overridden?: status = .overridden
             case .context?: status = .context
-            case nil: status = .skipped
+            case nil:
+                status = row.state?.kind == .skipped || row.state?.kind == .notReached ? .skipped : .context
             case .unrecognized(let raw)?: status = .unsupported(raw)
             }
             return SourceStackLevel(
@@ -89,7 +90,7 @@ public enum SourceStack {
                 deciding != nil && target?.entity.rawValue == deciding?.entityKind
                 && target?.id == deciding?.entityID
             return SourceStackLevel(
-                id: "\(index):\(source.label)", index: index, status: decides ? .deciding : .skipped,
+                id: "\(index):\(source.label)", index: index, status: decides ? .deciding : .context,
                 title: source.label, target: target)
         }
     }

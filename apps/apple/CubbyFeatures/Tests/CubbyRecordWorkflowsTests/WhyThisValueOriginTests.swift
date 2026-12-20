@@ -165,16 +165,14 @@ struct WhyThisValueOriginTests {
             value: .string("SPC-2"),
             confidence: 0.92,
             extra: [
-                "at": .string("2026-12-20T18:00:00Z"),
+                "predictedAt": .string("2026-12-20T18:00:00Z"),
                 "model": .string("gpt-5-mini"),
             ])
         let origin = try Self.decodeOrigin(holder: "person", apply: "review", guess: guess)
-        let raw = JSONValue.object(["origin": .object(["guess": guess])])
 
         let prediction = try #require(
             WhyThisValueView.reviewPrediction(
                 origin,
-                raw: raw,
                 field: field,
                 referenceName: { entity, id in
                     entity == .spendingCategory && id == "SPC-2" ? "Groceries" : nil
@@ -200,7 +198,6 @@ struct WhyThisValueOriginTests {
         let unlinkedPrediction = try #require(
             WhyThisValueView.reviewPrediction(
                 unlinkedOrigin,
-                raw: .object(["origin": .object(["guess": unlinkedGuess])]),
                 field: refField))
         #expect(unlinkedPrediction.displayValue == .text(EntityCatalog[.spendingCategory].linkedRecordLabel))
         #expect(unlinkedPrediction.metadata == ["64% sure"])
@@ -219,8 +216,7 @@ struct WhyThisValueOriginTests {
             prediction: .init(
                 heading: "Review prediction",
                 displayValue: .text("Groceries"),
-                metadata: ["Dec 20", "gpt-5-mini", "92% sure"]),
-            subjectKey: "expense"
+                metadata: ["Dec 20", "gpt-5-mini", "92% sure"])
         )
         .frame(width: 320)
         let image = try #require(ImageRenderer(content: card).cgImage)
