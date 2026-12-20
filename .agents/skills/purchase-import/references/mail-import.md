@@ -54,7 +54,9 @@ recovery when Code Mode is unavailable.
    verify each original independently. A contextual read grants no right to
    import or resolve that sibling. Note the
    read's `checksum`; item `images` give the exact `src` for a line's
-   `imageUrl`. When `content.nextByteOffset` is not null,
+   `imageUrl`. Compare `rowText` with the receipt line and variant. Image order
+   can differ between emails. Omit ambiguous images and recommendations.
+   When `content.nextByteOffset` is not null,
    read again with `byteOffset` set to it until it is null before extracting
    lines or a total. If `content.truncated` is still true after the last page,
    evidence is missing: import only when every item line and the total are

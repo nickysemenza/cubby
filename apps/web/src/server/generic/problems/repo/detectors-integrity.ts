@@ -83,6 +83,10 @@ import {
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import {
+  emailStatus,
+  mailboxClassification,
+} from "@cubby/schemas/mailbox-research";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import {
   problemDetectors,
@@ -1605,28 +1609,55 @@ export async function findShipmentFulfillmentAnomalies(
             )
         ),
         delivered_mail AS (
-          SELECT DISTINCT ON (d."purchaseId")
-            d."purchaseId",
+          SELECT DISTINCT ON (os.id) os.id,
             e.shortcode AS "emailCode"
           FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT DISTINCT "purchaseId" AS id FROM open_shipments`)} d
           JOIN "OrderMailEvent" ome ON ome.id = d."eventId"
           JOIN "Email" e ON e."orderMailId" = ome."orderMailId" AND ${notDeleted("e")}
-          WHERE d.active = true
+          JOIN open_shipments os ON os."purchaseId" = d."purchaseId"
+          LEFT JOIN "EmailTrackingRef" tr ON tr."emailId" = e.id
+          WHERE (tr."emailId" IS NULL OR EXISTS (
+            SELECT FROM "ShipmentTrackingKey" k
+            WHERE k."shipmentId" = os.id AND k."trackingKey" = tr."normalizedNumber"
+          ))
+            AND d.active = true
             AND d.decision = ${emailPurchaseLinkState.enum.linked}
             AND ome."supersededAt" IS NULL
             AND ome.event = ${deliveredMailEvent}
-          ORDER BY d."purchaseId", e."receivedAt" DESC NULLS LAST, e.shortcode
+          ORDER BY os.id, tr."emailId" IS NULL, e."receivedAt" DESC NULLS LAST, e.shortcode
+        ), parcel_mail AS (
+          -- Older linked mail can lack a lifecycle event. Flag an explicit
+          -- delivery statement for review only on the named parcel. Never
+          -- infer a sibling's delivery or override a recorded event.
+          SELECT DISTINCT ON (os.id) os.id, e.shortcode AS "emailCode"
+          FROM open_shipments os
+          JOIN "ShipmentTrackingKey" k ON k."shipmentId" = os.id
+          JOIN "EmailTrackingRef" tr ON tr."normalizedNumber" = k."trackingKey"
+          JOIN "EmailPurchaseLink" l ON l."emailId" = tr."emailId" AND l."purchaseId" = os."purchaseId"
+          JOIN "Email" e ON e.id = l."emailId" AND ${notDeleted("e")}
+          JOIN "Purchase" p ON p.id = os."purchaseId"
+          LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+          WHERE l.kind = ${emailPurchaseLinkState.enum.linked} AND l."ownerEligible" AND NOT l.changed
+            AND l."eventId" IS NULL AND e.status = ${emailStatus.enum.completed} AND e.classification = ${mailboxClassification.enum.related}
+            AND e."ledgerPartyId" = coalesce(p."purchaserOverrideId", va."ledgerPartyId")
+            AND e."mailKeysChecksum" = e.checksum AND e."orderKeys" ? p."orderId"
+            AND e.subject ~* '^(your (order|package|shipment)|a shipment from order #?[[:alnum:]-]+) (has been|was) delivered[.!]?$'
+            AND NOT EXISTS (SELECT FROM "OrderMailEvent" m WHERE m."orderMailId" = e."orderMailId" AND m."supersededAt" IS NULL)
+            AND NOT EXISTS (SELECT FROM "EmailTrackingRef" other WHERE other."emailId" = e.id AND other."normalizedNumber" <> tr."normalizedNumber")
+          ORDER BY os.id, e."receivedAt" DESC NULLS LAST, e.shortcode
         )
         SELECT
           p.shortcode AS "purchaseCode",
-          dm."emailCode",
+          coalesce(dm."emailCode", pm."emailCode") AS "emailCode",
           array_agg(os.shortcode ORDER BY os.shortcode) AS "shipmentCodes"
         FROM open_shipments os
         JOIN "Purchase" p ON p.id = os."purchaseId" AND ${notDeleted("p")}
-        JOIN delivered_mail dm ON dm."purchaseId" = p.id
-        GROUP BY p.shortcode, dm."emailCode"
+        LEFT JOIN delivered_mail dm ON dm.id = os.id
+        LEFT JOIN parcel_mail pm ON pm.id = os.id
+        WHERE dm."emailCode" IS NOT NULL OR pm."emailCode" IS NOT NULL
+        GROUP BY p.shortcode, coalesce(dm."emailCode", pm."emailCode")
       `,
-          sql`"purchaseCode"`,
+          sql`"purchaseCode", "emailCode"`,
         ),
       ),
       database.execute<PhantomUntrackedShipmentRow & { total: number }>(

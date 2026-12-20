@@ -169,6 +169,12 @@ the number printed on the link or in a heading on the same card or table
 row. If the row gives conflicting numbers or competing detail links,
 Capture leaves that match unresolved. It does not open the detail link.
 
+A history can point to order details on another host under the same store
+domain. Capture can confirm an order when the only link in a section is
+a detail link and its order ID matches the number printed beside the order
+label. That match proves presence only. Capture leaves the link unopened
+and sends no receipt from it.
+
 On an enrolled page, a store can also identify its main list with Schema.org
 `ItemList` and `Order` markup. Capture can verify an order without an English
 list heading when its printed `orderNumber` appears inside the only link
@@ -408,8 +414,9 @@ without displaying its photo. Capture the product page separately in that case.
 
 In Run detail and the corpus viewer, open **Photos by order** to see the
 labels and references Capture grouped with each order on the page. A card
-can contain several photos. Capture leaves a photo unassigned if it appears
-under different orders. Pi can use `visibleOrders[].imageRefs` to read the
+can contain several photos. When several cards show one photo, Capture repeats
+its reference on each card. If a card is out of scope, Capture omits the
+shared reference from the remaining cards. Pi can use `visibleOrders[].imageRefs` to read the
 layout. Linking a Product still requires separate evidence.
 
 For offline testing with loaded resources, run
@@ -453,7 +460,11 @@ For a Chrome archive with an HTTPS snapshot address, `orderPhotos` shows
 how many order rows the DOM reader found and how many photos it paired
 with those rows. Compare the digest against a reviewed run on the same file.
 Swapping two photos between orders changes the digest even when the counts
-stay the same. A missing address yields `null`. This check stops before
+stay the same. `orderLinks` counts unambiguous order and detail URL pairs
+and reports conflicting rows separately. Its digest covers the sorted pairs,
+so changes to destinations show up even when the photos match. Compare
+against the same archive because tracking parameters can change between
+visits. A missing address yields `null`. This check stops before
 the browser sends evidence to Pi. Keep the output with the private archive.
 
 In Run detail, expand **Evidence → Capture exchange** for a command. The

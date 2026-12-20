@@ -132,6 +132,13 @@ same fixture. OpenAI models use the local Codex CLI with the same model ID
 as Pi. Check both IDs when comparing earlier trials that used Astra as the
 CLI default.
 
+For local subscription replay, inline PNG, JPEG and WebP images from user
+messages and tool results travel as CLI attachments in transcript order.
+The transcript keeps a numbered reference at each image position. The peer
+rejects remote image URLs and removes the temporary files when it closes.
+A staged media key alone supplies no pixels. To test vision, compare the
+original images with a swapped pair and a text-only control.
+
 For Google or Anthropic, also set `CUBBY_BROWSER_REPLAY_CREDIT=1`. For example,
 run `CUBBY_BROWSER_REPLAY_CREDIT=1 CUBBY_BROWSER_REPLAY_MODEL=gemini-4-neon pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
 This path uses the development gateway and existing provider credits. It

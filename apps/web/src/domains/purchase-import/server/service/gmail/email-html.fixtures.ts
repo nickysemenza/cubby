@@ -26,11 +26,15 @@ export const EMAIL_FIXTURE_SUMMARY = {
   forwarded: {
     bytes: 920,
     cues: ["$41.10", "$78.90", "$120.00", "INV-20931", "invoice", "amount due"],
+    imageRows: [],
     readableChars: 289,
     truncated: false,
   },
   imageOnlyReceipt: {
-    bytes: 748,
+    bytes: 828,
+    imageRows: [
+      "View this email in your browser © 2026 Example Store. Unsubscribe",
+    ],
     cues: [] as string[],
     readableChars: 0,
     truncated: false,
@@ -38,17 +42,20 @@ export const EMAIL_FIXTURE_SUMMARY = {
   jsonLdOrder: {
     bytes: 846,
     cues: [] as string[],
+    imageRows: [],
     readableChars: 43,
     truncated: false,
   },
   newsletter: {
     bytes: 1616,
     cues: [] as string[],
+    imageRows: [],
     readableChars: 301,
     truncated: false,
   },
   orderTable: {
-    bytes: 1657,
+    bytes: 1681,
+    imageRows: ["My account"],
     cues: [
       "$24.00",
       "$18.50",
@@ -75,6 +82,7 @@ export const summarizeEmailFixtures = (
         {
           bytes: new TextEncoder().encode(JSON.stringify(email)).byteLength,
           cues: email.cues,
+          imageRows: email.images.flatMap((image) => image.row_text ?? []),
           readableChars: email.readable_chars,
           truncated: email.truncated,
         },

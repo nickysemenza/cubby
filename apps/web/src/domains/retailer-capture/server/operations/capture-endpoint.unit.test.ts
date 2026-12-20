@@ -864,12 +864,13 @@ describe("capture browser evidence protocol", () => {
         profilePause: true,
         receiptCharges: true,
         parcelLinks: true,
+        parcelPaths: true,
       },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
     );
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      { ...pending, pendingOnly: true, histories, parcelLinks: true },
+      { ...pending, pendingOnly: true, histories, parcelLinks: "paths" },
       undefined,
     );
     expect(next.body).toMatchObject({

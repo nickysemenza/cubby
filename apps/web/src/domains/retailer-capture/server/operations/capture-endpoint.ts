@@ -793,6 +793,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       .object({
         histories: evidenceClaimRequest.shape.histories,
         parcelLinks: z.literal(true).optional(),
+        parcelPaths: z.literal(true).optional(),
         evidence: evidenceClaimRequest.optional(),
         pendingEvidence: evidenceClaimRequest
           .omit({ pendingOnly: true, resumeParcel: true })
@@ -843,7 +844,11 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         {
           ...evidence,
           ...(input?.histories && { histories: input.histories }),
-          ...(input?.parcelLinks && { parcelLinks: true as const }),
+          ...(input?.parcelLinks && {
+            parcelLinks: input.parcelPaths
+              ? ("paths" as const)
+              : (true as const),
+          }),
         },
         input?.parcelReview,
       );

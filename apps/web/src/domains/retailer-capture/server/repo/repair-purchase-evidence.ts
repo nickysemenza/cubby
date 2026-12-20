@@ -39,7 +39,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type { CaptureMember } from "./grants";
 import { orderListings, sellerListingCode } from "./order-listings";
 import {
-  captureProductExpectedSql,
+  captureCatalogPolicySql,
   conflictingPackageSizes,
 } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -272,7 +272,7 @@ export async function repairPurchaseEvidence(
         future: expense.future,
         quantity: expense.productQuantity,
         kind: expense.lineKind,
-        productExpected: captureProductExpectedSql(),
+        catalogPolicy: captureCatalogPolicySql(),
         productId: expense.productId,
       })
       .from(expense)
@@ -379,11 +379,12 @@ export async function repairPurchaseEvidence(
   const byId = new Map(products.map((row) => [row.id, row]));
   return {
     unlinkedItems: expenses.flatMap((row) => {
-      if (!row.productExpected || row.productId || !row.title) return [];
+      if (row.catalogPolicy === null || row.productId || !row.title) return [];
       const code = sellerListingCode(row.website, row.listing);
       return [
         {
           name: row.title,
+          optional: !row.catalogPolicy,
           ...(row.issuer && code
             ? { externalIds: [{ source: row.issuer, externalId: code }] }
             : {}),
@@ -426,14 +427,14 @@ export async function repairPurchaseEvidence(
         // Purchased unit count is independent of the package size in each title.
         const packageConflict = Boolean(
           linked &&
-          row.productExpected &&
+          row.catalogPolicy === true &&
           conflictingPackageSizes(row.title, linked.name),
         );
         if (linked && packageConflict) packageConflicts.add(linked.id);
         return {
           kind: row.kind,
           packageConflict,
-          productExpected: row.productExpected,
+          productExpected: row.catalogPolicy === true,
           amountMinor: row.amountMinor,
           future: Boolean(row.future),
           productShortcode: linked?.shortcode ?? null,
@@ -456,7 +457,7 @@ export async function repairPurchaseEvidence(
             row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
           quantity: row.quantity !== null ? Number(row.quantity) : null,
           kind: row.kind,
-          productExpected: row.productExpected,
+          productExpected: row.catalogPolicy === true,
           productShortcode: forGaps[index]!.productShortcode,
           productName: row.productId
             ? (byId.get(row.productId)?.name ?? null)

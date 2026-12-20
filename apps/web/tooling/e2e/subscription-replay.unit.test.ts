@@ -86,6 +86,7 @@ describe("subscription replay transport", () => {
       expect.stringContaining(JSON.stringify(responseRequest)),
       signal,
       ["lookup_order", "read_code"],
+      [],
     );
     const completed = result.at(-1);
     expect(completed.type).toBe("response.completed");
@@ -142,6 +143,7 @@ describe("subscription replay transport", () => {
       expect.stringContaining(JSON.stringify(body)),
       expect.any(AbortSignal),
       expect.arrayContaining([lookup.name]),
+      [],
     );
   });
 
@@ -164,6 +166,7 @@ describe("subscription replay transport", () => {
       expect.stringContaining("at most one tool call"),
       expect.any(AbortSignal),
       expect.arrayContaining([lookup.name]),
+      [],
     );
   });
 
@@ -251,4 +254,112 @@ describe("subscription replay transport", () => {
       })),
     ).rejects.toThrow("outside the request");
   });
+});
+
+describe("replay vision", () => {
+  const first = {
+    type: "input_image",
+    image_url: "data:image/webp;base64,YWJj",
+    detail: "auto",
+  };
+  const second = {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "ZGVm" },
+  };
+  it.each([
+    [
+      "responses",
+      {
+        input: [
+          { role: "user", content: [first] },
+          {
+            type: "function_call_output",
+            output: [
+              { type: "input_text", text: "second" },
+              { ...first, image_url: "data:image/png;base64,ZGVm" },
+            ],
+          },
+        ],
+      },
+    ],
+    [
+      "messages",
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: "image/webp",
+                  data: "YWJj",
+                },
+              },
+              {
+                type: "tool_result",
+                content: [{ type: "text", text: "second" }, second],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  ] as const)(
+    "delivers %s user and tool pixels in transcript order",
+    async (wire, body) => {
+      const original = JSON.stringify(body);
+      const decide = vi.fn(async () => ({ text: "ok", calls: [] }));
+      await events(await subscriptionReplayTurn("/v1/" + wire, body, decide));
+      expect(decide).toHaveBeenCalledWith(
+        expect.stringMatching(/attachment 1.*second.*attachment 2/u),
+        expect.any(AbortSignal),
+        [],
+        [
+          { extension: "webp", bytes: Buffer.from("abc") },
+          { extension: "png", bytes: Buffer.from("def") },
+        ],
+      );
+      expect(JSON.stringify(decide.mock.calls)).not.toMatch(/YWJj|ZGVm/u);
+      expect(JSON.stringify(body)).toBe(original);
+    },
+  );
+  it("leaves image-shaped schema examples and text inside the transcript", async () => {
+    const body = {
+      input: [
+        {
+          role: "user",
+          content: [{ type: "input_text", text: JSON.stringify(first) }],
+        },
+      ],
+      tools: [{ name: "lookup", parameters: { examples: [first] } }],
+    };
+    const decide = vi.fn(async () => ({ text: "ok", calls: [] }));
+    await events(await subscriptionReplayTurn("/responses", body, decide));
+    expect(decide).toHaveBeenCalledWith(
+      expect.stringContaining(JSON.stringify(body)),
+      expect.any(AbortSignal),
+      ["lookup"],
+      [],
+    );
+  });
+  it.each([
+    "https://store.example/remote.jpg",
+    "data:image/png;base64,%%%",
+    "data:image/svg+xml;base64,YWJj",
+  ])(
+    "rejects unsupported or malformed image inputs before inference",
+    async (image_url) => {
+      const decide = vi.fn();
+      await expect(
+        subscriptionReplayTurn(
+          "/responses",
+          { input: [{ role: "user", content: [{ ...first, image_url }] }] },
+          decide,
+        ),
+      ).rejects.toThrow("Unsupported replay image");
+      expect(decide).not.toHaveBeenCalled();
+    },
+  );
 });

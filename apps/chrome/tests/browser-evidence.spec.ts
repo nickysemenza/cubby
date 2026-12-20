@@ -159,55 +159,56 @@ test("a same-address reload invalidates a background order observation", async (
   }
 });
 
-test("bound retailer evidence observes only the exact requested order", async () => {
-  const target = {
-    kind: "missing_order",
-    accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-    orderNumber,
-    page: 9,
-  } as const;
-  const fixture = await setup(
-    target,
-    `
+for (const reference of ["legacy", "paired"] as const)
+  test(`bound retailer evidence observes only the exact requested order · ${reference}`, async () => {
+    const target = {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: 9,
+    } as const;
+    const fixture = await setup(
+      target,
+      `
     <title>Purchase history</title>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main>
       <h1>Purchase history</h1>
-      <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
+      ${reference === "legacy" ? `<a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://details.ebay.com/orders/show?orderId=${orderNumber}&purchaseOrderId=123456">View order details</a></section></section>`}
       <button>Buy this item again</button>
       <p>Synthetic private detail that should never be uploaded</p>
     </main>`,
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([
-        {
-          kind: "missing_order",
-          orderFound: true,
-          accountIdentityDigest: target.accountIdentityDigest,
-          finalUrl: browserEvidenceDestination(target)!.href,
-          hasNextPage: false,
-        },
-      ]);
-    expect(
-      fixture.requests
-        .map((request) => request.action)
-        .filter((action) => action !== "claim"),
-    ).toEqual(["check", "check", "report"]);
-    await expect
-      .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
-      .toBeGreaterThan(1);
-    expect(
-      fixture.requests.filter((r) => r.action === "claim")[1],
-    ).toMatchObject({ pendingOnly: true });
-    expect(fixture.harness.mock.clips).toEqual([]);
-    expect(fixture.harness.mock.uploads.size).toBe(0);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([
+          {
+            kind: "missing_order",
+            orderFound: true,
+            accountIdentityDigest: target.accountIdentityDigest,
+            finalUrl: browserEvidenceDestination(target)!.href,
+            hasNextPage: false,
+          },
+        ]);
+      expect(
+        fixture.requests
+          .map((request) => request.action)
+          .filter((action) => action !== "claim"),
+      ).toEqual(["check", "check", "report"]);
+      await expect
+        .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
+        .toBeGreaterThan(1);
+      expect(
+        fixture.requests.filter((r) => r.action === "claim")[1],
+      ).toMatchObject({ pendingOnly: true });
+      expect(fixture.harness.mock.clips).toEqual([]);
+      expect(fixture.harness.mock.uploads.size).toBe(0);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
 
 test("history scan limit leaves the missing order unresolved", async () => {
   const fixture = await setup(
@@ -647,59 +648,66 @@ test("refuses an account switch even when the exact order appears", async () => 
   }
 });
 
-test("negotiates the exact saved tracking destination and binds checks and reports", async () => {
-  const trackingNumber = "1Z0000000000000000";
-  const sourceUrl = "https://www.ups.com/tracking?number=" + trackingNumber;
-  const target = {
-    kind: "carrier_tracking",
-    carrier: "ups",
-    trackingNumber,
-    sourceUrl,
-  } as const;
-  for (const invalid of [
-    sourceUrl + "&session=secret",
-    sourceUrl + "1",
-    sourceUrl + "#",
-    sourceUrl.replace("www.", "other."),
-    sourceUrl.replace("www.", "user@www."),
-    sourceUrl.replace("/tracking", "/cancel"),
-    sourceUrl.replace("number=", "redirect="),
-  ])
-    expect(
-      browserEvidenceDestination({ ...target, sourceUrl: invalid }),
-    ).toBeNull();
-  const fixture = await setup(
-    target,
-    '<main><div data-testid="tracking-number">' +
-      trackingNumber +
-      '</div><div data-testid="tracking-status">Delivered</div></main>',
-  );
-  try {
-    await fixture.start();
-    await expect.poll(() => fixture.results.length).toBe(1);
-    expect(fixture.results[0]).toMatchObject({
-      kind: "parcel_page",
-      finalUrl: new URL(sourceUrl).origin,
-    });
-    expect(fixture.visited[0]).toBe(sourceUrl);
-    expect(fixture.requests[0]).toMatchObject({
-      action: "claim",
-      parcelLinks: true,
-    });
-
-    for (const action of ["check", "report"])
-      expect(fixture.requests.find((r) => r.action === action)).toMatchObject({
-        lease: "00000000-0000-4000-8000-000000000024",
+for (const route of ["?number=", "/"])
+  test(`negotiates the exact saved tracking destination and binds checks and reports (${route})`, async () => {
+    const trackingNumber = "1Z0000000000000000";
+    const sourceUrl = "https://www.ups.com/tracking" + route + trackingNumber;
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "ups",
+      trackingNumber,
+      sourceUrl,
+    } as const;
+    for (const invalid of [
+      sourceUrl + "&session=secret",
+      sourceUrl + "1",
+      sourceUrl + "#",
+      sourceUrl.replace("www.", "other."),
+      sourceUrl.replace("www.", "user@www."),
+      sourceUrl.replace("/tracking", "/cancel"),
+      sourceUrl.replace(
+        route === "/" ? "/tracking/" : "number=",
+        route === "/" ? "/redirect/" : "redirect=",
+      ),
+    ])
+      expect(
+        browserEvidenceDestination({ ...target, sourceUrl: invalid }),
+      ).toBeNull();
+    const fixture = await setup(
+      target,
+      '<main><div data-testid="tracking-number">' +
+        trackingNumber +
+        '</div><div data-testid="tracking-status">Delivered</div></main>',
+    );
+    try {
+      await fixture.start();
+      await expect.poll(() => fixture.results.length).toBe(1);
+      expect(fixture.results[0]).toMatchObject({
+        kind: "parcel_page",
+        finalUrl: new URL(sourceUrl).origin,
       });
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
+      expect(fixture.visited[0]).toBe(sourceUrl);
+      expect(fixture.requests[0]).toMatchObject({
+        action: "claim",
+        parcelLinks: "paths",
+      });
+
+      for (const action of ["check", "report"])
+        expect(fixture.requests.find((r) => r.action === action)).toMatchObject(
+          {
+            lease: "00000000-0000-4000-8000-000000000024",
+          },
+        );
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
 
 for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
   ["usps", "9400000000000000000000"],
   ["usps", "AA123456789US"],
+  ["usps", "BB123456789CA"],
   ["fedex", "999000000001"],
 ] as const) {
   test(`collects only matching ${carrier} tracking evidence for ${trackingNumber}`, async () => {
@@ -1259,7 +1267,7 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     expect(
       requests.filter((r) => r.action === "claim" && r.carriers?.length),
     ).toEqual([
-      { action: "claim", version: 1, parcelLinks: true, carriers: ["usps"] },
+      { action: "claim", version: 1, parcelLinks: "paths", carriers: ["usps"] },
     ]);
   } finally {
     await harness.cleanup();
@@ -1349,7 +1357,7 @@ for (const activity of [
           {
             action: "claim",
             version: 1,
-            parcelLinks: true,
+            parcelLinks: "paths",
             carriers: ["ups"],
             resumeParcel: "RUN-AAAA",
           },

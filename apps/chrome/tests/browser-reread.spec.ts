@@ -2189,6 +2189,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       .tiny {width:18px;height:18px}
       </style><main><h1>Orders</h1>
       <a href="/listing/badge"><img class="tiny" alt="Badge" src="https://cdn.shop.example/photos/badge.png"></a>
+      <img width="69" height="69" alt="" src="https://cdn.shop.example/photos/outside.png">
       <img alt="Unlinked" srcset="https://cdn.shop.example/photos/unlinked.png 2x">
       <a href="/small"><img alt="Icon" srcset="https://cdn.shop.example/photos/icon.png 4x"></a>
       <a href="/action"><img alt="Cancel order" width="120" height="120" src="/pixel.svg"></a>
@@ -2214,6 +2215,12 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             '"></a>' +
             (i === 1 ? "Model #AB-123-WHITE" + extra("Saucer") : "") +
             (i === 2 || i === 3 ? extra("Refill") : "") +
+            (i === 4 || i === 6
+              ? '<img width="69" height="69" alt="" src="https://cdn.shop.example/photos/size.png">'
+              : "") +
+            (i === 4
+              ? '<img width="18" height="18" alt="" src="https://cdn.shop.example/photos/tiny.png">'
+              : "") +
             "</article>"
           );
         })
@@ -2270,12 +2277,18 @@ test("repair keeps linked gallery labels past the preview without staging the wh
         (ref) => images.find((image) => image.ref === ref)?.alt,
       );
       expect(paired?.sort()).toEqual(
-        row.orderId === "71001" ? ["Saucer", item.alt] : [item.alt],
+        row.orderId === "71001"
+          ? ["Saucer", item.alt]
+          : ["71002", "71003"].includes(row.orderId)
+            ? ["Refill", item.alt]
+            : ["71004", "71006"].includes(row.orderId)
+              ? ["", item.alt]
+              : [item.alt],
       );
     }
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
     expect(images.map((image) => image.alt).sort()).toEqual(
-      [...names, "Saucer", "Refill"].sort(),
+      [...names, "Saucer", "Refill", ""].sort(),
     );
     expect(
       images.filter((image) => image.stagedMediaKey).length,

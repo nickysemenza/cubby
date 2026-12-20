@@ -8,7 +8,11 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { financialReconciliationSummary } from "./financial-reconciliation";
-import { emailShortcode } from "./identifier-fields";
+import { emailShortcode, imageShortcode } from "./identifier-fields";
+import {
+  receiptImageContext,
+  mailAttachmentOriginal,
+} from "./mailbox-research";
 import { receiptNumberPreview } from "./email-actions";
 import { z } from "zod";
 import { vendorOrderEvidence } from "./vendor-import-fields";
@@ -18,6 +22,7 @@ import {
 } from "./financial-transaction-fields";
 import { entityRefSchema } from "./entity-core";
 import { nutrientKey } from "./nutrition";
+import { shopifyVariantId } from "./product";
 import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
@@ -572,6 +577,33 @@ const oneReceiptTarget = (value: {
   purchaseShortcode?: string;
   orderId?: string;
 }) => (value.purchaseShortcode !== undefined) !== (value.orderId !== undefined);
+const stagedPhoto = mailAttachmentOriginal.safeExtend({
+  attachmentId: imageShortcode,
+  mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
+});
+// One read fits the coordinator's four held attachment slots.
+const photoLimit = 4;
+export const repairImageRequest = z.strictObject({
+  stagedMediaKeys: z
+    .array(imageShortcode)
+    .min(1)
+    .max(photoLimit)
+    .refine(
+      (keys) => new Set(keys).size === keys.length,
+      "Use each staged photo once.",
+    ),
+});
+export const repairImageResult = z.strictObject({
+  stagedPhotos: z.array(stagedPhoto).min(1).max(photoLimit),
+});
+export function repairImageText(result: z.infer<typeof repairImageResult>) {
+  return JSON.stringify({
+    stagedPhotos: result.stagedPhotos.map(
+      ({ dataBase64: _bytes, ...metadata }) => metadata,
+    ),
+  });
+}
+
 export const repairShopRequest = z.strictObject({});
 export const repairShopResult = z.object({
   linkedOrders: z
@@ -599,6 +631,7 @@ export const repairShopResult = z.object({
         z.object({
           title: z.string(),
           quantity: z.int(),
+          variantId: shopifyVariantId.max(64).optional(),
           amountMinor: z.int().nullable(),
         }),
       ),
@@ -631,7 +664,7 @@ export const repairReceiptResult = z
     emailShortcode,
     checksum: z.hash("sha256"),
     text: z.string(),
-    imageLabels: z.array(z.string()).optional(),
+    images: z.array(receiptImageContext.strict()).optional(),
     truncated: z.boolean(),
     continuation: repairReceiptRequest.shape.continuation,
   })

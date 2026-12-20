@@ -64,6 +64,12 @@ export async function completedRunPages(
 ) {
   return repositoryQueries(db)
     .select({
+      kind: browserAgentCommand.kind,
+      generation: browserAgentCommand.generation,
+      runId: browserAgentCommand.runId,
+      ledgerPartyId: browserAgentCommand.ledgerPartyId,
+      userId: browserAgentCommand.userId,
+      targetGrantId: browserAgentCommand.targetGrantId,
       id: browserAgentCommand.id,
       url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,
@@ -249,13 +255,17 @@ export async function readRepairReceipt(
       "RUN_CONTROL_REFUSED",
       "This receipt is unavailable for the current repair.",
     );
-  // Alt text can be the only place a variant or quantity appears. It also
-  // labels recommendations, so keep it separate from the paged receipt.
-  const imageLabels = continuation
+  // Keep the label and row together without exposing image URLs to repairs.
+  const context = continuation
     ? []
-    : images.map(({ alt }) => alt.trim()).filter(Boolean);
+    : images
+        .map(({ alt, rowText }) => ({
+          alt: alt.trim(),
+          ...(rowText && { rowText }),
+        }))
+        .filter(({ alt, rowText }) => alt || rowText);
   return {
-    ...(imageLabels.length && { imageLabels }),
+    ...(context.length && { images: context }),
     ...(purchaseShortcode
       ? { purchaseShortcode }
       : { orderId: request.orderId }),

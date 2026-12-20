@@ -59,6 +59,7 @@ import {
   coordinatorModelFor,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
+import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import {
   applyBrowserRepairProposalInput,
   readBrowserRepairProposalInput,
@@ -67,6 +68,7 @@ import {
   verifyStagedImageInput,
   type PurchaseRepairContextResult,
   type repairContextSelection,
+  type repairImageResult,
   type searchRepairProductCandidatesResult,
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -145,7 +147,12 @@ import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
-import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
+import {
+  deleteS3Object,
+  getS3Object,
+  getS3ObjectRange,
+  uploadToS3,
+} from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
@@ -205,6 +212,7 @@ import {
 import { accountIndex } from "../policy/repair-account-index";
 import {
   titleEvidenceTokenSet,
+  tokenSetCorroboratesTitle,
   matchesProductTitles,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
@@ -254,6 +262,7 @@ import {
   accountSiteColumns,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
+  deliverableObservation,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
   browserWaiters,
@@ -1174,13 +1183,17 @@ function flattenBulkEntryCandidates(
 async function loadRelevantCatalogCandidates(
   db: Database,
   queries: Awaited<ReturnType<typeof repairPurchaseEvidence>>["unlinkedItems"],
+  includeOptional = false,
 ) {
   const seen = new Set<string>();
   const items: typeof queries = [];
-  // Spend the bounded lookup on listing evidence before title-only guesses.
+  // Reserve space for gaps first. Refresh all can also compare optional items.
   for (const query of queries.toSorted(
-    (a, b) => Number(!!b.externalIds) - Number(!!a.externalIds),
+    (a, b) =>
+      Number(a.optional) - Number(b.optional) ||
+      Number(!!b.externalIds) - Number(!!a.externalIds),
   )) {
+    if (query.optional && !includeOptional) continue;
     const name = query.name.trim().slice(0, 200);
     if (name.length < 2 && !query.externalIds) continue;
     const item = { ...query, name };
@@ -1203,7 +1216,18 @@ async function loadRelevantCatalogCandidates(
   }> = [];
   const rank = { external_id: 0, exact_name: 1, lexical: 2 };
   const candidates = bulk.entries
-    .flatMap(flattenBulkEntryCandidates)
+    .flatMap((entry) => {
+      const hits = flattenBulkEntryCandidates(entry);
+      if (!items[entry.requestIndices[0]!]!.optional) return hits;
+      // Package terms alone retrieve unrelated items. A shorter catalog
+      // title can still help compare a line, never authorize its link.
+      const tokens = titleEvidenceTokenSet(entry.name);
+      return hits.filter(
+        (hit) =>
+          hit.matchReason !== "lexical" ||
+          tokenSetCorroboratesTitle(tokens, hit.name),
+      );
+    })
     .sort((a, b) => rank[a.matchReason] - rank[b.matchReason]);
   for (const c of candidates) {
     if (candidateCodes.has(c.shortcode)) continue;
@@ -1735,6 +1759,7 @@ async function loadAccountRepairContextBranch(
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
     items.unlinkedItems,
+    input.reconciliation?.mode === "refresh_all",
   );
   const purchases = index.purchases.map((row) => {
     const lines = items.forPurchase(row.id);
@@ -2138,17 +2163,11 @@ async function classifyStagedImageCached(args: {
   );
 }
 
-/**
- * Visually classify a Run-staged image using Cloudflare Workers AI Clef
- * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
- * never proposes store logos, promo banners, or unrelated products as covers.
- */
-export async function verifyStagedImageForRun(
+async function observedImageReservations(
   db: Database,
   runId: RunId,
-  rawInput: z.input<typeof verifyStagedImageInput>,
-): Promise<z.infer<typeof verifyStagedImageResult>> {
-  const input = verifyStagedImageInput.parse(rawInput);
+  keys: readonly ImageShortcode[],
+) {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (
     !loaded ||
@@ -2157,32 +2176,26 @@ export async function verifyStagedImageForRun(
   ) {
     throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
   }
-  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
-  if (!parsedKey.success) {
+  const generation = loaded.run.dispatchEventId;
+  const pages = await completedRunPages(db, runId, generation);
+  const stagedEvidence = await stagedImageEvidence(pages);
+  for (const key of keys) {
+    if (!stagedEvidence.has(key))
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Staged media ${key} was not observed in this Run.`,
+      );
+  }
+  const ids = await resolveLiveShortcodes(db, keys, "image");
+  if (ids.size !== keys.length)
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
-      "Invalid stagedMediaKey.",
+      "Some staged media is no longer available.",
     );
-  }
-  const stagedEvidence = await stagedImageEvidence(
-    await completedRunPages(db, runId, loaded.run.dispatchEventId),
-  );
-  if (!stagedEvidence.has(parsedKey.data)) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} was not observed in this Run.`,
-    );
-  }
-  const resolvedUuid = await resolveLiveShortcode(db, parsedKey.data, "image");
-  if (!resolvedUuid) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} is no longer available.`,
-    );
-  }
-  const imageId = parseEntityId("image", resolvedUuid);
-  const [row] = await repositoryQueries(db)
+  const reservations = await repositoryQueries(db)
     .select({
+      imageId: browserMediaReservation.imageId,
+      grantId: browserMediaReservation.grantId,
       key: imageTable.key,
       contentType: browserMediaReservation.contentType,
       byteLength: browserMediaReservation.byteLength,
@@ -2195,21 +2208,143 @@ export async function verifyStagedImageForRun(
     )
     .where(
       and(
-        eq(browserMediaReservation.imageId, imageId),
+        inArray(browserMediaReservation.imageId, [...ids.values()]),
         eq(browserMediaReservation.userId, loaded.member.userId),
         eq(browserMediaReservation.ledgerPartyId, loaded.member.ledgerPartyId),
         isNull(browserMediaReservation.consumedAt),
         isNull(browserCompanionGrant.revokedAt),
         notDeleted(imageTable),
       ),
+    );
+  const rows = keys.map((key) => {
+    const row = reservations.find((r) => r.imageId === ids.get(key));
+    if (!row)
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Staged media ${key} has no live member reservation.`,
+      );
+    return { ...row, attachmentId: key };
+  });
+  return { rows, loaded, pages, generation };
+}
+
+export async function repairImageSources(
+  db: Database,
+  runId: RunId,
+  dispatch: string | null,
+  keys: readonly ImageShortcode[],
+) {
+  const { rows, loaded, pages, generation } = await observedImageReservations(
+    db,
+    runId,
+    keys,
+  );
+  const checked = new Set<string>();
+  const sources = [];
+  for (const row of rows) {
+    const page = pages.find((p) =>
+      p.observation?.images.some(
+        (image) => image.stagedMediaKey === row.attachmentId,
+      ),
+    );
+    if (
+      !dispatch ||
+      generation !== dispatch ||
+      page?.targetGrantId !== row.grantId ||
+      (loaded.input.targetGrantId &&
+        loaded.input.targetGrantId !== row.grantId) ||
+      page.observation?.challenge.detected ||
+      (!checked.has(page.id) &&
+        !(await deliverableObservation(db, page, loaded)))
     )
-    .limit(1);
-  if (!row) {
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The photo is outside the current browser scope.",
+      );
+    checked.add(page.id);
+    sources.push({ ...row, generation, pageId: page.id });
+  }
+  return sources;
+}
+
+async function fetchRepairPhoto(
+  row: Awaited<ReturnType<typeof repairImageSources>>[number],
+): Promise<z.infer<typeof repairImageResult>["stagedPhotos"][number]> {
+  const mimeType = row.contentType;
+  if (
+    mimeType !== "image/png" &&
+    mimeType !== "image/jpeg" &&
+    mimeType !== "image/webp"
+  )
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} has no live member reservation.`,
+      "This staged file is not a supported photo.",
+    );
+  const response = await getS3ObjectRange(row.key, row.byteLength);
+  if (response.status !== 200)
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "The staged photo is unavailable.",
+    );
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length !== row.byteLength)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The staged photo changed during the read.",
+    );
+  return {
+    attachmentId: row.attachmentId,
+    filename: row.attachmentId + "." + mimeType.slice(6),
+    mimeType,
+    checksum: await sha256Hex(bytes),
+    dataBase64: bytesToBase64(bytes),
+  };
+}
+
+// Validate the entire selection before storage I/O and again after the slowest
+// object returns. A changed reservation invalidates the comparison as a whole.
+export async function readRepairImages(
+  source: () => ReturnType<typeof repairImageSources>,
+) {
+  const rows = await source();
+  if (
+    rows.some((row) => row.byteLength <= 0) ||
+    rows.reduce((sum, row) => sum + row.byteLength, 0) >
+      MAIL_ATTACHMENT_MAX_BYTES
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Select fewer photos to fit the combined size limit.",
+    );
+  const stagedPhotos = await Promise.all(rows.map(fetchRepairPhoto));
+  if (canonicalJson(await source()) !== canonicalJson(rows))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The staged photos changed during the read.",
+    );
+  return { stagedPhotos };
+}
+
+/**
+ * Visually classify a Run-staged image using Cloudflare Workers AI Clef
+ * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
+ * never proposes store logos, promo banners, or unrelated products as covers.
+ */
+export async function verifyStagedImageForRun(
+  db: Database,
+  runId: RunId,
+  rawInput: z.input<typeof verifyStagedImageInput>,
+): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const input = verifyStagedImageInput.parse(rawInput);
+  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
+  if (!parsedKey.success) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Invalid stagedMediaKey.",
     );
   }
+  const { rows } = await observedImageReservations(db, runId, [parsedKey.data]);
+  const row = rows[0]!;
   if (row.byteLength > CLEF_MAX_BYTES) {
     return {
       stagedMediaKey: parsedKey.data,
@@ -3381,6 +3516,7 @@ function validateProposalActionReferences(
     runInput.targetKind !== "product"
       ? runInput.purchaseShortcode
       : "";
+  const locatorTargets = new Set<string>();
   for (const action of actions) {
     if (action.kind === "link_expense_product") {
       const targetCode = action.purchaseShortcode ?? defaultPurchaseCode;
@@ -3428,9 +3564,16 @@ function validateProposalActionReferences(
           `Action ${action.id} references staged media not observed in this Run.`,
         );
       }
-    } else if (action.kind === "update_purchase_metadata") {
-      if (action.orderLocatorUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
+    } else if (
+      action.kind === "update_purchase_metadata" ||
+      action.kind === "record_browser_evidence"
+    ) {
+      const destination =
+        action.kind === "update_purchase_metadata"
+          ? action.orderLocatorUrl
+          : action.detailUrl;
+      if (destination) {
+        const parsed = parseVerifiedBrowserUrl(destination);
         if (
           !parsed ||
           !isOriginAllowedForRun(
@@ -3442,28 +3585,19 @@ function validateProposalActionReferences(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references an orderLocatorUrl that was not observed on an approved origin in this Run.`,
+            `Action ${action.id} references an order URL that was not observed on an approved origin in this Run.`,
           );
         }
-      }
-    } else if (action.kind === "record_browser_evidence") {
-      if (action.detailUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.detailUrl);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            runInput.allowedOrigins,
-            settings,
-          ) ||
-          !observedUrls.has(parsed.toString())
-        ) {
+        // Both actions write the same locator and need a single undo record.
+        const target = action.purchaseShortcode ?? defaultPurchaseCode;
+        if (locatorTargets.has(target))
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a detailUrl that was not observed on an approved origin in this Run.`,
+            "Propose only one order URL per Purchase. Keep product listing evidence separate.",
           );
-        }
+        locatorTargets.add(target);
       }
+      if (action.kind !== "record_browser_evidence") continue;
       for (const ev of action.productEvidence ?? []) {
         const parsed = parseVerifiedBrowserUrl(ev.url);
         if (

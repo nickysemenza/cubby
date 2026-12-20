@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { shopLineVariant } from "../../variant";
 import { shopPrintedOrderNumber } from "./order";
 import type { ShopRecord } from "./read";
 
@@ -37,6 +38,7 @@ const identity = z.object({
   fulfillment: z.object({ events: z.array(z.unknown()) }),
 });
 const moneyTotals = z.array(z.object({ type: z.string(), amount: z.int() }));
+const lineId = z.union([z.string(), z.number()]).nullish().catch(null);
 const orderFields = z.object({
   shopify_order_id: identifier,
   placed_at: timestamp,
@@ -45,7 +47,10 @@ const orderFields = z.object({
   line_items: z
     .array(
       z.object({
+        id: lineId,
+        variant_id: lineId,
         item: z.object({
+          id: lineId,
           title: z
             .string()
             .trim()
@@ -141,7 +146,9 @@ function projectOrder(orderId: string, evidence: OrderEvidence) {
     placedAt: order.placed_at,
     currency: order.currency,
     totalMinor,
-    items: order.line_items.map(({ item, quantity, totals }) => {
+    items: order.line_items.map((line) => {
+      const { item, quantity, totals } = line;
+      const variantId = shopLineVariant(line);
       const lineTotals = new Set(
         totals?.filter((row) => row.type === "total").map((row) => row.amount),
       );
@@ -152,6 +159,7 @@ function projectOrder(orderId: string, evidence: OrderEvidence) {
       return {
         title: item.title,
         quantity: quantity.total,
+        ...(variantId && variantId.length <= 64 && { variantId }),
         amountMinor:
           lineTotals.size > 1 ? null : (z.int().safeParse(amount).data ?? null),
       };

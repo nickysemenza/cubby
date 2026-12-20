@@ -40,7 +40,7 @@ initSync({
 
 // Keep the offline document at file://. Only the injected reader needs the
 // original address to recognize the list and resolve relative order links.
-async function orderPhotos(page: Page, file: string) {
+async function orderEvidence(page: Page, file: string) {
   const handle = await open(file, "r");
   const header = Buffer.alloc(8192);
   try {
@@ -65,18 +65,27 @@ async function orderPhotos(page: Page, file: string) {
   const bundle = await page.evaluate<PageBundle>(
     `((location) => (${compactPageBundle.toString()})(${JSON.stringify(limits)}))(new URL(${JSON.stringify(href)}))`,
   );
-  const pairs = bundle.orderRows.flatMap((row) =>
-    row.conflictingDetail
-      ? []
-      : (row.imageSrcs ?? []).map((src) => JSON.stringify([row.orderId, src])),
+  const rows = bundle.orderRows.filter((row) => !row.conflictingDetail);
+  const links = rows.map((row) => JSON.stringify([row.orderId, row.detailUrl]));
+  const images = rows.flatMap((row) =>
+    (row.imageSrcs ?? []).map((src) => JSON.stringify([row.orderId, src])),
   );
-  return {
-    candidates: bundle.candidateImageUrls.length,
-    rows: bundle.orderRows.length,
-    pairs: pairs.length,
-    digest: pairs.length
+  const digest = (pairs: string[]) =>
+    pairs.length
       ? createHash("sha256").update(pairs.sort().join("\n")).digest("hex")
-      : null,
+      : null;
+  return {
+    orderLinks: {
+      pairs: links.length,
+      conflicts: bundle.orderRows.length - rows.length,
+      digest: digest(links),
+    },
+    orderPhotos: {
+      candidates: bundle.candidateImageUrls.length,
+      rows: bundle.orderRows.length,
+      pairs: images.length,
+      digest: digest(images),
+    },
   };
 }
 
@@ -111,12 +120,14 @@ try {
         throw new Error("Unreadable archive");
       const tags = snapshot.html.match(/<img [^>]*>/gu) ?? [];
       const urls = tags.filter((tag) => tag.includes(' src="https:')).length;
+      const orders = await orderEvidence(page, file);
       console.log(
         JSON.stringify({
           archive: index + 1,
           scale,
           images,
-          orderPhotos: await orderPhotos(page, file),
+          orderPhotos: orders?.orderPhotos ?? null,
+          orderLinks: orders?.orderLinks ?? null,
           snapshotImages: tags.length,
           urls,
         }),

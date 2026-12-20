@@ -369,13 +369,29 @@ export const purchaseHasItemizationSql = (alias: string): SQL => {
 
 // Services are labor and carry no Product by design, whatever their category;
 // a service line that does link one (a software subscription) keeps it.
-const expenseProductExpectationSql = (alias: string): SQL => sql`(CASE
+const expenseProductExpectationSql = (
+  alias: string,
+  excluded: SQL = sqlEnumConstant(
+    productExpectation,
+    productExpectation.enum.not_expected,
+  ),
+): SQL => sql`(CASE
   WHEN ${column(alias, "economicRole")} <> ${sqlEnumConstant(expenseEconomicRoleSchema, expenseEconomicRoleSchema.enum.vendor)}
     OR ${column(alias, "lineKind")} <> ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}
-    OR ${column(alias, "lineBasis")} <> ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.not_expected)}
+    OR ${column(alias, "lineBasis")} <> ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)} THEN ${excluded}
   WHEN ${column(alias, "productId")} IS NOT NULL THEN ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
-  WHEN ${column(alias, "costType")} = ${sqlEnumConstant(costTypeSchema, costTypeSchema.enum.services)} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.not_expected)}
+  WHEN ${column(alias, "costType")} = ${sqlEnumConstant(costTypeSchema, costTypeSchema.enum.services)} THEN ${excluded}
   ELSE COALESCE(${categoryPolicy(effectiveExpenseSpendingCategorySql(alias), "productExpectation")}, ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.unknown)}) END)`;
+
+// Only a category can make an item optional. Structural exclusions such as
+// an allocation or service have no catalog policy, even in a full refresh.
+// True requires a link, false permits comparison only and null excludes the line.
+export const expenseCatalogPolicySql = (alias: string) =>
+  sql<boolean | null>`CASE ${expenseProductExpectationSql(alias, sql`NULL`)}
+    WHEN ${sqlEnumConstant(productExpectation, productExpectation.enum.not_expected)} THEN FALSE
+    WHEN ${sqlEnumConstant(productExpectation, productExpectation.enum.required)} THEN TRUE
+    WHEN ${sqlEnumConstant(productExpectation, productExpectation.enum.unknown)} THEN TRUE
+  END`;
 
 export const expenseProductExpectedSql = (alias: string): SQL =>
   // Unknown classification cannot hide an unresolved principal item. Keep

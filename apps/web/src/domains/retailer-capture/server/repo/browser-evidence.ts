@@ -283,6 +283,21 @@ async function resolveTarget(
 }
 
 type RunRow = typeof run.$inferSelect;
+type ClaimRequest = Extract<BrowserEvidenceRequest, { action: "claim" }>;
+
+// Older readers can parse these claims but cannot open inbound postal IDs.
+// Leave a pending Run untouched until a capable extension can lease it.
+function unsupportedParcel(
+  target: BrowserEvidenceTarget,
+  links: ClaimRequest["parcelLinks"],
+) {
+  return (
+    target.kind === "carrier_tracking" &&
+    links !== "paths" &&
+    /^[A-Z]{2}\d{9}[A-Z]{2}$/u.test(target.trackingNumber) &&
+    !target.trackingNumber.endsWith("US")
+  );
+}
 
 function eligibleState(input: BrowserEvidenceRunInput, now: Date) {
   return !input.result && !elapsed(input.approvedUntil, now);
@@ -293,7 +308,7 @@ async function authorizedTarget(
   db: Database,
   grant: ActiveGrant,
   input: BrowserEvidenceRunInput,
-  parcelLinks = false,
+  parcelLinks?: ClaimRequest["parcelLinks"],
 ) {
   const resolved = await resolveTarget(
     db,
@@ -320,6 +335,7 @@ async function authorizedTarget(
       input.approval.shipment,
       target.carrier,
       target.trackingNumber,
+      parcelLinks === "paths",
     );
     if (sourceUrl) return { ...target, sourceUrl };
   }
@@ -534,7 +550,7 @@ async function approveBrowserEvidence(
   now: Date,
   automatic = false,
   parcelReview = false,
-  resumeParcel?: string,
+  claim?: ClaimRequest,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
   const action = "approve";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -543,12 +559,14 @@ async function approveBrowserEvidence(
     eq(run.actorUserId, grant.member.userId),
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
+  const resumeParcel = claim?.resumeParcel;
   const reviewingParcel = parcelReview && approval.kind === "carrier_tracking";
   const target = await resolveTarget(tx, grant.member, approval, 1, automatic);
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||
     !target ||
+    (claim && unsupportedParcel(target.target, claim.parcelLinks)) ||
     !isAllowedBrowserHost(
       destination.hostname,
       await lockMemberSettings(tx, grant.member, "share"),
@@ -784,7 +802,7 @@ async function claimBrowserEvidence(
   scope: SQL | undefined,
   now: Date,
   parcelReview: boolean,
-  parcelLinks = false,
+  parcelLinks?: ClaimRequest["parcelLinks"],
   selection?: EvidenceSelection,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
@@ -834,8 +852,9 @@ async function claimBrowserEvidence(
       tx,
       grant,
       input,
-      parcelLinks && input.attempts === 0,
+      input.attempts === 0 ? parcelLinks : undefined,
     );
+    if (target && unsupportedParcel(target, parcelLinks)) continue;
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
@@ -1026,7 +1045,7 @@ async function discoverEvidence(
       resume ? eq(run.shortcode, resume) : undefined,
     );
     const claim = () =>
-      claimBrowserEvidence(tx, grant, scope, now, false, false, "history");
+      claimBrowserEvidence(tx, grant, scope, now, false, undefined, "history");
     const pending = await claim();
     if (resume || pending.claim) return pending;
     if (
@@ -1103,7 +1122,7 @@ async function discoverEvidence(
       now,
       true,
       true,
-      request.resumeParcel,
+      request,
     );
     if (resumed.state !== "waiting" || !resumed.run) return none;
     return claimBrowserEvidence(
@@ -1212,6 +1231,7 @@ async function discoverEvidence(
       now,
       true,
       parcelReview,
+      request,
     );
     if (approved.state === "waiting") return claimNext();
   }
@@ -1414,7 +1434,12 @@ async function transition(
         input.approval.kind !== "carrier_tracking")
     )
       return { action, version, accepted: false };
-    const target = await authorizedTarget(tx, grant, input, !direct);
+    const target = await authorizedTarget(
+      tx,
+      grant,
+      input,
+      direct ? undefined : "paths",
+    );
     const binding =
       direct ??
       (target?.kind === "carrier_tracking" && target.sourceUrl

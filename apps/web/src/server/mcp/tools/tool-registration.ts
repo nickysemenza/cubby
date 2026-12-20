@@ -1,9 +1,14 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   type AgentToolArguments,
+  PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
   scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
+import {
+  repairImageResult,
+  repairImageText,
+} from "@cubby/schemas/purchase-agent-services";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import {
   ProtocolError,
@@ -1457,6 +1462,39 @@ function refusesExternalRead(
 }
 type LocalRepair = { principal: Principal; signal: AbortSignal };
 
+function actionSuccess(
+  tool: CompiledTool,
+  action: CompiledAction,
+  value: unknown,
+  delegated: boolean,
+): CallToolResult {
+  if (
+    tool.name === "run_read" &&
+    shortName(action) === PURCHASE_REPAIR_IMAGE_ACTION
+  ) {
+    const parsed = repairImageResult.parse(value);
+    return {
+      structuredContent: parsed,
+      content: [
+        { type: "text", text: repairImageText(parsed) },
+        ...(!delegated
+          ? parsed.stagedPhotos.map(({ dataBase64, mimeType }) => ({
+              type: "image" as const,
+              data: dataBase64,
+              mimeType,
+            }))
+          : []),
+      ],
+    };
+  }
+  return structuredSuccess(
+    value,
+    action.parsesOutput ? undefined : action.output,
+    tool.uiResourceUri ? uiToolTextFallback : undefined,
+    (parsed) => resourceLinksForAction(action.name, parsed),
+  );
+}
+
 function toolHandler(
   tool: CompiledTool,
   runtime: McpToolRegistrationRuntime,
@@ -1712,12 +1750,7 @@ function toolHandler(
         const task =
           !delegation && handoffTask(extra, action.name, outcome.value);
         if (task) return await task;
-        return structuredSuccess(
-          outcome.value,
-          action.parsesOutput ? undefined : action.output,
-          tool.uiResourceUri ? uiToolTextFallback : undefined,
-          (parsed) => resourceLinksForAction(action.name, parsed),
-        );
+        return actionSuccess(tool, action, outcome.value, Boolean(delegation));
       } catch (error) {
         if (error instanceof ProtocolError) {
           throw error;

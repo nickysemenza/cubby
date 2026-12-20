@@ -31,6 +31,8 @@ import {
   REPAIR_EVIDENCE_GUIDANCE,
   repairContextRequest,
   repairReceiptRequest,
+  repairImageRequest,
+  repairImageResult,
   repairShopRequest,
   repairShopResult,
   repairReceiptResult,
@@ -369,6 +371,14 @@ export const runContract = defineContract(
       input: memberBrowserPageInput,
       output: memberBrowserPage,
     }),
+    repairImage: query({
+      description:
+        "Inspect one to four distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.",
+      readPolicy: "strong",
+      cache: { tags: [] },
+      input: repairImageRequest.extend({ runId: runShortcode.optional() }),
+      output: repairImageResult,
+    }),
     repairShop: query({
       description:
         "Read exact live Shop matches for the active private repair after checking order details. Members supply runId. Delegated repairs omit it. Treat titles as evidence only. Missing results cannot establish absence. Delivery does not establish payment.",
@@ -380,7 +390,7 @@ export const runContract = defineContract(
     }),
     repairReceipt: query({
       description:
-        "In an active private repair read one retained Email by emailShortcode and exactly one of purchaseShortcode (linked) or orderId (from unlinkedReceipts). Members supply runId. Delegated repairs omit it. Pass continuation with the same shortcodes until absent. First-page imageLabels can include recommendations. Verify them against the receipt. Truncated evidence cannot prove absence.",
+        "In an active private repair read one retained Email by emailShortcode and exactly one of purchaseShortcode (linked) or orderId (from unlinkedReceipts). Members supply runId. Delegated repairs omit it. Pass continuation with the same shortcodes until absent. First-page images pair alt text with optional rowText. Verify variants and quantities against the receipt and exclude recommendations. Truncated evidence cannot prove absence.",
       readPolicy: "strong",
       input: repairReceiptRequest.safeExtend({
         runId: runShortcode.optional(),

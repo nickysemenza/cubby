@@ -1,5 +1,6 @@
 import {
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
@@ -8,6 +9,7 @@ import {
   REPAIR_EVIDENCE_GUIDANCE,
   repairContextRequest,
   repairReceiptRequest,
+  repairImageRequest,
   repairShopRequest,
   repairContextSelection,
   searchRepairProductCandidatesInput,
@@ -27,6 +29,7 @@ export function purchaseRepairReadBinding(
       PURCHASE_REPAIR_CONTEXT_ACTION,
       surface === "transport" ? repairContextRequest : repairContextSelection,
     ],
+    [PURCHASE_REPAIR_IMAGE_ACTION, repairImageRequest],
     [PURCHASE_REPAIR_SHOP_ACTION, repairShopRequest],
     [PURCHASE_REPAIR_RECEIPT_ACTION, repairReceiptRequest],
     [PURCHASE_REPAIR_PRODUCTS_ACTION, searchRepairProductCandidatesInput],
@@ -45,7 +48,8 @@ export function purchaseRepairReadBinding(
         ...action.spec,
         input,
         description:
-          name === PURCHASE_REPAIR_SHOP_ACTION
+          name === PURCHASE_REPAIR_SHOP_ACTION ||
+          name === PURCHASE_REPAIR_IMAGE_ACTION
             ? action.spec.description
             : name === PURCHASE_REPAIR_CONTEXT_ACTION
               ? "Read the current repair Run’s saved evidence. " +

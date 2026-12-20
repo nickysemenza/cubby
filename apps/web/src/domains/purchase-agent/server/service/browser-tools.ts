@@ -650,6 +650,11 @@ function summarizeObservationForModel(
     });
     // Keep photo pointers local to this preview without mutating the saved page.
     const shown = new Set(result.images.map((image) => image.ref));
+    const included = new Set(visibleOrders);
+    for (const row of obs.visibleOrders ?? []) {
+      if (!included.has(row))
+        for (const ref of row.imageRefs ?? []) shown.delete(ref);
+    }
     if (
       !visibleOrders.some((row) =>
         row.imageRefs?.some((ref) => !shown.has(ref)),
@@ -1912,7 +1917,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "propose_purchase_repair",
         description:
-          "Record your cited investigation findings and concrete, safe repair actions for the target Purchase. Safe reversible Tier 1-2 repairs (verified order URLs, missing Clef-verified covers, exact Product links/creates after catalog lookup) apply automatically with instant Undo. Ambiguous, overwrite, or financial items stay held for member approval.",
+          "Submit findings and proposed actions. Report what you verified. Only the server result establishes which changes were applied.",
         parameters: proposeRepairSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {

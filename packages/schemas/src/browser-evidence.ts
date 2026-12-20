@@ -306,7 +306,7 @@ export const evidenceClaimRequest = z.strictObject({
   version: protocol,
   /** Lease previously approved work only. Discovery has its own cadence. */
   pendingOnly: z.literal(true).optional(),
-  parcelLinks: z.literal(true).optional(),
+  parcelLinks: z.union([z.literal(true), z.literal("paths")]).optional(),
   histories: z.array(historyEnrollment).max(20).optional(),
   /** An explicit check may only lease work for this exact enrollment. */
   checkHistory: historyEnrollment
@@ -461,6 +461,7 @@ export function parcelSourceDestination(
   carrier: BrowserEvidenceCarrier,
   number: string,
   raw: string,
+  allowPath = true,
 ): URL | null {
   const canonical = canonicalParcelDestination(carrier, number);
   if (!canonical || raw === canonical.href) return canonical;
@@ -475,11 +476,21 @@ export function parcelSourceDestination(
     url.hash ||
     raw.includes("#") ||
     !trackingNumber.safeParse(number).success ||
-    (!/^\/(?:track|tracking)\/?$/iu.test(url.pathname) &&
-      url.pathname.toLowerCase().replace(/\/$/u, "") !==
-        "/" + carrier + "track") ||
     unsafeLinkWord(url.pathname) ||
     unsafeLinkWord(number)
+  )
+    return null;
+  // A parcel path has no query, action or other identifiers.
+  if (
+    allowPath &&
+    url.pathname === "/tracking/" + number &&
+    verifiedPageUrl(raw) === raw &&
+    !raw.includes("?")
+  )
+    return url;
+  if (
+    !/^\/(?:track|tracking)\/?$/iu.test(url.pathname) &&
+    url.pathname.toLowerCase().replace(/\/$/u, "") !== "/" + carrier + "track"
   )
     return null;
   const key = url.search.slice(1).split("=")[0];
@@ -541,7 +552,9 @@ function canonicalParcelDestination(
         ? new URL(`${base}/track?tracknum=${number}`)
         : null;
     case "usps":
-      return /^(?:9\d{19,21}|[A-Z]{2}\d{9}US)$/u.test(number)
+      // The suffix identifies the issuer. An inbound parcel can have
+      // another country's suffix even when this carrier handles delivery.
+      return /^(?:9\d{19,21}|[A-Z]{2}\d{9}[A-Z]{2})$/u.test(number)
         ? new URL(`${base}/go/TrackConfirmAction?tLabels=${number}`)
         : null;
     case "fedex":

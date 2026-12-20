@@ -143,4 +143,30 @@ it("keeps only unambiguous photos from this observation, even when a rival link 
   expect(
     scopeObservationLinks(observation, allowedOrigins, settings).visibleOrders,
   ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);
+  const shared = {
+    ...observation,
+    links: [
+      ...basePage.links,
+      { ...basePage.links[0]!, ref: "l3", href: orderUrl3 },
+    ],
+  };
+  expect(
+    scopeObservationLinks(shared, allowedOrigins, settings).visibleOrders,
+  ).toEqual([
+    { ...first, imageRefs: ["i1", "i2", "i4"] },
+    { ...sibling, imageRefs: ["i2"] },
+  ]);
+  expect(
+    scopeObservationLinks(
+      {
+        ...shared,
+        visibleOrders: [
+          ...shared.visibleOrders!,
+          { ...sibling, linkRef: "unknown" },
+        ],
+      },
+      allowedOrigins,
+      settings,
+    ).visibleOrders,
+  ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);
 });

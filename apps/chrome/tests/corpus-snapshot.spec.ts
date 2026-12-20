@@ -399,3 +399,35 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
     gallery + "wanted.webp",
   ]);
 });
+
+test("corpus keeps readable sized photo names without relaxing links or opaque paths", async ({
+  page,
+}) => {
+  const photo = "K2025_COTTON_EVERYDAY__OCEANBLUE_FRONT_0123_128x128.jpg";
+  const opaque = "a".repeat(36);
+  const rejected = [
+    "/token/" + photo,
+    "/" + opaque + "/" + photo,
+    "/" + photo.replace("COTTON", "SIGNATURE"),
+    "/" + photo.replace("FRONT", "SESSION"),
+    "/" + photo.replace("FRONT", opaque),
+    "/" + photo.replace("FRONT", "%46RONT"),
+    "/" + photo.replace("128x128", "original"),
+    "/" + opaque + "_128x128.jpg",
+    "/11111111-aaaa-4444-8888-eeeeeeeeeeee.png",
+  ];
+  await page.route("**/*", (route) =>
+    route.request().resourceType() === "document"
+      ? route.fulfill({
+          contentType: "text/html",
+          body: `<main><a href="/${photo}">Photo</a><img src="/images/${photo}?sig=private#secret" alt="Cotton">${rejected.map((src) => `<img src="${src}" alt="Excluded">`).join("")}</main>`,
+        })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const result = await read(page);
+  if (!("html" in result)) throw new Error(result.error);
+  expect(result.html).toContain(`src="https://shop.example/images/${photo}"`);
+  expect(result.html.match(/ src=/gu)).toHaveLength(1);
+  expect(result.html).not.toMatch(/href=|private|secret/iu);
+});

@@ -7,6 +7,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { ingredient } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
+import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import {
   createProductFixture,
   makeProductInput,
@@ -130,6 +131,30 @@ describe("entity kernel resolve", () => {
         candidates: [],
       },
     ]);
+  });
+
+  it("ranks a nearby product variant above repeated package terms without matching it", async () => {
+    const variant = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Juniper infusion 250 ml bottle" }),
+      ctx.actor,
+    );
+    await refreshSearchDocument(ctx.db, "product", variant.entityId);
+    for (const name of ["Cleaner", "Detergent", "Shampoo"]) {
+      const other = await createProductFixture(
+        ctx.db,
+        makeProductInput({ name: `${name} 250 ml refill 250 ml refill` }),
+        ctx.actor,
+      );
+      await refreshSearchDocument(ctx.db, "product", other.entityId);
+    }
+    const resolved = await resolveEntity(context(), {
+      action: "resolve",
+      entity: "product",
+      names: ["Juniper infusion 250 ml refill"],
+    });
+    expect(resolved.items[0]).toMatchObject({ matched: false, id: null });
+    expect(resolved.items[0]?.candidates[0]?.id).toBe(variant.id);
   });
 
   it("refuses to create a product and offers candidates for a miss", async () => {

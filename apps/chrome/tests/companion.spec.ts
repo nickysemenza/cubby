@@ -695,6 +695,7 @@ function pageIndependent(call: Call) {
     body: {
       evidence: { version: 1, action: "claim" },
       parcelLinks: true,
+      parcelPaths: true,
       parcelReview: true,
       profilePause: true,
       receiptCharges: true,

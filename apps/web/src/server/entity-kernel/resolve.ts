@@ -464,6 +464,8 @@ const candidatesFor = async <E extends ResolvableEntity>(
         )
       ORDER BY
         CASE WHEN ${contains} THEN 0 WHEN ${contained} THEN 1 WHEN ${tokenMatch} THEN 2 ELSE 3 END,
+        -- Repeated sizes in a search document can outweigh the actual item name.
+        similarity(${name}, m.key) DESC,
         COALESCE(ts_rank_cd(sd."searchVector", ${tokenQuery}), 0) DESC,
         COALESCE(similarity(sd."normalizedText", m.key), 0) DESC,
         ${name} ASC, t."shortcode" ASC, t."id" ASC

@@ -45,6 +45,7 @@ import { z } from "zod";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createPendingImageRecord } from "~/domains/image/server/repo/image";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
@@ -95,6 +96,7 @@ import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import * as mediaStore from "~/server/clients/s3";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import {
@@ -114,6 +116,7 @@ import {
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
+  browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
@@ -3347,6 +3350,49 @@ describe("non-agent host service authority", () => {
     },
   );
 
+  it("rejects duplicate order URL writes before saving either action", async () => {
+    const { owned, order, generation, url } =
+      await reviewedParcelFixture("primary");
+    const action = {
+      id: "locator",
+      label: "Order",
+      rationale: "Order details",
+      purchaseShortcode: order.shortcode,
+      kind: "update_purchase_metadata" as const,
+      orderLocatorUrl: url,
+    };
+    const proposalId = crypto.randomUUID();
+    const save = (extra: boolean) =>
+      saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "order",
+        proposal: {
+          summary: "Check order URL",
+          findings: [],
+          actions: extra
+            ? [
+                action,
+                {
+                  id: "evidence",
+                  label: "Detail",
+                  rationale: "Same order",
+                  kind: "record_browser_evidence",
+                  detailUrl: url.replace("store.example", "STORE.example"),
+                },
+              ]
+            : [action],
+        },
+      });
+    await expect(save(true)).rejects.toThrow("one order URL per Purchase");
+    // A corrected submission can still use the same task and proposal ID.
+    const accepted = await save(false);
+    expect([
+      ...(accepted.autoApprovedActionIds ?? []),
+      ...(accepted.pendingReviewActionIds ?? []),
+    ]).toEqual(["locator"]);
+  });
+
   it.each([
     ["unsupported", "number", "review"],
     ["different", "number", "review"],
@@ -4391,6 +4437,110 @@ describe("non-agent host service authority", () => {
     });
     expect(merge.isError).not.toBe(true);
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
+  });
+
+  it("shows optional merchandise for comparison only in Refresh all", async () => {
+    const { vendor, account, owned } = await paperAccount();
+    const db = getDb(ctx.db);
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-08-17",
+      orderId: "PAPER-201",
+    });
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Optional supplies",
+      productExpectation: "not_expected",
+    });
+    const prohibited = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "No products",
+      productExpectation: "not_allowed",
+    });
+    // Substring search also finds the unrelated accessory.
+    await insertWithShortcode(ctx.db, "product", { name: "Blue bookcase" });
+    await insertWithShortcode(ctx.db, "product", { name: "Book" });
+    for (const name of [
+      "Blue book",
+      "Stamp",
+      "Labor",
+      "Share",
+      "Waived",
+      "Declined",
+    ]) {
+      if (name !== "Blue book")
+        await insertWithShortcode(ctx.db, "product", { name });
+      const row = await insertWithShortcode(ctx.db, "expense", {
+        name,
+        purchaseId: order.id,
+        date: "2026-08-17",
+        trade: "other",
+        cost: 500n,
+        lineKind: "principal",
+        spendingCategoryId: name === "Stamp" ? prohibited.id : category.id,
+        lineBasis: name === "Share" ? "allocation" : "item_line",
+        costType: name === "Labor" ? "services" : "materials",
+      });
+      if (name === "Waived")
+        await db.insert(dataExceptionRecord).values({
+          entityKind: "expense",
+          entityId: row.id,
+          check: "expense_product_resolution",
+          reason: "insufficient_detail",
+          note: "No model.",
+        });
+      if (name === "Declined")
+        await db.insert(decision).values({
+          channel: "assignment",
+          subject: "expense:" + row.id,
+          slot: "productId",
+          field: "productId",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          value: null,
+          kind: "none",
+          at: new Date(),
+        });
+    }
+    for (const mode of ["fill_gaps", "refresh_all"] as const) {
+      await db
+        .update(run)
+        .set({
+          purpose: "purchase_repair",
+          dispatchEventId: crypto.randomUUID(),
+          input: {
+            kind: "purchase_repair",
+            targetKind: "vendor_account",
+            mode: "investigate",
+            vendorAccountId: account.id,
+            vendorAccountShortcode: account.shortcode,
+            vendorId: vendor.id,
+            vendorName: vendor.name,
+            initialUrl: null,
+            allowedOrigins: ["paper.example"],
+            reconciliation: { mode },
+          },
+        })
+        .where(eq(run.id, owned.id));
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+      expect(result.structuredContent).toMatchObject({
+        vendorAccount: {
+          catalogCandidates: mode === "refresh_all" ? [{ name: "Book" }] : [],
+          purchases: [
+            {
+              shortcode: order.shortcode,
+              gaps: expect.not.arrayContaining(["unlinked_expense"]),
+              expenses: Array.from({ length: 6 }, () => ({
+                productExpected: false,
+                productShortcode: null,
+              })),
+            },
+          ],
+        },
+      });
+    }
   });
 
   it("keeps observed product links reachable after an account batch while enforcing the Run limit", async () => {
@@ -6019,6 +6169,179 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("reads staged photos in order and rechecks the entire private dispatch after storage", async () => {
+    const { db, owned, party, invoke, member, generation, target } =
+      await receiptFixture();
+    const home = "https://paper.example/";
+    const scope = async (allowedOrigins: string[]) =>
+      db
+        .update(run)
+        .set({
+          input: {
+            ...target,
+            initialUrl: home,
+            reconciliation: { mode: "fill_gaps" },
+            allowedOrigins,
+            includedOnly: true,
+          },
+        })
+        .where(eq(run.id, owned.id));
+    await scope([]);
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active") throw Error("Missing browser");
+    const grantId = instance.grant.id;
+    const stage = async () => {
+      const key = crypto.randomUUID();
+      const image = await createPendingImageRecord(ctx.db, {
+        key,
+        filename: "photo.webp",
+        size: 3,
+        contentType: "image/webp",
+      });
+
+      await db.insert(browserMediaReservation).values({
+        imageId: image.id,
+        grantId,
+        userId: ctx.actor.userId,
+        ledgerPartyId: party.id,
+        contentType: "image/webp",
+        byteLength: 3,
+      });
+      return image;
+    };
+    const image = await stage();
+    const second = await stage();
+    const stagedMediaKey = image.shortcode;
+    const storage = vi
+      .spyOn(mediaStore, "getS3ObjectRange")
+      .mockImplementation(
+        async (id) => new Response(id === image.key ? "ABC" : "DEF"),
+      );
+    const action = "repair_image";
+    const read = (
+      operationId: string,
+      stagedMediaKeys = [second.shortcode, stagedMediaKey],
+    ) =>
+      invoke("run_read", {
+        action,
+        input: { stagedMediaKeys },
+        _runExecution: { runId: owned.id, generation, operationId },
+      });
+    expect((await read("read:unobserved")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await db.insert(browserAgentCommand).values({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      targetGrantId: grantId,
+      piTaskId: "seed",
+      kind: "read",
+      url: home,
+      expectedHost: "paper.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url: home,
+        finalUrl: home,
+        origin: new URL(home).origin,
+        title: "Account home",
+        kind: "page",
+        headings: [],
+        text: "Orders",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [
+          {
+            ref: "i1",
+            alt: "Synthetic",
+            src: home + "photo.webp",
+            width: 24,
+            height: 24,
+            stagedMediaKey,
+          },
+          {
+            ref: "i2",
+            alt: "Other",
+            src: home + "other.webp",
+            width: 24,
+            height: 24,
+            stagedMediaKey: second.shortcode,
+          },
+        ],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    expect((await read("read:outside")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await scope(["paper.example"]);
+    const setTarget = async (targetGrantId: string | null) =>
+      db
+        .update(browserAgentCommand)
+        .set({ targetGrantId })
+        .where(eq(browserAgentCommand.runId, owned.id));
+    await setTarget(null);
+    expect((await read("read:no-grant")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await setTarget(grantId);
+    expect(
+      (await read("read:duplicate", [stagedMediaKey, stagedMediaKey])).isError,
+    ).toBe(true);
+    const changeSize = async (byteLength: number) =>
+      db
+        .update(browserMediaReservation)
+        .set({ byteLength })
+        .where(eq(browserMediaReservation.imageId, second.id));
+    await changeSize(3 * 1024 * 1024);
+    expect((await read("read:limit")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await changeSize(3);
+    const result = await read("read:photo");
+    expect(result.structuredContent).toMatchObject({
+      stagedPhotos: [
+        { attachmentId: second.shortcode, dataBase64: "REVG" },
+        {
+          attachmentId: stagedMediaKey,
+          mimeType: "image/webp",
+          dataBase64: "QUJD",
+        },
+      ],
+    });
+    expect(JSON.stringify(result.content)).not.toContain("QUJD");
+    expect(storage).toHaveBeenCalledTimes(2);
+    const direct = await member("run_read", {
+      action,
+      input: { runId: owned.shortcode, stagedMediaKeys: [stagedMediaKey] },
+    });
+    expect(direct.content).toContainEqual({
+      type: "image",
+      data: "QUJD",
+      mimeType: "image/webp",
+    });
+    storage.mockResolvedValueOnce(new Response("ABC", { status: 206 }));
+    expect((await read("read:oversized")).isError).toBe(true);
+    storage.mockImplementationOnce(async () => {
+      await db
+        .update(browserMediaReservation)
+        .set({ consumedAt: new Date() })
+        .where(eq(browserMediaReservation.imageId, image.id));
+      return new Response("ABC");
+    });
+    const stale = await read("read:consumed");
+    expect(stale.isError).toBe(true);
+    expect(stale.structuredContent).toBeUndefined();
+    expect(storage).toHaveBeenCalledTimes(7);
+  });
+
   it("returns matching Shop evidence only while the repair dispatch stays current", async () => {
     const { db, generation, invoke, order, owned, party, vendor } =
       await receiptFixture();
@@ -6066,6 +6389,7 @@ describe("non-agent host service authority", () => {
         {
           orderId,
           shopifyOrderId: shopOrder.shopify_order_id,
+          items: [{ variantId: shopOrder.line_items[0]!.item.id }],
           events: [{ trackingNumber, type: "shipped" }],
         },
       ],
@@ -6202,6 +6526,109 @@ describe("non-agent host service authority", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("pairs receipt variants with row text in direct, delegated and Code Mode reads", async () => {
+    const { owned, generation, invoke, input, direct, read } =
+      await receiptFixture(
+        "SYN-495",
+        "Sample order SYN-495",
+        '<table><tr><td><img src="https://img.example.test/private-green.jpg" alt="Green"></td><td>Item B</td></tr><tr><td><img src="https://img.example.test/private-blue.jpg" alt="Blue"></td><td>Item A</td></tr></table>',
+      );
+    const images = [
+      { alt: "Green", rowText: "Item B" },
+      { alt: "Blue", rowText: "Item A" },
+    ];
+    for (const fetchReceipt of [direct, read]) {
+      expect((await fetchReceipt()).structuredContent).toMatchObject({
+        images,
+      });
+    }
+    const initial = () =>
+      loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+        undefined,
+        { includeInitialPage: true },
+      );
+    expect(await initial()).toMatchObject({ receipts: [{ ...input, images }] });
+    expect(
+      await loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+      ),
+    ).not.toHaveProperty("receipts");
+    const failed = await loadPurchaseRepairMcpContext(
+      (name, args, signal) =>
+        args.action === "repair_receipt"
+          ? Promise.resolve({ content: [], isError: true })
+          : invoke(name, args, signal),
+      owned.id,
+      async () => generation,
+      undefined,
+      { includeInitialPage: true },
+    );
+    expect(failed).not.toHaveProperty("receipts");
+    const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
+    try {
+      const result = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
+         text(receipt.images.map(i=>i.rowText+"="+i.alt).join(","));
+         text(receipt.images);`,
+      );
+      expect(result).toContain("Item B=Green,Item A=Blue");
+      expect(result).not.toContain("private-");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preloads only small receipt sets and abandons a stalled read without blocking the investigation", async () => {
+    const { owned, generation, invoke, db, order, party, vendor } =
+      await receiptFixture();
+    const reads: AbortSignal[] = [];
+    const initial = (signal?: AbortSignal) =>
+      loadPurchaseRepairMcpContext(
+        (name, args, scope) => {
+          if (args.action !== "repair_receipt")
+            return invoke(name, args, scope);
+          reads.push(scope!);
+          return new Promise<never>(() => {});
+        },
+        owned.id,
+        async () => generation,
+        signal,
+        { includeInitialPage: true },
+      );
+    expect(await initial()).not.toHaveProperty("receipts");
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.aborted).toBe(true);
+    for (let i = 0; i < 4; i++) {
+      const mail = await linkedSources(
+        party.id,
+        order.id,
+        vendor.id,
+        "extra" + i,
+      );
+      await db
+        .update(emailTable)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(emailTable.id, mail.emailId));
+    }
+    const large = await initial();
+    expect(
+      large.vendorAccount?.purchases[0]?.emails.filter(
+        (e) => e.receiptAvailable,
+      ),
+    ).toHaveLength(5);
+    expect(large).not.toHaveProperty("receipts");
+    expect(reads).toHaveLength(1);
+  });
+
   it("keeps payment evidence in the middle of a long Code Mode result", async () => {
     const lines = "Sample paper · quantity 1 · included\n".repeat(320);
     const body =
@@ -6211,6 +6638,15 @@ describe("non-agent host service authority", () => {
       body,
       '<img src="https://img.example.test/paper.jpg" alt="Two sheets, marine blue">',
     );
+    expect(
+      await loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+        undefined,
+        { includeInitialPage: true },
+      ),
+    ).not.toHaveProperty("receipts");
     const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
     try {
       const result = await runRepairScript(
@@ -6220,7 +6656,7 @@ describe("non-agent host service authority", () => {
         invoke,
         `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
          text(receipt.emailShortcode);
-         text(receipt.imageLabels);
+         text(receipt.images);
          text(receipt.text);`,
       );
       expect(result).toContain(input.emailShortcode);
@@ -6228,7 +6664,7 @@ describe("non-agent host service authority", () => {
       expect(result).toContain("Two sheets, marine blue");
       const member = (await direct()).structuredContent;
       expect(member).toMatchObject({
-        imageLabels: ["Two sheets, marine blue"],
+        images: [{ alt: "Two sheets, marine blue" }],
         text: body,
       });
       expect(JSON.stringify(member)).not.toContain("paper.jpg");

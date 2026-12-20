@@ -86,24 +86,26 @@ function boundedLinks(links: readonly { href: string; text: string }[]) {
   const candidates = links.filter(
     ({ href }) => encoder.encode(href).length <= MAIL_READ_LINK_HREF_MAX_BYTES,
   );
-  const kept: { href: string; text: string }[] = [];
-  let bytes = 0;
-  for (const link of candidates) {
-    if (kept.length === MAIL_READ_MAX_LINKS) break;
-    const size = encoder.encode(JSON.stringify(link)).length;
-    if (bytes + size > MAIL_READ_LINKS_MAX_BYTES) continue;
-    kept.push(link);
-    bytes += size;
-  }
-  return { links: kept, linksOmitted: candidates.length - kept.length };
+  const { kept, omitted } = withinBytes(
+    candidates,
+    MAIL_READ_LINKS_MAX_BYTES,
+    MAIL_READ_MAX_LINKS,
+  );
+  return { links: kept, linksOmitted: omitted };
 }
 
 /** Whole items, in order, while their serialized size fits `maxBytes`. */
-function withinBytes<T>(items: readonly T[], maxBytes: number) {
+function withinBytes<T>(
+  items: readonly T[],
+  maxBytes: number,
+  maxItems = items.length,
+) {
   const kept: T[] = [];
-  let bytes = 0;
+  let bytes = 2; // Array brackets
   for (const item of items) {
-    const size = encoder.encode(JSON.stringify(item)).length;
+    if (kept.length === maxItems) break;
+    const size =
+      encoder.encode(JSON.stringify(item)).length + (kept.length ? 1 : 0);
     if (bytes + size > maxBytes) continue;
     kept.push(item);
     bytes += size;
@@ -119,6 +121,18 @@ const DECORATIVE_IMAGE =
 const TRACKING_IMAGE_SRC =
   /(?<![a-z])(?:pixel|beacon|tracking|spacer)(?![a-z])|(?<!\d)1x1(?!\d)|^https?:\/\/(?:click|clicks|track|tracking|trk|open|pixel|beacon|links?)\./iu;
 
+// A recommendation can carry a purchase cue too. Keep promotions available
+// when they fit, behind the images that may belong to the receipt.
+function imagePriority({ alt, cue }: { alt: string; cue: boolean }) {
+  if (
+    /\b(?:recommendations?|banners?|promotions?|advertisements?|sponsored)\b/iu.test(
+      alt,
+    )
+  )
+    return -1;
+  return Number(cue);
+}
+
 /**
  * Content images for line `imageUrl`s, purchase-cue images first, each `src`
  * once. Extraction only needs the exact `src` (Cubby checks it against the
@@ -129,25 +143,39 @@ const TRACKING_IMAGE_SRC =
  * exception flow.
  */
 function boundedImages(
-  images: readonly { src: string; alt: string; cue: boolean }[],
+  images: readonly {
+    src: string;
+    alt: string;
+    cue: boolean;
+    row_text?: string | null;
+  }[],
 ) {
-  const seen = new Set<string>();
+  // Repeated sources can be placeholders for several different lines.
+  const remaining = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { src } of images) {
+    if (remaining.has(src)) repeated.add(src);
+    remaining.add(src);
+  }
   const candidates = [...images]
-    .sort((a, b) => Number(b.cue) - Number(a.cue))
+    .sort((a, b) => imagePriority(b) - imagePriority(a))
     .filter(({ src, alt }) => {
       if (
         DECORATIVE_IMAGE.test(alt) ||
         TRACKING_IMAGE_SRC.test(src) ||
-        seen.has(src)
+        !remaining.delete(src)
       )
         return false;
-      seen.add(src);
       return !(
         alt.trim() === "" &&
         encoder.encode(src).length > MAIL_READ_LINK_HREF_MAX_BYTES
       );
     })
-    .map(({ src, alt }) => ({ src, alt }));
+    .map(({ src, alt, row_text }) => ({
+      src,
+      alt,
+      ...(row_text && !repeated.has(src) ? { rowText: row_text } : {}),
+    }));
   const { kept, omitted } = withinBytes(candidates, MAIL_READ_IMAGES_MAX_BYTES);
   return { images: kept, imagesOmitted: omitted };
 }

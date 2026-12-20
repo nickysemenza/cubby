@@ -2,6 +2,7 @@ import {
   type AgentImportRunPurpose,
   EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import {
@@ -14,6 +15,9 @@ import {
   REPAIR_CONTEXT_MAX_BYTES,
   purchaseRepairContextMcpResult,
   repairContextRequest,
+  repairReceiptResult,
+  repairImageResult,
+  repairImageText,
 } from "@cubby/schemas/purchase-agent-services";
 import {
   commitPurchaseImportInput,
@@ -134,6 +138,21 @@ const imageBlock = z.object({
 const attachmentResult = z.looseObject({
   originalAttachment: mailAttachmentOriginal,
 });
+function attachmentMedia(value: unknown) {
+  const photos = repairImageResult.safeParse(value);
+  if (photos.success)
+    return {
+      attachments: photos.data.stagedPhotos,
+      text: repairImageText(photos.data),
+    };
+  const mail = attachmentResult.safeParse(value);
+  if (mail.success)
+    return {
+      attachments: [mail.data.originalAttachment],
+      text: mailReadAgentText(mail.data),
+    };
+}
+
 const callResult = z.object({
   content: z.array(z.unknown()).default([]),
   structuredContent: z.unknown().optional(),
@@ -205,6 +224,8 @@ export async function loadPurchaseRepairMcpContext(
   selection: z.input<typeof repairContextRequest> = {},
   inspection?: { api: ToolExecutionApi; context: Context },
 ) {
+  const dispatch = await generation();
+  const current = async () => dispatch;
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
     await stampGeneration(
@@ -212,7 +233,7 @@ export async function loadPurchaseRepairMcpContext(
         action: PURCHASE_REPAIR_CONTEXT_ACTION,
         input: repairContextRequest.parse(selection),
       },
-      generation,
+      current,
       runId,
     ),
     signal,
@@ -230,7 +251,79 @@ export async function loadPurchaseRepairMcpContext(
       result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
     );
   }
-  return purchaseRepairContextMcpResult.parse(result.structuredContent);
+  const data = purchaseRepairContextMcpResult.parse(result.structuredContent);
+  // Only seed a complete, single-order initial inspection. Larger investigations
+  // select their own receipts through Code Mode. Never expand the MCP response.
+  if (
+    !selection.includeInitialPage ||
+    data.initialPage ||
+    data.nextSelection ||
+    data.nextEvidence ||
+    data.targetKind === "product"
+  )
+    return data;
+  const order =
+    data.purchase ??
+    (data.vendorAccount?.totalPurchases === 1
+      ? data.vendorAccount.purchases[0]
+      : undefined);
+  if (!order) return data;
+  const emails = order.emails.filter((e) => e.receiptAvailable);
+  if (!emails.length || emails.length > 4) return data;
+
+  // A speculative read must not inherit the full tool deadline. Some transports
+  // finish after cancellation, so also bound the wait for the entire batch.
+  const timeout = AbortSignal.timeout(2000);
+  const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  scope.throwIfAborted();
+  const stopped = new Promise<undefined>((resolve) => {
+    scope.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  const read = async (email: (typeof emails)[number]) => {
+    const input = {
+      purchaseShortcode: order.shortcode,
+      emailShortcode: email.shortcode,
+    };
+    const args = await stampGeneration(
+      { action: PURCHASE_REPAIR_RECEIPT_ACTION, input },
+      current,
+      runId,
+    );
+    const receipt = await invoke(PURCHASE_REPAIR_READ_TOOL, args, scope);
+    if (receipt.isError) return;
+    const parsed = repairReceiptResult.safeParse(receipt.structuredContent);
+    if (
+      parsed.success &&
+      parsed.data.purchaseShortcode === input.purchaseShortcode &&
+      parsed.data.emailShortcode === input.emailShortcode &&
+      !parsed.data.truncated &&
+      !parsed.data.continuation
+    )
+      return parsed.data;
+  };
+  const receipts = [];
+  for (let i = 0; i < emails.length; i += 2) {
+    const batch = await Promise.race([
+      stopped,
+      Promise.allSettled(emails.slice(i, i + 2).map(read)),
+    ]);
+    signal?.throwIfAborted();
+    if (!batch || timeout.aborted) return data;
+    for (const entry of batch) {
+      if (entry.status !== "fulfilled" || !entry.value) return data;
+      receipts.push(entry.value);
+    }
+    if (
+      new TextEncoder().encode(JSON.stringify(receipts)).byteLength >
+      16 * 1024
+    )
+      return data;
+  }
+  const initial = { ...data, receipts };
+  return new TextEncoder().encode(JSON.stringify(initial)).byteLength <=
+    REPAIR_CONTEXT_MAX_BYTES
+    ? initial
+    : data;
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
 export async function settleMailAttemptLimit(input: {
@@ -326,21 +419,21 @@ export function cubbyToolResult(
     const image = imageBlock.safeParse(block);
     if (image.success) content.push(image.data);
   }
-  // `purchase_import_read.mail_read` returns an attachment's original bytes; the model receives
+  // Mail and private repair reads return an attachment’s bytes. The model receives
   // them as media rather than as base64 text.
-  const original = attachmentResult.safeParse(parsed.structuredContent);
-  if (original.success) {
-    const { dataBase64, mimeType } = original.data.originalAttachment;
-    const text = mailReadAgentText(original.data);
+  const payload = attachmentMedia(parsed.structuredContent);
+  if (payload) {
+    const { attachments, text } = payload;
+    const output: NonNullable<ToolExecutionResult["output"]> = [
+      { type: "text", text },
+    ];
+    if (media)
+      for (const { dataBase64, mimeType } of attachments) {
+        const image = { type: "image" as const, data: dataBase64, mimeType };
+        output.push(media === true ? image : media.hold(image));
+      }
     const result: ToolExecutionResult = {
-      output: [
-        { type: "text", text },
-        ...(media === true
-          ? [{ type: "image" as const, data: dataBase64, mimeType }]
-          : media
-            ? [media.hold({ data: dataBase64, mimeType })]
-            : []),
-      ],
+      output,
       isError: parsed.isError === true,
       diagnostics,
     };

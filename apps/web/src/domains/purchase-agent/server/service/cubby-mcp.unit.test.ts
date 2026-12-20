@@ -976,6 +976,46 @@ describe("stampGeneration", () => {
 });
 
 describe("Email work-item memory", () => {
+  it("keeps ordered repair photos out of durable and script results", () => {
+    const stagedPhotos = ["IMG-AAAAA", "IMG-BBBBB"].map(
+      (attachmentId, index) => ({
+        attachmentId,
+        filename: attachmentId + ".png",
+        mimeType: "image/png",
+        checksum: (index ? "a" : "b").repeat(64),
+        dataBase64: (index ? "QUJD" : "REVG").repeat(500),
+      }),
+    );
+    const raw = { content: [], structuredContent: { stagedPhotos } };
+    const images = new AttachmentImages();
+    const result = cubbyToolResult(raw, true, images);
+    const script = cubbyToolResult(raw, true, false);
+    for (const photo of stagedPhotos) {
+      expect(JSON.stringify([result, script])).not.toContain(photo.dataBase64);
+      expect(JSON.stringify(script)).toContain(photo.checksum);
+    }
+    const [message] = hydrateAttachmentImages(
+      [
+        {
+          role: "toolResult",
+          toolCallId: "call",
+          toolName: "mcp__cubby__run_read",
+          isError: false,
+          timestamp: 0,
+          content: result.output ?? [],
+        },
+      ],
+      images,
+    );
+    expect(message?.role === "toolResult" && message.content.slice(1)).toEqual(
+      stagedPhotos.map((photo) => ({
+        type: "image",
+        mimeType: photo.mimeType,
+        data: photo.dataBase64,
+      })),
+    );
+  });
+
   it("holds attachment media in memory and keeps only a placeholder durable", () => {
     const dataBase64 = "QUJD".repeat(50_000);
     const read = {
@@ -994,6 +1034,11 @@ describe("Email work-item memory", () => {
       images,
     );
     expect(JSON.stringify(result)).not.toContain(dataBase64);
+    const script = JSON.stringify(
+      cubbyToolResult({ content: [], structuredContent: read }, true, false),
+    );
+    expect(script).toContain(read.originalAttachment.checksum);
+    expect(script).not.toContain(dataBase64);
     expect(images.size).toBe(1);
     const [hydrated] = hydrateAttachmentImages(
       [
@@ -1821,6 +1866,60 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
       label: "View order",
     });
   }
+});
+
+it("never makes a shared photo look unique by truncating the last order", async () => {
+  const url = "https://shop.example/orders";
+  const visibleOrders = Array.from({ length: 60 }, (_, i) => ({
+    orderId: "SYN-" + (3000 + i),
+    linkRef: "l" + i,
+    ...(i === 0 || i === 59 ? { imageRefs: ["i1"] } : {}),
+  }));
+  const observation = {
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "Orders",
+    kind: "order_list",
+    headings: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    text: "Orders",
+    truncated: false,
+    observedAt: new Date().toISOString(),
+    images: [
+      {
+        ref: "i1",
+        src: url + "/photo.jpg",
+        width: 320,
+        height: 240,
+        alt: "Same shirt",
+        stagedMediaKey: "IMG-AAAA",
+      },
+    ],
+    links: visibleOrders.map((row) => ({
+      ref: row.linkRef,
+      label: "Item ".repeat(45),
+      kind: "order",
+      href: url + "/" + row.orderId,
+    })),
+    visibleOrders,
+  };
+  const { preview } = await readHistoryPreview(observation);
+  expect(preview.images[0]?.ref).toBe("i1");
+  expect(preview.visibleOrders?.[0]).toEqual({
+    orderId: "SYN-3000",
+    linkRef: "l0",
+  });
+  expect(preview.omittedLinks).toBeGreaterThan(0);
+  expect(visibleOrders[0]?.imageRefs).toEqual(["i1"]);
+  const { preview: full } = await readHistoryPreview({
+    ...observation,
+    links: observation.links.filter((_, i) => i === 0 || i === 59),
+    visibleOrders: visibleOrders.filter((_, i) => i === 0 || i === 59),
+  });
+  expect(full.visibleOrders).toEqual([visibleOrders[0], visibleOrders[59]]);
 });
 
 it("advances across saved cover listings only between distinct browser tasks", async () => {

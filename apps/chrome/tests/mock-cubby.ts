@@ -556,7 +556,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     }
     if (path === "/api/capture/commands/next") {
-      const poll = body && typeof body === "object" ? body : {};
+      const poll: Record<string, unknown> = body ?? {};
       const pending = !legacyEvidence && "pendingEvidence" in poll;
       const evidence = pending
         ? poll.pendingEvidence
@@ -598,8 +598,10 @@ export async function startMockCubby(): Promise<MockCubby> {
         ...request,
         ...(pending && { pendingOnly: true }),
         ...(!legacyEvidence &&
-          "parcelLinks" in poll &&
-          poll.parcelLinks === true && { parcelLinks: true as const }),
+          poll.parcelLinks === true && {
+            parcelLinks:
+              poll.parcelPaths === true ? ("paths" as const) : (true as const),
+          }),
         ...(!legacyEvidence &&
           "histories" in poll && {
             histories: evidenceClaimRequest.shape.histories.parse(

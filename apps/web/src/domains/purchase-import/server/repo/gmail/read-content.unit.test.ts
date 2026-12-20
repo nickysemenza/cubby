@@ -279,6 +279,72 @@ describe("mailReadContent compact evidence", () => {
     expect(read.structuredData.join("")).toContain("SYN-1001");
   });
 
+  it("pairs images with visible text in their own receipt row, even in nested layouts", () => {
+    const row = (item: string) =>
+      `<tr><td><table><tr><td><img src="https://img.example/${item}" alt="Product image"></td></tr></table></td>
+       <td><table><tr><td>SKU ${item}</td></tr><tr><td>Qty 2</td></tr></table></td></tr>`;
+    for (const items of [
+      ["blue", "green"],
+      ["green", "blue"],
+    ]) {
+      const result = mailReadContent(
+        mail(`<table>${items.map(row).join("")}</table>`),
+        {},
+      );
+      expect(result.images).toEqual(
+        items.map((item) => ({
+          src: `https://img.example/${item}`,
+          alt: "Product image",
+          rowText: `SKU ${item} Qty 2`,
+        })),
+      );
+    }
+  });
+
+  it("does not attach one line's context to a shared image", () => {
+    const img = '<img src="https://img.example/shared" alt="Product">';
+    const result = mailReadContent(
+      mail(`<ul><li>${img}Blue</li><li>${img}Red</li></ul>`),
+      {},
+    );
+    expect(result.images).toEqual([
+      { src: "https://img.example/shared", alt: "Product" },
+    ]);
+  });
+
+  it("keeps line images when promotional tiles would exhaust the image budget", () => {
+    const tiles = Array.from(
+      { length: 25 },
+      (_, i) =>
+        `<img src="https://img.example/product/${i}?${"p".repeat(200)}" alt="${i % 2 ? "Recommendation tile" : "Sponsored product"}">`,
+    ).join("");
+    const sources = ["blue", "green", "red"].map(
+      (color) => `https://img.example/${color}.jpg?${"x".repeat(145)}`,
+    );
+    const rows = sources
+      .map((src) => `<img src="${src}" alt="Product image">`)
+      .join("");
+    const result = mailReadContent(mail(tiles + rows), {});
+    expect(result.images.slice(0, 3).map(({ src }) => src)).toEqual(sources);
+    expect(result.imagesOmitted).toBeGreaterThan(0);
+    expect(result.images.length + result.imagesOmitted).toBe(28);
+    expect(serialized(result.images)).toBeLessThanOrEqual(4_000);
+  });
+
+  it("counts brackets and separators when fitting a nearly full image array", () => {
+    const src = "https://img.example/";
+    const alt = "Product";
+    const padding = 400 - serialized({ src: src + "0", alt });
+    const rows = Array.from(
+      { length: 10 },
+      (_, i) => `<img src="${src}${i}${"x".repeat(padding)}" alt="${alt}">`,
+    ).join("");
+    const result = mailReadContent(mail(rows), {});
+    expect(result.images).toHaveLength(9);
+    expect(result.imagesOmitted).toBe(1);
+    expect(serialized(result.images)).toBe(3610);
+  });
+
   it("pages a long compact body by offset without losing characters", () => {
     const text = "Synthetic line item €1.00 🧾\n".repeat(8_000);
     const parts: string[] = [];
