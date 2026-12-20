@@ -316,12 +316,14 @@ function suggestionFieldEnvelopes(
 function resolveTargetSpecs(
   input: FieldSuggestionsInput,
   ports: SuggestFieldsPorts | undefined,
+  context: SavedSuggestionContext,
 ): Map<string, FieldSuggestSpec> {
   const targetSpecs = new Map<string, FieldSuggestSpec>();
   for (const target of input.targets) {
     const key = `${input.entity}.${target}`;
     const spec =
-      ports?.registry?.[key] ?? fieldSuggestSpecFor(input.entity, target);
+      ports?.registry?.[key] ??
+      fieldSuggestSpecFor(input.entity, target, context?.categories);
     if (!spec) {
       throw createAppError(
         "SUGGEST_FIELD_UNKNOWN",
@@ -1248,6 +1250,7 @@ export async function suggestFields(
   const targetSpecs = resolveTargetSpecs(
     { ...input, targets: eligibleTargets },
     ports,
+    financeContext,
   );
   const clientBasis = new Map<string, string | null>();
   for (const [key, value] of Object.entries(input.basis)) {

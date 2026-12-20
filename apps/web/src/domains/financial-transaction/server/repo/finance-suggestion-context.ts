@@ -21,6 +21,7 @@ import {
 } from "~/domains/expense/server/repo/expense-category-resolution";
 import { loadExpenseSpendingAllocations } from "~/domains/expense/server/repo/expense-spending-allocation";
 import { withReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
+import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db";
@@ -156,33 +157,6 @@ function promptRow(
   );
 }
 
-/** `Parent > Child` for each live SpendingCategory shortcode. */
-function spendingCategoryPaths(
-  categories: z.infer<typeof rowsSchema>,
-): Map<string, string> {
-  const row = z.object({
-    id: z.string(),
-    shortcode: z.string(),
-    name: z.string(),
-    parentId: z.string().nullable(),
-  });
-  const rows = categories.map((category) => row.parse(category));
-  const byId = new Map(rows.map((category) => [category.id, category]));
-  return new Map(
-    rows.map((category) => {
-      const names = [category.name];
-      const seen = new Set([category.id]);
-      let parent = category.parentId ? byId.get(category.parentId) : undefined;
-      while (parent && !seen.has(parent.id)) {
-        seen.add(parent.id);
-        names.unshift(parent.name);
-        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
-      }
-      return [category.shortcode, names.join(" > ")] as const;
-    }),
-  );
-}
-
 /** Saved evidence only: no client edits or unrelated household records enter a reviewed proposal. */
 export async function loadFinanceSuggestionContext(
   db: Database,
@@ -285,14 +259,7 @@ export async function loadFinanceSuggestionContext(
       "objects",
     ),
   );
-  const categories = rowsSchema.parse(
-    await database.execute(
-      sql`
-    SELECT id, shortcode, name, "parentId" FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")} ORDER BY shortcode
-  `,
-      "objects",
-    ),
-  );
+  const categories = await spendingSuggestionOptions(db);
   const classificationRevision = await spendingClassificationRevision(db);
   const categoryAllocations =
     entity === "expense"
@@ -314,7 +281,9 @@ export async function loadFinanceSuggestionContext(
     lines: lines.slice(0, 200),
     truncated,
   };
-  const categoryPath = spendingCategoryPaths(categories);
+  const categoryPath = new Map<string, string>(
+    categories.map((row) => [row.id, row.path]),
+  );
   // The revision fences apply on household classification policy; the
   // prompt shows its effect on these lines, never the hash itself.
   const subject = JSON.stringify({
@@ -403,6 +372,7 @@ export async function loadFinanceSuggestionContext(
     lineCategories.every((line) => !line.takesFallback || line.value === value);
   return {
     subject,
+    categories,
     fingerprint,
     declinesSuggestion,
     hasImportedCategory:

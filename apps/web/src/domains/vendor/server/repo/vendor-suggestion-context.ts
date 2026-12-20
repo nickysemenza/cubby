@@ -8,6 +8,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { categoryMappingSql } from "~/domains/product-category/server/repo/category-connections";
+import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -110,17 +111,7 @@ export async function loadVendorSuggestionContext(
     ...row,
     mapping: categoryMappingSchema.nullable().parse(row.mapping),
   }));
-  const categories = await database
-    .select({
-      id: spendingCategory.id,
-      shortcode: spendingCategory.shortcode,
-      name: spendingCategory.name,
-      parentId: spendingCategory.parentId,
-      emoji: spendingCategory.emoji,
-    })
-    .from(spendingCategory)
-    .where(notDeleted(spendingCategory))
-    .orderBy(asc(spendingCategory.shortcode));
+  const categories = await spendingSuggestionOptions(db);
   const truncated = lines.length > 200;
   const evidenceRule =
     "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.";
@@ -186,6 +177,7 @@ export async function loadVendorSuggestionContext(
   }
   return {
     subject,
+    categories,
     fingerprint,
     lines: lines.slice(0, 200),
     truncated,

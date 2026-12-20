@@ -653,6 +653,20 @@ describe("reviewed linked finance category suggestions", () => {
         .where(eq(spendingCategory.id, f.category.id));
     });
     await apply("expense", f.line.shortcode, async () => {
+      await getDb(ctx.db)
+        .update(spendingCategory)
+        .set({ groupOnly: true })
+        .where(eq(spendingCategory.id, f.explicit.id));
+    });
+    await f.suggest();
+    const criteria =
+      f.decisionPort.mock.calls.at(-1)![0].questions.selection.criteria;
+    expect(Object.values(criteria)).not.toContain("Fixture explicit");
+    await getDb(ctx.db)
+      .update(spendingCategory)
+      .set({ groupOnly: false })
+      .where(eq(spendingCategory.id, f.explicit.id));
+    await apply("expense", f.line.shortcode, async () => {
       await updatePurchaseEventWhere(
         ctx.db,
         "expense",
