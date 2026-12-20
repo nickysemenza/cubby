@@ -74,6 +74,20 @@ import { lockLiveSpendingCategories } from "./spending-category";
 const digest = (serialized: string) =>
   createHash("sha256").update(serialized).digest("hex");
 
+type ExpenseReview = Extract<
+  SpendingClassificationReviewInput,
+  { action: "expenses" | "expenseAssignments" }
+>;
+
+function assignmentsFor(request: ExpenseReview) {
+  return request.action === "expenses"
+    ? request.expenseIds.map((expenseId) => ({
+        expenseId,
+        spendingCategoryId: request.spendingCategoryId,
+      }))
+    : request.assignments;
+}
+
 async function draftFor(
   db: Database,
   request: SpendingClassificationReviewInput,
@@ -263,24 +277,52 @@ async function draftFor(
     const categoryRedirects = loserIds.map((id) => ({ id, keepId }));
     return { categoryRedirects };
   }
+  if (
+    request.action === "expenses" ||
+    request.action === "expenseAssignments"
+  ) {
+    const assignments = assignmentsFor(request);
+    const ids = await resolveAllOrThrow(
+      db,
+      "expense",
+      assignments.map((row) => row.expenseId),
+    );
+    const codes = [
+      ...new Set(
+        assignments.flatMap((row) =>
+          row.spendingCategoryId ? [row.spendingCategoryId] : [],
+        ),
+      ),
+    ];
+    const categoryIds = await resolveAllOrThrow(db, "spendingCategory", codes);
+    for (const id of categoryIds)
+      await assertAssignableSpendingCategory(db, id);
+    const categories = new Map(
+      codes.map((code, index) => [code, categoryIds[index]!]),
+    );
+    return {
+      expenses: assignments.map(({ spendingCategoryId }, index) => ({
+        id: ids[index]!,
+        spendingCategoryId: spendingCategoryId
+          ? categories.get(spendingCategoryId)!
+          : null,
+      })),
+    };
+  }
   const spendingCategoryId = request.spendingCategoryId
     ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)
     : null;
   await assertAssignableSpendingCategory(db, spendingCategoryId);
-  if (request.action === "purchase") {
-    const id = await resolveOrThrow(db, "purchase", request.purchaseId);
-    const [row] = await unwrapDb(db).execute(
-      sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
-      "objects",
+  const id = await resolveOrThrow(db, "purchase", request.purchaseId);
+  const [row] = await unwrapDb(db).execute(
+    sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
+    "objects",
+  );
+  if (row?.origin !== "manual" && row?.origin !== "legacy")
+    return constraintViolation(
+      "The purchase default comes from its source. Edit the expense instead.",
     );
-    if (row?.origin !== "manual" && row?.origin !== "legacy")
-      return constraintViolation(
-        "The purchase default comes from its source. Edit the expense instead.",
-      );
-    return { purchases: [{ id, spendingCategoryId }] };
-  }
-  const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
-  return { expenses: ids.map((id) => ({ id, spendingCategoryId })) };
+  return { purchases: [{ id, spendingCategoryId }] };
 }
 
 function allocationSnapshot(rows: ExpenseJointAllocationRow[]) {
@@ -515,8 +557,7 @@ async function recordImpact(
   return { records, recordCounts };
 }
 
-// A single inverse is exact only for a common stored assignment. Never
-// restore an inherited value by turning it into an explicit override.
+// Restore only stored assignments. An inherited value must stay dynamic.
 async function classificationInverse(
   db: Database,
   request: SpendingClassificationReviewInput,
@@ -567,26 +608,43 @@ async function classificationInverse(
       ? previous.data
       : null;
   }
-  if (request.action !== "expenses") return null;
-  const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
-  const result = await unwrapDb(db).execute(
+  if (request.action !== "expenses" && request.action !== "expenseAssignments")
+    return null;
+  const assignments = assignmentsFor(request);
+  const ids = await resolveAllOrThrow(
+    db,
+    "expense",
+    assignments.map((row) => row.expenseId),
+  );
+  const rows = await unwrapDb(db).execute(
     sql`
-    SELECT DISTINCT e."spendingCategoryId" AS id,c.shortcode FROM "Expense" e
+    SELECT e.shortcode AS expense,e."spendingCategoryId" AS id,c.shortcode FROM "Expense" e
     LEFT JOIN "SpendingCategory" c ON c.id=e."spendingCategoryId" AND ${notDeleted("c")}
-    WHERE e.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")}`,
+    WHERE e.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")} ORDER BY e.shortcode`,
     "objects",
   );
-  const old = result[0];
   if (
-    result.length !== 1 ||
-    !old ||
-    (old.id !== null && old.shortcode === null)
+    rows.length !== assignments.length ||
+    rows.some((row) => row.id !== null && row.shortcode === null)
   )
     return null;
-  const previous = spendingCategoryShortcode.nullable().parse(old.shortcode);
-  return previous === request.spendingCategoryId
-    ? null
-    : { ...request, spendingCategoryId: previous };
+  const next = new Map(
+    assignments.map((row) => [row.expenseId, row.spendingCategoryId]),
+  );
+  const previous = rows.map((row) => ({
+    expenseId: expenseShortcode.parse(row.expense),
+    spendingCategoryId: spendingCategoryShortcode
+      .nullable()
+      .parse(row.shortcode),
+  }));
+  if (
+    previous.every((row) => row.spendingCategoryId === next.get(row.expenseId))
+  )
+    return null;
+  return spendingClassificationReviewInput.parse({
+    action: "expenseAssignments",
+    assignments: previous,
+  });
 }
 
 const scopedFactsRow = z.object({
@@ -827,12 +885,12 @@ export async function applyReviewedSpendingClassificationPolicy(
       data: { keepId: request.keepId, mergeIds: request.mergeIds },
     });
   } else {
-    for (const id of request.expenseIds)
+    for (const { expenseId: id, spendingCategoryId } of assignmentsFor(request))
       await executeEntity(ctx, {
         action: "update",
         entity: "expense",
         id,
-        data: { spendingCategoryId: request.spendingCategoryId },
+        data: { spendingCategoryId },
       });
   }
 }
@@ -903,7 +961,11 @@ export async function applySpendingClassificationReview(
       });
     else
       await validateProductPolicy(db, {
-        expenseIds: await resolveAllOrThrow(db, "expense", request.expenseIds),
+        expenseIds: await resolveAllOrThrow(
+          db,
+          "expense",
+          assignmentsFor(request).map((row) => row.expenseId),
+        ),
       });
     const undo = inverse
       ? {
@@ -915,8 +977,8 @@ export async function applySpendingClassificationReview(
       applied: true as const,
       undo,
       updatedRecords:
-        request.action === "expenses"
-          ? request.expenseIds.length
+        request.action === "expenses" || request.action === "expenseAssignments"
+          ? assignmentsFor(request).length
           : request.action === "products"
             ? request.productIds.length
             : request.action === "spendingCategoryMerge"

@@ -181,6 +181,11 @@ function reviewScope(request: SpendingClassificationReviewInput) {
   switch (request.action) {
     case "purchase":
       return request.purchaseId;
+    case "expenseAssignments":
+      return request.assignments
+        .map((row) => row.expenseId)
+        .toSorted()
+        .join(",");
     case "expenses":
       return request.expenseIds.toSorted().join(",");
     case "vendor":
@@ -241,6 +246,12 @@ function reviewSummary(
         : "Defaults update past and future Expenses. Explicit Expense categories stay in place.";
 }
 
+// Per-line inverse assignments are returned by Apply, never authored in the single-category picker.
+type ReviewDraft = Exclude<
+  SpendingClassificationReviewInput,
+  { action: "expenseAssignments" }
+>;
+
 function ClassificationReview({
   canReset = false,
   initial,
@@ -248,7 +259,7 @@ function ClassificationReview({
   initialParent,
 }: {
   canReset?: boolean;
-  initial: SpendingClassificationReviewInput;
+  initial: ReviewDraft;
   initialCategory?: ComboboxItem<SpendingCategoryShortcode> | null;
   initialParent?: ComboboxItem<ProductCategoryShortcode> | null;
 }) {
@@ -286,7 +297,7 @@ function ClassificationReview({
   const busy = preview.isPending || apply.isPending || undo.isPending;
   const pendingReview = !apply.isSuccess && (dirty || review !== null);
   useInspectorDraft(busy || pendingReview);
-  const setDraft = (next: SpendingClassificationReviewInput) => {
+  const setDraft = (next: ReviewDraft) => {
     setDirty(true);
     setRequest(next);
     setReview(null);

@@ -57,6 +57,22 @@ export const spendingClassificationReviewInput = z
       .strict(),
     z
       .object({
+        action: z.literal("expenseAssignments"),
+        assignments: z
+          .array(
+            z
+              .object({
+                expenseId: expenseShortcode,
+                spendingCategoryId: spendingCategoryShortcode.nullable(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(500),
+      })
+      .strict(),
+    z
+      .object({
         action: z.literal("spendingCategoryMerge"),
         keepId: spendingCategoryShortcode,
         mergeIds: z.array(spendingCategoryShortcode).min(1).max(50),
@@ -86,13 +102,16 @@ export const spendingClassificationReviewInput = z
         message: "Select each Product only once.",
       });
     }
-    if (
-      input.action === "expenses" &&
-      new Set(input.expenseIds).size !== input.expenseIds.length
-    ) {
+    const selected =
+      input.action === "expenses"
+        ? input.expenseIds
+        : input.action === "expenseAssignments"
+          ? input.assignments.map((row) => row.expenseId)
+          : [];
+    if (new Set(selected).size !== selected.length) {
       ctx.addIssue({
         code: "custom",
-        path: ["expenseIds"],
+        path: [input.action === "expenses" ? "expenseIds" : "assignments"],
         message: "Select each Expense only once.",
       });
     }

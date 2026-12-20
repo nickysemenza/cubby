@@ -717,6 +717,59 @@ describe("reviewed spending classification", () => {
     },
   );
 
+  it("undoes a mixed reset without pinning inherited categories", async () => {
+    const first = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture apparel",
+    });
+    const second = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const makeLine = (
+      name: string,
+      spendingCategoryId: typeof first.id | null,
+    ) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        lineKind: "principal",
+        cost: 1200n,
+        date: "2026-09-01",
+        costType: "materials",
+        trade: "other",
+        spendingCategoryId,
+      });
+    const a = await makeLine("Shirt", first.id);
+    const b = await makeLine("Gloves", second.id);
+    const c = await makeLine("Other", null);
+    const expenseIds = [b, c, a].map((row) =>
+      parseShortcodeFor("expense", row.shortcode),
+    );
+    const request = {
+      action: "expenses" as const,
+      expenseIds,
+      spendingCategoryId: null,
+    };
+    const preview = await previewSpendingClassificationReview(ctx.db, request);
+    const applied = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: preview.fingerprint,
+    });
+    const read = async () =>
+      (
+        await unwrapDb(ctx.db).execute(
+          sql`
+      SELECT "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${a.id},${b.id},${c.id}) ORDER BY name`,
+          "objects",
+        )
+      ).map((row) => row.category);
+    expect(await read()).toEqual([null, null, null]);
+    if (!applied.undo) throw new Error("Missing mixed assignment inverse");
+    await applySpendingClassificationReview(context(), applied.undo);
+    expect(await read()).toEqual([second.id, null, first.id]);
+    await expect(
+      applySpendingClassificationReview(context(), applied.undo),
+    ).rejects.toThrow(/changed/i);
+  });
+
   it("restores inheritance and refuses stale undo after an affected edit", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: "Fixture gifts",
