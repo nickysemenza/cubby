@@ -1,10 +1,5 @@
-import {
-  AI_FUNDING_SOURCES,
-  allowsFunding,
-  FUNDING_SOURCE_IDS,
-  type FundingPolicy,
-} from "@cubby/schemas/values/ai/funding";
-/** Pure model Ask declarations, schemas, and admission shared by Ask definitions and runners. */
+/** Pure model Ask declarations and schemas shared by Ask definitions and runners. */
+import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
 import {
   openAiEffortSchema,
   providerFor,
@@ -13,7 +8,6 @@ import {
 } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
-import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
 import {
   AI_FEATURES,
@@ -24,9 +18,7 @@ import type {
   AiFeature,
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
-import type { Database } from "~/server/db";
 
-import { readAiFundingStatus } from "./funding";
 import { storedDecisionImage } from "./model-media";
 
 const source = z.discriminatedUnion("type", [
@@ -123,29 +115,6 @@ export function structuredModelInput<T>(
   };
 }
 
-/**
- * A chat-tier model Ask becomes sent only while one of its funding sources is
- * usable under its funding policy.
- */
-export async function admitModel(
-  db: Database,
-  tier: AiFeature["tier"],
-  funding?: FundingPolicy,
-): Promise<void> {
-  if (tier === "decision" || tier === "embedding" || tier === "extraction")
-    return;
-  const status = await readAiFundingStatus(db);
-  if (
-    FUNDING_SOURCE_IDS.some(
-      (id) =>
-        status[id].availability.usable &&
-        allowsFunding(funding, AI_FUNDING_SOURCES[id].funding),
-    )
-  )
-    return;
-  throw new AiBudgetExhaustedError(status);
-}
-
 export const modelAskFeatureName = (feature: AiFeature) =>
   feature.feature === "field-suggestion"
     ? "field-suggestion.choice"
@@ -185,8 +154,6 @@ const modelAskSpecs = modelAskDeclarations.map((feature) => ({
     input.kind === "choice" && providerFor(input.model) === "cloudflare"
       ? ("workers_ai" as const)
       : null,
-  admit: (db: Database) =>
-    admitModel(db, feature.tier, modelAskFunding(feature)),
 }));
 
 export function modelAskSpecFor(
@@ -202,8 +169,6 @@ export function modelAskSpecFor(
   return {
     ...found,
     promptVersion: feature.promptVersion,
-    admit: (db: Database) =>
-      admitModel(db, feature.tier, modelAskFunding(feature)),
     policy: {
       ...found.policy,
       tier: feature.tier,

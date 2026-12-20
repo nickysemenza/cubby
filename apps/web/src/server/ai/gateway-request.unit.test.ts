@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { classifyPlanLedgerRefusal } from "./funding-refusal";
 import {
   gatewayBaseURL,
   gatewayFetchThrough,
-  isSubscriptionRefusal,
   runProviderGateway,
 } from "./gateway-request";
 
@@ -167,8 +167,69 @@ describe("gateway required subscription", () => {
       const response = new Response(raw + " ".repeat(bytes - raw.length), {
         status: 429,
       });
-      expect(await isSubscriptionRefusal(response)).toBe(bytes === 16_384);
+      expect((await classifyPlanLedgerRefusal(response)) !== null).toBe(
+        bytes === 16_384,
+      );
       expect(await response.text()).toHaveLength(bytes);
+    },
+  );
+
+  it.each([
+    {
+      label: "429 sharing quota",
+      status: 429,
+      body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}',
+      expectedKind: "plan_quota",
+    },
+    {
+      label: "generic 429 quota",
+      status: 429,
+      body: '{"error":{"code":"usage_limit_reached"}}',
+      expectedKind: null,
+    },
+    {
+      label: "429 top-level sharing quota",
+      status: 429,
+      body: '{"code":"subscription_sharing_usage_limit_exceeded"}',
+      expectedKind: null,
+    },
+    {
+      label: "400 unsupported capability",
+      status: 400,
+      body: '{"error":{"code":"subscription_sharing_unsupported_capability"}}',
+      expectedKind: "plan_unsupported",
+    },
+    {
+      label: "truncated 429 JSON envelope",
+      status: 429,
+      body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"',
+      expectedKind: null,
+    },
+    {
+      label: "mismatched 400 quota code",
+      status: 400,
+      body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}',
+      expectedKind: null,
+    },
+    {
+      label: "mismatched 429 unsupported capability",
+      status: 429,
+      body: '{"error":{"code":"subscription_sharing_unsupported_capability"}}',
+      expectedKind: null,
+    },
+    {
+      label: "local 429 plan budget",
+      status: 429,
+      body: '{"error":{"type":"cubby_plan_budget_reached"}}',
+      expectedKind: null,
+    },
+  ] as const)(
+    "enforces strict ledger proof for $label",
+    async ({ status, body, expectedKind }) => {
+      const refusal = await classifyPlanLedgerRefusal(
+        new Response(body, { status }),
+      );
+      expect(refusal?.kind ?? null).toBe(expectedKind);
     },
   );
 

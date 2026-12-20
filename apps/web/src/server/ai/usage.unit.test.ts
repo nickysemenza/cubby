@@ -18,6 +18,7 @@ import {
   type AiUsagePort,
   type RecordAiUsageInput,
   recordAiUsage,
+  recordFeatureUsage,
 } from "./usage";
 const snapshot = vi.fn<typeof snapshotAiUsagePrice>();
 beforeEach(() => snapshot.mockResolvedValue({ amount: null, evidence: null }));
@@ -368,5 +369,28 @@ describe("recordAiUsage", () => {
       chargedCost: 0.042,
       costEvidence: { billingReason: "standard" },
     });
+  });
+
+  it("drops local funding refusals before emitting usage rows", async () => {
+    // `db` throws if accessed: proving a local refusal exits before any write.
+    await expect(
+      recordFeatureUsage(
+        { feature: "location-description", model: "gpt-6-luna" },
+        { db, runId, ownAsk: true, operation: "locationDescription" },
+        {
+          transport: "gateway",
+          durationMs: 1,
+          status: "failed",
+          funding: "openai_credit",
+          httpStatus: 400,
+          refusal: {
+            funding: "openai_credit",
+            kind: "credit_exhausted",
+            local: true,
+            until: null,
+          },
+        },
+      ),
+    ).resolves.toBeUndefined();
   });
 });

@@ -1,6 +1,9 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
+import type {
+  FundingPolicy,
+  InferenceFunding,
+} from "@cubby/schemas/values/ai/funding";
 import {
   type ChatTier,
   providerFor,
@@ -42,6 +45,7 @@ import { emitTelemetry } from "~/server/observability/telemetry";
 import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 
 import { noteChatGptPlanOutcome } from "./chatgpt/client";
+import type { FundingRefusal } from "./funding-refusal";
 import { snapshotAiUsagePrice } from "./pricing";
 
 const log = createLogger("ai-usage");
@@ -185,6 +189,9 @@ export interface FeatureUsageOutcome {
   /** What carried the call; `cache` when an answer replayed without one. */
   transport: AiUsageTransport;
   durationMs: number;
+  funding?: InferenceFunding | null;
+  httpStatus?: number | null;
+  refusal?: FundingRefusal | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   cacheReadTokens?: number | null;
@@ -217,11 +224,12 @@ export async function recordFeatureUsage(
   ctx: UsageCallContext,
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
-  if (!ctx.db) return;
-  const funding =
+  if (!ctx.db || outcome.refusal?.local) return;
+  const contextFunding =
     ctx.funding === "included" || ctx.funding === "plan-and-paid"
       ? undefined
       : ctx.funding;
+  const funding = outcome.funding ?? contextFunding;
   if (outcome.transport !== "cache")
     recordAskCallMetric({
       feature: spec.feature,
@@ -236,7 +244,10 @@ export async function recordFeatureUsage(
               ? "paid"
               : "unknown"),
       rateLimited:
-        outcome.status === "failed" && /\b429\b/u.test(outcome.failure ?? ""),
+        outcome.status === "failed" &&
+        (outcome.httpStatus != null
+          ? outcome.httpStatus === 429
+          : /\b429\b/u.test(outcome.failure ?? "")),
     });
   await recordAiUsage(
     ctx.db,
@@ -256,7 +267,7 @@ export async function recordFeatureUsage(
       standardCost: outcome.standardCost ?? null,
       costEvidence:
         outcome.costEvidence ??
-        (isCreditFunding(funding) && outcome.status === "succeeded"
+        (isCreditFunding(funding ?? undefined) && outcome.status === "succeeded"
           ? {
               standard: null,
               charged: null,

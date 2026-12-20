@@ -5,11 +5,13 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { retryAfterMs, sleep } from "~/lib/retry";
-import { gatewayFundingRefused } from "~/server/ai/funding-refusal";
 import {
-  isSubscriptionRefusal,
-  type GatewayControls,
-  type GatewayFetchRequest,
+  classifyPlanLedgerRefusal,
+  gatewayFundingRefused,
+} from "~/server/ai/funding-refusal";
+import type {
+  GatewayControls,
+  GatewayFetchRequest,
 } from "~/server/ai/gateway-request";
 import {
   markTransmitted,
@@ -194,7 +196,7 @@ export async function recordedPlanInference(
     if (selected) markTransmitted();
     return null;
   }
-  return !response.ok && (await isSubscriptionRefusal(response))
+  return !response.ok && (await classifyPlanLedgerRefusal(response)) !== null
     ? response
     : receivedGatewayResponse(response);
 }

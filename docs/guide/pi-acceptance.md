@@ -213,6 +213,18 @@ test distinguishes these searches from a paid fallback attempt. The separate sum
 job skips these Runs. Verify the funding source and final saved-order count
 on a live restricted account investigation before closing the case.
 
+PostgreSQL tests also cover an image description with every funding source on
+hold and a stale coordinator reporting a funding stop. The image job defers to
+the next funding window, and the stale report leaves the current Run deadline
+intact.
+
+Synthetic provider and Worker tests cover direct streaming, pinned model
+selection, tier fallback, hosted search, and Gemini's single-tool turns. They
+also check that quota prose on an outage does not park the Run, local holds
+produce no usage row, and only exact ChatGPT sharing refusals exempt a call
+from the produce ledger. J13 still needs a live outage and recovery observation
+with the deployed routing.
+
 ### Selected order history
 
 J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)

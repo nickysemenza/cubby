@@ -475,6 +475,8 @@ export function inferenceFundingHeaders(
     : {};
 }
 
+export const LOCAL_FUNDING_REFUSAL_HEADER = "x-cubby-local-funding-refusal";
+
 /**
  * The egress Durable Object's answer while a recorded provider credit refusal
  * holds: a provider error envelope, so every credit caller
@@ -494,10 +496,14 @@ export function creditRefusedResponse(
       error: {
         type: "cubby_credit_refused",
         funding,
+        until: refusal.until,
         message: `Provider credit refused until ${new Date(refusal.until).toISOString()}; Cubby skips it until then, probing once per six-hour window. Retry it in Settings → AI funding or MCP ai_funding.reset_funding_refusal. Upstream: ${refusal.reason}`,
       },
     },
-    { status: 400 },
+    {
+      status: 400,
+      headers: { [LOCAL_FUNDING_REFUSAL_HEADER]: "1" },
+    },
   );
 }
 
@@ -509,63 +515,11 @@ export function creditRefusedResponse(
 export function paidRefusedResponse(refusal: { reason: string }): Response {
   return new Response(refusal.reason, {
     status: 402,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      [LOCAL_FUNDING_REFUSAL_HEADER]: "1",
+    },
   });
-}
-
-const subscriptionQuotaCode = z.object({
-  code: z.literal("subscription_sharing_usage_limit_exceeded"),
-});
-/**
- * Definitive plan refusals a budgeted caller may replay on the paid route: an
- * exhausted quota (429), or a request the plan cannot carry at all (400), such
- * as an input item subscription sharing does not support.
- */
-const subscriptionRefusal = z.union([
-  z.object({
-    status: z.literal(429),
-    body: z.object({ error: subscriptionQuotaCode }),
-  }),
-  z.object({
-    status: z.literal(400),
-    body: z.object({
-      error: z.object({
-        code: z.literal("subscription_sharing_unsupported_capability"),
-      }),
-    }),
-  }),
-]);
-
-/** A complete HTTP plan refusal; used by the produce ledger. */
-export async function isSubscriptionRefusal(
-  response: Response,
-): Promise<boolean> {
-  if (response.status !== 429 && response.status !== 400) return false;
-  const reader = response.clone().body?.getReader();
-  if (!reader) return false;
-  const decoder = new TextDecoder();
-  let body = "";
-  let remaining = 16_384;
-  try {
-    while (true) {
-      const part = await reader.read();
-      if (part.done)
-        return subscriptionRefusal.safeParse({
-          status: response.status,
-          body: JSON.parse(body + decoder.decode()),
-        }).success;
-      if (part.value.length > remaining) return false;
-      remaining -= part.value.length;
-      body += decoder.decode(part.value, { stream: true });
-    }
-  } catch {
-    // SILENT: an unreadable or unrecognized refusal stays on the original response.
-    return false;
-  } finally {
-    void reader.cancel().catch(() => {
-      // SILENT: clone cleanup cannot replace the original subscription diagnostics.
-    });
-  }
 }
 
 export type ChatGptInference = (
@@ -728,7 +682,10 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
           {
             error: { type: "cubby_plan_budget_reached", message: planRefusal },
           },
-          { status: 429 },
+          {
+            status: 429,
+            headers: { [LOCAL_FUNDING_REFUSAL_HEADER]: "1" },
+          },
         ),
       );
     }
@@ -753,7 +710,10 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
                 "ChatGPT subscription is disconnected or unavailable in this runtime",
             },
           },
-          { status: 429 },
+          {
+            status: 429,
+            headers: { [LOCAL_FUNDING_REFUSAL_HEADER]: "1" },
+          },
         ),
       );
     }

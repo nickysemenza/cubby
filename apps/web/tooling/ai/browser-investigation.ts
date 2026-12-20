@@ -2,6 +2,7 @@ import {
   purchaseRepairContextMcpResult,
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
+import { creditFundingFor } from "@cubby/schemas/values/ai/funding";
 import {
   supportedChatModelSchema,
   STANDARD_MODEL,
@@ -262,6 +263,9 @@ export async function investigateFixture(
   };
   const route = agentModel.provider;
   const credit = route !== "openai";
+  const creditFunding = credit ? creditFundingFor(route) : undefined;
+  if (credit && !creditFunding)
+    throw new Error(`Replay requires an included credit route for ${route}`);
   checkReplayScope(scope);
   const replay = credit ? undefined : await startSubscriptionReplay(scope);
   const gatewayTurns: { status: number; funding: string }[] = [];
@@ -287,10 +291,13 @@ export async function investigateFixture(
     const requests: string[] = [];
     const commands: string[] = [];
     for (const provider of cubbyAgentProviders({
-      fixedModel: credit ? undefined : "openai-responses",
-      pinnedModel: true,
-      allowPaid: () => false,
-      fundingFallback: credit,
+      policy: {
+        mode: "pinned",
+        funding: credit ? creditFunding : "subscription",
+      },
+      beforePaidRequest: async () => {
+        throw new Error("Browser replay forbids paid inference");
+      },
       gateway: () => {
         throw new Error("No production gateway in this replay");
       },
@@ -307,7 +314,12 @@ export async function investigateFixture(
               scope.maxTurns,
             );
           }
-          if (path !== "/openai/responses")
+          if (
+            path !== "/openai/responses" ||
+            request.headers.get("x-cubby-inference-funding") !==
+              "subscription" ||
+            request.headers.has("cf-aig-byok-alias")
+          )
             throw new Error("Unexpected replay route");
           return fetch(replay.agent.vars.REPLAY_ORIGIN + path, {
             method: "POST",

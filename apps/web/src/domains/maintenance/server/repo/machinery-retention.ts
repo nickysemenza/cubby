@@ -1,4 +1,3 @@
-import { aiUsageStatus } from "@cubby/schemas/ai";
 import { entitySchema } from "@cubby/schemas/entity";
 import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
@@ -11,11 +10,15 @@ import {
   putShipmentCaptureContent,
 } from "~/domains/shipment/server/repo/capture-content-storage";
 import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
+import {
+  aiUsageRaw as u,
+  aiUsageRawDay,
+  aiUsageRawMetricsSql,
+} from "~/server/ai/repo/ai-usage-aggregation";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { householdDaySql } from "~/server/db/helpers/query";
 import { aiUsage, shipmentSourceCapture } from "~/server/db/schema";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
@@ -166,19 +169,17 @@ export async function rollupOldAiUsage(
   const retentionDays = options.retentionDays ?? AI_USAGE_RAW_RETENTION_DAYS;
   const batchSize = options.batchSize ?? 5_000;
   const cutoff = new Date(now.getTime() - retentionDays * DAY_MS);
-  const day = householdDaySql(sql`p."createdAt"`);
-  const failedWithoutUsage = sql`(p.status = ${aiUsageStatus.enum.failed} AND p."inputTokens" IS NULL AND p."outputTokens" IS NULL AND p."cacheReadTokens" IS NULL AND p."cacheWriteTokens" IS NULL)`;
-  const rates = sql`p."costEvidence"#>'{standard,pricingSnapshot,rates}'`;
-  const avoided = sql`p."costEvidence"->'avoidedUsage'`;
-  const reason = sql`p."costEvidence"->>'billingReason'`;
-  const splitClass = (
-    column: string,
-    avoidedKey: string,
-    rate: "input" | "cache_write" | "cache_read" | "output",
-  ) =>
-    sql`coalesce(sum(coalesce(CASE WHEN ${avoided} IS NOT NULL THEN (${avoided}->>${avoidedKey})::numeric ELSE p.${sql.identifier(column)} END, 0) * coalesce((${rates}->>${rate})::numeric, 0) / 1000000) FILTER (WHERE ${rates} IS NOT NULL), 0)::float8`;
-  const savedFor = (billingReason: string) =>
-    sql`coalesce(sum(p."standardCost" - p."chargedCost") FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL AND ${reason} = ${billingReason}), 0)::float8`;
+  const day = aiUsageRawDay;
+  const columns = sql`
+    day, feature, provider, model, operation, "jobKind",
+    "cacheStatus", "applicationCacheStatus", transport,
+    "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
+    "standardCost", "chargedCost", "standardUnpricedCount", "chargedUnpricedCount",
+    savings, "comparedCalls", "callCount", "failedWithoutUsageCount",
+    "billingReasons", "splitInput", "splitCacheWrite", "splitCacheRead",
+    "splitOutput", "unsplitCost", "unsplitCount", "savedPlan",
+    "savedSubscriberCredit", "savedCache", "savedDiscount", "durationMs"
+  `;
 
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH picked AS (
@@ -198,62 +199,30 @@ export async function rollupOldAiUsage(
     aggregated AS (
       SELECT
         to_char(${day}, 'YYYY-MM-DD') AS day,
-        p.feature,
-        p.provider,
-        p.model,
-        p.operation,
-        coalesce(p."jobKind", '') AS "jobKind",
-        coalesce(p."cacheStatus", '') AS "cacheStatus",
-        coalesce(p."applicationCacheStatus", '') AS "applicationCacheStatus",
-        p.transport,
-        coalesce(sum(p."inputTokens"), 0)::bigint AS "inputTokens",
-        coalesce(sum(p."outputTokens"), 0)::bigint AS "outputTokens",
-        coalesce(sum(p."cacheReadTokens"), 0)::bigint AS "cacheReadTokens",
-        coalesce(sum(p."cacheWriteTokens"), 0)::bigint AS "cacheWriteTokens",
-        coalesce(sum(p."standardCost"), 0)::float8 AS "standardCost",
-        coalesce(sum(p."chargedCost"), 0)::float8 AS "chargedCost",
-        count(*) FILTER (WHERE p."standardCost" IS NULL AND NOT ${failedWithoutUsage})::int AS "standardUnpricedCount",
-        count(*) FILTER (WHERE p."chargedCost" IS NULL AND NOT ${failedWithoutUsage})::int AS "chargedUnpricedCount",
-        coalesce(sum(p."standardCost" - p."chargedCost") FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL), 0)::float8 AS savings,
-        count(*) FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL)::int AS "comparedCalls",
-        count(*)::int AS "callCount",
-        count(*) FILTER (WHERE ${failedWithoutUsage})::int AS "failedWithoutUsageCount",
-        coalesce(jsonb_agg(DISTINCT ${reason}) FILTER (WHERE ${reason} IS NOT NULL), '[]'::jsonb) AS "billingReasons",
-        ${splitClass("inputTokens", "inputTokens", "input")} AS "splitInput",
-        ${splitClass("cacheWriteTokens", "cacheWriteTokens", "cache_write")} AS "splitCacheWrite",
-        ${splitClass("cacheReadTokens", "cacheReadTokens", "cache_read")} AS "splitCacheRead",
-        ${splitClass("outputTokens", "outputTokens", "output")} AS "splitOutput",
-        coalesce(sum(p."standardCost") FILTER (WHERE ${rates} IS NULL), 0)::float8 AS "unsplitCost",
-        count(*) FILTER (WHERE ${rates} IS NULL AND NOT ${failedWithoutUsage})::int AS "unsplitCount",
-        ${savedFor("plan")} AS "savedPlan",
-        ${savedFor("subscriber_credit")} AS "savedSubscriberCredit",
-        ${savedFor("cache")} AS "savedCache",
-        ${savedFor("discount")} AS "savedDiscount",
-        coalesce(sum(p."durationMs"), 0)::bigint AS "durationMs"
-      FROM removed p
+        ${u.feature},
+        ${u.provider},
+        ${u.model},
+        ${u.operation},
+        coalesce(${u.jobKind}, '') AS "jobKind",
+        coalesce(${u.cacheStatus}, '') AS "cacheStatus",
+        coalesce(${u.applicationCacheStatus}, '') AS "applicationCacheStatus",
+        ${u.transport},
+        ${aiUsageRawMetricsSql("rollup")}
+      FROM removed u
       GROUP BY
         to_char(${day}, 'YYYY-MM-DD'),
-        p.feature,
-        p.provider,
-        p.model,
-        p.operation,
-        coalesce(p."jobKind", ''),
-        coalesce(p."cacheStatus", ''),
-        coalesce(p."applicationCacheStatus", ''),
-        p.transport
+        ${u.feature},
+        ${u.provider},
+        ${u.model},
+        ${u.operation},
+        coalesce(${u.jobKind}, ''),
+        coalesce(${u.cacheStatus}, ''),
+        coalesce(${u.applicationCacheStatus}, ''),
+        ${u.transport}
     ),
     upserted AS (
-      INSERT INTO "AiUsageDailyRollup" (
-        day, feature, provider, model, operation, "jobKind",
-        "cacheStatus", "applicationCacheStatus", transport,
-        "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
-        "standardCost", "chargedCost", "standardUnpricedCount", "chargedUnpricedCount",
-        savings, "comparedCalls", "callCount", "failedWithoutUsageCount",
-        "billingReasons", "splitInput", "splitCacheWrite", "splitCacheRead",
-        "splitOutput", "unsplitCost", "unsplitCount", "savedPlan",
-        "savedSubscriberCredit", "savedCache", "savedDiscount", "durationMs"
-      )
-      SELECT * FROM aggregated
+      INSERT INTO "AiUsageDailyRollup" (${columns})
+      SELECT ${columns} FROM aggregated
       ON CONFLICT (
         day, feature, provider, model, operation, "jobKind",
         "cacheStatus", "applicationCacheStatus", transport

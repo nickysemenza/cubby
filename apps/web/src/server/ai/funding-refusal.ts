@@ -44,230 +44,246 @@ export interface FundingFailure {
   status?: number;
   text: string;
   funding: InferenceFunding;
-}
-
-const OPENAI_CREDIT_CODE =
-  /"(?:code|type)"\s*:\s*"(?:credit_balance_exhausted|insufficient_quota)"/u;
-const OPENAI_CREDIT_PREFIX_CODE =
-  /^(?:unknown:\s*)?(?:Error Code )?(?:credit_balance_exhausted|insufficient_quota):/u;
-const OPENAI_CREDIT_SENTENCE = /^You have no credits remaining\b/u;
-const GOOGLE_BILLING_REFUSAL =
-  /prepayment credits are depleted|billing account has exceeded its monthly spending cap|project has exceeded its spending cap/iu;
-const CLAUDE_CREDIT =
-  /credit balance is too low|reached your specified[^\n]*API usage limits|enforced_spend_limit_reached/iu;
-const CLAUDE_CREDIT_TERMINAL =
-  /credit balance is too low|enforced_spend_limit_reached/iu;
-const LOCAL_REFUSAL =
-  /"type"\s*:\s*"cubby_(?:credit_refused|plan_budget_reached|subscription_unavailable)"/u;
-const GATEWAY_BALANCE_EMPTY =
-  /Insufficient unified billing balance|Insufficient balance; add money to your gateway or use BYOK/u;
-const BYOK_MISSING = /has no BYOK credential/u;
-const PLAN_QUOTA_CODE =
-  /"(?:code|type)"\s*:\s*"(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)"|"detail"\s*:\s*"Rate limit exceeded"/u;
-const PLAN_UNSUPPORTED_CODE =
-  /"(?:code|type)"\s*:\s*"subscription_sharing_unsupported_capability"/u;
-const PLAN_UNAVAILABLE_CODE =
-  /"(?:code|type)"\s*:\s*"(?:cubby_)?subscription_unavailable"/u;
-const PLAN_BUDGET_CODE = /"(?:code|type)"\s*:\s*"cubby_plan_budget_reached"/u;
-const PLAN_QUOTA_TERMINAL =
-  /^(?:Error Code )?(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded):/u;
-const PLAN_QUOTA_SENTENCE =
-  "The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
-// Stored failure text names the plan code anywhere in its wrapped body.
-const PLAN_QUOTA_TEXT =
-  /usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded/u;
-
-function objectMessage(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || !("message" in value))
-    return undefined;
-  return typeof value.message === "string" ? value.message : undefined;
-}
-
-/** The provider `error.message` of a JSON envelope, if the text is one. */
-function providerErrorMessage(text: string): string | undefined {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object") return undefined;
-    const direct = "error" in parsed ? objectMessage(parsed.error) : undefined;
-    if (direct) return direct;
-    if ("message" in parsed && !("error" in parsed))
-      return objectMessage(parsed);
-    if (!("response" in parsed) || !parsed.response) return undefined;
-    return typeof parsed.response === "object" && "error" in parsed.response
-      ? objectMessage(parsed.response.error)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * OpenAI's prepaid-balance refusal. The Responses envelope carries
- * `error.code` / `error.type` (`credit_balance_exhausted`, sometimes still
- * `insufficient_quota`); pi-ai prefixes that code on a terminal message and
- * prefixes a codeless one with `unknown:`, or wraps the HTTP body as
- * `OpenAI API error (429): {…}`. With no code, OpenAI's billing sentence is
- * the refusal, read from the provider message when the text is JSON so prompt
- * text echoed elsewhere in a body never matches. Claude's recorded
- * `cubby_credit_refused` shares the type and is not this refusal.
- */
-function isOpenAiCredit(text: string): boolean {
-  if (OPENAI_CREDIT_CODE.test(text) || OPENAI_CREDIT_PREFIX_CODE.test(text))
-    return true;
-  const trimmed = text.trim();
-  const unwrapped =
-    /^(?:unknown:\s*)?(?:OpenAI API error \(\d{3}\):\s*)?([\s\S]*)$/u.exec(
-      trimmed,
-    )?.[1] ?? trimmed;
-  const field = providerErrorMessage(unwrapped);
-  if (field === undefined && unwrapped.startsWith("{")) return false;
-  const message = field ?? unwrapped;
-  return OPENAI_CREDIT_SENTENCE.test(message);
-}
-
-/** A refusal wrapped after a prefix (settlement, run errors) carries its body. */
-function embeddedJson(text: string): string | undefined {
-  const embedded = /\{[\s\S]*\}/u.exec(text)?.[0];
-  return embedded && embedded !== text ? embedded : undefined;
-}
-
-/**
- * When the refusal lifts, if the refusal names it: Anthropic's "You will
- * regain access on 2026-11-01 at 00:00 UTC", or the plan's `resets_at` /
- * `resets_in_seconds`.
- */
-function namedUntil(text: string, now: number): number | null {
-  const regain =
-    /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{1,2}):(\d{2}))?/u.exec(
-      text,
-    );
-  if (regain) {
-    const at = Date.parse(
-      `${regain[1]}T${(regain[2] ?? "0").padStart(2, "0")}:${regain[3] ?? "00"}:00Z`,
-    );
-    return Number.isFinite(at) && at > now ? at : null;
-  }
-  const absolute = /"resets_at"\s*:\s*(\d{9,})/u.exec(text);
-  if (absolute) return Number(absolute[1]) * 1000;
-  const relative = /"resets_in_seconds"\s*:\s*(\d+)/u.exec(text);
-  return relative ? now + Number(relative[1]) * 1000 : null;
+  /** Explicit wire marker proving Cubby refused locally before any provider call. */
+  local?: boolean;
 }
 
 const CREDIT_FUNDINGS: CreditFunding[] = CREDIT_SOURCE_IDS.map(
   (id) => AI_FUNDING_SOURCES[id].funding,
 );
 
-type CreditRefusalMatcher = (failure: {
-  text: string;
-  http: boolean;
-}) => boolean;
+const OPENAI_CREDIT =
+  /^(?:Error Code )?(?:credit_balance_exhausted|insufficient_quota)(?::|$)|^You have no credits remaining\b/u;
+const GOOGLE_BILLING =
+  /prepayment credits are depleted|billing account has exceeded its monthly spending cap|project has exceeded its spending cap/iu;
+const CLAUDE_BILLING =
+  /credit balance is too low|enforced_spend_limit_reached/iu;
+const CLAUDE_WINDOW = /reached your specified[^\n]*API usage limits/iu;
+const GATEWAY_BALANCE_EMPTY =
+  /Insufficient unified billing balance|Insufficient balance; add money to your gateway or use BYOK/u;
+const BYOK_MISSING = /has no BYOK credential/u;
+const PLAN_QUOTA =
+  /\b(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)\b/u;
+const PLAN_QUOTA_CODE = "subscription_sharing_usage_limit_exceeded";
+const PLAN_UNSUPPORTED_CODE = "subscription_sharing_unsupported_capability";
+const PLAN_BUDGET_CODE = "cubby_plan_budget_reached";
+const PLAN_UNAVAILABLE = /^(?:cubby_)?subscription_unavailable$/u;
+const PLAN_QUOTA_SENTENCE =
+  "The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
+const NON_FUNDING_LOCAL =
+  /^(?:cubby_admission_refused|cubby_transport_failed)$/u;
+const HTTP_PREFIX =
+  /^(?:HTTP|(?:OpenAI|Anthropic|Google|Gemini) API error)\s*\(?(\d{3})\)?(?:\s+[A-Za-z][A-Za-z ]*)?:\s*/iu;
 
-/** Exhaustive per-provider credit refusal matchers; new credit sources must register here. */
-const CREDIT_REFUSAL_MATCHERS = {
-  openai_credit: ({ text, http }) => {
-    const embedded = http ? undefined : embeddedJson(text);
-    return (
-      isOpenAiCredit(text) ||
-      (embedded !== undefined && isOpenAiCredit(embedded))
-    );
-  },
-  subscriber_credit: ({ text, http }) =>
-    (http ? CLAUDE_CREDIT : CLAUDE_CREDIT_TERMINAL).test(text),
-  google_credit: ({ text }) => {
-    const message =
-      providerErrorMessage(text) ??
-      providerErrorMessage(embeddedJson(text) ?? "") ??
-      text;
-    return GOOGLE_BILLING_REFUSAL.test(message);
-  },
-} satisfies Record<CreditFunding, CreditRefusalMatcher>;
-
-function kindOf({
-  status,
-  text,
-  funding,
-}: FundingFailure): FundingRefusalKind | null {
-  const http = status !== undefined;
-  if (funding === "paid") {
-    if (GATEWAY_BALANCE_EMPTY.test(text)) return "gateway_balance_empty";
-    return BYOK_MISSING.test(text) ? "byok_missing" : null;
-  }
-  if (http && ![400, 402, 429].includes(status)) return null;
-  if (funding === "subscription") {
-    if (http && status === 402) return null;
-    if (PLAN_BUDGET_CODE.test(text)) return "plan_budget";
-    if (PLAN_UNAVAILABLE_CODE.test(text) || PLAN_UNSUPPORTED_CODE.test(text))
-      return "plan_unsupported";
-    if (http) return PLAN_QUOTA_CODE.test(text) ? "plan_quota" : null;
-    return PLAN_QUOTA_TERMINAL.test(text) ||
-      text === PLAN_QUOTA_SENTENCE ||
-      PLAN_QUOTA_TEXT.test(text)
-      ? "plan_quota"
-      : null;
-  }
-  const matcher: CreditRefusalMatcher = CREDIT_REFUSAL_MATCHERS[funding];
-  return matcher({ text, http }) ? "credit_exhausted" : null;
-}
-
-const localCreditError = z.object({
-  error: z.object({
-    type: z.literal("cubby_credit_refused"),
-    funding: z.enum(CREDIT_FUNDINGS).optional(),
-  }),
+const errorFields = z.object({
+  code: z.string().optional().catch(undefined),
+  type: z.string().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+  detail: z.string().optional().catch(undefined),
+  funding: z.enum(CREDIT_FUNDINGS).optional().catch(undefined),
+  until: z.number().finite().optional().catch(undefined),
+  resets_at: z.number().optional().catch(undefined),
+  resets_in_seconds: z.number().optional().catch(undefined),
+});
+const errorValue = z.union([errorFields, z.string()]);
+const errorEnvelope = errorFields.extend({
+  error: errorValue.optional().catch(undefined),
+  response: z.object({ error: errorValue }).optional().catch(undefined),
+  errors: z.array(errorValue).optional().catch(undefined),
 });
 
-function localCreditRefusal(text: string) {
-  const json = text.trim().startsWith("{")
-    ? text
-    : (embeddedJson(text) ?? text);
+type ErrorFields = z.infer<typeof errorFields>;
+type ErrorEnvelope = z.infer<typeof errorEnvelope>;
+
+function readEnvelope(text: string): ErrorEnvelope | null {
   try {
-    return localCreditError.safeParse(JSON.parse(json)).data?.error;
+    return errorEnvelope.parse(JSON.parse(text));
   } catch {
-    // SILENT: SDK terminal errors may contain plain text.
-    return undefined;
+    return null;
   }
 }
 
-/** The one classifier for funding refusals; null for every other failure. */
+function fields(envelope: ErrorEnvelope): ErrorFields[] {
+  const errors = [
+    envelope.error,
+    envelope.response?.error,
+    ...(envelope.errors ?? []),
+  ].filter((value) => value !== undefined);
+  return errors.length
+    ? errors.map((value) =>
+        typeof value === "string" ? { message: value } : value,
+      )
+    : [envelope];
+}
+
+function namedUntil(errors: ErrorFields[], now: number): number | null {
+  for (const error of errors) {
+    const regain =
+      /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{1,2}):(\d{2}))?/u.exec(
+        error.message ?? "",
+      );
+    if (regain) {
+      const at = Date.parse(
+        `${regain[1]}T${(regain[2] ?? "0").padStart(2, "0")}:${regain[3] ?? "00"}:00Z`,
+      );
+      if (Number.isFinite(at) && at > now) return at;
+    }
+    if (error.resets_at !== undefined && error.resets_at >= 100_000_000)
+      return error.resets_at * 1_000;
+    if (error.resets_in_seconds !== undefined && error.resets_in_seconds >= 0)
+      return now + error.resets_in_seconds * 1_000;
+  }
+  return null;
+}
+
+function allowedStatus(status: number | undefined, funding: InferenceFunding) {
+  if (status === undefined) return true;
+  if (funding === "paid") return [400, 402, 403].includes(status);
+  if (funding === "subscription") return [400, 429].includes(status);
+  return [400, 402, 429].includes(status);
+}
+
+const creditMatchers = {
+  openai_credit: (codes, messages) =>
+    [...codes, ...messages].some((value) => OPENAI_CREDIT.test(value)),
+  google_credit: (_, messages) =>
+    messages.some((value) => GOOGLE_BILLING.test(value)),
+  subscriber_credit: (codes, messages, http) =>
+    [...codes, ...messages].some(
+      (value) =>
+        CLAUDE_BILLING.test(value) || (http && CLAUDE_WINDOW.test(value)),
+    ),
+} satisfies Record<
+  CreditFunding,
+  (codes: string[], messages: string[], http: boolean) => boolean
+>;
+
+function classifyFields(
+  { funding, status, local = false }: Omit<FundingFailure, "text">,
+  errors: ErrorFields[],
+  now: number,
+  http = status !== undefined,
+): FundingRefusal | null {
+  const codes = errors.flatMap(({ code, type }) => [code ?? "", type ?? ""]);
+  const messages = errors.map(({ message }) => message?.trim() ?? "");
+  if (codes.some((code) => NON_FUNDING_LOCAL.test(code))) return null;
+
+  const result = (
+    kind: FundingRefusalKind,
+    isLocal = local,
+    until = namedUntil(errors, now),
+  ): FundingRefusal => ({ funding, kind, local: isLocal, until });
+  const creditHold = errors.find(({ type }) => type === "cubby_credit_refused");
+  if (creditHold) {
+    if (
+      !isCreditFunding(funding) ||
+      (creditHold.funding && creditHold.funding !== funding)
+    )
+      return null;
+    return result(
+      "credit_exhausted",
+      true,
+      creditHold.until && creditHold.until > now ? creditHold.until : null,
+    );
+  }
+  if (funding === "paid") {
+    if (messages.some((message) => GATEWAY_BALANCE_EMPTY.test(message)))
+      return result("gateway_balance_empty");
+    return messages.some((message) => BYOK_MISSING.test(message))
+      ? result("byok_missing")
+      : null;
+  }
+  if (funding === "subscription") {
+    if (!http || status === 429) {
+      if (codes.includes(PLAN_BUDGET_CODE)) return result("plan_budget", true);
+      if (codes.some((code) => PLAN_UNAVAILABLE.test(code)))
+        return result("plan_unsupported", true);
+      if (
+        codes.some((code) => PLAN_QUOTA.test(code)) ||
+        errors.some(({ detail }) => detail === "Rate limit exceeded") ||
+        (!http &&
+          messages.some(
+            (message) =>
+              message === PLAN_QUOTA_SENTENCE || PLAN_QUOTA.test(message),
+          ))
+      )
+        return result("plan_quota");
+    }
+    return (!http || status === 400) && codes.includes(PLAN_UNSUPPORTED_CODE)
+      ? result("plan_unsupported")
+      : null;
+  }
+  return creditMatchers[funding](codes, messages, http)
+    ? result("credit_exhausted")
+    : null;
+}
+
+/** The wire status wins over a provider code repeated in SDK or stored text. */
 export function classifyFundingRefusal(
   failure: FundingFailure,
   now = Date.now(),
 ): FundingRefusal | null {
-  if (
-    isCreditFunding(failure.funding) &&
-    failure.text.includes("cubby_credit_refused")
-  ) {
-    const refused = localCreditRefusal(failure.text);
-    if (refused)
-      return !refused.funding || refused.funding === failure.funding
-        ? {
-            funding: failure.funding,
-            kind: "credit_exhausted",
-            local: true,
-            until: null,
-          }
-        : null;
+  let text = failure.text.trim();
+  if (text.startsWith("SSE {")) {
+    const newline = text.indexOf("\n");
+    text = newline < 0 ? "" : text.slice(newline + 1);
   }
-  const kind = kindOf(failure);
-  if (!kind) return null;
-  return {
-    funding: failure.funding,
-    kind,
-    local:
-      kind === "plan_budget" ||
-      (kind === "plan_unsupported" &&
-        PLAN_UNAVAILABLE_CODE.test(failure.text)) ||
-      LOCAL_REFUSAL.test(failure.text),
-    until: namedUntil(failure.text, now),
-  };
+  text = text.trim().replace(/^unknown:\s*/u, "");
+  const prefix = failure.status === undefined ? HTTP_PREFIX.exec(text) : null;
+  const status = failure.status ?? (prefix ? Number(prefix[1]) : undefined);
+  if (!allowedStatus(status, failure.funding)) return null;
+  const body = prefix ? text.slice(prefix[0].length).trim() : text;
+  const json = /^[{[]/u.test(body)
+    ? body
+    : failure.status === undefined
+      ? /\{[\s\S]*\}/u.exec(body)?.[0]
+      : undefined;
+  const envelope = json ? readEnvelope(json) : null;
+  if (json && !envelope) return null;
+  return classifyFields(
+    { funding: failure.funding, status, local: failure.local },
+    envelope ? fields(envelope) : [{ message: body }],
+    now,
+    failure.status !== undefined,
+  );
+}
+
+/** Read a complete bounded error body without consuming the SDK's response. */
+export async function readFundingErrorBody(
+  response: Response,
+): Promise<string> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let body = "";
+  let remaining = 16_384;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) return body + decoder.decode();
+      remaining -= part.value.length;
+      if (remaining < 0) return "";
+      body += decoder.decode(part.value, { stream: true });
+    }
+  } catch {
+    // SILENT: an unreadable error body cannot prove a refusal.
+    return "";
+  } finally {
+    void reader.cancel().catch(() => {
+      // SILENT: clone cleanup cannot replace the provider's response.
+    });
+  }
 }
 
 /**
  * The paid rung itself cannot answer — no balance or no credential — whatever
  * wraps the gateway's text. No later attempt answers until someone changes it.
  */
-export const paidFundingRefusal = (text: string, now = Date.now()) =>
-  classifyFundingRefusal({ text, funding: "paid" }, now);
+export const paidFundingRefusal = (
+  text: string,
+  now = Date.now(),
+  status?: number,
+) => classifyFundingRefusal({ status, text, funding: "paid" }, now);
 
 /** A gateway failure whose funding route is unknown. */
 export function gatewayFundingRefused(
@@ -276,9 +292,36 @@ export function gatewayFundingRefused(
 ) {
   return (
     status === 402 ||
-    paidFundingRefusal(text) !== null ||
+    classifyFundingRefusal({ status, text, funding: "paid" }) !== null ||
     CREDIT_FUNDINGS.some((funding) =>
       classifyFundingRefusal({ status, text, funding }),
     )
   );
+}
+
+/** Only the exact sharing envelopes prove that the plan never ran the model. */
+export async function classifyPlanLedgerRefusal(
+  response: Response,
+  now = Date.now(),
+): Promise<FundingRefusal | null> {
+  const code =
+    response.status === 429
+      ? PLAN_QUOTA_CODE
+      : response.status === 400
+        ? PLAN_UNSUPPORTED_CODE
+        : undefined;
+  if (!code) return null;
+  const envelope = readEnvelope(await readFundingErrorBody(response));
+  if (
+    !envelope?.error ||
+    typeof envelope.error === "string" ||
+    envelope.error.code !== code
+  )
+    return null;
+  return {
+    funding: "subscription",
+    kind: code === PLAN_QUOTA_CODE ? "plan_quota" : "plan_unsupported",
+    local: false,
+    until: namedUntil([envelope.error, envelope], now),
+  };
 }

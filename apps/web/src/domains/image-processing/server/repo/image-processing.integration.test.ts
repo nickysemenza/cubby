@@ -36,7 +36,9 @@ import { confirmImageDescription } from "~/domains/image/server/repo/image-descr
 import { loadSelectedDescriptionEvidence } from "~/domains/image/server/repo/image-description-selection";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
 import type { DatabaseChanges } from "~/lib/doorbell";
+import { aiBudgetWindow, fundingResumeAt } from "~/server/ai/budget-window";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import * as funding from "~/server/ai/funding";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
@@ -158,6 +160,57 @@ describe("durable image representations", () => {
       attemptId: null,
     });
     expect((await execution(row.jobId)).state).toBe("completed");
+  });
+
+  it("defers a cloud description using funding holds without loading dashboard status", async () => {
+    const row = await source();
+    const jobId = await createImageProcessingJob(ctx.db, {
+      imageId: parseEntityId("image", row.id),
+      kind: "describe_image",
+      sourceContentHash: hash,
+      processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+    });
+    if (!jobId) throw new Error("Missing cloud job");
+    const dashboard = vi.spyOn(funding, "readAiFundingStatus");
+    const now = new Date();
+    const refusal = {
+      until: now.getTime() + 60_000,
+      reason: "Synthetic refusal",
+    };
+    const holds = vi.fn(async () => ({
+      openaiCredit: refusal,
+      credit: refusal,
+      googleCredit: refusal,
+      paid: refusal,
+    }));
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    setCfEnv(
+      fromPartial<Env>({
+        AI_GATEWAY_EGRESS: { getByName: () => ({ fundingRefusals: holds }) },
+      }),
+    );
+    try {
+      expect(await dispatchImageProcessingWakeup(ctx.db, jobId)).toBe(
+        "deferred",
+      );
+      expect(holds).toHaveBeenCalledExactlyOnceWith(now.getTime());
+      expect(dashboard).not.toHaveBeenCalled();
+      const [job] = await getDb(ctx.db)
+        .select({
+          waitReason: imageProcessingJob.waitReason,
+          runAt: imageProcessingJob.runAt,
+        })
+        .from(imageProcessingJob)
+        .where(eq(imageProcessingJob.id, jobId));
+      expect(job).toEqual({
+        waitReason: "ai_funding_window",
+        runAt: fundingResumeAt(aiBudgetWindow(now).end),
+      });
+    } finally {
+      setCfEnv(undefined);
+      vi.useRealTimers();
+      dashboard.mockRestore();
+    }
   });
 
   // Regression: a GIF's device command failed validation on every pull

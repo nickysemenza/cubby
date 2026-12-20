@@ -17,9 +17,11 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
+import type { PurchaseAgentEnvironment } from "~/domains/purchase-agent/server/service/environment";
 import { PurchaseImportRunAgent } from "~/domains/purchase-agent/server/service/run-agent";
 import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
+import { creditRefusedResponse } from "~/server/ai/gateway-request";
 
 import {
   readStoredAgentConversation,
@@ -1327,5 +1329,172 @@ describe("coordinator idle settlement", () => {
       expect(await state.storage.get("cubby_abort_pending")).toBe(true);
       await state.storage.deleteAlarm();
     });
+  });
+
+  it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async () => {
+    const runScenario = async (terminalPaidResponse: () => Response) => {
+      const runId = crypto.randomUUID();
+      const identityName = importRunAgentIdentity(runId, "photo_inventory");
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+      return runInDurableObject(stub, async (_instance, state) => {
+        const usageEvents: Array<{
+          provider: string;
+          model: string;
+          status: string;
+        }> = [];
+        const agent = new PurchaseImportRunAgent(
+          state,
+          fromPartial<PurchaseAgentEnvironment>({
+            modelTurn: async (_input: unknown, send: () => Promise<Response>) =>
+              send(),
+            gateway: () => ({
+              id: "cubby",
+              environment: "development",
+              send: async () => {
+                throw new Error("testModel handles requests");
+              },
+            }),
+            testModel: {
+              fetch: async (request: Request) => {
+                const funding = request.headers.get(
+                  "x-cubby-inference-funding",
+                );
+                if (funding === "openai_credit")
+                  return creditRefusedResponse(
+                    {
+                      until: Date.parse("2099-01-01T00:00:00Z"),
+                      reason: "local openai hold",
+                    },
+                    "openai_credit",
+                  );
+                if (funding === "subscriber_credit")
+                  return Response.json(
+                    { error: { message: "Your credit balance is too low" } },
+                    { status: 400 },
+                  );
+                if (funding === "subscription")
+                  return Response.json(
+                    {
+                      error: {
+                        type: "cubby_subscription_unavailable",
+                        code: "subscription_unavailable",
+                      },
+                    },
+                    { status: 429 },
+                  );
+                if (funding === "google_credit")
+                  return Response.json(
+                    {
+                      error: {
+                        message: "Your prepayment credits are depleted.",
+                      },
+                    },
+                    { status: 402 },
+                  );
+                return terminalPaidResponse();
+              },
+            },
+            mcpTools: async () => [],
+            services: {
+              authorize: async () => {},
+              admitInference: async () => {},
+              recordAgentUsage: async (event: {
+                provider: string;
+                model: string;
+                status: string;
+              }) => {
+                usageEvents.push({
+                  provider: event.provider,
+                  model: event.model,
+                  status: event.status,
+                });
+              },
+              reconcileSettledRun: async () => ({
+                reconciled: true,
+                status: "paused_review",
+              }),
+              updateAgentProgress: async () => ({ recorded: true }),
+            },
+            settlementPollMs: 60_000,
+          }),
+        );
+        Object.defineProperty(agent, "name", { value: identityName });
+        await agent.__unsafe_ensureInitialized();
+        await agent.dispatch({
+          identity: { runId, purpose: "photo_inventory" },
+          operationId: "op-funding-check",
+          generation: "gen-funding-check",
+          signal: {
+            type: "photo-inventory.start_or_resume",
+            body: "Start photo inventory",
+            attributes: { eventId: "evt-funding-check" },
+          },
+        });
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5_000);
+        try {
+          await agent.waitUntilParked(controller.signal);
+        } finally {
+          clearTimeout(timeout);
+        }
+        const fundingUnavailable =
+          state.storage.sql
+            .exec<{ value: string }>(
+              "SELECT value FROM cubby_state WHERE key = 'funding_unavailable'",
+            )
+            .toArray()[0]?.value ?? "";
+        await agent.abortForRetirement();
+        await agent.harness.dispose();
+        state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+        await state.storage.deleteAlarm();
+        return { usageEvents, fundingUnavailable };
+      });
+    };
+
+    const nonFunding401 = await runScenario(() =>
+      Response.json(
+        {
+          error: {
+            code: "credit_balance_exhausted",
+            message: "You have no credits remaining.",
+          },
+        },
+        { status: 401 },
+      ),
+    );
+    // Local openai_credit and local subscription_unavailable recorded no usage;
+    // remote subscriber_credit, google_credit, and paid 401 recorded 3 failed rows.
+    // Note: pi-durable retry settings only retry retryable errors; 401 stops after 1 round.
+    expect(nonFunding401.usageEvents).toEqual([
+      { provider: "anthropic", model: "claude-sonnet-5-5", status: "failed" },
+      {
+        provider: "google-ai-studio",
+        model: "gemini-4-carbon",
+        status: "failed",
+      },
+      { provider: "openai", model: "gpt-6.1-sol", status: "failed" },
+    ]);
+    expect(nonFunding401.fundingUnavailable).toBe("");
+
+    const paid403BalanceEmpty = await runScenario(() =>
+      Response.json(
+        {
+          code: "invalid_prompt",
+          message:
+            "Insufficient balance; add money to your gateway or use BYOK",
+        },
+        { status: 403 },
+      ),
+    );
+    expect(paid403BalanceEmpty.usageEvents).toEqual([
+      { provider: "anthropic", model: "claude-sonnet-5-5", status: "failed" },
+      {
+        provider: "google-ai-studio",
+        model: "gemini-4-carbon",
+        status: "failed",
+      },
+      { provider: "openai", model: "gpt-6.1-sol", status: "failed" },
+    ]);
+    expect(paid403BalanceEmpty.fundingUnavailable).toBe("op-funding-check");
   });
 });

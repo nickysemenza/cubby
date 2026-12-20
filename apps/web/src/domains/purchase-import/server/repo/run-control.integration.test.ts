@@ -653,12 +653,12 @@ describe("purchase import run admission", () => {
       const run = await startAgentRun(await createMember());
       const { pauseForFunding } =
         await import("~/domains/run/server/repo/execution-context");
-      const { AiBudgetExhaustedError, readAiBudget } =
-        await import("~/server/ai/budget");
+      const { AiBudgetExhaustedError } = await import("~/server/ai/budget");
+      const { aiBudgetWindow } = await import("~/server/ai/budget-window");
       await pauseForFunding(
         ctx.db,
         runEntityId.parse(run.id),
-        new AiBudgetExhaustedError(await readAiBudget(ctx.db)),
+        new AiBudgetExhaustedError(aiBudgetWindow().end),
         crypto.randomUUID(),
       );
       expect(await stored(run.id)).toMatchObject({ status: "running" });
@@ -668,6 +668,38 @@ describe("purchase import run admission", () => {
         .where(eq(runTable.id, runEntityId.parse(run.id)));
       expect(current?.progress).not.toMatchObject({
         fundingWaitUntil: expect.any(String),
+      });
+    });
+
+    it("cannot overwrite fundingWaitUntil on an already paused newer generation from a stale stopForFunding report", async () => {
+      const run = await startAgentRun(await createMember());
+      const runId = runEntityId.parse(run.id);
+      const originalWaitUntil = "2099-12-20T18:01:00.000Z";
+      await getDb(ctx.db)
+        .update(runTable)
+        .set({
+          status: "paused_auth",
+          failureCode: "execution_limit",
+          progress: sql`jsonb_build_object('fundingWaitUntil', ${originalWaitUntil}::text)`,
+        })
+        .where(eq(runTable.id, runId));
+      const { stopForFunding } = await import("~/server/ai/funding-wait");
+      await stopForFunding(
+        ctx.db,
+        runId,
+        "Insufficient balance; add money to your gateway",
+        crypto.randomUUID(),
+      );
+      expect(await stored(run.id)).toEqual({
+        status: "paused_auth",
+        failureCode: "execution_limit",
+      });
+      const [current] = await getDb(ctx.db)
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(current?.progress).toMatchObject({
+        fundingWaitUntil: originalWaitUntil,
       });
     });
   });

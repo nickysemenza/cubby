@@ -28,12 +28,12 @@ import {
 import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
 import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
-import { fundingResumeAt } from "~/server/ai/budget-window";
-import { readAiFundingStatus } from "~/server/ai/funding";
+import { aiBudgetWindow, fundingResumeAt } from "~/server/ai/budget-window";
 import {
   classifyFundingRefusal,
   gatewayFundingRefused,
 } from "~/server/ai/funding-refusal";
+import { readAiFundingSources } from "~/server/ai/funding-sources";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import type { InferenceFunding } from "~/server/ai/gateway-request";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
@@ -77,15 +77,16 @@ const cloudExecutor = (name: string) => ({
   osVersion: null,
 });
 
-async function descriptionFunding(db: Database): Promise<InferenceFunding> {
-  const status = await readAiFundingStatus(db);
+async function descriptionFunding(): Promise<InferenceFunding> {
+  const now = new Date();
+  const sources = await readAiFundingSources({ now });
   const source = FUNDING_SOURCE_IDS.find(
-    (id) => status[id].availability.usable,
+    (id) => sources[id].availability.usable,
   );
   if (source) return AI_FUNDING_SOURCES[source].funding;
   throw new WorkDeferredError(
     "Every image description funding source is unavailable",
-    fundingResumeAt(status.windowEnd),
+    fundingResumeAt(aiBudgetWindow(now).end),
     executionWaitReason.enum.ai_funding_window,
   );
 }
@@ -182,9 +183,7 @@ export async function dispatchImageProcessingWakeup(
           ? "completed"
           : "skipped";
       }
-      funding = options.describe
-        ? "openai_credit"
-        : await descriptionFunding(db);
+      funding = options.describe ? "openai_credit" : await descriptionFunding();
       return (await completeCloudImageDescription(
         db,
         {

@@ -50,14 +50,13 @@ import { prepareEmbeddingText } from "~/lib/embedding-input";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
-import {
-  piCallTarget,
-  type FundedCall,
-  type PiCallTarget,
-} from "~/server/ai/adapters";
+import { piCallTarget, type PiCallTarget } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { paidFundingRefusal } from "~/server/ai/funding-refusal";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "~/server/ai/funding-refusal";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import {
   cachedCall,
@@ -70,7 +69,12 @@ import {
   type GatewayResponseInfo,
   type GatewayResponseWire,
 } from "~/server/ai/gateway-request";
-import { locallyRefusedFunding, piTokenUsage } from "~/server/ai/pi-providers";
+import {
+  chatAttemptOutcome,
+  type ChatRefusedAttemptHandler,
+  type ChatRoutingPolicy,
+  piTokenUsage,
+} from "~/server/ai/pi-providers";
 import {
   MODEL_FOR_TIER,
   type AiChatRequest,
@@ -136,9 +140,8 @@ function describeResponseFailure(failure: GatewayResponseFailure): string {
  */
 export interface StructuredRunPlan {
   model: SupportedChatModel;
+  policy: ChatRoutingPolicy;
   call: GatewayCallOptions;
-  /** Present: the household funding ladder answers (`fundedChatAttempts`). */
-  funded?: Omit<FundedCall, "onRefusedAttempt">;
 }
 
 export function planStructuredRun<T = unknown>(
@@ -155,12 +158,18 @@ export function planStructuredRun<T = unknown>(
   // The entity id stays in the usage ledger, never a gateway label.
   if (ctx.entity) metadata.entityKind = ctx.entity.entityKind;
 
+  // Normal structured calls run the tier ladder; a model override runs direct
+  // unless funding is constrained, which pins the ladder to that model's route.
+  const policy: ChatRoutingPolicy =
+    spec.model === MODEL_FOR_TIER[spec.tier]
+      ? { mode: "tier", funding: ctx.funding }
+      : ctx.funding !== undefined
+        ? { mode: "pinned", funding: ctx.funding }
+        : { mode: "direct" };
+
   return {
     model: spec.model,
-    // A pinned comparison keeps its model even when funding is restricted.
-    ...(spec.model === MODEL_FOR_TIER[spec.tier]
-      ? { funded: { funding: ctx.funding } }
-      : ctx.funding && { funded: { funding: ctx.funding, pinned: true } }),
+    policy,
     call: {
       ...(spec.cache
         ? cachedCall({ metadata, force: ctx.force })
@@ -185,7 +194,8 @@ export interface StructuredRunPorts {
   callTarget: (
     model: SupportedChatModel,
     call: GatewayCallOptions,
-    funded?: FundedCall,
+    policy: ChatRoutingPolicy,
+    onRefusedAttempt?: ChatRefusedAttemptHandler,
   ) => PiCallTarget;
 }
 
@@ -645,7 +655,8 @@ async function placeStructuredCall<T>(args: {
   ports: StructuredRunPorts;
   model: SupportedChatModel;
   call: GatewayCallOptions;
-  funded?: FundedCall;
+  policy: ChatRoutingPolicy;
+  onRefusedAttempt?: ChatRefusedAttemptHandler;
   request: AiChatRequest;
   db?: Database;
   schema: z.ZodType<T>;
@@ -655,7 +666,12 @@ async function placeStructuredCall<T>(args: {
   onResponse: (message: AssistantMessage) => void;
 }): Promise<{ value: T; message: AssistantMessage }> {
   const { tool, optionalPaths } = respondToolFor(args.schema);
-  const target = args.ports.callTarget(args.model, args.call, args.funded);
+  const target = args.ports.callTarget(
+    args.model,
+    args.call,
+    args.policy,
+    args.onRefusedAttempt,
+  );
   const context: Context = {
     // Claude thinking models take tool_choice "auto" (a forced choice 400s),
     // so the instruction carries the requirement.
@@ -847,42 +863,46 @@ async function structuredFeature<T>(
       const answered = supportedChatModelSchema.safeParse(message?.model);
       return answered.success ? answered.data : plan.model;
     };
-    const funded: FundedCall | undefined = plan.funded && {
-      ...plan.funded,
-      onRefusedAttempt: async (refused, { local }) => {
-        const failure = responseFailure
-          ? describeResponseFailure(responseFailure)
-          : refused.errorMessage;
-        if (responseFailure) recoveredFailures.push(responseFailure);
-        responseFailure = undefined;
-        responseWire = undefined;
-        // Cubby refused it before any provider call: nothing to record.
-        if (callCtx.db && !local)
-          await recordFeatureUsage(
-            { ...spec, model: answeredBy(refused) },
-            callCtx,
-            {
-              ...messageUsage(refused, gateway),
-              transport,
-              durationMs: Math.round(performance.now() - startedAt),
-              status: "failed",
-              failure,
-              applicationCacheStatus: callCtx.applicationCacheStatus,
-            },
-          );
-        // The next attempt selects its own transport; a refusal before it
-        // does (paid admission) must not inherit this one's.
-        gateway = undefined;
-        transport = "unknown";
-        startedAt = performance.now();
-      },
-    };
+    const onRefusedAttempt: ChatRefusedAttemptHandler | undefined =
+      plan.policy.mode === "direct"
+        ? undefined
+        : async (refused, attemptOutcome) => {
+            const failure = responseFailure
+              ? describeResponseFailure(responseFailure)
+              : refused.errorMessage;
+            if (responseFailure) recoveredFailures.push(responseFailure);
+            responseFailure = undefined;
+            responseWire = undefined;
+            // Cubby refused it before any provider call: nothing to record.
+            if (callCtx.db)
+              await recordFeatureUsage(
+                { ...spec, model: attemptOutcome.model },
+                callCtx,
+                {
+                  ...messageUsage(refused, gateway),
+                  funding: attemptOutcome.funding,
+                  httpStatus: attemptOutcome.status,
+                  refusal: attemptOutcome.refusal,
+                  transport,
+                  durationMs: Math.round(performance.now() - startedAt),
+                  status: "failed",
+                  failure,
+                  applicationCacheStatus: callCtx.applicationCacheStatus,
+                },
+              );
+            // The next attempt selects its own transport; a refusal before it
+            // does (paid admission) must not inherit this one's.
+            gateway = undefined;
+            transport = "unknown";
+            startedAt = performance.now();
+          };
     try {
       const { value, message } = await placeStructuredCall({
         ports,
         model: plan.model,
         call,
-        funded,
+        policy: plan.policy,
+        onRefusedAttempt,
         request: callRequest,
         db: ctx.db,
         schema: spec.schema,
@@ -892,36 +912,40 @@ async function structuredFeature<T>(
           response = message;
         },
       });
+      const attemptOutcome = chatAttemptOutcome(message);
+      const answeredModel = attemptOutcome?.model ?? answeredBy(message);
       const usage = messageUsage(message, gateway);
       recordUsage(usage);
       if (callCtx.db) {
-        await recordFeatureUsage(
-          { ...spec, model: answeredBy(message) },
-          callCtx,
-          {
-            ...usage,
-            transport,
-            durationMs: Math.round(performance.now() - startedAt),
-            applicationCacheStatus: callCtx.applicationCacheStatus,
-          },
-        );
+        await recordFeatureUsage({ ...spec, model: answeredModel }, callCtx, {
+          ...usage,
+          funding: attemptOutcome?.funding,
+          httpStatus: attemptOutcome?.status,
+          refusal: attemptOutcome?.refusal,
+          transport,
+          durationMs: Math.round(performance.now() - startedAt),
+          applicationCacheStatus: callCtx.applicationCacheStatus,
+        });
       }
       ctx.onProduced?.({ raw: JSON.stringify(message), tier: spec.tier });
-      return { value, model: answeredBy(message) };
+      return { value, model: answeredModel };
     } catch (error) {
+      const attemptOutcome = response
+        ? chatAttemptOutcome(response)
+        : undefined;
       // A failed call is still a call on its transport — a connected ChatGPT
       // plan's failure stays `chatgpt` even when no response ever arrived —
       // and a response the forced tool call or schema rejected was still
       // billed, so its usage stays on the row.
-      if (
-        !(response && locallyRefusedFunding(response)) &&
-        (!isGatewayAdmissionWait(error) || response || gateway)
-      )
+      if (!isGatewayAdmissionWait(error) || response || gateway)
         await recordFeatureUsage(
-          { ...spec, model: answeredBy(response) },
+          { ...spec, model: attemptOutcome?.model ?? answeredBy(response) },
           callCtx,
           {
             transport,
+            funding: attemptOutcome?.funding,
+            httpStatus: attemptOutcome?.status ?? responseFailure?.status,
+            refusal: attemptOutcome?.refusal,
             durationMs: Math.round(performance.now() - startedAt),
             status: "failed",
             failure: responseFailure
@@ -936,14 +960,14 @@ async function structuredFeature<T>(
             applicationCacheStatus: callCtx.applicationCacheStatus,
           },
         );
-      const answered = answeredBy(response);
+      const answered = attemptOutcome?.model ?? answeredBy(response);
       const model = getChatModelConfig(answered);
       const failure = wrapAiGatewayError(
         error,
         {
           model: answered,
           provider: model.provider,
-          route: model.gatewayProvider,
+          route: attemptOutcome?.route ?? model.gatewayProvider,
           feature: spec.feature,
           operation: ctx.operation,
           gatewayLogId: gateway?.gatewayLogId,
@@ -953,12 +977,23 @@ async function structuredFeature<T>(
         responseFailure,
       );
       // ADR 0027: a paid rung with no balance or no key waits for the next
-      // window. Failing would release the Run's Emails to a pass that fails too.
-      if (
-        ctx.db &&
-        allowsFunding(ctx.funding, "paid") &&
-        paidFundingRefusal(failure.message)
-      )
+      // window. Authoritative attempt/wire verdicts prevent 500/401 quota prose
+      // or recovered earlier rungs from pausing the Run for funding.
+      const terminalPaidRefusal =
+        attemptOutcome !== undefined
+          ? attemptOutcome.refusal?.funding === "paid"
+            ? attemptOutcome.refusal
+            : null
+          : responseFailure !== undefined
+            ? classifyFundingRefusal({
+                funding: "paid",
+                status: responseFailure.status,
+                text: responseFailure.body,
+              })
+            : responseWire !== undefined
+              ? null
+              : paidFundingRefusal(getErrorMessage(error));
+      if (ctx.db && allowsFunding(ctx.funding, "paid") && terminalPaidRefusal)
         throw await stopForFunding(ctx.db, ctx.runId, failure.message);
       if (
         error instanceof z.ZodError ||

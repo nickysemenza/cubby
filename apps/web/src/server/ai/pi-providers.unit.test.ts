@@ -3,12 +3,13 @@ import { createModels, type Context } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { creditRefusedResponse } from "./gateway-request";
+import { creditRefusedResponse, paidRefusedResponse } from "./gateway-request";
 import {
+  chatAttemptOutcome,
+  type ChatAttemptOutcome,
+  type ChatRoutingPolicy,
   cubbyPiClassifierProviders,
   cubbyPiProviders,
-  exhaustedFunding,
-  fundedCubbyPiProviders,
   piTokenUsage,
 } from "./pi-providers";
 
@@ -21,7 +22,7 @@ const responsesBody = z.object({
 it("restarts a credit-refused generation on the subscription with its actual model", async () => {
   const attempts: string[] = [];
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (route, _unbilled, funding) => async () => {
       attempts.push(`${route}:${funding}`);
       if (funding === "openai_credit")
@@ -45,6 +46,7 @@ it("restarts a credit-refused generation on the subscription with its actual mod
         { headers: { "content-type": "text/event-stream" } },
       );
     },
+    { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6.1-sol");
@@ -68,7 +70,7 @@ it("advances past an OpenAI credit refusal that only carries the billing sentenc
   const message =
     "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.";
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (route, _unbilled, funding) => async () => {
       attempts.push(`${route}:${funding}`);
       if (funding === "openai_credit")
@@ -86,6 +88,7 @@ it("advances past an OpenAI credit refusal that only carries the billing sentenc
         );
       return openAiCompleted();
     },
+    { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6.1-sol");
@@ -109,7 +112,7 @@ it("advances past an OpenAI credit refusal that only carries the billing sentenc
 it("advances past a credit attempt the egress object refuses from its recorded refusal", async () => {
   const attempts: string[] = [];
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (route, _unbilled, funding) => async () => {
       attempts.push(`${route}:${funding}`);
       if (funding === "openai_credit")
@@ -131,6 +134,7 @@ it("advances past a credit attempt the egress object refuses from its recorded r
         { headers: { "content-type": "text/event-stream" } },
       );
     },
+    { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6.1-sol");
@@ -160,7 +164,7 @@ describe("a ladder that keeps the requested tier on every source", () => {
     const attempts: string[] = [];
     const local: boolean[] = [];
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (route, _unbilled, funding) => async (_input, init) => {
         const body = z
           .object({ model: z.string() })
@@ -181,8 +185,11 @@ describe("a ladder that keeps the requested tier on every source", () => {
           );
         return openAiCompleted();
       },
-      async (_message, attempt) => {
-        local.push(attempt.local);
+      {
+        policy: { mode: "tier" },
+        onRefusedAttempt: async (_message, attempt) => {
+          local.push(attempt.refusal?.local === true);
+        },
       },
     ))
       models.setProvider(provider);
@@ -205,25 +212,29 @@ describe("a ladder that keeps the requested tier on every source", () => {
   it.each([
     [
       "gpt-6-luna",
-      { funding: () => "included" as const, pinned: true },
+      { mode: "pinned", funding: () => "included" as const },
       ["openai:openai_credit:gpt-6-luna"],
     ],
     [
       "claude-sonnet-5-5",
-      { funding: "included", pinned: true },
+      { mode: "pinned", funding: "included" },
       ["anthropic:subscriber_credit:claude-sonnet-5-5"],
     ],
     [
       "gpt-6-luna",
-      { funding: "plan-and-paid" },
+      { mode: "tier", funding: "plan-and-paid" },
       ["openai:subscription:gpt-6-luna"],
     ],
-  ] as const)(
+  ] as const satisfies readonly [
+    string,
+    ChatRoutingPolicy,
+    readonly string[],
+  ][])(
     "routes %s within its funding policy %o",
     async (requested, policy, sent) => {
       const attempts: string[] = [];
       const models = createModels();
-      for (const provider of fundedCubbyPiProviders(
+      for (const provider of cubbyPiProviders(
         (route, _unbilled, funding) => async (_input, init) => {
           const body = z
             .object({ model: z.string() })
@@ -233,8 +244,7 @@ describe("a ladder that keeps the requested tier on every source", () => {
             ? anthropicStream(anthropicDone)
             : openAiCompleted();
         },
-        undefined,
-        policy,
+        { policy },
       ))
         models.setProvider(provider);
       const route = requested.startsWith("claude") ? "anthropic" : "openai";
@@ -268,7 +278,7 @@ it.each([
   async ({ route, modelId, fundingOrder }) => {
     const attempts: string[] = [];
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (target, _unbilled, funding) => async () => {
         attempts.push(`${target}:${funding}`);
         if (isCreditFunding(funding))
@@ -288,8 +298,7 @@ it.each([
           ? anthropicStream(anthropicDone)
           : openAiCompleted();
       },
-      undefined,
-      { pinned: true },
+      { policy: { mode: "pinned" } },
     ))
       models.setProvider(provider);
     const model = models.getModel(route, modelId);
@@ -298,7 +307,7 @@ it.each([
     expect(result.model).toBe(modelId);
     const reachesPaid = fundingOrder.includes("paid");
     expect(result.errorMessage === undefined).toBe(reachesPaid);
-    expect(exhaustedFunding(result)).toBe(!reachesPaid);
+    expect(chatAttemptOutcome(result)?.refusal != null).toBe(!reachesPaid);
     expect(attempts).toEqual(
       fundingOrder.map((funding) => `${route}:${funding}`),
     );
@@ -349,7 +358,7 @@ const anthropicDone = [
 it("records subscriber-credit cost separately and skips later funding on success", async () => {
   const attempts: string[] = [];
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (_route, _unbilled, funding) => async () => {
       attempts.push(String(funding));
       if (funding === "openai_credit")
@@ -359,6 +368,7 @@ it("records subscriber-credit cost separately and skips later funding on success
         );
       return anthropicStream(anthropicDone);
     },
+    { policy: { mode: "tier" } },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6.1-sol");
@@ -390,7 +400,7 @@ it.each([
   "answers %s with %s after the ChatGPT plan refuses",
   async (requested, gemini) => {
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (_route, _unbilled, funding) => async (input) => {
         if (funding === "openai_credit")
           return Response.json(
@@ -434,8 +444,7 @@ it.each([
           headers: { "content-type": "text/event-stream" },
         });
       },
-      undefined,
-      { singleToolCall: true },
+      { policy: { mode: "tier", singleToolCall: true } },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", requested);
@@ -461,7 +470,7 @@ it("discards a partial tool call before falling through both included funding ro
   const attempts: string[] = [];
   const refused: string[] = [];
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (_route, _unbilled, funding) => async () => {
       attempts.push(String(funding));
       if (funding === "openai_credit")
@@ -506,8 +515,11 @@ it("discards a partial tool call before falling through both included funding ro
       if (funding === "google_credit") return geminiDepleted();
       return openAiCompleted();
     },
-    async (message) => {
-      refused.push(message.model);
+    {
+      policy: { mode: "tier" },
+      onRefusedAttempt: async (message) => {
+        refused.push(message.model);
+      },
     },
   ))
     models.setProvider(provider);
@@ -540,7 +552,7 @@ it.each(["error", "response.failed", "named_error"])(
   async (type) => {
     const attempts: string[] = [];
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (_route, _unbilled, funding) => async () => {
         attempts.push(String(funding));
         if (funding === "openai_credit")
@@ -580,6 +592,7 @@ it.each(["error", "response.failed", "named_error"])(
         if (funding === "google_credit") return geminiDepleted();
         return openAiCompleted();
       },
+      { policy: { mode: "tier" } },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6.1-sol");
@@ -608,13 +621,12 @@ it.each([
   async ({ status, body }) => {
     const attempts: string[] = [];
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (_route, _unbilled, funding) => async () => {
         attempts.push(String(funding));
         return Response.json(body, { status });
       },
-      undefined,
-      { funding: "plan-and-paid" },
+      { policy: { mode: "tier", funding: "plan-and-paid" } },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6-luna");
@@ -646,7 +658,7 @@ it.each([
   async (paid, expected) => {
     const attempts: string[] = [];
     const models = createModels();
-    for (const provider of fundedCubbyPiProviders(
+    for (const provider of cubbyPiProviders(
       (_route, _unbilled, funding) => async () => {
         attempts.push(String(funding));
         if (funding === "openai_credit")
@@ -673,8 +685,7 @@ it.each([
         if (funding === "google_credit") return geminiDepleted();
         return openAiCompleted();
       },
-      undefined,
-      { funding: paid ? undefined : "included" },
+      { policy: { mode: "tier", funding: paid ? undefined : "included" } },
     ))
       models.setProvider(provider);
     const model = models.getModel("openai", "gpt-6-luna");
@@ -764,7 +775,7 @@ it("sends PDF user content and nested tool results as Anthropic documents", asyn
 it("relaxes a forced tool call to auto on the credit attempt", async () => {
   let body: unknown;
   const models = createModels();
-  for (const provider of fundedCubbyPiProviders(
+  for (const provider of cubbyPiProviders(
     (_route, _unbilled, funding) => async (_input, init) => {
       if (funding === "openai_credit")
         return Response.json(
@@ -774,8 +785,7 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
       body = JSON.parse(String(init?.body));
       return new Response("synthetic stop", { status: 401 });
     },
-    undefined,
-    { funding: "included" },
+    { policy: { mode: "tier", funding: "included" } },
   ))
     models.setProvider(provider);
   const model = models.getModel("openai", "gpt-6-luna");
@@ -1087,5 +1097,280 @@ describe("cubbyPiClassifierProviders", () => {
       ["workers-ai", "https://ai-gateway.invalid/workers-ai/run"],
       ["openai", "https://ai-gateway.invalid/openai/decisions"],
     ]);
+  });
+});
+
+describe("typed ChatAttemptOutcome and direct routing", () => {
+  it.each([
+    {
+      label: "HTTP 500 with credit quota prose",
+      status: 500,
+      body: JSON.stringify({
+        error: {
+          code: "credit_balance_exhausted",
+          message: "You have no credits remaining.",
+        },
+      }),
+    },
+    {
+      label: "HTTP 401 with plan quota prose",
+      status: 401,
+      body: JSON.stringify({
+        error: {
+          code: "subscription_sharing_usage_limit_exceeded",
+          message: "Usage limit reached",
+        },
+      }),
+    },
+  ])(
+    "records an explicit non-refusal outcome for $label without advancing or reclassifying SDK text",
+    async ({ status, body }) => {
+      const seen: string[] = [];
+      const models = createModels();
+      for (const provider of cubbyPiProviders(
+        (route, _unbilled, funding) => async () => {
+          seen.push(`${route}:${funding}`);
+          return new Response(body, {
+            status,
+            headers: { "content-type": "application/json" },
+          });
+        },
+        { policy: { mode: "tier" } },
+      ))
+        models.setProvider(provider);
+      const model = models.getModel("openai", "gpt-6-luna");
+      if (!model) throw new Error("Missing Luna");
+      const result = await models.completeSimple(model, syntheticContext);
+      expect(result.stopReason).toBe("error");
+      expect(seen).toEqual(["openai:openai_credit"]);
+      expect(chatAttemptOutcome(result)).toEqual({
+        route: "openai",
+        model: "gpt-6-luna",
+        funding: "openai_credit",
+        status,
+        refusal: null,
+      });
+      expect(chatAttemptOutcome(result)?.refusal != null).toBe(false);
+    },
+  );
+
+  it("never carries a recovered refusal onto the final turn outcome, even when a later rung fails non-funding", async () => {
+    const refusedOutcomes: ChatAttemptOutcome[] = [];
+    const models = createModels();
+    for (const provider of cubbyPiProviders(
+      (_route, _unbilled, funding) => async () => {
+        if (funding === "openai_credit")
+          return Response.json(
+            { error: { code: "credit_balance_exhausted" } },
+            { status: 429 },
+          );
+        return Response.json(
+          {
+            error: {
+              message: "Your credit balance is too low (upstream 500)",
+            },
+          },
+          { status: 500 },
+        );
+      },
+      {
+        policy: { mode: "tier" },
+        onRefusedAttempt: async (_msg, outcome) => {
+          refusedOutcomes.push(outcome);
+        },
+      },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel("openai", "gpt-6.1-sol");
+    if (!model) throw new Error("Missing Sol");
+    const result = await models.completeSimple(model, syntheticContext);
+    expect(refusedOutcomes).toMatchObject([
+      {
+        route: "openai",
+        model: "gpt-6.1-sol",
+        funding: "openai_credit",
+        status: 429,
+        refusal: { funding: "openai_credit", kind: "credit_exhausted" },
+      },
+    ]);
+    expect(chatAttemptOutcome(result)).toEqual({
+      route: "anthropic",
+      model: "claude-sonnet-5-5",
+      funding: "subscriber_credit",
+      status: 500,
+      refusal: null,
+    });
+    expect(chatAttemptOutcome(result)?.refusal != null).toBe(false);
+  });
+
+  it("distinguishes direct implicit plan, direct paid, direct credit-only, and local paid refusal", async () => {
+    for (const selectedTransport of ["chatgpt", "gateway"] as const) {
+      const models = createModels();
+      for (const provider of cubbyPiProviders(
+        (_route, markUnbilled, funding, onTransport) => async () => {
+          expect(funding).toBeUndefined();
+          onTransport?.(selectedTransport);
+          if (selectedTransport === "chatgpt") markUnbilled?.();
+          return openAiCompleted();
+        },
+        { policy: { mode: "direct" } },
+      ))
+        models.setProvider(provider);
+      const model = models.getModel("openai", "gpt-6.1-sol");
+      if (!model) throw new Error("Missing Sol");
+      const result = await models.complete(model, syntheticContext, {
+        maxRetries: 0,
+      });
+      expect(chatAttemptOutcome(result)).toEqual({
+        route: "openai",
+        model: "gpt-6.1-sol",
+        funding: selectedTransport === "chatgpt" ? "subscription" : "paid",
+        status: 200,
+        refusal: null,
+      });
+    }
+
+    const geminiModels = createModels();
+    for (const provider of cubbyPiProviders(
+      (_route, _unbilled, funding) => async () => {
+        expect(funding).toBe("google_credit");
+        const chunk = {
+          candidates: [
+            {
+              content: { role: "model", parts: [{ text: "ok" }] },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 50,
+            candidatesTokenCount: 5,
+            totalTokenCount: 55,
+          },
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+      { policy: { mode: "direct" } },
+    ))
+      geminiModels.setProvider(provider);
+    const gemini = geminiModels.getModel(
+      "google-ai-studio",
+      "gemini-4-hydrogen",
+    );
+    if (!gemini) throw new Error("Missing Hydrogen");
+    const geminiResult = await geminiModels.completeSimple(
+      gemini,
+      syntheticContext,
+    );
+    expect(chatAttemptOutcome(geminiResult)).toEqual({
+      route: "google-ai-studio",
+      model: "gemini-4-hydrogen",
+      funding: "google_credit",
+      status: 200,
+      refusal: null,
+    });
+    expect(piTokenUsage(geminiResult)).toMatchObject({
+      chargedCost: 0,
+      costEvidence: { billingReason: "subscriber_credit" },
+    });
+
+    const paidLocalModels = createModels();
+    for (const provider of cubbyPiProviders(
+      () => async () =>
+        paidRefusedResponse({
+          reason:
+            '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+        }),
+      { policy: { mode: "direct" } },
+    ))
+      paidLocalModels.setProvider(provider);
+    const paidModel = paidLocalModels.getModel("openai", "gpt-6-luna");
+    if (!paidModel) throw new Error("Missing Luna");
+    const paidRefused = await paidLocalModels.complete(
+      paidModel,
+      syntheticContext,
+      { maxRetries: 0 },
+    );
+    expect(chatAttemptOutcome(paidRefused)?.refusal?.local).toBe(true);
+    expect(chatAttemptOutcome(paidRefused)).toMatchObject({
+      route: "openai",
+      model: "gpt-6-luna",
+      funding: "paid",
+      status: 402,
+      refusal: {
+        funding: "paid",
+        kind: "gateway_balance_empty",
+        local: true,
+      },
+    });
+  });
+
+  it("uses SSE terminal fallback only when no wire error verdict was observed", async () => {
+    const observedModels = createModels();
+    for (const provider of cubbyPiProviders(
+      () => async () =>
+        new Response(
+          `data: ${JSON.stringify({
+            type: "response.failed",
+            response: {
+              error: {
+                code: "server_error",
+                message: "Internal fault quoting usage_limit_reached",
+              },
+            },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      { policy: { mode: "direct", funding: "openai_credit" } },
+    ))
+      observedModels.setProvider(provider);
+    const luna = observedModels.getModel("openai", "gpt-6-luna");
+    if (!luna) throw new Error("Missing Luna");
+    const nonRefusal = await observedModels.completeSimple(
+      luna,
+      syntheticContext,
+      { maxRetries: 0 },
+    );
+    expect(chatAttemptOutcome(nonRefusal)?.refusal).toBeNull();
+
+    const lateModels = createModels();
+    for (const provider of cubbyPiProviders(
+      () => async () =>
+        anthropicStream([
+          anthropicStart,
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "x".repeat(70_000) },
+          },
+          {
+            type: "error",
+            error: {
+              type: "rate_limit_error",
+              message: "enforced_spend_limit_reached",
+            },
+          },
+        ]),
+      { policy: { mode: "direct", funding: "subscriber_credit" } },
+    ))
+      lateModels.setProvider(provider);
+    const sonnet = lateModels.getModel("anthropic", "claude-sonnet-5-5");
+    if (!sonnet) throw new Error("Missing Sonnet");
+    const lateRefusal = await lateModels.completeSimple(
+      sonnet,
+      syntheticContext,
+      { maxRetries: 0 },
+    );
+    expect(chatAttemptOutcome(lateRefusal)?.refusal).toMatchObject({
+      funding: "subscriber_credit",
+      kind: "credit_exhausted",
+      local: false,
+    });
   });
 });

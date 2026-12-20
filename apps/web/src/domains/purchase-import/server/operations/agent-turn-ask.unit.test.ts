@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vite-plus/test";
 
 import * as directAnswer from "~/server/ai/direct-answer";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db/database";
+import { createDatabase } from "~/server/db/database-runtime";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import { withIsolateActivity } from "~/server/observability/isolate-activity";
 
 import { runAgentTurn } from "./agent-turn-ask";
@@ -65,3 +68,94 @@ it("replays a stored answer without sending again or logging model content", asy
     sink.mockRestore();
   }
 });
+
+it.each([400, 402, 403, 429])(
+  "returns an unstored HTTP %s refusal directly to the ladder without querying Run state",
+  async (status) => {
+    const runId = crypto.randomUUID();
+    const throwingDb = createDatabase(() => {
+      throw new Error("Failed turn must not query Run state");
+    });
+    const directAnswerSpy = vi
+      .spyOn(directAnswer, "withDirectAnswer")
+      .mockImplementationOnce(async (_db, spec, input, options) => {
+        const outcome = await (
+          await import("~/server/ai/produce-ledger")
+        ).runProduce(() =>
+          spec.produce(spec.input.parse(input), {
+            runId: options?.runId ?? null,
+            attributedRunId: options?.runId ?? null,
+          }),
+        );
+        if (outcome.status === "failed") throw outcome.error;
+        return spec.output.parse(outcome.value.output);
+      });
+    try {
+      const response = await runAgentTurn(
+        throwingDb,
+        { runId, generation: "gen-1", request: { body: "{}" } },
+        async () =>
+          new Response('{"error":{"code":"credit_balance_exhausted"}}', {
+            status,
+            headers: { "x-refusal": "preserved" },
+          }),
+        async () => {},
+      );
+      expect(response.status).toBe(status);
+      expect(response.headers.get("x-refusal")).toBe("preserved");
+      expect(await response.text()).toBe(
+        '{"error":{"code":"credit_balance_exhausted"}}',
+      );
+    } finally {
+      directAnswerSpy.mockRestore();
+    }
+  },
+);
+
+it.each(["provider_capacity", "rate_limit"] as const)(
+  "preserves a transport's declared %s wait across a wrapped 502 response",
+  async (reason) => {
+    const runId = crypto.randomUUID();
+    const until = new Date(Date.now() + 30_000);
+    const directAnswerSpy = vi
+      .spyOn(directAnswer, "withDirectAnswer")
+      .mockImplementationOnce(async (_db, spec, input, options) => {
+        const outcome = await (
+          await import("~/server/ai/produce-ledger")
+        ).runProduce(() =>
+          spec.produce(spec.input.parse(input), {
+            runId: options?.runId ?? null,
+            attributedRunId: options?.runId ?? null,
+          }),
+        );
+        if (outcome.status === "failed") throw outcome.error;
+        return spec.output.parse(outcome.value.output);
+      });
+    try {
+      await expect(
+        runAgentTurn(
+          {} as Database,
+          { runId, generation: "gen-1", request: { body: "{}" } },
+          async () => {
+            refusedBeforeSending(
+              new Error("admission wait"),
+              new WorkDeferredError("wait", until, reason),
+            );
+            return Response.json(
+              { error: { type: "cubby_transport_failed", message: "wait" } },
+              { status: 502 },
+            );
+          },
+          async () => {},
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof WorkDeferredError &&
+          error.reason === reason &&
+          error.until.getTime() === until.getTime(),
+      );
+    } finally {
+      directAnswerSpy.mockRestore();
+    }
+  },
+);

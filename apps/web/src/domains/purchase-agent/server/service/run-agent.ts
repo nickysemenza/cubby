@@ -25,7 +25,6 @@ import {
   type RunProgressStamp,
 } from "@cubby/schemas/run-fields";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { creditFundingFor } from "@cubby/schemas/values/ai/funding";
 import {
   QUALITY_MODEL,
   STANDARD_MODEL,
@@ -61,14 +60,10 @@ import { piTracing, type PiTracing } from "agents/observability/pi";
 import { z } from "zod";
 
 import { sleep } from "~/lib/retry";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "~/server/ai/funding-refusal";
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
 import {
-  exhaustedFunding,
-  locallyRefusedFunding,
+  chatAttemptOutcome,
+  type ChatRoutingPolicy,
   piTokenUsage,
   type FundedStreamOptions,
 } from "~/server/ai/pi-providers";
@@ -284,6 +279,10 @@ export class PurchaseImportRunAgent
   private requestOutcomeUnknown = false;
   private requestGeneration: string | undefined;
   private requestStartedAt = 0;
+  private activeOperation:
+    | "agent.generation"
+    | "agent.escalation"
+    | "agent.web_research" = "agent.generation";
   /** What carried the current model request; the coordinator runs one at a time. */
   private requestTransport: AiUsageTransport = "unknown";
   /** The current request's last gateway response, for its usage row. */
@@ -538,7 +537,15 @@ export class PurchaseImportRunAgent
     const models = createModels();
     this.piModels = models;
     const identity = this.identity();
+    const dynamicFunding = () =>
+      this.readState(STATE_KEYS.includedOnly) === "1" ? "included" : undefined;
+    const policy: ChatRoutingPolicy = this.agentEnv.fixedModel
+      ? { mode: "direct" }
+      : this.agentEnv.coordinatorModels !== undefined
+        ? { mode: "pinned", funding: dynamicFunding }
+        : { mode: "tier", funding: dynamicFunding };
     for (const provider of cubbyAgentProviders({
+      policy,
       modelTurn: (request, send, signal) => {
         if (!this.requestGeneration)
           throw new Error("Model request has no durable submission generation");
@@ -552,22 +559,18 @@ export class PurchaseImportRunAgent
           signal,
         );
       },
-      fundingFallback: true,
-      // Providers can be installed before dispatch or restored after eviction.
-      allowPaid: () => this.readState(STATE_KEYS.includedOnly) !== "1",
-      fixedModel: this.agentEnv.fixedModel,
-      // A harness override measures its named models, never tier substitutes.
-      pinnedModel: this.agentEnv.coordinatorModels !== undefined,
       // Every Run of a purpose sends the same instructions and tools first, so
       // a shared key lets a new Run read that prefix instead of writing it.
       cacheKey: () => {
         const purpose = this.identity()?.purpose;
         return purpose ? `cubby-coordinator:${purpose}` : undefined;
       },
-      onFundingRefusal: async (message, { local }) => {
-        // The usage row records the refusal text in `failure`; Cubby's own
-        // refusal made no provider call and records nothing.
-        if (!local) await this.afterResponse(message);
+      onFundingRefusal: async (message) => {
+        // A recovered ladder attempt is not the turn's terminal outcome and
+        // must never mark the submission funding-paused or overwrite lastFailure.
+        await this.recorder.settled();
+        this.recorder.take(CONTEXT_SCOPE);
+        await this.recordUsage(message, this.activeOperation);
         // The next rung is a new attempt: its usage row must not inherit this
         // rung's transport, start time or gateway log.
         this.requestStartedAt = Date.now();
@@ -1340,19 +1343,12 @@ export class PurchaseImportRunAgent
   ) {
     // Durable and bound to one submission, unlike the usage row below, which may
     // not be written: a later attempt must not inherit this turn's funding stop.
-    const errorText = message.errorMessage ?? "";
-    const credit = creditFundingFor(message.provider);
-    // A funding refusal that survives the ladder parks the Run.
+    const outcome = chatAttemptOutcome(message);
+    // A funding refusal that survives the ladder parks the Run; authoritative
+    // wire verdicts prevent reclassifying 500/401 quota prose.
     this.writeState(
       STATE_KEYS.fundingUnavailable,
-      message.stopReason === "error" &&
-        (exhaustedFunding(message) ||
-          paidFundingRefusal(errorText) !== null ||
-          (credit &&
-            classifyFundingRefusal({
-              text: errorText,
-              funding: credit,
-            }) !== null))
+      message.stopReason === "error" && outcome?.refusal != null
         ? (this.readState(STATE_KEYS.latestSubmission) ?? "")
         : "",
     );
@@ -1379,7 +1375,7 @@ export class PurchaseImportRunAgent
     message: AssistantMessage,
     operation: "agent.generation" | "agent.escalation" | "agent.web_research",
   ) {
-    if (locallyRefusedFunding(message)) return;
+    if (chatAttemptOutcome(message)?.refusal?.local) return;
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
     try {
       await this.services().recordAgentUsage({
@@ -1560,24 +1556,31 @@ export class PurchaseImportRunAgent
     this.requestStartedAt = Date.now();
     this.requestTransport = "unknown";
     this.requestGateway = undefined;
-    const message = await this.piModels!.completeSimple(
-      resolved,
-      {
-        systemPrompt: ESCALATION_QUESTION_PROMPT,
-        messages: [
-          {
-            role: "user",
-            timestamp: Date.now(),
-            content: [
-              `Email:\n${evidence ?? "(The compact Email text is incomplete or has attachments; rely on the facts.)"}`,
-              `Facts the agent established:\n${request.facts ?? "(none)"}`,
-              `Question (${request.category}): ${request.question}`,
-            ].join("\n\n"),
-          },
-        ],
-      },
-      { reasoning: "medium" },
-    );
+    const previousOperation = this.activeOperation;
+    this.activeOperation = "agent.escalation";
+    let message: AssistantMessage;
+    try {
+      message = await this.piModels!.completeSimple(
+        resolved,
+        {
+          systemPrompt: ESCALATION_QUESTION_PROMPT,
+          messages: [
+            {
+              role: "user",
+              timestamp: Date.now(),
+              content: [
+                `Email:\n${evidence ?? "(The compact Email text is incomplete or has attachments; rely on the facts.)"}`,
+                `Facts the agent established:\n${request.facts ?? "(none)"}`,
+                `Question (${request.category}): ${request.question}`,
+              ].join("\n\n"),
+            },
+          ],
+        },
+        { reasoning: "medium" },
+      );
+    } finally {
+      this.activeOperation = previousOperation;
+    }
     // The question's context breakdown is not a coordinator turn's.
     await this.recorder.settled();
     this.recorder.take(CONTEXT_SCOPE);
@@ -1620,27 +1623,34 @@ export class PurchaseImportRunAgent
       requiresHostedSearch: true,
       onPayload: (payload, model) => withHostedWebSearch(payload, model.api),
     } satisfies FundedStreamOptions & { reasoning: "low" };
-    const message = await this.piModels!.completeSimple(
-      resolved,
-      {
-        systemPrompt: prompt,
-        messages: [
-          {
-            role: "user",
-            timestamp: Date.now(),
-            content: question,
-          },
-        ],
-      },
-      searchOptions,
-    );
+    const previousOperation = this.activeOperation;
+    this.activeOperation = "agent.web_research";
+    let message: AssistantMessage;
+    try {
+      message = await this.piModels!.completeSimple(
+        resolved,
+        {
+          systemPrompt: prompt,
+          messages: [
+            {
+              role: "user",
+              timestamp: Date.now(),
+              content: question,
+            },
+          ],
+        },
+        searchOptions,
+      );
+    } finally {
+      this.activeOperation = previousOperation;
+    }
     await this.recorder.settled();
     this.recorder.take(CONTEXT_SCOPE);
     await this.recordUsage(message, "agent.web_research");
     if (message.stopReason === "error")
       return {
         refused: message.errorMessage || "model error without text",
-        fundingRefused: exhaustedFunding(message),
+        fundingRefused: chatAttemptOutcome(message)?.refusal != null,
       };
     const text = message.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))

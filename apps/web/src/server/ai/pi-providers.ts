@@ -55,7 +55,7 @@ import { z } from "zod";
 
 import {
   classifyFundingRefusal,
-  type FundingFailure,
+  readFundingErrorBody,
   type FundingRefusal,
 } from "./funding-refusal";
 import {
@@ -64,8 +64,11 @@ import {
   gatewayResponseInfo,
   type InferenceFunding,
   isCreditFunding,
+  LOCAL_FUNDING_REFUSAL_HEADER,
   observeStreamFailure,
 } from "./gateway-request";
+
+type ChatTransportKind = "gateway" | "chatgpt";
 
 /**
  * Cubby's chat models as pi-ai providers, one per AI Gateway route. Both the
@@ -78,6 +81,8 @@ export type GatewayFetchFor = (
   /** Marks the call unbilled: a ChatGPT plan response pi-ai must not price. */
   onUnbilledResponse?: () => void,
   funding?: InferenceFunding,
+  /** Reports which transport selected itself for this fetch attempt. */
+  onTransport?: (transport: ChatTransportKind) => void,
 ) => typeof fetch;
 
 export type ClassifierGatewayFetchFor = (
@@ -85,6 +90,57 @@ export type ClassifierGatewayFetchFor = (
   /** Marks the call unbilled: e.g. a gateway cache HIT pi-ai must not price. */
   onUnbilledResponse?: () => void,
 ) => typeof fetch;
+
+type DynamicFundingPolicy =
+  | FundingPolicy
+  | undefined
+  | (() => FundingPolicy | undefined);
+
+/** Explicit discriminated policy governing chat model selection and funding. */
+export type ChatRoutingPolicy =
+  | {
+      mode: "direct";
+      /** Explicit direct funding; omitted selects implicit plan/paid or route credit. */
+      funding?: InferenceFunding;
+    }
+  | {
+      mode: "pinned";
+      /** Allowed funding sources, evaluated once per generation when dynamic. */
+      funding?: DynamicFundingPolicy;
+      /** Truncate parallel tool calls on serial-tool protocols (Gemini) to the first call. */
+      singleToolCall?: boolean;
+    }
+  | {
+      mode: "tier";
+      /** Allowed funding sources, evaluated once per generation when dynamic. */
+      funding?: DynamicFundingPolicy;
+      /** Truncate parallel tool calls on serial-tool protocols (Gemini) to the first call. */
+      singleToolCall?: boolean;
+    };
+
+/** Authoritative outcome recorded for one chat model attempt. */
+export interface ChatAttemptOutcome {
+  route: ChatGatewayProvider;
+  model: SupportedChatModel;
+  funding: InferenceFunding | null;
+  status: number | null;
+  /**
+   * Authoritative funding refusal verdict, or null when the attempt succeeded
+   * or failed for any non-funding reason (preventing downstream SDK text
+   * reclassification of 500/401 responses that contain quota prose).
+   */
+  refusal: FundingRefusal | null;
+}
+
+export type ChatRefusedAttemptHandler = (
+  message: AssistantMessage,
+  outcome: ChatAttemptOutcome,
+) => Promise<void>;
+
+interface CubbyChatProviderOptions {
+  policy?: ChatRoutingPolicy;
+  onRefusedAttempt?: ChatRefusedAttemptHandler;
+}
 
 /** Providers SDKs refuse to run without some key; the shims strip it. */
 function gatewayAuth(route: ChatGatewayProvider | DecisionGatewayProvider) {
@@ -99,10 +155,35 @@ function gatewayAuth(route: ChatGatewayProvider | DecisionGatewayProvider) {
   };
 }
 
-const comparisonCosts = new WeakMap<object, number>();
-/** Answers OpenAI served at the flex tier, which pi priced at its rates. */
-const flexMessages = new WeakSet<object>();
-const comparisonEvidence = new WeakMap<object, AiCostEvidence["standard"]>();
+interface MessageAccounting {
+  standardEvidence?: AiCostEvidence["standard"];
+  comparisonCost?: number;
+  flex?: boolean;
+  attempt?: ChatAttemptOutcome;
+}
+
+/** Single merged accounting & attempt-outcome side table per message/result object. */
+const messageAccounting = new WeakMap<object, MessageAccounting>();
+
+function accountingEntry(target: object): MessageAccounting {
+  let entry = messageAccounting.get(target);
+  if (!entry) {
+    entry = {};
+    messageAccounting.set(target, entry);
+  }
+  return entry;
+}
+
+function recordAttemptOutcome(
+  target: object,
+  outcome: ChatAttemptOutcome,
+): void {
+  accountingEntry(target).attempt = outcome;
+}
+
+export const chatAttemptOutcome = (
+  message: object,
+): ChatAttemptOutcome | undefined => messageAccounting.get(message)?.attempt;
 
 function costRatesFor(cost: Model<Api>["cost"], prompt: number) {
   return (
@@ -149,11 +230,16 @@ function recordUsageEvidence(
   model: { provider: string; id: string; cost: Model<Api>["cost"] },
   usage: AssistantMessage["usage"],
   capturedAt: string,
-  { unbilled, tier = 1 }: { unbilled: boolean; tier?: number },
+  {
+    unbilled,
+    tier = 1,
+    flex = false,
+  }: { unbilled: boolean; tier?: number; flex?: boolean },
 ) {
+  const entry = accountingEntry(target);
   const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
   const rates = costRatesFor(model.cost, prompt);
-  comparisonEvidence.set(target, {
+  entry.standardEvidence = {
     source: "estimate",
     pricingSource: "pi_sdk",
     pricingSnapshot: {
@@ -167,10 +253,11 @@ function recordUsageEvidence(
         cache_write: rates.cacheWrite * tier,
       },
     },
-  });
+  };
+  if (flex) entry.flex = true;
   if (unbilled) {
-    if (usage.cost.total !== 0 || !comparisonCosts.has(target))
-      comparisonCosts.set(target, usage.cost.total);
+    if (usage.cost.total !== 0 || entry.comparisonCost === undefined)
+      entry.comparisonCost = usage.cost.total;
     usage.cost = { ...ZERO_COST };
   }
 }
@@ -181,94 +268,10 @@ export type StructuredChatOptions = ProviderStreamOptions & {
   structured: { toolName: string; effort?: OpenAiEffort };
 };
 
-function throughFetch(
-  streams: ProviderStreams,
-  fetchForCall: (onUnbilledResponse: () => void) => typeof fetch,
-  structuredOptions: (
-    options: StructuredChatOptions["structured"],
-  ) => ProviderStreamOptions,
-): ProviderStreams {
-  const run = (
-    start: (fetchFn: typeof fetch) => AssistantMessageEventStream,
-    model: Model<Api>,
-  ) => {
-    const capturedAt = new Date().toISOString();
-    const { fetch, isUnbilled } = observeUnbilledFetch(fetchForCall);
-    const source = start(fetch);
-    const output = createAssistantMessageEventStream();
-    const normalize = (message: AssistantMessage) => {
-      // Agent turns cannot execute partial tool calls. Rust extraction bypasses
-      // pi-ai and retains incomplete roots for its own truncation recovery.
-      if (message.rawStopReason?.split(".", 1)[0] === "incomplete") {
-        message.stopReason = "error";
-        message.errorMessage ??= `Response incomplete: ${message.rawStopReason}`;
-      }
-      const prompt =
-        message.usage.input +
-        message.usage.cacheRead +
-        message.usage.cacheWrite;
-      const rates = costRatesFor(model.cost, prompt);
-      // pi prices a flex answer at the published flex rates; the message
-      // carries no tier, so the halved cost is the evidence of it.
-      const full =
-        (message.usage.input * rates.input +
-          message.usage.output * rates.output +
-          message.usage.cacheRead * rates.cacheRead +
-          message.usage.cacheWrite * rates.cacheWrite) /
-        1_000_000;
-      const flex =
-        full > 0 &&
-        Math.abs(message.usage.cost.total - full * FLEX_RATE_MULTIPLIER) <=
-          full * 1e-6;
-      if (flex) flexMessages.add(message);
-      recordUsageEvidence(message, model, message.usage, capturedAt, {
-        unbilled: isUnbilled(),
-        tier: flex ? FLEX_RATE_MULTIPLIER : 1,
-      });
-    };
-    // pi-ai's event stream resolves generation failures as terminal error
-    // events; its iterator and result promise do not reject.
-    void (async () => {
-      for await (const event of source) {
-        const message =
-          event.type === "done"
-            ? event.message
-            : event.type === "error"
-              ? event.error
-              : event.partial;
-        normalize(message);
-        if (event.type === "done" && message.stopReason === "error")
-          output.push({ type: "error", reason: "error", error: message });
-        else output.push(event);
-      }
-      const result = await source.result();
-      normalize(result);
-      output.end(result);
-    })();
-    return output;
+export type FundedStreamOptions = StreamOptions &
+  Partial<Pick<StructuredChatOptions, "structured">> & {
+    requiresHostedSearch?: true;
   };
-  return {
-    stream: (
-      model,
-      context,
-      options?: StreamOptions &
-        Partial<Pick<StructuredChatOptions, "structured">>,
-    ) => {
-      const { structured, ...common } = options ?? {};
-      const selected = structured && structuredOptions(structured);
-      return run(
-        (fetch) =>
-          streams.stream(model, context, { ...common, ...selected, fetch }),
-        model,
-      );
-    },
-    streamSimple: (model, context, options) =>
-      run(
-        (fetch) => streams.streamSimple(model, context, { ...options, fetch }),
-        model,
-      ),
-  };
-}
 
 const PDF_DATA_URL = "data:application/pdf;base64,";
 
@@ -466,19 +469,21 @@ export function cubbyPiClassifierProviders(
   ];
 }
 
+interface ChatAdapterConfig {
+  catalog: () => Provider;
+  streams: () => ProviderStreams;
+  structuredOptions: (
+    options: StructuredChatOptions["structured"],
+  ) => ProviderStreamOptions;
+  path?: string;
+  hostedSearch?: false;
+  serialToolCalls?: boolean;
+  prepareFetch?: (fetch: typeof globalThis.fetch) => typeof globalThis.fetch;
+}
+
 const chatAdapters: Record<
   ReturnType<typeof getChatProvider>["protocol"],
-  {
-    catalog: () => Provider;
-    streams: () => ProviderStreams;
-    structuredOptions: (
-      options: StructuredChatOptions["structured"],
-    ) => ProviderStreamOptions;
-    path?: string;
-    hostedSearch?: false;
-    serialToolCalls?: boolean;
-    prepareFetch?: (fetch: typeof globalThis.fetch) => typeof globalThis.fetch;
-  }
+  ChatAdapterConfig
 > = {
   responses: {
     catalog: openaiProvider,
@@ -521,37 +526,63 @@ const chatAdapters: Record<
   },
 };
 
-function cubbyPiProvider(
-  route: ChatGatewayProvider,
-  fetchFor: GatewayFetchFor,
-): Provider {
-  const provider = getChatProvider(route);
-  const adapter = chatAdapters[provider.protocol];
-  const funding = provider.paidEndpoint ? undefined : creditFundingFor(route);
-  if (!provider.paidEndpoint && !funding)
-    throw new Error(`No funding source registered for ${route}`);
-  return createProvider({
-    id: route,
-    name: `${provider.name} through Cubby AI Gateway`,
-    auth: gatewayAuth(route),
-    models: catalogModels(
-      adapter.catalog(),
-      chatModelIds(route),
-      gatewayBaseURL(route) + (adapter.path ?? ""),
-    ).map((model) => ({ ...model, provider: route })),
-    api: throughFetch(
-      adapter.streams(),
-      (unbilled) => {
-        const fetch = fetchFor(route, unbilled, funding);
-        return adapter.prepareFetch?.(fetch) ?? fetch;
-      },
-      adapter.structuredOptions,
-    ),
-  });
+interface RouteCatalog {
+  route: ChatGatewayProvider;
+  declaration: ReturnType<typeof getChatProvider>;
+  adapter: ChatAdapterConfig;
+  defaultFunding: InferenceFunding | undefined;
+  streams: ProviderStreams;
+  models: Model<Api>[];
+  modelById: Map<string, Model<Api>>;
 }
 
-export function cubbyPiProviders(fetchFor: GatewayFetchFor): Provider[] {
-  return CHAT_PROVIDER_IDS.map((route) => cubbyPiProvider(route, fetchFor));
+function buildRouteCatalog(route: ChatGatewayProvider): RouteCatalog {
+  const declaration = getChatProvider(route);
+  const adapter = chatAdapters[declaration.protocol];
+  const defaultFunding = declaration.paidEndpoint
+    ? undefined
+    : creditFundingFor(route);
+  if (!declaration.paidEndpoint && !defaultFunding)
+    throw new Error(`No funding source registered for ${route}`);
+  const models = catalogModels(
+    adapter.catalog(),
+    chatModelIds(route),
+    gatewayBaseURL(route) + (adapter.path ?? ""),
+  ).map((model) => ({ ...model, provider: route }));
+  return {
+    route,
+    declaration,
+    adapter,
+    defaultFunding,
+    streams: adapter.streams(),
+    models,
+    modelById: new Map(models.map((model) => [model.id, model])),
+  };
+}
+
+function directFundingForRoute(
+  routeBase: RouteCatalog,
+  explicitFunding: InferenceFunding | undefined,
+): InferenceFunding | undefined {
+  if (explicitFunding === undefined) return routeBase.defaultFunding;
+  if (explicitFunding === "subscription") {
+    if (routeBase.route !== "openai")
+      throw new Error(
+        `Subscription funding is not supported on ${routeBase.route}`,
+      );
+    return explicitFunding;
+  }
+  if (explicitFunding === "paid") {
+    if (!routeBase.declaration.paidEndpoint)
+      throw new Error(`Paid funding is not supported on ${routeBase.route}`);
+    return explicitFunding;
+  }
+  const routeCredit = creditFundingFor(routeBase.route);
+  if (routeCredit !== explicitFunding)
+    throw new Error(
+      `Funding ${explicitFunding} is not supported on ${routeBase.route}`,
+    );
+  return explicitFunding;
 }
 
 /**
@@ -586,196 +617,371 @@ function fundedChatAttempts(requested: SupportedChatModel, tier?: ChatTier) {
   });
 }
 
-/** Why a funding attempt ended without an answer. */
-export interface RefusedAttempt {
-  /**
-   * Cubby refused it before any provider call (a recorded credit refusal or a
-   * spent window budget), so it is not a call to record.
-   */
-  local: boolean;
-}
+type AttemptWireVerdict =
+  | { kind: "http"; status: number; text: string; local: boolean }
+  | { kind: "sse"; status: number; text: string }
+  | { kind: "transport"; status: null }
+  | { kind: "ok"; status: number };
 
-/**
- * Funding retries restart one generation from its input transcript. Hold every
- * event until that attempt settles, so a refused partial tool call never runs.
- * Completed prior turns and their writes remain in pi's durable transcript.
- * The requested model names the tier (`chatTierOf`), unless `pinned` keeps
- * that exact model.
- */
-export type FundedStreamOptions = StreamOptions & {
-  requiresHostedSearch?: true;
-};
-
-export function fundedCubbyPiProviders(
-  fetchFor: GatewayFetchFor,
-  onRefusedAttempt?: (
-    message: AssistantMessage,
-    attempt: RefusedAttempt,
-  ) => Promise<void>,
-  policy: {
-    funding?: FundingPolicy | (() => FundingPolicy | undefined);
-    pinned?: boolean;
-    singleToolCall?: boolean;
-  } = {},
-): Provider[] {
-  const base = cubbyPiProviders(fetchFor);
-  return base.map((provider): Provider => {
-    const run = (
-      model: Model<Api>,
-      context: Parameters<Provider["streamSimple"]>[1],
-      options: FundedStreamOptions | undefined,
-      simple: boolean,
-    ) => {
-      const output = createAssistantMessageEventStream();
-      void (async () => {
-        const requested = supportedChatModelSchema.parse(model.id);
-        const tier = chatTierOf(requested);
-        if (!tier && !policy.pinned)
-          throw new Error(`${requested} names no chat tier`);
-        const selectedFunding =
-          typeof policy.funding === "function"
-            ? policy.funding()
-            : policy.funding;
-        const attempts = fundedChatAttempts(
-          requested,
-          policy.pinned ? undefined : tier,
-        ).filter(
-          ({ funding, provider }) =>
-            allowsFunding(selectedFunding, funding) &&
-            (!options?.requiresHostedSearch ||
-              chatAdapters[getChatProvider(provider).protocol].hostedSearch !==
-                false),
-        );
-        if (!attempts.length)
-          throw new Error(`No eligible funding source for ${requested}`);
-        for (const [index, attempt] of attempts.entries()) {
-          let wireFailure: Omit<FundingFailure, "funding"> | undefined;
-          const route = attempt.provider;
-          const selected = cubbyPiProvider(route, (provider, unbilled) => {
-            const fetch = fetchFor(provider, unbilled, attempt.funding);
-            return async (input, init) => {
-              const response = await fetch(input, init);
-              if (!response.ok) {
-                wireFailure = {
-                  status: response.status,
-                  text: await response.clone().text(),
-                };
-                return response;
-              }
-              if (isCreditFunding(attempt.funding)) unbilled?.();
-              if (attempt.funding !== "subscription") return response;
-              // Pi can lose the error code from a named plan SSE event.
-              return observeStreamFailure(response, ({ body }) => {
-                wireFailure = { text: body };
-              });
-            };
-          });
-          const target = selected
-            .getModels()
-            .find((candidate) => candidate.id === attempt.model);
-          if (!target) throw new Error(`Missing funded model ${attempt.model}`);
-          const stream = (simple ? selected.streamSimple : selected.stream)(
-            target,
-            context,
-            { ...options, maxRetries: 0 },
-          );
-          const events: AssistantMessageEvent[] = [];
-          for await (const event of stream) events.push(event);
-          const result = await stream.result();
-          const failed = result.stopReason === "error";
-          // An HTTP error's status is authoritative. Only use the SDK's error
-          // text when the transport did not observe a wire error.
-          const refusal =
-            failed &&
-            classifyFundingRefusal({
-              funding: attempt.funding,
-              ...(wireFailure ?? { text: result.errorMessage ?? "" }),
-            });
-          if (isCreditFunding(attempt.funding)) creditMessages.add(result);
-          if (
-            refusal &&
-            !options?.signal?.aborted &&
-            index < attempts.length - 1
-          ) {
-            await onRefusedAttempt?.(result, { local: refusal.local });
-            continue;
-          }
-          if (refusal) exhaustedMessages.set(result, refusal);
-          // Gemini may emit parallel calls. The coordinator needs a new turn
-          // after its first call so a terminating tool can park immediately.
-          let end = Infinity;
-          if (
-            !failed &&
-            chatAdapters[getChatProvider(route).protocol].serialToolCalls &&
-            policy.singleToolCall
-          ) {
-            const first = result.content.findIndex(
-              (part) => part.type === "toolCall",
-            );
-            const second = result.content.findIndex(
-              (part, index) => index > first && part.type === "toolCall",
-            );
-            if (second !== -1) {
-              end = second;
-              result.content.length = end;
-            }
-          }
-          for (const event of events) {
-            if ("contentIndex" in event && event.contentIndex >= end) continue;
-            output.push(event);
-          }
-          output.end(result);
-          return;
-        }
-      })().catch((error: unknown) => {
-        // Dispatch errors occur before a provider's own terminal event exists.
-        const message: AssistantMessage = {
-          role: "assistant",
-          content: [],
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          timestamp: Date.now(),
-          stopReason: "error",
-          errorMessage: error instanceof Error ? error.message : String(error),
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              total: 0,
-            },
-          },
-        };
-        output.push({ type: "error", reason: "error", error: message });
-        output.end(message);
-      });
-      return output;
-    };
-    return {
-      ...provider,
-      stream: (model, context, options) => run(model, context, options, false),
-      streamSimple: (model, context, options) =>
-        run(model, context, options, true),
-    };
+function normalizeAssistantMessage(
+  message: AssistantMessage,
+  model: Model<Api>,
+  capturedAt: string,
+  unbilled: boolean,
+): void {
+  // Agent turns cannot execute partial tool calls. Rust extraction bypasses
+  // pi-ai and retains incomplete roots for its own truncation recovery.
+  if (message.rawStopReason?.split(".", 1)[0] === "incomplete") {
+    message.stopReason = "error";
+    message.errorMessage ??= `Response incomplete: ${message.rawStopReason}`;
+  }
+  const prompt =
+    message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
+  const rates = costRatesFor(model.cost, prompt);
+  // pi prices a flex answer at the published flex rates; the message
+  // carries no tier, so the halved cost is the evidence of it.
+  const full =
+    (message.usage.input * rates.input +
+      message.usage.output * rates.output +
+      message.usage.cacheRead * rates.cacheRead +
+      message.usage.cacheWrite * rates.cacheWrite) /
+    1_000_000;
+  const flex =
+    full > 0 &&
+    Math.abs(message.usage.cost.total - full * FLEX_RATE_MULTIPLIER) <=
+      full * 1e-6;
+  recordUsageEvidence(message, model, message.usage, capturedAt, {
+    unbilled,
+    tier: flex ? FLEX_RATE_MULTIPLIER : 1,
+    flex,
   });
 }
 
-const creditMessages = new WeakSet<object>();
-const exhaustedMessages = new WeakMap<object, FundingRefusal>();
+function syntheticDispatchError(
+  model: Model<Api>,
+  error: unknown,
+): AssistantMessage {
+  const message: AssistantMessage = {
+    role: "assistant",
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: Date.now(),
+    stopReason: "error",
+    errorMessage: error instanceof Error ? error.message : String(error),
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { ...ZERO_COST },
+    },
+  };
+  const parsedModel = supportedChatModelSchema.safeParse(model.id);
+  if (parsedModel.success) {
+    const config = getChatModelConfig(parsedModel.data);
+    recordAttemptOutcome(message, {
+      route: config.gatewayProvider,
+      model: parsedModel.data,
+      funding: null,
+      status: null,
+      refusal: null,
+    });
+  }
+  return message;
+}
 
-/** Only explicit funding refusals can release a reserved public search. */
-export const exhaustedFunding = (message: object) =>
-  exhaustedMessages.has(message);
+/**
+ * Builds Cubby's chat provider collection once (one base catalog per route)
+ * and routes every generation through a single chat executor driven by
+ * {@link ChatRoutingPolicy}:
+ * - `direct`: preserves SDK retries and live streaming on the requested route
+ *   (implicit plan/paid on OpenAI, own credit on credit-only routes, or explicit funding)
+ * - `pinned` / `tier`: evaluates dynamic funding once per generation, walks
+ *   {@link AI_FUNDING_SOURCES} in order without SDK retries, stages events
+ *   until settled, enforces single-tool truncation when requested, and records
+ *   authoritative {@link ChatAttemptOutcome} verdicts on every attempt.
+ */
+export function cubbyPiProviders(
+  fetchFor: GatewayFetchFor,
+  options: CubbyChatProviderOptions = {},
+): Provider[] {
+  const policy: ChatRoutingPolicy = options.policy ?? { mode: "direct" };
+  const onRefusedAttempt = options.onRefusedAttempt;
+  const catalogByRoute = Object.fromEntries(
+    CHAT_PROVIDER_IDS.map((route) => [route, buildRouteCatalog(route)]),
+  ) as Record<ChatGatewayProvider, RouteCatalog>;
 
-export const locallyRefusedFunding = (message: object) =>
-  exhaustedMessages.get(message)?.local === true;
+  const startAttemptStream = (
+    routeBase: RouteCatalog,
+    targetModel: Model<Api>,
+    attemptFunding: InferenceFunding | undefined,
+    context: Parameters<Provider["streamSimple"]>[1],
+    callOptions: FundedStreamOptions | undefined,
+    simple: boolean,
+    overrideMaxRetries?: number,
+  ) => {
+    const targetModelId = supportedChatModelSchema.parse(targetModel.id);
+    const capturedAt = new Date().toISOString();
+    let setupUnbilled = false;
+    let inCall = false;
+    let unbilled = false;
+    let lastTransport: ChatTransportKind | undefined;
+    let wireVerdict: AttemptWireVerdict | undefined;
+
+    const markUnbilled = () => {
+      if (!inCall) setupUnbilled = true;
+      unbilled = true;
+    };
+    const rawFetch = fetchFor(
+      routeBase.route,
+      markUnbilled,
+      attemptFunding,
+      (transport) => {
+        lastTransport = transport;
+      },
+    );
+    const observedFetch: typeof globalThis.fetch = async (input, init) => {
+      inCall = true;
+      unbilled = setupUnbilled;
+      lastTransport = undefined;
+      wireVerdict = undefined;
+      let response: Response;
+      try {
+        response = await rawFetch(input, init);
+      } catch (error) {
+        wireVerdict = { kind: "transport", status: null };
+        throw error;
+      }
+      if (gatewayResponseInfo(response).gatewayCacheStatus === "hit")
+        unbilled = true;
+      if (!response.ok) {
+        wireVerdict = {
+          kind: "http",
+          status: response.status,
+          text: await readFundingErrorBody(response),
+          local: response.headers.get(LOCAL_FUNDING_REFUSAL_HEADER) === "1",
+        };
+        return response;
+      }
+      if (isCreditFunding(attemptFunding)) unbilled = true;
+      wireVerdict = { kind: "ok", status: response.status };
+      return observeStreamFailure(response, ({ body }) => {
+        wireVerdict = {
+          kind: "sse",
+          status: response.status,
+          text: body,
+        };
+      });
+    };
+    const fetch =
+      routeBase.adapter.prepareFetch?.(observedFetch) ?? observedFetch;
+
+    const resolveOutcome = (message: AssistantMessage): ChatAttemptOutcome => {
+      const resolvedFunding: InferenceFunding | null =
+        attemptFunding ??
+        (lastTransport === "chatgpt"
+          ? "subscription"
+          : routeBase.declaration.paidEndpoint
+            ? "paid"
+            : (routeBase.defaultFunding ?? null));
+      const failed =
+        message.stopReason === "error" &&
+        message.rawStopReason?.split(".", 1)[0] !== "incomplete" &&
+        !callOptions?.signal?.aborted;
+      const wireFailure =
+        wireVerdict?.kind === "http"
+          ? wireVerdict
+          : wireVerdict?.kind === "sse"
+            ? { text: wireVerdict.text }
+            : { text: message.errorMessage ?? "" };
+      const refusal =
+        failed && resolvedFunding && wireVerdict?.kind !== "transport"
+          ? classifyFundingRefusal({ ...wireFailure, funding: resolvedFunding })
+          : null;
+      return {
+        route: routeBase.route,
+        model: targetModelId,
+        funding: resolvedFunding,
+        status: wireVerdict?.status ?? null,
+        refusal,
+      };
+    };
+
+    const {
+      structured,
+      requiresHostedSearch: _requiresHostedSearch,
+      ...common
+    } = callOptions ?? {};
+    const retryOverride =
+      overrideMaxRetries !== undefined
+        ? { maxRetries: overrideMaxRetries }
+        : {};
+    const source = simple
+      ? routeBase.streams.streamSimple(targetModel, context, {
+          ...common,
+          ...retryOverride,
+          fetch,
+        })
+      : routeBase.streams.stream(targetModel, context, {
+          ...common,
+          ...(structured && routeBase.adapter.structuredOptions(structured)),
+          ...retryOverride,
+          fetch,
+        });
+
+    return {
+      source,
+      finalizePartial: (message: AssistantMessage) => {
+        normalizeAssistantMessage(message, targetModel, capturedAt, unbilled);
+      },
+      finalizeTerminal: (message: AssistantMessage): ChatAttemptOutcome => {
+        normalizeAssistantMessage(message, targetModel, capturedAt, unbilled);
+        const outcome = chatAttemptOutcome(message) ?? resolveOutcome(message);
+        recordAttemptOutcome(message, outcome);
+        return outcome;
+      },
+    };
+  };
+
+  const executeGeneration = (
+    routeBase: RouteCatalog,
+    model: Model<Api>,
+    context: Parameters<Provider["streamSimple"]>[1],
+    callOptions: FundedStreamOptions | undefined,
+    simple: boolean,
+  ): AssistantMessageEventStream => {
+    const output = createAssistantMessageEventStream();
+
+    void (async () => {
+      const direct = policy.mode === "direct";
+      const requested = supportedChatModelSchema.parse(model.id);
+      const tier = policy.mode === "tier" ? chatTierOf(requested) : undefined;
+      if (policy.mode === "tier" && !tier)
+        throw new Error(`${requested} names no chat tier`);
+      const selectedFunding =
+        typeof policy.funding === "function"
+          ? policy.funding()
+          : policy.funding;
+      const attempts = direct
+        ? [
+            {
+              provider: routeBase.route,
+              model: requested,
+              funding: directFundingForRoute(routeBase, policy.funding),
+            },
+          ]
+        : fundedChatAttempts(requested, tier).filter(
+            ({ funding, provider }) =>
+              allowsFunding(selectedFunding, funding) &&
+              (!callOptions?.requiresHostedSearch ||
+                catalogByRoute[provider].adapter.hostedSearch !== false),
+          );
+      if (!attempts.length)
+        throw new Error(`No eligible funding source for ${requested}`);
+
+      for (const [index, candidate] of attempts.entries()) {
+        const candidateRoute = catalogByRoute[candidate.provider];
+        const target = direct
+          ? model
+          : candidateRoute.modelById.get(candidate.model);
+        if (!target) throw new Error(`Missing funded model ${candidate.model}`);
+        const attempt = startAttemptStream(
+          candidateRoute,
+          target,
+          candidate.funding,
+          context,
+          callOptions,
+          simple,
+          direct ? undefined : 0,
+        );
+        const events: AssistantMessageEvent[] = [];
+        for await (const event of attempt.source) {
+          const message =
+            event.type === "done"
+              ? event.message
+              : event.type === "error"
+                ? event.error
+                : event.partial;
+          if (direct && (event.type === "done" || event.type === "error"))
+            attempt.finalizeTerminal(message);
+          else attempt.finalizePartial(message);
+          const normalized: AssistantMessageEvent =
+            event.type === "done" && message.stopReason === "error"
+              ? { type: "error", reason: "error", error: message }
+              : event;
+          if (direct) output.push(normalized);
+          else events.push(normalized);
+        }
+        const result = await attempt.source.result();
+        const outcome = attempt.finalizeTerminal(result);
+        if (
+          outcome.refusal &&
+          !callOptions?.signal?.aborted &&
+          index < attempts.length - 1
+        ) {
+          await onRefusedAttempt?.(result, outcome);
+          continue;
+        }
+
+        // Gemini may emit parallel calls. The coordinator needs a new turn
+        // after its first call so a terminating tool can park immediately.
+        let end = Infinity;
+        if (
+          result.stopReason !== "error" &&
+          candidateRoute.adapter.serialToolCalls &&
+          policy.mode !== "direct" &&
+          policy.singleToolCall
+        ) {
+          const first = result.content.findIndex(
+            (part) => part.type === "toolCall",
+          );
+          const second = result.content.findIndex(
+            (part, partIndex) => partIndex > first && part.type === "toolCall",
+          );
+          if (second !== -1) {
+            end = second;
+            result.content.length = end;
+          }
+        }
+        for (const event of events) {
+          if ("contentIndex" in event && event.contentIndex >= end) continue;
+          if (event.type === "done")
+            recordAttemptOutcome(event.message, outcome);
+          if (event.type === "error")
+            recordAttemptOutcome(event.error, outcome);
+          output.push(event);
+        }
+        output.end(result);
+        return;
+      }
+    })().catch((error: unknown) => {
+      // Dispatch errors occur before a provider's own terminal event exists.
+      const message = syntheticDispatchError(model, error);
+      output.push({ type: "error", reason: "error", error: message });
+      output.end(message);
+    });
+    return output;
+  };
+
+  return CHAT_PROVIDER_IDS.map((route) => {
+    const routeBase = catalogByRoute[route];
+    return createProvider({
+      id: route,
+      name: `${routeBase.declaration.name} through Cubby AI Gateway`,
+      auth: gatewayAuth(route),
+      models: routeBase.models,
+      api: {
+        stream: (model, context, callOptions) =>
+          executeGeneration(routeBase, model, context, callOptions, false),
+        streamSimple: (model, context, callOptions) =>
+          executeGeneration(routeBase, model, context, callOptions, true),
+      },
+    });
+  });
+}
 
 /** pi initializes zero counters before a provider responds. Preserve an
  * upstream failure without usage as unknown; a failed validation with
@@ -789,38 +995,35 @@ export function piTokenUsage(message: {
     Partial<Pick<AssistantMessage["usage"], "cost">>;
 }) {
   const usage = message.usage;
+  const accounting = messageAccounting.get(message);
   const unknown =
     !usage ||
     ((message.stopReason === "error" || message.stopReason === "aborted") &&
       usage.totalTokens === 0);
+  const standardEvidence = accounting?.standardEvidence ?? {
+    source: "estimate" as const,
+    pricingSource: "pi_sdk" as const,
+  };
   return {
     costEvidence: usage?.cost
       ? {
-          standard: unknown
-            ? null
-            : (comparisonEvidence.get(message) ?? {
-                source: "estimate" as const,
-                pricingSource: "pi_sdk" as const,
-              }),
-          charged: unknown
-            ? null
-            : (comparisonEvidence.get(message) ?? {
-                source: "estimate" as const,
-                pricingSource: "pi_sdk" as const,
-              }),
-          billingReason: creditMessages.has(message)
+          standard: unknown ? null : standardEvidence,
+          charged: unknown ? null : standardEvidence,
+          billingReason: isCreditFunding(
+            accounting?.attempt?.funding ?? undefined,
+          )
             ? ("subscriber_credit" as const)
             : ("standard" as const),
         }
       : null,
     standardCost: unknown
       ? null
-      : (comparisonCosts.get(message) ?? usage.cost?.total ?? null),
+      : (accounting?.comparisonCost ?? usage.cost?.total ?? null),
     chargedCost: unknown ? null : (usage.cost?.total ?? null),
     inputTokens: unknown ? null : usage.input,
     outputTokens: unknown ? null : usage.output,
     cacheReadTokens: unknown ? null : usage.cacheRead,
     cacheWriteTokens: unknown ? null : usage.cacheWrite,
-    ...(flexMessages.has(message) ? { serviceTier: "flex" as const } : {}),
+    ...(accounting?.flex ? { serviceTier: "flex" as const } : {}),
   };
 }
