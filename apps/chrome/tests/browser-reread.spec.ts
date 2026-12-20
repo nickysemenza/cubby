@@ -129,6 +129,59 @@ test("short order details are ready while sparse histories and busy pages wait",
   });
 });
 
+test("only a rendered, settled empty history ends the wait", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main></main>" }),
+  );
+  await page.goto("https://fixture.test/account/orders");
+  const read = async (html: string) => {
+    await page.setContent(html);
+    return page.evaluate(compactPageBundle, {
+      text: 500,
+      recipeHtml: 0,
+      mode: "investigation" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  };
+  const busy = await read(
+    '<main aria-busy="true">No orders yet. ' +
+      "Account information ".repeat(36) +
+      "</main>",
+  );
+  expect(busy.readiness).toMatchObject({
+    ready: false,
+    reason: "busy_indicator",
+  });
+  const timing = { quietMs: 100, maxWaitMs: 300 };
+  expect((await page.evaluate(waitForStableDom, timing)).ready).toBe(false);
+  await page.locator("main").evaluate((el) => el.removeAttribute("aria-busy"));
+  expect
+    .soft(
+      await page.evaluate(waitForStableDom, {
+        ...timing,
+        waitForMutation: true,
+        previousSignature: busy.domSignature,
+      }),
+    )
+    .toMatchObject({ mutated: true, ready: true, settled: true });
+  expect((await read("<main>No orders yet</main>")).readiness?.ready).toBe(
+    true,
+  );
+  expect((await page.evaluate(waitForStableDom, timing)).ready).toBe(true);
+  const sparse = "Account information ".repeat(6);
+  for (const html of [
+    "<main>Loading... No orders yet</main>",
+    "<main hidden>No orders yet</main>",
+    '<main style="display:none">No orders yet</main>',
+    '<main style="opacity:0">No orders yet</main>',
+    `<main>${sparse}<span hidden>No orders yet</span></main>`,
+    `<main>${sparse}<script type="text/plain">No orders yet</script></main>`,
+  ])
+    expect.soft((await read(html)).readiness?.ready, html).toBe(false);
+});
+
 test("a Run rereads the loaded document and follows an observed link in its own tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
@@ -2110,6 +2163,14 @@ test("Pi reads printed rows without building a second receipt", async ({
     document.title = "Cup";
     document.querySelector("h1")!.textContent = "Cup";
   });
+  const heading = page.locator("h1");
+  await heading.evaluate(
+    (el) => (el.textContent = "Order within 2 hours for shipping confirmation"),
+  );
+  expect((await read("investigation")).orderLines).toEqual([]);
+  await heading.evaluate((el) => (el.textContent = "Order #: SYN-1042"));
+  expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
+  await heading.evaluate((el) => (el.textContent = "Cup"));
   const unlabelled = await read("investigation");
   expect(unlabelled.orderLines).toEqual([]);
   expect(unlabelled.tables).toEqual(pi.tables);
