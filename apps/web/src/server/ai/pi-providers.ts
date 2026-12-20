@@ -527,6 +527,9 @@ function cubbyPiProvider(
 ): Provider {
   const provider = getChatProvider(route);
   const adapter = chatAdapters[provider.protocol];
+  const funding = provider.paidEndpoint ? undefined : creditFundingFor(route);
+  if (!provider.paidEndpoint && !funding)
+    throw new Error(`No funding source registered for ${route}`);
   return createProvider({
     id: route,
     name: `${provider.name} through Cubby AI Gateway`,
@@ -539,9 +542,6 @@ function cubbyPiProvider(
     api: throughFetch(
       adapter.streams(),
       (unbilled) => {
-        const funding = provider.paidEndpoints
-          ? undefined
-          : creditFundingFor(route);
         const fetch = fetchFor(route, unbilled, funding);
         return adapter.prepareFetch?.(fetch) ?? fetch;
       },
@@ -572,7 +572,7 @@ function fundedChatAttempts(requested: SupportedChatModel, tier?: ChatTier) {
           ? (pinned ?? "openai")
           : "openai";
     if (pinned && pinned !== provider) return [];
-    if (id === "paid" && !getChatProvider(provider).paidEndpoints) return [];
+    if (id === "paid" && !getChatProvider(provider).paidEndpoint) return [];
     return [
       {
         provider,

@@ -1,4 +1,10 @@
 import {
+  getChatProvider,
+  isChatGatewayProvider,
+} from "@cubby/schemas/values/ai/models";
+import { z } from "zod";
+
+import {
   type AiGatewayEnvironment,
   CUBBY_AI_GATEWAY_ID,
   proxiedAiGatewayMetadata,
@@ -7,11 +13,11 @@ import { classifyFundingRefusal } from "../../src/server/ai/funding-refusal";
 import {
   creditFundingFor,
   gatewayProviderUrl,
+  subscriberCreditSource,
   strippedHeaders,
   workersAiModel,
   workersAiRunRequest,
 } from "../../src/server/ai/gateway-request";
-import { z } from "zod";
 import { isModelPricingRead } from "./model-pricing-transport";
 import { modelSwapSchema, swapResponsesModel } from "./responses-model-swap";
 
@@ -64,7 +70,7 @@ async function reserveEvaluation(
   model: string | undefined,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
-  const frontier = creditFundingFor(route) !== undefined;
+  const frontier = isChatGatewayProvider(route);
   const paid =
     env.ALLOW_PAID === "1" &&
     route === "openai" &&
@@ -72,9 +78,7 @@ async function reserveEvaluation(
   if (
     !paid &&
     (request.headers.get("x-cubby-inference-funding") === "paid" ||
-      (frontier &&
-        (request.headers.get("cf-aig-byok-alias") !== "subscriber-credit" ||
-          request.headers.get("cf-aig-no-wholesale") !== "true")))
+      (frontier && !subscriberCreditSource(route, request.headers)))
   )
     return Response.json(
       {
@@ -315,7 +319,8 @@ export default {
       ).buffer;
     }
     const model =
-      route === "google-ai-studio"
+      isChatGatewayProvider(route) &&
+      getChatProvider(route).protocol === "generate-content"
         ? /\/models\/([^:]+):/u.exec(url.pathname)?.[1]
         : body && wireModel(body);
     const admission = await reserveEvaluation(env, request, route, body, model);

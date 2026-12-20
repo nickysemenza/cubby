@@ -1,3 +1,4 @@
+import { isCreditFunding } from "@cubby/schemas/values/ai/funding";
 import { createModels, type Context } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -6,6 +7,7 @@ import { creditRefusedResponse } from "./gateway-request";
 import {
   cubbyPiClassifierProviders,
   cubbyPiProviders,
+  exhaustedFunding,
   fundedCubbyPiProviders,
   piTokenUsage,
 } from "./pi-providers";
@@ -244,6 +246,64 @@ describe("a ladder that keeps the requested tier on every source", () => {
     },
   );
 });
+
+it.each([
+  {
+    route: "openai",
+    modelId: "gpt-6.1-sol",
+    fundingOrder: ["openai_credit", "subscription", "paid"],
+  },
+  {
+    route: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    fundingOrder: ["subscriber_credit", "paid"],
+  },
+  {
+    route: "google-ai-studio",
+    modelId: "gemini-4-carbon",
+    fundingOrder: ["google_credit"],
+  },
+])(
+  "keeps a pinned $route model on its own funding sources",
+  async ({ route, modelId, fundingOrder }) => {
+    const attempts: string[] = [];
+    const models = createModels();
+    for (const provider of fundedCubbyPiProviders(
+      (target, _unbilled, funding) => async () => {
+        attempts.push(`${target}:${funding}`);
+        if (isCreditFunding(funding))
+          return creditRefusedResponse(
+            {
+              until: Date.parse("2099-11-01T00:00:00Z"),
+              reason: "Synthetic refusal",
+            },
+            funding,
+          );
+        if (funding === "subscription")
+          return Response.json(
+            { error: { code: "usage_limit_reached" } },
+            { status: 429 },
+          );
+        return target === "anthropic"
+          ? anthropicStream(anthropicDone)
+          : openAiCompleted();
+      },
+      undefined,
+      { pinned: true },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel(route, modelId);
+    if (!model) throw new Error(`Missing ${modelId}`);
+    const result = await models.completeSimple(model, syntheticContext);
+    expect(result.model).toBe(modelId);
+    if (fundingOrder.includes("paid"))
+      expect(result.errorMessage).toBeUndefined();
+    else expect(exhaustedFunding(result)).toBe(true);
+    expect(attempts).toEqual(
+      fundingOrder.map((funding) => `${route}:${funding}`),
+    );
+  },
+);
 
 /** The paid step answers on the plan's model through the gateway. */
 const openAiCompleted = () =>

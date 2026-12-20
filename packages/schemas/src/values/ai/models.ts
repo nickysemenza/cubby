@@ -18,11 +18,11 @@ interface ChatProviderDeclaration {
   protocol: "responses" | "messages" | "generate-content";
   models: Readonly<Record<ChatTier, string>>;
   catalogProvider?: string;
-  paidEndpoints?: Readonly<Record<string, string>>;
+  paidEndpoint?: readonly [native: string, unified: string];
   unifiedModelAliases?: Readonly<Record<string, string>>;
 }
 
-/** Register a chat provider here. Its credit, if any, is a funding source. */
+/** Register a chat provider and its Pi catalog model IDs here. Credits are funding sources. */
 export const CHAT_PROVIDERS = {
   openai: {
     name: "OpenAI",
@@ -32,7 +32,7 @@ export const CHAT_PROVIDERS = {
       standard: "gpt-6.1-terra",
       quality: "gpt-6.1-sol",
     },
-    paidEndpoints: { responses: "responses" },
+    paidEndpoint: ["responses", "responses"],
   },
   anthropic: {
     name: "Anthropic",
@@ -42,7 +42,7 @@ export const CHAT_PROVIDERS = {
       standard: "claude-sonnet-5-5",
       quality: "claude-sonnet-5-5",
     },
-    paidEndpoints: { "v1/messages": "messages" },
+    paidEndpoint: ["v1/messages", "messages"],
     unifiedModelAliases: {
       "claude-haiku-5-5": "claude-haiku-5.5",
       "claude-sonnet-5-5": "claude-sonnet-5.5",
@@ -62,6 +62,12 @@ export const CHAT_PROVIDERS = {
 
 export const CHAT_PROVIDER_IDS = recordKeys(CHAT_PROVIDERS);
 export type ChatGatewayProvider = keyof typeof CHAT_PROVIDERS;
+
+export function isChatGatewayProvider(
+  route: string,
+): route is ChatGatewayProvider {
+  return Object.hasOwn(CHAT_PROVIDERS, route);
+}
 
 /** The vendor a usage row is billed to. */
 export type AiProvider = ChatGatewayProvider | "typesafe" | "cloudflare";
@@ -83,9 +89,10 @@ export function paidChatEndpoint(
   provider: string,
   path: string,
 ): string | undefined {
-  const route = CHAT_PROVIDER_IDS.find((id) => id === provider);
-  const paths = route && getChatProvider(route).paidEndpoints;
-  return paths && Object.hasOwn(paths, path) ? paths[path] : undefined;
+  const endpoint = isChatGatewayProvider(provider)
+    ? getChatProvider(provider).paidEndpoint
+    : undefined;
+  return endpoint?.[0] === path ? endpoint[1] : undefined;
 }
 
 interface ModelDeclaration {
