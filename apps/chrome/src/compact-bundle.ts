@@ -1184,6 +1184,7 @@ export function compactPageBundle(limits: {
     // A thumbnail can share its destination with a visible title. Reserve
     // room for that title only if it passes normal navigation checks.
     const photoHrefs = new Set<string>();
+    const labels = new WeakMap<HTMLAnchorElement, string>();
     for (const image of document.images) {
       if (photoHrefs.size >= 40) break;
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
@@ -1205,8 +1206,17 @@ export function compactPageBundle(limits: {
         if (!hasSlot) continue;
       }
       photoHrefs.add(anchor.href);
+      if (
+        limits.imageLimit &&
+        navigationVisible(image) &&
+        (image.naturalWidth <= 2 ||
+          Math.min(image.width, image.height) >= 100) &&
+        !LINK_ACTION.test(image.alt) &&
+        anchor.querySelectorAll("img").length === 1
+      )
+        labels.set(anchor, sliceSafe(clean(image.alt), 300));
     }
-    return photoHrefs;
+    return { photoHrefs, labels };
   };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
@@ -1217,7 +1227,7 @@ export function compactPageBundle(limits: {
     const pages = new Map<string, BundleLink>();
     const details = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
-    const photoHrefs = linkedPhotoDestinations();
+    const { photoHrefs, labels } = linkedPhotoDestinations();
     const photos = new Map<string, BundleLink>();
     const rememberPhotoLink = (
       anchor: HTMLAnchorElement,
@@ -1226,14 +1236,20 @@ export function compactPageBundle(limits: {
     ) => {
       const { text, href } = link;
       if (
-        text &&
         photoHrefs.has(anchor.href) &&
         parsed.origin === location.origin &&
         !pairedDetails.has(href) &&
         !anchor.closest(AD_OR_CHROME_IMAGE)
       ) {
+        // An image-only link uses its own accessible name after navigation
+        // checks. Keep it out of the ordinary text and order link slots.
+        if (!text) {
+          const alt = labels.get(anchor);
+          if (!alt || photos.has(href)) return;
+          link.text = alt;
+        }
         link.photo = true;
-        if (!photos.has(href)) photos.set(href, link);
+        if (!photos.has(href) || text) photos.set(href, link);
       }
     };
     const here = safeUrl(location.href);
@@ -1587,10 +1603,14 @@ export function compactPageBundle(limits: {
 
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
+      const anchor = image.closest<HTMLAnchorElement>("a[href]");
+      // Investigation also needs labeled thumbnails from linked listings.
+      // Keep the larger minimum for ordinary product cover candidates.
+      const minimum =
+        limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
       if (
         !readableImage(image) ||
-        image.naturalWidth < 200 ||
-        image.naturalHeight < 200
+        Math.min(image.naturalWidth, image.naturalHeight) < minimum
       )
         continue;
       if (
@@ -1616,7 +1636,6 @@ export function compactPageBundle(limits: {
         if (renRatio > 4.5) continue;
       }
 
-      const anchor = image.closest<HTMLAnchorElement>("a[href]");
       let linkPenalty = 1.0;
       if (anchor) {
         const rawHref = (anchor.getAttribute("href") ?? "").trim();
@@ -3060,7 +3079,7 @@ export function compactPageBundle(limits: {
 
   type OrderCard = {
     orderId: string;
-    links: { href: string; strong: boolean }[];
+    links: { href: string; strong: boolean; imageOnly?: boolean }[];
   };
   const pairOrderCards = (
     byRow: Map<Element, OrderCard>,
@@ -3098,6 +3117,10 @@ export function compactPageBundle(limits: {
         if (explicit || value.toUpperCase() !== key) conflicts.add(key);
         explicit = true;
       }
+      // A lone thumbnail may lead to a listing. Preserve its destination
+      // without claiming it is the detail page for the surrounding order.
+      if (chosen[0]!.imageOnly && !chosen[0]!.strong && !explicit)
+        conflicts.add(key);
       const previous = pairs.get(key);
       if (previous && previous.detailUrl !== detailUrl) conflicts.add(key);
       if (!previous) pairs.set(key, { orderId, detailUrl });
@@ -3310,6 +3333,7 @@ export function compactPageBundle(limits: {
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
             href: url.href,
+            imageOnly: !label && !!anchor.querySelector("img"),
             strong:
               label.toUpperCase().includes(orderId.toUpperCase()) ||
               /\b(?:view|details?|order|receipt)\b/iu.test(label) ||

@@ -2182,19 +2182,29 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
     await harness.serve(
       url,
-      `<title>Orders</title><main><h1>Orders</h1>${Array.from({ length: 40 }, (_, i) => '<img hidden data-src="https://cdn.shop.example/photos/hide' + i + '.png">').join("")}${names
+      `<title>Orders</title><main><h1>Orders</h1>
+      <img alt="Unlinked" srcset="https://cdn.shop.example/photos/unlinked.png 2x">
+      <a href="/small"><img alt="Icon" srcset="https://cdn.shop.example/photos/icon.png 4x"></a>
+      <a href="/action"><img alt="Cancel order" width="120" height="120" src="/pixel.svg"></a>
+      <a href="/unavailable" aria-hidden="true" tabindex="-1"><img alt="Duplicate" width="120" height="120" src="/pixel.svg"></a>
+      ${Array.from({ length: 40 }, (_, i) => '<img hidden data-src="https://cdn.shop.example/photos/hide' + i + '.png">').join("")}${names
         .map((name, i) => {
           const src = "https://cdn.shop.example/photos/" + i + ".png";
           return (
             "<article><h2>Order #" +
             (71000 + i) +
-            '</h2><a style="display:block;width:240px;height:240px" href="/listing/' +
+            "</h2>" +
+            (i
+              ? '<a href="/orders/' + (71000 + i) + '">View order details</a>'
+              : "") +
+            '<a style="display:block;width:240px;height:240px" href="/listing/' +
             i +
             '"><img width="240" height="240" alt="' +
             name +
             '" ' +
-            (i === 0 ? 'src="' : 'src="/pixel.svg" data-src="') +
-            src +
+            (i === 0
+              ? 'srcset="' + src + " 2x"
+              : 'src="/pixel.svg" data-src="' + src) +
             '"></a></article>'
           );
         })
@@ -2220,6 +2230,19 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing history");
     const { images } = result.observation;
+    expect(
+      result.observation.links
+        .filter((l) => !l.href.includes("/orders/"))
+        .map(({ href, label }) => [href, label]),
+    ).toEqual(
+      names.map((name, i) => ["https://store.example/listing/" + i, name]),
+    );
+    expect(
+      result.observation.visibleOrders
+        ?.filter((row) => row.linkRef)
+        .map((row) => row.orderId),
+    ).toEqual(names.slice(1).map((_, i) => String(71001 + i)));
+    expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
     expect(images.map((image) => image.alt).sort()).toEqual(names.sort());
     expect(
       images.filter((image) => image.stagedMediaKey).length,
