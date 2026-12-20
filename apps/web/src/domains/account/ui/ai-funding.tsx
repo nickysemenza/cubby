@@ -309,6 +309,7 @@ function FundingTable({
     if (!next.delete(id)) next.add(id);
     setOpen(next);
   };
+  const hasAnyAction = SOURCES.some((source) => Boolean(actions[source.id]));
   return (
     <StaticTable
       rows={rows}
@@ -356,17 +357,21 @@ function FundingTable({
         {
           id: "window",
           header: "This window",
-          headClassName: "w-44",
+          headClassName: hasAnyAction ? "w-44" : undefined,
           cell: (row) => (
             <span>{formatCurrency(budget[row.id].spentUsd)} spent</span>
           ),
         },
-        {
-          id: "action",
-          header: <span className="sr-only">Action</span>,
-          cellClassName: "text-right",
-          cell: (row) => actions[row.id] ?? null,
-        },
+        ...(hasAnyAction
+          ? [
+              {
+                id: "action",
+                header: <span className="sr-only">Action</span>,
+                cellClassName: "text-right",
+                cell: (row: FundingRow) => actions[row.id] ?? null,
+              },
+            ]
+          : []),
       ]}
       rowDetail={(row) =>
         row.reason && open.has(row.id) ? (

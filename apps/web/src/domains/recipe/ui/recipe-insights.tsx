@@ -24,7 +24,7 @@ function RecipeInsights() {
         <Section
           headingAs="h2"
           title="Ingredient co-occurrence"
-          caption="Ingredients that appear in the same recipes; larger nodes are used more."
+          caption="Top co-occurring ingredients by shared recipe count."
         >
           <IngredientNetwork />
         </Section>

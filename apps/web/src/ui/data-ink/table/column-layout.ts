@@ -690,7 +690,7 @@ export function resolvedTableColumnWidths(
     widths[id] = width;
     configuredWidth += width;
   }
-  // The identity grows to its whole measured title (its kind tag included);
+  // Pass 1: the identity column grows first to its whole measured title;
   // operational tables with no identity column let non-numeric text columns
   // absorb pane slack instead of painting a wide empty trailing spacer.
   const slackTargets =
@@ -711,7 +711,7 @@ export function resolvedTableColumnWidths(
           }
           return true;
         });
-  const remaining = distributeSlack(
+  let remaining = distributeSlack(
     widths,
     slackTargets,
     Math.floor(availableWidth - configuredWidth),
@@ -723,6 +723,30 @@ export function resolvedTableColumnWidths(
           )
         : (column.columnDef.maxSize ?? Number.POSITIVE_INFINITY),
   );
+  // Pass 2: if identity stopped short of filling the pane, let explicit prose
+  // columns absorb leftover slack up to their cap so operational tables don't
+  // truncate a route or description beside a wide trailing spacer.
+  if (remaining > 0 && flexible.length > 0) {
+    const secondaryTargets = columns.filter((column) => {
+      const meta = column.columnDef.meta;
+      return (
+        Boolean(meta?.prose) &&
+        !isLockedColumn(column) &&
+        !userSized.has(column.id) &&
+        !collapsed.has(column.id) &&
+        meta?.entityColumnRole !== "identity" &&
+        !meta?.numeric
+      );
+    });
+    if (secondaryTargets.length > 0) {
+      remaining = distributeSlack(
+        widths,
+        secondaryTargets,
+        remaining,
+        (column) => column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
+      );
+    }
+  }
   return { widths, spacer: Math.max(0, remaining) };
 }
 

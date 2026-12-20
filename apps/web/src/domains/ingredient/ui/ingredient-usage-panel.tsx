@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Description } from "~/ui/primitives/description";
@@ -123,7 +124,7 @@ function UsageContent({
               entity="ingredient"
               id={row.ingredientId}
               name={row.name}
-              qualifier={`(${row.recipeCount})`}
+              qualifier={`(${formatCount(row.recipeCount)})`}
             />
           ))}
         </nav>
@@ -132,7 +133,7 @@ function UsageContent({
             to="/ingredients"
             className="inline-flex min-h-11 items-center text-xs text-primary hover:underline sm:min-h-0"
           >
-            View all {rows.length} ingredients →
+            View all {formatCount(rows.length)} ingredients →
           </Link>
         )}
       </Stack>
@@ -144,7 +145,8 @@ function UsageContent({
       <IngredientUsageChart rows={rows} />
       {rows.length > 25 && (
         <Description size="xs">
-          Chart shows the top 25 of {rows.length} ingredients; full list below.
+          Chart shows the top 25 of {formatCount(rows.length)} ingredients; full
+          list below.
         </Description>
       )}
 
