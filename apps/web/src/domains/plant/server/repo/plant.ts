@@ -13,7 +13,6 @@ import { uniq } from "es-toolkit";
 import { plantSearch } from "~/domains/plant/server/repo/search-read-plant";
 import {
   guideWindowsFor,
-  plantDisplayName,
   plantTitleSql,
   plantRoutesFor,
   resolveGardenGuideKey,
@@ -83,13 +82,9 @@ const plantReadOptions = {
       .fields(rawPlantOut.pick({ images: true }), (row, loaded) => ({
         images: mapImages(loaded.get(row.id)?.images ?? []),
       })),
-    bind(
-      rawPlantOut.pick({ gardenGuideKey: true, displayName: true }),
-      (row) => ({
-        gardenGuideKey: resolveGardenGuideKey(row.gardenGuideKey),
-        displayName: plantDisplayName(row.name, row.gardenGuideKey),
-      }),
-    ),
+    bind(rawPlantOut.pick({ gardenGuideKey: true }), (row) => ({
+      gardenGuideKey: resolveGardenGuideKey(row.gardenGuideKey),
+    })),
     bind(
       rawPlantOut.pick({
         guideSowWindow: true,
@@ -112,7 +107,12 @@ export const plantScaffold = listScaffold("plant", plant, {
   readSchema: plantRepositoryReadSchema,
   read: {
     ...plantReadOptions,
-    title: plantTitleSql(outer(plant.name), outer(plant.gardenGuideKey)),
+    columns: {
+      displayName: plantTitleSql(
+        outer(plant.name),
+        outer(plant.gardenGuideKey),
+      ),
+    },
     search: plantSearch,
   },
 });

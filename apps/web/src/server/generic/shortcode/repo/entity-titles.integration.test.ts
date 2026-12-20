@@ -11,7 +11,14 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 
 import { lookupEntityLabels, resolveLiveShortcode } from "./shortcode-resolver";
 
-type TitledEntity = "meal" | "purchase" | "plant" | "planting" | "shipment";
+type TitledEntity =
+  | "meal"
+  | "purchase"
+  | "plant"
+  | "planting"
+  | "gardenEntry"
+  | "financialTransaction"
+  | "shipment";
 
 // A record's own `displayName` and the label every link to it shows are written
 // separately (TypeScript and SQL), so they can drift apart.
@@ -182,5 +189,78 @@ describe("entity titles", () => {
     expect(await titles("shipment", named)).toEqual(
       both("Test Store · Lighting"),
     );
+  });
+
+  it("names financial transactions by merchant, raw description, then kind", async () => {
+    const account = await createEntity(context(), "financialAccount", {
+      name: "Test Checking",
+    });
+    const accountId = parseShortcodeFor("financialAccount", account.id);
+    const make = (
+      overrides: Parameters<typeof createEntity<"financialTransaction">>[2],
+    ) =>
+      createEntity(context(), "financialTransaction", {
+        accountId,
+        ...overrides,
+      });
+
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: "Test Market",
+            rawDescription: "POS TEST MARKET",
+            kind: "purchase",
+          })
+        ).id,
+      ),
+    ).toEqual(both("Test Market"));
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: "   ",
+            rawDescription: "  POS TEST MARKET  ",
+            kind: "purchase",
+          })
+        ).id,
+      ),
+    ).toEqual(both("POS TEST MARKET"));
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: null,
+            rawDescription: null,
+            kind: "credit_card_payment",
+          })
+        ).id,
+      ),
+    ).toEqual(both("Credit card payment"));
+  });
+
+  it("names garden entries by kind, date, and location", async () => {
+    const bed = await createEntity(context(), "location", {
+      name: "North Bed",
+    });
+    const locationId = parseShortcodeFor("location", bed.id);
+    const make = (
+      overrides: Parameters<typeof createEntity<"gardenEntry">>[2],
+    ) =>
+      createEntity(context(), "gardenEntry", {
+        locationId,
+        observedOn: "2026-01-02",
+        ...overrides,
+      });
+
+    expect(
+      await titles("gardenEntry", (await make({ kind: "note" })).id),
+    ).toEqual(both("Note · 2026-01-02 · North Bed"));
+    expect(
+      await titles("gardenEntry", (await make({ kind: "harvest" })).id),
+    ).toEqual(both("Harvest · 2026-01-02 · North Bed"));
   });
 });
