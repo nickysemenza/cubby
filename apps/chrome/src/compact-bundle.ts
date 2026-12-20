@@ -1590,12 +1590,7 @@ export function compactPageBundle(
     ) => {
       if (typeof raw !== "string") return;
       const url = safeUrl(raw, true);
-      if (!url) return;
-      try {
-        if (SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
-      } catch {
-        return;
-      }
+      if (!url || SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
       const prior = images.get(url);
       if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
       // A metadata candidate can also appear in the rendered gallery.
@@ -1621,32 +1616,20 @@ export function compactPageBundle(
           { source: "jsonLd" },
         );
       const image = record["image"];
-      if (typeof image === "string") addLdImage(image);
-      else if (Array.isArray(image))
-        image.forEach((item) =>
+      for (const item of Array.isArray(image) ? image : [image])
+        addLdImage(
           typeof item === "string"
-            ? addLdImage(item)
-            : addLdImage((item as { url?: unknown })?.url),
+            ? item
+            : (item as { url?: unknown } | null)?.url,
         );
-      else if (image && typeof image === "object")
-        addLdImage((image as { url?: unknown }).url);
       ldImages(record["@graph"], depth + 1);
     };
     ldImages(jsonLd);
 
-    let pageHost = "";
-    let pagePath = "";
-    const hostStopwords = new Set<string>();
-    try {
-      const parsed = new URL(pageUrl);
-      pageHost = parsed.hostname.toLowerCase();
-      pagePath = parsed.pathname;
-      for (const label of pageHost.split(".")) {
-        if (label.length >= 4) hostStopwords.add(label);
-      }
-    } catch {
-      // Ignore malformed location URLs in synthetic tests.
-    }
+    const page = URL.parse(pageUrl);
+    const hostStopwords = new Set(
+      page?.hostname.split(".").filter((label) => label.length >= 4),
+    );
     const visibleH1s = [...document.querySelectorAll("h1")]
       .filter((h) => visible(h) && !h.closest(AD_OR_CHROME_IMAGE))
       .map((h) => clean(walkText(h)))
@@ -1658,13 +1641,25 @@ export function compactPageBundle(
     );
 
     const titleOverlap = (image: HTMLImageElement) => {
-      let overlap = 0;
-      if (pageTokens.size > 0 && image.alt) {
-        for (const token of titleTokensOf(image.alt, hostStopwords)) {
-          if (pageTokens.has(token)) overlap += 1;
-        }
-      }
-      return overlap;
+      if (!pageTokens.size || !image.alt) return 0;
+      return [...titleTokensOf(image.alt, hostStopwords)].filter((token) =>
+        pageTokens.has(token),
+      ).length;
+    };
+
+    const linksElsewhere = (anchor: HTMLAnchorElement, rawHref: string) => {
+      if (!rawHref || rawHref.startsWith("#")) return false;
+      const dest = URL.parse(anchor.href, pageUrl);
+      if (
+        !dest ||
+        !/^https?:$/u.test(dest.protocol) ||
+        DIRECT_IMAGE_PATH.test(dest.pathname)
+      )
+        return false;
+      if (page?.hostname && dest.hostname !== page.hostname) return true;
+      return (
+        dest.pathname !== page?.pathname && Boolean(productLinkKey(anchor))
+      );
     };
 
     // Responsive images report density-adjusted dimensions. A narrow
@@ -1706,52 +1701,22 @@ export function compactPageBundle(
       if (shortSide < 80 || !galleryImage(image)) continue;
 
       const natRatio =
-        Math.max(image.naturalWidth, image.naturalHeight) /
-        Math.min(image.naturalWidth, image.naturalHeight);
-      if (natRatio > 5.0) continue;
-
+        Math.max(image.naturalWidth, image.naturalHeight) / shortSide;
+      if (natRatio > 5) continue;
       const rect = image.getBoundingClientRect();
+      const displayed = Math.min(rect.width, rect.height);
+      const renRatio = hasLayout
+        ? Math.max(rect.width, rect.height) / displayed
+        : natRatio;
+      if (hasLayout && (renRatio > 4.5 || !fitsImageSlot(image, displayed)))
+        continue;
+
+      const rawHref = anchor?.getAttribute("href")?.trim() ?? "";
+      if (anchor && RECOMMENDATION_LINK.test(rawHref)) continue;
       const overlap = titleOverlap(image);
       if (shortSide < minimum && !prominentPhoto(image, rect, anchor, overlap))
         continue;
-      if (hasLayout) {
-        if (!fitsImageSlot(image, Math.min(rect.width, rect.height))) continue;
-        const renRatio =
-          Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height);
-        if (renRatio > 4.5) continue;
-      }
-
-      let linkPenalty = 1.0;
-      if (anchor) {
-        const rawHref = (anchor.getAttribute("href") ?? "").trim();
-        if (RECOMMENDATION_LINK.test(rawHref)) continue;
-        if (
-          rawHref &&
-          !rawHref.startsWith("#") &&
-          !/^(?:javascript|mailto|tel):/iu.test(rawHref)
-        ) {
-          try {
-            const dest = new URL(anchor.href, pageUrl);
-            const isWebNav =
-              (dest.protocol === "http:" || dest.protocol === "https:") &&
-              !DIRECT_IMAGE_PATH.test(dest.pathname);
-            if (isWebNav) {
-              if (pageHost && dest.hostname.toLowerCase() !== pageHost) {
-                linkPenalty = 0.2;
-              } else {
-                const prodKey = productLinkKey(anchor);
-                if (prodKey && dest.pathname !== pagePath) linkPenalty = 0.2;
-              }
-            }
-          } catch {
-            // Ignore unparseable hrefs.
-          }
-        }
-      }
-
-      const renRatio = hasLayout
-        ? Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height)
-        : natRatio;
+      const linkPenalty = anchor && linksElsewhere(anchor, rawHref) ? 0.2 : 1;
       const area = hasLayout
         ? Math.min(rect.width * rect.height, 400_000) / 1000
         : Math.min(image.naturalWidth * image.naturalHeight, 1_000_000) / 1000;
@@ -1922,34 +1887,33 @@ export function compactPageBundle(
   // Orders: labeled lines, repeated item rows and order-list cards.
   // ---------------------------------------------------------------------
 
-  /** Local-only text: emails and tokens go, order and amount digits stay. */
-  /**
-   * Order numbers a text labels as such (`Order #501234`, `Order Number:
-   * SYN-1001`, `Confirmation #A1B2C3`), never a bare number. The same rule
-   * `inspect.ts` applies; a page function cannot import it.
-   */
-  const labeledOrderIds = (text: string) => {
+  const plausibleOrderId = (id: string, allowYear = false) =>
+    id.length >= 3 &&
+    /\d/u.test(id) &&
+    !/^1Z[0-9A-Z]{16}$/iu.test(id) &&
+    !/^\d{20,}$/u.test(id) &&
+    (allowYear || !/^(?:19|20)\d{2}$/u.test(id));
+
+  const orderIds = (text: string, pattern: RegExp, allowYear: boolean) => {
     const found = new Map<string, string>();
-    const pattern =
-      /\b(?:order|confirmation)\b(?:\s+(?:details|summary)\s*[:#]|(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?)\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu;
     for (const match of text.matchAll(pattern)) {
-      const id = match[1] ?? "";
-      if (
-        id.length < 3 ||
-        !/\d/u.test(id) ||
-        /^1Z[0-9A-Z]{16}$/iu.test(id) ||
-        /^\d{20,}$/u.test(id)
-      )
-        continue;
+      const id = match[1];
+      if (!id || !plausibleOrderId(id, allowYear)) continue;
       const key = id.toUpperCase();
       if (!found.has(key)) found.set(key, id);
     }
     return [...found.values()];
   };
+  // A printed label or a detail link can disambiguate a year-like ID.
+  const labeledOrderIds = (text: string) =>
+    orderIds(
+      text,
+      /\b(?:order|confirmation)\b(?:\s+(?:details|summary)\s*[:#]|(?:\s+(?:number|no\.?|num|id|code))?\s*(?:[:#]|is)?\s*#?)\s*([A-Z0-9](?:[A-Z0-9-]{0,62}[A-Z0-9])?)/giu,
+      true,
+    );
   const MONEY =
     /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/gu;
-  const HAS_MONEY =
-    /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/u;
+  const HAS_MONEY = new RegExp(MONEY.source, "u");
   const parseMoney = (raw: string) => {
     const negative = /-/u.test(raw);
     const value = Number(raw.replace(/[^\d.]/gu, ""));
@@ -1966,13 +1930,6 @@ export function compactPageBundle(
     /^(?:(?:order\s+)?(?:placed|ordered)(?:\s+on)?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})$/iu;
   const STANDALONE_HASH_ID = /^#\s*([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
   const STANDALONE_BARE_ID = /^([A-Z0-9](?:[A-Z0-9-]{1,62}[A-Z0-9])?)$/iu;
-  const plausibleStandaloneId = (id: string) =>
-    id.length >= 3 &&
-    /\d/u.test(id) &&
-    !/^1Z[0-9A-Z]{16}$/iu.test(id) &&
-    !/^\d{20,}$/u.test(id) &&
-    !/^(?:19|20)\d{2}$/u.test(id);
-
   /**
    * Short visible lines about the order: labels, confirmations, totals, and
    * what happened since (refunds, returns, cancellations, status). Also joins
@@ -1990,12 +1947,13 @@ export function compactPageBundle(
     if (!body) return lines;
     const blockBoundary = (element: Element) =>
       element.closest("main, section, article, aside, tr, li");
-    let pendingLabel: {
+    type OrderLabel = {
       text: string;
       explicitIdLabel: boolean;
       boundary: Element | null;
       allowDateSkip: boolean;
-    } | null = null;
+    };
+    let pendingLabel: OrderLabel | null = null;
     let lastDistinctText = "";
     for (const element of [
       ...body.querySelectorAll(
@@ -2019,34 +1977,28 @@ export function compactPageBundle(
 
       const boundary = blockBoundary(element);
       if (pendingLabel && text !== lastDistinctText) {
-        if (pendingLabel.boundary !== boundary) {
-          pendingLabel = null;
-        } else {
-          const hashId = STANDALONE_HASH_ID.exec(text)?.[1];
-          const bareId =
-            !hashId &&
-            pendingLabel.explicitIdLabel &&
-            pendingLabel.allowDateSkip
+        const label: OrderLabel = pendingLabel;
+        pendingLabel = null;
+        if (label.boundary === boundary) {
+          const hash = STANDALONE_HASH_ID.exec(text)?.[1];
+          // A bare number must immediately follow an explicit ID label.
+          const id =
+            hash ??
+            (label.explicitIdLabel && label.allowDateSkip
               ? STANDALONE_BARE_ID.exec(text)?.[1]
-              : undefined;
-          if (hashId && plausibleStandaloneId(hashId)) {
-            add(`${pendingLabel.text} #${hashId}`);
-            pendingLabel = null;
-          } else if (bareId && plausibleStandaloneId(bareId)) {
-            add(`${pendingLabel.text}: ${bareId}`);
-            pendingLabel = null;
+              : undefined);
+          if (id && plausibleOrderId(id)) {
+            add(label.text + (hash ? " #" : ": ") + id);
           } else if (
-            pendingLabel.allowDateSkip &&
+            label.allowDateSkip &&
             !element.matches("h1,h2,h3,h4") &&
             ORDER_DATE_SUBTITLE.test(text)
           ) {
-            pendingLabel.allowDateSkip = false;
-          } else {
-            pendingLabel = null;
+            pendingLabel = { ...label, allowDateSkip: false };
           }
         }
       }
-      if (text !== lastDistinctText) lastDistinctText = text;
+      lastDistinctText = text;
 
       if (ORDER_HEADING_ONLY.test(text)) {
         pendingLabel = {
@@ -3069,16 +3021,7 @@ export function compactPageBundle(
       ));
   const detailPathOrderId = (url: URL): string | null => {
     const id = ORDER_DETAIL_PATH_ID.exec(url.pathname)?.[1] ?? "";
-    if (
-      id.length < 3 ||
-      /^[a-f0-9]{32}$/iu.test(id) ||
-      !/\d/u.test(id) ||
-      /^1Z[0-9A-Z]{16}$/iu.test(id) ||
-      /^\d{20,}$/u.test(id) ||
-      /^(?:19|20)\d{2}$/u.test(id)
-    )
-      return null;
-    return id;
+    return plausibleOrderId(id) && !/^[a-f0-9]{32}$/iu.test(id) ? id : null;
   };
   const CARD_STATUS =
     /\b(?:delivered|shipped|confirmed|placed|cancelled|canceled|processing|ordered|in transit|out for delivery|fulfilled|completed|pending)\b/iu;
@@ -3091,23 +3034,11 @@ export function compactPageBundle(
   const cardOrderIds = (text: string, isDetailPath: boolean) => {
     if (!isDetailPath && !HAS_MONEY.test(text) && !CARD_STATUS.test(text))
       return [];
-    const found = new Map<string, string>();
-    const pattern =
-      /(?:^|[\s(•·|—–-])#\s*([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)(?=$|[\s.,;:•·|—–)-])/giu;
-    for (const match of text.matchAll(pattern)) {
-      const id = match[1] ?? "";
-      if (
-        id.length < 3 ||
-        !/\d/u.test(id) ||
-        /^1Z[0-9A-Z]{16}$/iu.test(id) ||
-        /^\d{20,}$/u.test(id) ||
-        (!isDetailPath && /^(?:19|20)\d{2}$/u.test(id))
-      )
-        continue;
-      const key = id.toUpperCase();
-      if (!found.has(key)) found.set(key, id);
-    }
-    return [...found.values()];
+    return orderIds(
+      text,
+      /(?:^|[\s(•·|—–-])#\s*([A-Z0-9](?:[A-Z0-9-]{2,62}[A-Z0-9])?)(?=$|[\s.,;:•·|—–)-])/giu,
+      isDetailPath,
+    );
   };
 
   type OrderCard = {
@@ -3698,28 +3629,12 @@ export function compactPageBundle(
             ? "product"
             : "page";
   const pageKind = kind();
-  const readReceipt = () => {
-    const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
-    const orderRows = ordersPossible ? readOrderRows() : [];
-    // Two rows already identify a history in is_order_list. Pi reads its
-    // printed rows directly, without inferring a separate receipt for the page.
-    if (!ordersPossible || (investigation && orderRows.length >= 2))
-      return { orderRows, lines: [], orderLines: [], evidence: null };
-    const candidates =
-      mode !== "context" && (!investigation || pageKind === "product")
-        ? discoverOrderCandidates()
-        : null;
-    return {
-      orderRows,
-      evidence:
-        mode === "evidence" && candidates
-          ? readEvidenceDocument(candidates)
-          : null,
-      lines: readLines(),
-      orderLines: readOrderLines(candidates),
-    };
-  };
-  const { orderRows, lines, orderLines, evidence } = readReceipt();
+  const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
+  const orderRows = ordersPossible ? readOrderRows() : [];
+  // Two rows already identify a history in is_order_list.
+  const scanLabels =
+    ordersPossible && !(investigation && orderRows.length >= 2);
+  const lines = scanLabels ? readLines() : [];
   const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
     mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
@@ -3731,6 +3646,33 @@ export function compactPageBundle(
       .map((row) => row.detailUrl),
   );
   const queryOrderIds = readQueryOrderIds();
+
+  const sectionStart = focusedHeading();
+  const wantText = () =>
+    fullRead ||
+    (mode === "context" &&
+      (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
+
+  const links = fullRead ? readLinks() : [];
+  const compactText = wantText() ? readText() : "";
+
+  // WASM can use an item to distinguish a receipt from a product only
+  // alongside a printed order ID. A structured order already stands alone.
+  const needsItems = () => {
+    if (!scanLabels || mode === "context") return false;
+    if (!investigation) return true;
+    return (
+      pageKind === "product" &&
+      (queryOrderIds.some((id) => id.shown) ||
+        [title, compactText, ...lines].some((text) =>
+          /\b(?:order|confirmation)\b/iu.test(text),
+        ))
+    );
+  };
+  const candidates = needsItems() ? discoverOrderCandidates() : null;
+  const evidence =
+    mode === "evidence" && candidates ? readEvidenceDocument(candidates) : null;
+  const orderLines = readOrderLines(candidates);
 
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
@@ -4034,14 +3976,6 @@ export function compactPageBundle(
 
   const passiveContext = investigation ? undefined : computePassiveContext();
   const readiness = computeReadiness();
-  const sectionStart = focusedHeading();
-  const wantText =
-    fullRead ||
-    (mode === "context" &&
-      (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
-
-  const links = fullRead ? readLinks() : [];
-  const compactText = wantText ? readText() : "";
   if (counts) countOrderReferences(compactText);
   for (const link of links) {
     if (
@@ -4133,7 +4067,6 @@ export function waitForStableDom(options: {
     const quietMs = Math.max(100, Math.min(options.quietMs, 2_000));
     const maxWaitMs = Math.max(quietMs, Math.min(options.maxWaitMs, 10_000));
     const waitForMutation = Boolean(options.waitForMutation);
-    let mutated = false;
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -4210,39 +4143,42 @@ export function waitForStableDom(options: {
       return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
     };
 
-    const finish = (settled: boolean) => {
+    const baseline =
+      options.previousSignature ??
+      (waitForMutation ? currentSignature() : null);
+
+    // Read layout once per quiet period, never per mutation. A cosmetic
+    // change alone must not exhaust the passive receipt retry.
+    const finish = (reason: "quiet" | "timeout" | "navigation") => {
       if (done) return;
+      const stats = primaryStats();
+      const mutated = baseline !== null && currentSignature() !== baseline;
+      const samePage = location.href === startUrl;
+      if (
+        reason === "quiet" &&
+        samePage &&
+        (!stats.ready || (waitForMutation && !mutated))
+      )
+        return;
       done = true;
       if (quietTimer !== null) clearTimeout(quietTimer);
       clearTimeout(maxTimer);
       clearInterval(urlCheck);
       observer.disconnect();
-      const stats = primaryStats();
       resolve({
-        settled,
+        settled: samePage && (reason === "quiet" || mutated),
         url: location.href,
         mutated,
-        ready: stats.ready,
-        primaryChars: stats.primaryChars,
+        ...stats,
       });
     };
 
     const bumpQuiet = () => {
-      if (location.href !== startUrl) {
-        finish(false);
-        return;
-      }
+      if (location.href !== startUrl) return finish("navigation");
       if (quietTimer !== null) clearTimeout(quietTimer);
-      quietTimer = setTimeout(() => {
-        if (primaryStats().ready) finish(true);
-      }, quietMs);
+      quietTimer = setTimeout(() => finish("quiet"), quietMs);
     };
 
-    // Initial loads need a quiet, ready page. Only rereads compare documents.
-    const initialSig =
-      waitForMutation || options.previousSignature !== undefined
-        ? currentSignature()
-        : null;
     const observer = new MutationObserver((records) => {
       // Some pages keep writing the current class or style. An identical
       // write neither hydrates the page nor restarts its quiet period.
@@ -4257,18 +4193,7 @@ export function waitForStableDom(options: {
         )
       )
         return;
-      if (initialSig === null) {
-        // Coalesce hydration bursts. The quiet timer checks readiness before resolving.
-        bumpQuiet();
-        return;
-      }
-      if (!mutated && currentSignature() !== initialSig) mutated = true;
-      if (primaryStats().ready) {
-        bumpQuiet();
-      } else if (quietTimer !== null) {
-        clearTimeout(quietTimer);
-        quietTimer = null;
-      }
+      bumpQuiet();
     });
 
     const target = document.body ?? document.documentElement;
@@ -4290,21 +4215,15 @@ export function waitForStableDom(options: {
       });
     }
 
-    const maxTimer = setTimeout(() => finish(mutated), maxWaitMs);
+    const maxTimer = setTimeout(() => finish("timeout"), maxWaitMs);
     const urlCheck = setInterval(() => {
-      if (location.href !== startUrl) finish(false);
+      if (location.href !== startUrl) finish("navigation");
     }, 150);
 
-    const stats = primaryStats();
-    const needMutation = waitForMutation || !stats.ready;
     if (
-      options.previousSignature !== undefined &&
-      initialSig !== options.previousSignature
-    ) {
-      mutated = true;
-      if (stats.ready) bumpQuiet();
-    } else if (!needMutation) {
+      primaryStats().ready &&
+      (!waitForMutation || options.previousSignature !== undefined)
+    )
       bumpQuiet();
-    }
   });
 }
