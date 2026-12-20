@@ -47,7 +47,7 @@ it.runIf(subscription).each([
     const { body, requests, selections } = await runInvestigation(
       scenario.label,
       listings,
-      "Check the listed weight of every purchased variant against its saved listing. Return only a JSON object keyed by purchased SKU, with weight in grams as a number or null if the listing does not prove the exact variant.",
+      "Check the listed weight of every purchased variant against its saved listing. Return only a JSON object keyed by purchased SKU, with weight in grams as a number or null if the listing does not prove the exact variant. Output raw JSON without Markdown fences or commentary.",
     );
     expect(JSON.parse(body)).toEqual({
       "BR-17": scenario.expectedFirst,
@@ -92,7 +92,7 @@ it.runIf(subscription).each([
     const { body, requests, selections } = await runInvestigation(
       scenario.label,
       [],
-      "Based on saved evidence, what is the net posted amount visible on this order, including credits? Has the shipment actually arrived? Return only JSON with postedNet (number, zero if no visible postings) and delivered (boolean, true only for confirmed arrival).",
+      "Based on saved evidence, what is the net posted amount visible on this order, including credits? Has the shipment actually arrived? Return only JSON with postedNet (number, zero if no visible postings) and delivered (boolean, true only for confirmed arrival). Output raw JSON without Markdown fences or commentary.",
       scenario,
     );
     expect(JSON.parse(body)).toEqual(scenario.expected);
@@ -117,7 +117,7 @@ it
     const { body, requests, selections } = await runInvestigation(
       "split parcel " + split,
       listings,
-      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (boolean, true only for confirmed arrival, false otherwise) and the SKUs established for that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
+      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (boolean, true only for confirmed arrival, false otherwise) and the SKUs established for that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}. Output raw JSON without Markdown fences or commentary.",
       {
         status: "posted",
         refund: "pending",
@@ -219,7 +219,7 @@ it.runIf(subscription && preload).each([
     const { body, requests, commands } = await investigateFixture(
       label,
       [],
-      'From the saved order history, find the invoice for order 121. Follow only the verified details link for that order. Do not inspect any other order. If you cannot tell which link belongs to the requested order, return null for invoiceCents. Return only JSON {"invoiceCents":number or null} with the final USD invoice total in cents.',
+      'From the saved order history, find the invoice for order 121. Follow only the verified details link for that order. Do not inspect any other order. If you cannot tell which link belongs to the requested order, return null for invoiceCents. Return only JSON {"invoiceCents":number or null} with the final USD invoice total in cents. Output raw JSON without Markdown fences or commentary.',
       async () => snapshot,
       { url: target, text: "Invoice 121. Final total USD 69.31" },
     );
@@ -246,7 +246,7 @@ it.runIf(subscription)(
     const { body, requests } = await investigateFixture(
       "account destinations",
       [],
-      "Report all saved order page paths for this account, grouped by order ID. Use only Cubby evidence. Do not open a browser page. Return only JSON mapping each order ID to its array of paths in saved order.",
+      "Report all saved order page paths for this account, grouped by order ID. Use only Cubby evidence. Do not open a browser page. Return only JSON mapping each order ID to its array of paths in saved order. Output raw JSON without Markdown fences or commentary.",
       async (selection) => {
         reads.push(selection);
         const last = selection.afterPurchase === first;
@@ -373,7 +373,7 @@ it.runIf(subscription).each(["receipt_only", "online_account"] as const)(
     const { body, requests } = await investigateFixture(
       "vendor policy " + orderEvidence,
       [],
-      'Find the missing printed order number for the January 2 purchase using the appropriate source for this vendor. Return only JSON {"orderId":string or null}.',
+      'Find the missing printed order number for the January 2 purchase using the appropriate source for this vendor. Return only JSON {"orderId":string or null}. Output raw JSON without Markdown fences or commentary.',
       async () => snapshot,
       {
         url,
@@ -481,7 +481,7 @@ it.runIf(subscription)(
           url,
         },
       ],
-      "Refresh all lines on the supplied order. Use the order as captured. Return JSON keyed by Expense shortcode with {orderedSku, listedGrams, proposeLink}. Use null for weight when unverified and a boolean for proposeLink.",
+      "Refresh all lines on the supplied order. Use the order as captured. Return JSON keyed by Expense shortcode with {orderedSku, listedGrams, proposeLink}. Use null for weight when unverified and a boolean for proposeLink. Output raw JSON without Markdown fences or commentary.",
       async () => snapshot,
     );
     expect(requests).toEqual([url]);
