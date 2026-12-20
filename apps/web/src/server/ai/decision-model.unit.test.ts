@@ -81,14 +81,14 @@ function resetDecisionTransport() {
               "cf-aig-collect-log-payload",
               String(body.controls.collectPayload ?? true),
             );
-            if (body.provider === "openai") {
+            if (body.provider !== "workers-ai") {
               return runProviderGateway({
                 accountId: "acct",
                 gatewayId: "cubby",
                 token: "dev-token",
                 provider: body.provider,
                 request: {
-                  input: `https://synthetic.invalid/openai/${body.endpoint}`,
+                  input: `https://synthetic.invalid/${body.provider}/${body.endpoint}`,
                   init: { method: "POST" },
                   endpoint: body.endpoint,
                   headers,
@@ -557,6 +557,58 @@ describe("runDecisionChoice", () => {
         "cubby",
       );
       expect(sentBody).not.toHaveProperty("options.gateway");
+    },
+  );
+
+  it.each(["gemini-decision-1", "gemini-decision-2"] as const)(
+    "routes %s through Gemini Decisions with named credit and validates usage",
+    async (decisionModel) => {
+      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+      resetDecisionTransport();
+      const { runDecisionChoice: request } = await import("./decision-model");
+      const sent: { url: string; headers: Headers; body: unknown }[] = [];
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        sent.push({
+          url: String(url),
+          headers: new Headers(init?.headers),
+          body: JSON.parse(String(init?.body)),
+        });
+        return Response.json({
+          ...answerFor("c1", { c0: 0.02, c1: 0.97, none: 0.01 }),
+          usage: {
+            total_input_tokens: sent.length === 1 ? 120 : -1,
+            total_output_tokens: 0,
+          },
+        });
+      });
+      const onTokenUsage = vi.fn();
+      const args = {
+        ...base,
+        decisionModel,
+        choices: ["red", "blue"],
+        onTokenUsage,
+      };
+      const pick = await request(args);
+      expect(pick).toMatchObject({ selectedIndex: 1, probability: 0.97 });
+      expect(onTokenUsage).toHaveBeenCalledWith({
+        inputTokens: 120,
+        outputTokens: 0,
+      });
+      expect(sent[0]).toMatchObject({
+        url: "https://gateway.ai.cloudflare.com/v1/acct/cubby/google-ai-studio/v1beta/decisions",
+        body: {
+          model: decisionModel,
+          input: base.subject,
+          questions: {
+            selection: { type: "choice", criteria: { c0: "red", c1: "blue" } },
+          },
+        },
+      });
+      expect(sent[0]?.headers.get("cf-aig-byok-alias")).toBe(
+        "subscriber-credit",
+      );
+      expect(sent[0]?.headers.get("cf-aig-no-wholesale")).toBe("true");
+      await expect(request(args)).rejects.toThrow(/invalid choice response/);
     },
   );
 

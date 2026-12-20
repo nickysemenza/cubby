@@ -77,7 +77,10 @@ export const gatewayProviderSchema = z.enum([
   "workers-ai",
 ]);
 export type GatewayProvider = z.infer<typeof gatewayProviderSchema>;
-export type DecisionGatewayProvider = "workers-ai" | "openai";
+export type DecisionGatewayProvider =
+  | "workers-ai"
+  | "openai"
+  | "google-ai-studio";
 
 export function getChatProvider(
   route: ChatGatewayProvider,
@@ -147,12 +150,11 @@ interface RetiredModelDeclaration extends ModelDeclaration {
 
 /**
  * A closed-set decision model: Jev/Clef on the gateway's native Workers AI
- * route, or OpenAI Decisions (Luna) on the API-key `/openai/decisions` route.
+ * route, or OpenAI and Google Decisions over named credit routes.
  */
 interface DecisionModelDeclaration extends ModelDeclaration {
   role: "decision";
-  provider: "typesafe" | "cloudflare" | "openai";
-  /** `workers-ai` is `/workers-ai/run/<model>`; `openai` is `/openai/decisions`. */
+  provider: "typesafe" | "cloudflare" | "openai" | "google-ai-studio";
   gatewayProvider: DecisionGatewayProvider;
   vision: boolean;
   /** Clef (the vision model) requires this selector in addition to its route model id. */
@@ -266,6 +268,20 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     vision: true,
     neuronsPerMillionInputTokens: 21_818,
+  },
+  "gemini-decision-1": {
+    role: "decision",
+    provider: "google-ai-studio",
+    catalogProvider: "google",
+    gatewayProvider: "google-ai-studio",
+    vision: false,
+  },
+  "gemini-decision-2": {
+    role: "decision",
+    provider: "google-ai-studio",
+    catalogProvider: "google",
+    gatewayProvider: "google-ai-studio",
+    vision: false,
   },
   "classifier:gpt-6-luna": {
     role: "decision",
