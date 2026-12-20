@@ -2160,7 +2160,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
     await harness.serve(
       url,
-      `<title>Orders</title><main><h1>Orders</h1>${names
+      `<title>Orders</title><main><h1>Orders</h1>${Array.from({ length: 40 }, (_, i) => '<img hidden data-src="https://cdn.shop.example/photos/hide' + i + '.png">').join("")}${names
         .map((name, i) => {
           const src = "https://cdn.shop.example/photos/" + i + ".png";
           return (

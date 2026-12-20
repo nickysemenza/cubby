@@ -1537,7 +1537,7 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
 
-it("retains verified links and disambiguating context in compact browser previews", async () => {
+it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
   const url = "https://shop.example/orders";
   const viewOrderUrl = "https://shop.example/orders/syn-1001";
   const firstDetailsUrl = "https://shop.example/orders/syn-1002";
@@ -1573,6 +1573,13 @@ it("retains verified links and disambiguating context in compact browser preview
         width: 320,
         height: 240,
       },
+      ...Array.from({ length: extra }, (_, i) => ({
+        ref: "i" + (i + 3),
+        src: "https://shop.example/gallery/" + i,
+        alt: "x".repeat(300),
+        width: 320,
+        height: 240,
+      })),
     ],
     links: [
       {
@@ -1671,7 +1678,7 @@ it("retains verified links and disambiguating context in compact browser preview
     images: Array<{ ref: string; stagedMediaKey?: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
   };
-  expect(preview.images).toHaveLength(2);
+  expect(preview.images).toHaveLength(extra ? 1 : 2);
   expect(preview.visibleOrders).toEqual([
     { orderId: "SYN-1001", linkRef: "l1" },
     { orderId: "SYN-1003", linkRef: "l3" },
@@ -1681,7 +1688,9 @@ it("retains verified links and disambiguating context in compact browser preview
     truncated: true,
     images: [
       { ref: "i1", stagedMediaKey: "IMG-AAAA", alt: "Synthetic kettle" },
-      { ref: "i2", alt: "Synthetic cup", width: 320, height: 240 },
+      ...(extra
+        ? []
+        : [{ ref: "i2", alt: "Synthetic cup", width: 320, height: 240 }]),
     ],
     links: [
       expect.objectContaining({ ref: "l1", label: "View order" }),
@@ -1697,7 +1706,7 @@ it("retains verified links and disambiguating context in compact browser preview
       }),
     ],
   });
-  expect(preview.images[1]).not.toHaveProperty("src");
+  for (const image of preview.images) expect(image).not.toHaveProperty("src");
   expect(preview.links[0]).not.toHaveProperty("precedingText");
 
   const viewOrderLink = preview.links.find(

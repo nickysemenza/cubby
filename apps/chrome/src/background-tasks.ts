@@ -2052,10 +2052,21 @@ async function permittedGallery(
       const urls = new Set<string>();
       for (const image of document.images) {
         if (urls.size >= 40) break;
+        if (
+          !image.alt.trim() ||
+          !image.closest("a[href]") ||
+          image.naturalWidth > 2 ||
+          image.naturalHeight > 2 ||
+          !image.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          })
+        )
+          continue;
         const src =
           image.dataset.src || image.dataset.lazySrc || image.dataset.imgurl;
-        if (src && src.length <= 2000 && src.startsWith("https://"))
-          urls.add(src);
+        const url = src && src.length <= 2000 ? URL.parse(src) : null;
+        if (url?.protocol === "https:") urls.add(url.href);
       }
       return [...urls];
     },
@@ -2122,13 +2133,13 @@ async function observeAgentPage(
       documentId &&
       guarded.settledTab.url &&
       !guarded.settledTab.active &&
-      command.kind !== "reread"
+      !guarded.documentId
     ) {
       const permitted = await permittedGallery(
         guarded.tabId,
         documentId,
         guarded.settledTab.url,
-      );
+      ).catch(() => []);
       if (
         permitted.length &&
         agentTab === guarded.tabId &&
@@ -2138,11 +2149,13 @@ async function observeAgentPage(
           initiatingGrantId,
         ))
       )
-        await chrome.scripting.executeScript({
-          target: { tabId: guarded.tabId, documentIds: [documentId] },
-          func: settleImages,
-          args: [guarded.settledTab.url, "linked", permitted],
-        });
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: guarded.tabId, documentIds: [documentId] },
+            func: settleImages,
+            args: [guarded.settledTab.url, "linked", permitted],
+          })
+          .catch(() => undefined);
     }
     const bundle = await readReadyBundle(
       guarded.tabId,

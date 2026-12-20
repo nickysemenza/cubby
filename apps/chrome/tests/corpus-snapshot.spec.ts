@@ -332,6 +332,7 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
     const dest = route.request().url();
     if (route.request().resourceType() === "document") {
       const slots = [
+        'data-src="' + gallery + 'one.webp"',
         'data-imgurl="' + gallery + 'wanted.webp"',
         'data-src="' + gallery + 'signed.webp?key=secret"',
         'data-src="https://other.example/photos/new.webp"',
@@ -373,7 +374,7 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
   await page.goto(url);
   const settle = (mode: string) =>
     page.evaluate(
-      `(${settleImages.toString()})(location.href,"${mode}",["https://cdn.example/photos/wanted.webp","https://other.example/photos/new.webp","https://cdn.example/other/item.png"])`,
+      `(${settleImages.toString()})(location.href,"${mode}",["https://cdn.example/photos/one.webp","https://cdn.example/photos/wanted.webp","https://other.example/photos/new.webp","https://cdn.example/other/item.png"])`,
     );
   await settle("inspect");
   await settle("retry");
@@ -382,9 +383,11 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
   ]);
   requests.length = 0;
   expect(await settle("reveal")).toEqual({
-    total: 6,
-    loaded: 2,
+    total: 7,
+    loaded: 3,
     placeholders: 4,
   });
-  expect(requests).toEqual([gallery + "wanted.webp"]);
+  expect(requests.filter((url) => url !== gallery + "one.webp")).toEqual([
+    gallery + "wanted.webp",
+  ]);
 });

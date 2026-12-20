@@ -2084,6 +2084,7 @@ export function compactPageBundle(limits: {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
         readableImage(candidate, allowCollapsed) &&
+        Boolean(candidate.currentSrc || candidate.src) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );

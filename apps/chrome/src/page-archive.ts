@@ -112,7 +112,7 @@ export async function settleImages(
   try {
     for (const image of mode === "reveal" ? images : []) {
       if (location.href !== expectedUrl) return null;
-      if (performance.now() >= deadline) break;
+      if (performance.now() >= deadline - (permitted.length ? 750 : 0)) break;
       if (!placeholder(image)) continue;
       const rect = image.getBoundingClientRect();
       if (rect.top < innerHeight && rect.bottom > 0) continue;
@@ -182,7 +182,7 @@ export async function settleImages(
           parts.length === peer.length &&
           parts[2] === peer[2] &&
           parts[3] === peer[3] &&
-          parts.filter((part, i) => part !== peer[i]).length === 1
+          parts.filter((part, i) => part !== peer[i]).length <= 1
         );
       };
       const peers: string[][] = [];
@@ -240,7 +240,18 @@ export async function settleImages(
       }
       if (pending.length)
         await Promise.race([
-          Promise.allSettled(pending.map((img) => img.decode())),
+          Promise.allSettled(
+            pending.map(async (img) => {
+              const src = img.src;
+              try {
+                await img.decode();
+              } catch {
+                // A refused anonymous load is not evidence of a product photo.
+                if (img.src === src && !img.naturalWidth)
+                  img.removeAttribute("src");
+              }
+            }),
+          ),
           timeout,
         ]);
     }
