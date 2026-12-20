@@ -773,7 +773,7 @@ describe("Product field review and correction", () => {
       .update(product)
       .set({ categoryId: childCategory.id })
       .where(eq(product.id, subject.id));
-    const pickParentPort: DecisionPort = vi.fn(async (input) => {
+    const pickParentPort: DecisionPort = async (input) => {
       const entries = Object.entries(input.questions.selection.criteria);
       const match = entries.find(([, label]) =>
         label.endsWith("Synthetic rain jackets"),
@@ -794,7 +794,7 @@ describe("Product field review and correction", () => {
           },
         },
       };
-    });
+    };
     const { result: ancestorOut } = await withAiInputs(false, () =>
       suggestFields(
         ctx.db,

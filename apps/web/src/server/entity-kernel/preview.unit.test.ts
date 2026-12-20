@@ -1,5 +1,6 @@
 import type { FieldSuggestionsOut } from "@cubby/schemas/ai";
 import { buildActorContext } from "@cubby/schemas/context";
+import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,33 +20,13 @@ const mocks = {
 };
 const ports: PreviewEntityPorts = {
   suggest: mocks.suggestFields,
+  applyPolicy: suggestApplyPolicy,
   resolveExpense: mocks.resolveExpense,
   resolveTask: mocks.resolveTask,
 };
 
-const explicitAutoFields = vi.hoisted(() => new Set<string>());
-
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- previewEntity reads the generated policy directly; overrides opt synthetic fields into explicit auto while defaulting to real generated policies.
-vi.mock("@cubby/schemas/field-suggestion-policy", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@cubby/schemas/field-suggestion-policy")
-    >();
-  return {
-    ...actual,
-    suggestApplyPolicy: (
-      entity: Parameters<typeof actual.suggestApplyPolicy>[0],
-      field: string,
-    ) =>
-      explicitAutoFields.has(`${entity}.${field}`)
-        ? "auto"
-        : actual.suggestApplyPolicy(entity, field),
-  };
-});
-
 describe("previewEntity field suggestions", () => {
   beforeEach(() => {
-    explicitAutoFields.clear();
     vi.clearAllMocks();
   });
 
@@ -118,7 +99,6 @@ describe("previewEntity field suggestions", () => {
   it.each([0.849, 0.85, 0.88])(
     "fills an empty preview field only at the automatic threshold (%s)",
     async (probability) => {
-      explicitAutoFields.add("product.emoji");
       mocks.suggestFields.mockResolvedValue({
         suggestions: {
           emoji: {
@@ -141,7 +121,7 @@ describe("previewEntity field suggestions", () => {
           data: { name: "Synthetic wrench" },
           context: { targets: ["emoji"] },
         },
-        ports,
+        { ...ports, applyPolicy: () => "auto" },
       );
       expect(result.suggestions.emoji?.applied).toBe(probability >= 0.85);
     },
@@ -245,8 +225,6 @@ describe("previewEntity field suggestions", () => {
   });
 
   it("autofills only unresolved inherited targets and reviews explicit None in a provided batch", async () => {
-    explicitAutoFields.add("task.trade");
-    explicitAutoFields.add("task.projectId");
     const fieldResolutions = {
       projectId: {
         mode: "none" as const,
@@ -333,7 +311,7 @@ describe("previewEntity field suggestions", () => {
         },
         context: { targets: ["projectId", "trade"] },
       },
-      ports,
+      { ...ports, applyPolicy: () => "auto" },
     );
 
     expect(mocks.suggestFields).toHaveBeenCalledTimes(2);

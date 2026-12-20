@@ -3,7 +3,7 @@ import type {
   FieldSuggestionsInput,
   FieldSuggestionsOut,
 } from "@cubby/schemas/ai";
-import { runEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -814,10 +814,13 @@ describe("suggestFields", () => {
       },
     }));
 
-    const productCode = testShortcode("product", 1);
+    const productCode = testShortcode("product", "synthetic-dumplings");
     const savedProductContext = {
       kind: "product" as const,
-      recordId: "00000000-0000-4000-8000-000000000010",
+      recordId: parseEntityId(
+        "product",
+        "00000000-0000-4000-8000-000000000010",
+      ),
       publicId: productCode,
       basis: {
         name: "Synthetic dumplings",
@@ -890,7 +893,7 @@ describe("suggestFields", () => {
       subject: (basis) => String(basis.name),
       parentIdOf: (c) => c.parent,
     };
-    const expenseCode = testShortcode("expense", 1);
+    const expenseCode = testShortcode("expense", "synthetic-bowl");
     const expenseOut = await suggestFields(
       fakeDb,
       { runId: fixtureRunId },

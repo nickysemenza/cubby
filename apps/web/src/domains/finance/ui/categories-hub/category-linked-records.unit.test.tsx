@@ -9,6 +9,7 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
@@ -37,11 +38,11 @@ afterEach(() => {
 });
 
 function makeWorkspace(): CategoryWorkspaceData {
-  return {
+  return fromPartial<CategoryWorkspaceData>({
     spendingById: new Map(),
     productById: new Map(),
     mappedCatRootsBySpending: new Map(),
-  } as unknown as CategoryWorkspaceData;
+  });
 }
 
 function makeExpenseRow(options: {

@@ -206,12 +206,14 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   field,
   disabled = false,
   valueKind = "id",
+  applyPolicy = suggestApplyPolicy,
 }: {
   form: UseFormReturn<TFieldValues>;
   name: Path<TFieldValues>;
   field: string;
   disabled?: boolean;
   valueKind?: "id" | "item";
+  applyPolicy?: typeof suggestApplyPolicy;
 }): UseAutoFieldSuggestionResult {
   const queryClient = useQueryClient();
   const context = useFieldSuggestionContext();
@@ -236,7 +238,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   const suggestion = context?.suggestions[field] ?? null;
   const resolution = context?.resolutionFor(field) ?? null;
   const autoApplyAllowed =
-    context !== null && suggestApplyPolicy(context.entity, field) === "auto";
+    context !== null && applyPolicy(context.entity, field) === "auto";
   const current: unknown = form.getValues(name);
   const applied = suggestion
     ? currentEquals(current, suggestion, valueKind)
