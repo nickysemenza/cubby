@@ -57,6 +57,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  expense,
   product,
   productCategory,
   entityExternalId,
@@ -71,6 +72,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { assertClassificationPolicies } from "./classification-field-policy";
 import { lockLiveSpendingCategories } from "./spending-category";
 
 const digest = (serialized: string) =>
@@ -289,6 +291,25 @@ async function draftFor(
       "expense",
       assignments.map((row) => row.expenseId),
     );
+    const rows = await unwrapDb(db)
+      .select({ id: expense.id, lineKind: expense.lineKind })
+      .from(expense)
+      .where(
+        and(
+          sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
+          notDeleted(expense),
+        ),
+      );
+    const lineKinds = new Map(rows.map((row) => [row.id, row.lineKind]));
+    for (const [index, { spendingCategoryId }] of assignments.entries()) {
+      const id = ids[index]!;
+      const lineKind = lineKinds.get(id);
+      if (!lineKind) return constraintViolation("Expense is no longer live.");
+      assertClassificationPolicies("expense", {
+        lineKind,
+        spendingCategoryId,
+      });
+    }
     const codes = [
       ...new Set(
         assignments.flatMap((row) =>

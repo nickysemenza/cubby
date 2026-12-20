@@ -766,6 +766,78 @@ describe("reviewed spending classification", () => {
     expect(row).toMatchObject({ origin: "legacy", category: category.id });
   });
 
+  it("refuses assigning a category to non-principal lines during preview while keeping mixed reset undo intact", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: await findOrCreateVendor(ctx.db, "Synthetic store"),
+    });
+    const principal = await insertWithShortcode(ctx.db, "expense", {
+      name: "Fixture item",
+      purchaseId: purchase.id,
+      lineKind: "principal",
+      cost: 1000n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      spendingCategoryId: category.id,
+    });
+    const tax = await insertWithShortcode(ctx.db, "expense", {
+      name: "Fixture tax",
+      purchaseId: purchase.id,
+      lineKind: "tax",
+      cost: 100n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+    });
+    await expect(
+      previewSpendingClassificationReview(ctx.db, {
+        action: "expenses",
+        expenseIds: [
+          parseShortcodeFor("expense", principal.shortcode),
+          parseShortcodeFor("expense", tax.shortcode),
+        ],
+        spendingCategoryId: parseShortcodeFor(
+          "spendingCategory",
+          category.shortcode,
+        ),
+      }),
+    ).rejects.toThrow(/Only a principal item or service line/);
+
+    const resetRequest = {
+      action: "expenses" as const,
+      expenseIds: [
+        parseShortcodeFor("expense", principal.shortcode),
+        parseShortcodeFor("expense", tax.shortcode),
+      ],
+      spendingCategoryId: null,
+    };
+    const resetPreview = await previewSpendingClassificationReview(
+      ctx.db,
+      resetRequest,
+    );
+    const resetApplied = await applySpendingClassificationReview(context(), {
+      request: resetRequest,
+      fingerprint: resetPreview.fingerprint,
+    });
+    if (!resetApplied.undo)
+      throw new Error("Expected undo for mixed principal and null tax reset");
+    await applySpendingClassificationReview(context(), resetApplied.undo);
+    const restored = await unwrapDb(ctx.db).execute(
+      sql`SELECT id, "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${principal.id},${tax.id})`,
+      "objects",
+    );
+    expect(restored).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: principal.id, category: category.id }),
+        expect.objectContaining({ id: tax.id, category: null }),
+      ]),
+    );
+  });
+
   it("undoes a mixed reset without pinning inherited categories", async () => {
     const first = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: "Fixture apparel",
