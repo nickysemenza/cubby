@@ -312,15 +312,15 @@ it("bounds both live and archived AI usage to the requested end day", async () =
   await summarizeAiUsage(db, 3, "by_feature", "2026-01-05");
   expect(queries).toHaveLength(1);
   const query = queries[0]!;
-  expect(query.text).toMatch(/"AiUsage"\."createdAt" < \$\d+::timestamp/);
-  expect(query.text).toMatch(/"AiUsageDailyRollup"\."day" <= \$\d+/);
-  expect(query.values).toEqual(
-    expect.arrayContaining([
-      "2026-01-06T08:00:00.000Z",
-      "2026-01-03",
-      "2026-01-05",
-    ]),
+  const liveEnd = /\."createdAt" < \$(\d+)::timestamp/.exec(query.text);
+  const archivedEnd = /"AiUsageDailyRollup"\."day" <= \$(\d+)/.exec(query.text);
+  expect(liveEnd).not.toBeNull();
+  expect(archivedEnd).not.toBeNull();
+  expect(query.values[Number(liveEnd?.[1]) - 1]).toBe(
+    "2026-01-06T08:00:00.000Z",
   );
+  expect(query.values[Number(archivedEnd?.[1]) - 1]).toBe("2026-01-05");
+  expect(query.values).toContain("2026-01-03");
 });
 
 it("normalizes mixed health units before choosing a daily source or averaging readings", async () => {
