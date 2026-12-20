@@ -729,6 +729,19 @@ added an unfiltered read. An earlier control failed because the fixture
 rejected a valid first filtered read. The paired trial predates the
 filteredOrderNumbers response field. Hosted latency remains unmeasured.
 
+J1 · In a local subscription replay, Terra answered a saved total question
+about one of 25 fictional orders. We ran two pairs in opposite order and
+changed the total between pairs. Starting with just the selected order
+reduced mean input from 22,716 to 16,419 tokens. All four answers were
+correct and took one model turn. Median time was 3.09 seconds for the
+account page and 3.11 seconds for the selected order. The replay shows
+a smaller request. It doesn't establish a speedup.
+
+Pi uses that lookup for the first inspection only. Reconciliation and
+attached pages keep the account view. If an order number moves to another
+Purchase, the original selected Purchase must remain visible too. The
+PostgreSQL test exercises both paths alongside the direct member read.
+
 J1 · A missing order number can call for a receipt or an online lookup.
 Two synthetic accounts differed only in vendor policy. With the same
 prompt and preloaded context, GPT-6.3 Astra at low effort left the number

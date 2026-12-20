@@ -466,7 +466,21 @@ export const runHandlers = implementOperationDomain(runContract, {
       context,
       input.runId,
       async (tx, id, generation) => {
-        const result = await loadPurchaseRepairContext(tx, id, input);
+        const preloadGeneration =
+          input.includeInitialPage &&
+          actor.agentId?.startsWith("pi:") &&
+          !input.accountRevision &&
+          !input.orderNumbers &&
+          !input.afterPurchase &&
+          !input.evidenceCursor
+            ? generation
+            : undefined;
+        const result = await loadPurchaseRepairContext(
+          tx,
+          id,
+          input,
+          preloadGeneration,
+        );
         const page = await repairContextPage(
           result,
           input.evidenceCursor,
@@ -475,21 +489,11 @@ export const runHandlers = implementOperationDomain(runContract, {
             ? "script"
             : "direct",
         );
-        if (
-          !input.includeInitialPage ||
-          !actor.agentId?.startsWith("pi:") ||
-          !generation ||
-          input.accountRevision ||
-          input.orderNumbers ||
-          input.afterPurchase ||
-          input.evidenceCursor ||
-          !result.initialUrl
-        )
-          return page;
+        if (!preloadGeneration || !result.initialUrl) return page;
         const initialPage = await readInitialBrowserPage(
           tx,
           id,
-          generation,
+          preloadGeneration,
           result.initialUrl,
         );
         if (!initialPage) return page;

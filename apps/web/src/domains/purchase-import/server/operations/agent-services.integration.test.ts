@@ -4400,11 +4400,51 @@ describe("non-agent host service authority", () => {
       ledgerPartyId: party.id,
     });
     return {
+      env,
       party,
       vendor,
       account,
       owned,
       host,
+      attachHome: async (runId: string) => {
+        const home = "https://paper.example/";
+        const db = getDb(ctx.db);
+        const [current] = await db
+          .select()
+          .from(run)
+          .where(eq(run.shortcode, runId));
+        if (!current?.dispatchEventId) throw Error("Expected a dispatched Run");
+        await db.insert(browserAgentCommand).values({
+          runId: current.id,
+          ledgerPartyId: party.id,
+          userId: ctx.actor.userId,
+          generation: current.dispatchEventId,
+          piTaskId: "seed",
+          kind: "read",
+          url: home,
+          expectedHost: "paper.example",
+          status: "completed",
+          expiresAt: new Date(Date.now() + 60000),
+          completedAt: new Date(),
+          observation: {
+            url: home,
+            finalUrl: home,
+            origin: new URL(home).origin,
+            title: "Account home",
+            kind: "page",
+            headings: [],
+            text: "Orders",
+            tables: [],
+            identifiers: {},
+            links: [],
+            images: [],
+            challenge: { detected: false },
+            truncated: false,
+            observedAt: new Date().toISOString(),
+          },
+        });
+        return current;
+      },
       seed: async () => {
         for (let i = 0; i < 126; i++) {
           await insertWithShortcode(ctx.db, "purchase", {
@@ -5270,7 +5310,7 @@ describe("non-agent host service authority", () => {
   });
 
   it("starts account reconciliation from history or a saved order before a bare homepage", async () => {
-    const { party, vendor, account, start } = await paperAccount();
+    const { party, vendor, account, start, attachHome } = await paperAccount();
     const db = getDb(ctx.db);
     const home = "https://paper.example/";
     const detail = home + "orders/42";
@@ -5326,44 +5366,12 @@ describe("non-agent host service authority", () => {
     await bookmark(null);
     expect(await context()).toMatchObject({ initialUrl: detail });
     // A fresh attached page is served only when its URL matches the start.
-    const [current] = await db
-      .select()
-      .from(run)
-      .where(eq(run.shortcode, runId));
-    await db.insert(browserAgentCommand).values({
-      runId: current!.id,
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      generation: current!.dispatchEventId!,
-      piTaskId: "seed",
-      kind: "read",
-      url: home,
-      expectedHost: "paper.example",
-      status: "completed",
-      expiresAt: new Date(Date.now() + 60000),
-      completedAt: new Date(),
-      observation: {
-        url: home,
-        finalUrl: home,
-        origin: new URL(home).origin,
-        title: "Account home",
-        kind: "page",
-        headings: [],
-        text: "Orders",
-        tables: [],
-        identifiers: {},
-        links: [],
-        images: [],
-        challenge: { detected: false },
-        truncated: false,
-        observedAt: new Date().toISOString(),
-      },
-    });
+    const current = await attachHome(runId);
     expect(await context()).toMatchObject({ initialUrl: home });
     await db
       .update(run)
       .set({ dispatchEventId: crypto.randomUUID() })
-      .where(eq(run.id, current!.id));
+      .where(eq(run.id, current.id));
     expect(await context()).toMatchObject({ initialUrl: detail });
     const other = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
@@ -8402,6 +8410,159 @@ describe("non-agent host service authority", () => {
       queue.mock.calls.filter(([event]) => event?.kind === "run_step"),
     ).toHaveLength(1);
   });
+
+  it("preloads only the selected orders for Pi unless the account needs a full scan", async () => {
+    const { party, env, vendor, account, attachHome } = await paperAccount();
+    const focused = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-PRELOAD-1",
+      date: "2026-09-01",
+    });
+    const unrelated = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-PRELOAD-2",
+      date: "2026-09-02",
+    });
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+        send: vi.fn(async () => {}),
+      }),
+    };
+    const start = (reconciliation?: { mode: "fill_gaps" }) =>
+      withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          {
+            ...party,
+            shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+          },
+          {
+            vendorAccountShortcode: parseShortcodeFor(
+              "vendorAccount",
+              account.shortcode,
+            ),
+            mode: "investigate",
+            focusOrderNumbers: ["SYN-PRELOAD-1"],
+            focusPurchaseShortcodes: [
+              parseShortcodeFor("purchase", focused.shortcode),
+            ],
+            ...(reconciliation && { reconciliation }),
+          },
+        ),
+      );
+    const piContext = async (
+      runId: string,
+      selection?: { includeInitialPage: true },
+    ) => {
+      const host = runServicesFor(env, testExecutionCtx, runId);
+      const generation = (await host.loadScope()).generation;
+      if (!generation) throw new Error("Expected repair generation");
+      return loadPurchaseRepairMcpContext(
+        runMcpClient(
+          () => host,
+          () => "synthetic-model",
+          "purchase_repair",
+        ),
+        runId,
+        async () => generation,
+        undefined,
+        selection,
+      );
+    };
+    const fullAccount = {
+      totalPurchases: 2,
+      purchases: [
+        expect.objectContaining({ shortcode: focused.shortcode }),
+        expect.objectContaining({ shortcode: unrelated.shortcode }),
+      ],
+    };
+
+    const first = await start();
+    const preloaded = await piContext(first.runId, {
+      includeInitialPage: true,
+    });
+    expect(preloaded.vendorAccount).toMatchObject({
+      filteredOrderNumbers: ["SYN-PRELOAD-1"],
+      focusOrderIds: ["SYN-PRELOAD-1"],
+      focusPurchaseShortcodes: [focused.shortcode],
+      totalPurchases: 1,
+      purchases: [expect.objectContaining({ shortcode: focused.shortcode })],
+    });
+    const unfilteredPi = await piContext(first.runId);
+    expect(unfilteredPi.vendorAccount).toMatchObject(fullAccount);
+    expect(unfilteredPi.vendorAccount?.filteredOrderNumbers).toBeUndefined();
+
+    const member = memberClient();
+    for (const result of [
+      await member("run_read", {
+        action: "repair_context",
+        input: { runId: first.runShortcode },
+      }),
+      await member("run_read", {
+        action: "repair_context",
+        input: { runId: first.runShortcode, includeInitialPage: true },
+      }),
+    ]) {
+      expect(result.structuredContent).toMatchObject({
+        vendorAccount: fullAccount,
+      });
+      expect(result.structuredContent).not.toHaveProperty(
+        "vendorAccount.filteredOrderNumbers",
+      );
+    }
+
+    // A correction moves the requested number to another purchase. Neither
+    // target may disappear from the investigation.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "SYN-CORRECTED" })
+      .where(eq(purchase.id, focused.id));
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "SYN-PRELOAD-1" })
+      .where(eq(purchase.id, unrelated.id));
+    const changed = await piContext(first.runId, { includeInitialPage: true });
+    expect(changed.vendorAccount).toMatchObject(fullAccount);
+    expect(changed.vendorAccount?.filteredOrderNumbers).toBeUndefined();
+
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "SYN-PRELOAD-2" })
+      .where(eq(purchase.id, unrelated.id));
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "SYN-PRELOAD-1" })
+      .where(eq(purchase.id, focused.id));
+    await attachHome(first.runShortcode);
+    const attached = await piContext(first.runId, { includeInitialPage: true });
+    expect(attached.vendorAccount).toMatchObject(fullAccount);
+    expect(attached.initialPage?.observation.title).toBe("Account home");
+
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "cancelled", endedAt: new Date() })
+      .where(eq(run.id, parseEntityId("run", first.runId)));
+    const reconciled = await start({ mode: "fill_gaps" });
+    const reconciledPreload = await piContext(reconciled.runId, {
+      includeInitialPage: true,
+    });
+    expect(reconciledPreload).toMatchObject({
+      reconciliation: { mode: "fill_gaps" },
+      vendorAccount: {
+        ...fullAccount,
+        focusOrderIds: ["SYN-PRELOAD-1"],
+        focusPurchaseShortcodes: [focused.shortcode],
+      },
+    });
+    expect(
+      reconciledPreload.vendorAccount?.filteredOrderNumbers,
+    ).toBeUndefined();
+  });
+
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
     const { party, env, host: otherPurpose } = await services();
     const gtin = "00036000291452";
