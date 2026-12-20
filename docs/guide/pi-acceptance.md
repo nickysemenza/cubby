@@ -94,6 +94,11 @@ Replay the same history without `imageRefs`. Check each order and invoice
 link, photo label and staging key. Leave ownership unspecified and verify
 that the full saved observation is unchanged.
 
+Check repeated photos at different sizes. A thumbnail too small to select
+on its own can repeat a selected photo in a second order. Keep both rows.
+If a copy also appears outside any order, keep the photo without assigning
+it. A photo’s position alone cannot verify a Product match.
+
 For a history, set `expected.destinations` to a map from printed order
 numbers (without the leading #) to independently verified detail URLs.
 The grader checks that MCP retained each destination before calling Pi,

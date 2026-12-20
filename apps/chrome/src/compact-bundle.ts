@@ -1579,6 +1579,7 @@ export function compactPageBundle(
       string,
       NonNullable<PageBundle["candidateImageMetadata"]>[number]
     >();
+    const owners = new Map<string, Set<BundleOrderRow> | null>();
     const addImage = (
       raw: unknown,
       meta: {
@@ -1593,6 +1594,8 @@ export function compactPageBundle(
       if (!url || SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
       const prior = images.get(url);
       if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
+      if (orderRows.length && meta.source === "dom" && !owners.has(url))
+        owners.set(url, new Set());
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;
@@ -1751,24 +1754,32 @@ export function compactPageBundle(
         alt: image.alt,
         source: "dom",
       });
-    // A metadata image may have a labelled thumbnail too small to rank.
-    // Fill only missing labels for the exact URL without changing rank.
-    const fillLabels = () => {
-      if (![...images.values()].some((meta) => !meta.alt)) return;
+    // Size chooses which photos to keep, not which orders own them.
+    // Resolve every rendered occurrence, including smaller copies. A copy
+    // outside an order makes the entire hint ambiguous.
+    const labels =
+      investigation && [...images.values()].some((meta) => !meta.alt);
+    const matchOccurrences = () => {
       for (const image of domImages) {
-        if (!image.alt) continue;
         const url = safeUrl(image.currentSrc || image.src, true);
-        const meta = url && images.get(url);
-        if (meta && !meta.alt && galleryImage(image))
+        if (!url) continue;
+        const meta = images.get(url);
+        if (!meta || !galleryImage(image)) continue;
+        if (labels && !meta.alt && image.alt)
           meta.alt = sliceSafe(clean(image.alt), 300);
+        const group = owners.get(url);
+        if (!group) continue;
+        const href = image.closest("a[href]")?.getAttribute("href");
+        if (href && RECOMMENDATION_LINK.test(href)) continue;
+        const row = orderPhotoRow(image);
+        if (row) group.add(row);
+        else owners.set(url, null);
       }
+      for (const [url, group] of owners)
+        for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
     };
-    if (investigation) fillLabels();
-    return {
-      urls: [...images.keys()],
-      metadata: [...images.values()],
-      domImages: ranked,
-    };
+    if (owners.size || labels) matchOccurrences();
+    return { urls: [...images.keys()], metadata: [...images.values()] };
   };
 
   const escapeHtml = (value: string) =>
@@ -3381,29 +3392,6 @@ export function compactPageBundle(
     };
   };
 
-  // Preserve rendered grouping without making a photo proof of an order.
-  // Each occurrence needs a unique row. Several rows can show the same photo.
-  const attachOrderRowImages = (
-    rows: BundleOrderRow[],
-    photos: readonly { image: HTMLImageElement }[],
-    urls: readonly string[],
-  ) => {
-    if (!rows.length || !photos.length) return;
-    const cards = new Map<string, Set<BundleOrderRow> | null>();
-    for (const { image } of photos) {
-      const url = safeUrl(image.currentSrc || image.src, true);
-      if (!url || !urls.includes(url)) continue;
-      const row = orderPhotoRow(image);
-      const group = cards.get(url);
-      if (!row) cards.set(url, null);
-      else if (group === undefined) cards.set(url, new Set([row]));
-      else group?.add(row);
-    }
-    for (const [url, group] of cards) {
-      for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
-    }
-  };
-
   const readQueryOrderIds = () => {
     const ids = new Set<string>();
     const params = new URL(location.href).searchParams;
@@ -3637,9 +3625,8 @@ export function compactPageBundle(
   const lines = scanLabels ? readLines() : [];
   const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
-    mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
+    mode === "probe" ? { urls: [], metadata: [] } : readImages();
   const headings = readHeadings();
-  attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows
       .filter((row) => !row.conflictingDetail)

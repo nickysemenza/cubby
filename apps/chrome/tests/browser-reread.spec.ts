@@ -2422,9 +2422,14 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             (i === 4
               ? '<img width="18" height="18" alt="" src="https://cdn.shop.example/photos/tiny.png">'
               : "") +
+            (i === 5 ? extra("Lid") : "") +
+            (i === 7
+              ? '<img width="18" height="18" style="width:18px;height:18px" alt="" src="https://cdn.shop.example/photos/Lid.png">'
+              : "") +
+            (i === 8 ? extra("Coaster") : "") +
             "</article>" +
             (i === names.length - 1
-              ? '<section><a href="/listing/other">Other items</a><img width="240" height="240" alt="Unrelated" src="https://cdn.shop.example/photos/unrelated.png"></section></div>'
+              ? '<section><a href="/listing/other">Other items</a><img width="240" height="240" alt="Unrelated" src="https://cdn.shop.example/photos/unrelated.png"><img class="tiny" width="18" height="18" alt="" src="https://cdn.shop.example/photos/Coaster.png"></section></div>'
               : "")
           );
         })
@@ -2478,12 +2483,14 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             ? ["Refill", item.alt]
             : ["71004", "71006"].includes(row.orderId)
               ? ["", item.alt]
-              : [item.alt],
+              : ["71005", "71007"].includes(row.orderId)
+                ? ["Lid", item.alt]
+                : [item.alt],
       );
     }
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
     expect(images.map((image) => image.alt).sort()).toEqual(
-      [...names, "Saucer", "Refill", "Unrelated", ""].sort(),
+      [...names, "Saucer", "Refill", "Lid", "Coaster", "Unrelated", ""].sort(),
     );
     expect(
       images.filter((image) => image.stagedMediaKey).length,
