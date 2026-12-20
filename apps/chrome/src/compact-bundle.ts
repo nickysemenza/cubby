@@ -94,6 +94,8 @@ export type BundleOrderRow = {
   orderId: string;
   detailUrl: string;
   conflictingDetail?: true;
+  /** Fetchable image URLs associated with this order row; stays in the worker. */
+  imageSrcs?: string[];
 };
 
 /** Structural provenance measured locally for deterministic passive receipt decisions. */
@@ -1707,7 +1709,11 @@ export function compactPageBundle(limits: {
         alt: image.alt,
         source: "dom",
       });
-    return { urls: [...images.keys()], metadata: [...images.values()] };
+    return {
+      urls: [...images.keys()],
+      metadata: [...images.values()],
+      domImages: ranked,
+    };
   };
 
   const escapeHtml = (value: string) =>
@@ -3054,8 +3060,7 @@ export function compactPageBundle(limits: {
    * `readOrderRows` on order-list paths or order-detail links, when the card
    * also carries a price, delivery/status cue or order-detail path.
    */
-  const cardOrderIds = (text: string, url: URL) => {
-    const isDetailPath = isOrderDetailUrl(url);
+  const cardOrderIds = (text: string, isDetailPath: boolean) => {
     if (!isDetailPath && !HAS_MONEY.test(text) && !CARD_STATUS.test(text))
       return [];
     const found = new Map<string, string>();
@@ -3237,20 +3242,21 @@ export function compactPageBundle(limits: {
     return { url, sibling, label };
   };
 
+  // Exact cross-host references can sit under several layout wrappers.
+  // Stop at the page boundary or the first ID-bearing ancestor. Read
+  // shared ancestors only once and never use hidden or private labels.
+  const siblingText = new WeakMap<Element, string>();
+  const visibleRowText = (element: Element) => {
+    const saved = siblingText.get(element);
+    if (saved !== undefined) return saved;
+    const text = clean(walkText(element, false, navigationVisible));
+    siblingText.set(element, text);
+    return text;
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
-    // Exact cross-host references can sit under several layout wrappers.
-    // Stop at the page boundary or the first ID-bearing ancestor. Read
-    // shared ancestors only once and never use hidden or private labels.
-    const siblingText = new WeakMap<Element, string>();
-    const visibleRowText = (element: Element) => {
-      const saved = siblingText.get(element);
-      if (saved !== undefined) return saved;
-      const text = clean(walkText(element, false, navigationVisible));
-      siblingText.set(element, text);
-      return text;
-    };
     const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
     let candidates = 0;
@@ -3299,7 +3305,7 @@ export function compactPageBundle(limits: {
           labeled.length > 0
             ? labeled
             : onListPath || isDetailPath
-              ? cardOrderIds(rowText, url)
+              ? cardOrderIds(rowText, isDetailPath)
               : [];
         if (!ids.length) {
           if (sibling && pairingStops) {
@@ -3364,6 +3370,56 @@ export function compactPageBundle(limits: {
       }
     }
     return pairOrderCards(byRow, ambiguous);
+  };
+
+  // Preserve rendered grouping without making a photo proof of an order.
+  // A repeated source must have the same unique owner everywhere it appears.
+  const attachOrderRowImages = (
+    rows: BundleOrderRow[],
+    photos: readonly { image: HTMLImageElement }[],
+    urls: readonly string[],
+  ) => {
+    if (!rows.length || !photos.length) return;
+    const byId = new Map(
+      rows.map((row) => [row.orderId.replace(/^#\s*/u, "").toUpperCase(), row]),
+    );
+    const boundary = `main, [role=main], html, body, ${PRIVATE_CONTENT}, [inert], ${AD_OR_CHROME_IMAGE}`;
+    const ownerOf = (image: HTMLImageElement) => {
+      let parent = image.parentElement;
+      for (
+        let depth = 0;
+        parent && depth < 24;
+        depth++, parent = parent.parentElement
+      ) {
+        if (parent.matches(boundary)) break;
+        const text = visibleRowText(parent);
+        const ids = new Set(
+          labeledOrderIds(text).map((id) => id.toUpperCase()),
+        );
+        // A product code can also start with #. Only count bare numbers
+        // that occur in the order list, including disputed rows.
+        for (const id of cardOrderIds(text, true)) {
+          if (byId.has(id.toUpperCase())) ids.add(id.toUpperCase());
+        }
+        if (!ids.size) continue;
+        const row = ids.size === 1 ? byId.get([...ids][0]!) : undefined;
+        return row?.conflictingDetail ? undefined : row;
+      }
+      return undefined;
+    };
+    const owners = new Map<string, BundleOrderRow | undefined>();
+    for (const { image } of photos) {
+      const url = safeUrl(image.currentSrc || image.src, true);
+      if (!url || !urls.includes(url)) continue;
+      const owner = ownerOf(image);
+      owners.set(
+        url,
+        owners.has(url) && owners.get(url) !== owner ? undefined : owner,
+      );
+    }
+    for (const [url, row] of owners) {
+      if (row) (row.imageSrcs ??= []).push(url);
+    }
   };
 
   const readQueryOrderIds = () => {
@@ -3666,11 +3722,12 @@ export function compactPageBundle(limits: {
       : null;
 
   const imageResult =
-    mode === "probe" ? { urls: [], metadata: [] } : readImages();
+    mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
   const headings = readHeadings();
   const lines = ordersPossible ? readLines() : [];
   const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
   const orderRows = ordersPossible ? readOrderRows() : [];
+  attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows
       .filter((row) => !row.conflictingDetail)

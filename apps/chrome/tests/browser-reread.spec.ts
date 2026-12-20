@@ -2180,6 +2180,8 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       },
     );
     const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
+    const extra = (id: string) =>
+      `<a href="/listing/${id}"><img width="240" height="240" alt="${id}" src="https://cdn.shop.example/photos/${id}.png"></a>`;
     await harness.serve(
       url,
       `<title>Orders</title><main><h1>Orders</h1>
@@ -2205,7 +2207,10 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             (i === 0
               ? 'srcset="' + src + " 2x"
               : 'src="/pixel.svg" data-src="' + src) +
-            '"></a></article>'
+            '"></a>' +
+            (i === 1 ? "Model #AB-123-WHITE" + extra("Saucer") : "") +
+            (i === 2 || i === 3 ? extra("Refill") : "") +
+            "</article>"
           );
         })
         .join("")}</main>`,
@@ -2232,7 +2237,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     const { images } = result.observation;
     expect(
       result.observation.links
-        .filter((l) => !l.href.includes("/orders/"))
+        .filter((l) => /\/listing\/\d+$/u.test(l.href))
         .map(({ href, label }) => [href, label]),
     ).toEqual(
       names.map((name, i) => ["https://store.example/listing/" + i, name]),
@@ -2242,8 +2247,22 @@ test("repair keeps linked gallery labels past the preview without staging the wh
         ?.filter((row) => row.linkRef)
         .map((row) => row.orderId),
     ).toEqual(names.slice(1).map((_, i) => String(71001 + i)));
+    for (const row of result.observation.visibleOrders ?? []) {
+      const item = images.find(
+        (image) => image.alt === names[Number(row.orderId) - 71000],
+      );
+      if (!item) throw new Error("Missing mug photo");
+      const paired = row.imageRefs?.map(
+        (ref) => images.find((image) => image.ref === ref)?.alt,
+      );
+      expect(paired?.sort()).toEqual(
+        row.orderId === "71001" ? ["Saucer", item.alt] : [item.alt],
+      );
+    }
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
-    expect(images.map((image) => image.alt).sort()).toEqual(names.sort());
+    expect(images.map((image) => image.alt).sort()).toEqual(
+      [...names, "Saucer", "Refill"].sort(),
+    );
     expect(
       images.filter((image) => image.stagedMediaKey).length,
     ).toBeLessThanOrEqual(4);

@@ -40,3 +40,40 @@ it("distinguishes seeded pages from missing requests and unfinished reads", () =
   expect(screen.getByText(/Request unavailable/)).toBeTruthy();
   expect(screen.getByText(/No report was recorded/)).toBeTruthy();
 });
+
+it.each(["synthetic", "Run history"])(
+  "shows saved photo groups without fetching images in %s",
+  (source) => {
+    const { container } = render(
+      <CaptureExchange
+        source={source}
+        data={{
+          request: null,
+          response: {
+            observation: {
+              visibleOrders: [
+                { orderId: "SYN-110", linkRef: "l1", imageRefs: ["i1", "i2"] },
+                { orderId: "SYN-220", linkRef: "l2" },
+              ],
+              images: [
+                {
+                  ref: "i1",
+                  alt: "Tea cup",
+                  width: 200,
+                  height: 200,
+                  src: "https://shop.example/cup.jpg",
+                },
+              ],
+            },
+          },
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByText("Photos by order"));
+    expect(screen.getByText("Order SYN-110")).toBeTruthy();
+    expect(screen.getByText(/Tea cup/)).toBeTruthy();
+    expect(screen.getByText(/Photo unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/SYN-220/)).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  },
+);
