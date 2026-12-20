@@ -176,6 +176,7 @@ export async function loadVendorSuggestionContext(
     groups.set(group.id, group);
   }
   return {
+    publicId: code,
     subject,
     categories,
     fingerprint,

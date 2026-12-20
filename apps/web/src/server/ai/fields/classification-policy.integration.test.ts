@@ -45,7 +45,13 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { runFieldFillJob } from "./fill-job";
+import { prepareFieldQuestions } from "./produce";
 import type { ReferenceSuggestSpec } from "./registry";
+import { applyDirectFieldAuthorityAction } from "./repo/direct-field-actions";
+import { readFieldGuess } from "./repo/field-origin";
+import { fieldsPlanOf } from "./repo/plan";
+import { readResearchBasis } from "./research-record";
 import { suggestFields } from "./suggest";
 
 type Candidate = { id: string; title: string };
@@ -391,6 +397,137 @@ describe("reviewed linked finance category suggestions", () => {
       expect((await read()).state).not.toContain("Revised bank descriptor");
     },
   );
+
+  it.each(["vendor", "expense", "purchase"] as const)(
+    "refreshes %s predictions under overrides without granting a finance write",
+    async (entity) => {
+      const f = await fixture();
+      const recordId =
+        entity === "vendor"
+          ? f.vendor.id
+          : entity === "expense"
+            ? f.line.id
+            : f.purchase.id;
+      const field =
+        entity === "vendor"
+          ? "defaultSpendingCategoryId"
+          : "spendingCategoryId";
+      const guess = () => readFieldGuess(ctx.db, entity, recordId, field);
+      expect(fieldsPlanOf(entity)?.writes).not.toContain(field);
+      const prepared: string[] = [];
+      const run = () =>
+        runFieldFillJob(
+          ctx.db,
+          { entity, recordId, fields: [field] },
+          {
+            produce: async (input) => {
+              const [request] = await prepareFieldQuestions(ctx.db, [input]);
+              if (!request?.questions.length)
+                throw new Error("Missing prepared finance question");
+              expect(input.row).not.toHaveProperty(field);
+              expect(
+                request.questions.every((q) => q.model === "gemini-decision-2"),
+              ).toBe(true);
+              prepared.push(JSON.stringify(request.questions));
+              return {
+                proposal: {
+                  value: f.category.id,
+                  label: "Fixture clothing",
+                  confidence: 1,
+                  runnerUp: null,
+                },
+                outcome: "pick",
+              };
+            },
+          },
+        );
+      const [open] = await run();
+      expect(open?.result).toBe("review");
+      expect(await guess()).toMatchObject({ value: f.category.shortcode });
+      if (entity === "vendor") {
+        await setFieldsFixture(ctx.db, entity, recordId, {
+          [field]: f.explicit.id,
+        });
+      } else if (entity === "purchase") {
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { spendingCategoryId: f.explicit.id },
+          eq(purchaseTable.id, f.purchase.id),
+        );
+      } else {
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { spendingCategoryId: f.explicit.id },
+          eq(expense.id, f.line.id),
+        );
+      }
+      expect(await run()).toMatchObject([
+        { result: "kept", inputHash: open?.inputHash },
+      ]);
+      expect(prepared).toHaveLength(1);
+      expect(await guess()).toMatchObject({ value: f.category.shortcode });
+      await getDb(ctx.db)
+        .update(spendingCategory)
+        .set({ name: "Revised category label" })
+        .where(eq(spendingCategory.id, f.category.id));
+      expect(await guess()).toBeNull();
+      const [refreshed] = await run();
+      expect(refreshed?.result).toBe("kept");
+      expect(refreshed?.inputHash).not.toBe(open?.inputHash);
+      expect(prepared).toHaveLength(2);
+      expect(prepared[1]).toContain("Revised category label");
+      const table =
+        entity === "vendor"
+          ? vendorTable
+          : entity === "purchase"
+            ? purchaseTable
+            : expense;
+      const [stored] = await getDb(ctx.db)
+        .select()
+        .from(table)
+        .where(eq(table.id, recordId));
+      expect(stored).toMatchObject({ [field]: f.explicit.id });
+    },
+  );
+
+  it("requires finance review for each saved spending field, including the vendor profile", async () => {
+    const f = await fixture();
+    for (const target of [
+      {
+        entity: "vendor",
+        field: "defaultSpendingCategoryId",
+        id: f.vendor.shortcode,
+      },
+      { entity: "vendor", field: "spendingProfile", id: f.vendor.shortcode },
+      {
+        entity: "purchase",
+        field: "spendingCategoryId",
+        id: f.purchase.shortcode,
+      },
+      { entity: "expense", field: "spendingCategoryId", id: f.line.shortcode },
+    ] as const) {
+      expect(
+        fieldsPlanOf(target.entity)?.fields.find(
+          (field) => field.key === target.field,
+        ),
+      ).toMatchObject({ apply: "review", parents: [] });
+      await expect(readResearchBasis(ctx.db, target)).rejects.toThrow(
+        /does not fill/,
+      );
+      for (const action of ["keep", "clear", "release"] as const) {
+        await expect(
+          applyDirectFieldAuthorityAction(
+            ctx.db,
+            ctx.actor,
+            { ...target, action },
+            vi.fn(),
+          ),
+        ).rejects.toThrow(/spending review/);
+      }
+    }
+  });
 
   it("invalidates a pending review on origin changes and preserves imported categories", async () => {
     const f = await fixture();

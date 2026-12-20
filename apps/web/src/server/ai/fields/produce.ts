@@ -218,6 +218,7 @@ async function evaluateField(
           basis: prepared.basis,
         },
         {
+          savedContext: input.savedContext,
           applicationCache: false,
           decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
           funding: input.includedModel ? "included" : undefined,

@@ -1,6 +1,9 @@
 import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
+import {
+  financeReviewContext,
+  undecidedFieldValue,
+} from "@cubby/schemas/field-suggestion-policy";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -96,7 +99,7 @@ import {
   fieldPredictionHash,
   fieldQuestionInput,
   independentCategory,
-  productPredictionModels,
+  categoryPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -107,6 +110,7 @@ import {
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
+import { savedSuggestionContext } from "./repo/saved-context";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 8;
@@ -291,7 +295,7 @@ async function fieldQuestionAnswer(
       output: researched.data,
     };
   const models = independentCategory(input.entity, input.field)
-    ? productPredictionModels
+    ? categoryPredictionModels
     : [undefined];
   for (const includedModel of models) {
     const question = includedModel ? { ...input, includedModel } : input;
@@ -574,9 +578,19 @@ export async function runFieldFillJob(
   const inherited = inheritedByRecord.get(recordId) ?? new Set<string>();
   const wanted = input.fields ? new Set(input.fields) : null;
   const outcomes: FieldFillOutcome[] = [];
-  for (const field of plan.fields) {
-    if (wanted && !wanted.has(field.key)) continue;
-    if (field.mode !== "fill" || field.apply === "offer") continue;
+  const targets = plan.fields.filter(
+    (field) =>
+      (!wanted || wanted.has(field.key)) &&
+      field.mode === "fill" &&
+      field.apply !== "offer",
+  );
+  const context = await savedSuggestionContext(
+    db,
+    plan.entity,
+    String(row.shortcode),
+    targets.map((field) => field.key),
+  );
+  for (const field of targets) {
     const current = fieldJson(row[field.key]);
     const currentUndecided = undecidedFieldValue(
       plan.entity,
@@ -585,16 +599,27 @@ export async function runFieldFillJob(
     );
     const vetoed = decisions.vetoes.get(field.key) ?? [];
     const ruledOut = !currentUndecided && vetoed.includes(valueKey(current));
+    const independent = independentCategory(plan.entity, field.key);
     const held =
-      heldByPerson(decisions, field.key) ||
-      (independentCategory(plan.entity, field.key) && !currentUndecided);
+      heldByPerson(decisions, field.key) || (independent && !currentUndecided);
     if (
-      (held && !independentCategory(plan.entity, field.key)) ||
-      !(currentUndecided || !field.fillOnly || ruledOut) ||
-      !field.basis.some((key) => !blank(row[key]))
+      !independent &&
+      (held || (field.fillOnly && !currentUndecided && !ruledOut))
     )
       continue;
-    const askInput = await fieldQuestionInput(db, plan, field, recordId, row);
+    if (
+      !field.basis.some((key) => !blank(row[key])) &&
+      !(context && financeReviewContext(plan.entity, field.key))
+    )
+      continue;
+    const askInput = await fieldQuestionInput(
+      db,
+      plan,
+      field,
+      recordId,
+      row,
+      context,
+    );
     const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
     if (answered.kind === "skipped") {
       outcomes.push({

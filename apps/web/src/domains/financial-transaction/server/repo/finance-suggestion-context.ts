@@ -94,10 +94,9 @@ function savedFinanceBasis(
   lines: z.infer<typeof rowsSchema>,
 ) {
   const basis = Object.fromEntries(
-    Object.entries(root).map(([key, value]) => [
-      key,
-      value === null ? null : String(value),
-    ]),
+    Object.entries(root)
+      .filter(([key]) => key !== "spendingCategoryId")
+      .map(([key, value]) => [key, value === null ? null : String(value)]),
   );
   if (entity === "purchase")
     basis.vendorId = z
@@ -371,6 +370,7 @@ export async function loadFinanceSuggestionContext(
     lineCategories.some((line) => line.value === value) &&
     lineCategories.every((line) => !line.takesFallback || line.value === value);
   return {
+    publicId: shortcode,
     subject,
     categories,
     fingerprint,

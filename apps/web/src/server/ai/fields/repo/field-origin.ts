@@ -15,6 +15,7 @@ import {
   recordScopeKey,
 } from "~/server/ai/fields/repo/provenance-keys";
 import { emptyFieldProposal, valueKey } from "~/server/ai/policy/field-rules";
+import type { Database } from "~/server/db/database";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -55,7 +56,7 @@ const answerId = sql`coalesce(a."askId"::text, a."inputHash")`;
 /** The same exact answer keys and precedence as the fill job. Never
  * infer eligibility from creation time or another run for the same field. */
 async function readFieldState(
-  db: RepositoryQueryInput,
+  db: Database,
   entity: ShortcodeEntity,
   recordId: string,
   field: string,
@@ -64,7 +65,12 @@ async function readFieldState(
   if (!plan) return null;
   const [assignment, storedRows] = await Promise.all([
     readAssignment(db, entity, recordId, field),
-    readStoredRows(db, plan.entity, [recordId], [...plan.field.basis, field]),
+    readStoredRows(
+      db,
+      plan.entity,
+      [recordId],
+      [...plan.field.basis, field, "shortcode"],
+    ),
   ]);
   const stored = storedRows.get(recordId);
   if (!stored) return null;
@@ -156,7 +162,7 @@ async function publicValue(
 
 /** Independent category answers remain inspectable under an override. */
 export async function readFieldGuess(
-  db: RepositoryQueryInput,
+  db: Database,
   entity: ShortcodeEntity,
   recordId: string,
   field: string,
@@ -207,7 +213,7 @@ async function visibleGuess(
 
 /** Who holds the field, who decided it, and Cubby's guess, for Why this value. */
 export async function describeFieldOrigin(
-  db: RepositoryQueryInput,
+  db: Database,
   entity: ShortcodeEntity,
   recordId: string,
   field: string,

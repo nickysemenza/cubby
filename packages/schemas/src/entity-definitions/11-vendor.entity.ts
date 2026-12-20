@@ -737,6 +737,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "select",
           suggest: {
             basis: ["name", "website", "notes"],
+            apply: "review",
             financeReview: { context: "vendor" },
             fillOnly: true,
             undecided: "unspecified",
@@ -804,7 +805,8 @@ const { definition, readSchemas } = defineEntityModel({
         control: entitySelect({
           suggest: {
             fillOnly: true,
-            basis: ["name", "website", "notes", "spendingProfile"],
+            basis: ["name", "website", "notes"],
+            apply: "review",
             financeReview: { context: "vendor" },
           },
         }),

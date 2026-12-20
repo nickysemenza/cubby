@@ -9,6 +9,8 @@ import { z } from "zod";
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
 import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 
+import type { SavedSuggestionContext } from "./repo/saved-context";
+
 const fieldAskInput = z.object({
   entity: z.string(),
   field: z.string(),
@@ -19,7 +21,10 @@ const fieldAskInput = z.object({
   includedModel: supportedDecisionModelSchema.optional(),
   questions: z.array(preparedQuestion).optional(),
 });
-export type FieldAskInput = z.infer<typeof fieldAskInput>;
+export type FieldAskInput = z.infer<typeof fieldAskInput> & {
+  /** In-memory view of the facts that produced this question. */
+  savedContext?: SavedSuggestionContext;
+};
 
 /** One producer call's result, stored as the question's `Answer`. */
 export type Produced<O> = {

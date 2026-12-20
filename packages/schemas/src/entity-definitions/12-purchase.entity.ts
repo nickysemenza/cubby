@@ -781,6 +781,7 @@ const { definition, readSchemas } = defineEntityModel({
           suggest: {
             fillOnly: true,
             basis: ["displayLabel", "vendorId", "notes"],
+            apply: "review",
             financeReview: { context: "finance" },
           },
         }),

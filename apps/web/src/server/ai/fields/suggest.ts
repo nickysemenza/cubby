@@ -35,22 +35,16 @@ import {
   fieldSuggestionResolutionEvidence,
   type FieldSuggestionResolutionEvidence,
 } from "@cubby/schemas/field-suggestion";
-import {
-  type FinanceReviewContext,
-  financeReviewContext,
-  isFinanceReviewEntity,
-} from "@cubby/schemas/field-suggestion-policy";
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
-import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { classificationAllowsField } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   prepareSuggestionClassification,
   type SuggestionClassification,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
-import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { UnparsedError } from "~/lib/error-utils";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
@@ -98,6 +92,10 @@ import {
   type FieldSuggestSpec,
 } from "./registry";
 import { fieldPrecedents } from "./repo/precedents";
+import {
+  savedSuggestionContext,
+  type SavedSuggestionContext,
+} from "./repo/saved-context";
 
 /** A client-supplied basis value beyond this length is truncated, not rejected. */
 
@@ -125,6 +123,7 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 };
 
 export interface SuggestFieldsPorts {
+  savedContext?: SavedSuggestionContext;
   funding?: AiSelectionUsage["funding"];
   /** The caller already resolved this saved subject in its finite batch. */
   recordId?: string;
@@ -1111,39 +1110,6 @@ function basisValueLimitFor(entity: string, key: string): number {
     : MAX_BASIS_VALUE_LENGTH;
 }
 
-async function savedSuggestionContext(
-  db: Database,
-  input: FieldSuggestionsInput,
-) {
-  return loadSavedSuggestionContext(db, input);
-}
-
-const requestsReview = (
-  input: FieldSuggestionsInput,
-  context: FinanceReviewContext,
-) =>
-  input.targets.some(
-    (target) => financeReviewContext(input.entity, target) === context,
-  );
-
-async function loadSavedSuggestionContext(
-  db: Database,
-  input: FieldSuggestionsInput,
-) {
-  return input.entityId &&
-    isFinanceReviewEntity(input.entity, "finance") &&
-    requestsReview(input, "finance")
-    ? await loadFinanceSuggestionContext(db, input.entity, input.entityId)
-    : input.entityId &&
-        isFinanceReviewEntity(input.entity, "vendor") &&
-        requestsReview(input, "vendor")
-      ? await loadVendorSuggestionContext(db, input.entityId)
-      : null;
-}
-
-type SavedSuggestionContext = Awaited<
-  ReturnType<typeof savedSuggestionContext>
->;
 function reviewedSuggestion(
   input: FieldSuggestionsInput,
   target: string,
@@ -1188,7 +1154,14 @@ export async function suggestFields(
   rawInput: FieldSuggestionsInput,
   ports?: SuggestFieldsPorts,
 ): Promise<FieldSuggestionsOut> {
-  const financeContext = await savedSuggestionContext(db, rawInput);
+  const financeContext =
+    ports?.savedContext ??
+    (await savedSuggestionContext(
+      db,
+      rawInput.entity,
+      rawInput.entityId,
+      rawInput.targets,
+    ));
   const classifiedInput = {
     ...rawInput,
     basis: normalizeSuggestionDraft(rawInput.entity, rawInput.basis),

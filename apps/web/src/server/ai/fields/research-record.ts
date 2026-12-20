@@ -15,6 +15,7 @@ import {
   type fieldResearchInput,
   type fieldResearchOut,
 } from "@cubby/schemas/field-authority";
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
@@ -99,7 +100,7 @@ async function researchTarget(db: Database, target: FieldTarget) {
   const field = plan?.fields.find(
     (candidate) => candidate.key === target.field && candidate.mode === "fill",
   );
-  if (!plan || !field)
+  if (!plan || !field || financeReviewContext(target.entity, target.field))
     throw refused(
       `Cubby does not fill ${target.entity}.${target.field}; write it with entity.update and keep the sources in notes.`,
     );
