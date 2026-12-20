@@ -5,6 +5,7 @@ import { it, expect, vi } from "vite-plus/test";
 import { captureWasm } from "~/server/wasm-capture";
 
 import {
+  bookingMatches,
   observedParcelOrders,
   supportsOrderFinding,
   reviewOrderFindings,
@@ -432,4 +433,38 @@ it("inspects each order once per parcel scan and rechecks changed evidence", () 
   } finally {
     inspect.mockRestore();
   }
+});
+
+it("uses each complete detail's own date and total for duplicate review only", () => {
+  const page = { ...detail, text: detail.text + "\nGrand Total:\n$17.50" };
+  const booking = observedParcelOrders([history, page])[0]?.booking;
+  for (const date of ["2026-01-07", "2026-01-21"])
+    expect(bookingMatches(booking, date, 17.5)).toBe(true);
+  expect(bookingMatches(booking, "2026-01-22", 17.5)).toBe(false);
+  expect(bookingMatches(booking, "2026-01-14", 17.51)).toBe(false);
+  for (const text of [
+    detail.text,
+    page.text + "\nOrder date: 2026-01-15",
+    page.text.replace("17.50", "0.00"),
+  ]) {
+    expect(
+      observedParcelOrders([{ ...page, text }])[0]?.booking,
+    ).toBeUndefined();
+  }
+  const finding = {
+    id: "gap",
+    severity: "gap" as const,
+    title: "Order",
+    detail: "Verify.",
+    sourceUrl: source,
+    missingOrder: order,
+  };
+  const [result] = reviewOrderFindings(
+    [finding],
+    [page],
+    [{ ...order, purchaseShortcode: "PUR-SYN01", nearbyBooking: true }],
+  );
+  expect(result).not.toHaveProperty("missingOrder");
+  expect(result?.detail).toContain("PUR-SYN01 has the same amount");
+  expect(result?.detail).not.toContain("has this vendor and order number");
 });

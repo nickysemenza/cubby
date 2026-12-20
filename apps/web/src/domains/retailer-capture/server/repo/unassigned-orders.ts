@@ -10,6 +10,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import {
   and,
   desc,
@@ -24,11 +25,14 @@ import {
 import { loadPurchaseFinancialAggregates } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { quotesParcelNumber } from "~/domains/shipment/server/policy/parcel-quote";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, shipment, expense } from "~/server/db/schema";
 
 import {
+  BOOKING_DAYS,
+  bookingMatches,
   observedParcelOrders,
   reviewOrderProposal,
 } from "../policy/order-finding";
@@ -39,16 +43,16 @@ import {
   purchaseOrderKey,
 } from "./purchase-scope";
 
+type Orders = ReturnType<typeof observedParcelOrders>;
+
 // Review hints only. Never use these rows to authorize a Purchase read or write.
 export async function unassignedOrders(
   db: Database,
   target: PurchaseRepairRunInput,
-  pages: readonly BrowserCommandObservation[],
+  orders: Orders,
 ) {
   if (target.targetKind !== "vendor_account") return [];
-  const keys = observedParcelOrders(pages, target.reconciliation).map(
-    (order) => order.key,
-  );
+  const keys = orders.map((order) => order.key);
   if (!keys.length) return [];
   const key = purchaseOrderKey;
   const rows = await repositoryQueries(db)
@@ -78,8 +82,18 @@ export async function unassignedBookings(
   member: CaptureMember,
   vendorId: VendorId,
   window: AccountReconciliationRequest | undefined,
-  observed: readonly BrowserCommandObservation[],
+  orders: Orders,
+  focus?: readonly string[],
 ) {
+  // Match the default retailer preview window independently per order.
+  // A focused investigation has no account-wide reconciliation window.
+  const keys = new Set(focus?.map(browserOrderKey));
+  const selected = focus
+    ? orders.filter((order) => keys.has(order.key))
+    : orders;
+  const candidates =
+    focus && selected.flatMap(({ booking }) => (booking ? [booking] : []));
+  if (candidates && !candidates.length) return [];
   const rows = await repositoryQueries(db)
     .select({
       id: purchase.id,
@@ -106,6 +120,11 @@ export async function unassignedBookings(
         isNotNull(purchase.date),
         eq(purchase.lifecycleDisposition, "active"),
         window && purchaseWindow(window),
+        candidates &&
+          sql`EXISTS (
+          SELECT FROM unnest(${textArrayParam(candidates.map((c) => c.date))}::date[]) AS receipt(day)
+          WHERE abs(${purchase.date} - receipt.day) <= ${BOOKING_DAYS}
+        )`,
         notDeleted(purchase),
       ),
     )
@@ -133,15 +152,14 @@ export async function unassignedBookings(
       ),
   ]);
   const matches = new Map<string, Set<string>>();
-  if (observed.length && parcels.length) {
-    const orders = observedParcelOrders(observed, window);
+  if (selected.length && parcels.length) {
     for (const parcel of parcels) {
       if (!parcel.purchaseId) continue;
       const numbers = [
         parcel.number,
         ...parcel.extra.map((item) => item.trackingNumber),
       ];
-      for (const order of orders) {
+      for (const order of selected) {
         if (!numbers.some((n) => n && quotesParcelNumber(order.text, n, n)))
           continue;
         const keys = matches.get(parcel.purchaseId) ?? new Set<string>();
@@ -163,7 +181,15 @@ export async function unassignedBookings(
         : expenseUsd > 0
           ? { expenseUsd }
           : null;
-    if (!row.date || !lead) return [];
+    const date = row.date;
+    if (!date || !lead) return [];
+    if (
+      candidates &&
+      !candidates.some((booking) =>
+        bookingMatches(booking, date, lead.postedUsd ?? lead.expenseUsd),
+      )
+    )
+      return [];
     return [
       {
         purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
@@ -187,20 +213,36 @@ export async function checkImportOffers(
   if (!proposal.findings.some((f) => f.missingOrder)) return proposal;
   if (target.targetKind !== "vendor_account")
     return reviewOrderProposal(proposal, pages);
+  const observed = observedParcelOrders(pages, target.reconciliation);
   const [orders, leads] = await Promise.all([
-    unassignedOrders(db, target, pages),
+    unassignedOrders(db, target, observed),
     unassignedBookings(
       db,
       member,
       parseEntityId("vendor", target.vendorId),
       target.reconciliation,
-      pages,
+      observed,
     ),
   ]);
+  const nearby = observed.flatMap(({ key, booking }) =>
+    leads
+      .filter((lead) =>
+        bookingMatches(
+          booking,
+          lead.purchaseDate,
+          lead.postedUsd ?? lead.expenseUsd,
+        ),
+      )
+      .map((lead) => ({
+        orderId: key,
+        purchaseShortcode: lead.purchaseShortcode,
+        nearbyBooking: true,
+      })),
+  );
   return reviewOrderProposal(
     proposal,
     pages,
-    orders,
+    [...orders, ...nearby],
     leads.flatMap((l) => l.parcelOrderIds ?? []),
   );
 }

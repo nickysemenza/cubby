@@ -941,6 +941,18 @@ payment visible only to another member. Check that Pi identifies the
 possible duplicate in each case and only cites a posting in the first.
 Neither lead should increase the account count or authorize a merge.
 
+Repeat the check with only the printed order number in focus. Before a
+complete detail arrives, expect no standalone booking lead. Refresh the
+unfiltered context after reading the detail. Check equal amounts at seven
+and eight days on either side of the order date. Only the closer bookings
+should appear. Change the focus or restart the Run and check again.
+An import offer for a plausible duplicate should become a review finding
+even if Pi overlooks the booking. Verify that no assignment changes.
+
+For an unlinked item, include the listing as an ordinary link on the order.
+Check whether Pi follows it and reports the exact pack size or explains
+what remains unknown. A matching order total alone cannot verify the item.
+
 Compare an exchanged order with its replacement. If the original detail
 shows a zero total alongside a positive payment, check that Pi cites the
 conflict without offering another import. Verify the same warning on a
