@@ -12,6 +12,7 @@ import {
   and,
   desc,
   eq,
+  exists,
   getTableColumns,
   gt,
   inArray,
@@ -73,6 +74,26 @@ async function activeMember(db: Database, userId: UserId) {
   return party !== undefined;
 }
 
+function liveProductPdf(
+  database: ReturnType<typeof getDb>,
+  productId: Pickup["productId"] | typeof product.id,
+) {
+  return database
+    .select({ id: image.id })
+    .from(entityAttachment)
+    .innerJoin(image, eq(image.id, entityAttachment.imageId))
+    .where(
+      and(
+        eq(entityAttachment.entityId, productId),
+        eq(entityAttachment.entityKind, "product"),
+        eq(image.contentType, "application/pdf"),
+        eq(image.status, "UPLOADED"),
+        notDeleted(entityAttachment),
+        notDeleted(image),
+      ),
+    );
+}
+
 async function manualGap(
   db: Database,
   key: { id: Pickup["productId"] } | { shortcode: ProductShortcode },
@@ -110,21 +131,7 @@ async function manualGap(
   });
   if (!identity.success) return null;
 
-  const [existing] = await getDb(db)
-    .select({ id: image.id })
-    .from(entityAttachment)
-    .innerJoin(image, eq(image.id, entityAttachment.imageId))
-    .where(
-      and(
-        eq(entityAttachment.entityId, target.id),
-        eq(entityAttachment.entityKind, "product"),
-        eq(image.contentType, "application/pdf"),
-        eq(image.status, "UPLOADED"),
-        notDeleted(entityAttachment),
-        notDeleted(image),
-      ),
-    )
-    .limit(1);
+  const [existing] = await liveProductPdf(getDb(db), target.id).limit(1);
   return existing
     ? null
     : { ...identity.data, id: target.id, revision: target.revision };
@@ -230,6 +237,7 @@ async function readCases(db: Database, userId: UserId, runId?: RunId) {
       model: pickup.model,
       status: pickup.status,
       evidenceUrl: pickup.evidenceUrl,
+      hasPdf: sql<boolean>`${exists(liveProductPdf(database, product.id))}`,
       matchingRevision: sql<boolean>`${pickup.productUpdatedAt} = ${product.updatedAt}`,
       currentBrand: vendor.name,
       currentModel: product.model,

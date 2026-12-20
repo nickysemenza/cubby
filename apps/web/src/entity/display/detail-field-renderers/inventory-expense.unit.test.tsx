@@ -94,6 +94,10 @@ afterEach(() => {
   harness.dispose();
 });
 
+// The first click loads the editor chunk before the form can mount.
+const findExpenseEditor = () =>
+  screen.findByRole("heading", { name: "New Expense" }, { timeout: 5000 });
+
 describe("InventoryRecordExpenseAction", () => {
   it("keeps Record expense enabled and defers inventoryOwnershipContext until clicked", async () => {
     render(<InventoryRecordExpenseAction record={makeRecord(OWNER_ID)} />, {
@@ -107,9 +111,7 @@ describe("InventoryRecordExpenseAction", () => {
 
     fireEvent.click(button);
 
-    expect(
-      await screen.findByRole("heading", { name: "New Expense" }),
-    ).toBeInTheDocument();
+    expect(await findExpenseEditor()).toBeInTheDocument();
     expect(
       calls.filter(
         (call) => call.operation === "expense.inventoryOwnershipContext",
@@ -153,8 +155,6 @@ describe("InventoryRecordExpenseAction", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Continue anyway" }));
-    expect(
-      await screen.findByRole("heading", { name: "New Expense" }),
-    ).toBeInTheDocument();
+    expect(await findExpenseEditor()).toBeInTheDocument();
   });
 });

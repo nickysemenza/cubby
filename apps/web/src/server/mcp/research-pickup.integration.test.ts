@@ -37,6 +37,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   entityAttachment,
+  image,
   product,
   publicManualPickup,
   vendor,
@@ -898,5 +899,74 @@ describe("restricted public manual pickup", () => {
         .select({ status: publicManualPickup.status })
         .from(publicManualPickup),
     ).toEqual([{ status: "manual" }, { status: "manual" }]);
+  });
+
+  it("reports the current PDF separately from a manual handback", async () => {
+    const target = await queue();
+    const db = getDb(ctx.db);
+    const cases = async () =>
+      (await readPublicManualPickup(ctx.db, ctx.actor.userId, runner)).cases;
+    const [initial] = await cases();
+    if (!initial) throw new Error("Missing pickup");
+    const run = runShortcode.parse(initial.run);
+    expect(
+      await handBackPublicManualPickup(ctx.db, ctx.actor.userId, run),
+    ).toBe(true);
+    const check = async (hasPdf: boolean) => {
+      const snapshot = await callMcpTool(
+        createMcpServer(),
+        "run_read",
+        { action: "work_snapshot", input: { runId: run } },
+        requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+      );
+      const expected = { run, status: "manual", evidenceUrl: null, hasPdf };
+      expect(snapshot.structuredContent).toMatchObject({
+        publicManual: expected,
+      });
+      expect(await cases()).toMatchObject([expected]);
+    };
+    const file = await insertFieldsFixture(ctx.db, "image", {
+      key: "synthetic-manual.pdf",
+      filename: "synthetic-manual.pdf",
+      size: 120,
+      contentType: "application/pdf",
+      status: "PENDING",
+    });
+    await db.insert(entityAttachment).values({
+      entityKind: "product",
+      entityId: target.id,
+      imageId: file.id,
+      purpose: "item",
+    });
+    await check(false);
+    await db
+      .update(image)
+      .set({ status: "UPLOADED" })
+      .where(eq(image.id, file.id));
+    await check(true);
+    await db
+      .update(image)
+      .set({ deletedAt: new Date() })
+      .where(eq(image.id, file.id));
+    await check(false);
+    await db
+      .update(image)
+      .set({ deletedAt: null, contentType: "image/jpeg" })
+      .where(eq(image.id, file.id));
+    await check(false);
+    await db
+      .update(image)
+      .set({ contentType: "application/pdf" })
+      .where(eq(image.id, file.id));
+    await check(true);
+    await db
+      .update(entityAttachment)
+      .set({ deletedAt: new Date() })
+      .where(eq(entityAttachment.imageId, file.id));
+    await check(false);
   });
 });

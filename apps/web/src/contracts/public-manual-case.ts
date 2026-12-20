@@ -13,4 +13,5 @@ export const publicManualCase = publicManualIdentity.extend({
   status: z.enum(publicManualStatuses),
   evidenceUrl: z.url({ protocol: /^https$/ }).nullable(),
   historical: z.boolean(),
+  hasPdf: z.boolean(),
 });

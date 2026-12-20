@@ -40,6 +40,7 @@ export function ResearchPickupControls() {
   const [showError, setShowError] = useState(false);
   const settings = useQuery({
     queryKey: settingsKey,
+    meta: { cacheTags: [["product"]] },
     queryFn: async () =>
       pickupSettings.parse(await requestPickupSettings(memberUrl)),
     refetchInterval: (query) =>
@@ -49,6 +50,7 @@ export function ResearchPickupControls() {
   });
   const preview = useQuery({
     queryKey: [memberUrl, "target", selection?.id],
+    meta: { cacheTags: [["product"]] },
     enabled: selection !== null && settings.data?.enabled === true,
     queryFn: async () =>
       targetPreview.parse(
@@ -211,7 +213,9 @@ export function ResearchPickupControls() {
                   Continue manually
                 </Button>
               )}
-              {row.status === "manual" && <span>Continue on the product</span>}
+              {row.status === "manual" && !row.hasPdf && (
+                <span>Continue on the product</span>
+              )}
               {row.status === "candidate" && row.evidenceUrl && (
                 <a
                   className="text-link underline-offset-4 hover:underline"
@@ -223,6 +227,9 @@ export function ResearchPickupControls() {
                     ? "View historical candidate"
                     : "Review candidate manual"}
                 </a>
+              )}
+              {row.hasPdf && (
+                <span className="text-foreground-secondary">PDF attached</span>
               )}
             </li>
           ))}
