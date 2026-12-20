@@ -698,7 +698,7 @@ async function productPriceEvidence(
   const result = await unwrapDb(db).execute(
     sql`
     ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`)}
-    SELECT e.shortcode,e.name,(e."costMinor"::float8 / 100) AS cost,e."productQuantity",p.shortcode AS "productCode",p.name AS "productName",
+    SELECT e.shortcode,e.name,e.date,(e."costMinor"::float8 / 100) AS cost,e."productQuantity",p.shortcode AS "productCode",p.name AS "productName",
       ka."costWeight"::double precision AS "costWeight",ka."unitWeight"::double precision AS "unitWeight",ka.depth,
       count(*) OVER()::int AS total
     FROM kit_anc ka JOIN "Product" p ON p.id=ka."productId" AND ${notDeleted("p")}
@@ -712,6 +712,7 @@ async function productPriceEvidence(
       z.object({
         shortcode: z.string(),
         name: z.string().nullable(),
+        date: z.string().nullable(),
         cost: z.number(),
         productQuantity: z.number().nullable(),
         productCode: z.string(),
@@ -745,6 +746,9 @@ async function productPriceEvidence(
             entity: "expense",
             id: row.shortcode,
             title: row.name ?? "Acquisition",
+            ...(row.date
+              ? { time: { kind: "date" as const, value: row.date } }
+              : {}),
             trailing: row.productQuantity
               ? formatCurrency(
                   (row.cost * row.costWeight) /
@@ -762,24 +766,24 @@ async function productPriceEvidence(
                 text:
                   row.productQuantity === null
                     ? "Excluded from the unit-price numerator and denominator"
-                    : `Cost ${row.cost} × ${row.costWeight}; units ${Math.abs(row.productQuantity)} × ${row.unitWeight}`,
+                    : row.productQuantity === 0
+                      ? "Cost contributes without additional units."
+                      : row.depth === 0
+                        ? `${formatCurrency(row.cost)} ÷ ${Math.abs(row.productQuantity)} ${Math.abs(row.productQuantity) === 1 ? "unit" : "units"}`
+                        : `${formatCurrency(row.cost)} × ${row.costWeight} · ${Math.abs(row.productQuantity)} units × ${row.unitWeight}`,
               },
             ],
           },
-          {
-            entity: "product",
-            id: row.productCode,
-            title: row.productName,
-            trailing:
-              row.depth === 0
-                ? "Direct acquisition"
-                : `Kit projection: ${row.depth} hops`,
-            lines: [
-              {
-                text: "Blended acquisition cost divided by known units; the Product override wins over this fallback",
-              },
-            ],
-          },
+          ...(row.depth > 0
+            ? [
+                {
+                  entity: "product" as const,
+                  id: row.productCode,
+                  title: row.productName,
+                  trailing: `Kit projection · ${row.depth} ${row.depth === 1 ? "hop" : "hops"}`,
+                },
+              ]
+            : []),
         ],
       },
     }));
@@ -796,7 +800,7 @@ async function productPriceEvidence(
       ...detail,
       chain: {
         ...detail.chain,
-        footer: `${rows[0]?.total ?? 0} acquisition contributions`,
+        footer: `${rows[0]?.total ?? 0} acquisition ${rows[0]?.total === 1 ? "contribution" : "contributions"}`,
       },
       contributors,
       outcome: resolutionOutcome(steps, resolution),

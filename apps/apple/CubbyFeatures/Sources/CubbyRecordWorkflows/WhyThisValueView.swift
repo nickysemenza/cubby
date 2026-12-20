@@ -197,6 +197,8 @@ package struct FieldInspectorColumn: View {
 /// staged; Save remains the only write, and the editor re-reads the record first. Everything the
 /// reader has selected or drafted lives in the trail, so moving it between hosts keeps it.
 package struct WhyThisValueView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     let trail: InspectionTrail
     var docked = false
     var onPin: (() -> Void)? = nil
@@ -549,9 +551,10 @@ package struct WhyThisValueView: View {
                 if !evidence.chain.rows.isEmpty || !evidence.chain.empty.isEmpty {
                     sectionLabel("Contributing records")
                 }
-                ForEach(Array(contributors.enumerated()), id: \.offset) { _, contributor in
+                ForEach(Array(contributors.enumerated()), id: \.offset) { index, contributor in
                     contributorView(
-                        contributor.chain, steps: contributor.steps, coverage: contributor.coverage)
+                        contributor.chain, steps: contributor.steps, coverage: contributor.coverage,
+                        index: index)
                 }
 
             }
@@ -803,39 +806,113 @@ package struct WhyThisValueView: View {
     }
 
     @ViewBuilder
-    private func chain(_ block: ReportRecordsBlock, steps: [FieldDecisionStep]?) -> some View {
-        if block.rows.isEmpty {
-            RecordsBlockView(records: ReportPresentation.records(untitled(block)), host: nil)
+    private func chain(
+        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, header: Bool = true, offset: Int = 0
+    )
+        -> some View
+    {
+        let rows = ReportPresentation.records(block).rows
+        if rows.isEmpty {
+            Text(block.empty).font(.caption).foregroundStyle(.secondary)
         } else {
-            SourceStackView(
-                label: block.title ?? "Resolution order",
-                levels: SourceStack.levels(chain: block, steps: steps),
-                showsTitles: false
-            ) { level in
-                RecordsBlockView(
-                    records: ReportPresentation.records(untitled(block, row: level.index)), host: nil)
-                if let step = steps?.first(where: { $0.rowIndex == level.index }) {
-                    inputs(step)
+            let stacked = typeSize.isAccessibilitySize
+            let columns =
+                stacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+            let rank: CGFloat = 20
+            let status: CGFloat = 84
+            let amount: CGFloat = 86
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if header && !stacked {
+                    columns {
+                        Text("#").accessibilityLabel("Priority").frame(width: rank, alignment: .leading)
+                        Text("Source").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Status").frame(width: status, alignment: .leading)
+                        Text("Value").frame(width: amount, alignment: .trailing)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                }
+                ForEach(SourceStack.levels(chain: block, steps: steps)) { level in
+                    let row = rows[level.index]
+                    let step = steps?.first { $0.rowIndex == level.index }
+                    Divider()
+                    columns {
+                        Text(String(offset + level.index + 1)).monospacedDigit().foregroundStyle(.secondary)
+                            .frame(width: stacked ? nil : rank, alignment: .leading)
+                        ledgerTitle(row).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(
+                            level.status == .overridden
+                                ? level.status.label
+                                : block.rows[level.index].state?.label ?? level.status.label
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(
+                            level.status == .deciding ? CubbyTokens.positive : CubbyTokens.graphiteSecondary
+                        )
+                        .frame(width: stacked ? nil : status, alignment: .leading)
+                        Text(row.trailing ?? "—").monospacedDigit().multilineTextAlignment(
+                            stacked ? .leading : .trailing
+                        )
+                        .fontWeight(level.status == .deciding ? .semibold : .regular)
+                        .frame(width: stacked ? nil : amount, alignment: .trailing)
+                    }
+                    .accessibilityElement(children: .contain)
+                    ledgerFacts(row, step: step)
+                        .padding(.leading, stacked ? 0 : rank + CubbyTokens.Space.sm)
                 }
             }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
         }
         if let footer = block.footer {
             Text(footer).font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    /// The report row owns its linked title; the chain owns the block footer.
-    private func untitled(_ block: ReportRecordsBlock, row: Int? = nil) -> ReportRecordsBlock {
-        var result = block
-        result.title = nil
-        result.footer = nil
-        if let row { result.rows = [block.rows[row]] }
-        return result
+    @ViewBuilder
+    private func ledgerTitle(_ row: ReportPresentation.RecordRow) -> some View {
+        if let entity = row.entity, let id = row.recordID {
+            RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: row.title))
+        } else {
+            Text(row.title).fontWeight(.medium)
+        }
+    }
+
+    private func ledgerFacts(_ row: ReportPresentation.RecordRow, step: FieldDecisionStep?) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if case .date(let day) = row.time {
+                Text(DatePresentation.format(day: day, as: .dateShort) ?? day)
+            } else if let date = row.at {
+                Text(DatePresentation.format(date, as: .dateShort))
+            }
+            ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
+                if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
+                    RecordReferenceLink(ref: RecordReference(entity: entity, id: ref.id, title: line.text))
+                } else if let url = line.url {
+                    Link(line.text, destination: url)
+                } else if row.lines.count > 1 || (step?.reason != .assigned && step?.reason != .notSet) {
+                    Text(line.text)
+                }
+            }
+            if let step { inputs(step, row: row) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
-    private func inputs(_ step: FieldDecisionStep) -> some View {
-        ForEach(Array(step.observed.enumerated()), id: \.offset) { _, observation in
+    private func inputs(_ step: FieldDecisionStep, row: ReportPresentation.RecordRow) -> some View {
+        let facts = step.observed.filter { observation in
+            // The generic assignment observation repeats the row's title, source and scalar.
+            observation.label != row.title || observation.entity?.entityId != row.recordID
+                || observation.fields?.isEmpty == false || observation.value.objectValue != nil
+                || (step.reason != .assigned && step.reason != .notSet)
+        }
+        ForEach(Array(facts.enumerated()), id: \.offset) { _, observation in
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Text(observation.label).font(.caption).foregroundStyle(.secondary)
@@ -854,11 +931,14 @@ package struct WhyThisValueView: View {
     }
 
     private func contributorView(
-        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, coverage evidence: FieldEvidenceCoverage?
+        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, coverage evidence: FieldEvidenceCoverage?,
+        index: Int
     ) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text(block.title ?? "Contributor").font(.callout.weight(.medium))
-            chain(block, steps: steps)
+            if let title = block.title, title != block.rows.first?.title {
+                Text(title).font(.callout.weight(.medium))
+            }
+            chain(block, steps: steps, header: index == 0, offset: block.rows.count == 1 ? index : 0)
             coverage(evidence, noun: "evaluation rows")
         }
     }

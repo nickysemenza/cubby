@@ -91,7 +91,9 @@ async function verifyEvidence(productFixture: {
     "role=popover",
     'id=field.explanation.effective-value text="$40"',
     'id=field.explanation.state text="Set here"',
-    'text="Evaluated · overridden"',
+    'text="Source"',
+    'text="Status"',
+    'text="Overridden"',
     'id=field.explanation.fallback-value text="$25"',
   ]);
   driver.screenshot("valuation-explanation");

@@ -150,6 +150,7 @@ describe("Product valuation price resolution on canonical reads", () => {
       "expense",
       makeExpenseInput({
         name: "Synthetic quantified clamp purchase",
+        date: "2026-04-12",
         cost: 20,
         productId: product.id,
         productQuantity: 4,
@@ -189,6 +190,15 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(explanation.resolutionEvidence?.steps).toMatchObject([
       { rowIndex: 0, effect: "used" },
       { rowIndex: 1, effect: "overridden" },
+    ]);
+    expect(
+      explanation.resolutionEvidence?.contributors?.[0]?.chain.rows,
+    ).toMatchObject([
+      {
+        time: { kind: "date", value: "2026-04-12" },
+        lines: [{ text: "$20 ÷ 4 units" }],
+        trailing: "$5",
+      },
     ]);
     expect(override.fieldResolutions.price).toEqual({
       mode: "explicit",

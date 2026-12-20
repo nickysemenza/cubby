@@ -13,6 +13,7 @@ import { type FieldResolution } from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
 
@@ -198,7 +199,14 @@ export function valueText(
     return option?.label ?? value;
   }
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return String(value);
+  if (typeof value === "number") {
+    const model = entityFieldModels[entity].fields.find(
+      (candidate) => candidate.key === field,
+    );
+    return model?.display.format === "currency"
+      ? formatCurrency(value)
+      : String(value);
+  }
   return JSON.stringify(value);
 }
 
