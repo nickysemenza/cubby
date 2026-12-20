@@ -1,8 +1,15 @@
-import { refreshShipmentActivity } from "./db-migrate";
+import {
+  refreshNegativeAdjustmentShares,
+  refreshShipmentActivity,
+} from "./db-migrate";
+import { spendingCategoryAllocationSchema } from "@cubby/schemas/spending-classification";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
+import { refreshExpenseShares } from "~/domains/expense/server/repo/expense-share-store";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
@@ -64,4 +71,107 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
     shipmentStatus: "created",
     activityDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
   });
+});
+
+it("enqueues stale negative-adjustment ExpenseShares after deploy and becomes a no-op once refreshed", async () => {
+  const db = getDb(ctx.db);
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Synthetic refresh vendor",
+  });
+  const catA = await insertFieldsFixture(ctx.db, "spendingCategory", {
+    name: "Synthetic refresh cat A",
+  });
+  const catB = await insertFieldsFixture(ctx.db, "spendingCategory", {
+    name: "Synthetic refresh cat B",
+  });
+
+  // 1. Mixed purchase with returned principal whose tax share was persisted under old positive basis.
+  const mixed = await createPurchaseEventRecord(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-09-20",
+  });
+  await createPurchaseEventRecord(ctx.db, "expense", {
+    name: "Kept item",
+    cost: nullableWholeCentToMinor(10),
+    date: "2026-09-20",
+    lineKind: "principal",
+    costType: "materials",
+    trade: "other",
+    future: false,
+    purchaseId: mixed.id,
+    spendingCategoryId: catA.id,
+  });
+  await createPurchaseEventRecord(ctx.db, "expense", {
+    name: "Returned item",
+    cost: nullableWholeCentToMinor(-5),
+    date: "2026-09-20",
+    lineKind: "principal",
+    costType: "materials",
+    trade: "other",
+    future: false,
+    purchaseId: mixed.id,
+    spendingCategoryId: catB.id,
+  });
+  const mixedTax = await createPurchaseEventRecord(ctx.db, "expense", {
+    name: "Returned tax",
+    cost: nullableWholeCentToMinor(-0.5),
+    date: "2026-09-20",
+    lineKind: "tax",
+    costType: "services",
+    future: false,
+    purchaseId: mixed.id,
+  });
+
+  // 2. Positive-only unanimous-category purchase whose VAT refund share had spendingCategoryId nulled.
+  const vat = await createPurchaseEventRecord(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-09-20",
+  });
+  await createPurchaseEventRecord(ctx.db, "expense", {
+    name: "VAT kept item",
+    cost: nullableWholeCentToMinor(20),
+    date: "2026-09-20",
+    lineKind: "principal",
+    costType: "materials",
+    trade: "other",
+    future: false,
+    purchaseId: vat.id,
+    spendingCategoryId: catA.id,
+  });
+  const vatTax = await createPurchaseEventRecord(ctx.db, "expense", {
+    name: "VAT refund",
+    cost: nullableWholeCentToMinor(-2),
+    date: "2026-09-20",
+    lineKind: "tax",
+    costType: "services",
+    future: false,
+    purchaseId: vat.id,
+  });
+
+  await refreshExpenseShares(ctx.db, [mixedTax.id, vatTax.id]);
+  // Simulate pre-deploy materialized ExpenseShare rows under the old policy.
+  await db.execute(
+    sql`UPDATE "ExpenseShare" SET basis = ${spendingCategoryAllocationSchema.shape.basis.enum.positive}, "spendingCategoryId" = NULL WHERE "expenseId" = ${mixedTax.id}`,
+  );
+  await db.execute(
+    sql`UPDATE "ExpenseShare" SET "spendingCategoryId" = NULL WHERE "expenseId" = ${vatTax.id}`,
+  );
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+  await refreshNegativeAdjustmentShares(db);
+  const queued = await db.execute<{ entityId: string }>(
+    sql`SELECT "entityId"::text AS "entityId" FROM "DerivedDirtyTarget" WHERE compute = 'table:Expense' ORDER BY "entityId"`,
+  );
+  expect(queued.rows.map((r) => r.entityId)).toEqual(
+    [mixedTax.id, vatTax.id].sort(),
+  );
+
+  // Refresh shares under the new policy and clear dirty targets: re-running is a no-op.
+  await refreshExpenseShares(ctx.db, [mixedTax.id, vatTax.id]);
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+  await refreshNegativeAdjustmentShares(db);
+  const after = await db.execute<{ entityId: string }>(
+    sql`SELECT "entityId"::text AS "entityId" FROM "DerivedDirtyTarget" WHERE compute = 'table:Expense'`,
+  );
+  expect(after.rows).toEqual([]);
 });
