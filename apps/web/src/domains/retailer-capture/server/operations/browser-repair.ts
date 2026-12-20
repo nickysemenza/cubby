@@ -79,6 +79,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -1592,9 +1593,13 @@ async function loadAccountRepairContextBranch(
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const generation = run.dispatchEventId;
   const { orderNumbers } = selection;
-  const orders = observedPages.then((pages) =>
-    observedParcelOrders(pages, input.reconciliation),
-  );
+  const orders = observedPages.then((pages) => {
+    // Check rival documents before limiting review hints to this selection.
+    const observed = observedParcelOrders(pages, input.reconciliation);
+    if (!orderNumbers) return observed;
+    const selected = new Set(orderNumbers.map(browserOrderKey));
+    return observed.filter(({ key }) => selected.has(key));
+  });
   const focus = !input.reconciliation ? input.focusOrderIds : undefined;
   const window =
     !orderNumbers && !selection.afterPurchase
@@ -1833,8 +1838,18 @@ export async function loadPurchaseRepairContext(
 
   if (input.targetKind === "vendor_account") {
     const generation = loaded.run.dispatchEventId;
+    // A focused refresh needs the same duplicate checks as the full page.
+    // Subsets and reconciliation filters still cannot stand in for a scan.
+    const focus = input.focusOrderIds;
+    const filter = selection.orderNumbers;
+    const exactFocus =
+      !input.reconciliation &&
+      focus?.length &&
+      filter &&
+      focus.every((id) => filter.includes(id)) &&
+      filter.every((id) => focus.includes(id));
     const observedPages =
-      !selection.orderNumbers && !selection.afterPurchase && generation
+      (!filter || exactFocus) && !selection.afterPurchase && generation
         ? completedObservations(db, runId, generation)
         : Promise.resolve([]);
     const read = (page: AccountSelection) =>
@@ -1850,8 +1865,8 @@ export async function loadPurchaseRepairContext(
       );
     // Use the same filtered read as inspect_target_purchase. A focus can
     // include unrelated shortcodes, so never hide one to save a model turn.
-    // Attached pages can carry unassigned purchase matches that a filtered
-    // read would omit. Keep the full inspection for those investigations.
+    // No saved match is a valid filtered result. Keep the full inspection
+    // for attached pages and targets outside the order filter.
     if (
       preloadGeneration &&
       !input.reconciliation &&
@@ -1862,7 +1877,6 @@ export async function loadPurchaseRepairContext(
       const focused = await read({ orderNumbers: input.focusOrderIds });
       const orders = focused.vendorAccount?.purchases ?? [];
       if (
-        orders.length &&
         !input.focusPurchaseShortcodes?.some(
           (code) => !orders.some((order) => order.shortcode === code),
         )

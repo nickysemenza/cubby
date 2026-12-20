@@ -84,7 +84,10 @@ citations. Cubby applies the member’s policy.
    Check linkedOrders too. These email reports give ordered quantities and
    order-level delivery status. They cannot prove parcel contents or payment.
    Treat partial results as incomplete. Delivery never proves who paid.
-   After reading missing order details, refresh the first unfiltered repair_context.
+   For orders missing from Cubby, refresh repair_context after reading the details.
+   Outside reconciliation, pass all focusOrderIds as orderNumbers when present.
+   Otherwise refresh the first unfiltered page. While the fresh nextSelection
+   contains evidenceCursor, pass that entire selection to continue. Discard old cursors.
    Report each vendorAccount.unassignedOrders match by order number and Purchase shortcode for review. Never import, assign, merge or target it with an action.
    Compare vendorAccount.unassignedBookings through all evidence continuations.
    For focused investigations these are nearby bookings with the same amount.
