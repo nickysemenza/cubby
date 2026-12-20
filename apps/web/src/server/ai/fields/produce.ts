@@ -27,6 +27,7 @@ import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
 import type { FieldAskInput, Produced } from "./field-question";
 import { createProductCategoryOptionsReader } from "./registry";
 import type { FieldAnswer } from "./repo/field-answer";
+import { isProductSavedContext } from "./repo/saved-context";
 import { readStoredRows, storedReferenceId } from "./repo/stored-field";
 import {
   suggestFields,
@@ -157,6 +158,9 @@ export async function prepareFieldQuestions(
       const basis = byInput.get(input);
       if (!basis)
         return { questions: [], queryEmbeddings: [], incomplete: false };
+      const productContext = isProductSavedContext(input.savedContext)
+        ? input.savedContext
+        : null;
       const result = await evaluateField(db, input, null, basis, {
         prepareOnly: true,
         resolveLabels,
@@ -164,7 +168,9 @@ export async function prepareFieldQuestions(
           ? (query) => options.readQueryEmbedding!(input, query)
           : undefined,
         classification,
-        categoryOptions,
+        categoryOptions: productContext
+          ? async () => productContext.productCategories
+          : categoryOptions,
       });
       return {
         questions: result.output.questions ?? [],

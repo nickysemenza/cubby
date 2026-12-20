@@ -40,6 +40,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
+import { productImageClassificationEvidence } from "~/domains/product/server/repo/product-suggestion-context";
 import { classificationAllowsField } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   prepareSuggestionClassification,
@@ -93,7 +94,9 @@ import {
 } from "./registry";
 import { fieldPrecedents } from "./repo/precedents";
 import {
+  isProductSavedContext,
   savedSuggestionContext,
+  type FinanceSavedSuggestionContext,
   type SavedSuggestionContext,
 } from "./repo/saved-context";
 
@@ -315,7 +318,7 @@ function suggestionFieldEnvelopes(
 function resolveTargetSpecs(
   input: FieldSuggestionsInput,
   ports: SuggestFieldsPorts | undefined,
-  context: SavedSuggestionContext,
+  context: FinanceSavedSuggestionContext | null,
 ): Map<string, FieldSuggestSpec> {
   const targetSpecs = new Map<string, FieldSuggestSpec>();
   for (const target of input.targets) {
@@ -1113,7 +1116,7 @@ function basisValueLimitFor(entity: string, key: string): number {
 function reviewedSuggestion(
   input: FieldSuggestionsInput,
   target: string,
-  context: SavedSuggestionContext,
+  context: FinanceSavedSuggestionContext | null,
   suggestion: FieldSuggestion | null,
 ): FieldSuggestion | null {
   if (
@@ -1154,7 +1157,7 @@ export async function suggestFields(
   rawInput: FieldSuggestionsInput,
   ports?: SuggestFieldsPorts,
 ): Promise<FieldSuggestionsOut> {
-  const financeContext =
+  const savedContext =
     ports?.savedContext ??
     (await savedSuggestionContext(
       db,
@@ -1162,6 +1165,11 @@ export async function suggestFields(
       rawInput.entityId,
       rawInput.targets,
     ));
+  const productContext = isProductSavedContext(savedContext)
+    ? savedContext
+    : null;
+  const financeContext =
+    savedContext && !isProductSavedContext(savedContext) ? savedContext : null;
   const classifiedInput = {
     ...rawInput,
     basis: normalizeSuggestionDraft(rawInput.entity, rawInput.basis),
@@ -1227,9 +1235,13 @@ export async function suggestFields(
   );
   const clientBasis = new Map<string, string | null>();
   for (const [key, value] of Object.entries(input.basis)) {
+    const normalized =
+      input.entity === "product" && key === "classificationEvidence"
+        ? productImageClassificationEvidence(value)
+        : value;
     clientBasis.set(
       key,
-      normalizeBasisValue(value, basisValueLimitFor(input.entity, key)),
+      normalizeBasisValue(normalized, basisValueLimitFor(input.entity, key)),
     );
   }
   for (const [key, resolution] of Object.entries(fieldResolutions)) {
@@ -1238,7 +1250,10 @@ export async function suggestFields(
 
   const resolveLabels = ports?.resolveLabels ?? resolveFieldReferenceLabels;
   const categoryOptions =
-    ports?.categoryOptions ?? createProductCategoryOptionsReader(db);
+    ports?.categoryOptions ??
+    (productContext
+      ? async () => productContext.productCategories
+      : createProductCategoryOptionsReader(db));
   const admits =
     ports?.classification ?? (await prepareSuggestionClassification(db));
   const savedBasis =
@@ -1253,7 +1268,17 @@ export async function suggestFields(
         : null;
       const source = linkedContext && savedBasis ? savedBasis : clientBasis;
       const rawBasis: RawBasis = Object.fromEntries(
-        basisKeys.map((key) => [key, source.get(key) ?? null]),
+        basisKeys.map((key) => [
+          key,
+          productContext &&
+          target === "categoryId" &&
+          key === "classificationEvidence"
+            ? normalizeBasisValue(
+                productContext.basis.classificationEvidence,
+                basisValueLimitFor(input.entity, key),
+              )
+            : (source.get(key) ?? null),
+        ]),
       );
       const resolvedBasis = await resolveDisplayBasis(
         db,
@@ -1312,13 +1337,12 @@ export async function suggestFields(
           precedents,
         );
       // Saved records learn from what people set on similar records.
+      const recordId = ports?.recordId ?? productContext?.recordId;
       const precedents =
         ports?.precedentText !== undefined
           ? ports.precedentText
-          : ports?.recordId &&
-              ports.precedents !== false &&
-              spec.kind !== "prune"
-            ? await fieldPrecedents(db, input.entity, target, ports.recordId)
+          : recordId && ports?.precedents !== false && spec.kind !== "prune"
+            ? await fieldPrecedents(db, input.entity, target, recordId)
             : null;
       const { suggestion, outcome } = await resolveOrFail(resolve);
       if (

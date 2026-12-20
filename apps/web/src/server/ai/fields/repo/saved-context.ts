@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/field-suggestion-policy";
 
 import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import { loadProductSuggestionContext } from "~/domains/product/server/repo/product-suggestion-context";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db/database";
 
@@ -14,7 +15,10 @@ export async function savedSuggestionContext(
   code: string | undefined,
   targets: readonly string[],
 ) {
-  if (!code || !targets.some((target) => financeReviewContext(entity, target)))
+  if (!code) return null;
+  if (entity === "product" && targets.includes("categoryId"))
+    return loadProductSuggestionContext(db, code);
+  if (!targets.some((target) => financeReviewContext(entity, target)))
     return null;
   if (isFinanceReviewEntity(entity, "finance"))
     return loadFinanceSuggestionContext(db, entity, code);
@@ -26,3 +30,19 @@ export async function savedSuggestionContext(
 export type SavedSuggestionContext = Awaited<
   ReturnType<typeof savedSuggestionContext>
 >;
+
+type ProductSavedSuggestionContext = Extract<
+  NonNullable<SavedSuggestionContext>,
+  { kind: "product" }
+>;
+
+export type FinanceSavedSuggestionContext = Exclude<
+  NonNullable<SavedSuggestionContext>,
+  ProductSavedSuggestionContext
+>;
+
+export function isProductSavedContext(
+  context: SavedSuggestionContext | undefined,
+): context is ProductSavedSuggestionContext {
+  return context != null && "kind" in context && context.kind === "product";
+}

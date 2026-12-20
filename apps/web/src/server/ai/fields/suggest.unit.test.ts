@@ -492,6 +492,63 @@ describe("suggestFields", () => {
     ).toBe(true);
   });
 
+  it("strips the taxonomy-hash prefix from product classificationEvidence before prompting or checking signal", async () => {
+    const decisionPort = decisionPortPicking("Synthetic Apparel");
+    const spec: ReferenceSuggestSpec<{ id: string; name: string }> = {
+      kind: "reference",
+      entity: "productCategory",
+      rules: "Pick the one classification.",
+      maxCandidates: 10,
+      roster: async () => [{ id: "CAT-AAAA", name: "Synthetic Apparel" }],
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => c.name,
+      subject: FIELD_SUGGEST_REGISTRY["product.categoryId"].subject,
+    };
+
+    const noImages = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        targets: ["categoryId"],
+        basisMode: "provided",
+        basis: {
+          classificationEvidence:
+            "Taxonomy basis: d41d8cd98f00b204e9800998ecf8427e\n",
+        },
+      },
+      { decisionPort, registry: { "product.categoryId": spec } },
+    );
+    expect(noImages.suggestions.categoryId).toBeNull();
+    expect(noImages.outcomes?.categoryId).toEqual({
+      kind: "skipped",
+      reason: "no_signal",
+    });
+    expect(decisionPort).not.toHaveBeenCalled();
+
+    const withImage = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        targets: ["categoryId"],
+        basisMode: "provided",
+        basis: {
+          name: "Synthetic shell",
+          classificationEvidence:
+            "Taxonomy basis: d41d8cd98f00b204e9800998ecf8427e\nitem: Synthetic waterproof jacket",
+        },
+      },
+      { decisionPort, registry: { "product.categoryId": spec } },
+    );
+    expect(withImage.suggestions.categoryId?.value).toBe("CAT-AAAA");
+    const state = vi.mocked(decisionPort).mock.calls[0]?.[0].state ?? "";
+    expect(state).not.toContain("Taxonomy basis:");
+    expect(state).not.toContain("d41d8cd98f00b204e9800998ecf8427e");
+    expect(state).toContain("item: Synthetic waterproof jacket");
+  });
+
   it("never suggests a child category's feature", async () => {
     // Regression: every new child category showed a "Suggested food"
     // sparkle. It already inherits its root's binding, and applying the

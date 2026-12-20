@@ -116,7 +116,10 @@ import {
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
-import { savedSuggestionContext } from "./repo/saved-context";
+import {
+  isProductSavedContext,
+  savedSuggestionContext,
+} from "./repo/saved-context";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 8;
@@ -640,7 +643,12 @@ export async function runFieldFillJob(
       continue;
     if (
       !field.basis.some((key) => !blank(row[key])) &&
-      !(context && financeReviewContext(plan.entity, field.key))
+      !(context && financeReviewContext(plan.entity, field.key)) &&
+      !(
+        isProductSavedContext(context) &&
+        field.key === "categoryId" &&
+        context.basis.classificationEvidence !== null
+      )
     )
       continue;
     const askInput = await fieldQuestionInput(
