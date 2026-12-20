@@ -79,6 +79,9 @@ citations. Cubby applies the member’s policy.
    Batch independent reads with Promise.allSettled.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the order’s shortcode and emails[].shortcode. Keep both on continuation.
+   In that same script, return short excerpts around all requested fields for
+   each Email. Collapse whitespace first. Keep values intact across line breaks
+   and decimal points. A period in a price is not a sentence boundary.
    Cite each Email shortcode and matching facts in the rationale or finding detail.
    After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers.
    Check linkedOrders too. These email reports give ordered quantities and
