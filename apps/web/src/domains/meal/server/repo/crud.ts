@@ -38,7 +38,6 @@ import {
 } from "~/lib/recipe-decisions";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import {
   databaseForTransaction,
   getDb,
@@ -93,6 +92,7 @@ import {
   mealRecipeFields,
   mealTotalsFields,
 } from "./helpers";
+import { mealTitleSql } from "./meal-title";
 
 type MealMutationResult = { output: RawMealOutput; entityId: MealId };
 
@@ -222,13 +222,10 @@ export const mealScaffold = listScaffold("meal", meal, {
     )`,
   },
   read: {
-    title: sql`COALESCE(NULLIF(${trimTextSql(meal.name)}, ''), ${meal.date}::text)`,
     search: mealSearch,
     // The derived `mealType` is the slot's sort rank; the read keeps the slot.
-    columns: { mealType: meal.mealType },
-    // An unnamed meal displays as its date, so a name sort would otherwise
-    // dump every one of them into an arbitrarily-ordered NULL block. This
-    // orders that block the way its visible label reads.
+    columns: { mealType: meal.mealType, displayName: mealTitleSql() },
+    // A name sort puts every unnamed meal in one NULL block; order it by day.
     tieBreaker: sql`${meal.date} desc`,
     media: true,
     bindings: (bind) => {
@@ -273,9 +270,6 @@ export const mealScaffold = listScaffold("meal", meal, {
         ),
       );
       return [
-        bind(rawMealList.pick({ displayName: true }), (row) => ({
-          displayName: row.name?.trim() || row.date,
-        })),
         planned.fields(
           rawMealList.pick({ recipes: true, recipeNames: true }),
           (row, loaded) => {
@@ -388,9 +382,12 @@ export const getUpcomingMealSummary = async (
     columns: {
       shortcode: true,
       date: true,
-      name: true,
       mealType: true,
       mealKind: true,
+    },
+    extras: {
+      displayName: (table: PgTable) =>
+        relationalSql(table, mealTitleSql().as("displayName")),
     },
     with: {
       recipes: {
@@ -416,7 +413,7 @@ export const getUpcomingMealSummary = async (
   return rows.map((row) => ({
     id: parseShortcodeFor("meal", row.shortcode),
     date: row.date,
-    name: row.name,
+    displayName: z.string().parse(row.displayName),
     mealType: row.mealType,
     mealKind: row.mealKind,
     totals: rollupMealTotals(row.recipes),

@@ -307,7 +307,7 @@ const importPurchases = (run: RunDetail): ReportBlock[] => [
   records(
     run.affectedPurchases.map((purchase) =>
       row(purchase.shortcode, {
-        title: purchase.displayName ?? purchase.orderId ?? purchase.shortcode,
+        title: purchase.displayName,
         ref: { entity: "purchase", id: purchase.shortcode },
       }),
     ),

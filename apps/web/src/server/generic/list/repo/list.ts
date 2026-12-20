@@ -2908,8 +2908,16 @@ export function listScaffold<
     },
     optionDates: readDeclaration.optionDates,
     search: readDeclaration.search,
+    /**
+     * The record's label wherever it is named by reference. A computed
+     * `titleField` is its own label, so a record and every link to it share
+     * one expression; `read.title` is only for a label that differs.
+     */
     title(): SQL | undefined {
-      if (readDeclaration.title) return sql`(${readDeclaration.title})::text`;
+      const computed =
+        readDeclaration.title ??
+        result.valueSql(entitySummary[entity].titleField);
+      if (computed) return sql`(${computed})::text`;
       const title = fieldModel?.fields.find(
         (field) => field.readKey === entitySummary[entity].titleField,
       );

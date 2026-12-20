@@ -5,6 +5,7 @@ import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
   mailResearchRunInput,
+  RUN_PURPOSE_LABEL,
   runDisplayStatus,
   runInputsErased,
   runPurpose,
@@ -47,6 +48,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { outer } from "~/server/db/helpers/related";
 import {
   email as emailTable,
   image as imageTable,
@@ -816,6 +818,8 @@ const runOpenedPopulationSql = () =>
     OR ${runTable.status} <> ${"completed"}
   )`;
 
+const runPurposeLabelSql = sql`COALESCE(${JSON.stringify(RUN_PURPOSE_LABEL)}::jsonb ->> ${outer(runTable.purpose)}, ${outer(runTable.purpose)})`;
+
 export const runScaffold = listScaffold("run", runTable, {
   readSchema: runRepositoryReadSchema,
   // An explicit purpose or identity filter keeps hidden history directly accessible.
@@ -852,7 +856,8 @@ export const runScaffold = listScaffold("run", runTable, {
   read: {
     ...runRead,
     omitStoredColumns: ["progressHistory", "progressEventIds"],
-    title: sql`${runTable.purpose}`,
+    // A full phrase needs the page's loaded context; a bare label names the kind.
+    title: runPurposeLabelSql,
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
       [DISPLAY_STATUS_INPUT]: () => runDisplayStatusSql(),

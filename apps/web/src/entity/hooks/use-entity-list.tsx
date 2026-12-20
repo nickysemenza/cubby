@@ -340,7 +340,6 @@ export interface UseEntityListOptions<
    * delete (image) or a page that needs different copy.
    */
   deletable?: DeletableConfig | true;
-  deleteEmptyLabel?: (row: TData) => string;
 }
 
 export interface UseEntityListReturn<
@@ -507,7 +506,6 @@ export function useEntityList<
   includeCatalogActions,
   selectable,
   deletable,
-  deleteEmptyLabel,
   initialColumnVisibility,
   adaptiveColumns,
   nameClassName,
@@ -651,7 +649,6 @@ export function useEntityList<
     onInspectRow: effectiveOnInspectRow,
     includeCatalogActions,
     selectable,
-    deleteEmptyLabel,
     selectionScope: effectiveBuildFilters,
   });
   const { tableState } = presentationState;

@@ -438,8 +438,8 @@ Rules:
         ...galleryWriteFields(),
         galleryImagesField("meal", "Meal", z.array(imageOut)),
         {
-          // `name?.trim() || date` — `name` is nullable, so this is the
-          // canonical non-null title.
+          // `name` is nullable, so this is the canonical non-null title: the
+          // name, else the recipe names, else the slot, else the date.
           key: "displayName",
           kind: "text",
           display: { detail: false, list: false, width: "lg" },

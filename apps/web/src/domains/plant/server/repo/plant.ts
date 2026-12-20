@@ -6,7 +6,7 @@ import {
   type ResolvePlantsInput,
   type ResolvePlantsOutput,
 } from "@cubby/schemas/plant";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
@@ -14,6 +14,7 @@ import { plantSearch } from "~/domains/plant/server/repo/search-read-plant";
 import {
   guideWindowsFor,
   plantDisplayName,
+  plantTitleSql,
   plantRoutesFor,
   resolveGardenGuideKey,
 } from "~/domains/plant/server/repo/windows";
@@ -21,6 +22,7 @@ import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bind
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   buildPartialUpdateValues,
@@ -110,7 +112,7 @@ export const plantScaffold = listScaffold("plant", plant, {
   readSchema: plantRepositoryReadSchema,
   read: {
     ...plantReadOptions,
-    title: sql`${plant.name}`,
+    title: plantTitleSql(outer(plant.name), outer(plant.gardenGuideKey)),
     search: plantSearch,
   },
 });

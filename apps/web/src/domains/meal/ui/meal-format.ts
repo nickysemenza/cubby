@@ -5,12 +5,7 @@ import {
   type UnallocatedReason,
 } from "@cubby/schemas/availability";
 import type { ShoppingListItem } from "@cubby/schemas/meal";
-import {
-  MEAL_TYPE_LABELS,
-  type MealType,
-} from "@cubby/schemas/meal-classification";
 
-import { formatCalendarDay } from "~/lib/date-format";
 import { isOptionalPurchase } from "~/lib/meal-shopping-rules";
 import {
   formatDisplayQuantity,
@@ -29,34 +24,6 @@ import type { ShoppingRow } from "./shopping-model";
  */
 export const formatAmount = (value: number, unit: string | null): string =>
   formatDisplayQuantity(value, unit);
-
-/**
- * How an unnamed meal identifies itself — by its day. Shared so the table's
- * Name column, its delete dialog, and the Problems section can't disagree
- * about what a nameless row is called.
- */
-export const mealDateLabel = (meal: { date: string }): string =>
-  formatCalendarDay(meal.date, "weekdayMonthDay");
-
-/**
- * How a meal names itself in a list: its own name, else what's planned in it,
- * else its slot, else the day.
- *
- * The slot step is why this is shared rather than re-inlined. Three surfaces
- * had grown their own version ending in a bare "Untitled meal", which is
- * exactly wrong for the common recipe-less case — an eating-out dinner is not
- * untitled, it's dinner. Matches the calendar title's own fallback order.
- */
-export const mealListLabel = (meal: {
-  name: string | null;
-  date: string;
-  mealType: MealType | null;
-  recipes?: { recipe: { name: string } }[];
-}): string =>
-  meal.name ||
-  (meal.recipes ?? []).map((r) => r.recipe.name).join(", ") ||
-  (meal.mealType ? MEAL_TYPE_LABELS[meal.mealType] : "") ||
-  mealDateLabel(meal);
 
 /** Text-color class per availability status (warm semantic tokens). */
 export const statusClass = (status: IngredientAvailabilityStatus): string => {

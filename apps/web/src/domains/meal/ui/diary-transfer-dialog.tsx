@@ -21,7 +21,7 @@ import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Button } from "~/ui/primitives/button";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-import { mealSlotDisplayName, sortMealsChronologically } from "./diary-model";
+import { mealChoiceLabel, sortMealsChronologically } from "./diary-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export function DiaryTransferDialog({
@@ -204,7 +204,7 @@ export function DiaryTransferDialog({
                 variant={entry.id === safeTargetId ? "secondary" : "outline"}
                 onClick={() => setTargetId(entry.id)}
               >
-                {mealSlotDisplayName(entry)}
+                {mealChoiceLabel(entry)}
               </Button>
             ))}
           </fieldset>

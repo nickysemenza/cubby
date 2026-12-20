@@ -46,6 +46,7 @@ import { Row } from "~/ui/surfaces/row";
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { VerbMenuItem } from "./action-verb-ui";
 import type { ActionVerbId } from "./action-verbs";
+import { entityActionRowTitle } from "./entity-action-runtime";
 import type { EntityActionHandles, EntityActionRow } from "./entity-actions";
 
 /** The same compiler-derived normal-update roster served by MCP. */
@@ -120,9 +121,12 @@ interface BulkEditRow extends EntityActionRow {
   [key: string]: BulkEditRowValue;
 }
 
-const asBulkEditRow = (row: EntityActionRow): BulkEditRow => ({
+const asBulkEditRow = (
+  row: EntityActionRow,
+  entity: ShortcodeEntity,
+): BulkEditRow => ({
   ...row,
-  name: row.name || row.id,
+  name: entityActionRowTitle(row, entity),
 });
 
 /**
@@ -683,7 +687,7 @@ export function useBulkEditEntityAction(
     async (rows: readonly EntityActionRow[]) => {
       await ensureEntityMetadata(queryClient, entity);
       setSkipped([]);
-      setItems(rows.map(asBulkEditRow));
+      setItems(rows.map((row) => asBulkEditRow(row, entity)));
     },
     [entity, queryClient],
   );

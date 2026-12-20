@@ -390,6 +390,24 @@ const purchaseVendorShortcode = sql<string>`${purchaseVendor({
   includeDeleted: true,
 }).value((v) => v.shortcode)}`;
 
+const purchaseOrderIdText = sql`NULLIF(${trimTextSql(outer(purchase.orderId))}, '')`;
+const purchaseDisplayLabelText = sql`NULLIF(${trimTextSql(outer(purchase.displayLabel))}, '')`;
+
+/** `purchaseLabel` for labels composed in the database. */
+const purchaseTitleSql = sql`(SELECT CASE
+  WHEN t."label" IS NOT NULL THEN
+    CASE WHEN t."vendor" IS NOT NULL AND NOT starts_with(lower(t."label"), lower(t."vendor"))
+      THEN t."vendor" || ' · ' || t."label" ELSE t."label" END
+  WHEN t."vendor" IS NOT NULL THEN
+    t."vendor" || COALESCE(' · ' || COALESCE(to_char(t."date", 'FMMon FMDD, YYYY'), t."orderId"), '')
+  ELSE COALESCE(t."orderId", 'Purchase')
+END FROM (SELECT
+  NULLIF(${trimTextSql(sql`(${purchaseVendorName})`)}, '') AS "vendor",
+  ${purchaseDisplayLabelText} AS "label",
+  ${purchaseOrderIdText} AS "orderId",
+  ${outer(purchase.date)}::date AS "date"
+) t)`;
+
 const purchaseDefaultProjectShortcode = related(project, (p) =>
   eq(p.id, outer(purchase.defaultProjectId)),
 ).value<string>((p) => p.shortcode);
@@ -1333,11 +1351,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     },
   },
   read: {
-    title: sql`(CASE
-      WHEN NULLIF(${trimTextSql(purchase.orderId)}, '') IS NOT NULL THEN ${purchase.orderId}
-      WHEN ${purchase.date} IS NOT NULL THEN COALESCE((SELECT v."name" FROM "Vendor" v WHERE v."id" = "Purchase"."vendorId"), 'Unknown vendor') || ' · ' || to_char(${purchase.date}::date, 'FMMon FMDD, YYYY')
-      ELSE COALESCE((SELECT v."name" FROM "Vendor" v WHERE v."id" = "Purchase"."vendorId"), 'Unknown vendor')
-    END) || COALESCE(' (' || NULLIF(${trimTextSql(purchase.displayLabel)}, '') || ')', '')`,
+    title: purchaseTitleSql,
     search: purchaseSearch,
     graphMetadata: (column) => ({
       date: sql`${column(purchase.date.name)}::text`,

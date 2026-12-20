@@ -15,6 +15,8 @@ import type {
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
 
+import { mealTitleSql } from "./meal-title";
+
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
@@ -64,7 +66,7 @@ async function loadEmbeddingText(
 }
 export const mealSearch = {
   document: ({ types, requested, bounded }) => sql`
-      SELECT ${entitySchema.enum.meal}, m."id"::text, m."shortcode", COALESCE(NULLIF(m."name", ''), m."date"::text), m."date"::text, NULL, ARRAY[]::text[], ARRAY[m."date"::text]::text[]
+      SELECT ${entitySchema.enum.meal}, m."id"::text, m."shortcode", ${mealTitleSql(alias(searchTablemeal, "m"))}, m."date"::text, NULL, ARRAY[]::text[], ARRAY[m."date"::text]::text[]
       FROM "Meal" m WHERE ${notDeleted(alias(searchTablemeal, "m"))} AND ${entitySchema.enum.meal} IN (${types}) AND ${requested?.match({ entity: "meal", id: sql`m."id"` }) ?? sql`TRUE`} AND ${bounded(sql`m."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

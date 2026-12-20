@@ -4,10 +4,7 @@ import type {
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type { MealNutritionPerson } from "@cubby/schemas/meal";
-import {
-  contributesToShoppingList,
-  MEAL_TYPE_LABELS,
-} from "@cubby/schemas/meal-classification";
+import { contributesToShoppingList } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -473,8 +470,7 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
   const [recipeFoodId, setRecipeFoodId] = useState<RecipeShortcode | null>(
     null,
   );
-  const mealType = fieldValueOf(meal.fields.mealType);
-  const name = meal.name ?? (mealType ? MEAL_TYPE_LABELS[mealType] : "Meal");
+  const name = meal.displayName;
   const pictured = picturesOf(images).length > 0;
 
   return (

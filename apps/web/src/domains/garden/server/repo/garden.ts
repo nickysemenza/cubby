@@ -38,6 +38,7 @@ import {
   expectedHarvestFor,
   guideWindowsFor,
   plantingDisplayName,
+  plantTitleSql,
   resolveGardenGuideKey,
 } from "~/domains/plant/server/repo/windows";
 import { getCategoryFeature } from "~/domains/product-category/server/repo/product-category";
@@ -835,7 +836,7 @@ export const plantingScaffold = listScaffold("planting", planting, {
     ],
   },
   read: {
-    title: sql`(SELECT p."name" FROM "Plant" p WHERE p."id" = "Planting"."plantId")`,
+    title: sql`(SELECT ${plantTitleSql(sql`p."name"`, sql`p."gardenGuideKey"`)} FROM "Plant" p WHERE p."id" = "Planting"."plantId")`,
     search: plantingSearch,
     media: true,
     bindings: (bind) => {

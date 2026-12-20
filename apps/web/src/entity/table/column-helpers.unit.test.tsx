@@ -39,6 +39,7 @@ import {
   createBooleanColumn,
   createCurrencyColumn,
   createImageColumn,
+  createNameColumn,
   createSingleEntityInlineLinkColumn,
   rowImages,
 } from "./column-helpers";
@@ -160,6 +161,29 @@ describe("createSingleEntityInlineLinkColumn", () => {
     expect(
       await screen.findByRole("link", { name: /Workbench light/ }),
     ).toHaveAttribute("href", "/products/PRD-2ABC");
+  });
+});
+
+describe("createNameColumn", () => {
+  it("edits the stored name, never the computed title", async () => {
+    type MealRow = { id: string; name: string | null; displayName: string };
+    const column = createNameColumn(
+      createCubbyColumnHelper<MealRow>(),
+      "meal",
+      "displayName",
+      {
+        editable: { onSave: async () => {}, getValue: (row) => row.name },
+      },
+    );
+
+    renderColumn(column, {
+      id: testShortcode("meal", "unnamed"),
+      name: null,
+      displayName: "Synthetic soup",
+    });
+    expect(await screen.findByText("Synthetic soup")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    expect(await screen.findByRole("textbox")).toHaveValue("");
   });
 });
 

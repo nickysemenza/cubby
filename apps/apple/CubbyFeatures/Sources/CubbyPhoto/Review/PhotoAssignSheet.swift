@@ -171,7 +171,9 @@ struct PhotoAssignContent: View {
     let onFinished: () -> Void
     var onSortWithCubby: ((PhotoImportRunBatch) -> Void)?
 
-    @State private var push: PhotoAssignPush?
+    /// Every screen pushed above the content, in order. The content shares its host's stack, so each
+    /// level presents the next from this one list.
+    @State private var pushes: [PhotoAssignPush] = []
     @State private var query = ""
     @State private var results: [PhotoRecordSearch.Match] = []
     @State private var searching = false
@@ -231,8 +233,7 @@ struct PhotoAssignContent: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
-        .navigationDestination(item: $push) { pushed in pushedScreen(pushed) }
-        .navigationDestination(for: PhotoAssignPush.self) { pushed in pushedScreen(pushed) }
+        .navigationDestination(item: push(at: 0)) { pushedLevel($0, depth: 0) }
         .task {
             manifest.startAnalysis(client: appModel.client, matches: appModel.photoMatches)
             if !manifest.isResumingImage { manifest.beginEagerStaging(client: appModel.client) }
@@ -289,12 +290,12 @@ struct PhotoAssignContent: View {
     private func suggestionRow(_ suggestion: RankedPhotoSuggestion) -> some View {
         let score = suggestion.score.combined.formatted(.number.precision(.fractionLength(2)))
         return PhotoAssignRecordRow(
-            key: suggestion.source, title: suggestion.row.title,
-            detail: [
-                EntityCatalog[suggestion.source].singular, suggestion.reasonLabel,
-                manifest.isResumingImage || developerOverlays ? score : nil,
-            ].compactMap { $0 }.joined(separator: " · "),
-            isSuggestion: true
+            key: suggestion.source, row: suggestion.row,
+            note: .init(
+                [
+                    EntityCatalog[suggestion.source].singular, suggestion.reasonLabel,
+                    manifest.isResumingImage || developerOverlays ? score : nil,
+                ].compactMap { $0 }.joined(separator: " · "), isSuggestion: true)
         ) {
             assign(source: suggestion.source, row: suggestion.row)
         }
@@ -304,7 +305,7 @@ struct PhotoAssignContent: View {
     @ViewBuilder private var moreSection: some View {
         Section {
             Button {
-                push = PhotoAssignPush(id: "types", kind: .browseTypes)
+                pushes.append(PhotoAssignPush(id: "types", kind: .browseTypes))
             } label: {
                 Label("Browse by type", icon: .list)
             }
@@ -355,8 +356,7 @@ struct PhotoAssignContent: View {
             }
             ForEach(results, id: \.row.id) { match in
                 PhotoAssignRecordRow(
-                    key: match.key, title: match.row.title,
-                    detail: EntityCatalog[match.key].singular, isSuggestion: false
+                    key: match.key, row: match.row, note: .init(EntityCatalog[match.key].singular)
                 ) {
                     assign(source: match.key, row: match.row)
                 }
@@ -393,16 +393,41 @@ struct PhotoAssignContent: View {
 
     // MARK: Pushed screens
 
+    private func push(at depth: Int) -> Binding<PhotoAssignPush?> {
+        Binding {
+            pushes.indices.contains(depth) ? pushes[depth] : nil
+        } set: { pushed in
+            pushes = Array(pushes.prefix(depth)) + (pushed.map { [$0] } ?? [])
+        }
+    }
+
+    /// Type-erased because a level's destination is another level.
+    private func pushedLevel(_ pushed: PhotoAssignPush, depth: Int) -> AnyView {
+        AnyView(
+            pushedScreen(pushed)
+                .navigationDestination(item: push(at: depth + 1)) { pushedLevel($0, depth: depth + 1) })
+    }
+
     @ViewBuilder private func pushedScreen(_ pushed: PhotoAssignPush) -> some View {
         switch pushed.kind {
         case .browseTypes:
             List {
                 ForEach(manifest.sourceTypeOptions) { type in
-                    NavigationLink(value: PhotoAssignPush(id: "type:\(type.id)", kind: .type(type.source))) {
-                        PhotoAssignActionLabel(
-                            title: type.title, detail: type.outcomeDescription,
-                            icon: entitySymbol(for: type.source))
+                    Button {
+                        pushes.append(PhotoAssignPush(id: "type:\(type.id)", kind: .type(type.source)))
+                    } label: {
+                        HStack {
+                            PhotoAssignActionLabel(
+                                title: type.title, detail: type.outcomeDescription,
+                                icon: entitySymbol(for: type.source))
+                            Spacer(minLength: CubbyTokens.Space.sm)
+                            Image(.chevronRight)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("photos.source-type.\(type.source.rawValue)")
                 }
             }
@@ -427,9 +452,10 @@ struct PhotoAssignContent: View {
                     to: context.option, source: context.source, destination: row, captureDate: captureDate)
                 finish(title: row.title)
             } onCreate: { option in
-                push = PhotoAssignPush(
-                    id: "create:\(option.id):\(context.source.id)",
-                    kind: .create(.createRelated(option: option, source: context.source), prefill: [:]))
+                pushes.append(
+                    PhotoAssignPush(
+                        id: "create:\(option.id):\(context.source.id)",
+                        kind: .create(.createRelated(option: option, source: context.source), prefill: [:])))
             }
         case .create(let mode, let prefill):
             PhotoRelatedCreateEditor(
@@ -502,14 +528,15 @@ struct PhotoAssignContent: View {
         case .stale:
             notice = "The selection changed. Tap a destination again."
         case .routePicker:
-            push = nil
+            pushes.removeAll()
             routeChoice = RouteChoice(type: type, row: row)
         case .replaceConfirmation(let option):
             replacement = ReplacementConfirmation(option: option, row: row)
         case .relatedChooser(let option, let page):
-            push = PhotoAssignPush(
-                id: "related:\(option.id):\(row.id)",
-                kind: .related(PhotoRelatedContext(option: option, source: row, preloaded: page)))
+            pushes.append(
+                PhotoAssignPush(
+                    id: "related:\(option.id):\(row.id)",
+                    kind: .related(PhotoRelatedContext(option: option, source: row, preloaded: page))))
         case .createEditor(let option):
             openCreate(.createRelated(option: option, source: row), option: option, source: row)
         }
@@ -521,9 +548,10 @@ struct PhotoAssignContent: View {
         case .createRelated:
             openCreate(.createRelated(option: option, source: source), option: option, source: source)
         case .existingRelated:
-            push = PhotoAssignPush(
-                id: "related:\(option.id):\(source.id)",
-                kind: .related(PhotoRelatedContext(option: option, source: source)))
+            pushes.append(
+                PhotoAssignPush(
+                    id: "related:\(option.id):\(source.id)",
+                    kind: .related(PhotoRelatedContext(option: option, source: source))))
         case .`self`:
             if option.route.requiresReplaceConfirmation && source.imageURL != nil {
                 replacement = ReplacementConfirmation(option: option, row: source)
@@ -547,8 +575,9 @@ struct PhotoAssignContent: View {
                 body: PhotoCreateForm.createPrefill(option: option, source: source, captureDate: captureDate))
             finish(title: source?.title ?? option.descriptor.singular)
         } else {
-            push = PhotoAssignPush(
-                id: "create:\(option.id):\(source?.id ?? "self")", kind: .create(mode, prefill: [:]))
+            pushes.append(
+                PhotoAssignPush(
+                    id: "create:\(option.id):\(source?.id ?? "self")", kind: .create(mode, prefill: [:])))
         }
     }
 
@@ -562,9 +591,11 @@ struct PhotoAssignContent: View {
         let titleKey = option.descriptor.fields.first { $0.key == "name" || $0.key == "title" }?.key
         var prefill: [String: JSONValue] = [:]
         if let titleKey, !trimmed.isEmpty { prefill[titleKey] = .string(trimmed) }
-        push = PhotoAssignPush(
-            id: "create:\(option.id):\(trimmed)", kind: .create(.createSelf(option: option), prefill: prefill)
-        )
+        pushes.append(
+            PhotoAssignPush(
+                id: "create:\(option.id):\(trimmed)",
+                kind: .create(.createSelf(option: option), prefill: prefill)
+            ))
     }
 
     private func handleCreateNew(_ affordance: PhotoNewRecordAffordance) {
@@ -574,12 +605,13 @@ struct PhotoAssignContent: View {
             openCreate(.createSelf(option: option), option: option, source: nil)
         case .createTarget(let candidates, let fallback):
             guard let type = candidates.first?.route.target ?? fallback?.route.target else { return }
-            push = PhotoAssignPush(
-                id: "createTarget:\(type.rawValue)",
-                kind: .create(
-                    .createTarget(
-                        descriptor: EntityCatalog[type], candidates: candidates, fallback: fallback),
-                    prefill: [:]))
+            pushes.append(
+                PhotoAssignPush(
+                    id: "createTarget:\(type.rawValue)",
+                    kind: .create(
+                        .createTarget(
+                            descriptor: EntityCatalog[type], candidates: candidates, fallback: fallback),
+                        prefill: [:])))
         }
     }
 
@@ -588,7 +620,7 @@ struct PhotoAssignContent: View {
     /// when an asynchronous lookup started (default: the current scope).
     private func finish(title: String, targeted: Set<String>? = nil) {
         let assigned = manifest.assignedPendingIDs(in: targeted ?? scope)
-        push = nil
+        pushes.removeAll()
         routeChoice = nil
         guard !assigned.isEmpty else { return }
         onAssigned(assigned, title)
@@ -740,36 +772,21 @@ private struct PhotoAssignStatusRow: View {
     }
 }
 
-/// One tappable destination: icon, name, why, and a 1-tap Assign.
+/// One tappable destination: the shared record row, why it is offered, and a 1-tap Assign.
 private struct PhotoAssignRecordRow: View {
     let key: EntityKey
-    let title: String
-    let detail: String
-    let isSuggestion: Bool
+    let row: EntityRow
+    let note: EntityRowView.Note
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: CubbyTokens.Space.md) {
-                Image(entitySymbol(for: key))
-                    .cubbyIconSlot(width: 24)
-                    .foregroundStyle(
-                        isSuggestion ? CubbyTokens.proposalBorder : CubbyTokens.graphiteSecondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(CubbyTokens.foreground)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: CubbyTokens.Space.sm)
-                Text("Assign")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.interaction)
-            }
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .contentShape(Rectangle())
+            EntityRowView(
+                key: key, row: row, photoMode: true, note: note, accessory: .action("Assign"))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Assign to \(title)")
-        .accessibilityHint(detail)
+        .recordListRowInsets()
+        .accessibilityHint("Assigns the photos to \(row.title)")
     }
 }
 

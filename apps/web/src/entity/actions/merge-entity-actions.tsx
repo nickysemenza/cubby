@@ -11,6 +11,7 @@ import { useActionMutation } from "../hooks/use-action-mutation";
 import { EntityMergeDialog } from "../merge/entity-merge-dialog";
 import { VerbMenuItem } from "./action-verb-ui";
 import { defineEntityAction } from "./entity-action-definition";
+import { entityActionRowTitle } from "./entity-action-runtime";
 import type { EntityActionHandles, EntityActionRow } from "./entity-actions";
 import { useStagedDialogAction } from "./use-staged-dialog-action";
 
@@ -35,16 +36,20 @@ export type MergeMutation<TOutput> = {
   isPending: boolean;
 };
 
-const asMergeRow = (row: EntityActionRow): MergeRow => ({
+const asMergeRow = (row: EntityActionRow, entity: MergeEntity): MergeRow => ({
   ...row,
-  name: row.name || row.id,
+  name: entityActionRowTitle(row, entity),
 });
 
 export function useStagedMerge<TOutput>(
   entity: MergeEntity,
   mutation: MergeMutation<TOutput>,
 ): EntityActionHandles {
-  const { items: rows, stage, finish } = useStagedDialogAction(asMergeRow);
+  const {
+    items: rows,
+    stage,
+    finish,
+  } = useStagedDialogAction((row) => asMergeRow(row, entity));
 
   return {
     run: stage,

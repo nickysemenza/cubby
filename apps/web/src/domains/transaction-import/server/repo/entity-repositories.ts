@@ -29,6 +29,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import { outer } from "~/server/db/helpers/related";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import {
   readMutationById,
@@ -292,7 +293,7 @@ export const sourceTransactionRecordScaffold = listScaffold<
           sql`true`,
         )
         .where(where),
-    title: sql`${sourceTransactionRecord.rawDescription}`,
+    title: sql`COALESCE(NULLIF(${outer(sourceTransactionRecord.rawDescription)}, ''), NULLIF(${outer(sourceTransactionRecord.merchant)}, ''), NULLIF(${outer(sourceTransactionRecord.accountDescriptor)}, ''), 'Source transaction record')`,
     search: sourceTransactionRecordSearch,
   },
 });

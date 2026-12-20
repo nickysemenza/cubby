@@ -1087,7 +1087,7 @@ function SendersInspector({
               <EntityRefLink
                 entity="email"
                 id={row.id}
-                name={row.subject ?? "No subject"}
+                name={row.subject?.trim() || row.sender || undefined}
               />
               <span className="text-muted-foreground">{row.sender}</span>
               {row.receivedAt ? (

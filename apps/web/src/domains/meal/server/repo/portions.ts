@@ -31,6 +31,7 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
+import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import type { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import {
   calculateFoodAmount,
@@ -85,7 +86,7 @@ type PortionRow = {
   targetMealId: string;
   targetMealShortcode: string;
   targetMealDate: string;
-  targetMealName: string | null;
+  targetMealName: string;
   targetMealType: MealType | null;
   targetMealKind: MealKind;
   ledgerPartyId: string;
@@ -931,7 +932,7 @@ const getMealPreparationsRaw = async (
       sourceMealId: meal.id,
       sourceMealShortcode: meal.shortcode,
       sourceMealDate: meal.date,
-      sourceMealName: meal.name,
+      sourceMealName: mealTitleSql(),
       recipeInternalId: recipe.id,
       recipeShortcode: recipe.shortcode,
       recipeName: recipe.name,
@@ -953,7 +954,7 @@ const getMealPreparationsRaw = async (
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
       targetMealDate: targetMeal.date,
-      targetMealName: targetMeal.name,
+      targetMealName: mealTitleSql(targetMeal),
       targetMealType: targetMeal.mealType,
       targetMealKind: targetMeal.mealKind,
       ledgerPartyId: ledgerParty.id,
@@ -1008,7 +1009,7 @@ const getMealPreparationsRaw = async (
       mealRecipeId: string;
       sourceMealId: string;
       recipeInternalId: RecipeId;
-      sourceMeal: { id: string; date: string; name: string | null };
+      sourceMeal: { id: string; date: string; displayName: string };
       recipe: { id: string; name: string };
       scale: number;
       estimatedYieldGrams: number | null;
@@ -1043,7 +1044,7 @@ const getMealPreparationsRaw = async (
         sourceMeal: {
           id: parseShortcodeFor("meal", row.sourceMealShortcode),
           date: row.sourceMealDate,
-          name: row.sourceMealName,
+          displayName: row.sourceMealName,
         },
         recipe: {
           id: parseShortcodeFor("recipe", row.recipeShortcode),
@@ -1202,7 +1203,7 @@ const getMealPreparationsRaw = async (
         targetMeal: {
           id: parseShortcodeFor("meal", portion.targetMealShortcode),
           date: portion.targetMealDate,
-          name: portion.targetMealName,
+          displayName: portion.targetMealName,
         },
         eater: {
           id: parseShortcodeFor("ledgerParty", portion.ledgerPartyShortcode),

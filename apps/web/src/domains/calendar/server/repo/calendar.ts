@@ -53,7 +53,6 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import {
-  MEAL_TYPE_LABELS,
   type MealType,
   mealTypeRank,
 } from "@cubby/schemas/meal-classification";
@@ -148,10 +147,6 @@ import { loadCalendarShipmentItems } from "./calendar-shipments";
 
 const NO_MEALS: MeasureEstimate = { status: "unavailable", reason: "empty" };
 
-/** How an unnamed meal names itself: its slot, or the generic fallback. */
-const mealTypeTitle = (mealType: MealType | null): string =>
-  mealType ? MEAL_TYPE_LABELS[mealType] : "Meal";
-
 const sourceTables = {
   meal,
   task,
@@ -197,6 +192,7 @@ const calendarSourceWhere = async (
 // also load media and relation collections that the range never consumes.
 const calendarMealRead = rawMealOutput.pick({
   id: true,
+  displayName: true,
   name: true,
   date: true,
   mealType: true,
@@ -233,7 +229,7 @@ const calendarExpenseRead = rawExpenseOut.pick({
 // The overview's day figures, labels and member attribution read only these.
 const compactMealRead = rawMealOutput.pick({
   id: true,
-  name: true,
+  displayName: true,
   date: true,
   mealType: true,
 });
@@ -455,7 +451,7 @@ const mapMealItems = async (
   return meals.map((meal) => ({
     kind: "meal",
     id: meal.id,
-    title: meal.name || mealTypeTitle(meal.mealType),
+    title: meal.displayName,
     name: meal.name,
     startDate: meal[calendarSources.meal.dates[0]],
     endDateExclusive: shiftPlainDate(meal[calendarSources.meal.dates[0]], 1),
@@ -1502,7 +1498,7 @@ async function getCompactCalendarItems(
     ...sources.mealPage.rows.map((row): CompactCalendarItem => ({
       kind: "meal",
       id: row.id,
-      title: row.name || mealTypeTitle(row.mealType),
+      title: row.displayName,
       startDate: row.date,
       endDateExclusive: shiftPlainDate(row.date, 1),
       mealType: row.mealType,

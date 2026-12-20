@@ -46,7 +46,6 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { mealListLabel } from "./meal-format";
 import { summarizeRecipeDecisions } from "./recipe-decision-summary";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -185,10 +184,6 @@ export function AddToMeal({
       { id: NEW_MEAL, name: "Create a new meal" },
       ...(existingMeals.data?.map((meal) => {
         const mealKind = fieldValueOf(meal.fields.mealKind);
-        const mealLabel = mealListLabel({
-          ...meal,
-          mealType: fieldValueOf(meal.fields.mealType),
-        });
         // The picture only: the day is already chosen, so the row's date
         // projection would repeat it.
         const { id, shortcode, thumb } = buildRecordComboboxItem(
@@ -204,8 +199,8 @@ export function AddToMeal({
           // is visible before selecting, not only after.
           name:
             mealKind === "cooked"
-              ? `${mealLabel} (${countLabel(meal.recipes.length, "recipe")})`
-              : `${mealLabel} — ${mealKind ? MEAL_KIND_LABELS[mealKind] : fieldEmptyLabel(meal.fields.mealKind)}`,
+              ? `${meal.displayName} (${countLabel(meal.recipes.length, "recipe")})`
+              : `${meal.displayName} — ${mealKind ? MEAL_KIND_LABELS[mealKind] : fieldEmptyLabel(meal.fields.mealKind)}`,
         };
       }) ?? []),
     ],

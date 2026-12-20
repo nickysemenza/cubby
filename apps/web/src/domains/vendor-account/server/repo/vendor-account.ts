@@ -223,7 +223,6 @@ export const vendorAccountScaffold = listScaffold(
     // includes-deleted: both FKs are required, so a tombstoned vendor or party
     // still names the account's scope rather than failing the read.
     read: {
-      title: vendorAccountLabelSql,
       references: {
         vendorId: { kind: "lookup", missing: "error", includeDeleted: true },
         ledgerPartyId: {

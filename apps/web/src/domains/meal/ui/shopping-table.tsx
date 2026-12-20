@@ -105,7 +105,7 @@ const search = {
     if (row.kind === "stock") {
       return `${row.parent.item.name} ${row.stock.name ?? ""}`;
     }
-    return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName ?? ""}`;
+    return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName}`;
   },
   placeholder: "Search ingredients",
 };
@@ -423,7 +423,7 @@ export function ShoppingTable({
                       <EntityRefLink
                         entity="meal"
                         id={c.mealId}
-                        name={c.mealName || "Meal"}
+                        name={c.mealName}
                         qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
                         bare
                         className="min-w-0 truncate text-muted-foreground"

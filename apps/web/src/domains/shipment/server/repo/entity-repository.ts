@@ -12,6 +12,7 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { type ProductPill } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
+  AUTO_PLACEHOLDER_PATTERN,
   shipmentDisplayName,
   shipmentPlaceholders,
 } from "~/domains/shipment/labels";
@@ -143,29 +144,31 @@ const shipmentCarrierNameSql = related(
   (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
 ).value<string>((c) => c.name);
 
-const shipmentTitleSql = sql`COALESCE(
-  NULLIF(
-    CASE
-      WHEN NULLIF(btrim(${outer(shipment.name)}), '') IS NOT NULL
-        AND lower(btrim(${outer(shipment.name)})) <> ALL(${textArrayParam(shipmentPlaceholders)})
-        AND (NULLIF(btrim(${outer(shipment.trackingNumber)}), '') IS NULL OR position(btrim(${outer(shipment.trackingNumber)}) IN btrim(${outer(shipment.name)})) = 0)
-        AND NOT ${related(
-          vendor,
-          (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
-        )
-          .where(
-            (c) =>
-              sql`lower(btrim(${outer(shipment.name)})) IN (lower(${c.name}), lower(${c.name}) || ' package')`,
-          )
-          .exists()}
-      THEN btrim(${outer(shipment.name)})
-    END,
-    ''
-  ),
-  ${shipmentVendorNameSql},
-  ${shipmentCarrierNameSql} || ' package',
-  'Package'
-)`;
+const shipmentNameText = sql`NULLIF(btrim(${outer(shipment.name)}), '')`;
+const shipmentTrackingText = sql`NULLIF(btrim(${outer(shipment.trackingNumber)}), '')`;
+
+/** `shipmentDisplayName` for labels composed in the database. */
+const shipmentTitleSql = sql`(SELECT CASE
+  WHEN t."vendor" IS NOT NULL AND t."products" IS NOT NULL THEN t."vendor" || ' · ' || t."products"
+  WHEN t."custom" IS NOT NULL AND t."vendor" IS NOT NULL AND NOT starts_with(lower(t."custom"), lower(t."vendor"))
+    THEN t."vendor" || ' · ' || t."custom"
+  ELSE COALESCE(t."custom", t."vendor", t."products", t."carrier" || ' package', 'Package')
+END FROM (SELECT
+  s.*,
+  CASE WHEN lower(s."name") <> ALL(${textArrayParam(shipmentPlaceholders)})
+    AND (s."carrier" IS NULL OR lower(s."name") NOT IN (lower(s."carrier"), lower(s."carrier") || ' package'))
+    AND (s."tracking" IS NULL OR position(s."tracking" IN s."name") = 0)
+    AND s."name" !~* ${AUTO_PLACEHOLDER_PATTERN.source}
+  THEN s."name" END AS "custom"
+FROM (SELECT
+  ${shipmentNameText} AS "name",
+  ${shipmentTrackingText} AS "tracking",
+  NULLIF(btrim((${shipmentVendorNameSql})), '') AS "vendor",
+  NULLIF(btrim((${shipmentCarrierNameSql})), '') AS "carrier",
+  (SELECT CASE count(*) WHEN 0 THEN NULL WHEN 1 THEN min(btrim(p."name")) ELSE count(*) || ' items' END
+    FROM "ShipmentItem" si JOIN "Product" p ON p."id" = si."productId" AND ${notDeleted("p")}
+    WHERE si."shipmentId" = ${outer(shipment.id)} AND btrim(p."name") <> '') AS "products"
+) s) t)`;
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,

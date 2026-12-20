@@ -31,7 +31,6 @@ type ListOverrideListOptions<
   Pick<
     UseEntityListOptions<TData, TFilters, TRow>,
     | "deletable"
-    | "deleteEmptyLabel"
     | "filterOptions"
     | "getMappings"
     | "hiddenFilterColumns"

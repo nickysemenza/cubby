@@ -417,7 +417,9 @@ export function createNameColumn<T extends BaseRow>(
       };
 
       if (editable) {
-        const editValue = editable.getValue?.(info.row.original) ?? stored;
+        const editValue = editable.getValue
+          ? editable.getValue(info.row.original)
+          : stored;
         return wrapExpandable(
           <EditableCell
             // The EDITOR gets the stored value, not the fallback — prefilling

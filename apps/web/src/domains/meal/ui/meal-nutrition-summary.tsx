@@ -1,11 +1,9 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { MealRecipeId, MealShortcode } from "@cubby/schemas/identifiers";
 import type {
   MealNutritionFood,
   MealNutritionInput,
   MealNutritionPerson,
 } from "@cubby/schemas/meal";
-import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -149,16 +147,13 @@ function MealHeading({
   foods: readonly MealNutritionFood[];
   meals: MealNutritionPerson["meals"];
 }) {
-  const mealType = fieldValueOf(heading.fields.mealType);
   return (
     <div className="mb-2 border-b pb-3">
       <h4 className="mb-2 text-sm font-semibold">
         <EntityRefLink
           entity="meal"
           id={heading.id}
-          name={
-            heading.name ?? (mealType ? MEAL_TYPE_LABELS[mealType] : "Meal")
-          }
+          name={heading.displayName}
           bare
         />
       </h4>
