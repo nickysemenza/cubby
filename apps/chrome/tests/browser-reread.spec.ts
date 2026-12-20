@@ -897,6 +897,46 @@ test("initial settling waits for hydration without scanning the whole body on ev
   expect(await page.evaluate(() => Reflect.get(window, "bodyReads"))).toBe(0);
 });
 
+test("a cosmetic change cannot end a reread before receipt hydration", async ({
+  page,
+}) => {
+  await page.setContent("<main>" + "Synthetic details ".repeat(10) + "</main>");
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "innerText",
+    )!;
+    let reads = 0;
+    Object.defineProperty(main, "innerText", {
+      get() {
+        if (++reads === 1) {
+          queueMicrotask(() => {
+            main.className = "painted";
+            let count = 0;
+            const hydrate = () => {
+              main.textContent = "Receipt details ".repeat(++count);
+              if (count < 30) queueMicrotask(hydrate);
+            };
+            setTimeout(hydrate, 350);
+          });
+        }
+        return descriptor.get!.call(main);
+      },
+    });
+    Object.defineProperty(window, "primaryReads", { get: () => reads });
+  });
+  const result = await page.evaluate(waitForStableDom, {
+    quietMs: 120,
+    maxWaitMs: 2500,
+    waitForMutation: true,
+  });
+  expect(result).toMatchObject({ settled: true, ready: true, mutated: true });
+  expect(
+    await page.evaluate(() => Reflect.get(window, "primaryReads")),
+  ).toBeLessThan(6);
+});
+
 test("repeated identical attributes do not delay a ready page or fake hydration", async ({
   page,
 }) => {
@@ -2031,7 +2071,11 @@ test("Pi reads printed rows without building a second receipt", async ({
       text: 24000,
       recipeHtml: 0,
       mode,
-      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      jsonLdSchema: {
+        fields: { order: ["@type", "orderNumber"] },
+        aliases: {},
+        implied: {},
+      },
     });
   const saved = await read("evidence");
   expect(saved.orderLines).toMatchObject([
@@ -2061,6 +2105,42 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect(receipt.tables).toEqual(pi.tables);
   expect(receipt.evidenceDoc).toBeUndefined();
   expect((await read("evidence")).orderLines).toEqual(saved.orderLines);
+
+  await page.evaluate(() => {
+    document.title = "Cup";
+    document.querySelector("h1")!.textContent = "Cup";
+  });
+  const unlabelled = await read("investigation");
+  expect(unlabelled.orderLines).toEqual([]);
+  expect(unlabelled.tables).toEqual(pi.tables);
+  expect((await read("evidence")).orderLines).toEqual(saved.orderLines);
+
+  await page.evaluate(() => {
+    const data = document.createElement("script");
+    data.type = "application/ld+json";
+    data.textContent = JSON.stringify({
+      "@type": "Order",
+      orderNumber: "SYN-1042",
+    });
+    document.head.append(data);
+  });
+  const structured = await read("investigation");
+  expect(structured.kind).toBe("order");
+  expect(structured.orderLines).toEqual([]);
+  expect(structured.tables).toEqual(pi.tables);
+
+  await page.evaluate(() => {
+    document.querySelector('script[type="application/ld+json"]')!.remove();
+    history.replaceState(null, "", "/orders/1042?orderId=SYN-1042");
+  });
+  expect((await read("investigation")).orderLines).toEqual([]);
+  await page.evaluate(() => {
+    document
+      .querySelector("main")!
+      .insertAdjacentHTML("beforeend", "<p>SYN-1042</p>");
+  });
+  expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
+
   await page.locator("table").evaluate((table) => table.remove());
   expect((await read("investigation")).orderLines).toEqual([]);
 });

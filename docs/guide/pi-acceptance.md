@@ -1171,8 +1171,19 @@ detail links and text in both reads. Only the manual capture needs separate
 receipt labels. Retain the label scan on ambiguous pages. Removing it there
 lost order numbers when adjacent cells ran together in the text.
 
+A priced table on a product page used to trigger a second pass over item
+cards even with no order number. In the [Chrome fixture](../../apps/chrome/tests/browser-reread.spec.ts),
+check that Pi keeps the table and skips the item scan. A number in the URL
+alone changes nothing. When the page also prints that number, keep the item
+title so the classifier can recognize a receipt without a total. Check
+structured orders and the manual clip separately.
+
 The quick probe and full read must agree on a bot check, a visible password
 field, a hidden password field and a newsletter widget on a substantive page.
+A cosmetic class change used to end a passive reread before a late receipt
+appeared. Check that a burst of receipt updates yields a single settled
+result without measuring the whole page on every mutation.
+
 Keep the hydration window for late content. A blank page alone proves
 neither a challenge nor an empty history. On installed clients compare the
 printed rows, links, image references and account proof separately.
