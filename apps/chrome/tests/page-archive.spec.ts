@@ -9,6 +9,7 @@ type NativeReply = {
     archive: {
       id: string;
       size: number;
+      scale: number;
       images: { total: number; loaded: number; placeholders: number };
     };
     chunk: string;
@@ -125,10 +126,12 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       data: {
         archive: {
           size: expect.any(Number),
+          scale: expect.any(Number),
           images: { total: 21, loaded: 18, placeholders: 2 },
         },
       },
     });
+    expect(reply.data.archive.scale).toBeGreaterThan(0);
     expect(reply.data.snapshot.html).toContain(
       "https://cdn.shop.example/revealed.png",
     );

@@ -446,7 +446,8 @@ pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
 
 Chromium opens the archive offline with page scripts disabled. The command
 prints counts for each archive. Chrome may save only the photo selected
-for the original screen density. Pass `--scale=2` before the paths to
+for the original screen density. Local archive replies report that density
+as `archive.scale`. Pass `--scale=2` before the paths to
 replay a 2× capture (default 1, range 1–4). Compare `orderPhotos.candidates`
 to see how many image URLs the reader kept before pairing photos with orders.
 

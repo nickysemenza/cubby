@@ -459,17 +459,14 @@ function summarizeObservationForModel(
 ): JsonValue {
   // Repeated labels need their printed context. Never infer a position
   // from link order or use the excerpt as authority to follow a URL.
-  const labels = new Set<string>();
-  const repeated = new Set<string>();
-  for (const { label } of obs.links) {
-    if (labels.has(label)) repeated.add(label);
-    labels.add(label);
-  }
+  const labelCounts = new Map<string, number>();
+  for (const { label } of obs.links)
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
   const nearbyText = (link: BrowserCommandLink) => {
     const offset = link.textOffset;
     if (
       offset === undefined ||
-      !repeated.has(link.label) ||
+      labelCounts.get(link.label) === 1 ||
       !obs.text.startsWith(link.label, offset)
     )
       return;
@@ -518,6 +515,7 @@ function summarizeObservationForModel(
     encoder.encode(JSON.stringify(value)).byteLength;
 
   if (bytes(full) <= PAGE_PREVIEW_BYTES) return full;
+  const stagedImages = full.images.filter((image) => image.stagedMediaKey);
   const preview = {
     pageRef,
     url: obs.finalUrl,
@@ -526,12 +524,10 @@ function summarizeObservationForModel(
     title: obs.title,
     truncated: true,
     ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-    images: obs.images
-      .filter((image) => image.stagedMediaKey)
-      .map(({ ref, stagedMediaKey }) => ({
-        ref,
-        stagedMediaKey: stagedMediaKey ?? null,
-      })),
+    images: stagedImages.map(({ ref, stagedMediaKey }) => ({
+      ref,
+      stagedMediaKey: stagedMediaKey ?? null,
+    })),
   };
   const listing = {
     ...preview,
@@ -549,10 +545,7 @@ function summarizeObservationForModel(
   const withImages = <T extends typeof preview>(value: T) => {
     const detailed = { ...value, images: full.images };
     if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
-    const staged = {
-      ...value,
-      images: full.images.filter((image) => image.stagedMediaKey),
-    };
+    const staged = { ...value, images: stagedImages };
     if (bytes(staged) <= PAGE_PREVIEW_BYTES) return staged;
     // Keep the selected links and staged labels together. Shorten only
     // the prose excerpt, leaving the saved observation intact.
@@ -572,8 +565,21 @@ function summarizeObservationForModel(
   };
   // Reserve room for photos and the links their order cards refer to before
   // unrelated navigation. Fall back to the usual preview if any card is lost.
-  const orderRefs = new Set(full.visibleOrders?.map((row) => row.linkRef));
-  const compactLinks = full.links.map(({ href: _href, ...link }) => link);
+  type Orders = NonNullable<BrowserCommandObservation["visibleOrders"]>;
+  const byLink = new Map<string, Orders>();
+  for (const row of obs.visibleOrders ?? []) {
+    const rows = byLink.get(row.linkRef);
+    if (rows) rows.push(row);
+    else byLink.set(row.linkRef, [row]);
+  }
+  const compactLinks = full.links.map(
+    ({ ref, label, kind, precedingText }) => ({
+      ref,
+      label,
+      kind,
+      ...(precedingText && { precedingText }),
+    }),
+  );
   for (const mode of ["history", "listing", "preview"]) {
     const prioritized = mode === "history";
     const candidate = mode === "preview" ? preview : listing;
@@ -594,9 +600,7 @@ function summarizeObservationForModel(
     // Keep the existing evidence first. A follow only needs the reference.
     // Reserve the largest possible omission count and never clip a label.
     const links: JsonValue[] = [];
-    const visibleOrders: NonNullable<
-      BrowserCommandObservation["visibleOrders"]
-    > = [];
+    const visibleOrders: Orders = [];
     let remaining =
       PAGE_PREVIEW_BYTES -
       bytes({
@@ -611,23 +615,16 @@ function summarizeObservationForModel(
     }
     const ordered = prioritized
       ? compactLinks.toSorted(
-          (a, b) => Number(orderRefs.has(b.ref)) - Number(orderRefs.has(a.ref)),
+          (a, b) => Number(byLink.has(b.ref)) - Number(byLink.has(a.ref)),
         )
       : compactLinks;
-    for (const { ref, label, kind, precedingText } of ordered) {
-      const link = {
-        ref,
-        label,
-        kind,
-        // The printed order ID already disambiguates this label.
-        ...(precedingText && !(prioritized && orderRefs.has(ref))
-          ? { precedingText }
-          : {}),
-      };
-      // Keep each printed order with its verified reference. Never attribute
-      // an order by label or leave a pointer to a link outside this preview.
-      const rows =
-        obs.visibleOrders?.filter((row) => row.linkRef === ref) ?? [];
+    for (const item of ordered) {
+      // A verified order number disambiguates repeated labels in history.
+      const rows = byLink.get(item.ref) ?? [];
+      const link =
+        prioritized && rows.length
+          ? { ref: item.ref, label: item.label, kind: item.kind }
+          : item;
       let size = bytes(link) + (links.length ? 1 : 0);
       if (rows.length) {
         size += visibleOrders.length

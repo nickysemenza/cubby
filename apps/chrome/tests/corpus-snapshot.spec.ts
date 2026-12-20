@@ -391,6 +391,7 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
     document.body.append(stalled);
   });
   expect(await settle("reveal")).toEqual({
+    scale: await page.evaluate(() => window.devicePixelRatio),
     total: 8,
     loaded: 3,
     placeholders: 4,

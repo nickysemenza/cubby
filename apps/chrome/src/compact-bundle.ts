@@ -214,11 +214,13 @@ export type PageBundle = {
   domSignature?: string;
   /** A sign-in, CAPTCHA or bot challenge rather than the page asked for. */
   challenge: boolean;
+  challengeReason?: ChallengeReason;
   /** A cart or checkout form, not a finished order. */
   checkoutForm: boolean;
 };
 
-export function compactPageBundle(limits: {
+type ChallengeReason = "captcha" | "login_required";
+type BundleLimits = {
   diagnostics?: boolean;
   imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
@@ -234,7 +236,64 @@ export function compactPageBundle(limits: {
     aliases: Record<string, string>;
     implied: Record<string, readonly string[]>;
   };
-}): PageBundle {
+};
+
+// Chrome serializes injected functions without their closures. The no-argument
+// probe uses the same detector and returns before collecting page evidence.
+export function compactPageBundle(): ChallengeReason | null;
+export function compactPageBundle(limits: BundleLimits): PageBundle;
+export function compactPageBundle(
+  limits?: BundleLimits,
+): PageBundle | ChallengeReason | null {
+  const detectChallenge = (): ChallengeReason | null => {
+    const path = location.pathname;
+    const title = document.title.trim();
+    if (
+      /\/(?:challenge|captcha)\b/iu.test(path) ||
+      /just a moment|attention required|verify you are human|robot check/iu.test(
+        title,
+      ) ||
+      document.querySelector(
+        "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com']",
+      )
+    )
+      return "captcha";
+    if (
+      /\/(?:signin|sign-in|login|log-in)\b/iu.test(path) ||
+      /(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /iu.test(
+        title,
+      ) ||
+      document.querySelector("form[name='signIn']") ||
+      [...document.querySelectorAll("input[type=password]")].some(
+        (input) => !input.checkVisibility || input.checkVisibility(),
+      )
+    )
+      return "login_required";
+    // A full page may embed a comment or newsletter CAPTCHA.
+    if (
+      !document.querySelector(
+        ".cf-turnstile, [data-sitekey], iframe[src*='captcha']",
+      )
+    )
+      return null;
+    const primary =
+      document.querySelector("main, article, [role='main']") ?? document.body;
+    if ((primary?.textContent ?? "").replace(/\s+/gu, " ").trim().length >= 500)
+      return null;
+    for (const script of document.querySelectorAll(
+      'script[type="application/ld+json"]',
+    )) {
+      if (
+        /"@type"\s*:\s*"?(?:Recipe|Product|Order|Invoice)"?/iu.test(
+          script.textContent ?? "",
+        )
+      )
+        return null;
+    }
+    return "captcha";
+  };
+  const challengeReason = detectChallenge();
+  if (!limits) return challengeReason;
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
@@ -3223,6 +3282,19 @@ export function compactPageBundle(limits: {
     return text;
   };
 
+  const printedTokens = (text: string) =>
+    text.match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu);
+
+  // Order cards can contain product articles. Stop only when a separate
+  // article supplies the number for an unrelated photo or link.
+  const borrowsOrderId = (row: Element, source: Element, id: string) =>
+    [...row.querySelectorAll("article")].some(
+      (article) =>
+        !article.contains(source) &&
+        printedTokens(visibleRowText(article).toUpperCase())?.includes(
+          id.toUpperCase(),
+        ),
+    );
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
@@ -3296,6 +3368,7 @@ export function compactPageBundle(limits: {
           break;
         }
         const orderId = ids[0]!;
+        if (borrowsOrderId(row, anchor, orderId)) break;
         if (
           sibling &&
           (!labeled.length || url.searchParams.get("orderId") !== orderId)
@@ -3365,7 +3438,13 @@ export function compactPageBundle(limits: {
         }
         if (!ids.size) continue;
         const row = ids.size === 1 ? byId.get([...ids][0]!) : undefined;
-        return row?.conflictingDetail ? undefined : row;
+        if (
+          !row ||
+          row.conflictingDetail ||
+          borrowsOrderId(parent, image, row.orderId)
+        )
+          return undefined;
+        return row;
       }
       return undefined;
     };
@@ -3422,61 +3501,10 @@ export function compactPageBundle(limits: {
       }
     if (!ids.size) return [];
     const text = document.body ? walkText(document.body) : "";
-    const printed = new Set(
-      text.match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu),
-    );
+    const printed = new Set(printedTokens(text));
     return [...ids]
       .slice(0, 5)
       .map((value) => ({ value, shown: printed.has(value) }));
-  };
-
-  const isChallenge = (): boolean => {
-    const p = location.pathname.toLowerCase();
-    const t = document.title.trim().toLowerCase();
-    if (
-      /\/(?:signin|sign-in|login|log-in|challenge|captcha)\b/u.test(p) ||
-      /just a moment|attention required|verify you are human|robot check|(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
-        t,
-      ) ||
-      Boolean(
-        document.querySelector(
-          "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com'], form[name='signIn']",
-        ),
-      ) ||
-      [
-        ...document.querySelectorAll<HTMLInputElement>("input[type=password]"),
-      ].some(
-        (input) =>
-          typeof input.checkVisibility !== "function" ||
-          input.checkVisibility(),
-      )
-    )
-      return true;
-    const hasEmbeddedCaptcha = Boolean(
-      document.querySelector(
-        ".cf-turnstile, [data-sitekey], iframe[src*='captcha']",
-      ),
-    );
-    if (!hasEmbeddedCaptcha) return false;
-    let hasStructuredPrimary = false;
-    for (const script of document.querySelectorAll(
-      'script[type="application/ld+json"]',
-    )) {
-      if (
-        /"@type"\s*:\s*"?(?:Recipe|Product|Order|Invoice)"?/iu.test(
-          script.textContent ?? "",
-        )
-      ) {
-        hasStructuredPrimary = true;
-        break;
-      }
-    }
-    const primary =
-      document.querySelector("main, article, [role='main']") ?? document.body;
-    const primaryTextLen = (primary?.textContent ?? "")
-      .replace(/\s+/gu, " ")
-      .trim().length;
-    return !hasStructuredPrimary && primaryTextLen < 500;
   };
 
   const isCheckoutForm = () =>
@@ -3670,27 +3698,32 @@ export function compactPageBundle(limits: {
             ? "product"
             : "page";
   const pageKind = kind();
-  const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
-  // Pi uses the rendered text, tables and assets directly. The manual
-  // clipper's separate citation document never enters an investigation.
-  const orderCandidates =
-    ordersPossible &&
-    mode !== "context" &&
-    (!investigation || pageKind === "product")
-      ? discoverOrderCandidates()
-      : null;
-  const evidence =
-    mode === "evidence" && orderCandidates
-      ? readEvidenceDocument(orderCandidates)
-      : null;
-
-  const orderRows = ordersPossible ? readOrderRows() : [];
+  const readReceipt = () => {
+    const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
+    const orderRows = ordersPossible ? readOrderRows() : [];
+    // Two rows already identify a history in is_order_list. Pi reads its
+    // printed rows directly, without inferring a separate receipt for the page.
+    if (!ordersPossible || (investigation && orderRows.length >= 2))
+      return { orderRows, lines: [], orderLines: [], evidence: null };
+    const candidates =
+      mode !== "context" && (!investigation || pageKind === "product")
+        ? discoverOrderCandidates()
+        : null;
+    return {
+      orderRows,
+      evidence:
+        mode === "evidence" && candidates
+          ? readEvidenceDocument(candidates)
+          : null,
+      lines: readLines(),
+      orderLines: readOrderLines(candidates),
+    };
+  };
+  const { orderRows, lines, orderLines, evidence } = readReceipt();
   const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
     mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
   const headings = readHeadings();
-  const lines = ordersPossible ? readLines() : [];
-  const orderLines = readOrderLines(orderCandidates);
   attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows
@@ -4017,6 +4050,22 @@ export function compactPageBundle(limits: {
     )
       delete link.textOffset;
   }
+  const domSignature = () => {
+    const visibleStr = document.body?.innerText ?? "";
+    const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
+    let hash = 0x811c9dc5;
+    for (const str of [visibleStr, "\0", rawStr]) {
+      for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+      }
+    }
+    const nodes = document.body?.getElementsByTagName("*").length ?? 0;
+    const hidden =
+      document.body?.querySelectorAll("[hidden],[aria-hidden='true']").length ??
+      0;
+    return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+  };
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
@@ -4049,23 +4098,11 @@ export function compactPageBundle(limits: {
     queryOrderIds,
     passiveContext,
     readiness,
-    domSignature: (() => {
-      const visibleStr = document.body?.innerText ?? "";
-      const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
-      let hash = 0x811c9dc5;
-      for (const str of [visibleStr, "\0", rawStr]) {
-        for (let i = 0; i < str.length; i++) {
-          hash ^= str.charCodeAt(i);
-          hash = Math.imul(hash, 0x01000193);
-        }
-      }
-      const nodes = document.body?.getElementsByTagName("*").length ?? 0;
-      const hidden =
-        document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
-          .length ?? 0;
-      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
-    })(),
-    challenge: isChallenge(),
+    ...(mode === "probe" || (investigation && !readiness.ready)
+      ? { domSignature: domSignature() }
+      : {}),
+    challenge: Boolean(challengeReason),
+    ...(challengeReason && { challengeReason }),
     checkoutForm: isCheckoutForm(),
   };
 }
@@ -4083,7 +4120,7 @@ export function waitForStableDom(options: {
   /** When true, wait for at least one meaningful DOM mutation before starting the quiet timer. */
   waitForMutation?: boolean;
   /** Compact DOM signature observed during the previous `compactPageBundle` read. */
-  previousSignature?: string;
+  previousSignature?: string | undefined;
 }): Promise<{
   settled: boolean;
   url: string;
@@ -4270,58 +4307,4 @@ export function waitForStableDom(options: {
       bumpQuiet();
     }
   });
-}
-
-/**
- * Self-contained challenge / sign-in detector for `chrome.scripting.executeScript`.
- * Embedded comment/newsletter CAPTCHAs (`[data-sitekey]`, captcha iframes) on pages
- * that already have substantive primary content do not falsely trigger a wall.
- */
-export function isChallengePage(): boolean {
-  const path = location.pathname.toLowerCase();
-  const title = document.title.trim().toLowerCase();
-  if (
-    /\/(?:signin|sign-in|login|log-in|challenge|captcha)\b/u.test(path) ||
-    /just a moment|attention required|verify you are human|robot check|(?:^|\baccount\s)sign[- ]in\b|^log ?in\b|(?:sign|log) ?in to /u.test(
-      title,
-    ) ||
-    Boolean(
-      document.querySelector(
-        "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com'], form[name='signIn']",
-      ),
-    ) ||
-    [
-      ...document.querySelectorAll<HTMLInputElement>("input[type=password]"),
-    ].some(
-      (input) =>
-        typeof input.checkVisibility !== "function" || input.checkVisibility(),
-    )
-  ) {
-    return true;
-  }
-  const hasEmbeddedCaptcha = Boolean(
-    document.querySelector(
-      ".cf-turnstile, [data-sitekey], iframe[src*='captcha']",
-    ),
-  );
-  if (!hasEmbeddedCaptcha) return false;
-  let hasStructuredPrimary = false;
-  for (const script of document.querySelectorAll(
-    'script[type="application/ld+json"]',
-  )) {
-    if (
-      /"@type"\s*:\s*"?(?:Recipe|Product|Order|Invoice)"?/iu.test(
-        script.textContent ?? "",
-      )
-    ) {
-      hasStructuredPrimary = true;
-      break;
-    }
-  }
-  const primary =
-    document.querySelector("main, article, [role='main']") ?? document.body;
-  const primaryTextLen = (primary?.textContent ?? "")
-    .replace(/\s+/gu, " ")
-    .trim().length;
-  return !hasStructuredPrimary && primaryTextLen < 500;
 }
