@@ -9,6 +9,7 @@
  */
 import { financialReconciliationSummary } from "./financial-reconciliation";
 import { emailShortcode } from "./identifier-fields";
+import { receiptImageContext } from "./mailbox-research";
 import { receiptNumberPreview } from "./email-actions";
 import { z } from "zod";
 import { vendorOrderEvidence } from "./vendor-import-fields";
@@ -631,7 +632,7 @@ export const repairReceiptResult = z
     emailShortcode,
     checksum: z.hash("sha256"),
     text: z.string(),
-    imageLabels: z.array(z.string()).optional(),
+    images: z.array(receiptImageContext.strict()).optional(),
     truncated: z.boolean(),
     continuation: repairReceiptRequest.shape.continuation,
   })

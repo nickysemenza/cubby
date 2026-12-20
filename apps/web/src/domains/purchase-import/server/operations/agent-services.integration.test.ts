@@ -6245,6 +6245,40 @@ describe("non-agent host service authority", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("pairs receipt variants with row text in direct, delegated and Code Mode reads", async () => {
+    const { owned, generation, invoke, input, direct, read } =
+      await receiptFixture(
+        "SYN-495",
+        "Sample order SYN-495",
+        '<table><tr><td><img src="https://img.example.test/private-green.jpg" alt="Green"></td><td>Item B</td></tr><tr><td><img src="https://img.example.test/private-blue.jpg" alt="Blue"></td><td>Item A</td></tr></table>',
+      );
+    const images = [
+      { alt: "Green", rowText: "Item B" },
+      { alt: "Blue", rowText: "Item A" },
+    ];
+    for (const fetchReceipt of [direct, read]) {
+      expect((await fetchReceipt()).structuredContent).toMatchObject({
+        images,
+      });
+    }
+    const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
+    try {
+      const result = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
+         text(receipt.images.map(i=>i.rowText+"="+i.alt).join(","));
+         text(receipt.images);`,
+      );
+      expect(result).toContain("Item B=Green,Item A=Blue");
+      expect(result).not.toContain("private-");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps payment evidence in the middle of a long Code Mode result", async () => {
     const lines = "Sample paper · quantity 1 · included\n".repeat(320);
     const body =
@@ -6263,7 +6297,7 @@ describe("non-agent host service authority", () => {
         invoke,
         `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
          text(receipt.emailShortcode);
-         text(receipt.imageLabels);
+         text(receipt.images);
          text(receipt.text);`,
       );
       expect(result).toContain(input.emailShortcode);
@@ -6271,7 +6305,7 @@ describe("non-agent host service authority", () => {
       expect(result).toContain("Two sheets, marine blue");
       const member = (await direct()).structuredContent;
       expect(member).toMatchObject({
-        imageLabels: ["Two sheets, marine blue"],
+        images: [{ alt: "Two sheets, marine blue" }],
         text: body,
       });
       expect(JSON.stringify(member)).not.toContain("paper.jpg");
