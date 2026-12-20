@@ -722,6 +722,25 @@ function buildTwelveRowLedgerExplanation() {
     subject: { entityKind: "expense", entityId: expenseId },
     field: "spendingCategoryId",
     label: "Spending category",
+    origin: {
+      holder: "person",
+      at: "2026-12-01T12:00:00Z",
+      confidence: null,
+      keptAt: null,
+      writer: null,
+      released: false,
+      apply: "review",
+      fillOnly: false,
+      guess: {
+        value: fallbackCategoryId,
+        confidence: 0.93,
+        suggestionId: "synthetic",
+        fingerprint: "synthetic",
+        model: "Synthetic independent classifier",
+        predictedAt: "2026-12-18T12:00:00Z",
+        runnerUp: null,
+      },
+    },
     envelope: {
       current: {
         assignment: {
@@ -844,6 +863,9 @@ for (const width of [1366, 375] as const) {
     );
     const ui = within(panel);
 
+    expect(ui.getByText("Synthetic independent classifier")).toBeVisible();
+    expect(ui.getByText("93% confidence")).toBeVisible();
+    expect(ui.queryByText(/saves on its own/)).not.toBeInTheDocument();
     // Every declared priority (>10 rows) renders immediately in order with no collapse.
     const rows = await waitFor(() => {
       const found = [...panel.querySelectorAll("li[data-ledger-row]")];

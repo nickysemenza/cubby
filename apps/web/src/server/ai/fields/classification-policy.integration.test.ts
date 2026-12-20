@@ -446,7 +446,11 @@ describe("reviewed linked finance category suggestions", () => {
         );
       const [open] = await run();
       expect(open?.result).toBe("review");
-      expect(await guess()).toMatchObject({ value: f.category.shortcode });
+      expect(await guess()).toMatchObject({
+        value: f.category.shortcode,
+        model: "gemini-decision-2",
+        predictedAt: expect.any(String),
+      });
       if (entity === "vendor") {
         await setFieldsFixture(ctx.db, entity, recordId, {
           [field]: f.explicit.id,

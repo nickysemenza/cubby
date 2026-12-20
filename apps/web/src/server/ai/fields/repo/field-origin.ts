@@ -41,6 +41,7 @@ const proposal = z.object({
 const usedAnswer = z.object({
   id: z.string(),
   inputHash: z.string(),
+  model: z.string().nullable(),
   at: z.coerce.date(),
   output: z.object({
     proposal: proposal.extend({ runnerUp: proposal.nullable() }).nullable(),
@@ -86,7 +87,7 @@ async function readFieldState(
     fieldResearchHash(input),
   ]);
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.output
+    SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.model, a.output
     FROM "Answer" a
     WHERE a."inputHash" IN (${predictionHash}, ${researchHash})
       AND a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
@@ -112,7 +113,7 @@ async function readCubbyWrite(
   field: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT ${answerId} AS id, a."inputHash", l."createdAt" AS at, a.output
+    SELECT ${answerId} AS id, a."inputHash", l."createdAt" AS at, a.model, a.output
     FROM "AuditLog" l
     CROSS JOIN LATERAL jsonb_array_elements(l.provenance->${"inputs"}) used
     JOIN "Answer" a ON a."inputHash" = used->>${"inputHash"}
@@ -196,7 +197,9 @@ async function visibleGuess(
   const reference = plan.field.reference;
   return {
     suggestionId: answer.id,
-    fingerprint: answer.id,
+    fingerprint: answer.inputHash,
+    predictedAt: answer.at.toISOString(),
+    ...(answer.model ? { model: answer.model } : {}),
     value: await publicValue(db, reference, guess.value),
     confidence: guess.confidence,
     runnerUp:

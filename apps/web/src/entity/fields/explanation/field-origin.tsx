@@ -93,12 +93,25 @@ export function FieldOriginLine({
       action,
     });
   };
-  const canAct = entity !== undefined && done === null;
+  const canAct =
+    entity !== undefined && done === null && origin.apply === "auto";
   return (
     <div className="grid gap-1 text-xs">
-      {details ? (
-        <p className="text-muted-foreground">{details}</p>
-      ) : !empty ? null : origin.guess ? (
+      {details ? <p className="text-muted-foreground">{details}</p> : null}
+      {origin.guess && origin.apply === "review" ? (
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-muted-foreground">
+          <span className="font-medium">Prediction</span>
+          <span className="text-foreground">{guess}</span>
+          <span>{percent(origin.guess.confidence)} confidence</span>
+          {origin.guess.model ? <span>{origin.guess.model}</span> : null}
+          {origin.guess.predictedAt ? (
+            <time dateTime={origin.guess.predictedAt}>
+              {day(origin.guess.predictedAt)}
+            </time>
+          ) : null}
+          <span>Review only</span>
+        </div>
+      ) : empty && origin.guess ? (
         <p className="text-muted-foreground">
           Not set. Cubby's guess is{" "}
           <span className="text-foreground">{guess}</span>
@@ -136,7 +149,6 @@ export function FieldOriginLine({
       {saved &&
       canAct &&
       origin.holder === "person" &&
-      origin.apply === "auto" &&
       !origin.fillOnly &&
       !resetOffered ? (
         <div className="flex flex-wrap gap-2">
