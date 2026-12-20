@@ -9,6 +9,7 @@ import {
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
+import { plainDateDaysBetween } from "~/lib/household-date";
 import { captureWasm } from "~/server/wasm-capture";
 
 const structuredOrder = z.object({
@@ -177,9 +178,46 @@ export function observedParcelOrders(
       !matchesOrder(pages, url, { orderId: key }, "complete_detail", readOrder)
     )
       return [];
-    return [{ key, text: page.text, url }];
+    return [
+      {
+        key,
+        text: page.text,
+        url,
+        ...(date &&
+          evidence?.dates.size === 1 &&
+          z.iso.date().safeParse(date).success &&
+          evidence.total != null &&
+          evidence.total > 0 && {
+            booking: {
+              date,
+              total: evidence.total,
+            },
+          }),
+      },
+    ];
   });
 }
+
+export const BOOKING_DAYS = 7;
+
+// Same seven-day search as retailer preview. Never use this as identity proof.
+export function bookingMatches(
+  booking: ReturnType<typeof observedParcelOrders>[number]["booking"],
+  date: string,
+  amount: number | undefined,
+) {
+  return (
+    !!booking &&
+    amount === booking.total &&
+    Math.abs(plainDateDaysBetween(booking.date, date)) <= BOOKING_DAYS
+  );
+}
+
+type OrderLead = {
+  orderId: string;
+  purchaseShortcode: string;
+  nearbyBooking?: boolean;
+};
 
 // A history row binds an ID to a particular link on that page. A scoped
 // date needs independent evidence on the matching order detail itself.
@@ -262,7 +300,7 @@ function showsPositivePayment(text: string) {
 export function reviewOrderFindings(
   findings: BrowserRepairProposalPayload["findings"],
   pages: readonly BrowserCommandObservation[],
-  orders: readonly { orderId: string; purchaseShortcode: string }[] = [],
+  orders: readonly OrderLead[] = [],
   parcels: readonly string[] = [],
 ): BrowserRepairProposalPayload["findings"] {
   return findings.map((finding) => {
@@ -288,10 +326,12 @@ export function reviewOrderFindings(
       ...(conflict
         ? ["The page shows a zero total and a positive payment."]
         : []),
-      ...matches.map(
-        (m) =>
-          m.purchaseShortcode +
-          " has this vendor and order number but no assigned buyer or account.",
+      ...matches.map((m) =>
+        m.nearbyBooking
+          ? m.purchaseShortcode +
+            " has the same amount within seven days. Verify the receipt before linking."
+          : m.purchaseShortcode +
+            " has this vendor and order number but no assigned buyer or account.",
       ),
       ...(parcels.includes(key)
         ? ["An existing purchase shares this tracking number."]
@@ -320,7 +360,7 @@ export function reviewOrderFindings(
 export function reviewOrderProposal(
   proposal: BrowserRepairProposalPayload,
   pages: readonly BrowserCommandObservation[],
-  orders?: readonly { orderId: string; purchaseShortcode: string }[],
+  orders?: readonly OrderLead[],
   parcels?: readonly string[],
 ): BrowserRepairProposalPayload {
   const findings = reviewOrderFindings(

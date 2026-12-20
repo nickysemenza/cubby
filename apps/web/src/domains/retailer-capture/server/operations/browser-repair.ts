@@ -197,7 +197,10 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
-import { supportsOrderFinding } from "../policy/order-finding";
+import {
+  observedParcelOrders,
+  supportsOrderFinding,
+} from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
 import {
   titleEvidenceTokenSet,
@@ -1589,6 +1592,10 @@ async function loadAccountRepairContextBranch(
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const generation = run.dispatchEventId;
   const { orderNumbers } = selection;
+  const orders = observedPages.then((pages) =>
+    observedParcelOrders(pages, input.reconciliation),
+  );
+  const focus = !input.reconciliation ? input.focusOrderIds : undefined;
   const window =
     !orderNumbers && !selection.afterPurchase
       ? input.reconciliation
@@ -1619,9 +1626,9 @@ async function loadAccountRepairContextBranch(
       input.focusPurchaseShortcodes,
       input.reconciliation,
     ),
-    window
-      ? observedPages.then((obs) =>
-          unassignedBookings(db, member, vendorId, window, obs),
+    window || focus?.length
+      ? orders.then((obs) =>
+          unassignedBookings(db, member, vendorId, window, obs, focus),
         )
       : [],
     window && generation
@@ -1629,7 +1636,7 @@ async function loadAccountRepairContextBranch(
           observedReceiptSources(db, member, input, obs),
         )
       : [],
-    observedPages.then((obs) => unassignedOrders(db, input, obs)),
+    orders.then((obs) => unassignedOrders(db, input, obs)),
   ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
   const vendorWebsite =

@@ -2,7 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import { shopOrderFixture } from "./order.fixtures";
 import type { ShopRecord } from "./read";
-import { repairShopMatches } from "./repair-matches";
+import { linkedShopEvidence, repairShopMatches } from "./repair-matches";
 
 const label = { orderId: "1042", number: "SYNTH-TRACK-1" };
 const scope = {
@@ -182,4 +182,44 @@ it("keeps missing item amounts nullable and bounds optional event fields", () =>
       occurredAt: null,
     },
   ]);
+});
+
+it("limits linked email evidence to the selected Shop record and its ordered quantities", () => {
+  const link = { id: "linked-order", orderId: "1042" };
+  const raw = {
+    id: link.id,
+    source: "email",
+    delivery_status: "delivered",
+    placed_at: "2026-09-02T18:00:00Z",
+    external_order_url: "https://shop.example/private",
+    line_items: [
+      {
+        item: { title: "Small mug", image_url: "https://shop.example/secret" },
+        quantity: { total: 1 },
+      },
+    ],
+  };
+  expect(linkedShopEvidence(raw, link)).toEqual({
+    orderId: "1042",
+    source: "email",
+    deliveryStatus: "delivered",
+    items: [{ title: "Small mug", quantity: 1 }],
+  });
+  const conflicts: ShopRecord[] = [
+    { id: "elsewhere" },
+    { order_number: "1043" },
+    { source: "shopify" },
+    { delivery_status: "a private note" },
+    {
+      line_items: [
+        {
+          item: { title: "https://shop.example/private" },
+          quantity: { total: 1 },
+        },
+      ],
+    },
+  ];
+  for (const change of conflicts) {
+    expect(linkedShopEvidence({ ...raw, ...change }, link)).toBeNull();
+  }
 });

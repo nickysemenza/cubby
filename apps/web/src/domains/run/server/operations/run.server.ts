@@ -76,8 +76,14 @@ import {
   resolvePurchaseImportTarget,
 } from "~/domains/run/server/repo/run-target";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
-import { searchRepairShop } from "~/domains/shop/server/operations/repair-shop";
-import { repairShopMatches } from "~/domains/shop/server/policy/repair-matches";
+import {
+  readLinkedShopOrder,
+  searchRepairShop,
+} from "~/domains/shop/server/operations/repair-shop";
+import {
+  linkedShopEvidence,
+  repairShopMatches,
+} from "~/domains/shop/server/policy/repair-matches";
 import { memberRecordStillOwed } from "~/domains/work/server/service/member-record-work";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
 import {
@@ -374,19 +380,30 @@ export const runHandlers = implementOperationDomain(runContract, {
     const initial = await scope();
     if (!initial) return { status: "no_scope" as const, orders: [] };
     // Release the Run lock during the provider request. Match against fresh evidence.
-    const result = await searchRepairShop(initial.partyId, initial.query);
+    const result = initial.direct
+      ? await readLinkedShopOrder(initial.partyId, initial.direct.id)
+      : await searchRepairShop(initial.partyId, initial.query);
     const current = await scope();
     if (
       !current ||
       current.partyId !== initial.partyId ||
       current.dispatch !== initial.dispatch ||
-      current.query !== initial.query
+      current.query !== initial.query ||
+      current.direct?.id !== initial.direct?.id ||
+      current.direct?.purchaseId !== initial.direct?.purchaseId ||
+      current.direct?.orderId !== initial.direct?.orderId
     )
       throw createAppError(
         "RUN_CONTROL_REFUSED",
         "The private repair changed during the Shop read.",
       );
     if (!result) return { status: "unavailable" as const, orders: [] };
+    if (current.direct) {
+      const evidence = linkedShopEvidence(result, current.direct);
+      return evidence
+        ? { status: "matched" as const, orders: [], linkedOrders: [evidence] }
+        : { status: "unavailable" as const, orders: [] };
+    }
     const orders = repairShopMatches(result.orders ?? [], current);
     const page = result.pagination;
     const complete =

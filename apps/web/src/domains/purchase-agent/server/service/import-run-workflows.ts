@@ -51,8 +51,10 @@ citations. Cubby applies the member’s policy.
    present. That page has already been read.
    When vendorAccount.focusPurchaseShortcodes or focusOrderIds are present
    without reconciliation, verify those targets first. Finish their evidence
-   pages, check the relevant receipts and order details, then stop. Skip
-   unrelated account pages. Report each target verified or still open.
+   pages and check relevant receipts and order details. For each unlinked item
+   follow its listing from the order, even if the link is labeled "other".
+   Check the purchased variant and pack size. Report the Expense shortcode
+   and any unresolved link. Skip unrelated orders.
    For reconciliation, traverse all purchases without a filter even with
    focus targets. Pass nextSelection as the entire input until absent.
    On drift, discard old counts and restart. Use vendorAccount.totalPurchases for scope. Report how many you verified,
@@ -78,9 +80,20 @@ citations. Cubby applies the member’s policy.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the order’s shortcode and emails[].shortcode. Keep both on continuation.
    Cite each Email shortcode and matching facts in the rationale or finding detail.
-   After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers. Treat partial results as incomplete. Delivery never proves who paid.
+   After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers.
+   Check linkedOrders too. These email reports give ordered quantities and
+   order-level delivery status. They cannot prove parcel contents or payment.
+   Treat partial results as incomplete. Delivery never proves who paid.
    After reading missing order details, refresh the first unfiltered repair_context.
    Report each vendorAccount.unassignedOrders match by order number and Purchase shortcode for review. Never import, assign, merge or target it with an action.
+   Compare vendorAccount.unassignedBookings through all evidence continuations.
+   For focused investigations these are nearby bookings with the same amount.
+   For reconciliation compare all bookings in the window. Check dates, amounts
+   and parcelOrderIds (shared tracking numbers). Parcels can span orders.
+   postedUsd is a verified posting. expenseUsd is only a recorded cost and
+   cannot prove payment or who paid. Report plausible duplicates by Purchase
+   shortcode for review instead of offering an import. Never infer a match from
+   amount alone, count these as account orders or target them with actions.
    For vendorAccount.unlinkedReceipts call repair_receipt with the exact
    orderId and emailShortcode pair instead of purchaseShortcode. Compare
    lines and payment before reporting a duplicate. Never assume a link.
@@ -180,17 +193,6 @@ ${
          printed order SKU (or unknown) and whether the listing confirms that variant.
          Cite skipped lines and why. A listing default cannot replace an ordered SKU.
          Propose Product links only when \`productExpected\` is true.
-       - Before reporting a missing order, compare the history and detail with
-         unassignedBookings from the unfiltered reconciliation scan, including
-         evidence continuations. After visiting missing order details, refresh
-         the unfiltered scan if there were unassigned bookings. parcelOrderIds
-         lists observed orders printing a matching incoming tracking number.
-         Report overlaps and conflicts alongside date and amount. A parcel can
-         cover multiple orders and cannot establish payment. postedUsd is a
-         verified posting. expenseUsd is only a recorded cost and cannot prove
-         payment or identify the payer. Report plausible candidates by shortcode for
-         review instead of offering an import. Never infer a match from amount
-         alone, count these as account orders or target them with actions.
        - Check returns and exchanges across order numbers. When a detail shows
          zero items or a zero total alongside a payment, investigate the original
          and replacement together. Cite the conflict in a warning without
