@@ -3395,8 +3395,7 @@ export function compactPageBundle(limits: {
   };
 
   const readQueryOrderIds = () => {
-    const shownText = document.body ? walkText(document.body) : "";
-    const ids: { value: string; shown: boolean }[] = [];
+    const ids = new Set<string>();
     const params = new URL(location.href).searchParams;
     for (const name of [
       "orderID",
@@ -3416,13 +3415,19 @@ export function compactPageBundle(limits: {
           !/^[\w-]+$/u.test(value) ||
           secretValue(value) ||
           !forms ||
-          forms.some((form) => form.includes("@")) ||
-          ids.some((id) => id.value === value)
+          forms.some((form) => form.includes("@"))
         )
           continue;
-        ids.push({ value, shown: shownText.includes(value) });
+        ids.add(value);
       }
-    return ids.slice(0, 5);
+    if (!ids.size) return [];
+    const text = document.body ? walkText(document.body) : "";
+    const printed = new Set(
+      text.match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu),
+    );
+    return [...ids]
+      .slice(0, 5)
+      .map((value) => ({ value, shown: printed.has(value) }));
   };
 
   const isChallenge = (): boolean => {

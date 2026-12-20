@@ -2561,3 +2561,30 @@ test("shopping memory reads only a unique selected one-time offer", async ({
   expect(await read(choice("") + price)).toBe(16);
   expect(await read('<meta itemprop="price" content="28.25">')).toBe(28.25);
 });
+
+test("query order numbers require a complete printed identifier", async ({
+  page,
+}) => {
+  await page.route("https://store.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<main>Order #SYN-100, also #SYN-101. OLD-SYN-102 SYN-103_2 <span hidden>SYN-104</span></main>",
+    }),
+  );
+  await page.goto(
+    "https://store.example/details?orderId=SYN-10&orderId=SYN-101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
+  );
+  const bundle = await page.evaluate(compactPageBundle, {
+    mode: "investigation" as const,
+    text: 4000,
+    recipeHtml: 0,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.queryOrderIds).toEqual([
+    { value: "SYN-10", shown: false },
+    { value: "SYN-101", shown: true },
+    { value: "SYN-102", shown: false },
+    { value: "SYN-103", shown: false },
+    { value: "SYN-104", shown: false },
+  ]);
+});
