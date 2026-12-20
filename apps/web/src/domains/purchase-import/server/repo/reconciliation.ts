@@ -83,6 +83,7 @@ import {
   findVendorOrderOwner,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { assertCurrentOrderReferences } from "~/domains/purchase-money/server/repo/order-reference-decisions";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -253,7 +254,7 @@ async function insertReconciliationDecisions(
   actor: ActorContext,
   entries: readonly ReconciliationDecisionInput[],
 ) {
-  if (entries.length === 0) return;
+  if (entries.length === 0) return [];
   const actorKind =
     actor.channel === "system"
       ? ("system" as const)
@@ -261,7 +262,7 @@ async function insertReconciliationDecisions(
         ? ("agent" as const)
         : ("member" as const);
   const actorId = actor.agentId ?? actor.userId;
-  await repositoryQueries(db)
+  const inserted = await repositoryQueries(db)
     .insert(decision)
     .values(
       entries.map((entry) => {
@@ -307,7 +308,18 @@ async function insertReconciliationDecisions(
           actorId,
         };
       }),
-    );
+    )
+    .returning({ id: decision.id, field: decision.field });
+  // Expense rows and their replay instructions must commit together. A later
+  // choice can win a slot even when the insert and money checks both succeed.
+  const links = inserted.filter(
+    ({ field }) =>
+      field?.startsWith("line-record:") ||
+      field?.startsWith("record:ExpenseAttribution:review:"),
+  );
+  const ids = links.map((d) => d.id);
+  if (ids.length) await assertCurrentOrderReferences(db, ids);
+  return ids;
 }
 
 /** Shared identity decision factory for reviewed new-product promotions. */
@@ -2686,21 +2698,25 @@ async function retainAcceptedCorrespondence(
   const decisions: ReconciliationDecisionInput[] = [
     purchaseIdentityDecision(event, state.target.id),
   ];
+  const fields = new Map<string, string>();
   for (const binding of state.correspondence) {
     if (!binding.expenseId)
       throw new Error("The reviewed accepted item identity is missing");
     const line = state.fact.productBindings.find(
       (row) => row.lineIndex === binding.lineIndex,
     );
+    const field = `line-record:${line?.stableLineId ?? binding.lineIndex}`;
+    fields.set(field, binding.expenseId);
     decisions.push({
       channel: "assignment",
       kind: "set",
       subject: `purchaseEvent:${event}`,
-      field: `line-record:${line?.stableLineId ?? binding.lineIndex}`,
+      field,
       value: binding.expenseId,
     });
   }
-  await insertReconciliationDecisions(db, actor, decisions);
+  const ids = await insertReconciliationDecisions(db, actor, decisions);
+  return { event, ids, fields };
 }
 
 /** A member review appends binding evidence; it never edits the original source observation. */
@@ -2708,6 +2724,7 @@ async function recordAcceptedProductReview(
   db: Database,
   state: Awaited<ReturnType<typeof acceptedState>>,
   actor: ActorContext,
+  retained: Awaited<ReturnType<typeof retainAcceptedCorrespondence>>,
   resolution: AcceptedResolution,
 ) {
   if (!state.fact.ledgerPartyId)
@@ -2790,27 +2807,34 @@ async function recordAcceptedProductReview(
     );
     if (requestedBinding?.newProduct && !selected.productId)
       throw new Error("The reviewed new Product was not bound");
-    decisions.push(
-      {
+    // The retained binding already owns this slot unless the new head
+    // changes the order scope or stable line key.
+    const field = `line-record:${stableLine}`;
+    const retainedExpense =
+      key === retained.event ? retained.fields.get(field) : undefined;
+    if (retainedExpense !== undefined && retainedExpense !== selected.id)
+      throw new Error("The reviewed item correspondence changed");
+    if (retainedExpense === undefined)
+      decisions.push({
         channel: "assignment",
         kind: "set",
         subject: `purchaseEvent:${key}`,
-        field: `line-record:${stableLine}`,
+        field,
         value: selected.id,
-      },
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `purchaseEvent:${key}`,
-        field: `line:${stableLine}`,
-        value: selected.productId
-          ? { kind: "existing", productId: selected.productId }
-          : { kind: "expense_only" },
-      },
-    );
+      });
+    decisions.push({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchaseEvent:${key}`,
+      field: `line:${stableLine}`,
+      value: selected.productId
+        ? { kind: "existing", productId: selected.productId }
+        : { kind: "expense_only" },
+    });
   }
-  await insertReconciliationDecisions(db, actor, decisions);
+  const added = await insertReconciliationDecisions(db, actor, decisions);
   await settleOrderEvidence(db, [head]);
+  await assertCurrentOrderReferences(db, [...retained.ids, ...added]);
   await assertBoundPurchaseIdentity(
     q,
     head.id,
@@ -3181,12 +3205,9 @@ export async function commitAcceptedSourceOrderReconciliation(
       : new Map<number, ProductId | null>();
     let changed =
       !!state.originalReview && !state.originalReview.previousObservationId;
-    let retained = false;
-    const retain = async () => {
-      if (retained) return;
-      await retainAcceptedCorrespondence(database, state, actor);
-      retained = true;
-    };
+    let retained: ReturnType<typeof retainAcceptedCorrespondence> | undefined;
+    const retain = () =>
+      (retained ??= retainAcceptedCorrespondence(database, state, actor));
     for (const binding of input.resolution.lines) {
       const selected = state.expenses.find(
         (row) => row.shortcode === binding.expenseId,
@@ -3250,13 +3271,19 @@ export async function commitAcceptedSourceOrderReconciliation(
       }
     }
     if (changed) {
-      await retain();
+      const correspondence = await retain();
       await reconcilePurchaseOrder(
         database,
         { kind: "order", observationId: state.fact.id },
         { actor },
       );
-      await recordAcceptedProductReview(database, state, actor, resolution);
+      await recordAcceptedProductReview(
+        database,
+        state,
+        actor,
+        correspondence,
+        resolution,
+      );
     }
     if (state.originalReview && !state.originalReview.previousObservationId) {
       const review = state.originalReview;

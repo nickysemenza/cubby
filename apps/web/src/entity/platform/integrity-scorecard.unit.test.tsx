@@ -35,6 +35,7 @@ const ZERO_BY_TYPE: ProblemsCount["byType"] = {
   unsettledOrdersWithBankDuplicates: 0,
   shipmentFulfillmentAnomalies: 0,
   cancellationConservationViolations: 0,
+  conflictingOrderLineDecisions: 0,
   unappliedOrderCancellation: 0,
   cookbookSourceCoverageGaps: 0,
   ingredientsWithPartialCoverage: 0,
@@ -119,11 +120,12 @@ const renderScorecard = (
 describe("IntegrityScorecard", () => {
   it("groups hard invariants, hygiene defects, and coverage backlogs with healthy and non-zero states", async () => {
     reportAnswer = {
-      total: 10,
+      total: 11,
       coverageTotal: 4,
       byType: {
         ...ZERO_BY_TYPE,
         duplicateSettledMoney: 2,
+        conflictingOrderLineDecisions: 1,
         duplicateVendors: 5,
         orphanedProducts: 3,
         weightSoldProducts: 4,
@@ -143,6 +145,12 @@ describe("IntegrityScorecard", () => {
       within(settledRow).getByRole("link", { name: "Finance triage" }),
     ).toHaveAttribute("href", "/finance/triage");
 
+    const orderConflict = within(invariantsTable)
+      .getByText("Conflicting order line decisions")
+      .closest("tr") as HTMLElement;
+    expect(
+      within(orderConflict).getByRole("link", { name: "Review in Work" }),
+    ).toHaveAttribute("href", "/work");
     const livenessRow = within(invariantsTable)
       .getByText("Referential liveness")
       .closest("tr") as HTMLElement;

@@ -21,7 +21,10 @@ const excludedDiagnostics = new Set([
   "referential-liveness-violations",
   "incomplete-transaction-imports",
 ]);
-const privateDiagnosticKeys = new Set(["invalidFinancialJson"]);
+const privateDiagnosticKeys = new Set([
+  "invalidFinancialJson",
+  "conflictingOrderLineDecisions",
+]);
 
 const privateProblemEntry = (
   key: ProblemKey,
@@ -32,6 +35,25 @@ const privateProblemEntry = (
   fingerprintPayload: string;
 } => {
   switch (key) {
+    case "conflictingOrderLineDecisions": {
+      const parsed =
+        problemDetectors.conflictingOrderLineDecisions.item.parse(item);
+      return {
+        refs: [
+          { type: "purchase", shortcode: parsed.purchaseId },
+          ...(parsed.expenseId
+            ? [{ type: "expense" as const, shortcode: parsed.expenseId }]
+            : []),
+        ],
+        fingerprintPayload: JSON.stringify([
+          parsed.purchaseId,
+          parsed.expenseId,
+          parsed.currentKind,
+          parsed.missingShares,
+        ]),
+        reason: parsed.description,
+      };
+    }
     case "invalidFinancialJson": {
       const parsed = problemDetectors.invalidFinancialJson.item.parse(item);
       return {

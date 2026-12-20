@@ -283,6 +283,27 @@ export const purchaseUpdateData = z.object({
     .describe(
       "When marking an active order cancelled, identify its original lines and their exact signed reversals on the same purchase. Names are ignored.",
     ),
+  lineReferenceCorrection: z
+    .strictObject({
+      vendorAccountId: vendorAccountShortcode,
+      lines: z
+        .array(
+          z.strictObject({
+            lineIndex: z.number().int().nonnegative(),
+            expenseId: expenseShortcode,
+            name: z.string().min(1),
+            amount: wholeCentAmount,
+            missingShares: z.number().int().nonnegative(),
+          }),
+        )
+        .min(1)
+        .max(500),
+      undoEntryKey: z.string().min(1).max(256).optional(),
+    })
+    .optional()
+    .describe(
+      "Direct member only. Submit alone to resolve simultaneous automated links and clears against one accepted order. Use zero-based source positions and exact current Expenses. Repeat with the audit entryKey as undoEntryKey to restore prior references.",
+    ),
   lineCostCorrection: z
     .strictObject({
       vendorAccountId: vendorAccountShortcode,

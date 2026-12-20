@@ -26,6 +26,7 @@ import {
   countDependencyCycles,
   countReferentialLivenessViolations,
   findCancellationConservationViolations,
+  findConflictingOrderLineDecisions,
   findUnappliedOrderCancellations,
   findCookbookSourceCoverageGaps,
   findDependencyCycles,
@@ -246,6 +247,9 @@ export const diagnosticAdapters = {
   },
   "cancellation-conservation-violations": listed((db) =>
     findCancellationConservationViolations(db),
+  ),
+  "conflicting-order-line-decisions": listed((db) =>
+    findConflictingOrderLineDecisions(db),
   ),
   "unapplied-order-cancellation": listed((db) =>
     findUnappliedOrderCancellations(db),

@@ -103,6 +103,13 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         label: "Finance triage",
       },
     },
+    conflictingOrderLineDecisions: {
+      group: "invariant",
+      title: "Conflicting order line decisions",
+      description:
+        "An order line has simultaneous decisions or a reviewed share refers to a missing expense.",
+      remediation: { kind: "route", to: "/work", label: "Review in Work" },
+    },
     unappliedOrderCancellation: {
       group: "invariant",
       title: "Unapplied order cancellations",
@@ -290,6 +297,7 @@ const DISPLAY_ORDER: readonly ProblemKey[] = [
   "referentialLivenessViolations",
   "duplicateSettledMoney",
   "cancellationConservationViolations",
+  "conflictingOrderLineDecisions",
   "unappliedOrderCancellation",
   "invalidFinancialJson",
   "incompleteTransactionImports",

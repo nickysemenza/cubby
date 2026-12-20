@@ -355,6 +355,32 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "conflictingOrderLineDecisions",
+    problemClass: PROBLEM_CLASS.conflictingOrderLineDecisions,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Results group assignment conflicts by Expense and missing share targets by Purchase.",
+    },
+    freshness: { kind: "live" },
+    title: "Conflicting order line decisions",
+    description:
+      "Review simultaneous order line assignments and clears, and shares that reference missing Expenses.",
+    emptyMessage: "No conflicting links or missing share targets found.",
+    source: {
+      kind: "derived",
+      diagnostic: "conflicting-order-line-decisions",
+      grain: "group",
+      operations: [
+        {
+          label:
+            "Check assignments against simultaneous clears and verify that reviewed share targets exist",
+        },
+      ],
+    },
+  }),
+  defineProblem({
     key: "unappliedOrderCancellation",
     problemClass: PROBLEM_CLASS.unappliedOrderCancellation,
     executionLane: "fast",

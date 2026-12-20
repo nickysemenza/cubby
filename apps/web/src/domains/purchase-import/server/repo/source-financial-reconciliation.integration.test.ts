@@ -21,6 +21,7 @@ import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-or
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
+  auditLog,
   email,
   expense,
   expenseAttribution,
@@ -35,12 +36,24 @@ import {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
+import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
+import { createMcpServer } from "~/server/mcp/server";
+import {
+  callMcpTool,
+  kernelRequestContext,
+} from "~/server/testing/mcp-test-utils";
 import {
   createProductIdentityFixture,
   makeProductInput,
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 import {
   patchRunFindingData,
@@ -1561,7 +1574,7 @@ describe("accepted source financial reconciliation", () => {
     );
   });
 
-  async function itemizeLateReceipt(bankOnly: boolean) {
+  async function itemizeLateReceipt(bankOnly: boolean, newerShare = false) {
     const { party, vendor, account, run, database } = await (async () => {
       const party = await insertWithShortcode(ctx.db, "ledgerParty", {
         kind: "member",
@@ -1768,6 +1781,20 @@ describe("accepted source financial reconciliation", () => {
       },
       ctx.actor,
     );
+    if (newerShare) {
+      const naturalKey = `review:${observation.id}:1:funder:${party.id}`;
+      const slot = `record:ExpenseAttribution:${naturalKey}`;
+      await database.insert(decision).values({
+        channel: "assignment",
+        kind: "none",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+        field: slot,
+        slot,
+        subject: `purchaseEvent:purchase:${recorded.id}`,
+        at: new Date(Date.now() + 60_000),
+      });
+    }
     await keepRecordedOrderReviewPage(ctx.db);
 
     const live = await database
@@ -1779,6 +1806,19 @@ describe("accepted source financial reconciliation", () => {
           sql`${expense.deletedAt} IS NULL`,
         ),
       );
+    const result = {
+      account,
+      live,
+      charge,
+      priorShares,
+      recorded,
+      observation,
+      aggregate,
+      settlement,
+      before,
+      database,
+    };
+    if (newerShare) return result;
     expect(live).toHaveLength(2);
     const principal = live.find((row) => row.lineKind === "principal");
     const tax = live.find((row) => row.lineKind === "tax");
@@ -1844,13 +1884,256 @@ describe("accepted source financial reconciliation", () => {
         }),
       );
     expect(await settlement()).toEqual(before);
-    return { live, charge, priorShares };
+    return result;
   }
 
+  it("rolls back receipt itemization when a newer share decision overrides publication", async () => {
+    const {
+      live,
+      aggregate,
+      settlement,
+      before,
+      database,
+      priorShares,
+      observation,
+    } = await itemizeLateReceipt(false, true);
+    expect(live).toEqual([
+      expect.objectContaining({
+        id: aggregate.id,
+        cost: 4000n,
+        lineBasis: "allocation",
+      }),
+    ]);
+    expect(await settlement()).toEqual(before);
+    expect(
+      await database
+        .select()
+        .from(expenseAttribution)
+        .where(eq(expenseAttribution.expenseId, aggregate.id)),
+    ).toEqual(expect.arrayContaining(priorShares));
+    expect(
+      await database
+        .select()
+        .from(decision)
+        .where(
+          sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
+        ),
+    ).toHaveLength(1);
+  });
   it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
     const { priorShares } = await itemizeLateReceipt(false);
     expect(priorShares).toHaveLength(2);
   });
+  it("keeps dangling reviewed shares visible after line assignments have been resolved", async () => {
+    const { recorded, observation } = await itemizeLateReceipt(false);
+    const db = getDb(ctx.db);
+    const read = async () =>
+      (await executeProblem(ctx.db, "conflictingOrderLineDecisions", {})).items;
+    expect(await read()).toEqual([]);
+    const originals = await db
+      .select()
+      .from(decision)
+      .where(
+        sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
+      )
+      .limit(2);
+    expect(originals).toHaveLength(2);
+    const append = async (broken: boolean, offset: number) => {
+      for (const original of originals)
+        await db.insert(decision).values({
+          ...original,
+          id: crypto.randomUUID(),
+          at: new Date(original.at.getTime() + offset),
+          value: broken
+            ? sql`jsonb_set(${JSON.stringify(original.value)}::jsonb,'{values,expenseId}',to_jsonb(gen_random_uuid()))`
+            : original.value,
+        });
+    };
+    await append(true, 1000);
+    expect(await read()).toMatchObject([
+      { purchaseId: recorded.shortcode, expenseId: null, missingShares: 2 },
+    ]);
+    await append(false, 2000);
+    expect(await read()).toEqual([]);
+    await append(true, 3000);
+    expect(await read()).toHaveLength(1);
+  });
+
+  it.each([
+    "restore",
+    "later decision",
+    "allocation drift",
+    "superseded source",
+  ])(
+    "corrects only paired receipt references and checks undo against %s",
+    async (scenario) => {
+      const {
+        live,
+        database,
+        account,
+        recorded,
+        observation,
+        settlement,
+        before,
+      } = await itemizeLateReceipt(false);
+      const item = live.find((e) => e.lineKind === "principal")!;
+      const original = await database
+        .select()
+        .from(decision)
+        .where(
+          or(
+            eq(decision.slot, "line-record:line-1"),
+            sql`${decision.slot} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":1:%"}`,
+          ),
+        );
+      expect(original).toHaveLength(3);
+      const line = original.find((d) => d.slot === "line-record:line-1")!;
+      const provisional = crypto.randomUUID();
+      const [instant] = await database
+        .select({ at: sql<string>`clock_timestamp()::timestamp::text` })
+        .from(decision)
+        .limit(1);
+      const stamp = {
+        actorKind: "agent" as const,
+        actorId: "synthetic-review",
+        at: sql`${instant!.at}::timestamp`,
+      };
+      await database.insert(decision).values([
+        {
+          ...line,
+          ...stamp,
+          id: crypto.randomUUID(),
+          kind: "none",
+          value: null,
+        },
+        ...original.map((d) => ({
+          ...d,
+          ...stamp,
+          id: crypto.randomUUID(),
+          value:
+            d === line
+              ? d.value
+              : sql`jsonb_set(${JSON.stringify(d.value)}::jsonb,'{values,expenseId}',to_jsonb(${provisional}::text))`,
+        })),
+      ]);
+      const read = async () =>
+        (await executeProblem(ctx.db, "conflictingOrderLineDecisions", {}))
+          .items;
+      const effective = () =>
+        database
+          .select({
+            slot: decisionCurrentState.slot,
+            kind: decisionCurrentState.kind,
+            value: decisionCurrentState.value,
+          })
+          .from(decisionCurrentState)
+          .where(
+            inArray(
+              decisionCurrentState.slot,
+              original.map((d) => d.slot),
+            ),
+          )
+          .orderBy(decisionCurrentState.slot);
+      const prior = await effective();
+      const conflicts = await read();
+      expect(conflicts).toHaveLength(2);
+      const entityKernel = entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      const change = (
+        undoEntryKey?: string,
+        missingShares = 2,
+        vendorAccountId: string = account.shortcode,
+      ) =>
+        callMcpTool(
+          createMcpServer(),
+          "entity",
+          {
+            action: "update",
+            input: {
+              entity: "purchase",
+              id: recorded.shortcode,
+              data: {
+                lineReferenceCorrection: {
+                  vendorAccountId,
+                  lines: [
+                    {
+                      lineIndex: 1,
+                      expenseId: item.shortcode,
+                      name: item.name,
+                      amount: 36,
+                      missingShares,
+                    },
+                  ],
+                  ...(undoEntryKey ? { undoEntryKey } : {}),
+                },
+              },
+            },
+          },
+          kernelRequestContext(entityKernel),
+          { entityKernel },
+        );
+      expect((await change(undefined, 1)).isError).toBe(true);
+      expect((await change(undefined, 2, "VACCT-ABCDE")).isError).toBe(true);
+      expect(await read()).toEqual(conflicts);
+      if (scenario === "superseded source") {
+        const head = "source-head:" + observation.sourceClaimId;
+        await database.insert(decision).values({
+          ...line,
+          subject: "purchaseEvent:order:source:replacement",
+          id: crypto.randomUUID(),
+          field: head,
+          slot: head,
+          value: {
+            observationId: crypto.randomUUID(),
+            supersedes: [observation.id],
+          },
+        });
+      }
+      const applied = await change();
+      expect(Boolean(applied.isError)).toBe(scenario === "superseded source");
+      if (scenario === "superseded source") return;
+      expect(await read()).toEqual([]);
+      const corrected = await effective();
+      expect(corrected).toEqual(
+        original
+          .map(({ slot, kind, value }) => ({ slot, kind, value }))
+          .sort((a, b) => a.slot.localeCompare(b.slot)),
+      );
+      expect((await change()).isError).toBe(true);
+      const entries = await database
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entityId, recorded.id));
+      const key = encodeAuditCursor(
+        entries.find((e) => e.changes?.lineReferenceCorrection)!,
+      );
+      if (scenario === "later decision")
+        await database.insert(decision).values({
+          ...line,
+          id: crypto.randomUUID(),
+          at: new Date(Date.now() + 10000),
+        });
+      if (scenario === "allocation drift")
+        await database
+          .update(expenseAttribution)
+          .set({ weight: 77 })
+          .where(eq(expenseAttribution.expenseId, item.id));
+      expect(Boolean((await change(key)).isError)).toBe(scenario !== "restore");
+      expect((await change(key)).isError).toBe(true);
+      expect(await read()).toEqual(scenario === "restore" ? conflicts : []);
+      expect(await effective()).toEqual(
+        scenario === "restore" ? prior : corrected,
+      );
+      expect(await settlement()).toEqual(before);
+      expect(
+        await database.select().from(expense).where(eq(expense.id, item.id)),
+      ).toEqual([item]);
+    },
+  );
+
   it("retains the bank booking on each receipt line without a saved vendor account", async () => {
     const { live, charge, priorShares } = await itemizeLateReceipt(true);
     expect(priorShares).toHaveLength(0);
