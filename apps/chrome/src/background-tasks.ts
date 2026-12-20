@@ -1974,6 +1974,26 @@ function observationImages(bundle: PageBundle) {
   return [...urls].slice(0, BROWSER_COMMAND_MAX_IMAGES);
 }
 
+// Keep all observed references, but upload at most four photos from the browser.
+async function stageObservedImages(
+  connection: Connection,
+  rawImages: readonly string[],
+  pageUrl: string,
+  grantId: string,
+  phases?: BrowserCaptureMs["imagePhases"],
+) {
+  if (!rawImages.length) return [];
+  return stageEachImage(
+    connection,
+    rawImages.slice(0, 4),
+    pageUrl,
+    4,
+    () => agentBindingStillValid(connection, pageUrl, grantId),
+    grantId,
+    phases,
+  ).catch(() => []);
+}
+
 function buildObservedImages(
   bundle: PageBundle,
   rawImages: readonly string[],
@@ -2279,30 +2299,21 @@ async function observeAgentPage(
       return false;
     }
 
+    const imagePhases: NonNullable<BrowserCaptureMs["imagePhases"]> = {};
     const imageStart = performance.now();
-    // Stage up to 4 candidate hero images so Pi / Clef-flash can pick the
-    // cleanest product photo without server-side URL fetches.
     const rawImages = observationImages(bundle);
-    const stagedKeys =
-      rawImages.length > 0
-        ? await stageEachImage(
-            connection,
-            rawImages.slice(0, 4),
-            bundle.pageUrl,
-            4,
-            () =>
-              agentBindingStillValid(
-                connection,
-                bundle.pageUrl,
-                initiatingGrantId,
-              ),
-            initiatingGrantId,
-          ).catch(() => [])
-        : [];
+    const stagedKeys = await stageObservedImages(
+      connection,
+      rawImages,
+      bundle.pageUrl,
+      initiatingGrantId,
+      imagePhases,
+    );
     const captureMs = browserCaptureMs.safeParse({
       load: guarded.loadMs,
       settle: guarded.settleMs,
       read: readMs,
+      ...(Object.keys(imagePhases).length && { imagePhases }),
       images: rawImages.length ? Math.round(performance.now() - imageStart) : 0,
     });
 
@@ -2529,17 +2540,12 @@ export async function buildSeedObservationForTab(
     return null;
   }
   const rawImages = observationImages(bundle);
-  const stagedKeys =
-    rawImages.length > 0
-      ? await stageEachImage(
-          connection,
-          rawImages.slice(0, 4),
-          safeUrl,
-          4,
-          () => agentBindingStillValid(connection, safeUrl, initiatingGrantId),
-          initiatingGrantId,
-        ).catch(() => [])
-      : [];
+  const stagedKeys = await stageObservedImages(
+    connection,
+    rawImages,
+    safeUrl,
+    initiatingGrantId,
+  );
   const images = buildObservedImages(bundle, rawImages, stagedKeys);
   const postState = await readState();
   if (

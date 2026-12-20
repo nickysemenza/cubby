@@ -1,6 +1,6 @@
 import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
-import { stageImages } from "../src/media-upload.ts";
+import { stageEachImage, stageImages } from "../src/media-upload.ts";
 
 const connection = {
   origin: "http://localhost:3000",
@@ -107,4 +107,116 @@ test("single hero tries only the first candidate and up to two fallbacks", async
 
   expect(await stageImages(connection, candidates, 1, grantId)).toEqual([]);
   expect(requested).toEqual(candidates.slice(0, 3));
+});
+
+function installGlobal(
+  key: "createImageBitmap" | "OffscreenCanvas",
+  value: unknown,
+): () => void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  Object.defineProperty(globalThis, key, {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  return () => {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else Reflect.deleteProperty(globalThis, key);
+  };
+}
+
+test("stageEachImage shares encoding for byte-identical images within a batch only", async () => {
+  const uploaded = new Map<string, string>();
+  let slots = 0;
+  let encodes = 0;
+  const bitmap = mock.fn(async (blob: Blob) => ({
+    width: 64,
+    height: 64,
+    label: await blob.text(),
+    close() {},
+  }));
+  class Canvas {
+    drawn = "";
+    getContext() {
+      return {
+        drawImage: ({ label }: { label: string }) => {
+          this.drawn = label;
+        },
+      };
+    }
+    async convertToBlob() {
+      encodes++;
+      return new Blob([this.drawn], { type: "image/webp" });
+    }
+  }
+  const fetchMedia: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://images.example/"))
+      return image(url === candidate(3) ? "diff" : "same");
+    if (url === `${connection.origin}/api/capture/media-upload`) {
+      const { files } = JSON.parse(String(init?.body)) as { files: unknown[] };
+      return Response.json({
+        uploads: files.map(() => {
+          const key = String(++slots);
+          return {
+            uploadUrl: `https://uploads.example/${key}`,
+            stagedMediaKey: key,
+          };
+        }),
+      });
+    }
+    if (init?.method === "PUT" && init.body instanceof Blob) {
+      uploaded.set(new URL(url).pathname, await init.body.text());
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected synthetic fetch ${url}`);
+  };
+  mock.method(globalThis, "fetch", fetchMedia);
+  const stage = () =>
+    stageEachImage(
+      connection,
+      [1, 2, 3].map(candidate),
+      "https://shop.example/orders/1",
+      3,
+      undefined,
+      grantId,
+    );
+  const restoreCanvas = installGlobal("OffscreenCanvas", Canvas);
+  let restoreBitmap: (() => void) | undefined;
+  try {
+    restoreBitmap = installGlobal("createImageBitmap", bitmap);
+    expect(await stage()).toEqual(["1", "2", "3"]);
+    expect(await stage()).toEqual(["4", "5", "6"]);
+    expect(bitmap.mock.callCount()).toBe(4);
+    expect(encodes).toBe(4);
+    expect([1, 2, 3, 4, 5, 6].map((i) => uploaded.get(`/${i}`))).toEqual([
+      "same",
+      "same",
+      "diff",
+      "same",
+      "same",
+      "diff",
+    ]);
+  } finally {
+    restoreBitmap?.();
+    restoreCanvas();
+  }
+});
+
+test("a failed image read records only the attempted phase", async () => {
+  const phases = {};
+  mock.method(globalThis, "fetch", async () => {
+    throw new Error("Offline");
+  });
+  const keys = await stageEachImage(
+    connection,
+    [candidate(1)],
+    "https://shop.example/orders/1",
+    1,
+    undefined,
+    grantId,
+    phases,
+  );
+  expect(keys).toEqual([null]);
+  expect(phases).toEqual({ fetch: expect.any(Number) });
 });

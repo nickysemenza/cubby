@@ -1339,7 +1339,13 @@ describe("non-agent host service authority", () => {
     expect(joined).toEqual(firstVisit);
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
-    const captureMs = { load: 222, settle: 350, read: 75, images: 0 };
+    const captureMs = {
+      load: 222,
+      settle: 350,
+      read: 75,
+      images: 102,
+      imagePhases: { fetch: 32, encode: 0, reserve: 20, upload: 48 },
+    };
     const reported = await reportBrowserCommandResult(
       ctx.db,
       one,

@@ -1,14 +1,68 @@
+import {
+  browserCaptureMs,
+  type BrowserCaptureMs,
+} from "@cubby/schemas/browser-evidence";
 import { browserCommandObservation } from "@cubby/schemas/browser-repair";
 import { useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 
 import { captureExchange } from "~/domains/system/corpus";
 import { authClient } from "~/lib/auth-client";
+import { formatDuration } from "~/lib/format-duration";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 const photoContext = browserCommandObservation.pick({
   visibleOrders: true,
   images: true,
 });
+
+function readCaptureMs(
+  response: Record<string, unknown> | null | undefined,
+): BrowserCaptureMs | null {
+  if (!response) return null;
+  const observation = response.observation;
+  if (
+    typeof observation === "object" &&
+    observation !== null &&
+    "captureMs" in observation
+  ) {
+    const parsed = browserCaptureMs.safeParse(observation.captureMs);
+    if (parsed.success) return parsed.data;
+  }
+  const parsed = browserCaptureMs.safeParse(response.captureMs);
+  return parsed.success ? parsed.data : null;
+}
+
+export function CaptureTimings({
+  captureMs,
+  className,
+}: {
+  captureMs: BrowserCaptureMs;
+  className?: string;
+}) {
+  const imagePhaseEntries = Object.entries(captureMs.imagePhases ?? {}).flatMap(
+    ([phase, ms]) =>
+      ms === undefined ? [] : [`${formatDuration(ms)} ${phase}`],
+  );
+  return (
+    <div
+      className={cn("text-xs text-muted-foreground tabular-nums", className)}
+    >
+      <div>
+        On device · {formatDuration(captureMs.load)} loading ·{" "}
+        {formatDuration(captureMs.settle)} settling ·{" "}
+        {formatDuration(captureMs.read)} reading ·{" "}
+        {formatDuration(captureMs.images)} staging images
+      </div>
+      {imagePhaseEntries.length > 0 ? (
+        <div>
+          Longest image operations (may overlap) ·{" "}
+          {imagePhaseEntries.join(" · ")}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function OrderPhotos({ observation }: { observation: unknown }) {
   const result = photoContext.safeParse(observation);
@@ -44,10 +98,13 @@ function OrderPhotos({ observation }: { observation: unknown }) {
 export function CaptureExchange({
   data,
   source,
+  showTimings = true,
 }: {
   data: ReturnType<typeof captureExchange.parse>;
   source: string;
+  showTimings?: boolean;
 }) {
+  const captureMs = showTimings ? readCaptureMs(data.response) : null;
   return (
     <section className="min-w-0 space-y-2 text-sm text-foreground">
       <p className="text-xs text-muted-foreground">
@@ -55,6 +112,7 @@ export function CaptureExchange({
         {data.createdAt && " · " + data.createdAt}
         {data.completedAt && " → " + data.completedAt}
       </p>
+      {captureMs ? <CaptureTimings captureMs={captureMs} /> : null}
       {data.request ? (
         <Disclosure trace summary="To Chrome · request">
           <pre className="max-h-80 overflow-auto bg-well p-3 text-xs break-all whitespace-pre-wrap">
@@ -86,10 +144,12 @@ export function RunCaptureExchange({
   runId,
   pageRef,
   status,
+  showTimings = true,
 }: {
   runId: string;
   pageRef: string;
   status: string;
+  showTimings?: boolean;
 }) {
   const user = authClient.useSession().data?.user.id;
   const query = useQuery({
@@ -112,5 +172,11 @@ export function RunCaptureExchange({
   if (query.isError)
     return <p role="alert">Unable to read this Capture exchange.</p>;
   if (!query.data) return <p>Loading stored payloads…</p>;
-  return <CaptureExchange source="Run history" data={query.data} />;
+  return (
+    <CaptureExchange
+      source="Run history"
+      data={query.data}
+      showTimings={showTimings}
+    />
+  );
 }
