@@ -720,7 +720,7 @@ function samePage(url: string, landed: URL) {
 }
 
 async function stillShowsOrder(tabId: number, orderId: string) {
-  const bundle = await readBundle(tabId, true).catch(() => null);
+  const bundle = await readBundle(tabId, "context").catch(() => null);
   return Boolean(bundle && showsOrder(await inspectBundle(bundle), orderId));
 }
 
