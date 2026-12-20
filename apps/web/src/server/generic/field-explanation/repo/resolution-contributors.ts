@@ -110,6 +110,20 @@ async function expenseCategorySteps(
             ? "Not applicable to this line"
             : undefined,
       })) ?? []),
+      ...(evidence?.repeat
+        ? [
+            {
+              title: "Matching expense overrides",
+              ref: evidence.repeat.source,
+              value: evidence.repeat.category,
+              assigned: false,
+              unavailableReason:
+                evidence.repeat.count > 1
+                  ? `Conflicting overrides across ${evidence.repeat.count} categories`
+                  : "For review only",
+            },
+          ]
+        : []),
     ],
     fallbackSource: evidence?.fallbackSource ?? null,
   };

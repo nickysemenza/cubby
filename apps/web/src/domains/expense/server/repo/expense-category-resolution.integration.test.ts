@@ -19,6 +19,8 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import {
   effectiveExpenseSpendingCategorySql,
+  expenseCategoryRepeatsSql,
+  loadExpenseSpendingCategoryEvidence,
   expenseSpendingCategoryResolutionSql,
   purchaseDefaultSpendingCategorySql,
 } from "./expense-category-resolution";
@@ -119,6 +121,89 @@ describe("Expense category resolution", () => {
       expense,
     };
   }
+  it("reuses only unanimous direct principal matches and projects all resets together", async () => {
+    const f = await fixture();
+    const line = (
+      name: string,
+      category: typeof f.gifts.id | null,
+      productId: typeof f.product.id | null = null,
+    ) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        spendingCategoryId: category,
+        productId,
+        purchaseId: f.purchase.id,
+        date: "2026-09-01",
+        cost: 100n,
+        costType: "materials",
+        lineKind: "principal",
+      });
+    const first = await line("Fixture sneaker", f.gifts.id, f.product.id);
+    const second = await line("Different wording", f.gifts.id, f.product.id);
+    const label = await line("Steel-bolt, 1.5 mm", f.clothing.id);
+    const same = await line(" STEEL   BOLT 1.5 mm ", null);
+    const different = await line("Steel bolt 15 mm", null);
+    await line("POS PURCHASE", f.electronics.id);
+    const generic = await line("pos purchase", null);
+    await line("Fixture mixed shop - payment 123", f.gifts.id);
+    const vendorOnly = await line("Fixture mixed shop payment 123", null);
+    const matches = async (reset: (typeof first.id)[] = []) => {
+      const rows = await unwrapDb(ctx.db).execute(
+        expenseCategoryRepeatsSql({
+          expenses: reset.map((id) => ({ id, spendingCategoryId: null })),
+        }),
+        "objects",
+      );
+      return new Map(rows.map((row) => [row.expenseId, row]));
+    };
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, same.shortcode))
+        ?.repeat,
+    ).toMatchObject({
+      source: { entityId: label.shortcode },
+      category: f.clothing.shortcode,
+      count: 1,
+    });
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, f.expense.shortcode))
+        ?.repeat?.category,
+    ).toBe(f.gifts.shortcode);
+    expect(await effective(f.expense.id)).toBe(f.clothing.id);
+    const initial = await matches();
+    expect(initial.get(f.expense.id)).toMatchObject({
+      spendingCategoryId: f.gifts.id,
+    });
+    expect(initial.get(first.id)).toMatchObject({
+      sourceCode: second.shortcode,
+    });
+    expect(initial.get(same.id)).toMatchObject({
+      sourceCode: label.shortcode,
+      spendingCategoryId: f.clothing.id,
+    });
+    for (const row of [label, different, generic, vendorOnly])
+      expect(initial.has(row.id)).toBe(false);
+    expect((await matches([first.id, second.id])).has(f.expense.id)).toBe(
+      false,
+    );
+    const competing = await line(
+      "Conflicting item",
+      f.electronics.id,
+      f.product.id,
+    );
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, f.expense.shortcode))
+        ?.repeat,
+    ).toEqual({ source: null, category: null, count: 2 });
+    const conflicted = await matches();
+    expect(conflicted.get(f.expense.id)).toMatchObject({
+      spendingCategoryId: null,
+      sourceCode: null,
+    });
+    expect(conflicted.get(competing.id)).toMatchObject({
+      spendingCategoryId: f.gifts.id,
+    });
+  });
+
   async function effective(id: string) {
     const rows = await unwrapDb(ctx.db).execute(
       sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category,
