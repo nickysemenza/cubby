@@ -150,8 +150,8 @@ export function KeyNumbers({
           glance
             ? "grid-cols-2 @min-[26rem]/numbers:grid-cols-3 @min-[52rem]/numbers:grid-cols-(--glance-columns)"
             : hasMoney
-              ? "grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))]"
-              : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
+              ? "grid-cols-[repeat(auto-fit,minmax(min(100%,10.5rem),1fr))]"
+              : "grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))]",
         )}
         style={glance ? glanceColumns : undefined}
       >
@@ -227,8 +227,14 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           // size, not boldness, carries the hierarchy. Fluid cqi sizing keeps
           // 6-7 figure currency amounts on one line inside dense strips.
           "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
-          item.money ? "whitespace-nowrap" : "break-words",
-          glance ? "text-base/5.5" : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
+          item.money ? "whitespace-nowrap" : "wrap-anywhere",
+          glance
+            ? item.money
+              ? "text-[clamp(0.9375rem,9.5cqi,1.125rem)]/6"
+              : "text-base/5.5"
+            : item.money
+              ? "text-[clamp(1rem,9.5cqi,1.375rem)]/7"
+              : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}
@@ -245,7 +251,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
         )}
       </dd>
       {item.context != null && (
-        <dd className="min-w-0 text-xs/4.5 break-words text-muted-foreground">
+        <dd className="min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
           {item.context}
         </dd>
       )}

@@ -77,6 +77,7 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
   const result = isForRecord ? preview.data : undefined;
   return (
     <div className="space-y-3">
+      <EntityReportSlot slot="email.review" id={record.id} record={record} />
       {effectiveRecordOwnedByViewer && record.provider === "gmail" && (
         <section aria-label="Classification preview" className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -241,7 +242,6 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
           )}
         </section>
       )}
-      <EntityReportSlot slot="email.review" id={record.id} record={record} />
     </div>
   );
 }

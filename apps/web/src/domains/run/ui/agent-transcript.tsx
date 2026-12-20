@@ -26,13 +26,13 @@ import { displayToolAction } from "~/domains/run/ui/agent-tool-names";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { formatDuration } from "~/lib/format-duration";
 import { mcpReadTiming, mcpSpan } from "~/lib/mcp-read-timing";
-import { formatCompactCount, formatCount } from "~/lib/number-format";
+import { formatCompactCount } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { AttachmentIcon } from "~/ui/icons/attachment.gen";
-import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
-import { CodeIcon } from "~/ui/icons/code.gen";
 import { CollapseIcon } from "~/ui/icons/collapse.gen";
 import { DocumentIcon } from "~/ui/icons/document.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
@@ -42,6 +42,7 @@ import { NotificationIcon } from "~/ui/icons/notification.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { PhotosIcon } from "~/ui/icons/photos.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
+import { TerminalIcon } from "~/ui/icons/terminal.gen";
 import { ThinkingIcon } from "~/ui/icons/thinking.gen";
 import { ToolsIcon } from "~/ui/icons/tools.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
@@ -75,6 +76,15 @@ import {
   type ToolCall,
   type ToolCategory,
 } from "./agent-tool-renderers";
+import {
+  AgentToolTimeline,
+  formatRelativeOffset,
+  parseTimestampMs,
+  resolveTimelineOriginMs,
+  traceMessageEventId,
+  traceToolEventId,
+  type ToolTimelineSpan,
+} from "./agent-tool-timeline";
 import { formatLiveTimer } from "./run-annunciator";
 import { RunTracing } from "./run-tracing";
 
@@ -101,8 +111,17 @@ export type AgentTranscriptInspection =
     };
 
 /** Within this many pixels of the end, new rows keep a contained pane pinned. */
+const PendingToolJump = createContext<string | null>(null);
 const TranscriptRun = createContext<string | undefined>(undefined);
 const BOTTOM_SLACK_PX = 24;
+const INLINE_REASONING_MAX_CHARS = 240;
+
+/**
+ * Aligned three-column trace grid: relative offset | event body | duration.
+ * Reflows cleanly inside narrow containers without clipping offsets or times.
+ */
+const TRACE_ROW_GRID =
+  "grid min-w-0 grid-cols-[2.875rem_minmax(0,1fr)_2.75rem] items-baseline gap-x-2 @[460px]/trace:grid-cols-[3.75rem_minmax(0,1fr)_3.5rem]";
 
 interface GroupedToolSegment {
   kind: "group";
@@ -113,6 +132,7 @@ interface GroupedToolSegment {
   parts: ToolPart[];
   refs: AgentConversationEntityRef[];
   totalDurationMs: number | null;
+  startedAt: string | undefined;
 }
 
 interface SinglePartSegment {
@@ -131,18 +151,16 @@ function refsOfToolPart(part: ToolPart): AgentConversationEntityRef[] {
     input: part.input,
     output: part.output,
   };
-  return fallbackToolRefs(call, 4);
+  return fallbackToolRefs(call, Number.POSITIVE_INFINITY);
 }
 
 function dedupeRefs(
   lists: readonly (readonly AgentConversationEntityRef[])[],
-  limit = 4,
 ): AgentConversationEntityRef[] {
   const seen = new Set<string>();
   const out: AgentConversationEntityRef[] = [];
   for (const list of lists) {
     for (const ref of list) {
-      if (out.length >= limit) return out;
       if (seen.has(ref.id)) continue;
       seen.add(ref.id);
       out.push(ref);
@@ -151,10 +169,55 @@ function dedupeRefs(
   return out;
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function offsetFromOrigin(
+  iso: string | undefined,
+  originMs: number | null,
+): { text: string; iso: string } | null {
+  if (!iso || originMs === null) return null;
+  const ms = parseTimestampMs(iso);
+  if (ms === null) return null;
+  return { text: formatRelativeOffset(ms - originMs), iso };
+}
+
+function toolPartMatchesFilter(
+  part: ToolPart,
+  filter: TraceFilter,
+  live: boolean,
+): boolean {
+  if (filter === "all" || filter === "tools") return true;
+  if (filter === "thinking") return false;
+  if (filter === "errors") return traceTool(part, live).needsAttention;
+  const category = toolPresentation(
+    displayToolAction(part.toolName, part.input),
+  ).category;
+  return category === "write" || category === "photo";
+}
+
+function findToolPart(
+  messages: readonly AgentConversationMessage[],
+  toolCallId: string,
+): ToolPart | null {
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === "tool" && part.toolCallId === toolCallId) return part;
+    }
+  }
+  return null;
+}
+
 /**
  * Groups consecutive successful read/search tool calls (without attached
  * settlements) into crisp single-line summary beats so transcripts read like
- * structured reasoning rather than raw RPC logs.
+ * structured reasoning rather than raw RPC logs. Group keys stay anchored to
+ * the first toolCallId so streaming additions never unmount expanded groups.
  */
 function segmentMessageParts(
   message: AgentConversationMessage,
@@ -177,21 +240,27 @@ function segmentMessageParts(
         index: -1,
       });
     } else {
-      const refs = dedupeRefs(buffer.map(refsOfToolPart), 4);
+      const refs = dedupeRefs(buffer.map(refsOfToolPart));
       const durations = buffer
         .map((p) => p.durationMs)
         .filter((d): d is number => d !== undefined);
       const totalDurationMs =
-        durations.length > 0 ? durations.reduce((sum, d) => sum + d, 0) : null;
+        durations.length === buffer.length
+          ? durations.reduce((sum, d) => sum + d, 0)
+          : null;
+      const startedAt = buffer.find(
+        (p) => parseTimestampMs(p.startedAt) !== null,
+      )?.startedAt;
       segments.push({
         kind: "group",
-        key: `group:${buffer[0]!.toolCallId}:${buffer.length}`,
+        key: `group:${buffer[0]!.toolCallId}`,
         category: bufferCategory ?? "read",
         verb: bufferVerb,
         groupUnit: bufferUnit,
         parts: [...buffer],
         refs,
         totalDurationMs,
+        startedAt,
       });
     }
     buffer = [];
@@ -214,6 +283,8 @@ function segmentMessageParts(
     const hasSettlement =
       (settlementsAfter.get(part.toolCallId)?.length ?? 0) > 0;
     const canGroup =
+      (presentation.category === "read" ||
+        presentation.category === "search") &&
       presentation.groupable &&
       part.state === "output-available" &&
       !hasSettlement;
@@ -272,10 +343,11 @@ function messageMatchesFilter(
 }
 
 /**
- * The run agent's conversation rendered with thinking-state beats:
- * shimmering live `Thinking 0:04` settling to `Thought for Ns`, hairline
- * reasoning rail, human-verb grouped tool steps with inline EntityRefLink
- * pills, and raw payloads demoted behind an expandable tab.
+ * The run agent's conversation rendered as an aligned, icon-rich trace:
+ * true-scale tool timing overview above the trace (in console mode), real
+ * relative offsets, readable reasoning beats, full inline EntityRefLink pills
+ * without truncation loss, aligned durations/metadata, and raw payloads behind
+ * expandable disclosures.
  */
 export function AgentTranscript({
   tracing,
@@ -287,6 +359,8 @@ export function AgentTranscript({
   retry,
   staleHeartbeat = false,
   now,
+  runStartedAtMs,
+  onRevealAll,
   contained = false,
   hideHeader = false,
   filter = "all",
@@ -304,6 +378,10 @@ export function AgentTranscript({
   retry?: AgentConversation["retry"];
   staleHeartbeat?: boolean;
   now?: number;
+  /** Real Run start timestamp (epoch ms) used as the `0s` origin for offsets and tool timing. */
+  runStartedAtMs?: number;
+  /** Called when a timeline jump targets an event hidden by the active filter. */
+  onRevealAll?: () => void;
   /** When true, constrains height and scrolls internally (Telemetry Deck). */
   contained?: boolean;
   hideHeader?: boolean;
@@ -314,9 +392,16 @@ export function AgentTranscript({
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
   const paneRef = useRef<HTMLDivElement>(null);
+  const headerAboveRef = useRef<HTMLDivElement>(null);
+  const prevHeaderHeightRef = useRef<number | null>(null);
   const [pinned, setPinned] = useState(true);
   const [localNow, setLocalNow] = useState(() => Date.now());
+  const [pendingJumpToolId, setPendingJumpToolId] = useState<string | null>(
+    null,
+  );
+  const [jumpedToolId, setJumpedToolId] = useState<string | null>(null);
   const effectiveNow = now ?? localNow;
+  const renderToolTimeline = !contained;
 
   // Tick once per second only when live without an external clock.
   const needsLocalClock = now === undefined && live && !staleHeartbeat;
@@ -326,6 +411,11 @@ export function AgentTranscript({
     const id = setInterval(() => setLocalNow(Date.now()), 1_000);
     return () => clearInterval(id);
   }, [needsLocalClock]);
+
+  const timelineOriginMs = useMemo(
+    () => resolveTimelineOriginMs(messages, runStartedAtMs),
+    [messages, runStartedAtMs],
+  );
 
   const lastMessage = messages.at(-1);
   const tailKey = `${messages.length}:${lastMessage?.parts.length ?? 0}:${
@@ -346,16 +436,53 @@ export function AgentTranscript({
     pane.scrollTop = pane.scrollHeight;
   }, [tailKey, contained, live, pinned]);
 
+  // Preserve reading position in non-contained console mode when chrome above
+  // the trace (tool timeline, retry banner, header) appears, wraps, or clears.
+  useLayoutEffect(() => {
+    if (contained) {
+      prevHeaderHeightRef.current = null;
+      return;
+    }
+    const header = headerAboveRef.current;
+    const pane = paneRef.current;
+    if (!header || !pane) return;
+    const nextHeight = header.getBoundingClientRect().height;
+    const prevHeight = prevHeaderHeightRef.current;
+    prevHeaderHeightRef.current = nextHeight;
+    if (prevHeight === null) return;
+    const delta = nextHeight - prevHeight;
+    if (
+      Math.abs(delta) > 0.5 &&
+      typeof window !== "undefined" &&
+      typeof window.scrollBy === "function" &&
+      window.scrollY > 40 &&
+      pane.getBoundingClientRect().top < 100
+    ) {
+      window.scrollBy(0, delta);
+    }
+  }, [contained, messages, live, retry, renderToolTimeline, hideHeader]);
+
   useEffect(() => {
     if (!activeMessageId) return;
-    const node = document.getElementById(`trace-msg-${activeMessageId}`);
-    node?.scrollIntoView({
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
-      block: "nearest",
-    });
+    const node = document.getElementById(traceMessageEventId(activeMessageId));
+    if (node && typeof node.scrollIntoView === "function") {
+      node.focus({ preventScroll: true });
+      node.scrollIntoView({
+        behavior: prefersReducedMotion() ? "instant" : "smooth",
+        block: "nearest",
+      });
+    }
   }, [activeMessageId]);
+
+  const triggerToolJump = (toolCallId: string) => {
+    const target = findToolPart(messages, toolCallId);
+    if (target && !toolPartMatchesFilter(target, filter, live)) {
+      onRevealAll?.();
+    }
+    if (contained) setPinned(false);
+    setJumpedToolId(toolCallId);
+    setPendingJumpToolId(toolCallId);
+  };
 
   const placed = useMemo(
     () => placeSettlements(messages, settlements),
@@ -367,6 +494,35 @@ export function AgentTranscript({
     [messages, filter],
   );
 
+  useEffect(() => {
+    if (!pendingJumpToolId) return;
+    const node = document.getElementById(traceToolEventId(pendingJumpToolId));
+    if (node) {
+      if (typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({
+          behavior: prefersReducedMotion() ? "instant" : "smooth",
+          block: contained ? "nearest" : "start",
+        });
+      }
+      if (typeof node.focus === "function") {
+        node.focus({ preventScroll: true });
+      }
+      setPendingJumpToolId(null);
+      return;
+    }
+    const target = findToolPart(messages, pendingJumpToolId);
+    if (!target || (filter !== "all" && !onRevealAll)) {
+      setPendingJumpToolId(null);
+    }
+  }, [
+    pendingJumpToolId,
+    filter,
+    visibleMessages,
+    contained,
+    messages,
+    onRevealAll,
+  ]);
+
   const backoff = live && retry && retry.at > retry.from ? retry : undefined;
   if (!tracing && !backoff && messages.length === 0 && settlements.length === 0)
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
@@ -377,129 +533,156 @@ export function AgentTranscript({
       : currentActivity(lastMessage)
     : "History";
 
+  const handleSelectTimelineEvent = (span: ToolTimelineSpan) => {
+    triggerToolJump(span.toolCallId);
+  };
+
   return (
     <TranscriptRun.Provider value={runId}>
-      {(tracing || runId) && (
-        <RunTracing
-          runId={runId}
-          tracing={tracing ?? { agents: [], workers: [] }}
-        />
-      )}
-      <div className="relative min-w-0">
-        {backoff ? (
-          <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-            {effectiveNow < backoff.at ? (
-              <>
-                <progress
-                  aria-label="Model retry delay"
-                  max={backoff.at - backoff.from}
-                  value={Math.max(0, effectiveNow - backoff.from)}
-                />
-                Model retry in {Math.ceil((backoff.at - effectiveNow) / 1000)}s
-              </>
-            ) : staleHeartbeat ? (
-              "Retry due · Waiting for heartbeat"
-            ) : (
-              "Retry due · Waiting for Pi"
-            )}
-          </output>
-        ) : !hideHeader ? (
-          <div className="flex items-center justify-between gap-2 pb-2 text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">Agent trace</span>
-            <output className="flex min-w-0 items-center gap-1.5">
-              {live && !staleHeartbeat ? <Spinner aria-hidden="true" /> : null}
-              <span
-                className={cn(
-                  "truncate",
-                  live && generating && !staleHeartbeat && "thinking-shimmer",
+      <PendingToolJump.Provider value={pendingJumpToolId}>
+        <div className="relative min-w-0">
+          {(tracing || runId) && (
+            <RunTracing
+              runId={runId}
+              tracing={tracing ?? { agents: [], workers: [] }}
+            />
+          )}
+          <div ref={headerAboveRef} className="grid min-w-0 gap-2">
+            {renderToolTimeline ? (
+              <AgentToolTimeline
+                messages={messages}
+                runStartedAtMs={runStartedAtMs}
+                live={live}
+                now={effectiveNow}
+                activeToolCallId={jumpedToolId}
+                onSelectEvent={handleSelectTimelineEvent}
+                className="pb-1"
+              />
+            ) : null}
+            {backoff ? (
+              <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                {effectiveNow < backoff.at ? (
+                  <>
+                    <progress
+                      aria-label="Model retry delay"
+                      max={backoff.at - backoff.from}
+                      value={Math.max(0, effectiveNow - backoff.from)}
+                    />
+                    Model retry in{" "}
+                    {Math.ceil((backoff.at - effectiveNow) / 1000)}s
+                  </>
+                ) : staleHeartbeat ? (
+                  "Retry due · Waiting for heartbeat"
+                ) : (
+                  "Retry due · Waiting for Pi"
                 )}
-              >
-                {activityText}
-              </span>
-            </output>
+              </output>
+            ) : !hideHeader ? (
+              <div className="flex items-center justify-between gap-2 pb-1 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">Agent trace</span>
+                <output className="flex min-w-0 items-center gap-1.5">
+                  {live && !staleHeartbeat ? (
+                    <Spinner aria-hidden="true" />
+                  ) : null}
+                  <span
+                    className={cn(
+                      "truncate",
+                      live &&
+                        generating &&
+                        !staleHeartbeat &&
+                        "thinking-shimmer",
+                    )}
+                  >
+                    {activityText}
+                  </span>
+                </output>
+              </div>
+            ) : null}
           </div>
-        ) : null}
-        <div
-          ref={paneRef}
-          className={cn(
-            "min-w-0 border-t border-border py-1",
-            contained && "max-h-[70vh] overflow-auto border-b",
-          )}
-          aria-label="Agent conversation transcript"
-          onScroll={
-            contained
-              ? (event) => {
-                  const pane = event.currentTarget;
-                  setPinned(
-                    pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
-                      BOTTOM_SLACK_PX,
-                  );
-                }
-              : undefined
-          }
-        >
-          {visibleMessages.length === 0 ? (
-            backoff ? null : (
-              <StatusText className="py-3">
-                No trace entries match this filter.
-              </StatusText>
-            )
-          ) : (
-            visibleMessages.map((message, idx) => {
-              const isLatestAssistant =
-                idx === visibleMessages.length - 1 &&
-                message.role === "assistant";
-              return (
-                <TranscriptMessage
-                  key={message.id}
-                  message={message}
-                  live={live}
-                  isActivelyGenerating={
-                    live &&
-                    !backoff &&
-                    isLatestAssistant &&
-                    (generating || message.id === "live")
+          <div
+            ref={paneRef}
+            className={cn(
+              "@container/trace min-w-0 border-t border-border py-1",
+              contained && "max-h-[70vh] overflow-auto border-b",
+            )}
+            aria-label="Agent conversation transcript"
+            onScroll={
+              contained
+                ? (event) => {
+                    const pane = event.currentTarget;
+                    setPinned(
+                      pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
+                        BOTTOM_SLACK_PX,
+                    );
                   }
-                  staleHeartbeat={staleHeartbeat}
-                  now={effectiveNow}
-                  filter={filter}
-                  settlementsAfter={placed.afterTool}
-                  highlightedEntityIds={highlightedEntityIds}
-                  isFocused={activeMessageId === message.id}
-                  onHoverEntityIds={onHoverEntityIds}
-                  onInspectPart={onInspectPart}
-                />
-              );
-            })
-          )}
-          {placed.trailing.length ? (
-            <Trace className="py-1">
-              {placed.trailing.map((settlement) => (
-                <SettlementLine
-                  key={settlement.operationId}
-                  settlement={settlement}
-                />
-              ))}
-            </Trace>
+                : undefined
+            }
+          >
+            {visibleMessages.length === 0 ? (
+              backoff ? null : (
+                <StatusText className="py-3">
+                  No trace entries match this filter.
+                </StatusText>
+              )
+            ) : (
+              visibleMessages.map((message, idx) => {
+                const isLatestAssistant =
+                  idx === visibleMessages.length - 1 &&
+                  message.role === "assistant";
+                return (
+                  <TranscriptMessage
+                    key={message.id}
+                    message={message}
+                    live={live}
+                    isActivelyGenerating={
+                      live &&
+                      !backoff &&
+                      isLatestAssistant &&
+                      (generating || message.id === "live")
+                    }
+                    staleHeartbeat={staleHeartbeat}
+                    now={effectiveNow}
+                    originMs={timelineOriginMs}
+                    filter={filter}
+                    settlementsAfter={placed.afterTool}
+                    highlightedEntityIds={highlightedEntityIds}
+                    isFocused={activeMessageId === message.id}
+                    jumpedToolId={jumpedToolId}
+                    onHoverEntityIds={onHoverEntityIds}
+                    onInspectPart={onInspectPart}
+                  />
+                );
+              })
+            )}
+            {placed.trailing.length ? (
+              <Trace className="py-1">
+                {placed.trailing.map((settlement) => (
+                  <SettlementLine
+                    key={settlement.operationId}
+                    settlement={settlement}
+                  />
+                ))}
+              </Trace>
+            ) : null}
+          </div>
+          {contained && live && !pinned ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="absolute right-3 bottom-3"
+              onClick={() => {
+                const pane = paneRef.current;
+                if (pane) pane.scrollTop = pane.scrollHeight;
+                setPinned(true);
+              }}
+            >
+              <MoveDownIcon aria-hidden="true" />
+              Jump to latest
+            </Button>
           ) : null}
         </div>
-        {contained && live && !pinned ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="absolute right-3 bottom-3"
-            onClick={() => {
-              const pane = paneRef.current;
-              if (pane) pane.scrollTop = pane.scrollHeight;
-              setPinned(true);
-            }}
-          >
-            <MoveDownIcon aria-hidden="true" />
-            Jump to latest
-          </Button>
-        ) : null}
-      </div>
+      </PendingToolJump.Provider>
     </TranscriptRun.Provider>
   );
 }
@@ -592,16 +775,54 @@ function setsOverlap(
   return false;
 }
 
+function OffsetCell({
+  offset,
+}: {
+  offset: { text: string; iso: string } | null;
+}) {
+  if (!offset) {
+    return <span aria-hidden="true" className="font-mono text-2xs" />;
+  }
+  return (
+    <time
+      dateTime={offset.iso}
+      title={offset.iso}
+      className="font-mono text-2xs text-muted-foreground tabular-nums"
+    >
+      {offset.text}
+    </time>
+  );
+}
+
+function DurationCell({
+  duration,
+  title,
+}: {
+  duration: string | null;
+  title?: string;
+}) {
+  return (
+    <span
+      title={title}
+      className="text-right font-mono text-2xs text-muted-foreground tabular-nums"
+    >
+      {duration ?? ""}
+    </span>
+  );
+}
+
 function TranscriptMessage({
   message,
   live,
   isActivelyGenerating,
   staleHeartbeat,
   now,
+  originMs,
   filter,
   settlementsAfter,
   highlightedEntityIds,
   isFocused,
+  jumpedToolId,
   onHoverEntityIds,
   onInspectPart,
 }: {
@@ -610,10 +831,12 @@ function TranscriptMessage({
   isActivelyGenerating: boolean;
   staleHeartbeat: boolean;
   now: number;
+  originMs: number | null;
   filter: TraceFilter;
   settlementsAfter: ReadonlyMap<string, AgentConversationSettlement[]>;
   highlightedEntityIds?: ReadonlySet<string>;
   isFocused?: boolean;
+  jumpedToolId?: string | null;
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
@@ -633,6 +856,7 @@ function TranscriptMessage({
     return (
       <SignalLine
         message={message}
+        originMs={originMs}
         onInspect={
           onInspectPart
             ? () => onInspectPart({ kind: "signal", message })
@@ -645,15 +869,18 @@ function TranscriptMessage({
   const member = message.role === "user";
   const isCrossHighlighted =
     isFocused || setsOverlap(messageEntityIds, highlightedEntityIds);
+  const messageOffset = offsetFromOrigin(message.createdAt, originMs);
 
   return (
     <article
-      id={`trace-msg-${message.id}`}
+      id={traceMessageEventId(message.id)}
+      tabIndex={-1}
       data-highlighted={isCrossHighlighted ? "true" : undefined}
       className={cn(
+        "scroll-mt-40",
         member
           ? "my-2 ml-auto w-fit max-w-[90%] min-w-0 rounded-well border border-border bg-well px-3 py-2"
-          : "min-w-0 border-b border-border/60 py-2.5 last:border-b-0",
+          : "min-w-0 border-b border-border/60 py-2 last:border-b-0",
         !member &&
           isCrossHighlighted &&
           "bg-row-selected/50 -mx-2 rounded-well px-2",
@@ -674,17 +901,26 @@ function TranscriptMessage({
         }
       >
         {member ? (
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <PersonIcon aria-hidden="true" className="size-3.5" />
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <PersonIcon aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="font-medium text-foreground">
               {message.purpose}
             </span>
+            {messageOffset ? (
+              <time
+                dateTime={messageOffset.iso}
+                title={messageOffset.iso}
+                className="font-mono text-2xs tabular-nums"
+              >
+                {messageOffset.text}
+              </time>
+            ) : null}
             <span className="font-mono text-2xs tabular-nums">
               {message.display}
             </span>
           </p>
         ) : null}
-        <Trace className="gap-1">
+        <Trace className="gap-1.5">
           {member
             ? message.parts.map((part, index) =>
                 part.type === "tool" || part.type === "reasoning" ? null : (
@@ -702,7 +938,10 @@ function TranscriptMessage({
                       segment={segment}
                       messageId={message.id}
                       live={live}
+                      now={now}
+                      originMs={originMs}
                       highlightedEntityIds={highlightedEntityIds}
+                      jumpedToolId={jumpedToolId}
                       onInspectPart={onInspectPart}
                     />
                   );
@@ -719,6 +958,7 @@ function TranscriptMessage({
                       streaming={isStreamingReasoning}
                       staleHeartbeat={staleHeartbeat}
                       now={now}
+                      originMs={originMs}
                       onInspect={
                         onInspectPart
                           ? () =>
@@ -734,24 +974,29 @@ function TranscriptMessage({
                 }
                 if (part.type !== "tool") {
                   if (filter !== "all") return null;
-                  return <MessagePart key={segment.key} part={part} />;
+                  return (
+                    <div key={segment.key} className={TRACE_ROW_GRID}>
+                      <OffsetCell
+                        offset={segIndex === 0 ? messageOffset : null}
+                      />
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <MessagePart part={part} />
+                      </div>
+                      <DurationCell duration={null} />
+                    </div>
+                  );
                 }
-                if (filter === "thinking") return null;
-                if (filter === "errors" && !traceTool(part).needsAttention)
-                  return null;
-                if (filter === "writes") {
-                  const cat = toolPresentation(
-                    displayToolAction(part.toolName, part.input),
-                  ).category;
-                  if (cat !== "write" && cat !== "photo") return null;
-                }
+                if (!toolPartMatchesFilter(part, filter, live)) return null;
                 return (
                   <Fragment key={part.toolCallId}>
                     <ToolStep
                       part={part}
                       messageId={message.id}
                       live={live}
+                      now={now}
+                      originMs={originMs}
                       highlightedEntityIds={highlightedEntityIds}
+                      isJumped={jumpedToolId === part.toolCallId}
                       onInspectPart={onInspectPart}
                     />
                     {settlementsAfter
@@ -777,23 +1022,25 @@ function ReasoningBeat({
   streaming,
   staleHeartbeat,
   now,
+  originMs,
   onInspect,
 }: {
   part: ReasoningPart;
   streaming: boolean;
   staleHeartbeat: boolean;
   now: number;
+  originMs: number | null;
   onInspect?: () => void;
 }) {
   const trimmed = part.text.trim();
   if (!trimmed) return null;
 
-  const firstLine = trimmed.split("\n")[0] ?? trimmed;
-  const startedMs = part.startedAt ? Date.parse(part.startedAt) : null;
+  const lines = trimmed.split("\n");
+  const firstLine = lines[0] ?? trimmed;
+  const startedMs = parseTimestampMs(part.startedAt);
   const liveElapsedMs =
-    streaming && startedMs !== null && Number.isFinite(startedMs)
-      ? Math.max(0, now - startedMs)
-      : null;
+    streaming && startedMs !== null ? Math.max(0, now - startedMs) : null;
+  const offset = offsetFromOrigin(part.startedAt, originMs);
 
   const label = streaming
     ? staleHeartbeat
@@ -801,58 +1048,102 @@ function ReasoningBeat({
       : liveElapsedMs !== null
         ? `Thinking ${formatLiveTimer(liveElapsedMs)}`
         : "Thinking…"
-    : part.durationMs !== undefined && part.durationMs > 0
-      ? `Thought for ${formatDuration(part.durationMs)}`
-      : "Thought";
+    : "Thought";
 
-  // Keep streaming thoughts open; collapse settled multi-line thoughts with a
-  // crisp single-line preview right on the hairline header.
-  return (
-    <TraceCollapsible defaultOpen={streaming}>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <TraceCollapsibleTrigger className="min-w-0">
-          <TraceLine status={streaming ? "running" : undefined}>
-            <TraceIcon>
-              <ThinkingIcon />
-            </TraceIcon>
-            <TraceTitle
-              className={cn(
-                "shrink-0 font-sans text-xs font-medium",
-                streaming && !staleHeartbeat
-                  ? "thinking-shimmer"
-                  : "text-foreground-secondary",
-              )}
+  const durationText = streaming
+    ? liveElapsedMs !== null
+      ? formatDuration(liveElapsedMs)
+      : "—"
+    : part.durationMs !== undefined && part.durationMs > 0
+      ? formatDuration(part.durationMs)
+      : "—";
+
+  const inlineReadable =
+    !streaming &&
+    trimmed.length <= INLINE_REASONING_MAX_CHARS &&
+    lines.length <= 2 &&
+    !trimmed.includes("\n\n");
+
+  if (inlineReadable) {
+    return (
+      <div className={TRACE_ROW_GRID} data-trace-entry="reasoning">
+        <OffsetCell offset={offset} />
+        <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
+          <TraceIcon className="mt-0.5 text-muted-foreground">
+            <ThinkingIcon />
+          </TraceIcon>
+          <p className="min-w-0 flex-1 font-sans text-xs/5 whitespace-pre-wrap text-foreground-secondary">
+            {trimmed}
+          </p>
+          {onInspect ? (
+            <button
+              type="button"
+              onClick={onInspect}
+              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
             >
-              {label}
-            </TraceTitle>
-            {!streaming ? (
-              <>
-                <span aria-hidden="true" className="text-muted-foreground/60">
-                  ·
-                </span>
-                <span className="min-w-0 truncate text-xs text-muted-foreground">
-                  {firstLine}
-                </span>
-              </>
-            ) : null}
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        {onInspect ? (
-          <button
-            type="button"
-            onClick={onInspect}
-            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-          >
-            Inspect
-          </button>
-        ) : null}
+              Inspect
+            </button>
+          ) : null}
+        </div>
+        <DurationCell duration={durationText} />
       </div>
-      <TraceCollapsibleContent className="border-l border-border/80 pl-3">
-        <p className="font-sans text-xs/5 whitespace-pre-wrap text-muted-foreground">
-          {part.text}
-        </p>
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+    );
+  }
+
+  // Keep streaming thoughts open; collapse long multi-line thoughts with an
+  // untruncated wrapped lead line so readers never lose context before expanding.
+  return (
+    <div className={TRACE_ROW_GRID} data-trace-entry="reasoning">
+      <OffsetCell offset={offset} />
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <TraceCollapsible defaultOpen={streaming}>
+          <div className="flex min-w-0 items-start gap-1.5">
+            <TraceCollapsibleTrigger className="min-w-0 flex-1">
+              <TraceLine
+                status={streaming ? "running" : undefined}
+                className="w-full items-start px-0.5 py-0"
+              >
+                <TraceIcon className="mt-0.5">
+                  <ThinkingIcon />
+                </TraceIcon>
+                <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                  <TraceTitle
+                    className={cn(
+                      "shrink-0 font-sans text-xs font-medium whitespace-normal",
+                      streaming && !staleHeartbeat
+                        ? "thinking-shimmer"
+                        : "text-foreground-secondary",
+                    )}
+                  >
+                    {label}
+                  </TraceTitle>
+                  {!streaming ? (
+                    <span className="min-w-0 font-sans text-xs/5 [overflow-wrap:anywhere] whitespace-normal text-muted-foreground">
+                      {firstLine}
+                    </span>
+                  ) : null}
+                </span>
+              </TraceLine>
+            </TraceCollapsibleTrigger>
+            {onInspect ? (
+              <button
+                type="button"
+                onClick={onInspect}
+                className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+              >
+                Inspect
+              </button>
+            ) : null}
+          </div>
+          <TraceCollapsibleContent className="border-l border-border/80 pl-3">
+            <p className="font-sans text-xs/5 [overflow-wrap:anywhere] whitespace-pre-wrap text-foreground-secondary">
+              {part.text}
+            </p>
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      </div>
+      <DurationCell duration={durationText} />
+    </div>
   );
 }
 
@@ -864,7 +1155,7 @@ function MessagePart({
   if (part.type === "text") {
     if (!part.text.trim()) return null;
     return (
-      <MarkdownText className="py-0.5 text-sm/relaxed text-foreground">
+      <MarkdownText className="py-0.5 text-sm/relaxed [overflow-wrap:anywhere] text-foreground">
         {part.text}
       </MarkdownText>
     );
@@ -874,7 +1165,9 @@ function MessagePart({
       <TraceIcon>
         <AttachmentIcon />
       </TraceIcon>
-      <TraceTitle>{part.filename ?? "Agent attachment"}</TraceTitle>
+      <TraceTitle className="overflow-visible wrap-anywhere text-clip whitespace-normal">
+        {part.filename ?? "Agent attachment"}
+      </TraceTitle>
       <TraceDescription>{part.mediaType}</TraceDescription>
     </TraceLine>
   );
@@ -883,17 +1176,19 @@ function MessagePart({
 function CategoryIcon({ category }: { category: ToolCategory }) {
   switch (category) {
     case "search":
-      return <SearchIcon />;
+      return <SearchIcon className="text-positive" />;
     case "read":
-      return <DocumentIcon />;
+      return <DocumentIcon className="text-positive" />;
     case "write":
-      return <EditIcon />;
+      return <EditIcon className="text-warning-ink" />;
     case "browser":
-      return <WebIcon />;
+      return <WebIcon className="text-info" />;
     case "photo":
-      return <PhotosIcon />;
+      return <PhotosIcon className="text-warning-ink" />;
     case "code":
-      return <CodeIcon />;
+      return <TerminalIcon className="text-positive" />;
+    case "control":
+      return <ActivityIcon className="text-positive" />;
     default:
       return <ToolsIcon />;
   }
@@ -901,10 +1196,8 @@ function CategoryIcon({ category }: { category: ToolCategory }) {
 
 function InlineEntityRefs({
   refs,
-  max = 3,
 }: {
   refs: readonly AgentConversationEntityRef[];
-  max?: number;
 }) {
   const routable = refs.flatMap((ref) => {
     const parsed = parseShortcode(ref.id);
@@ -912,12 +1205,10 @@ function InlineEntityRefs({
     return [{ entity: parsed.type, id: parsed.shortcode, label: ref.label }];
   });
   if (routable.length === 0) return null;
-  const shown = routable.slice(0, max);
-  const extra = routable.length - shown.length;
   return (
     <RecordPillHost host="mixed">
-      <span className="inline-flex flex-wrap items-center gap-1">
-        {shown.map((ref) => (
+      <div className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5 [&_[data-entity-pill]]:max-w-full [&_[data-record-pill-name]]:[overflow-wrap:anywhere] [&_[data-record-pill-name]]:whitespace-normal">
+        {routable.map((ref) => (
           <EntityRefLink
             key={ref.id}
             entity={ref.entity}
@@ -925,12 +1216,7 @@ function InlineEntityRefs({
             name={ref.label}
           />
         ))}
-        {extra > 0 ? (
-          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            +{extra}
-          </span>
-        ) : null}
-      </span>
+      </div>
     </RecordPillHost>
   );
 }
@@ -939,52 +1225,83 @@ function GroupedToolBeat({
   segment,
   messageId,
   live,
+  now,
+  originMs,
   highlightedEntityIds,
+  jumpedToolId,
   onInspectPart,
 }: {
   segment: GroupedToolSegment;
   messageId: string;
   live: boolean;
+  now: number;
+  originMs: number | null;
   highlightedEntityIds?: ReadonlySet<string>;
+  jumpedToolId?: string | null;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
+  const pending = useContext(PendingToolJump);
+  const containsJumped =
+    pending != null &&
+    segment.parts.some((part) => part.toolCallId === pending);
+  const [open, setOpen] = useState(containsJumped);
+
+  useEffect(() => {
+    if (containsJumped) setOpen(true);
+  }, [containsJumped]);
+
   const highlighted = segment.refs.some((ref) =>
     highlightedEntityIds?.has(ref.id),
   );
+  const offset = offsetFromOrigin(segment.startedAt, originMs);
+  const durationText =
+    segment.totalDurationMs !== null
+      ? formatDuration(segment.totalDurationMs)
+      : "—";
+
   return (
-    <TraceCollapsible>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <TraceCollapsibleTrigger className="min-w-0">
-          <TraceLine highlighted={highlighted}>
-            <TraceIcon>
-              <CategoryIcon category={segment.category} />
-            </TraceIcon>
-            <TraceTitle className="shrink-0 font-medium text-foreground">
-              {segment.verb}{" "}
-              {countLabel(segment.parts.length, segment.groupUnit)}
-            </TraceTitle>
-            {segment.totalDurationMs !== null ? (
-              <TraceDescription className="font-mono text-2xs">
-                {formatDuration(segment.totalDurationMs)}
-              </TraceDescription>
-            ) : null}
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <InlineEntityRefs refs={segment.refs} max={3} />
-      </div>
-      <TraceCollapsibleContent>
-        {segment.parts.map((part) => (
-          <ToolStep
-            key={part.toolCallId}
-            part={part}
-            messageId={messageId}
-            live={live}
-            highlightedEntityIds={highlightedEntityIds}
-            onInspectPart={onInspectPart}
-          />
-        ))}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+    <div className="grid min-w-0 gap-1" data-trace-entry="group">
+      <TraceCollapsible open={open || containsJumped} onOpenChange={setOpen}>
+        <div className={TRACE_ROW_GRID}>
+          <OffsetCell offset={offset} />
+          <div className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+            <TraceCollapsibleTrigger className="min-w-0">
+              <TraceLine
+                highlighted={highlighted}
+                className="w-full items-start px-0.5 py-0"
+              >
+                <TraceIcon className="mt-0.5">
+                  <CategoryIcon category={segment.category} />
+                </TraceIcon>
+                <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+                  {segment.verb}{" "}
+                  {countLabel(segment.parts.length, segment.groupUnit)}
+                </TraceTitle>
+              </TraceLine>
+            </TraceCollapsibleTrigger>
+            <InlineEntityRefs refs={segment.refs} />
+          </div>
+          <DurationCell duration={durationText} />
+        </div>
+        <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
+          <div className="grid min-w-0 gap-1.5 border-l border-border/70 pl-2">
+            {segment.parts.map((part) => (
+              <ToolStep
+                key={part.toolCallId}
+                part={part}
+                messageId={messageId}
+                live={live}
+                now={now}
+                originMs={originMs}
+                highlightedEntityIds={highlightedEntityIds}
+                isJumped={jumpedToolId === part.toolCallId}
+                onInspectPart={onInspectPart}
+              />
+            ))}
+          </div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </div>
   );
 }
 
@@ -1015,20 +1332,27 @@ function ToolStep({
   part,
   messageId,
   live,
+  now,
+  originMs,
   highlightedEntityIds,
+  isJumped = false,
   onInspectPart,
 }: {
   part: ToolPart;
   messageId: string;
   live: boolean;
+  now: number;
+  originMs: number | null;
   highlightedEntityIds?: ReadonlySet<string>;
+  isJumped?: boolean;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
   const [showRaw, setShowRaw] = useState(false);
   const { call, presentation, failed, pending, renderer, attention, headline } =
     traceTool(part, live);
   const refs = useMemo(() => refsOfToolPart(part), [part]);
-  const highlighted = refs.some((ref) => highlightedEntityIds?.has(ref.id));
+  const highlighted =
+    isJumped || refs.some((ref) => highlightedEntityIds?.has(ref.id));
   const rendered = renderer?.render?.(call);
   const nested =
     call.name === "codemode"
@@ -1039,172 +1363,207 @@ function ToolStep({
     ? `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`
     : toolSummary(call);
   const showRawToolName = headline !== call.name;
+  const offset = offsetFromOrigin(part.startedAt, originMs);
+  const startedMs = parseTimestampMs(part.startedAt);
+  const liveDurationMs =
+    pending && live && startedMs !== null ? Math.max(0, now - startedMs) : null;
+  const durationText =
+    part.durationMs !== undefined
+      ? formatDuration(part.durationMs)
+      : liveDurationMs !== null
+        ? formatDuration(liveDurationMs)
+        : "—";
 
   return (
-    <TraceCollapsible defaultOpen={failed || !!attention}>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <TraceCollapsibleTrigger className="min-w-0">
-          <TraceLine
-            highlighted={highlighted}
-            status={
-              failed
-                ? "error"
-                : pending
-                  ? live
-                    ? "running"
-                    : "pending"
-                  : undefined
-            }
-          >
-            <TraceIcon>
-              {failed ? (
-                <CloseIcon />
-              ) : attention ? (
-                <WarningIcon className="text-warning" />
-              ) : pending && live ? (
-                <Spinner size="sm" aria-label="Running" />
-              ) : pending ? (
-                <CategoryIcon category={presentation.category} />
-              ) : presentation.category === "write" ? (
-                <CheckIcon className="text-positive" />
-              ) : (
-                <CategoryIcon category={presentation.category} />
-              )}
-            </TraceIcon>
-            <TraceTitle className="shrink-0 font-medium text-foreground">
-              {headline}
-            </TraceTitle>
-            {summary ? (
-              <TraceTitle className="text-xs text-muted-foreground">
-                {summary}
-              </TraceTitle>
-            ) : showRawToolName ? (
-              <TraceTitle className="font-mono text-2xs text-muted-foreground">
-                {call.name}
-              </TraceTitle>
-            ) : null}
-            {part.durationMs !== undefined ? (
-              <TraceDescription className="font-mono text-2xs">
-                {formatDuration(part.durationMs)}
-              </TraceDescription>
-            ) : null}
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <InlineEntityRefs refs={refs} max={3} />
-        {onInspectPart ? (
-          <button
-            type="button"
-            onClick={() =>
-              onInspectPart({
-                kind: "tool",
-                messageId,
-                part,
-                actionName: call.name,
-              })
-            }
-            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-          >
-            Inspect
-          </button>
-        ) : null}
-      </div>
-      <TraceCollapsibleContent>
-        {showRawToolName ? (
-          <p className="font-mono text-2xs text-muted-foreground">
-            {call.name}
-          </p>
-        ) : null}
-        {failed ? (
-          <CodeBlock className="border-destructive/30 text-destructive">
-            <CodeBlockHeader label="Error" value={part.errorText ?? ""} />
-            <CodeBlockContent>
-              {part.errorText ?? "No error text"}
-            </CodeBlockContent>
-          </CodeBlock>
-        ) : null}
-        {timing ? (
-          <TraceLine>
-            <TraceTitle>
-              MCP reads{timing.concurrent ? " · overlapping" : ""}
-            </TraceTitle>
-            <TraceDescription>
-              {formatDuration(timing.busyMs)} active
-            </TraceDescription>
-          </TraceLine>
-        ) : null}
-        {nested?.map((row) => {
-          let input: unknown;
-          try {
-            input = JSON.parse(row.args ?? "null");
-          } catch {
-            // SILENT: A truncated preview is shown verbatim below.
-          }
-          const nestedAction = displayToolAction(row.name, input);
-          const nestedPres = toolPresentation(nestedAction);
-          return (
-            <TraceCollapsible key={row.id} defaultOpen={row.status === "error"}>
-              <TraceCollapsibleTrigger>
+    <div
+      id={traceToolEventId(part.toolCallId)}
+      tabIndex={-1}
+      data-trace-entry="tool"
+      data-tool-call-id={part.toolCallId}
+      data-jumped={isJumped ? "true" : undefined}
+      className={cn(
+        "scroll-mt-40 rounded-well transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        isJumped &&
+          "bg-row-selected/75 -mx-1.5 px-1.5 py-0.5 ring-1 ring-link/30",
+      )}
+    >
+      <TraceCollapsible defaultOpen={failed || !!attention}>
+        <div className={TRACE_ROW_GRID}>
+          <OffsetCell offset={offset} />
+          <div className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+            <div className="flex min-w-0 items-start gap-1.5">
+              <TraceCollapsibleTrigger className="min-w-0 flex-1">
                 <TraceLine
-                  status={row.status === "error" ? "error" : undefined}
+                  highlighted={highlighted && !isJumped}
+                  status={
+                    failed
+                      ? "error"
+                      : pending
+                        ? live
+                          ? "running"
+                          : "pending"
+                        : undefined
+                  }
+                  className="w-full items-start px-0.5 py-0"
                 >
-                  <TraceIcon>
-                    <CategoryIcon category={nestedPres.category} />
+                  <TraceIcon className="mt-0.5">
+                    {failed ? (
+                      <CloseIcon />
+                    ) : attention ? (
+                      <WarningIcon className="text-warning-ink" />
+                    ) : pending && live ? (
+                      <Spinner size="sm" aria-label="Running" />
+                    ) : (
+                      <CategoryIcon category={presentation.category} />
+                    )}
                   </TraceIcon>
-                  <TraceTitle className="font-mono text-xs text-foreground">
-                    {nestedAction}
-                  </TraceTitle>
-                  <TraceDescription className="font-mono text-2xs">
-                    {row.status}
-                    {row.durationMs !== undefined
-                      ? " · " + formatDuration(row.durationMs)
-                      : ""}
-                  </TraceDescription>
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+                      {headline}
+                    </TraceTitle>
+                    {summary ? (
+                      <TraceTitle className="overflow-visible text-xs wrap-anywhere text-clip whitespace-normal text-muted-foreground">
+                        {summary}
+                      </TraceTitle>
+                    ) : showRawToolName ? (
+                      <TraceTitle className="overflow-visible font-mono text-2xs wrap-anywhere text-clip whitespace-normal text-muted-foreground">
+                        {call.name}
+                      </TraceTitle>
+                    ) : null}
+                  </span>
                 </TraceLine>
               </TraceCollapsibleTrigger>
-              <TraceCollapsibleContent>
-                {row.detailRef ? (
-                  <CallDetail reference={row.detailRef} />
-                ) : null}
-                {row.detailMissing ? (
-                  <StatusText>
-                    {row.detailMissing === "limit"
-                      ? "Run detail storage limit reached (16 MiB)."
-                      : "Full call details were unavailable."}
-                  </StatusText>
-                ) : null}
-                {row.args && !row.detailRef ? (
-                  <ToolPayload label="Argument preview" value={row.args} />
-                ) : null}
-                {row.error ? (
-                  <ToolPayload label="Call error" value={row.error} />
-                ) : null}
-              </TraceCollapsibleContent>
-            </TraceCollapsible>
-          );
-        })}
-        {rendered ? (
-          <>
-            {rendered}
-            <div className="pt-0.5">
-              <button
-                type="button"
-                onClick={() => setShowRaw((open) => !open)}
-                className="text-2xs font-medium text-muted-foreground hover:text-foreground"
-              >
-                {showRaw ? "Hide payload" : "Payload (raw JSON)"}
-              </button>
-              {showRaw ? (
-                <div className="mt-1.5 grid gap-1.5">
-                  <ToolPayloads part={part} />
-                </div>
+              {onInspectPart ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onInspectPart({
+                      kind: "tool",
+                      messageId,
+                      part,
+                      actionName: call.name,
+                    })
+                  }
+                  className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+                >
+                  Inspect
+                </button>
               ) : null}
             </div>
-          </>
-        ) : (
-          <ToolPayloads part={part} />
-        )}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+            <InlineEntityRefs refs={refs} />
+          </div>
+          <DurationCell duration={durationText} />
+        </div>
+        <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
+          <div className={TRACE_ROW_GRID}>
+            <span aria-hidden="true" />
+            <div className="grid min-w-0 gap-1.5 border-l border-border pl-3 [overflow-wrap:anywhere]">
+              {showRawToolName ? (
+                <p className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground">
+                  {call.name}
+                </p>
+              ) : null}
+              {failed ? (
+                <CodeBlock className="border-destructive/30 text-destructive">
+                  <CodeBlockHeader label="Error" value={part.errorText ?? ""} />
+                  <CodeBlockContent>
+                    {part.errorText ?? "No error text"}
+                  </CodeBlockContent>
+                </CodeBlock>
+              ) : null}
+              {timing ? (
+                <TraceLine>
+                  <TraceTitle>
+                    MCP reads{timing.concurrent ? " · overlapping" : ""}
+                  </TraceTitle>
+                  <TraceDescription>
+                    {formatDuration(timing.busyMs)} active
+                  </TraceDescription>
+                </TraceLine>
+              ) : null}
+              {nested?.map((row) => {
+                let input: unknown;
+                try {
+                  input = JSON.parse(row.args ?? "null");
+                } catch {
+                  // SILENT: A truncated preview is shown verbatim below.
+                }
+                const nestedAction = displayToolAction(row.name, input);
+                const nestedPres = toolPresentation(nestedAction);
+                return (
+                  <TraceCollapsible
+                    key={row.id}
+                    defaultOpen={row.status === "error"}
+                  >
+                    <TraceCollapsibleTrigger>
+                      <TraceLine
+                        status={row.status === "error" ? "error" : undefined}
+                      >
+                        <TraceIcon>
+                          <CategoryIcon category={nestedPres.category} />
+                        </TraceIcon>
+                        <TraceTitle className="overflow-visible font-mono text-xs wrap-anywhere text-clip whitespace-normal text-foreground">
+                          {nestedAction}
+                        </TraceTitle>
+                        <TraceDescription className="font-mono text-2xs">
+                          {row.status}
+                          {row.durationMs !== undefined
+                            ? " · " + formatDuration(row.durationMs)
+                            : ""}
+                        </TraceDescription>
+                      </TraceLine>
+                    </TraceCollapsibleTrigger>
+                    <TraceCollapsibleContent>
+                      {row.detailRef ? (
+                        <CallDetail reference={row.detailRef} />
+                      ) : null}
+                      {row.detailMissing ? (
+                        <StatusText>
+                          {row.detailMissing === "limit"
+                            ? "Run detail storage limit reached (16 MiB)."
+                            : "Full call details were unavailable."}
+                        </StatusText>
+                      ) : null}
+                      {row.args && !row.detailRef ? (
+                        <ToolPayload
+                          label="Argument preview"
+                          value={row.args}
+                        />
+                      ) : null}
+                      {row.error ? (
+                        <ToolPayload label="Call error" value={row.error} />
+                      ) : null}
+                    </TraceCollapsibleContent>
+                  </TraceCollapsible>
+                );
+              })}
+              {rendered ? (
+                <>
+                  {rendered}
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowRaw((open) => !open)}
+                      className="text-2xs font-medium text-muted-foreground hover:text-foreground"
+                    >
+                      {showRaw ? "Hide payload" : "Payload (raw JSON)"}
+                    </button>
+                    {showRaw ? (
+                      <div className="mt-1.5 grid gap-1.5">
+                        <ToolPayloads part={part} />
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <ToolPayloads part={part} />
+              )}
+            </div>
+            <span aria-hidden="true" />
+          </div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </div>
   );
 }
 
@@ -1283,9 +1642,11 @@ function ToolPayload({
 
 function SignalLine({
   message,
+  originMs,
   onInspect,
 }: {
   message: AgentConversationMessage;
+  originMs: number | null;
   onInspect?: () => void;
 }) {
   const signal = message.signal;
@@ -1298,69 +1659,110 @@ function SignalLine({
   const detailText = message.parts
     .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
     .join("\n");
-  const title = (
-    <>
-      {compaction ? "Context compacted" : (signal?.type ?? message.purpose)}
-      {attributes ? ` · ${attributes}` : ""}
-    </>
-  );
+  const offset = offsetFromOrigin(message.createdAt, originMs);
+  const titleText = compaction
+    ? "Context compacted"
+    : (signal?.type ?? message.purpose);
+  const subline = [attributes, message.display].filter(Boolean).join(" · ");
+
   if (!detailText) {
     return (
-      <div className="flex items-center gap-1.5 border-b border-border/50 py-1">
-        <TraceLine
-          className="px-1 py-0.5 text-xs"
-          aria-label={`${message.purpose} signal`}
-        >
-          <TraceIcon>
-            {compaction ? <CollapseIcon /> : <NotificationIcon />}
-          </TraceIcon>
-          <TraceTitle>{title}</TraceTitle>
-          <TraceDescription className="font-mono text-2xs">
-            {message.display}
-          </TraceDescription>
-        </TraceLine>
-        {onInspect ? (
-          <button
-            type="button"
-            onClick={onInspect}
-            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+      <div
+        id={traceMessageEventId(message.id)}
+        tabIndex={-1}
+        data-trace-entry="signal"
+        className={cn(
+          TRACE_ROW_GRID,
+          "scroll-mt-40 border-b border-border/50 py-1.5",
+        )}
+      >
+        <OffsetCell offset={offset} />
+        <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
+          <TraceLine
+            className="w-full items-start px-0.5 py-0 text-xs"
+            aria-label={`${message.purpose} signal`}
           >
-            Inspect
-          </button>
-        ) : null}
+            <TraceIcon className="mt-0.5">
+              {compaction ? <CollapseIcon /> : <NotificationIcon />}
+            </TraceIcon>
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+                {titleText}
+              </TraceTitle>
+              {subline ? (
+                <span className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground tabular-nums">
+                  {subline}
+                </span>
+              ) : null}
+            </span>
+          </TraceLine>
+          {onInspect ? (
+            <button
+              type="button"
+              onClick={onInspect}
+              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+            >
+              Inspect
+            </button>
+          ) : null}
+        </div>
+        <DurationCell duration={null} />
       </div>
     );
   }
   return (
-    <TraceCollapsible className="border-b border-border/50 py-1">
-      <div className="flex items-center gap-1.5">
-        <TraceCollapsibleTrigger
-          className="px-1 py-0.5"
-          aria-label={`${message.purpose} signal`}
-        >
-          <TraceIcon>
-            {compaction ? <CollapseIcon /> : <NotificationIcon />}
-          </TraceIcon>
-          <TraceTitle className="text-xs">{title}</TraceTitle>
-          <TraceDescription className="font-mono text-2xs">
-            {message.display}
-          </TraceDescription>
-        </TraceCollapsibleTrigger>
-        {onInspect ? (
-          <button
-            type="button"
-            onClick={onInspect}
-            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
-          >
-            Inspect
-          </button>
-        ) : null}
+    <TraceCollapsible className="border-b border-border/50 py-1.5">
+      <div
+        id={traceMessageEventId(message.id)}
+        tabIndex={-1}
+        data-trace-entry="signal"
+        className={cn(TRACE_ROW_GRID, "scroll-mt-40")}
+      >
+        <OffsetCell offset={offset} />
+        <div className="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
+          <TraceCollapsibleTrigger className="min-w-0 flex-1 px-0.5 py-0">
+            <TraceLine
+              className="w-full items-start px-0 py-0 text-xs"
+              aria-label={`${message.purpose} signal`}
+            >
+              <TraceIcon className="mt-0.5">
+                {compaction ? <CollapseIcon /> : <NotificationIcon />}
+              </TraceIcon>
+              <span className="grid min-w-0 flex-1 gap-0.5">
+                <TraceTitle className="overflow-visible font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+                  {titleText}
+                </TraceTitle>
+                {subline ? (
+                  <span className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground tabular-nums">
+                    {subline}
+                  </span>
+                ) : null}
+              </span>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          {onInspect ? (
+            <button
+              type="button"
+              onClick={onInspect}
+              className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+            >
+              Inspect
+            </button>
+          ) : null}
+        </div>
+        <DurationCell duration={null} />
       </div>
-      <TraceCollapsibleContent>
-        <CodeBlock>
-          <CodeBlockHeader label="handoff" value={detailText} />
-          <CodeBlockContent>{detailText}</CodeBlockContent>
-        </CodeBlock>
+      <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
+        <div className={TRACE_ROW_GRID}>
+          <span aria-hidden="true" />
+          <div className="min-w-0 border-l border-border pl-3">
+            <CodeBlock>
+              <CodeBlockHeader label="handoff" value={detailText} />
+              <CodeBlockContent>{detailText}</CodeBlockContent>
+            </CodeBlock>
+          </div>
+          <span aria-hidden="true" />
+        </div>
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
@@ -1372,18 +1774,27 @@ function SettlementLine({
   settlement: AgentConversationSettlement;
 }) {
   return (
-    <TraceLine status={settlement.outcome === "done" ? undefined : "error"}>
-      <TraceIcon>
-        <FlaggedIcon />
-      </TraceIcon>
-      <TraceTitle className="shrink-0 text-xs">
-        Settled {settlement.operationId}
-      </TraceTitle>
-      <TraceDescription className="text-xs">
-        {settlement.reason ??
-          (settlement.outcome === "done" ? "Done" : "Unanswered")}
-      </TraceDescription>
-    </TraceLine>
+    <div className={TRACE_ROW_GRID} data-trace-entry="settlement">
+      <span aria-hidden="true" />
+      <TraceLine
+        status={settlement.outcome === "done" ? undefined : "error"}
+        className="w-full items-start px-0.5 py-0"
+      >
+        <TraceIcon className="mt-0.5">
+          <FlaggedIcon />
+        </TraceIcon>
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+          <TraceTitle className="overflow-visible text-xs font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+            Settled {settlement.operationId}
+          </TraceTitle>
+          <TraceDescription className="min-w-0 shrink text-xs wrap-anywhere whitespace-normal">
+            {settlement.reason ??
+              (settlement.outcome === "done" ? "Done" : "Unanswered")}
+          </TraceDescription>
+        </span>
+      </TraceLine>
+      <DurationCell duration={null} />
+    </div>
   );
 }
 
@@ -1416,12 +1827,12 @@ function TurnMetadata({ message }: { message: AgentConversationMessage }) {
   if (facts.length === 0) return null;
 
   return (
-    <p className="font-mono text-2xs text-muted-foreground tabular-nums">
-      {facts.join(" · ")}
-    </p>
+    <div className={TRACE_ROW_GRID}>
+      <span aria-hidden="true" />
+      <p className="min-w-0 font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground tabular-nums">
+        {facts.join(" · ")}
+      </p>
+      <span aria-hidden="true" />
+    </div>
   );
-}
-
-function formatDuration(ms: number): string {
-  return ms < 1_000 ? `${formatCount(ms)}ms` : `${formatCount(ms / 1_000, 1)}s`;
 }

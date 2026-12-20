@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -91,7 +91,9 @@ function RunOutcomesRail({
     <aside
       aria-label="Run outcomes"
       data-testid="run-outcomes-rail"
-      className="grid min-w-0 gap-3 lg:sticky lg:top-28"
+      id="run-outcomes"
+      tabIndex={-1}
+      className="grid min-w-0 scroll-mt-40 grid-cols-1 gap-3 wrap-anywhere"
     >
       {isBrowserRepair ? (
         <BrowserRepairRunView
@@ -147,7 +149,7 @@ function RunOutcomesRail({
                       </RecordPillHost>
                     </span>
                     {purchase.orderId ? (
-                      <span className="shrink-0 truncate font-mono text-2xs text-muted-foreground">
+                      <span className="min-w-0 font-mono text-2xs wrap-anywhere text-muted-foreground">
                         #{purchase.orderId}
                       </span>
                     ) : null}
@@ -236,7 +238,7 @@ function RunOutcomesRail({
                               />
                             </RecordPillHost>
                           ) : (
-                            <span className="block truncate">
+                            <span className="block wrap-anywhere">
                               {targetName(target)}
                             </span>
                           )}
@@ -256,11 +258,11 @@ function RunOutcomesRail({
                         </Badge>
                       </div>
                       {target.warning ? (
-                        <p className="min-w-0 truncate text-2xs text-warning-ink">
+                        <p className="min-w-0 text-2xs wrap-anywhere text-warning-ink">
                           {target.warning}
                         </p>
                       ) : target.sourceLabel ? (
-                        <p className="min-w-0 truncate text-2xs text-muted-foreground">
+                        <p className="min-w-0 text-2xs wrap-anywhere text-muted-foreground">
                           {target.sourceLabel}
                         </p>
                       ) : null}
@@ -284,7 +286,7 @@ function RunOutcomesRail({
       {run.preparedOrders.length > 0 ? (
         <section
           aria-label="Prepared orders"
-          className="grid min-w-0 gap-1.5 overflow-hidden rounded-sheet border border-border bg-card p-3 text-xs"
+          className="grid min-w-0 grid-cols-1 gap-1.5 border-t border-border py-3 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-semibold text-foreground-strong">
@@ -310,16 +312,18 @@ function RunOutcomesRail({
       {/* Run summary & lineage card */}
       <section
         aria-label="Run context"
-        className="grid min-w-0 gap-1.5 overflow-hidden rounded-sheet border border-border bg-card p-3 text-xs"
+        className="grid min-w-0 grid-cols-1 gap-1.5 border-t border-border py-3 text-xs"
       >
         <h3 className="font-semibold text-foreground-strong">Run details</h3>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-muted-foreground">Purpose</dt>
-          <dd className="truncate font-mono text-foreground">{run.purpose}</dd>
+          <dd className="font-mono wrap-anywhere text-foreground">
+            {run.purpose}
+          </dd>
           {run.source.vendorName ? (
             <>
               <dt className="text-muted-foreground">Source</dt>
-              <dd className="truncate text-foreground">
+              <dd className="wrap-anywhere text-foreground">
                 {run.source.vendorName} · {run.source.kind}
               </dd>
             </>
@@ -327,7 +331,7 @@ function RunOutcomesRail({
           {run.vendorAccount ? (
             <>
               <dt className="text-muted-foreground">Account</dt>
-              <dd className="truncate text-foreground">
+              <dd className="wrap-anywhere text-foreground">
                 {run.vendorAccount.label}
               </dd>
             </>
@@ -335,13 +339,15 @@ function RunOutcomesRail({
           {run.actor.name ? (
             <>
               <dt className="text-muted-foreground">Member</dt>
-              <dd className="truncate text-foreground">{run.actor.name}</dd>
+              <dd className="wrap-anywhere text-foreground">
+                {run.actor.name}
+              </dd>
             </>
           ) : null}
           {run.coordinatorModel ? (
             <>
               <dt className="text-muted-foreground">Model</dt>
-              <dd className="truncate font-mono text-2xs text-foreground">
+              <dd className="font-mono text-2xs wrap-anywhere text-foreground">
                 {run.coordinatorModel}
               </dd>
             </>
@@ -402,15 +408,82 @@ function RunOutcomesRail({
   );
 }
 
-/**
- * Orchard Console — the default Run detail surface (`?lens=summary`) for every
- * Run purpose. Collapses 24 stacked slots into 4 cohesive zones:
- *   1. Sticky Run Deck (first-out annunciator + unified gauges + armed controls + `T` timeline)
- *   2. Trace & Primary Work (uistacks thinking-state trace + bottom-docked composer, or step ledger)
- *   3. Sticky Outcomes Rail (reversible repairs, targets, purchases, cross-highlighted with trace)
- *   4. Single Collapsed Machinery Disclosure (context bars, token accounting, passes, raw logs)
- */
-export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
+// Decide once per loaded run. A live reader keeps the same DOM order, focus
+// and trace position when the final report arrives.
+function RunReadingOrder({
+  active,
+  work,
+  outcomes,
+}: {
+  active: boolean;
+  work: ReactNode;
+  outcomes: ReactNode;
+}) {
+  const [workFirst] = useState(active);
+  return workFirst ? (
+    <>
+      {work}
+      {outcomes}
+    </>
+  ) : (
+    <>
+      {outcomes}
+      {work}
+    </>
+  );
+}
+
+function RunNavigation({
+  repair,
+  active,
+  hasAgent,
+  openMachinery,
+}: {
+  repair: boolean;
+  active: boolean;
+  hasAgent: boolean;
+  openMachinery: () => void;
+}) {
+  const sections: (readonly [string, string])[] = [
+    ["run-outcomes", repair ? "Investigation" : "Outcomes"],
+    [
+      hasAgent ? "run-trace" : "run-work",
+      hasAgent ? "Agent trace" : "Run activity",
+    ],
+    ...(!hasAgent || !active
+      ? [["run-changes", "Recorded changes"] as const]
+      : []),
+    ["run-machinery", "Machinery"],
+  ];
+  return (
+    <nav
+      aria-label="Run sections"
+      className="flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium text-link"
+    >
+      {sections.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          className="hover:underline"
+          onClick={() => {
+            if (id === "run-machinery") openMachinery();
+            const target = document.getElementById(id);
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: "start" });
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export const RunConsoleSummary: EntitySummaryComponent<"run"> = (props) => (
+  <RunConsole key={props.record.id} {...props} />
+);
+
+const RunConsole: EntitySummaryComponent<"run"> = ({
   record,
   onOpenFullRecord,
   fullRecordLinks,
@@ -429,7 +502,7 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
     return (
       <div className="grid gap-3 p-3 sm:p-4">
         <Skeleton className="h-20 w-full" />
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_21rem]">
+        <div className="grid grid-cols-1 gap-4">
           <Skeleton className="h-64 w-full" />
           <Skeleton className="h-48 w-full" />
         </div>
@@ -481,7 +554,10 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
         markers={data.waterfallMarkers}
         cursorMs={cursorMs}
         onSelectTime={setCursorMs}
-        onSelectMarker={(markerId) => setActiveMessageId(markerId)}
+        onSelectMarker={(markerId) => {
+          setTraceFilter("all");
+          setActiveMessageId(markerId);
+        }}
         onExecuteControl={(action) =>
           data.controlMutation.mutate({ runId: run.publicId, action })
         }
@@ -500,196 +576,213 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
         }}
       />
 
-      {/* Zones 2 & 3: Main Trace/Work + Sticky Outcomes Rail */}
-      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
-        {/* Zone 2: Trace & Primary Work */}
-        <div className="grid min-w-0 gap-4">
-          {isMemberSession ? <MemberSessionPanel code={record.id} /> : null}
+      <RunNavigation
+        repair={run.purpose === "purchase_repair"}
+        active={data.active}
+        hasAgent={data.hasAgent}
+        openMachinery={() => setMachineryOpen(true)}
+      />
+      <RunReadingOrder
+        key={run.publicId}
+        active={data.active}
+        work={
+          <div
+            id="run-work"
+            tabIndex={-1}
+            className="grid min-w-0 scroll-mt-40 grid-cols-1 gap-4"
+          >
+            {isMemberSession ? <MemberSessionPanel code={record.id} /> : null}
 
-          {isPhotoRun ? <PhotoImportRunView run={run} /> : null}
+            {isPhotoRun ? <PhotoImportRunView run={run} /> : null}
 
-          {isOwnedAiWork ? <RunEvaluations record={record} /> : null}
+            {isOwnedAiWork ? <RunEvaluations record={record} /> : null}
 
-          {data.stepRun ? (
-            <Stack gap="md">
-              <RunStepsDetail record={record} />
-              <RunDecisions record={record} />
-            </Stack>
-          ) : null}
+            {data.stepRun ? (
+              <Stack gap="md">
+                <RunStepsDetail record={record} />
+                <RunDecisions record={record} />
+              </Stack>
+            ) : null}
 
-          {data.hasAgent ? (
-            <section
-              aria-label="Agent trace"
-              className="grid min-w-0 gap-2.5 rounded-sheet border border-border bg-card p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Row gap="xs" align="center">
-                  <h2 className="text-sm font-semibold text-foreground-strong">
-                    Agent trace
-                  </h2>
-                  <Badge
-                    variant={
-                      data.active && data.agentSnapshot.phase === "live"
-                        ? "positive"
-                        : "secondary"
-                    }
-                    size="xs"
-                  >
-                    {data.active ? data.agentSnapshot.phase : "History"}
-                  </Badge>
-                </Row>
-                {messages.length > 0 ? (
-                  <Picker
-                    mode="segmented"
-                    label="Filter trace"
-                    options={TRACE_FILTER_OPTIONS}
-                    value={traceFilter}
-                    onValueChange={(next) => {
-                      if (
-                        next === "all" ||
-                        next === "thinking" ||
-                        next === "tools" ||
-                        next === "writes" ||
-                        next === "errors"
-                      ) {
-                        setTraceFilter(next);
+            {data.hasAgent ? (
+              <section
+                id="run-trace"
+                tabIndex={-1}
+                aria-label="Agent trace"
+                className="grid min-w-0 scroll-mt-40 grid-cols-1 gap-2.5 border-t border-border pt-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Row gap="xs" align="center">
+                    <h2 className="text-sm font-semibold text-foreground-strong">
+                      Agent trace
+                    </h2>
+                    <Badge
+                      variant={
+                        data.active && data.agentSnapshot.phase === "live"
+                          ? "positive"
+                          : "secondary"
                       }
-                    }}
+                      size="xs"
+                    >
+                      {data.active ? data.agentSnapshot.phase : "History"}
+                    </Badge>
+                  </Row>
+                  {messages.length > 0 ? (
+                    <Picker
+                      mode="segmented"
+                      label="Filter trace"
+                      options={TRACE_FILTER_OPTIONS}
+                      value={traceFilter}
+                      onValueChange={(next) => {
+                        if (
+                          next === "all" ||
+                          next === "thinking" ||
+                          next === "tools" ||
+                          next === "writes" ||
+                          next === "errors"
+                        ) {
+                          setTraceFilter(next);
+                        }
+                      }}
+                    />
+                  ) : null}
+                </div>
+
+                {data.agentSnapshot.phase === "absent" && data.active ? (
+                  <p className="text-xs text-muted-foreground">
+                    Waiting for the agent stream to connect.
+                    {!isPhotoRun ? (
+                      <a
+                        className="ml-1.5 text-link hover:underline"
+                        href="/api/import/agent/oauth/start"
+                      >
+                        Connect agent
+                      </a>
+                    ) : null}
+                  </p>
+                ) : null}
+
+                {data.agentSnapshot.error || data.history.error ? (
+                  <ActionFailureNotice
+                    title="Couldn't load the agent conversation"
+                    error={data.agentSnapshot.error ?? data.history.error!}
+                    onRetry={() => data.refreshConversation()}
                   />
                 ) : null}
-              </div>
 
-              {data.agentSnapshot.phase === "absent" && data.active ? (
-                <p className="text-xs text-muted-foreground">
-                  Waiting for the agent stream to connect.
-                  {!isPhotoRun ? (
-                    <a
-                      className="ml-1.5 text-link hover:underline"
-                      href="/api/import/agent/oauth/start"
-                    >
-                      Connect agent
-                    </a>
-                  ) : null}
-                </p>
-              ) : null}
-
-              {data.agentSnapshot.error || data.history.error ? (
-                <ActionFailureNotice
-                  title="Couldn't load the agent conversation"
-                  error={data.agentSnapshot.error ?? data.history.error!}
-                  onRetry={() => data.refreshConversation()}
+                <AgentTranscript
+                  tracing={data.tracing}
+                  runId={run.publicId}
+                  messages={messages}
+                  settlements={settlements}
+                  live={data.active && conversation?.status === "running"}
+                  retry={conversation?.retry}
+                  generating={Boolean(conversation?.generating)}
+                  staleHeartbeat={annunciator.staleHeartbeat}
+                  now={data.now}
+                  runStartedAtMs={Date.parse(run.startedAt)}
+                  onRevealAll={() => setTraceFilter("all")}
+                  hideHeader
+                  filter={traceFilter}
+                  highlightedEntityIds={highlightedEntityIds}
+                  activeMessageId={activeMessageId}
+                  onHoverEntityIds={setHighlightedEntityIds}
                 />
-              ) : null}
 
-              <AgentTranscript
-                tracing={conversation?.tracing}
-                runId={run.publicId}
-                messages={messages}
-                settlements={settlements}
-                live={data.active && conversation?.status === "running"}
-                retry={conversation?.retry}
-                generating={Boolean(conversation?.generating)}
-                staleHeartbeat={annunciator.staleHeartbeat}
-                now={data.now}
-                hideHeader
-                filter={traceFilter}
-                highlightedEntityIds={highlightedEntityIds}
-                activeMessageId={activeMessageId}
-                onHoverEntityIds={setHighlightedEntityIds}
-              />
-
-              {/* Bottom-docked steering composer */}
-              {canSendPrompt ? (
-                <form
-                  className="mt-1 flex items-center gap-2 border-t border-border pt-2.5"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const value = prompt.trim();
-                    if (!value) return;
-                    data.promptMutation.mutate(value, {
-                      onSuccess: () => setPrompt(""),
-                    });
-                  }}
-                >
-                  <label className="sr-only" htmlFor="run-console-composer">
-                    Steer live agent
-                  </label>
-                  <input
-                    id="run-console-composer"
-                    className="h-9 min-w-0 flex-1 rounded-control border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground"
-                    value={prompt}
-                    onChange={(event) => setPrompt(event.target.value)}
-                    placeholder="Steer the live agent with a concise instruction…"
-                    disabled={data.promptMutation.isPending}
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={!prompt.trim() || data.promptMutation.isPending}
+                {/* Bottom-docked steering composer */}
+                {canSendPrompt ? (
+                  <form
+                    className="mt-1 flex items-center gap-2 border-t border-border pt-2.5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const value = prompt.trim();
+                      if (!value) return;
+                      data.promptMutation.mutate(value, {
+                        onSuccess: () => setPrompt(""),
+                      });
+                    }}
                   >
-                    <SendIcon className="size-3.5" aria-hidden="true" />
-                    Send
-                  </Button>
-                </form>
-              ) : null}
+                    <label className="sr-only" htmlFor="run-console-composer">
+                      Steer live agent
+                    </label>
+                    <input
+                      id="run-console-composer"
+                      className="h-9 min-w-0 flex-1 rounded-control border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground"
+                      value={prompt}
+                      onChange={(event) => setPrompt(event.target.value)}
+                      placeholder="Steer the live agent with a concise instruction…"
+                      disabled={data.promptMutation.isPending}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!prompt.trim() || data.promptMutation.isPending}
+                    >
+                      <SendIcon className="size-3.5" aria-hidden="true" />
+                      Send
+                    </Button>
+                  </form>
+                ) : null}
 
-              {data.promptMutation.isError ? (
-                <ActionFailureNotice
-                  title="Couldn't send the instruction"
-                  error={data.promptMutation.error}
+                {data.promptMutation.isError ? (
+                  <ActionFailureNotice
+                    title="Couldn't send the instruction"
+                    error={data.promptMutation.error}
+                  />
+                ) : null}
+              </section>
+            ) : !data.stepRun && !isMemberSession ? (
+              <section
+                aria-label="Run results"
+                className="grid min-w-0 gap-3 rounded-sheet border border-border bg-card p-3"
+              >
+                <EntityReportSlot
+                  slot="run.results"
+                  id={record.id}
+                  status={record.status}
+                  nested
                 />
-              ) : null}
-            </section>
-          ) : !data.stepRun && !isMemberSession ? (
-            <section
-              aria-label="Run results"
-              className="grid min-w-0 gap-3 rounded-sheet border border-border bg-card p-3"
-            >
-              <EntityReportSlot
-                slot="run.results"
-                id={record.id}
-                status={record.status}
-                nested
-              />
-              <EntityReportSlot
-                slot="run.import-timeline"
-                id={record.id}
-                status={record.status}
-                nested
-              />
-            </section>
-          ) : null}
+                <EntityReportSlot
+                  slot="run.import-timeline"
+                  id={record.id}
+                  status={record.status}
+                  nested
+                />
+              </section>
+            ) : null}
 
-          {/* Audit changes feed for runs that wrote records */}
-          {!data.hasAgent || !data.active ? (
-            <section
-              aria-label="Recorded changes"
-              className="grid min-w-0 gap-2 rounded-sheet border border-border bg-card p-3"
-            >
-              <h3 className="text-xs font-semibold text-foreground-strong">
-                Recorded changes
-              </h3>
-              <RunActivity runId={record.id} />
-            </section>
-          ) : null}
-        </div>
-
-        {/* Zone 3: Sticky Outcomes Rail */}
-        <RunOutcomesRail
-          run={run}
-          browserState={conversation?.browserState}
-          onRefresh={data.refreshConversation}
-          highlightedEntityIds={highlightedEntityIds}
-          onHoverEntityIds={setHighlightedEntityIds}
-          onOpenFullRecord={onOpenFullRecord}
-        />
-      </div>
-
-      {/* Zone 4: Single Collapsed Machinery Disclosure */}
+            {/* Audit changes feed for runs that wrote records */}
+            {!data.hasAgent || !data.active ? (
+              <section
+                id="run-changes"
+                tabIndex={-1}
+                aria-label="Recorded changes"
+                className="grid min-w-0 scroll-mt-40 gap-2 border-t border-border py-3"
+              >
+                <h3 className="text-xs font-semibold text-foreground-strong">
+                  Recorded changes
+                </h3>
+                <RunActivity runId={record.id} />
+              </section>
+            ) : null}
+          </div>
+        }
+        outcomes={
+          <RunOutcomesRail
+            run={run}
+            browserState={conversation?.browserState}
+            onRefresh={data.refreshConversation}
+            highlightedEntityIds={highlightedEntityIds}
+            onHoverEntityIds={setHighlightedEntityIds}
+            onOpenFullRecord={onOpenFullRecord}
+          />
+        }
+      />
       <section
         id="run-machinery"
+        tabIndex={-1}
         aria-label="Run machinery"
-        className="rounded-sheet border border-border bg-card px-3 py-2"
+        className="scroll-mt-40 border-t border-border py-2"
       >
         <Disclosure
           trace

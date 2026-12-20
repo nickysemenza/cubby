@@ -86,14 +86,6 @@
 .ledger[data-ledger="facts"] > .ledger-row:first-child {
   border-top: 0;
 }
-/* A fact's record pill keeps one line and ends in an ellipsis; a narrow facts
-   track wrapped its name over two or three lines. The link owning the pill
-   names the record accessibly. */
-.ledger[data-ledger="facts"] [data-entity-pill] [data-record-pill-name] {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* Field explanations stay one hover or focus away; an open explanation, a
    touch screen, or keyboard focus keeps its button visible. */
@@ -176,8 +168,15 @@
   }
 }
 
+@container ledger (max-width: 20rem) {
+  .ledger[data-ledger="facts"][data-facts-layout="compact"] > .ledger-row {
+    grid-template-columns: minmax(4.5rem, 36%) minmax(0, 1fr) auto;
+    column-gap: var(--brand-space-2);
+  }
+}
+
 .ledger[data-ledger="facts"] > .ledger-row {
-  align-items: center;
+  align-items: start;
 }
 .ledger[data-ledger="facts"] > .ledger-row > [data-ledger-slot="primary"] {
   grid-column: 1;
@@ -190,7 +189,7 @@
   grid-column: 3;
   grid-row: 1;
   justify-self: end;
-  align-self: center;
+  align-self: start;
 }
 /* Regression: in the two-column reflow, an explanation confined to the value
  * track overflowed the viewport. It takes the whole row, as in compact facts. */

@@ -96,11 +96,11 @@
   text-wrap: pretty;
 }
 
-/* Dossier facts: a fixed 132px label column in 13px secondary ink beside
-   14px foreground values, on 36px rows with 8px of vertical padding. Every
-   row is its own grid, so labels align on one edge without the ledger's
-   subgrid, and a wide fact list pairs short facts two per row while prose
-   keeps the full width. */
+/* Dossier facts: a fixed 132px label column (narrowing below 24rem) in 13px
+   secondary ink beside 14px foreground values, on 36px rows with 8px of
+   vertical padding. Every row is its own grid, so labels align on one edge
+   without the ledger's subgrid, and a wide fact list (56rem+, matching
+   ledger.css) pairs short facts two per row while prose keeps the full width. */
 .record-workspace [data-record-facts] [data-slot="fact-label"] {
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
@@ -144,7 +144,17 @@
   > [data-ledger-slot="actions"] {
   align-self: start;
 }
-@container ledger (min-width: 40rem) {
+@container ledger (max-width: 24rem) {
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"]
+    > .ledger-row {
+    grid-template-columns: minmax(5rem, 6.5rem) minmax(0, 1fr) auto;
+    column-gap: var(--brand-space-2);
+  }
+}
+@container ledger (min-width: 56rem) {
   .record-workspace
     [data-record-facts]
     .ledger-container

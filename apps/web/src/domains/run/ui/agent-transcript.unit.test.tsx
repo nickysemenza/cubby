@@ -1,3 +1,4 @@
+import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { vi, it, expect } from "vite-plus/test";
@@ -347,3 +348,289 @@ it.each(["mcp__cubby__purchase_import", "import_extracted_order"])(
     expect(screen.queryByLabelText("Succeeded")).toBeNull();
   },
 );
+
+it("renders relative offsets, aligned durations, full entity refs without +N loss, and readable reasoning", () => {
+  const harness = createBrowserTestHarness();
+  try {
+    const runStart = Date.parse("2026-09-01T10:00:00.000Z");
+    const at = (seconds: number) =>
+      new Date(runStart + seconds * 1_000).toISOString();
+    const longReasoning =
+      "First line of detailed synthetic analysis explaining the receipt mismatch.\n" +
+      "Second paragraph confirming every synthetic shipment line item and total before updating records.\n" +
+      "Third paragraph detailing why no automatic booking was made until verification finishes.";
+
+    render(
+      <AgentTranscript
+        live={false}
+        runStartedAtMs={runStart}
+        settlements={[]}
+        messages={[
+          {
+            id: "sig-1",
+            role: "signal",
+            purpose: "signal",
+            display: at(4),
+            createdAt: at(4),
+            signal: {
+              type: "purchase-import.start",
+              attributes: { eventId: "evt-synthetic-1" },
+            },
+            parts: [],
+          },
+          {
+            id: "turn-1",
+            role: "assistant",
+            purpose: "coordinator",
+            display: at(11.2),
+            createdAt: at(11.2),
+            metadata: {
+              model: "synthetic-model",
+              usage: {
+                inputTokens: 1_200,
+                outputTokens: 450,
+                cacheReadTokens: 800,
+                cacheWriteTokens: 0,
+              },
+              costMicros: 25_000,
+              contextWindow: 100_000,
+            },
+            parts: [
+              {
+                type: "reasoning",
+                text: "Checking five linked synthetic records.",
+                startedAt: at(11.2),
+                durationMs: 1_800,
+              },
+              {
+                type: "reasoning",
+                text: longReasoning,
+                startedAt: at(14),
+                durationMs: 2_500,
+              },
+              {
+                type: "tool",
+                toolName: "codemode",
+                toolCallId: "c-refs",
+                input: { code: "inspect()" },
+                state: "output-available",
+                output: { ok: true },
+                startedAt: at(17),
+                durationMs: 3_400,
+                refs: [
+                  { entity: "purchase", id: "PUR-4K7M", label: "Order Alpha" },
+                  { entity: "purchase", id: "PUR-5K8N", label: "Order Beta" },
+                  { entity: "purchase", id: "PUR-6M9P", label: "Order Gamma" },
+                  { entity: "email", id: "EML-3B9R", label: "Receipt Delta" },
+                  {
+                    entity: "email",
+                    id: "EML-7C2Q",
+                    label: "Shipping Epsilon",
+                  },
+                ],
+              },
+            ],
+          },
+        ]}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByText("+4s")).toBeTruthy();
+    expect(screen.getByText("+11.2s")).toBeTruthy();
+    expect(screen.getByText("+17s")).toBeTruthy();
+    expect(screen.getByText("1.8s")).toBeTruthy();
+    expect(screen.getByText("3.4s")).toBeTruthy();
+    // Short reasoning is immediately readable inline.
+    expect(
+      screen.getByText("Checking five linked synthetic records."),
+    ).toBeTruthy();
+    // Long reasoning shows its lead line and expands to reveal full text.
+    const lead = screen.getByText(
+      "First line of detailed synthetic analysis explaining the receipt mismatch.",
+    );
+    fireEvent.click(lead);
+    expect(
+      screen.getByText(/Third paragraph detailing why no automatic booking/u),
+    ).toBeTruthy();
+    // All 5 refs render without dropping any behind +N.
+    expect(screen.getByText("Order Alpha")).toBeTruthy();
+    expect(screen.getByText("Order Beta")).toBeTruthy();
+    expect(screen.getByText("Order Gamma")).toBeTruthy();
+    expect(screen.getByText("Receipt Delta")).toBeTruthy();
+    expect(screen.getByText("Shipping Epsilon")).toBeTruthy();
+    expect(screen.queryByText("+2")).toBeNull();
+    // Turn metadata stays complete.
+    expect(screen.getByText(/synthetic-model/u)).toBeTruthy();
+    expect(screen.getByText(/40% cached/u)).toBeTruthy();
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("jumps from tool timing overview to hidden filtered events via onRevealAll and auto-expands grouped reads", () => {
+  const harness = createBrowserTestHarness();
+  try {
+    const runStart = Date.parse("2026-09-01T10:00:00.000Z");
+    const at = (seconds: number) =>
+      new Date(runStart + seconds * 1_000).toISOString();
+    const onRevealAll = vi.fn();
+    const messages: AgentConversationMessage[] = [
+      {
+        id: "m1",
+        role: "assistant" as const,
+        purpose: "coordinator",
+        display: at(5),
+        createdAt: at(5),
+        parts: [
+          {
+            type: "reasoning" as const,
+            text: "Planning synthetic checks.",
+            startedAt: at(5),
+            durationMs: 1_000,
+          },
+          {
+            type: "tool" as const,
+            toolName: "entity_read.get",
+            toolCallId: "read-1",
+            input: { entity: "purchase", id: "PUR-4K7M" },
+            state: "output-available" as const,
+            output: { id: "PUR-4K7M" },
+            startedAt: at(6),
+            durationMs: 300,
+          },
+          {
+            type: "tool" as const,
+            toolName: "entity_read.list",
+            toolCallId: "read-2",
+            input: { entity: "expense", purchaseId: "PUR-4K7M" },
+            state: "output-available" as const,
+            output: { items: [] },
+            startedAt: at(7),
+            durationMs: 400,
+          },
+          {
+            type: "tool" as const,
+            toolName: "browser_inspect_page",
+            toolCallId: "browse-1",
+            input: { page: 1 },
+            state: "output-available" as const,
+            output: { ok: true },
+            startedAt: at(10),
+            durationMs: 12_000,
+          },
+        ],
+      },
+    ];
+
+    const { rerender } = render(
+      <AgentTranscript
+        live={false}
+        runStartedAtMs={runStart}
+        filter="thinking"
+        onRevealAll={onRevealAll}
+        settlements={[]}
+        messages={messages}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    // Console mode (not contained) shows the Tool time overview above the trace.
+    expect(screen.getByTestId("agent-tool-timeline")).toBeTruthy();
+
+    // Clicking Longest call while filtered to Thinking requests filter reveal.
+    fireEvent.click(
+      screen.getByRole("button", { name: /Longest call · 12\.0s/u }),
+    );
+    expect(onRevealAll).toHaveBeenCalledTimes(1);
+
+    // Once the host switches filter to "all", AgentTranscript completes the jump.
+    rerender(
+      <AgentTranscript
+        live={false}
+        runStartedAtMs={runStart}
+        filter="all"
+        onRevealAll={onRevealAll}
+        settlements={[]}
+        messages={messages}
+      />,
+    );
+    const browserRow = document.getElementById("trace-tool-browse-1");
+    expect(browserRow?.getAttribute("data-jumped")).toBe("true");
+    expect(document.activeElement).toBe(browserRow);
+
+    // Jumping to read-2 (inside collapsed "Read 2 records" group) expands the group.
+    expect(document.getElementById("trace-tool-read-2")).toBeNull();
+    const readTwoBar = screen.getByRole("button", {
+      name: /Listed.*at \+7s.*400ms/u,
+    });
+    fireEvent.click(readTwoBar);
+    const readTwoRow = document.getElementById("trace-tool-read-2");
+    expect(readTwoRow).not.toBeNull();
+    expect(readTwoRow?.getAttribute("data-jumped")).toBe("true");
+    expect(document.activeElement).toBe(readTwoRow);
+    fireEvent.click(screen.getByText("Read 2 records"));
+    fireEvent.click(readTwoBar);
+    expect(document.activeElement?.id).toBe("trace-tool-read-2");
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("keeps expanded grouped reads open across live streaming additions and completion", () => {
+  const harness = createBrowserTestHarness();
+  try {
+    const runStart = Date.parse("2026-09-01T10:00:00.000Z");
+    const at = (seconds: number) =>
+      new Date(runStart + seconds * 1_000).toISOString();
+
+    const makeMessages = (count: number) => [
+      {
+        id: "m-live",
+        role: "assistant" as const,
+        purpose: "coordinator",
+        display: at(2),
+        createdAt: at(2),
+        parts: Array.from({ length: count }, (_, idx) => ({
+          type: "tool" as const,
+          toolName: "entity_read.get",
+          toolCallId: `r-${idx + 1}`,
+          input: { entity: "purchase", label: `item-${idx + 1}` },
+          state: "output-available" as const,
+          output: { ok: true },
+          startedAt: at(2 + idx),
+          durationMs: 100,
+        })),
+      },
+    ];
+
+    const { rerender } = render(
+      <AgentTranscript
+        live
+        runStartedAtMs={runStart}
+        now={runStart + 5_000}
+        settlements={[]}
+        messages={makeMessages(2)}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.click(screen.getByText("Read 2 records"));
+    expect(document.getElementById("trace-tool-r-1")).not.toBeNull();
+
+    // A 3rd read streams in and then the run completes: the group stays open.
+    rerender(
+      <AgentTranscript
+        live={false}
+        runStartedAtMs={runStart}
+        now={runStart + 6_000}
+        settlements={[]}
+        messages={makeMessages(3)}
+      />,
+    );
+    expect(screen.getByText("Read 3 records")).toBeTruthy();
+    expect(document.getElementById("trace-tool-r-3")).not.toBeNull();
+  } finally {
+    harness.dispose();
+  }
+});

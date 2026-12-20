@@ -30,6 +30,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { RepairOrderReview } from "./repair-order-review";
+
 const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   link_expense_product: "Link Product",
   attach_product_cover: "Cover photo",
@@ -300,6 +302,8 @@ function ChangeRowItem({
 
   return (
     <div
+      id={`repair-change-${action.id}`}
+      tabIndex={-1}
       data-highlighted={highlighted ? "true" : undefined}
       onMouseEnter={
         onHoverEntityIds && entityIds.size > 0
@@ -431,7 +435,8 @@ function EvidenceDrawer({
   browserState,
   stagedEntries,
   findings,
-  defaultOpen,
+  open,
+  onOpenChange,
   canImportBoundOrder,
   importingFindingId,
   onImportMissingOrder,
@@ -445,7 +450,8 @@ function EvidenceDrawer({
   findings: NonNullable<
     BrowserLiveState["latestProposal"]
   >["proposal"]["findings"];
-  defaultOpen: boolean;
+  open: boolean;
+  onOpenChange: (value: boolean) => void;
   canImportBoundOrder: boolean;
   importingFindingId: string | null;
   onImportMissingOrder: (
@@ -459,7 +465,8 @@ function EvidenceDrawer({
     <Panel tone="default">
       <Disclosure
         summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"}${screenshots.length > 0 ? ` · ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}` : ""} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
-        defaultOpen={defaultOpen}
+        open={open}
+        onOpenChange={onOpenChange}
       >
         <Stack gap="sm" className="pt-2">
           {browserState.browserCommands?.map((command) => (
@@ -567,7 +574,12 @@ function EvidenceDrawer({
           {findings.length > 0 ? (
             <div className="divide-y divide-border rounded-md border border-border">
               {findings.map((finding) => (
-                <div key={finding.id} className="px-2.5 py-2 text-xs">
+                <div
+                  key={finding.id}
+                  id={`repair-finding-${finding.id}`}
+                  tabIndex={-1}
+                  className="px-2.5 py-2 text-xs wrap-anywhere"
+                >
                   <Row gap="xs" align="center" wrap>
                     <Badge
                       variant={
@@ -580,12 +592,22 @@ function EvidenceDrawer({
                       {finding.severity}
                     </Badge>
                     <span className="font-medium text-foreground">
-                      {finding.title}
+                      <ShortcodeProse>{finding.title}</ShortcodeProse>
                     </span>
                   </Row>
                   <div className="mt-0.5 wrap-anywhere text-muted-foreground">
                     <ShortcodeProse>{finding.detail}</ShortcodeProse>
                   </div>
+                  {finding.sourceUrl ? (
+                    <a
+                      href={finding.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-link hover:underline"
+                    >
+                      {finding.sourceUrl}
+                    </a>
+                  ) : null}
                   {finding.evidenceQuote ? (
                     <div className="mt-1 border-l-2 border-border pl-2 text-2xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
                       {finding.evidenceQuote}
@@ -754,7 +776,9 @@ function RunHeaderSummary({
         </Row>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate">{summaryText}</span>
+        <div className="min-w-0 wrap-anywhere text-foreground">
+          <ShortcodeProse>{summaryText}</ShortcodeProse>
+        </div>
         <span className="max-w-full tabular-nums">
           {headerStats.join(" · ")}
         </span>
@@ -1103,6 +1127,7 @@ export function BrowserRepairRunView({
   const queryClient = useQueryClient();
   const { status: chromeStatus } = useChromeBridgeStatus();
   const [submitting, setSubmitting] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState<boolean>();
   const [undoingKey, setUndoingKey] = useState<string | null>(null);
   const [importingFindingId, setImportingFindingId] = useState<string | null>(
     null,
@@ -1334,7 +1359,7 @@ export function BrowserRepairRunView({
   return (
     <Stack gap="sm">
       {/* Compact single-surface header + summary + changes */}
-      <div className="overflow-hidden rounded-md border border-border bg-card">
+      <div className="min-w-0 border-y border-border bg-card wrap-anywhere">
         <RunHeaderSummary
           badge={model.badge}
           browserState={browserState}
@@ -1378,6 +1403,30 @@ export function BrowserRepairRunView({
             fresh check before they can be applied.
           </p>
         ) : null}
+        <RepairOrderReview
+          state={browserState}
+          showFinding={(id) => {
+            setEvidenceOpen(true);
+            requestAnimationFrame(() => {
+              const target = document.getElementById(`repair-finding-${id}`);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "center" });
+            });
+          }}
+          actionStatus={(action) => {
+            const status =
+              localOutcomesOverride.get(action.id) ??
+              model.outcomeByActionId.get(action.id)?.status;
+            return [
+              ACTION_KIND_LABELS[action.kind],
+              status ??
+                (model.pendingReviewSet.has(action.id) &&
+                proposal?.status === "proposed"
+                  ? "Needs review"
+                  : "Suggested"),
+            ].join(" · ");
+          }}
+        />
         {model.actions.length > 0 ? (
           <div className="divide-y divide-border">
             {model.actions.map((action) => {
@@ -1440,7 +1489,8 @@ export function BrowserRepairRunView({
           browserState={browserState}
           stagedEntries={model.stagedEntries}
           findings={model.findings}
-          defaultOpen={model.defaultOpenEvidence}
+          open={evidenceOpen ?? model.defaultOpenEvidence}
+          onOpenChange={setEvidenceOpen}
           canImportBoundOrder={canImportBoundOrder}
           importingFindingId={importingFindingId}
           onImportMissingOrder={(id, url, orderId) =>
