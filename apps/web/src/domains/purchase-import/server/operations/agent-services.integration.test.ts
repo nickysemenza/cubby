@@ -6261,6 +6261,33 @@ describe("non-agent host service authority", () => {
         images,
       });
     }
+    const initial = () =>
+      loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+        undefined,
+        { includeInitialPage: true },
+      );
+    expect(await initial()).toMatchObject({ receipts: [{ ...input, images }] });
+    expect(
+      await loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+      ),
+    ).not.toHaveProperty("receipts");
+    const failed = await loadPurchaseRepairMcpContext(
+      (name, args, signal) =>
+        args.action === "repair_receipt"
+          ? Promise.resolve({ content: [], isError: true })
+          : invoke(name, args, signal),
+      owned.id,
+      async () => generation,
+      undefined,
+      { includeInitialPage: true },
+    );
+    expect(failed).not.toHaveProperty("receipts");
     const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
     try {
       const result = await runRepairScript(
@@ -6279,6 +6306,48 @@ describe("non-agent host service authority", () => {
     }
   });
 
+  it("preloads only small receipt sets and abandons a stalled read without blocking the investigation", async () => {
+    const { owned, generation, invoke, db, order, party, vendor } =
+      await receiptFixture();
+    const reads: AbortSignal[] = [];
+    const initial = (signal?: AbortSignal) =>
+      loadPurchaseRepairMcpContext(
+        (name, args, scope) => {
+          if (args.action !== "repair_receipt")
+            return invoke(name, args, scope);
+          reads.push(scope!);
+          return new Promise<never>(() => {});
+        },
+        owned.id,
+        async () => generation,
+        signal,
+        { includeInitialPage: true },
+      );
+    expect(await initial()).not.toHaveProperty("receipts");
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.aborted).toBe(true);
+    for (let i = 0; i < 4; i++) {
+      const mail = await linkedSources(
+        party.id,
+        order.id,
+        vendor.id,
+        "extra" + i,
+      );
+      await db
+        .update(emailTable)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(emailTable.id, mail.emailId));
+    }
+    const large = await initial();
+    expect(
+      large.vendorAccount?.purchases[0]?.emails.filter(
+        (e) => e.receiptAvailable,
+      ),
+    ).toHaveLength(5);
+    expect(large).not.toHaveProperty("receipts");
+    expect(reads).toHaveLength(1);
+  });
+
   it("keeps payment evidence in the middle of a long Code Mode result", async () => {
     const lines = "Sample paper · quantity 1 · included\n".repeat(320);
     const body =
@@ -6288,6 +6357,15 @@ describe("non-agent host service authority", () => {
       body,
       '<img src="https://img.example.test/paper.jpg" alt="Two sheets, marine blue">',
     );
+    expect(
+      await loadPurchaseRepairMcpContext(
+        invoke,
+        owned.id,
+        async () => generation,
+        undefined,
+        { includeInitialPage: true },
+      ),
+    ).not.toHaveProperty("receipts");
     const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
     try {
       const result = await runRepairScript(

@@ -2,6 +2,7 @@ import {
   type AgentImportRunPurpose,
   EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import {
@@ -14,6 +15,7 @@ import {
   REPAIR_CONTEXT_MAX_BYTES,
   purchaseRepairContextMcpResult,
   repairContextRequest,
+  repairReceiptResult,
 } from "@cubby/schemas/purchase-agent-services";
 import {
   commitPurchaseImportInput,
@@ -205,6 +207,8 @@ export async function loadPurchaseRepairMcpContext(
   selection: z.input<typeof repairContextRequest> = {},
   inspection?: { api: ToolExecutionApi; context: Context },
 ) {
+  const dispatch = await generation();
+  const current = async () => dispatch;
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
     await stampGeneration(
@@ -212,7 +216,7 @@ export async function loadPurchaseRepairMcpContext(
         action: PURCHASE_REPAIR_CONTEXT_ACTION,
         input: repairContextRequest.parse(selection),
       },
-      generation,
+      current,
       runId,
     ),
     signal,
@@ -230,7 +234,79 @@ export async function loadPurchaseRepairMcpContext(
       result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
     );
   }
-  return purchaseRepairContextMcpResult.parse(result.structuredContent);
+  const data = purchaseRepairContextMcpResult.parse(result.structuredContent);
+  // Only seed a complete, single-order initial inspection. Larger investigations
+  // select their own receipts through Code Mode. Never expand the MCP response.
+  if (
+    !selection.includeInitialPage ||
+    data.initialPage ||
+    data.nextSelection ||
+    data.nextEvidence ||
+    data.targetKind === "product"
+  )
+    return data;
+  const order =
+    data.purchase ??
+    (data.vendorAccount?.totalPurchases === 1
+      ? data.vendorAccount.purchases[0]
+      : undefined);
+  if (!order) return data;
+  const emails = order.emails.filter((e) => e.receiptAvailable);
+  if (!emails.length || emails.length > 4) return data;
+
+  // A speculative read must not inherit the full tool deadline. Some transports
+  // finish after cancellation, so also bound the wait for the entire batch.
+  const timeout = AbortSignal.timeout(2000);
+  const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  scope.throwIfAborted();
+  const stopped = new Promise<undefined>((resolve) => {
+    scope.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  const read = async (email: (typeof emails)[number]) => {
+    const input = {
+      purchaseShortcode: order.shortcode,
+      emailShortcode: email.shortcode,
+    };
+    const args = await stampGeneration(
+      { action: PURCHASE_REPAIR_RECEIPT_ACTION, input },
+      current,
+      runId,
+    );
+    const receipt = await invoke(PURCHASE_REPAIR_READ_TOOL, args, scope);
+    if (receipt.isError) return;
+    const parsed = repairReceiptResult.safeParse(receipt.structuredContent);
+    if (
+      parsed.success &&
+      parsed.data.purchaseShortcode === input.purchaseShortcode &&
+      parsed.data.emailShortcode === input.emailShortcode &&
+      !parsed.data.truncated &&
+      !parsed.data.continuation
+    )
+      return parsed.data;
+  };
+  const receipts = [];
+  for (let i = 0; i < emails.length; i += 2) {
+    const batch = await Promise.race([
+      stopped,
+      Promise.allSettled(emails.slice(i, i + 2).map(read)),
+    ]);
+    signal?.throwIfAborted();
+    if (!batch || timeout.aborted) return data;
+    for (const entry of batch) {
+      if (entry.status !== "fulfilled" || !entry.value) return data;
+      receipts.push(entry.value);
+    }
+    if (
+      new TextEncoder().encode(JSON.stringify(receipts)).byteLength >
+      16 * 1024
+    )
+      return data;
+  }
+  const initial = { ...data, receipts };
+  return new TextEncoder().encode(JSON.stringify(initial)).byteLength <=
+    REPAIR_CONTEXT_MAX_BYTES
+    ? initial
+    : data;
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
 export async function settleMailAttemptLimit(input: {

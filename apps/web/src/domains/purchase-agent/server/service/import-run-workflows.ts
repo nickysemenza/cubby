@@ -73,6 +73,8 @@ citations. Cubby applies the member’s policy.
    Compare linked payments, mail subjects, Shop orders, shipment scans and
    every line item before fetching more. Check each linked Product’s gaps,
    including explicit links and parcel contents without an expense.
+   savedEvidence.receipts contains complete receipt reads when present. Use them
+   directly and skip repeat reads unless the evidence changes.
    For refresh_all, read every linked receipt with receiptAvailable=true
    in scope, regardless of subject. Report any you couldn't read.
    Otherwise check relevant available receipts before browsing for missing facts.
