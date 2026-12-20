@@ -1487,7 +1487,7 @@ describe("browser evidence acquisition", () => {
 
     // A verified claim cools down only that parcel. A pending-only poll
     // cannot discover the next eligible one, even on the same carrier.
-    const nextNumber = "BB123456789US";
+    const nextNumber = "BB123456789CA";
     await parcelFixture(db, buy, carrier, "USPS")([nextNumber], false);
     const poll = (pendingOnly: boolean) =>
       handleBrowserEvidence(

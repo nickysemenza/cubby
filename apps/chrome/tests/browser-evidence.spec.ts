@@ -700,6 +700,7 @@ for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
   ["usps", "9400000000000000000000"],
   ["usps", "AA123456789US"],
+  ["usps", "BB123456789CA"],
   ["fedex", "999000000001"],
 ] as const) {
   test(`collects only matching ${carrier} tracking evidence for ${trackingNumber}`, async () => {

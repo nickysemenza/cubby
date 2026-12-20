@@ -6,6 +6,27 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 describe("fixed browser evidence URLs", () => {
+  it("accepts an inbound postal ID only on the selected carrier", () => {
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "usps",
+      trackingNumber: "AA123456789CA",
+    } as const;
+    expect(browserEvidenceDestination(target)?.origin).toBe(
+      "https://tools.usps.com",
+    );
+    for (const carrier of ["ups", "fedex"] as const)
+      expect(browserEvidenceDestination({ ...target, carrier })).toBeNull();
+    for (const trackingNumber of [
+      "AA12345678CA",
+      "AA1234567891A",
+      "AA123456789CA#",
+    ])
+      expect(
+        browserEvidenceDestination({ ...target, trackingNumber }),
+      ).toBeNull();
+  });
+
   it.each([
     [
       "ups",

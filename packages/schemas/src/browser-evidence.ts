@@ -541,7 +541,9 @@ function canonicalParcelDestination(
         ? new URL(`${base}/track?tracknum=${number}`)
         : null;
     case "usps":
-      return /^(?:9\d{19,21}|[A-Z]{2}\d{9}US)$/u.test(number)
+      // The suffix identifies the issuer. An inbound parcel can have
+      // another country's suffix even when this carrier handles delivery.
+      return /^(?:9\d{19,21}|[A-Z]{2}\d{9}[A-Z]{2})$/u.test(number)
         ? new URL(`${base}/go/TrackConfirmAction?tLabels=${number}`)
         : null;
     case "fedex":
