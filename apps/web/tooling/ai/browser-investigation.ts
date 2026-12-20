@@ -310,12 +310,8 @@ export async function investigateFixture(
         fetch: async (request) => {
           const path = new URL(request.url).pathname;
           if (!replay) {
-            if (gatewayTurns.length >= scope.maxTurns || !creditFunding)
-              throw new Error(
-                "Replay requires the selected provider’s included credit route",
-              );
             const [
-              { CF_ACCOUNT_ID },
+              { CF_ACCOUNT_ID, testAiGatewayEnvironment },
               { localSecret },
               { default: gateway, isEvaluationFundingRefused },
             ] = await Promise.all([
@@ -325,16 +321,21 @@ export async function investigateFixture(
             ]);
             const token = localSecret(["AI_GATEWAY_API_KEY"]);
             if (!token) throw new Error("Missing local gateway credential");
+            // Reserve synchronously after imports so concurrent calls share the limit.
+            if (gatewayTurns.length >= scope.maxTurns || !creditFunding)
+              throw new Error(
+                "Replay requires the selected provider’s included credit route",
+              );
             const turn = { status: 0, funding: creditFunding };
             gatewayTurns.push(turn);
             const response = await gateway.fetch(request, {
               ACCOUNT_ID: CF_ACCOUNT_ID,
               GATEWAY_TOKEN: token,
-              GATEWAY_ENVIRONMENT: "development",
+              GATEWAY_ENVIRONMENT: testAiGatewayEnvironment(process.env.CI),
               CREDIT_ONLY_ROUTE: route,
             });
             if (await isEvaluationFundingRefused(response)) {
-              gatewayTurns.pop();
+              gatewayTurns.splice(gatewayTurns.indexOf(turn), 1);
               throw new Error(
                 "Replay requires the selected provider’s included credit route",
               );

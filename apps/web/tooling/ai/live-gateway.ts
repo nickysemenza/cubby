@@ -328,6 +328,10 @@ function forward(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // `/openai/responses`, `/anthropic/v1/messages`, `/workers-ai/...`
+    const route = url.pathname.split("/")[1] ?? "unknown";
+    const refused = precheckFunding(env, request, url, route);
+    if (refused) return refused;
     // Pricing reads keep their official origin and never count as inference.
     if (isModelPricingRead(request))
       return env.PRICING_CATALOG
@@ -342,10 +346,7 @@ export default {
       usage = {};
       return new Response(null, { status: 204 });
     }
-    // `/openai/responses`, `/anthropic/v1/messages`, `/workers-ai/...`
-    const route = url.pathname.split("/")[1] ?? "unknown";
-    const refused = precheckFunding(env, request, url, route);
-    if (refused) return refused;
+
     let body =
       request.method === "GET" || request.method === "HEAD"
         ? undefined

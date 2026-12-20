@@ -290,6 +290,14 @@ it.each([
     const otherFunding =
       funding === "subscriber_credit" ? "google_credit" : "subscriber_credit";
     const rejected = [
+      await liveGateway.fetch(
+        makeRequest({ url: "https://gateway.example/reset" }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ url: "https://gateway.example/usage" }),
+        creditEnv,
+      ),
       await liveGateway.fetch(makeRequest(), {
         ...creditEnv,
         CREDIT_ONLY_ROUTE: "openai",
