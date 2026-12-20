@@ -2323,6 +2323,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
         .map((name, i) => {
           const src = "https://cdn.shop.example/photos/" + i + ".png";
           return (
+            (i === names.length - 1 ? "<div>" : "") +
             "<article><h2>Order #" +
             (71000 + i) +
             "</h2>" +
@@ -2338,7 +2339,11 @@ test("repair keeps linked gallery labels past the preview without staging the wh
               ? 'srcset="' + src + " 2x"
               : 'src="/pixel.svg" data-src="' + src) +
             '"></a>' +
-            (i === 1 ? "Model #AB-123-WHITE" + extra("Saucer") : "") +
+            (i === 1
+              ? "<article>Model #AB-71001-WHITE" +
+                extra("Saucer") +
+                "</article>"
+              : "") +
             (i === 2 || i === 3 ? extra("Refill") : "") +
             (i === 4 || i === 6
               ? '<img width="69" height="69" alt="" src="https://cdn.shop.example/photos/size.png">'
@@ -2346,7 +2351,10 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             (i === 4
               ? '<img width="18" height="18" alt="" src="https://cdn.shop.example/photos/tiny.png">'
               : "") +
-            "</article>"
+            "</article>" +
+            (i === names.length - 1
+              ? '<section><a href="/listing/other">Other items</a><img width="240" height="240" alt="Unrelated" src="https://cdn.shop.example/photos/unrelated.png"></section></div>'
+              : "")
           );
         })
         .join("")}</main>`,
@@ -2413,7 +2421,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     }
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
     expect(images.map((image) => image.alt).sort()).toEqual(
-      [...names, "Saucer", "Refill", ""].sort(),
+      [...names, "Saucer", "Refill", "Unrelated", ""].sort(),
     );
     expect(
       images.filter((image) => image.stagedMediaKey).length,

@@ -3223,6 +3223,19 @@ export function compactPageBundle(limits: {
     return text;
   };
 
+  const printedTokens = (text: string) =>
+    text.match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu);
+
+  // Order cards can contain product articles. Stop only when a separate
+  // article supplies the number for an unrelated photo or link.
+  const borrowsOrderId = (row: Element, source: Element, id: string) =>
+    [...row.querySelectorAll("article")].some(
+      (article) =>
+        !article.contains(source) &&
+        printedTokens(visibleRowText(article).toUpperCase())?.includes(
+          id.toUpperCase(),
+        ),
+    );
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
@@ -3296,6 +3309,7 @@ export function compactPageBundle(limits: {
           break;
         }
         const orderId = ids[0]!;
+        if (borrowsOrderId(row, anchor, orderId)) break;
         if (
           sibling &&
           (!labeled.length || url.searchParams.get("orderId") !== orderId)
@@ -3365,7 +3379,13 @@ export function compactPageBundle(limits: {
         }
         if (!ids.size) continue;
         const row = ids.size === 1 ? byId.get([...ids][0]!) : undefined;
-        return row?.conflictingDetail ? undefined : row;
+        if (
+          !row ||
+          row.conflictingDetail ||
+          borrowsOrderId(parent, image, row.orderId)
+        )
+          return undefined;
+        return row;
       }
       return undefined;
     };
@@ -3422,9 +3442,7 @@ export function compactPageBundle(limits: {
       }
     if (!ids.size) return [];
     const text = document.body ? walkText(document.body) : "";
-    const printed = new Set(
-      text.match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu),
-    );
+    const printed = new Set(printedTokens(text));
     return [...ids]
       .slice(0, 5)
       .map((value) => ({ value, shown: printed.has(value) }));

@@ -1374,6 +1374,7 @@ export async function inspectUrlInBackground<
             ? {
                 archive: {
                   ...keepArchive(archiveFile.blob, grantAllowsRead),
+                  scale: archiveFile.scale,
                   images: archiveFile.images,
                 },
               }

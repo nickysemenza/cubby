@@ -88,7 +88,14 @@ export async function settleImages(
       )
         loaded++;
     }
-    return { total: document.images.length, loaded, placeholders };
+    return {
+      total: document.images.length,
+      loaded,
+      placeholders,
+      ...((mode === "reveal" || mode === "retry") && {
+        scale: window.devicePixelRatio,
+      }),
+    };
   };
   // Offline archives have no page scripts or timers to drive lazy loading.
   if (mode === "inspect") return measure();
@@ -293,7 +300,9 @@ export async function savePageArchive(
     if (status?.documentId !== documentId || !status.result) return null;
     try {
       const blob = await readArchive(tabId);
-      return blob ? { blob, images: status.result } : null;
+      if (!blob) return null;
+      const { scale, ...images } = status.result;
+      return { blob, images, scale };
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "NotFoundError"))
         throw error;
