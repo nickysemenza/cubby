@@ -815,69 +815,27 @@ package struct WhyThisValueView: View {
         if rows.isEmpty {
             Text(block.empty).font(.caption).foregroundStyle(.secondary)
         } else {
-            let stacked = typeSize.isAccessibilitySize
-            let columns =
-                stacked
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-            let rank: CGFloat = 20
-            let status: CGFloat = 84
-            let amount: CGFloat = 86
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if header && !stacked {
-                    columns {
-                        Text("#").accessibilityLabel("Priority").frame(width: rank, alignment: .leading)
-                        Text("Source").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Status").frame(width: status, alignment: .leading)
-                        Text("Value").frame(width: amount, alignment: .trailing)
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                }
+                if header { FieldLedgerRow() }
                 ForEach(SourceStack.levels(chain: block, steps: steps)) { level in
                     let row = rows[level.index]
                     let step = steps?.first { $0.rowIndex == level.index }
                     Divider()
-                    columns {
-                        Text(String(offset + level.index + 1)).monospacedDigit().foregroundStyle(.secondary)
-                            .frame(width: stacked ? nil : rank, alignment: .leading)
-                        ledgerTitle(row).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(
-                            level.status == .overridden
-                                ? level.status.label
-                                : block.rows[level.index].state?.label ?? level.status.label
-                        )
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(
-                            level.status == .deciding ? CubbyTokens.positive : CubbyTokens.graphiteSecondary
-                        )
-                        .frame(width: stacked ? nil : status, alignment: .leading)
-                        Text(row.trailing ?? "—").monospacedDigit().multilineTextAlignment(
-                            stacked ? .leading : .trailing
-                        )
-                        .fontWeight(level.status == .deciding ? .semibold : .regular)
-                        .frame(width: stacked ? nil : amount, alignment: .trailing)
-                    }
-                    .accessibilityElement(children: .contain)
+                    FieldLedgerRow(
+                        rank: offset + level.index + 1, title: row.title,
+                        reference: row.entity.flatMap { entity in
+                            row.recordID.map { RecordReference(entity: entity, id: $0, title: row.title) }
+                        },
+                        status: level.status == .overridden
+                            ? level.status.label : block.rows[level.index].state?.label ?? level.status.label,
+                        value: row.trailing ?? "—", used: level.status == .deciding)
                     ledgerFacts(row, step: step)
-                        .padding(.leading, stacked ? 0 : rank + CubbyTokens.Space.sm)
+                        .padding(.leading, typeSize.isAccessibilitySize ? 0 : FieldLedgerRow.indent)
                 }
             }
-            .font(.callout)
-            .fixedSize(horizontal: false, vertical: true)
         }
         if let footer = block.footer {
             Text(footer).font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func ledgerTitle(_ row: ReportPresentation.RecordRow) -> some View {
-        if let entity = row.entity, let id = row.recordID {
-            RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: row.title))
-        } else {
-            Text(row.title).fontWeight(.medium)
         }
     }
 

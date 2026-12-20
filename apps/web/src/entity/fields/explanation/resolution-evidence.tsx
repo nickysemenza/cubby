@@ -767,7 +767,9 @@ function LedgerRowView({
     (primaryStep ? "Context" : null);
   const isUsed = status === "used";
   const isBlocked = status === "blocked";
-  const isNextOnReset = !isUsed && isMatchingRef(row, nextSource);
+  // A vendor can appear at multiple priorities with different eligibility.
+  const isNextOnReset =
+    status === "overridden" && isMatchingRef(row, nextSource);
   const isPreviewTarget = isNextOnReset && previewingReset;
   const observations = steps.flatMap((step) => step.observed);
   const matchingObservation =

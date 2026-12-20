@@ -394,7 +394,7 @@ export async function evidenceBlock(
         effect:
           rowIndex === winner
             ? ("used" as const)
-            : !step.assigned
+            : !step.assigned || step.unavailableReason
               ? ("fallback" as const)
               : winner >= 0 && rowIndex > winner
                 ? ("overridden" as const)

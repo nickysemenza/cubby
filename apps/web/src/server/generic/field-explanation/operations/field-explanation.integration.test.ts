@@ -150,6 +150,14 @@ describe("derived field explanations against canonical records", () => {
         title: "Matching expense overrides",
         state: { kind: "skipped", label: "No eligible matching override" },
       });
+      const evidence = explanation.resolutionEvidence;
+      const excluded = evidence?.chain.rows.findIndex(
+        (row) =>
+          row.id === (contextWins ? f.category.shortcode : f.vendor.shortcode),
+      );
+      expect(
+        evidence?.steps?.find((step) => step.rowIndex === excluded)?.effect,
+      ).toBe("fallback");
       expect(fieldValueOf(explanation.envelope)).toBe(
         contextWins ? f.contextual.shortcode : f.mapped.shortcode,
       );
