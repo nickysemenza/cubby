@@ -5230,24 +5230,58 @@ describe("non-agent host service authority", () => {
       ].sort((a, b) => a.purchaseShortcode.localeCompare(b.purchaseShortcode)),
     );
 
-    // Focused non-reconciliation investigations return unassigned bookings only
-    // on the first unfiltered read when a selected complete order observation
-    // has a unique printed date and positive total matching the lead within ±7d.
+    // Focused non-reconciliation investigations return current-dispatch
+    // unassigned leads on the first unfiltered read and when orderNumbers
+    // matches the complete focusOrderIds set (without unrelated observations).
     const hiddenLead = {
       purchaseShortcode: hidden.shortcode,
       purchaseDate: "2026-10-01",
       expenseUsd: 22,
     };
+    const focusedUnassigned = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "80001",
+    });
+    await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "80003",
+    });
+    const unrelatedUnassigned = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "80004",
+    });
+    const focusedMatch = {
+      orderId: "80001",
+      purchaseShortcode: focusedUnassigned.shortcode,
+    };
+    const unrelatedMatch = {
+      orderId: "80004",
+      purchaseShortcode: unrelatedUnassigned.shortcode,
+    };
+    // Keep 80001 unassigned and leave a second account row after the cursor.
+    for (const orderId of ["80002", "80007"]) {
+      await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        orderId,
+        date: "2026-10-05",
+      });
+    }
     const focusGeneration = crypto.randomUUID();
     const setFocus = (
       focusOrderIds: string[],
       dispatchEventId = focusGeneration,
+      reconciliation?: { mode: "fill_gaps" },
     ) =>
       db
         .update(run)
         .set({
           dispatchEventId,
-          input: { ...accountInput, focusOrderIds },
+          input: {
+            ...accountInput,
+            focusOrderIds,
+            ...(reconciliation && { reconciliation }),
+          },
         })
         .where(eq(run.id, owned.id));
     const observe = (
@@ -5270,30 +5304,76 @@ describe("non-agent host service authority", () => {
     await observe("80006", "2026-09-23", "22.00");
     await setFocus(["80003", "80004", "80005", "80006", "80007"]);
     expect((await read()).unassignedBookings).toBeUndefined();
+    const nonMatchingExact = await read({
+      orderNumbers: ["80003", "80004", "80005", "80006", "80007"],
+    });
+    expect(nonMatchingExact.unassignedBookings).toBeUndefined();
+    expect(nonMatchingExact.unassignedOrders).toEqual([unrelatedMatch]);
 
     await setFocus(["80001"]);
     const focusedPosted = await read();
     expect(focusedPosted.unassignedBookings).toEqual([posted]);
-    expect(
-      (await read({ orderNumbers: ["80001"] })).unassignedBookings,
-    ).toBeUndefined();
+    const exactOne = await read({ orderNumbers: ["80001"] });
+    expect(exactOne.unassignedBookings).toEqual([posted]);
+    expect(exactOne.unassignedOrders).toEqual([focusedMatch]);
+    for (const orderNumbers of [["80004"], ["80001", "80004"]]) {
+      const filtered = await read({ orderNumbers });
+      expect(filtered.unassignedBookings).toBeUndefined();
+      expect(filtered.unassignedOrders).toBeUndefined();
+    }
     const afterPurchase = z
       .object({ shortcode: z.string() })
       .parse(focusedPosted.purchases[0]).shortcode;
-    expect((await read({ afterPurchase })).unassignedBookings).toBeUndefined();
+    const paged = await read({ afterPurchase });
+    expect(paged.unassignedBookings).toBeUndefined();
+    expect(paged.unassignedOrders).toBeUndefined();
 
     await setFocus(["80002"]);
     expect((await read()).unassignedBookings).toEqual([hiddenLead]);
+    const exactTwo = await read({ orderNumbers: ["80002"] });
+    expect(exactTwo.unassignedBookings).toEqual([hiddenLead]);
+    expect(exactTwo.unassignedOrders).toBeUndefined();
 
     await setFocus(["80001", "80002"]);
-    expect((await read()).unassignedBookings).toEqual(
-      [posted, hiddenLead].sort((a, b) =>
-        a.purchaseShortcode.localeCompare(b.purchaseShortcode),
-      ),
+    const bothLeads = [posted, hiddenLead].sort((a, b) =>
+      a.purchaseShortcode.localeCompare(b.purchaseShortcode),
     );
+    expect((await read()).unassignedBookings).toEqual(bothLeads);
+    const exactBoth = await read({ orderNumbers: ["80002", "80001"] });
+    expect(exactBoth.unassignedBookings).toEqual(bothLeads);
+    expect(exactBoth.unassignedOrders).toEqual([focusedMatch]);
+    const subset = await read({ orderNumbers: ["80001"] });
+    expect(subset.unassignedBookings).toBeUndefined();
+    expect(subset.unassignedOrders).toBeUndefined();
+    const orderNumbers = ["80001", "80002", "80007"];
+    await setFocus(orderNumbers);
+    const page = await read({ orderNumbers });
+    expect(page.purchases).toHaveLength(2);
+    const exactPaged = await read({
+      orderNumbers,
+      afterPurchase: z
+        .object({ shortcode: z.string() })
+        .parse(page.purchases[0]).shortcode,
+    });
+    expect(exactPaged.purchases).toHaveLength(1);
+    expect(exactPaged.unassignedBookings).toBeUndefined();
+    expect(exactPaged.unassignedOrders).toBeUndefined();
+
+    await setFocus(["80001", "80002"], focusGeneration, { mode: "fill_gaps" });
+    const reconciledFiltered = await read({
+      orderNumbers: ["80002", "80001"],
+    });
+    expect(reconciledFiltered.unassignedBookings).toBeUndefined();
+    expect(reconciledFiltered.unassignedOrders).toBeUndefined();
 
     await setFocus(["80001", "80002"], crypto.randomUUID());
-    expect((await read()).unassignedBookings).toBeUndefined();
+    for (const stale of [
+      await read(),
+      await read({ orderNumbers: ["80002", "80001"] }),
+    ]) {
+      expect(stale.unassignedBookings).toBeUndefined();
+      expect(stale.unassignedOrders).toBeUndefined();
+    }
   });
 
   it("restarts account scans when an earlier order would be skipped", async () => {
@@ -8621,7 +8701,15 @@ describe("non-agent host service authority", () => {
         send: vi.fn(async () => {}),
       }),
     };
-    const start = (reconciliation?: { mode: "fill_gaps" }) =>
+    const start = ({
+      reconciliation,
+      focusOrderNumbers = ["SYN-PRELOAD-1"],
+      includeFocusPurchase = true,
+    }: {
+      reconciliation?: { mode: "fill_gaps" };
+      focusOrderNumbers?: string[];
+      includeFocusPurchase?: boolean;
+    } = {}) =>
       withCfEnv(bindings, () =>
         startPurchaseRepairRun(
           ctx.db,
@@ -8636,14 +8724,21 @@ describe("non-agent host service authority", () => {
               account.shortcode,
             ),
             mode: "investigate",
-            focusOrderNumbers: ["SYN-PRELOAD-1"],
-            focusPurchaseShortcodes: [
-              parseShortcodeFor("purchase", focused.shortcode),
-            ],
+            focusOrderNumbers,
+            ...(includeFocusPurchase && {
+              focusPurchaseShortcodes: [
+                parseShortcodeFor("purchase", focused.shortcode),
+              ],
+            }),
             ...(reconciliation && { reconciliation }),
           },
         ),
       );
+    const cancel = (runId: string) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "cancelled", endedAt: new Date() })
+        .where(eq(run.id, parseEntityId("run", runId)));
     const piContext = async (
       runId: string,
       selection?: { includeInitialPage: true },
@@ -8732,11 +8827,8 @@ describe("non-agent host service authority", () => {
     expect(attached.vendorAccount).toMatchObject(fullAccount);
     expect(attached.initialPage?.observation.title).toBe("Account home");
 
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "cancelled", endedAt: new Date() })
-      .where(eq(run.id, parseEntityId("run", first.runId)));
-    const reconciled = await start({ mode: "fill_gaps" });
+    await cancel(first.runId);
+    const reconciled = await start({ reconciliation: { mode: "fill_gaps" } });
     const reconciledPreload = await piContext(reconciled.runId, {
       includeInitialPage: true,
     });
@@ -8751,6 +8843,50 @@ describe("non-agent host service authority", () => {
     expect(
       reconciledPreload.vendorAccount?.filteredOrderNumbers,
     ).toBeUndefined();
+
+    // A focusOrderNumbers-only request with no saved order can preload empty,
+    // while an explicit purchase shortcode still requires the full fallback.
+    await cancel(reconciled.runId);
+    const orderOnly = await start({
+      focusOrderNumbers: ["SYN-PRELOAD-MISSING"],
+      includeFocusPurchase: false,
+    });
+    const emptyPreload = await piContext(orderOnly.runId, {
+      includeInitialPage: true,
+    });
+    expect(emptyPreload.vendorAccount).toMatchObject({
+      filteredOrderNumbers: ["SYN-PRELOAD-MISSING"],
+      focusOrderIds: ["SYN-PRELOAD-MISSING"],
+      totalPurchases: 0,
+      purchases: [],
+    });
+    expect(emptyPreload.vendorAccount?.focusPurchaseShortcodes).toBeUndefined();
+    const unfilteredOrderOnly = await piContext(orderOnly.runId);
+    expect(unfilteredOrderOnly.vendorAccount).toMatchObject({
+      totalPurchases: 2,
+      purchases: expect.arrayContaining([
+        expect.objectContaining({ shortcode: focused.shortcode }),
+        expect.objectContaining({ shortcode: unrelated.shortcode }),
+      ]),
+    });
+    expect(unfilteredOrderOnly.vendorAccount?.purchases).toHaveLength(2);
+    expect(
+      unfilteredOrderOnly.vendorAccount?.filteredOrderNumbers,
+    ).toBeUndefined();
+
+    await cancel(orderOnly.runId);
+    const missingShortcode = await start({
+      focusOrderNumbers: ["SYN-PRELOAD-MISSING"],
+    });
+    const fallbackPreload = await piContext(missingShortcode.runId, {
+      includeInitialPage: true,
+    });
+    expect(fallbackPreload.vendorAccount).toMatchObject({
+      ...fullAccount,
+      focusOrderIds: ["SYN-PRELOAD-MISSING"],
+      focusPurchaseShortcodes: [focused.shortcode],
+    });
+    expect(fallbackPreload.vendorAccount?.filteredOrderNumbers).toBeUndefined();
   });
 
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {

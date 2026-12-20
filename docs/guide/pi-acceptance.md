@@ -942,9 +942,12 @@ possible duplicate in each case and only cites a posting in the first.
 Neither lead should increase the account count or authorize a merge.
 
 Repeat the check with only the printed order number in focus. Before a
-complete detail arrives, expect no standalone booking lead. Refresh the
-unfiltered context after reading the detail. Check equal amounts at seven
-and eight days on either side of the order date. Only the closer bookings
+complete detail arrives, expect no standalone booking lead. If the order
+has no saved purchase, Pi should start with an empty filtered result.
+After reading the detail, refresh with every focused order number. Compare
+the leads with the full first page. A subset must not return leads for
+the rest of the account. Check equal amounts at seven and eight days on
+either side of the order date. Only the closer bookings
 should appear. Change the focus or restart the Run and check again.
 An import offer for a plausible duplicate should become a review finding
 even if Pi overlooks the booking. Verify that no assignment changes.
