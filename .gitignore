@@ -8,16 +8,6 @@
 # testing
 /coverage
 
-# database
-/prisma/db.sqlite
-/prisma/db.sqlite-journal
-db.sqlite
-
-# next.js
-.next/
-out/
-next-env.d.ts
-
 # production
 /build
 
@@ -35,17 +25,11 @@ yarn-error.log*
 .env
 .env*.local
 
-# vercel
-.vercel
-
 # typescript
 *.tsbuildinfo
 
 # idea files
 .idea
-
-# Retired USDA downloads can remain in older checkouts; keep them out of staging.
-apps/usda-api/data/
 
 tsconfig.vitest-temp.json
 
@@ -56,9 +40,9 @@ node_modules/
 /playwright/.cache/
 /playwright/.auth/
 
-**/.claude/settings.local.json
-**/.claude/scheduled_tasks.lock
-.claude/worktrees/
+# Local agent harness state
+.claude/
+.codex/
 
 certificates
 # better-auth configuration (can include secrets)
@@ -82,8 +66,6 @@ lcov.info
 
 # Vite Task input fingerprints and the private generation snapshot.
 /.cubby-tasks/
-# Ignore task metadata left by pre-cutover checkouts.
-.nx/
 
 # iOS/macOS native app (apps/apple/) build artifacts
 apps/apple/**/.build/
@@ -121,7 +103,6 @@ apps/web/.e2e/
 /apps/apple/Generated/
 # UniFFI bindings, written by apps/apple/tooling/build-rust.sh.
 /apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
-.neon
 .cubby-dev/
 
 # Isolated macOS import acceptance runs, including failed milestones.

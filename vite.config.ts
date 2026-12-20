@@ -316,7 +316,6 @@ const lintThreads =
 const checkCache = {
   input: [
     ...source,
-    ".claude/workflows/**",
     "apps/chrome/{native-host,tests}/**",
     "apps/chrome/playwright.config.ts",
   ],

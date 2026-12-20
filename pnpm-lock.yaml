@@ -226,13 +226,6 @@ packageExtensionsChecksum: sha256-FmQDJGiCyNXvlwCu+Aq+1ua1HK0YOS9/9mbW3FF4X9s=
 importers:
 
   .:
-    dependencies:
-      '@neon/config':
-        specifier: ^1.9.2
-        version: 1.18.1
-      '@neon/env':
-        specifier: ^2.0.0
-        version: 2.1.30
     devDependencies:
       '@cubby/schemas':
         specifier: workspace:*
@@ -2751,87 +2744,6 @@ packages:
     resolution: {integrity: sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA==}
     engines: {node: '>= 10'}
 
-  '@napi-rs/keyring-darwin-arm64@1.3.0':
-    resolution: {integrity: sha512-pl76hJvdYUBn6I24bXiOBMA9nbDapo3I5B+f3OorjDU4dUMSypXeKbOVehJe8fhgTiH24flMyTS3aAIy43xegQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@napi-rs/keyring-darwin-x64@1.3.0':
-    resolution: {integrity: sha512-YcJtEV5LA3cvA4z3BurgxH5IhTsW1JfIvcAAcqcecwk06Si9F9NqkxbZVIfDwQ8oRHgaBmT3zZJnLAotCrVahw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@napi-rs/keyring-freebsd-x64@1.3.0':
-    resolution: {integrity: sha512-vlLf31TGhfRAaxLDBhg8b89ss0HHD/lyNmL5F3UjSaz5CUXElsJmKYq9fqA/B+cZKUEUcLHHGhF0I/CqcFdaVw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [freebsd]
-
-  '@napi-rs/keyring-linux-arm-gnueabihf@1.3.0':
-    resolution: {integrity: sha512-KiWdMMu/Inz/bHHIAGrnF7r54FZDYXuHO6UFF/rhIrshUsxbMG1Rl9lEymNtqqsVo927G0VYcb02FzWQ3iBQRQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm]
-    os: [linux]
-
-  '@napi-rs/keyring-linux-arm64-gnu@1.3.0':
-    resolution: {integrity: sha512-eyKGpY40lm9Jvs1aD294XRH4y7+TlJM0YVAryZeXA6TX0mb4gMkxVXwSQv7MCwgah7raeUd0dKUb4BPAYIgcMg==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-arm64-musl@1.3.0':
-    resolution: {integrity: sha512-iIK6JWHXAJqDrEyLY3TmswwloVyt2vj+04TZnew+uSJ9gnDO8EwRbp3/iw3LpWaXiDO7VomGO6y8I0Id8uBZSw==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/keyring-linux-riscv64-gnu@1.3.0':
-    resolution: {integrity: sha512-/PGqrwn6EwgtK6vccASSXJRfOSP4vN1F4ASsIQ+7MdrK6hNvAJ1FZPrIuD5gGGdxezo3F++To2Wq7DbuGIeuNQ==}
-    engines: {node: '>= 10'}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-x64-gnu@1.3.0':
-    resolution: {integrity: sha512-2PDK1WKWTu9lBGq9VvNEkSlQD3O7YwVpmnyN2M3cy4v7NJ/8gDMd9GXv3G+FVXN13uhp4gnnPBS+ScefmEeD2A==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-x64-musl@1.3.0':
-    resolution: {integrity: sha512-oJ2HkX8YUo46QBkn0pG+HuIKQNqr523q6vBobCn+P95s4C4K6/kLBqHY/1bg5J4ap31DzsznhnFKcfBNBsjCnw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/keyring-win32-arm64-msvc@1.3.0':
-    resolution: {integrity: sha512-tOd3c/uAaeoE4ycVlmAdSvygz0Zt3zdca6Y7gokBeIbaRDWpjDIUOpU3MvML59XAaqyuKGsVVu0F/DZb1lHPmw==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [win32]
-
-  '@napi-rs/keyring-win32-ia32-msvc@1.3.0':
-    resolution: {integrity: sha512-sPSqeAFZMGqP1R++M2JTza7GQJJ/TpCo6JU6Vcd4jnebvOaEDs9b7eipakU1PJdSvhpC2yXMCNRk9gXfrhuwHQ==}
-    engines: {node: '>= 10'}
-    cpu: [ia32]
-    os: [win32]
-
-  '@napi-rs/keyring-win32-x64-msvc@1.3.0':
-    resolution: {integrity: sha512-4DnCWXwDc0HRKwyRlG5y0VhKZW2tNRQfKKfyj6IX/KWfDNyq9hn4n+GL1auyDcOO/v8PwnhmYo2+rOOqCkvvOg==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [win32]
-
-  '@napi-rs/keyring@1.3.0':
-    resolution: {integrity: sha512-WrOw/bcXm0f9qHkumlT1QlArXSTWqaY9sunsDpOk+yCCorCKMxvWT/a3xko4EYHVdeZoh00yI2TydXn6eyICDA==}
-    engines: {node: '>= 10'}
-
   '@napi-rs/wasm-runtime@1.2.7':
     resolution: {integrity: sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
@@ -2861,19 +2773,6 @@ packages:
         optional: true
       '@types/solid-js':
         optional: true
-
-  '@neon/config@1.18.1':
-    resolution: {integrity: sha512-B9+e1KgLIeOEcxeoZ0tXMNn0FGMIp7bHvLvqkNW0xq2FL7tCuM3R/4HiUTa1BHpDgw5j2i9n19pd5cMZh6qJDA==}
-    engines: {node: '>=20.19.0'}
-
-  '@neon/env@2.1.30':
-    resolution: {integrity: sha512-WF6mr24ONhQdL0RzZfXsklEQ2giITYxfNlf5Yo6XgxzFeHMrTZc7kwcARZ9saNPZR9ZRlOZaB5LyN7rfXsU7HA==}
-    engines: {node: '>=20.19.0'}
-    hasBin: true
-
-  '@neon/sdk@8.0.0':
-    resolution: {integrity: sha512-u2ujF4Xfvl4rQZ2LceU6TxiEirxQXrLx9BS07i4PmYij0IrQ3mPF8aWlxn1rrN+vHixQw5KeY1y+9S623/U0WQ==}
-    engines: {node: '>=20.19.0'}
 
   '@noble/ciphers@2.4.0':
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
@@ -5410,6 +5309,7 @@ packages:
       '@types/react-dom': '*'
       '@types/rsbuild__core': '*'
       '@types/vite': '*'
+      '@types/vitejs__plugin-rsc': '*'
       '@vitejs/plugin-rsc': '*'
       react: '>=18.0.0 || >=19.0.0'
       react-dom: '>=18.0.0 || >=19.0.0'
@@ -5424,6 +5324,8 @@ packages:
       '@types/rsbuild__core':
         optional: true
       '@types/vite':
+        optional: true
+      '@types/vitejs__plugin-rsc':
         optional: true
       '@vitejs/plugin-rsc':
         optional: true
@@ -6448,10 +6350,6 @@ packages:
     resolution: {integrity: sha512-Cxwpt2SfTzTtXcfOlzGEee8O+c+MmUgGrNiBcXnuWxuFJHe6a5Hz7qwhwe5OgaSYI0IJvkLqWX1ASG+cJOkEiA==}
     engines: {node: '>=10'}
 
-  ansi-styles@6.2.3:
-    resolution: {integrity: sha512-4Dj6M28JB+oAH8kFkTLUo+a2jwOFkuqb3yucU0CANcRRUbxS0cP0nZYCGjcc3BNXwRIsUVmDGgzawme7zvJHvg==}
-    engines: {node: '>=12'}
-
   ansis@4.4.0:
     resolution: {integrity: sha512-9k3v7xcHwgdO/DruxGIg4HtjvlAZlcnsX/mzqUb1t3NkYnl9kK2UJ+Gq0io+vQf7iT//BD/HB/NBkUR1LWxoeA==}
     engines: {node: '>=14'}
@@ -6774,10 +6672,6 @@ packages:
   cliui@6.0.0:
     resolution: {integrity: sha512-t6wbgtoCXvAzst7QgXxJYqPt0usEfbgQdftEPbLL/cvv6HPE5VgvqCuAIDR0NgU52ds6rFwqrgakNLrHEjCbrQ==}
 
-  cliui@9.0.1:
-    resolution: {integrity: sha512-k7ndgKhwoQveBL+/1tqGJYNz097I7WOvwbmmU2AR5+magtbjPWQTS1C5vzGkBC8Ym8UWRzfKUzUUqFLypY4Q+w==}
-    engines: {node: '>=20'}
-
   cloudflare@5.2.0:
     resolution: {integrity: sha512-dVzqDpPFYR9ApEC9e+JJshFJZXcw4HzM8W+3DHzO5oy9+8rLC53G7x6fEf9A7/gSuSCxuvndzui5qJKftfIM9A==}
 
@@ -6954,8 +6848,11 @@ packages:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
     engines: {node: '>=6.0'}
     peerDependencies:
+      '@types/supports-color': '*'
       supports-color: '*'
     peerDependenciesMeta:
+      '@types/supports-color':
+        optional: true
       supports-color:
         optional: true
 
@@ -9376,10 +9273,6 @@ packages:
     resolution: {integrity: sha512-tsaTIkKW9b4N+AEj+SVA+WhJzV7/zMhcSu78mLKWSk7cXMOSHsBKFWUs0fWwq8QyK3MgJBQRX6Gbi4kYbdvGkQ==}
     engines: {node: '>=18'}
 
-  string-width@8.3.0:
-    resolution: {integrity: sha512-ZbmZM0JCihQN91dWnxoipT2KOEyHqEyfRXUyjuRhW8b/xnqPDoq4gWEVApTVa9db2wN8mmoikgFBbjh71+cGeQ==}
-    engines: {node: '>=20'}
-
   string_decoder@1.3.0:
     resolution: {integrity: sha512-hkRX8U1WjJFd8LsDJ2yQ/wWWxaopEsABU1XfkM8A+j0+85JAGppt16cr1Whg6KIbb4okU6Mql6BOj+uup/wKeA==}
 
@@ -9980,10 +9873,6 @@ packages:
     resolution: {integrity: sha512-r6lPcBGxZXlIcymEu7InxDMhdW0KDxpLgoFLcguasxCaJ/SOIZwINatK9KY/tf+ZrlywOKU0UDj3ATXUBfxJXA==}
     engines: {node: '>=8'}
 
-  wrap-ansi@9.0.2:
-    resolution: {integrity: sha512-42AtmgqjV+X1VpdOfyTGOYRi0/zsoLqtXQckTmqTeybT+BDIbM/Guxo7x3pE2vtpr1ok6xRqM9OpBe+Jyoqyww==}
-    engines: {node: '>=18'}
-
   ws@8.23.1:
     resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
@@ -10028,10 +9917,6 @@ packages:
   y18n@4.0.3:
     resolution: {integrity: sha512-JKhqTOwSrqNA1NY5lSztJ1GrBiUodLMmIZuLiDaMRJ+itFd+ABVE8XBjOvIWL+rSqNDC74LCSFmlb/U4UZ4hJQ==}
 
-  y18n@5.0.8:
-    resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
-    engines: {node: '>=10'}
-
   yallist@3.1.1:
     resolution: {integrity: sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g==}
 
@@ -10048,17 +9933,9 @@ packages:
     resolution: {integrity: sha512-o50j0JeToy/4K6OZcaQmW6lyXXKhq7csREXcDwk2omFPJEwUNOVtJKvmDr9EI1fAJZUyZcRF7kxGBWmRXudrCQ==}
     engines: {node: '>=6'}
 
-  yargs-parser@22.0.0:
-    resolution: {integrity: sha512-rwu/ClNdSMpkSrUb+d6BRsSkLUq1fmfsY6TOpYzTwvwkg1/NRG85KBy3kq++A8LKQwX6lsu+aWad+2khvuXrqw==}
-    engines: {node: ^20.19.0 || ^22.12.0 || >=23}
-
   yargs@15.4.1:
     resolution: {integrity: sha512-aePbxDmcYW++PaqBsJ+HYUFwCdv4LVvdnhBy78E57PIor8/OVvhMrADFFEDh8DHDFRv/O9i3lPhsENjO7QX0+A==}
     engines: {node: '>=8'}
-
-  yargs@18.2.0:
-    resolution: {integrity: sha512-9OpKOLeaoNFecEp7P6iYbzze/5CqWoH7N3SMs/6y1XF4nMvFMspEGZzJ6uFi9MmQwXhyzqYoSEKO3tvA3Z/o2w==}
-    engines: {node: ^20.19.0 || ^22.12.0 || >=23}
 
   yocto-spinner@1.2.2:
     resolution: {integrity: sha512-DODGl1wJjA/s5pnJFKau9lIYHT81lnhob1i3e1TjxZRxEhWRKl74nTbWE6H5KlkViQQTo/Z29YFdxzTZAMY3ng==}
@@ -10361,6 +10238,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   '@babel/core@8.0.7':
@@ -10440,6 +10318,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       semver: 6.3.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-create-class-features-plugin@8.0.7(@babel/core@8.0.7)':
@@ -10462,6 +10341,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-member-expression-to-functions@8.0.5':
@@ -10474,6 +10354,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-module-transforms@7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)':
@@ -10483,6 +10364,7 @@ snapshots:
       '@babel/helper-validator-identifier': 7.29.7
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-optimise-call-expression@7.29.7':
@@ -10506,6 +10388,7 @@ snapshots:
       '@babel/helper-optimise-call-expression': 7.29.7
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-replace-supers@8.0.1(@babel/core@8.0.7)':
@@ -10520,6 +10403,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-skip-transparent-expression-wrappers@8.0.0':
@@ -10585,6 +10469,7 @@ snapshots:
       '@babel/helper-module-transforms': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
       '@babel/helper-plugin-utils': 7.29.7
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/plugin-transform-typescript@7.29.9(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)':
@@ -10596,6 +10481,7 @@ snapshots:
       '@babel/helper-skip-transparent-expression-wrappers': 7.29.7(supports-color@10.2.2)
       '@babel/plugin-syntax-typescript': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/preset-typescript@7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)':
@@ -10607,6 +10493,7 @@ snapshots:
       '@babel/plugin-transform-modules-commonjs': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
       '@babel/plugin-transform-typescript': 7.29.9(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/runtime-corejs3@7.29.10':
@@ -10639,6 +10526,7 @@ snapshots:
       '@babel/types': 7.29.8
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/traverse@8.0.7':
@@ -11131,6 +11019,7 @@ snapshots:
       - '@types/modelcontextprotocol__sdk'
       - '@types/smithy__hash-node'
       - '@types/smithy__signature-v4'
+      - '@types/supports-color'
       - '@types/undici'
       - '@types/utf-8-validate'
       - '@types/ws'
@@ -11171,6 +11060,7 @@ snapshots:
       - '@types/react'
       - '@types/smithy__hash-node'
       - '@types/smithy__signature-v4'
+      - '@types/supports-color'
       - '@types/undici'
       - '@types/utf-8-validate'
       - '@types/ws'
@@ -11239,6 +11129,7 @@ snapshots:
       source-map: 0.5.7
       stylis: 4.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/cache@11.14.0':
@@ -11271,6 +11162,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/serialize@1.3.3':
@@ -11296,6 +11188,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/unitless@0.10.0': {}
@@ -11433,6 +11326,7 @@ snapshots:
       ws: 8.23.1
     transitivePeerDependencies:
       - '@types/bufferutil'
+      - '@types/supports-color'
       - '@types/utf-8-validate'
       - bufferutil
       - supports-color
@@ -11459,6 +11353,7 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
     transitivePeerDependencies:
       - '@types/emotion__react'
+      - '@types/supports-color'
       - supports-color
 
   '@hookform/resolvers@7.0.3(@standard-schema/spec@1.1.0)(ajv-formats@2.1.1(ajv@8.20.0))(ajv@8.20.0)(effect@4.2.1)(react-hook-form@7.93.0(@types/react@19.3.0)(react@19.3.1))(zod@4.6.7)':
@@ -11740,58 +11635,6 @@ snapshots:
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
     optional: true
 
-  '@napi-rs/keyring-darwin-arm64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-darwin-x64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-freebsd-x64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm-gnueabihf@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm64-musl@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-riscv64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-x64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-x64-musl@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-arm64-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-ia32-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-x64-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring@1.3.0':
-    optionalDependencies:
-      '@napi-rs/keyring-darwin-arm64': 1.3.0
-      '@napi-rs/keyring-darwin-x64': 1.3.0
-      '@napi-rs/keyring-freebsd-x64': 1.3.0
-      '@napi-rs/keyring-linux-arm-gnueabihf': 1.3.0
-      '@napi-rs/keyring-linux-arm64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-arm64-musl': 1.3.0
-      '@napi-rs/keyring-linux-riscv64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-x64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-x64-musl': 1.3.0
-      '@napi-rs/keyring-win32-arm64-msvc': 1.3.0
-      '@napi-rs/keyring-win32-ia32-msvc': 1.3.0
-      '@napi-rs/keyring-win32-x64-msvc': 1.3.0
-    optional: true
-
   '@napi-rs/wasm-runtime@1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)':
     dependencies:
       '@emnapi/core': 2.0.0-beta.3
@@ -11805,22 +11648,6 @@ snapshots:
     dependencies:
       '@neodrag/core': 3.0.0-next.11
       solid-js: 1.9.20
-
-  '@neon/config@1.18.1':
-    dependencies:
-      '@neon/sdk': 8.0.0
-      jiti: 2.7.0
-      zod: 4.6.7
-
-  '@neon/env@2.1.30':
-    dependencies:
-      '@neon/config': 1.18.1
-      yargs: 18.2.0
-      zod: 4.6.7
-    optionalDependencies:
-      '@napi-rs/keyring': 1.3.0
-
-  '@neon/sdk@8.0.0': {}
 
   '@noble/ciphers@2.4.0': {}
 
@@ -13103,6 +12930,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   '@sentry/cloudflare@11.27.0(@cloudflare/config@1.1.1)(@cloudflare/workers-types@5.20261210.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1))(supports-color@10.2.2)(wrangler@4.173.1(@types/node@26.6.5)(vitest@5.1.2))':
@@ -13124,6 +12952,7 @@ snapshots:
       - '@types/browserslist'
       - '@types/opentelemetry__api'
       - '@types/rollup'
+      - '@types/supports-color'
       - '@types/webpack'
       - rollup
       - supports-color
@@ -13153,6 +12982,7 @@ snapshots:
       - '@types/browserslist'
       - '@types/opentelemetry__api'
       - '@types/rollup'
+      - '@types/supports-color'
       - '@types/webpack'
       - rollup
       - supports-color
@@ -13211,6 +13041,7 @@ snapshots:
       - '@types/react'
       - '@types/react-router'
       - '@types/rollup'
+      - '@types/supports-color'
       - '@types/webpack'
       - react
       - react-router
@@ -13248,6 +13079,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - supports-color
 
   '@silvia-odwyer/photon@0.3.3': {}
@@ -13704,6 +13536,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rsbuild__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite'
@@ -13763,10 +13596,10 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite-plugin-solid'
-      - '@types/vitejs__plugin-rsc'
       - '@types/webpack'
       - bun-types-no-globals
       - esbuild
@@ -13840,6 +13673,7 @@ snapshots:
       - '@types/browserslist'
       - '@types/picomatch'
       - '@types/seroval'
+      - '@types/supports-color'
       - supports-color
 
   '@tanstack/router-plugin@1.170.1(@tanstack/react-router@1.171.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1))(esbuild@0.28.2)(rolldown@1.3.4)(supports-color@10.2.2)':
@@ -13869,6 +13703,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/unloader'
       - bun-types-no-globals
       - esbuild
@@ -13896,6 +13731,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - supports-color
 
   '@tanstack/solid-virtual@3.13.59(solid-js@1.9.20)':
@@ -13953,6 +13789,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite-plugin-solid'
@@ -14485,6 +14322,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   agent-base@7.1.4: {}
@@ -14567,8 +14405,6 @@ snapshots:
 
   ansi-styles@5.2.0: {}
 
-  ansi-styles@6.2.3: {}
-
   ansis@4.4.0: {}
 
   argparse@3.0.4: {}
@@ -14610,6 +14446,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   babel-plugin-macros@3.1.0:
@@ -14802,12 +14639,6 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
       wrap-ansi: 6.2.0
-
-  cliui@9.0.1:
-    dependencies:
-      string-width: 7.2.0
-      strip-ansi: 7.2.0
-      wrap-ansi: 9.0.2
 
   cloudflare@5.2.0:
     dependencies:
@@ -15292,6 +15123,7 @@ snapshots:
       https-proxy-agent: 5.0.1(supports-color@10.2.2)
       progress: 2.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   figures@6.1.0:
@@ -15368,6 +15200,7 @@ snapshots:
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
       node-fetch: 3.3.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   gcp-metadata@8.1.2(supports-color@10.2.2):
@@ -15376,6 +15209,7 @@ snapshots:
       google-logging-utils: 1.1.3
       json-bigint: 1.0.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   gensync@1.0.0-beta.2: {}
@@ -15444,6 +15278,7 @@ snapshots:
       google-logging-utils: 1.1.3
       jws: 4.0.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   google-logging-utils@1.1.3: {}
@@ -15480,6 +15315,7 @@ snapshots:
       unist-util-position: 5.0.0
       vfile-message: 4.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   hast-util-whitespace@3.0.0:
@@ -15521,6 +15357,7 @@ snapshots:
       proxy-agent-negotiate: 1.1.0
     transitivePeerDependencies:
       - '@types/kerberos'
+      - '@types/supports-color'
       - kerberos
       - supports-color
 
@@ -15535,6 +15372,7 @@ snapshots:
       agent-base: 6.0.2(supports-color@10.2.2)
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   https-proxy-agent@7.0.6(supports-color@10.2.2):
@@ -15542,6 +15380,7 @@ snapshots:
       agent-base: 7.1.4
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   https-proxy-agent@9.1.0(supports-color@10.2.2):
@@ -15551,6 +15390,7 @@ snapshots:
       proxy-agent-negotiate: 1.1.0
     transitivePeerDependencies:
       - '@types/kerberos'
+      - '@types/supports-color'
       - kerberos
       - supports-color
 
@@ -15913,6 +15753,7 @@ snapshots:
       micromark-util-types: 2.0.3
       unist-util-stringify-position: 4.0.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-autolink-literal@2.0.1:
@@ -15931,6 +15772,7 @@ snapshots:
       mdast-util-to-markdown: 2.2.0
       micromark-util-normalize-identifier: 2.0.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-strikethrough@2.0.1(supports-color@10.2.2):
@@ -15939,6 +15781,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-table@2.0.0(supports-color@10.2.2):
@@ -15949,6 +15792,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-task-list-item@2.0.0(supports-color@10.2.2):
@@ -15958,6 +15802,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm@3.1.0(supports-color@10.2.2):
@@ -15970,6 +15815,7 @@ snapshots:
       mdast-util-gfm-task-list-item: 2.0.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdx-expression@2.0.1(supports-color@10.2.2):
@@ -15981,6 +15827,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdx-jsx@3.2.0(supports-color@10.2.2):
@@ -15998,6 +15845,7 @@ snapshots:
       unist-util-stringify-position: 4.0.0
       vfile-message: 4.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdxjs-esm@2.0.1(supports-color@10.2.2):
@@ -16009,6 +15857,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-phrasing@4.1.0:
@@ -16245,6 +16094,7 @@ snapshots:
       micromark-util-symbol: 2.0.1
       micromark-util-types: 2.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   micromatch@4.0.8:
@@ -16751,6 +16601,7 @@ snapshots:
       ffmpeg-static: 5.3.0(supports-color@10.2.2)
       playwright-core: 1.66.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   playwright@1.66.0:
@@ -16937,6 +16788,7 @@ snapshots:
       unist-util-visit: 5.1.0
       vfile: 6.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   react-qr-code@2.2.0(@types/react@19.3.0)(react@19.3.1):
@@ -17014,6 +16866,7 @@ snapshots:
       remark-stringify: 11.0.0
       unified: 11.0.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   remark-parse@11.0.0(supports-color@10.2.2):
@@ -17023,6 +16876,7 @@ snapshots:
       micromark-util-types: 2.0.3
       unified: 11.0.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   remark-rehype@11.1.2:
@@ -17173,6 +17027,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - babel-plugin-macros
       - supports-color
 
@@ -17314,11 +17169,6 @@ snapshots:
       get-east-asian-width: 1.7.0
       strip-ansi: 7.2.0
 
-  string-width@8.3.0:
-    dependencies:
-      get-east-asian-width: 1.7.0
-      strip-ansi: 7.2.0
-
   string_decoder@1.3.0:
     dependencies:
       safe-buffer: 5.2.1
@@ -17449,6 +17299,7 @@ snapshots:
       debug: 4.4.3(supports-color@10.2.2)
       xml-js: 1.6.11
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   tslib@1.14.1: {}
@@ -17861,12 +17712,6 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
 
-  wrap-ansi@9.0.2:
-    dependencies:
-      ansi-styles: 6.2.3
-      string-width: 7.2.0
-      strip-ansi: 7.2.0
-
   ws@8.23.1: {}
 
   wsl-utils@1.0.1:
@@ -17893,8 +17738,6 @@ snapshots:
 
   y18n@4.0.3: {}
 
-  y18n@5.0.8: {}
-
   yallist@3.1.1: {}
 
   yaml@1.10.3: {}
@@ -17905,8 +17748,6 @@ snapshots:
     dependencies:
       camelcase: 5.3.1
       decamelize: 1.2.0
-
-  yargs-parser@22.0.0: {}
 
   yargs@15.4.1:
     dependencies:
@@ -17921,15 +17762,6 @@ snapshots:
       which-module: 2.0.1
       y18n: 4.0.3
       yargs-parser: 18.1.3
-
-  yargs@18.2.0:
-    dependencies:
-      cliui: 9.0.1
-      escalade: 3.2.0
-      get-caller-file: 2.0.5
-      string-width: 8.3.0
-      y18n: 5.0.8
-      yargs-parser: 22.0.0
 
   yocto-spinner@1.2.2:
     dependencies:

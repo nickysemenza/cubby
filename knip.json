@@ -7,7 +7,6 @@
   "workspaces": {
     ".": {
       "entry": [
-        "neon.ts!",
         // Invoked by .vite-hooks/commit-msg and .vite-hooks/pre-push.
         "tools/check-public-shortcodes.ts"
       ],
@@ -16,8 +15,6 @@
         "!**/{.*,dist,coverage,artifacts,DerivedData,DerivedData-*,SourcePackages}/**"
       ],
       "ignoreDependencies": [
-        // The `neon-env` CLI, run by hand; nothing in the repo invokes it.
-        "@neon/env",
         // Filtered Apple builds run the web generator without apps/web/node_modules.
         "@faker-js/faker",
         "@phosphor-icons/react",
@@ -80,7 +77,7 @@
         "tooling/workerd/calendar-test-worker.ts!",
         "tooling/workerd/catalog-input.ts!",
         "tooling/workerd/workers-test.cloudflare.config.ts!",
-        "drizzle*.config.ts!"
+        "tooling/db/drizzle/*.config.ts!"
       ],
       // Production mode drops every pattern without `!`, so dev-only trees
       // are listed by name. It also leaves out test seams and the read
