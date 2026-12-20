@@ -2094,7 +2094,101 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect(pi.tables).toEqual([{ rows: [["Cup", "Qty: 2", "$10.00"]] }]);
   expect(pi.tableAssets).toEqual(saved.tableAssets);
   expect(pi.compactText).toEqual(saved.compactText);
-  expect(pi.evidenceDoc).toEqual(saved.evidenceDoc);
+  expect(saved.evidenceDoc?.blocks.length).toBeGreaterThan(0);
+  expect(pi.evidenceDoc).toBeUndefined();
+  expect(pi.evidenceImageSources).toBeUndefined();
+
+  // A product-labelled receipt without a total still needs a priced item
+  // to disambiguate the page, but Pi reads its values from the original row.
+  await page.evaluate(() => {
+    document.head.insertAdjacentHTML(
+      "beforeend",
+      '<meta property="og:type" content="product">',
+    );
+    document.querySelector("p")?.remove();
+  });
+  const receipt = await read("investigation");
+  expect(receipt.kind).toBe("product");
+  expect(receipt.orderLines).toEqual([{ title: "Cup" }]);
+  expect(receipt.tables).toEqual(pi.tables);
+  expect(receipt.evidenceDoc).toBeUndefined();
+  expect((await read("evidence")).orderLines).toEqual(saved.orderLines);
+  await page.locator("table").evaluate((table) => table.remove());
+  expect((await read("investigation")).orderLines).toEqual([]);
+});
+
+test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
+  page,
+}) => {
+  const [thumb, large, medium] = await page.evaluate(() =>
+    [40, 240, 220].map((size) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      return canvas.toDataURL().split(",")[1]!;
+    }),
+  );
+  await page.route("https://fixture.test/**", (route) => {
+    const url = route.request().url();
+    if (route.request().resourceType() === "image") {
+      const body = url.includes("/detail.png")
+        ? large
+        : url.includes("/isolated.png")
+          ? medium
+          : thumb;
+      return route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(body!, "base64"),
+      });
+    }
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<title>Stoneware Mug</title>
+      <meta property="og:image" content="https://fixture.test/img/cover.png?v=1">
+      <main><h1>Stoneware Mug</h1>
+      <img data-private src="/img/cover.png?v=1" alt="Private cover" width="40" height="40">
+      <img src="/img/cover.png?v=2" alt="Other query cover" width="40" height="40">
+      <img src="/img/cover.png?v=1" alt="Stoneware mug cover" width="40" height="40">
+      <img src="/img/detail.png?v=1" alt="" width="240" height="240">
+      <img src="/img/detail.png?v=1" alt="Mug handle detail" width="40" height="40">
+      <img src="/img/isolated.png?v=1" alt="" width="220" height="220">
+      <img data-private src="/img/isolated.png?v=1" alt="Private detail" width="40" height="40">
+      <img src="/img/isolated.png?v=2" alt="Other query detail" width="40" height="40">
+      </main>`,
+    });
+  });
+  await page.goto("https://fixture.test/products/stoneware-mug");
+  await page.evaluate(() =>
+    Promise.all([...document.images].map((image) => image.decode())),
+  );
+  const read = (mode: "investigation" | "evidence") =>
+    page.evaluate(compactPageBundle, {
+      text: 2_000,
+      recipeHtml: 0,
+      mode,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const saved = await read("evidence");
+  const pi = await read("investigation");
+
+  expect(pi.candidateImageUrls).toEqual(saved.candidateImageUrls);
+  expect(pi.candidateImageUrls).toEqual([
+    "https://fixture.test/img/cover.png?v=1",
+    "https://fixture.test/img/detail.png?v=1",
+    "https://fixture.test/img/isolated.png?v=1",
+  ]);
+  expect(saved.candidateImageMetadata).toEqual([
+    { width: 0, height: 0, source: "og" },
+    { width: 240, height: 240, source: "dom" },
+    { width: 220, height: 220, source: "dom" },
+  ]);
+  expect(pi.candidateImageMetadata).toEqual([
+    { width: 0, height: 0, source: "og", alt: "Stoneware mug cover" },
+    { width: 240, height: 240, source: "dom", alt: "Mug handle detail" },
+    { width: 220, height: 220, source: "dom" },
+  ]);
+  expect(pi.evidenceDoc).toBeUndefined();
+  expect(pi.evidenceImageSources).toBeUndefined();
 });
 
 test("repair keeps visible columns, blank cells and same-row product and image references", async () => {
@@ -2383,5 +2477,114 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
       height: 397,
       source: "dom",
     },
+  ]);
+});
+
+test("shopping memory reads only a unique selected one-time offer", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<main><h1>Sample item</h1></main>",
+    }),
+  );
+  await page.goto("https://fixture.test/products/sample");
+  const read = async (html: string) => {
+    await page.setContent(`<main><h1>Sample item</h1>${html}</main>`);
+    return (
+      await page.evaluate(compactPageBundle, {
+        text: 24000,
+        recipeHtml: 0,
+        mode: "evidence" as const,
+        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      })
+    ).pagePrice;
+  };
+  const choice = (text: string) =>
+    `<div role="button" aria-expanded="true"><h3>One-time purchase <span>${text}</span></h3></div>`;
+  expect(
+    await read(
+      `<div role="radio" aria-checked="true">Subscribe $14.00</div>${choice('<span style="opacity:0">$15.50</span><span aria-hidden="true">$15.50</span> $1.55 per ounce')}`,
+    ),
+  ).toBe(15.5);
+  expect(
+    await read(
+      choice(
+        '<span style="opacity:0"> $15.50 </span><span aria-hidden="true">$15.50</span>',
+      ),
+    ),
+  ).toBe(15.5);
+  expect(
+    await read(choice('<span style="opacity:0">$13</span>')),
+  ).toBeUndefined();
+  expect(
+    await read(
+      choice(
+        '<span style="opacity:0">$13</span><span aria-hidden="true">$16</span>',
+      ),
+    ),
+  ).toBeUndefined();
+  const panel = (text: string, button = "Add to cart") =>
+    `<div role="tabpanel">${text}<button>${button}</button></div>`;
+  const unit = '$18.00<span aria-hidden="true">$18.00</span> ($9.00 / kg)';
+  expect(await read(panel(unit))).toBe(18);
+  expect(await read(panel(unit, "More"))).toBeUndefined();
+  expect(await read(panel(unit) + panel(unit))).toBeUndefined();
+  expect(await read(panel("$18.00 – $20.00 ($9.00 / kg)"))).toBeUndefined();
+  expect(
+    await read(choice("$17.50").replace("One-time purchase", "Buy New")),
+  ).toBe(17.5);
+  expect(await read(choice("$12.00") + choice("$15.50"))).toBeUndefined();
+  expect(await read(choice("$10.00 – $25.00"))).toBeUndefined();
+  expect(await read(choice("<s>$25.00</s> $19.00"))).toBe(19);
+  expect(
+    await read(`<div data-private>${choice("$13.00")}</div>`),
+  ).toBeUndefined();
+  expect(
+    await read('<div itemprop="price">$12.00 or $8.00</div>'),
+  ).toBeUndefined();
+  const price = '<span data-testid="product-price">$16.00</span>';
+  for (const style of ["opacity:0", "visibility:hidden", "display:none"]) {
+    expect(
+      await read(
+        `<div style="${style}"><span itemprop="price" content="99">$99</span></div>${price}`,
+      ),
+    ).toBe(16);
+  }
+  expect(
+    await read(choice('<span style="visibility:hidden">$99</span>')),
+  ).toBeUndefined();
+  expect(
+    await read('<span itemprop="price">$19</span>' + price),
+  ).toBeUndefined();
+  expect(await read(choice("") + price)).toBe(16);
+  expect(await read('<meta itemprop="price" content="28.25">')).toBe(28.25);
+});
+
+test("query order numbers require a complete printed identifier", async ({
+  page,
+}) => {
+  await page.route("https://store.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<main>Order #SYN-100, also #SYN-101. OLD-SYN-102 SYN-103_2 <span hidden>SYN-104</span></main>",
+    }),
+  );
+  await page.goto(
+    "https://store.example/details?orderId=SYN-10&orderId=SYN-101&order_id=SYN-102&order_id=SYN-103&order_number=SYN-104",
+  );
+  const bundle = await page.evaluate(compactPageBundle, {
+    mode: "investigation" as const,
+    text: 4000,
+    recipeHtml: 0,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.queryOrderIds).toEqual([
+    { value: "SYN-10", shown: false },
+    { value: "SYN-101", shown: true },
+    { value: "SYN-102", shown: false },
+    { value: "SYN-103", shown: false },
+    { value: "SYN-104", shown: false },
   ]);
 });

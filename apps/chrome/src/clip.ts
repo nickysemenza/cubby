@@ -11,16 +11,8 @@
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
-import {
-  BROWSER_COMMAND_MAX_IMAGES,
-  BROWSER_COMMAND_MAX_TEXT_CHARS,
-  isErrorPageTitle,
-} from "@cubby/schemas/values/browser-capture";
-import {
-  MARKETPLACE_DOMAINS,
-  SHARED_COMMERCE_PLATFORM_DOMAINS,
-} from "@cubby/schemas/values/browser-domains";
-
+import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
 import {
   bareUrl,
   clipSummary,
@@ -43,12 +35,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { isDenied, syncConfig } from "./config-sync.ts";
-import {
-  displayDomain,
-  hostOf,
-  isSharedCommercePage,
-  orderLinkDomain as orderLinkDomainForRead,
-} from "./deny-list.ts";
+import { displayDomain, hostOf } from "./deny-list.ts";
 import {
   inspectBundle,
   orderKey,
@@ -66,15 +53,6 @@ import {
   type Connection,
 } from "./state.ts";
 
-const SHARED_PLATFORM_HOSTS = [
-  ...SHARED_COMMERCE_PLATFORM_DOMAINS,
-  ...MARKETPLACE_DOMAINS,
-];
-const BUNDLE_LIMITS = {
-  text: 12_000,
-  recipeHtml: 60_000,
-  sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
-};
 /** Distinct order-line thumbnails staged per clip (one media-upload call). */
 const MAX_LINE_IMAGES = 10;
 
@@ -169,40 +147,10 @@ export async function readBundle(
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
-  const orderLinkDomain =
-    requestedPage && orderLinkDomainForRead(requestedPage);
-  // A shared host identifies no store. Keep the requested history URL as
-  // the boundary for paired direct children, including across redirects.
-  const sharedHistory =
-    requestedPage && !orderLinkDomain && isSharedCommercePage(requestedPage)
-      ? requestedPage
-      : undefined;
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
-    args: [
-      mode !== "context" && mode !== "probe"
-        ? {
-            ...BUNDLE_LIMITS,
-            ...((mode === "investigation" || mode === "diagnostics") && {
-              text: BROWSER_COMMAND_MAX_TEXT_CHARS,
-              imageLimit: BROWSER_COMMAND_MAX_IMAGES,
-            }),
-            ...(orderLinkDomain && { orderLinkDomain }),
-            ...(sharedHistory && { sharedHistory }),
-            ...(mode === "diagnostics" && { diagnostics: true }),
-            ...(sectionHint ? { sectionHint } : {}),
-            mode: mode === "diagnostics" ? "evidence" : mode,
-            jsonLdSchema,
-          }
-        : {
-            text: mode === "probe" ? 4_000 : 600,
-            recipeHtml: 0,
-            mode,
-            sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
-            jsonLdSchema,
-          },
-    ],
+    args: [bundleLimits(mode, jsonLdSchema, requestedPage, sectionHint)],
   });
   if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;
@@ -557,7 +505,7 @@ function rebuildRecipeHtmlWithScrubbedLd(
     baseUrl,
   );
   const recipe = findScrubbedRecipe(scrubbedJsonLd);
-  if (!recipe) return stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+  if (!recipe) return stripped.slice(0, RECIPE_HTML_LIMIT);
   const script = `<script type="application/ld+json">${JSON.stringify({
     "@context": "https://schema.org",
     ...recipe,
@@ -565,9 +513,9 @@ function rebuildRecipeHtmlWithScrubbedLd(
   const injected = /^<(?:div|article)>/iu.test(stripped)
     ? stripped.replace(/^(<(?:div|article)>)/iu, (open) => open + script)
     : `<div>${script}${stripped}</div>`;
-  return injected.length <= BUNDLE_LIMITS.recipeHtml
+  return injected.length <= RECIPE_HTML_LIMIT
     ? injected
-    : stripped.slice(0, BUNDLE_LIMITS.recipeHtml);
+    : stripped.slice(0, RECIPE_HTML_LIMIT);
 }
 
 /** The activity record a sent clip leaves for the popup. */

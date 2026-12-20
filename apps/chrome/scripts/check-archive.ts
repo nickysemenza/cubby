@@ -3,13 +3,9 @@ import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { initSync, json_ld_schema } from "@cubby/recipebridge/capture-web";
-import {
-  BROWSER_COMMAND_MAX_IMAGES,
-  BROWSER_COMMAND_MAX_TEXT_CHARS,
-} from "@cubby/schemas/values/browser-capture";
+import { bundleLimits } from "../src/bundle-limits.ts";
 import { chromium, type Page } from "@playwright/test";
 import { compactPageBundle, type PageBundle } from "../src/compact-bundle.ts";
-import { isSharedCommercePage, orderLinkDomain } from "../src/deny-list.ts";
 import {
   CORPUS_HTML_BUDGET,
   CORPUS_PATH_PATTERN,
@@ -53,15 +49,7 @@ async function orderEvidence(page: Page, file: string) {
   )?.[1];
   if (!address) return null;
   const href = new URL(address).href;
-  const limits: Parameters<typeof compactPageBundle>[0] = {
-    mode: "evidence",
-    text: BROWSER_COMMAND_MAX_TEXT_CHARS,
-    imageLimit: BROWSER_COMMAND_MAX_IMAGES,
-    recipeHtml: 0,
-    jsonLdSchema: json_ld_schema(),
-    orderLinkDomain: orderLinkDomain(href),
-    sharedHistory: isSharedCommercePage(href) ? href : undefined,
-  };
+  const limits = bundleLimits("investigation", json_ld_schema(), href);
   const bundle = await page.evaluate<PageBundle>(
     `((location) => (${compactPageBundle.toString()})(${JSON.stringify(limits)}))(new URL(${JSON.stringify(href)}))`,
   );

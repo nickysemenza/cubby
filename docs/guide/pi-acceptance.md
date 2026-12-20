@@ -196,6 +196,18 @@ destinations. A disposable storefront repeats an order after more than
 100 cards. Capture withholds that pair and URLs shared between orders.
 It keeps a repeated identical pair once. Live history coverage remains open.
 
+The [history reader tests](../../apps/chrome/tests/order-receipt.spec.ts)
+cover a sibling host whose link names an order missing from the card or
+contradicts the printed number. Neither proves a match. A matching number
+in the same region can prove the order appears in history. It cannot
+authorize a visit or supply a receipt.
+
+The [page reader tests](../../apps/chrome/tests/browser-reread.spec.ts)
+check that Pi gets visible table cells, links and image labels without
+building the manual clip document. Compare the order and image pairs
+before and after each change. Check repeated photos separately because
+an image can appear on more than one order.
+
 ### Scheduled parcel checks and reconciliation funding · J2, J13
 
 In a disposable browser with two eligible packages, the previous build
