@@ -19,6 +19,7 @@ import {
 } from "./financial-transaction-fields";
 import { entityRefSchema } from "./entity-core";
 import { nutrientKey } from "./nutrition";
+import { shopifyVariantId } from "./product";
 import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
@@ -600,6 +601,7 @@ export const repairShopResult = z.object({
         z.object({
           title: z.string(),
           quantity: z.int(),
+          variantId: shopifyVariantId.max(64).optional(),
           amountMinor: z.int().nullable(),
         }),
       ),

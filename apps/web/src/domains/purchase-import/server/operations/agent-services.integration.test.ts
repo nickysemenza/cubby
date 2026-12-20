@@ -6109,6 +6109,7 @@ describe("non-agent host service authority", () => {
         {
           orderId,
           shopifyOrderId: shopOrder.shopify_order_id,
+          items: [{ variantId: shopOrder.line_items[0]!.item.id }],
           events: [{ trackingNumber, type: "shipped" }],
         },
       ],

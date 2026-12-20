@@ -44,7 +44,14 @@ it("projects the verified order and only its matching fulfillment events", () =>
       placedAt: "2026-09-01T18:00:00Z",
       currency: "USD",
       totalMinor: 1500,
-      items: [{ title: "Synthetic notebook", quantity: 2, amountMinor: 1200 }],
+      items: [
+        {
+          title: "Synthetic notebook",
+          quantity: 2,
+          amountMinor: 1200,
+          variantId: "gid://shopify/ProductVariant/71003",
+        },
+      ],
       events: [
         {
           trackingNumber: label.number,
@@ -141,6 +148,34 @@ it("holds tracking claimed by competing labels, records, or event fields", () =>
       scope,
     ),
   ).toEqual([]);
+});
+
+it("reports only unambiguous variant identifiers on their own lines", () => {
+  const id = "gid://shopify/ProductVariant/71003";
+  const line = {
+    item: { title: "Synthetic notebook" },
+    quantity: { total: 1 },
+  };
+  const result = repairShopMatches(
+    [
+      order({
+        line_items: [
+          { ...line, id: "line", variant_id: id },
+          { ...line, variant_id: id, item: { ...line.item, id: id + "1" } },
+          { ...line, item: { ...line.item, id: id + "?key=secret" } },
+          {
+            ...line,
+            item: { ...line.item, id: "gid://shopify/Product/71003" },
+          },
+        ],
+      }),
+    ],
+    scope,
+  );
+  expect(
+    result[0]?.items.map((item) => Object.hasOwn(item, "variantId")),
+  ).toEqual([true, false, false, false]);
+  expect(result[0]?.items[0]).toMatchObject({ variantId: id });
 });
 
 it("holds a record with a conflicting printed order number", () => {
