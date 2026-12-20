@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { entitySchema } from "@cubby/schemas/entity-core";
 import {
   parseShortcodeFor,
   type ExpenseId,
@@ -7,6 +8,7 @@ import {
   spendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import { impliedProductFeature } from "@cubby/schemas/product";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   spendingClassificationReviewApplyInput,
   spendingClassificationReviewInput,
@@ -557,6 +559,36 @@ async function recordImpact(
   return { records, recordCounts };
 }
 
+// A legacy undo is bound to the exact audited transition as well as the
+// current allocation preview. A fresh preview always means a manual edit.
+async function legacyUndoFingerprint(
+  db: Database,
+  request: Extract<SpendingClassificationReviewInput, { action: "purchase" }>,
+  fingerprint: string,
+) {
+  const [row] = await unwrapDb(db).execute(
+    sql`
+    SELECT l.id FROM "Purchase" p
+    JOIN LATERAL (
+      SELECT a.id,a.changes FROM "AuditLog" a
+      WHERE a."entityKind"=${entitySchema.enum.purchase} AND a."entityId"=p.id
+        AND (a.changes ? 'spendingCategoryId' OR a.changes ? 'spendingCategoryOrigin')
+      ORDER BY a."createdAt" DESC,a.id DESC LIMIT 1
+    ) l ON true
+    LEFT JOIN "SpendingCategory" c ON c.id::text=l.changes #>> '{spendingCategoryId,from}'
+    WHERE p.shortcode=${request.purchaseId} AND p."spendingCategoryOrigin"=${purchaseSpendingCategoryOrigin.enum.manual}
+      AND l.changes #>> '{spendingCategoryOrigin,from}'=${purchaseSpendingCategoryOrigin.enum.legacy}
+      AND l.changes #>> '{spendingCategoryOrigin,to}'=${purchaseSpendingCategoryOrigin.enum.manual}
+      AND l.changes ? 'spendingCategoryId'
+      AND (l.changes #>> '{spendingCategoryId,to}') IS NOT DISTINCT FROM p."spendingCategoryId"::text
+      AND c.shortcode IS NOT DISTINCT FROM ${request.spendingCategoryId}::text
+      AND (c.id IS NOT NULL OR l.changes #> '{spendingCategoryId,from}'='null'::jsonb)
+  `,
+    "objects",
+  );
+  return row ? digest(JSON.stringify([fingerprint, "legacy", row.id])) : null;
+}
+
 // Restore only stored assignments. An inherited value must stay dynamic.
 async function classificationInverse(
   db: Database,
@@ -570,7 +602,7 @@ async function classificationInverse(
       "objects",
     );
     if (
-      previous?.origin !== "manual" ||
+      (previous?.origin !== "manual" && previous?.origin !== "legacy") ||
       (previous.id !== null && !previous.shortcode)
     )
       return null;
@@ -579,7 +611,7 @@ async function classificationInverse(
       .parse(previous.shortcode);
     return spendingCategoryId === request.spendingCategoryId
       ? null
-      : { ...request, spendingCategoryId };
+      : { ...request, spendingCategoryId, previousOrigin: previous.origin };
   }
   if (request.action === "vendor" || request.action === "productCategory") {
     // A hierarchy move can change more than the mapping. Only offer undo
@@ -913,14 +945,23 @@ export async function applySpendingClassificationReview(
       await lockLiveSpendingCategories(db, mergedCategories);
     const impact = await buildPreview(db, input.request);
     const inverse = await classificationInverse(db, input.request);
-    if (impact.fingerprint !== input.fingerprint)
+    const restoreLegacy =
+      input.request.action === "purchase" &&
+      impact.fingerprint !== input.fingerprint &&
+      (await legacyUndoFingerprint(db, input.request, impact.fingerprint)) ===
+        input.fingerprint;
+    if (impact.fingerprint !== input.fingerprint && !restoreLegacy)
       constraintViolation(
         "Spending classification or history changed after preview; review a fresh preview before applying.",
       );
     const context = { ...ctx, db };
     const request = input.request;
-    await withReviewedSpendingClassification(db, () =>
-      applyReviewedSpendingClassificationPolicy(context, request),
+    await withReviewedSpendingClassification(
+      db,
+      () => applyReviewedSpendingClassificationPolicy(context, request),
+      restoreLegacy && request.action === "purchase"
+        ? request.purchaseId
+        : undefined,
     );
     // A new Vendor, mapping, or Expense category can put a Product where
     // its effective spending category forbids one.
@@ -967,12 +1008,30 @@ export async function applySpendingClassificationReview(
           assignmentsFor(request).map((row) => row.expenseId),
         ),
       });
-    const undo = inverse
-      ? {
-          request: inverse,
-          fingerprint: (await reviewBasis(db, inverse, false)).fingerprint,
-        }
-      : undefined;
+    let undo: SpendingClassificationReviewApplyInput | undefined;
+    if (inverse) {
+      const restore =
+        inverse.action === "purchase"
+          ? {
+              action: inverse.action,
+              purchaseId: inverse.purchaseId,
+              spendingCategoryId: inverse.spendingCategoryId,
+            }
+          : inverse;
+      const { fingerprint } = await reviewBasis(db, restore, false);
+      if (
+        restore.action === "purchase" &&
+        "previousOrigin" in inverse &&
+        inverse.previousOrigin === "legacy"
+      ) {
+        const receipt = await legacyUndoFingerprint(db, restore, fingerprint);
+        if (!receipt)
+          return constraintViolation(
+            "Could not verify the purchase history required for undo.",
+          );
+        undo = { request: restore, fingerprint: receipt };
+      } else undo = { request: restore, fingerprint };
+    }
     return {
       applied: true as const,
       undo,

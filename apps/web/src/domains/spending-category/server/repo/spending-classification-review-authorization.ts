@@ -6,28 +6,31 @@ import { createAppError } from "~/server/errors/app-error";
 
 // Only the server's fingerprint-validated transaction can grant this capability.
 // No request field or actor channel is an authorization substitute.
-const reviewedDatabases = new WeakSet<object>();
+const reviewedDatabases = new WeakMap<
+  object,
+  { restoreLegacyPurchase?: string }
+>();
 
-function isReviewedSpendingClassification(
-  db: Database | DrizzleTransaction,
-): boolean {
+function classificationReview(db: Database | DrizzleTransaction) {
   let current: Database | DrizzleTransaction | undefined = db;
   while (current) {
-    if (
-      reviewedDatabases.has(current) ||
-      reviewedDatabases.has(unwrapDb(current))
-    )
-      return true;
+    const review =
+      reviewedDatabases.get(current) ??
+      reviewedDatabases.get(unwrapDb(current));
+    if (review) return review;
     current = parentTransactionDatabase(current);
   }
-  return false;
+}
+
+export function restoresLegacyPurchase(db: Database, shortcode: string) {
+  return classificationReview(db)?.restoreLegacyPurchase === shortcode;
 }
 
 export function assertReviewedSpendingClassification(
   db: Database | DrizzleTransaction,
   action: string,
 ): void {
-  if (!isReviewedSpendingClassification(db))
+  if (!classificationReview(db))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `This change moves existing Expense history. Preview it with spendingClassification.preview (action "${action}"), then apply it with spendingClassification.apply and the preview's fingerprint. On the web, use the record's Spending classification section.`,
@@ -37,16 +40,15 @@ export function assertReviewedSpendingClassification(
 export async function withReviewedSpendingClassification<T>(
   db: Database,
   apply: () => Promise<T>,
+  restoreLegacyPurchase?: string,
 ): Promise<T> {
   const client = unwrapDb(db);
-  const databaseAlreadyReviewed = reviewedDatabases.has(db);
-  const clientAlreadyReviewed = reviewedDatabases.has(client);
-  reviewedDatabases.add(db);
-  reviewedDatabases.add(client);
+  const previous = reviewedDatabases.get(client);
+  reviewedDatabases.set(client, { restoreLegacyPurchase });
   try {
     return await apply();
   } finally {
-    if (!databaseAlreadyReviewed) reviewedDatabases.delete(db);
-    if (!clientAlreadyReviewed) reviewedDatabases.delete(client);
+    if (previous) reviewedDatabases.set(client, previous);
+    else reviewedDatabases.delete(client);
   }
 }

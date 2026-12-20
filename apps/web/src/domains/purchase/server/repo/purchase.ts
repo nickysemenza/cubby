@@ -224,6 +224,7 @@ import {
   assertAssignableSpendingCategory,
 } from "~/domains/spending-category/server/repo/assignable";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
+import { restoresLegacyPurchase } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import {
   vendorLogoKeySql,
   vendorLogoSummary,
@@ -1985,8 +1986,8 @@ const resolvePurchaseCategoryUpdate = async (
 
 const reviewedPurchaseCategoryOrigin = (
   value: PurchaseUpdateData["spendingCategoryId"],
-  sourceOrigin?: "source",
-): "manual" | "source" | undefined =>
+  sourceOrigin?: "source" | "legacy",
+): "manual" | "source" | "legacy" | undefined =>
   value === undefined ? undefined : (sourceOrigin ?? "manual");
 
 /**
@@ -2161,7 +2162,7 @@ function purchaseUpdateValues(
   data: PurchaseUpdateData,
   references: Partial<PurchaseReferences>,
   statedTotal: bigint | null | undefined,
-  sourceOrigin?: "source",
+  sourceOrigin?: "source" | "legacy",
 ) {
   // A changed USD total or rate on a foreign order is the member's figure.
   const fxOverridden =
@@ -2419,7 +2420,8 @@ export const updatePurchase = defineMutationWriter({
                 ),
         },
         statedTotal,
-        options.spendingCategoryOrigin,
+        options.spendingCategoryOrigin ??
+          (restoresLegacyPurchase(db, shortcode) ? "legacy" : undefined),
       );
       const [after] = await updatePurchaseEventRecordsReturning(
         txDb,

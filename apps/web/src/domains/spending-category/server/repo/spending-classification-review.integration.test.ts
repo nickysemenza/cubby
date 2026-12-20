@@ -706,16 +706,65 @@ describe("reviewed spending classification", () => {
         fingerprint: review.fingerprint,
       });
       expect((await read())[0]?.category).toBe(category.id);
-      expect(Boolean(saved.undo)).toBe(origin === "manual");
-      if (origin === "legacy") {
-        // Clearing this assignment would leave a manual origin behind.
-        return;
-      }
       if (!saved.undo) throw new Error("Missing purchase inverse");
       await applySpendingClassificationReview(context(), saved.undo);
       expect((await read())[0]?.category).toBeNull();
+      const [restored] = await unwrapDb(ctx.db).execute(
+        sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${purchase.id}::uuid`,
+        "objects",
+      );
+      expect(restored?.origin).toBe(origin);
+      await expect(
+        applySpendingClassificationReview(context(), saved.undo),
+      ).rejects.toThrow(/changed after preview/);
     },
   );
+
+  it("restores a nonempty legacy purchase default after reset without granting that origin to a fresh edit", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: await findOrCreateVendor(ctx.db, "Synthetic store"),
+      spendingCategoryId: category.id,
+      spendingCategoryOrigin: "legacy",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      name: "Synthetic supply",
+      date: "2026-09-01",
+      lineKind: "principal",
+      cost: 1000n,
+      costType: "materials",
+      trade: "other",
+    });
+    const request = {
+      action: "purchase" as const,
+      purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+      spendingCategoryId: null,
+    };
+    const { fingerprint } = await previewSpendingClassificationReview(
+      ctx.db,
+      request,
+    );
+    const { undo } = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint,
+    });
+    if (!undo) throw new Error("Missing legacy undo");
+    const fresh = await previewSpendingClassificationReview(
+      ctx.db,
+      undo.request,
+    );
+    expect(fresh.fingerprint).not.toBe(undo.fingerprint);
+    await applySpendingClassificationReview(context(), undo);
+    const [row] = await unwrapDb(ctx.db).execute(
+      sql`SELECT "spendingCategoryOrigin" AS origin,"spendingCategoryId" AS category FROM "Purchase" WHERE id=${purchase.id}::uuid`,
+      "objects",
+    );
+    expect(row).toMatchObject({ origin: "legacy", category: category.id });
+  });
 
   it("undoes a mixed reset without pinning inherited categories", async () => {
     const first = await insertWithShortcode(ctx.db, "spendingCategory", {
