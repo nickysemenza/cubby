@@ -1,4 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { financeReviewFields } from "@cubby/schemas/field-suggestion-policy";
 import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
 import {
   generateShortcode,
@@ -30,6 +31,8 @@ import {
   updatePurchaseRowWithOrderIdentity,
   type PurchaseOrderIdentitySnapshot,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
+import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
+import { assignmentKind } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -84,6 +87,42 @@ type SavedMap = {
   >;
 };
 type Saved<K extends PurchaseEventTable> = SavedMap[K];
+
+/** Schedule the changed record and both sides of a move. The field job
+ * rechecks the live evidence hash before it asks a provider. */
+async function enqueueSpendingPredictions(
+  db: Database,
+  entity: PurchaseEventTable,
+  row: {
+    id: string | null;
+    purchaseId?: string | null;
+    vendorId?: string | null;
+  },
+) {
+  if (entity === "ExpenseAttribution" || !row.id) return;
+  if (entity === "expense")
+    await enqueueFieldFillAfterCommit(
+      db,
+      "expense",
+      row.id,
+      financeReviewFields("finance"),
+    );
+  const purchaseId = entity === "purchase" ? row.id : row.purchaseId;
+  if (purchaseId)
+    await enqueueFieldFillAfterCommit(
+      db,
+      "purchase",
+      purchaseId,
+      financeReviewFields("finance"),
+    );
+  if (row.vendorId)
+    await enqueueFieldFillAfterCommit(
+      db,
+      "vendor",
+      row.vendorId,
+      financeReviewFields("vendor"),
+    );
+}
 
 const serializeAuditValue = (value: unknown) =>
   typeof value === "bigint"
@@ -230,6 +269,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           action: "create",
           changes: purchaseEventAuditDiff({}, entries),
         });
+        await enqueueSpendingPredictions(tx, "purchase", created);
         saved.push({
           ...created,
           shortcode: parseShortcodeFor("purchase", created.shortcode),
@@ -270,6 +310,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
               : {}),
           },
         });
+        await enqueueSpendingPredictions(tx, "expense", created);
         saved.push({
           ...created,
           shortcode: parseShortcodeFor("expense", created.shortcode),
@@ -307,6 +348,8 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
         .insert(financialTransactionAllocation)
         .values([...rows])
         .returning();
+      for (const row of inserted)
+        await enqueueSpendingPredictions(tx, entity, row);
       // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
       return inserted as Saved<K>[];
     }
@@ -540,6 +583,9 @@ export async function updatePurchaseEventRecordsReturning<
         for (const [field, value] of definedEntries) {
           if (!target.columns.includes(field)) continue;
           const release =
+            (value === null &&
+              target.entity &&
+              assignmentKind(target.entity, field, "none") === "release") ||
             (options.releaseOrderId &&
               entity === "purchase" &&
               field === "orderId" &&
@@ -564,6 +610,8 @@ export async function updatePurchaseEventRecordsReturning<
         const diff = purchaseEventAuditDiff(before, definedEntries);
         if (!diff) continue;
 
+        if ("vendorId" in diff || "purchaseId" in diff)
+          await enqueueSpendingPredictions(tx, entity, beforeRow);
         const values = Object.fromEntries(definedEntries);
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
@@ -613,6 +661,8 @@ export async function updatePurchaseEventRecordsReturning<
           await q.execute(moneyPatchSql(table, group));
         }
       }
+      for (const patch of patches)
+        await enqueueSpendingPredictions(tx, entity, rowById.get(patch.id)!);
       await logAuditEntries(tx, actor, audits);
     }
     return ids.map((id) => rowById.get(id)!);

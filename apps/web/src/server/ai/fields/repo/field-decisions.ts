@@ -10,7 +10,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { FieldValue } from "~/server/ai/policy/field-rules";
-import { afterResponse } from "~/server/cf-env";
+import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { DrizzleTransaction } from "~/server/db";
 import { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -31,6 +31,7 @@ import {
   type FieldsChanges,
   type FieldsRow,
 } from "./plan";
+import { recordScopeKey } from "./provenance-keys";
 
 type FieldEdit = {
   field: string;
@@ -38,27 +39,38 @@ type FieldEdit = {
   to: FieldValue;
 };
 
-const recordSubject = (entity: string, recordId: string) =>
-  `${entity}:${recordId}`;
-
-/** Publish only after the field edit is visible to the consumer. */
-async function enqueueFieldFillBestEffort(
+/** Coalesce edits to the same record across savepoints. Rolled-back
+ * writes never publish work, even when queue delivery is unavailable. */
+export async function enqueueFieldFillAfterCommit(
   db: Database,
   entity: ShortcodeEntity,
   recordId: string,
+  fields?: readonly string[],
 ) {
-  const publish = () =>
-    afterResponse(async () => {
-      await enqueueBackgroundJob({
-        version: 4,
-        kind: "field_fill",
-        entity,
-        recordId,
-      }).catch(() => {
-        // SILENT: daily upkeep backstops missed fills.
-      });
-    });
-  await runAfterCommit(db, publish).catch(publish);
+  if (!getBackgroundQueue()) return;
+  await runAfterCommit(db, {
+    key: `field_fill:${recordScopeKey(entity, recordId)}`,
+    items: [fields],
+    flush: async (_db, requests) =>
+      afterResponse(async () => {
+        const allFields = requests.includes(undefined);
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "field_fill",
+          entity,
+          recordId,
+          ...(allFields
+            ? {}
+            : {
+                fields: [
+                  ...new Set(requests.flatMap((request) => request ?? [])),
+                ],
+              }),
+        }).catch(() => {
+          // SILENT: daily upkeep backstops missed fills.
+        });
+      }),
+  });
 }
 
 /** The newest assignment kind in force per field of one record. */
@@ -82,7 +94,7 @@ export async function assignmentsInForce(
         await repositoryQueries(db).execute<FieldsRow>(sql`
           SELECT DISTINCT ON (d.slot) d.slot, d.kind, d.value FROM "Decision" d
           WHERE d.channel = ${"assignment"}
-            AND d.subject = ${recordSubject(entity, recordId)}
+            AND d.subject = ${recordScopeKey(entity, recordId)}
             AND d.slot = ANY(${textArrayParam(fields)})
           ORDER BY d.slot, d.at DESC, d.id DESC`)
       ).rows,
@@ -107,7 +119,7 @@ async function recordFieldEdits(
     return {
       channel: "assignment",
       kind: assignmentKind(plan.entity, field, empty ? "none" : "set"),
-      subject: recordSubject(plan.entity, recordId),
+      subject: recordScopeKey(plan.entity, recordId),
       slot: field,
       field,
       value: empty ? null : to,
@@ -172,7 +184,7 @@ export async function settleFieldEdits(
     mode === "create" ||
     plan.fields.some((f) => f.basis.some((key) => Object.hasOwn(changes, key)))
   )
-    await enqueueFieldFillBestEffort(db, plan.entity, recordId);
+    await enqueueFieldFillAfterCommit(db, plan.entity, recordId);
 }
 
 /**

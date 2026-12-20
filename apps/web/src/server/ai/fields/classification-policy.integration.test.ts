@@ -4,6 +4,7 @@ import {
   type FieldSuggestionsInput,
 } from "@cubby/schemas/ai";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -29,7 +30,8 @@ import {
   insertFieldsFixture as insertWithShortcode,
   setFieldsFixture,
 } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { withCfEnv } from "~/server/cf-env";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   expense,
   financialTransaction,
@@ -526,6 +528,52 @@ describe("reviewed linked finance category suggestions", () => {
           ),
         ).rejects.toThrow(/spending review/);
       }
+    }
+  });
+
+  it("publishes spending work once per record after commit and drops rolled-back edits", async () => {
+    const f = await fixture();
+    const messages: { kind: string }[] = [];
+    const write = (rollback: boolean) =>
+      withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (batch: Iterable<{ body: { kind: string } }>) => {
+              for (const { body } of batch) messages.push(body);
+            },
+          },
+        }),
+        () =>
+          withTransactionDatabase(ctx.db, async (tx) => {
+            for (const name of ["First pass", "Finished line"]) {
+              await updatePurchaseEventWhere(
+                tx,
+                "expense",
+                { name },
+                eq(expense.id, f.line.id),
+              );
+            }
+            expect(messages).toEqual([]);
+            if (rollback) throw new Error("Discard changes");
+          }),
+      );
+    await expect(write(true)).rejects.toThrow("Discard changes");
+    expect(messages).toEqual([]);
+    await write(false);
+    expect(
+      messages.filter((message) => message.kind === "field_fill"),
+    ).toHaveLength(2);
+    for (const [entity, recordId] of [
+      ["expense", f.line.id],
+      ["purchase", f.purchase.id],
+    ]) {
+      expect(messages).toContainEqual({
+        version: 4,
+        kind: "field_fill",
+        entity,
+        recordId,
+        fields: ["spendingCategoryId"],
+      });
     }
   });
 
