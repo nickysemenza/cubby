@@ -13,7 +13,7 @@ struct DiaryFoodDraftTests {
             from: Data(
                 """
                 {"sourceKind":"manual","id":"original-entry","name":"Example food","isEstimate":false,
-                 "meal":{"id":"MEL-0001","name":"Lunch","date":"2027-01-03","fields":{"mealType":"lunch"}},
+                 "meal":{"id":"MEL-0001","displayName":"Lunch","name":"Lunch","date":"2027-01-03","fields":{"mealType":"lunch"}},
                  "grams":null,"weight":\(unavailable),"batchShare":\(unavailable),
                  "totals":{"cost":\(unavailable),"nutrition":{},"macros":{
                    "calories":\(unavailable),"protein":\(unavailable),"carbs":\(unavailable),
