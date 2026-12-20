@@ -296,9 +296,9 @@ it.each([
     if (!model) throw new Error(`Missing ${modelId}`);
     const result = await models.completeSimple(model, syntheticContext);
     expect(result.model).toBe(modelId);
-    if (fundingOrder.includes("paid"))
-      expect(result.errorMessage).toBeUndefined();
-    else expect(exhaustedFunding(result)).toBe(true);
+    const reachesPaid = fundingOrder.includes("paid");
+    expect(result.errorMessage === undefined).toBe(reachesPaid);
+    expect(exhaustedFunding(result)).toBe(!reachesPaid);
     expect(attempts).toEqual(
       fundingOrder.map((funding) => `${route}:${funding}`),
     );
