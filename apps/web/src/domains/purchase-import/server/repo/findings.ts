@@ -262,6 +262,7 @@ async function applyFix(
   >,
   actor: ActorContext,
   ledgerPartyId: string,
+  reviewedFingerprint: string | undefined,
 ) {
   if (fix.kind === "receive_purchase") {
     throw new Error(
@@ -338,7 +339,13 @@ async function applyFix(
     return;
   }
 
-  await applyAggregateReplacement(tx, fix, actor, targetPurchase);
+  await applyAggregateReplacement(
+    tx,
+    fix,
+    actor,
+    targetPurchase,
+    reviewedFingerprint,
+  );
 }
 
 async function applyAggregateReplacement(
@@ -349,6 +356,7 @@ async function applyAggregateReplacement(
     typeof purchase.$inferSelect,
     "id" | "date" | "displayLabel" | "vendorId"
   >,
+  reviewedFingerprint: string | undefined,
 ) {
   const purchaseId = targetPurchase.id;
   if (fix.lines.length === 0)
@@ -364,6 +372,18 @@ async function applyAggregateReplacement(
     purchaseId,
     decision.aggregate.id,
   );
+  // A saved preview binds both the caller and the live row. Legacy findings
+  // without a preview still use the allocation and exact-total checks below.
+  if (
+    (fix.reviewSnapshot || reviewedFingerprint !== undefined) &&
+    (fix.reviewSnapshot?.fingerprint !== reviewedFingerprint ||
+      reviewedFingerprint !== preview.snapshot.fingerprint)
+  ) {
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "The reviewed expense or its allocation changed. Review the replacement again.",
+    );
+  }
   const allocations = await redistributeReplacementAttributions(
     preview.allocations,
     fix.lines,
@@ -616,7 +636,13 @@ export async function reviewImportEvidence(
         );
       } else {
         await assertRunProvenance(tx, finding);
-        await applyFix(tx, fix, actor, finding.ledgerPartyId);
+        await applyFix(
+          tx,
+          fix,
+          actor,
+          finding.ledgerPartyId,
+          input.reviewedFingerprint,
+        );
       }
     }
     const applied = input.action === "apply";

@@ -4,12 +4,15 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventWhere,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { openRunImportReviews } from "~/domains/run/server/repo/import-review-read";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   auditLog,
   expense as expenseTable,
@@ -40,6 +43,7 @@ import {
   liveExpenseCents,
   purchasesForOrder,
 } from "../operations/order-import.fixtures";
+import { loadAggregateReplacementSnapshot } from "./aggregate-replacement";
 import {
   resolveArrivedFindingsForPurchase,
   reviewImportEvidence,
@@ -640,6 +644,9 @@ describe("replace_aggregate_line findings", () => {
   const fileFinding = async (
     fixture: Awaited<ReturnType<typeof seed>>,
     distinctFrom?: { productId: string }[],
+    reviewSnapshot?: Awaited<
+      ReturnType<typeof loadAggregateReplacementSnapshot>
+    >["snapshot"],
   ) =>
     (
       await seedRunFinding(ctx.db, {
@@ -650,6 +657,7 @@ describe("replace_aggregate_line findings", () => {
         summary: "The receipt itemizes the aggregate Expense.",
         proposedFix: {
           kind: "replace_aggregate_line",
+          ...(reviewSnapshot && { reviewSnapshot }),
           purchaseId: fixture.purchase.id,
           lines: [line("Canvas work apron", 30), line("Leather gloves", 20)],
           reviewedLineIdentities: [identity(distinctFrom), identity()],
@@ -659,6 +667,65 @@ describe("replace_aggregate_line findings", () => {
     ).id;
   const apply = (id: string) =>
     reviewImportEvidence(ctx.db, { id, action: "apply" }, ctx.actor);
+
+  it("rejects stale reviewed replacement evidence even when the price still matches", async () => {
+    const fixture = await seed();
+    const { snapshot } = await withTransaction(ctx.db, (tx) =>
+      loadAggregateReplacementSnapshot(
+        tx,
+        fixture.purchase.id,
+        fixture.aggregate.id,
+      ),
+    );
+    const id = await fileFinding(
+      fixture,
+      [{ productId: fixture.lookalike.id }],
+      snapshot,
+    );
+    const commit = (reviewedFingerprint?: string) =>
+      reviewImportEvidence(
+        ctx.db,
+        { id, action: "apply", reviewedFingerprint },
+        ctx.actor,
+      );
+    await expect(commit()).rejects.toThrow(/review.*changed/i);
+    await expect(commit("0".repeat(64))).rejects.toThrow(/review.*changed/i);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { notes: "Revised evidence" },
+      eq(expenseTable.id, fixture.aggregate.id),
+      ctx.actor,
+    );
+    await expect(commit(snapshot.fingerprint)).rejects.toThrow(
+      /review.*changed/i,
+    );
+    expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([5000]);
+  });
+
+  it("applies a replacement against its unchanged reviewed expense", async () => {
+    const fixture = await seed();
+    const { snapshot } = await withTransaction(ctx.db, (tx) =>
+      loadAggregateReplacementSnapshot(
+        tx,
+        fixture.purchase.id,
+        fixture.aggregate.id,
+      ),
+    );
+    const id = await fileFinding(
+      fixture,
+      [{ productId: fixture.lookalike.id }],
+      snapshot,
+    );
+    await reviewImportEvidence(
+      ctx.db,
+      { id, action: "apply", reviewedFingerprint: snapshot.fingerprint },
+      ctx.actor,
+    );
+    expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([
+      2000, 3000,
+    ]);
+  });
 
   it("carries a reviewed Distinct-from decision into the replacement Product", async () => {
     const fixture = await seed();

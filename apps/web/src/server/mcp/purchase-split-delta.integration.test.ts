@@ -1,16 +1,5 @@
-/**
- * `finance.split_with_delta`'s MCP result: `originalCost`/`partsSum`/`delta`.
- *
- * The delta arithmetic itself is pure and covered in
- * `packages/schemas/src/purchase.unit.test.ts` (`splitExpenseDelta`). What
- * only a real database can prove is the ORDER the tool reads in: the original
- * Expense's cost has to be captured via `expense.getByID` BEFORE
- * `purchase.split` runs, because the split soft-deletes the original in the
- * same transaction — reading it after would 404. Driven through the real MCP
- * server (`client.callTool`) with a real request context, mirroring
- * `mcp-shortcode-boundary.integration.test.ts`.
- */
-
+/** The MCP result must report the cost checked inside the split transaction
+ * even though the original is no longer readable when the tool returns. */
 import type { UserId } from "@cubby/schemas/identifiers";
 import { Client } from "@modelcontextprotocol/client";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";

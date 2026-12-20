@@ -2851,12 +2851,16 @@ export const splitExpense = async (
   classifyLineRole?: ExpenseLineRoleClassifier,
 ): Promise<{
   items: RawExpenseOut[];
+  conservation: ReturnType<typeof splitExpenseDelta>;
   priceAffectedProductIds: ProductId[];
 }> => {
   const { attributionPolicy, parts: requestedParts } = input;
   const expenseId = await resolveOrThrow(db, "expense", input.expenseId);
+  // Role classification can yield to other writers. Compare the exact PostgreSQL
+  // row version even if a replacement has the same price or timestamp.
+  const version = sql<string>`${expense}.xmin::text || '/' || ${expense}.ctid::text`;
   const [originalPreflight] = await getDb(db)
-    .select({ purchaseId: expense.purchaseId })
+    .select({ purchaseId: expense.purchaseId, version })
     .from(expense)
     .where(and(eq(expense.id, expenseId), notDeleted(expense)))
     .limit(1);
@@ -2893,55 +2897,56 @@ export const splitExpense = async (
     parts.push({ ...part, lineKind });
   }
 
-  const { createdIds, priceAffectedProductIds } = await withTransaction(
-    db,
-    async (tx) => {
+  const chargeId = originalPreflight.purchaseId;
+  const { createdIds, priceAffectedProductIds, conservation } =
+    await withTransaction(db, async (tx) => {
       await acquireMoneyLock(tx);
-      const [original] = await tx
-        .select()
-        .from(expense)
-        .where(and(eq(expense.id, expenseId), notDeleted(expense)))
-        .limit(1);
-      if (!original) {
-        throw createAppError(
-          "EXPENSE_NOT_FOUND",
-          `Expense not found: ${expenseId}`,
-        );
-      }
-
-      // The cents comparison the split form's check (`checkSplitDraft`) makes, from the one
-      // shared computation, so a split the form accepts is never refused here.
-      if (
-        original.cost !== null &&
-        splitExpenseDelta(
-          minorToMoney(original.cost),
-          parts.map((part) => part.cost),
-        ).delta !== 0
-      ) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Split parts must conserve the original expense amount exactly.",
-        );
-      }
-      const chargeId = original.purchaseId;
-      if (!chargeId) {
-        throw createAppError(
-          "PURCHASE_NOT_FOUND",
-          `Cannot split an expense with no purchase attached (${expenseId}) — record its vendor first.`,
-        );
-      }
+      // Use the same parent-before-line lock order as receipt replacement.
       const [charge] = await tx
         .select({
           sourceCurrency: purchase.sourceCurrency,
           hasPostedCharge: sql<boolean>`${hasPostedSettlementCharge(sql`${purchase.id}`)}`,
         })
         .from(purchase)
-        .where(eq(purchase.id, chargeId))
-        .limit(1);
+        .where(and(eq(purchase.id, chargeId), notDeleted(purchase)))
+        .limit(1)
+        .for("no key update");
+      if (!charge)
+        throw createAppError("PURCHASE_NOT_FOUND", "Purchase not found");
+      const [locked] = await tx
+        .select({ original: expense, version })
+        .from(expense)
+        .where(and(eq(expense.id, expenseId), notDeleted(expense)))
+        .limit(1)
+        .for("no key update");
+      if (!locked) {
+        throw createAppError(
+          "EXPENSE_NOT_FOUND",
+          `Expense not found: ${expenseId}`,
+        );
+      }
+
+      if (locked.version !== originalPreflight.version) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This expense changed while preparing the split. Review it again.",
+        );
+      }
+      const { original } = locked;
+      const conservation = splitExpenseDelta(
+        original.cost === null ? null : minorToMoney(original.cost),
+        parts.map((part) => part.cost),
+      );
+      if (conservation.delta !== null && conservation.delta !== 0) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Split parts must conserve the original expense amount exactly.",
+        );
+      }
       const splitSource = assertSplitSourceAmounts(
         input,
         original,
-        charge?.sourceCurrency ?? null,
+        charge.sourceCurrency,
       );
 
       const [originalAttributions, sourceRefs] = await Promise.all([
@@ -3227,7 +3232,7 @@ export const splitExpense = async (
       // Itemizing a USD aggregate from a foreign invoice makes the Purchase
       // foreign: its source total is what the parts were stated in, and the
       // rate is the one the USD cost implies.
-      if (splitSource && charge && charge.sourceCurrency === null) {
+      if (splitSource && charge.sourceCurrency === null) {
         const sourceMajor = sourceMinorToMajor(
           splitSource.totalMinor,
           splitSource.currency,
@@ -3272,16 +3277,13 @@ export const splitExpense = async (
         );
       }
 
-      // NO `notDeleted` guard here, deliberately. The `original` read above uses
-      // one but takes no `FOR UPDATE`, so adding the predicate would turn a
-      // stomping update into a silent 0-row no-op while the N part rows are
-      // still inserted and a delete entry is still logged for a row this
-      // transaction didn't delete. Leave it stomping.
       const removed = await tx
         .update(expense)
         .set({ deletedAt: new Date() })
-        .where(eq(expense.id, expenseId))
+        .where(and(eq(expense.id, expenseId), notDeleted(expense)))
         .returning();
+      if (!removed.length)
+        throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
       // The parts carry copies of the original's party shares; the original's
       // own shares and source references go with it.
       await removeExpenseChildren(tx, [expenseId]);
@@ -3319,14 +3321,14 @@ export const splitExpense = async (
         pricesBefore,
       );
 
-      return { createdIds: inserted, priceAffectedProductIds };
-    },
-  );
+      return { createdIds: inserted, priceAffectedProductIds, conservation };
+    });
 
   const created = await expenseScaffold.getByIds(db, createdIds);
   return {
     items: created.data.map((row) => rawExpenseOut.parse(row)),
     priceAffectedProductIds,
+    conservation,
   };
 };
 

@@ -1,8 +1,6 @@
-import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { SETTLEMENT_CANDIDATE_LIMIT } from "@cubby/schemas/financial-transaction";
 import {
   type linkExpensesToPurchaseInput,
-  splitExpenseDelta,
   type splitExpenseInput,
 } from "@cubby/schemas/purchase";
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
@@ -43,7 +41,7 @@ import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
@@ -85,7 +83,7 @@ export async function splitExpenseWorkflow(
       "purchase.split",
     );
   }
-  return split.items;
+  return { items: split.items, conservation: split.conservation };
 }
 
 async function readPurchase(context: EntityKernelContext, row: RawPurchaseOut) {
@@ -101,7 +99,7 @@ async function readPurchase(context: EntityKernelContext, row: RawPurchaseOut) {
 
 async function readSplitExpenses(
   context: EntityKernelContext,
-  rows: Awaited<ReturnType<typeof splitExpenseWorkflow>>,
+  rows: Awaited<ReturnType<typeof splitExpenseWorkflow>>["items"],
 ) {
   return readPublicEntityRows({
     db: context.db,
@@ -205,7 +203,10 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
   link: async (context, input) =>
     readPurchase(context, await linkExpensesToPurchaseWorkflow(context, input)),
   split: async (context, input) =>
-    readSplitExpenses(context, await splitExpenseWorkflow(context, input)),
+    readSplitExpenses(
+      context,
+      (await splitExpenseWorkflow(context, input)).items,
+    ),
   splitStart: async (context, input) =>
     startSplitDraft(await loadSplitOriginal(context.db, input.expenseId)),
   checkSplit: (context, input) =>
@@ -255,26 +256,8 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
     return result.result;
   },
   splitWithDelta: async (context, input) => {
-    // Read before the split runs — the original row is soft-deleted by the
-    // time `purchase.split` returns, so its cost has to be captured first.
-    const original = await executeEntityAs(context, "get", {
-      entity: "expense",
-      id: input.expenseId,
-      missing: "error",
-    });
-    if (!original.item)
-      throw new Error("Entity kernel returned the wrong expense detail");
-    const items = await splitExpenseWorkflow(context, input);
-    const { originalCost, partsSum, delta } = splitExpenseDelta(
-      entityFieldEnvelopeSchemas.expense.detail.parse(original.item).cost,
-      input.parts.map((part) => part.cost),
-    );
-    return {
-      items: await readSplitExpenses(context, items),
-      originalCost,
-      partsSum,
-      delta,
-    };
+    const { items, conservation } = await splitExpenseWorkflow(context, input);
+    return { items: await readSplitExpenses(context, items), ...conservation };
   },
   reclassifyDocument: async (context, input) =>
     readPurchase(
