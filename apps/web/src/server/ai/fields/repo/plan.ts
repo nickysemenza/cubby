@@ -185,6 +185,10 @@ function fieldsPlans(): ReadonlyMap<ShortcodeEntity, EntityFieldsPlan> {
 export const fieldsPlanOf = (entity: string): EntityFieldsPlan | undefined =>
   isShortcodeEntity(entity) ? fieldsPlans().get(entity) : undefined;
 
+/** Pickers can offer fields that a background fill must never schedule. */
+export const canFillInBackground = (field: FieldPlan) =>
+  field.mode === "fill" && field.apply !== "offer";
+
 /** The plan of one field, or null when the `fields` scope does not cover it. */
 export function fieldPlan(
   entity: string,

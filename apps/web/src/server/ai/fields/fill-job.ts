@@ -105,6 +105,7 @@ import {
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   assignmentKind,
+  canFillInBackground,
   fieldsPlanOf,
   type EntityFieldsPlan,
   type FieldPlan,
@@ -577,10 +578,7 @@ export async function runFieldFillJob(
   const wanted = input.fields ? new Set(input.fields) : null;
   const outcomes: FieldFillOutcome[] = [];
   const targets = plan.fields.filter(
-    (field) =>
-      (!wanted || wanted.has(field.key)) &&
-      field.mode === "fill" &&
-      field.apply !== "offer",
+    (field) => (!wanted || wanted.has(field.key)) && canFillInBackground(field),
   );
   const context = await savedSuggestionContext(
     db,

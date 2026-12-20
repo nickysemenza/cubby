@@ -640,10 +640,11 @@ export const RUN_KINDS = {
       },
       {
         key: "field_evaluate",
-        label: "Fields: evaluate",
-        purpose: "Evaluates each queued field for a Suggestion.",
-        action: "Waiting for evaluations",
-        unit: "evaluations",
+        label: "Fields: saved answers",
+        purpose:
+          "Counts new answers saved so far. Queued work can continue after this count.",
+        action: "Counting saved answers",
+        unit: "answers",
         input: counted,
         family: "field",
         results: { family: "field" },

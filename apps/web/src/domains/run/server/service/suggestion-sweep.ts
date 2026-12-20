@@ -3,6 +3,10 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { sweepFieldTargets } from "@cubby/schemas/run-fields";
 import { z } from "zod";
 
+import {
+  canFillInBackground,
+  fieldsPlanOf,
+} from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
@@ -40,6 +44,14 @@ export async function rosterSuggestionTargetsPage(
   pageSize = SUGGESTION_SWEEP_PAGE_SIZE,
 ): Promise<RosterSuggestionTargetsPageResult> {
   const input = sweepRunInputSchema.parse(target);
+  const requested = new Set(input.fields);
+  const fields = fieldsPlanOf(input.entity)
+    ?.fields.filter(
+      (field) => requested.has(field.key) && canFillInBackground(field),
+    )
+    .map((field) => field.key);
+  if (!fields?.length)
+    return { queued: 0, rowsSeen: 0, totalCount: 0, hasMore: false };
   const command = entityCommandSchema.parse({
     action: "list",
     entity: input.entity,
@@ -57,7 +69,6 @@ export async function rosterSuggestionTargetsPage(
     items.map((row) => row.id),
     input.entity,
   );
-  const fields = [...new Set(input.fields)];
   const jobs = [...new Set(recordIds.values())].map((recordId) => ({
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "field_fill" as const,
