@@ -1021,16 +1021,19 @@ class PurchaseImportRunAgentHost
               this.ctx,
               this.runId(),
             );
+            if (!settled.length) return;
+            // Recovery includes earlier pages and every task sharing a visit.
+            // Read their receipts once per drain, keeping buffered callbacks intact.
+            const delivered = await this.ctx.storage.list<boolean>({
+              prefix: DELIVERED_SIGNAL_PREFIX,
+            });
             for (const sig of settled) {
               const suffix = repairSignalKey(
                 sig.signalKind,
                 sig.key,
                 sig.taskId,
               );
-              const alreadyDelivered = await this.ctx.storage.get<boolean>(
-                `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
-              );
-              if (alreadyDelivered) continue;
+              if (delivered.get(DELIVERED_SIGNAL_PREFIX + suffix)) continue;
               const pendingKey = `${SIGNAL_PREFIX}${suffix}`;
               const alreadyQueued =
                 await this.ctx.storage.get<string>(pendingKey);

@@ -77,3 +77,36 @@ it.each(["synthetic", "Run history"])(
     expect(container.querySelector("img")).toBeNull();
   },
 );
+
+it("shows the recorded durations once for either report shape and keeps old samples readable", () => {
+  const old = { load: 10, settle: 350, read: 40, images: 100 };
+  const captureMs = {
+    ...old,
+    imagePhases: { fetch: 0, encode: 20, reserve: 30, upload: 70 },
+  };
+  const view = (response: Record<string, unknown>, showTimings = true) => (
+    <CaptureExchange
+      source="synthetic"
+      data={{ request: null, response }}
+      showTimings={showTimings}
+    />
+  );
+  const { rerender } = render(view({ captureMs: old }));
+  expect(screen.getByText(/100ms staging images/)).toBeTruthy();
+  expect(screen.queryByText(/Longest image/)).toBeNull();
+  for (const response of [
+    { captureMs },
+    { observation: { captureMs } },
+    { captureMs: old, observation: { captureMs } },
+  ]) {
+    rerender(view(response));
+    expect(
+      screen.getByText(/0ms fetch · 20ms encode · 30ms reserve · 70ms upload/),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/On device/)).toHaveLength(1);
+  }
+  rerender(view({ captureMs }, false));
+  expect(screen.queryByText(/On device/)).toBeNull();
+  rerender(view({ captureMs: { ...old, images: -1 } }));
+  expect(screen.queryByText(/On device/)).toBeNull();
+});

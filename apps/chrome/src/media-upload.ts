@@ -12,6 +12,9 @@
  * Every fetch is checked twice against the deny list: the URL asked for, and
  * the URL a redirect ended on, before a single byte of the body is read.
  */
+import type { BrowserCaptureMs } from "@cubby/schemas/browser-evidence";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+
 import {
   cubby,
   isHttpsUrl,
@@ -37,6 +40,25 @@ const FETCH_TIMEOUT = 12_000;
 const MAX_HERO_FETCHES_IN_FLIGHT = 3;
 
 type StagedFile = { blob: Blob; contentType: string; filename?: string };
+
+type ImagePhases = NonNullable<BrowserCaptureMs["imagePhases"]>;
+
+async function measureImage<T>(
+  phases: ImagePhases | undefined,
+  phase: keyof ImagePhases,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!phases) return run();
+  const start = performance.now();
+  try {
+    return await run();
+  } finally {
+    phases[phase] = Math.max(
+      phases[phase] ?? 0,
+      Math.round(performance.now() - start),
+    );
+  }
+}
 
 /** Re-encodes an image blob, scaling it down; null when it cannot decode. */
 async function encodeImage(blob: Blob): Promise<Blob | null> {
@@ -138,21 +160,27 @@ function isStageableFile(file: StagedFile | null): file is StagedFile {
 async function fetchImage(
   url: string,
   allowUrl?: (candidate: string, state: ExtensionState) => boolean,
+  encodings?: Map<string, Promise<Blob | null>>,
+  phases?: ImagePhases,
 ): Promise<StagedFile | null> {
   try {
-    const response = await readableFetch(
-      url,
-      {
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        signal: AbortSignal.timeout(FETCH_TIMEOUT),
-      },
-      allowUrl,
+    const blob = await measureImage(phases, "fetch", async () => {
+      const response = await readableFetch(
+        url,
+        {
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          signal: AbortSignal.timeout(FETCH_TIMEOUT),
+        },
+        allowUrl,
+      );
+      return response?.blob();
+    });
+    if (!blob || !blob.type.startsWith("image/") || blob.size === 0)
+      return null;
+    const encoded = await measureImage(phases, "encode", () =>
+      encodeCandidate(blob, encodings),
     );
-    if (!response) return null;
-    const blob = await response.blob();
-    if (!blob.type.startsWith("image/") || blob.size === 0) return null;
-    const encoded = await encodeImage(blob);
     if (encoded) {
       const file = { blob: encoded, contentType: encoded.type };
       return isStageableFile(file) ? file : null;
@@ -165,6 +193,26 @@ async function fetchImage(
   } catch {
     return null;
   }
+}
+
+// Different gallery URLs can return the same bytes. Share only the encoding
+// within this batch. Every URL still passes its checks and gets its own slot.
+async function encodeCandidate(
+  blob: Blob,
+  encodings?: Map<string, Promise<Blob | null>>,
+): Promise<Blob | null> {
+  if (!encodings || blob.size > MAX_RAW_IMAGE_BYTES) return encodeImage(blob);
+  let key: string;
+  try {
+    key = blob.type + ":" + (await sha256Hex(await blob.arrayBuffer()));
+  } catch {
+    return encodeImage(blob);
+  }
+  const pending = encodings.get(key);
+  if (pending) return pending;
+  const encoding = encodeImage(blob);
+  encodings.set(key, encoding);
+  return encoding;
 }
 
 async function connectionStillActive(
@@ -196,6 +244,7 @@ async function stageEach(
   files: readonly (StagedFile | null)[],
   stillValid?: () => Promise<boolean>,
   expectedGrantId?: string | null,
+  phases?: ImagePhases,
 ): Promise<(string | null)[]> {
   // Cubby stages only JPEG, PNG and WebP images; anything else stays a URL.
   const accepted = files
@@ -220,10 +269,11 @@ async function stageEach(
         };
       }),
     };
-    const result = await cubby<MediaUploadResponse>(
-      connection,
-      "media-upload",
-      { body, ...(expectedGrantId ? { expectedGrantId } : {}) },
+    const result = await measureImage(phases, "reserve", () =>
+      cubby<MediaUploadResponse>(connection, "media-upload", {
+        body,
+        ...(expectedGrantId ? { expectedGrantId } : {}),
+      }),
     );
     if (!result.ok || !Array.isArray(result.body.uploads)) return keys;
     uploads = result.body.uploads;
@@ -239,13 +289,15 @@ async function stageEach(
       )
         return;
       try {
-        const response = await fetch(upload.uploadUrl, {
-          method: "PUT",
-          headers: { "content-type": upload.contentType || file.contentType },
-          body: file.blob,
-          credentials: "omit",
-          signal: AbortSignal.timeout(30_000),
-        });
+        const response = await measureImage(phases, "upload", () =>
+          fetch(upload.uploadUrl, {
+            method: "PUT",
+            headers: { "content-type": upload.contentType || file.contentType },
+            body: file.blob,
+            credentials: "omit",
+            signal: AbortSignal.timeout(30_000),
+          }),
+        );
         if (response.ok) keys[index] = upload.stagedMediaKey;
       } catch {
         // Left out; the clip still names the picture by URL.
@@ -387,6 +439,7 @@ export async function stageEachImage(
   max = MAX_FILES,
   stillValid?: () => Promise<boolean>,
   expectedGrantId?: string | null,
+  phases?: ImagePhases,
 ): Promise<(string | null)[]> {
   const limit = Math.min(max, MAX_FILES);
   const state = await readState();
@@ -407,12 +460,18 @@ export async function stageEachImage(
       wanted.push(index);
   });
   const distinct = [...new Set(wanted.map((index) => urls[index]!))];
+  const encodings =
+    distinct.length > 1 ? new Map<string, Promise<Blob | null>>() : undefined;
   const allowThumbnail = (candidate: string, latest: ExtensionState) =>
     thumbnailAllowed(candidate, pageUrl, latest);
   const fetched = new Map(
     await Promise.all(
       distinct.map(
-        async (url) => [url, await fetchImage(url, allowThumbnail)] as const,
+        async (url) =>
+          [
+            url,
+            await fetchImage(url, allowThumbnail, encodings, phases),
+          ] as const,
       ),
     ),
   );
@@ -421,6 +480,7 @@ export async function stageEachImage(
     wanted.map((index) => fetched.get(urls[index]!) ?? null),
     stillValid,
     expectedGrantId,
+    phases,
   );
   const staged: (string | null)[] = urls.map(() => null);
   wanted.forEach((index, position) => {

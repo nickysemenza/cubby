@@ -1339,7 +1339,13 @@ describe("non-agent host service authority", () => {
     expect(joined).toEqual(firstVisit);
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
-    const captureMs = { load: 222, settle: 350, read: 75, images: 0 };
+    const captureMs = {
+      load: 222,
+      settle: 350,
+      read: 75,
+      images: 102,
+      imagePhases: { fetch: 32, encode: 0, reserve: 20, upload: 48 },
+    };
     const reported = await reportBrowserCommandResult(
       ctx.db,
       one,
@@ -7641,7 +7647,8 @@ describe("non-agent host service authority", () => {
     expect(await enqueue(undefined, "read", ticket)).toMatchObject({
       status: "refused",
     });
-    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+    const rereadTicket = crypto.randomUUID();
+    expect(await enqueue(historyUrl, "reread", rereadTicket)).toMatchObject({
       status: "queued",
     });
     await bookmark(null);
@@ -7690,7 +7697,10 @@ describe("non-agent host service authority", () => {
           eq(browserAgentCommand.kind, "read"),
         ),
       )
-      .returning({ id: browserAgentCommand.id });
+      .returning({
+        id: browserAgentCommand.id,
+        page: browserAgentCommand.observation,
+      });
     expect(await enqueue(nextPage, "follow")).toMatchObject({
       status: "refused",
     });
@@ -7769,6 +7779,49 @@ describe("non-agent host service authority", () => {
     expect(await enqueue(locator(newer[0]!))).toMatchObject({
       status: "refused",
     });
+    // A valid start cannot authorize a link via an out-of-window redirect.
+    // Conversely, an observed link cannot bring an excluded order into scope.
+    const observedHistory = seen?.page;
+    if (!observedHistory) throw new Error("Expected the observed history page");
+    const source = locator(inScope);
+    const excluded = locator(newer[0]!);
+    const observe = (
+      url: string,
+      finalUrl: string,
+      href: string,
+      id = seen.id,
+    ) =>
+      getDb(ctx.db)
+        .update(browserAgentCommand)
+        .set({
+          status: "completed",
+          url,
+          observation: {
+            ...observedHistory,
+            url,
+            finalUrl,
+            links: [{ href, ref: "1", label: "Details", kind: "other" }],
+          },
+        })
+        .where(eq(browserAgentCommand.id, id));
+    await observe(source, excluded, nextPage);
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
+    await observe(excluded, source, nextPage);
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
+    await observe(source, source, excluded);
+    expect(await enqueue(excluded, "follow")).toMatchObject({
+      status: "refused",
+    });
+    // A second path through an excluded redirect must not block a valid one.
+    await observe(source, excluded, nextPage, rereadTicket);
+    await observe(source, source, nextPage);
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "queued",
+    });
     await getDb(ctx.db)
       .update(purchase)
       .set({ date: "2024-01-02" })
@@ -7776,10 +7829,14 @@ describe("non-agent host service authority", () => {
     expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
       command: null,
     });
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
     expect(await enqueue(locator(inScope), "reread")).toMatchObject({
       status: "refused",
     });
-    const request = await enqueue();
+    const requestId = crypto.randomUUID();
+    const request = await enqueue(undefined, "read", requestId);
     expect(request).toMatchObject({ status: "queued" });
     await getDb(ctx.db)
       .update(vendorAccount)
@@ -7798,7 +7855,7 @@ describe("non-agent host service authority", () => {
     const [cancelled] = await getDb(ctx.db)
       .select()
       .from(browserAgentCommand)
-      .where(eq(browserAgentCommand.runId, repair.id));
+      .where(eq(browserAgentCommand.id, requestId));
     expect(cancelled?.status).toBe("cancelled");
   });
   it("undoes only the original untouched browser cover and audits its removal", async () => {
@@ -7920,13 +7977,14 @@ describe("non-agent host service authority", () => {
     expect(live.filter((x) => x.id === other.id)).toHaveLength(4);
   });
 
+  const localVisits = process.env.CUBBY_CAPTURE_REPLAY_LOCAL_ONLY === "1";
   const captureCases = [
     ...new Set(process.env.CUBBY_CAPTURE_REPLAY_CASE?.split(",") ?? []),
   ];
   it
     .runIf(
       !process.env.CI &&
-        process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1" &&
+        (localVisits || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1") &&
         captureCases.length > 0,
     )
     .each(captureCases)(
@@ -8084,6 +8142,8 @@ describe("non-agent host service authority", () => {
       const available = new Set(links.values());
       expect(targets.filter(([, href]) => !available.has(href)).length).toBe(0);
       const details = parsed.data.details;
+      if (localVisits && !details)
+        throw new Error("Local visit replay requires a history with details");
       if (details) {
         const pages = new Map(details.map((d) => [d.observation.url, d]));
         if (
@@ -8113,83 +8173,115 @@ describe("non-agent host service authority", () => {
         };
         const visited = new Set<string>();
         const resumed = new Set<string>();
-        const { body, requests } = await investigateFixture(
-          {
-            captureCase,
-            archive: {
-              generation: seed.generation,
-              count: pages.size,
-              enqueueBrowserCommand: async (input) => {
-                const page = pages.get(input.url);
-                if (input.kind !== "follow" || !page || visited.has(input.url))
-                  return {
-                    status: "refused",
-                    reason: "Only distinct archived detail links are available",
-                  };
-                const result = await enqueueBrowserCommand(
-                  ctx.db,
-                  runId,
-                  input,
-                );
-                if (result.status !== "queued")
-                  throw new Error("Archive follow was not queued");
-                const { command } = await claimNextBrowserCommand(
-                  ctx.db,
-                  grant,
-                );
-                if (
-                  !command ||
-                  command.id !== result.commandId ||
-                  command.url !== input.url ||
-                  command.kind !== "follow"
-                )
-                  throw new Error(
-                    "Archive follow did not match the claimed command",
-                  );
-                const report = await reportBrowserCommandResult(
-                  ctx.db,
-                  grant,
-                  command.id,
-                  {
-                    outcome: "completed",
-                    claimToken: command.claimToken,
-                    observation: {
-                      ...page.observation,
-                      observedAt: new Date().toISOString(),
-                    },
-                  },
-                );
-                if (!report.accepted)
-                  throw new Error("Archive result was rejected");
-                const wake = (
-                  await listSettledPurchaseRepairSignals(ctx.db, runId)
-                ).find(
-                  (signal) =>
-                    signal.signalKind === "browser_command" &&
-                    signal.key === command.id &&
-                    signal.taskId === input.piTaskId,
-                );
-                if (
-                  wake?.value.commandId !== command.id ||
-                  wake.value.status !== "completed"
-                )
-                  throw new Error("Missing settled archive signal for Pi task");
-                visited.add(input.url);
-                return result;
+        const archive = {
+          generation: seed.generation,
+          count: pages.size,
+          enqueueBrowserCommand: async (input) => {
+            const page = pages.get(input.url);
+            if (input.kind !== "follow" || !page || visited.has(input.url))
+              return {
+                status: "refused",
+                reason: "Only distinct archived detail links are available",
+              };
+            const result = await enqueueBrowserCommand(ctx.db, runId, input);
+            if (result.status !== "queued")
+              throw new Error("Archive follow was not queued");
+            const { command } = await claimNextBrowserCommand(ctx.db, grant);
+            if (
+              !command ||
+              command.id !== result.commandId ||
+              command.url !== input.url ||
+              command.kind !== "follow"
+            )
+              throw new Error(
+                "Archive follow did not match the claimed command",
+              );
+            const report = await reportBrowserCommandResult(
+              ctx.db,
+              grant,
+              command.id,
+              {
+                outcome: "completed",
+                claimToken: command.claimToken,
+                observation: {
+                  ...page.observation,
+                  observedAt: new Date().toISOString(),
+                },
               },
-              readBrowserCommand: async (input) => {
-                const result = await readBrowserCommand(ctx.db, runId, input);
-                if (
-                  result.status !== "completed" ||
-                  !result.observation ||
-                  !visited.has(result.observation.url)
-                )
-                  throw new Error("Missing stored archive observation");
-                resumed.add(result.observation.url);
-                return result;
-              },
-            },
+            );
+            if (!report.accepted)
+              throw new Error("Archive result was rejected");
+            const wake = (
+              await listSettledPurchaseRepairSignals(ctx.db, runId)
+            ).find(
+              (signal) =>
+                signal.signalKind === "browser_command" &&
+                signal.key === command.id &&
+                signal.taskId === input.piTaskId,
+            );
+            if (
+              wake?.value.commandId !== command.id ||
+              wake.value.status !== "completed"
+            )
+              throw new Error("Missing settled archive signal for Pi task");
+            visited.add(input.url);
+            return result;
           },
+          readBrowserCommand: async (input) => {
+            const result = await readBrowserCommand(ctx.db, runId, input);
+            if (
+              result.status !== "completed" ||
+              !result.observation ||
+              !visited.has(result.observation.url)
+            )
+              throw new Error("Missing stored archive observation");
+            resumed.add(result.observation.url);
+            return result;
+          },
+        } satisfies Pick<
+          typeof host,
+          "enqueueBrowserCommand" | "readBrowserCommand"
+        > & { generation: string; count: number };
+        if (localVisits) {
+          const start = performance.now();
+          const queries = await withDatabaseOperationMetrics(
+            async (metrics) => {
+              for (const [url, page] of pages) {
+                const queued = await archive.enqueueBrowserCommand({
+                  generation: seed.generation,
+                  commandId: crypto.randomUUID(),
+                  piTaskId: String(visited.size + 1),
+                  kind: "follow",
+                  url,
+                });
+                if (queued.status !== "queued")
+                  throw new Error("Expected an archived visit");
+                const delivered = await archive.readBrowserCommand({
+                  commandId: queued.commandId,
+                });
+                if (
+                  delivered.observation?.url !== url ||
+                  delivered.observation.text !== page.observation.text
+                )
+                  throw new Error("The archived detail did not round-trip");
+              }
+              return metrics.queryCount;
+            },
+          );
+          if (resumed.size !== pages.size)
+            throw new Error("Incomplete archive delivery");
+          console.log(
+            JSON.stringify({
+              kind: "local-archive-visits",
+              visits: resumed.size,
+              queries,
+              elapsedMs: Math.round(performance.now() - start),
+            }),
+          );
+          return;
+        }
+        const { body, requests } = await investigateFixture(
+          { captureCase, archive },
           [],
           'Read every distinct order detail on the attached history once. Return only JSON {"orders":[{"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}]}. Keep SKU punctuation and merchandise row order. Exclude discounts, taxes and shipping from lines.',
           async () => snapshot,

@@ -2238,6 +2238,16 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
     if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result).toMatchObject({
+      captureMs: {
+        imagePhases: {
+          fetch: expect.any(Number),
+          encode: expect.any(Number),
+          reserve: expect.any(Number),
+          upload: expect.any(Number),
+        },
+      },
+    });
     const { images } = result.observation;
     expect(
       result.observation.links

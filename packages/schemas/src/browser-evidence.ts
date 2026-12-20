@@ -19,6 +19,15 @@ export const browserCaptureMs = z.object({
   settle: phaseMs,
   read: phaseMs,
   images: phaseMs,
+  // Slowest observed call in each phase. Calls can overlap across images.
+  imagePhases: z
+    .object({
+      fetch: phaseMs.optional(),
+      encode: phaseMs.optional(),
+      reserve: phaseMs.optional(),
+      upload: phaseMs.optional(),
+    })
+    .optional(),
 });
 export type BrowserCaptureMs = z.infer<typeof browserCaptureMs>;
 

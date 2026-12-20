@@ -104,7 +104,16 @@ destination, using complete order cases from the same origin. Select this
 combined case only if every page is authorized for the provider. The
 starting page uses one slot of the ordinary observation budget.
 
-Pi can choose individual follows or group the observed URLs. A local
+For a quick database check on that combined case, replace
+`CUBBY_BROWSER_SUBSCRIPTION_EVAL=1` in the command above with
+`CUBBY_CAPTURE_REPLAY_LOCAL_ONLY=1`. This follows the recorded links in
+detail order without opening Chrome or calling a model. The
+`local-archive-visits` result counts visits, SQL statements and elapsed
+milliseconds from enqueue through claim, report, signal lookup and readback.
+It checks each returned URL and captured text. It does not test model
+selection, the hosted queue or live navigation.
+
+With subscription replay, Pi can choose individual follows or group the observed URLs. A local
 worker claims each command and supplies the saved page to Cubby’s report
 handler. The replay checks the settled signal, wakes the in-memory Pi
 task and grades its answer against each order. Check `selections`,
@@ -1081,6 +1090,18 @@ and after a coordinator page. It should never fetch earlier page observations
 or proposal bodies just to reconstruct a notification. Verify the original
 task and every joined waiter receive the same status and command ID.
 Measure the gap between consecutive visits separately from page load time.
+
+J3 · The local Workers test gives one visit 44 waiting tasks. Of those,
+42 already received a result, one has a callback in storage and one missed
+its callback. Across two recovery passes the host read delivery receipts
+with two prefix scans, down from 88 individual reads. Only the last two
+tasks received signals. The buffered result kept its original URL.
+
+The PostgreSQL test checks the linked page, its source and a redirect against
+the selected order dates. An excluded order in any of those positions blocks
+that path. Moving the source order outside the dates after enqueue also
+blocks the claim. Both checks measure local behavior. Time the next live
+group separately before claiming a speedup.
 
 ### Mail preparation discovery
 

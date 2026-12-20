@@ -462,6 +462,12 @@ after Cubby checks the permitted links, or a recorded error. Grant IDs and
 claim tokens are excluded. An initial page supplied by Capture has no
 outbound command. The viewer reads saved data without visiting the store.
 
+Image staging time covers the whole batch. When available, the breakdown
+shows the longest individual fetch (including reading the body), encode,
+upload reservation request and upload. These operations can overlap across
+photos, so their durations needn’t add up to the total. A missing duration
+means the phase wasn’t recorded. An attempted upload can still fail.
+
 For synthetic cases, set `CUBBY_CAPTURE_RECORD_DIR` to an existing private
 directory outside the checkout when running Chrome tests. The mock writes a
 case per reported command, pairing the request and response by command and

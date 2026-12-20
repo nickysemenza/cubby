@@ -8,7 +8,10 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { RunCaptureExchange } from "~/domains/browser-companion/ui/capture-exchange";
+import {
+  CaptureTimings,
+  RunCaptureExchange,
+} from "~/domains/browser-companion/ui/capture-exchange";
 import {
   captureUrlWithChrome,
   useChromeBridgeStatus,
@@ -491,18 +494,17 @@ function EvidenceDrawer({
                       " to report")}
               </div>
               {command.captureMs ? (
-                <div className="mt-0.5 tabular-nums">
-                  On device · {formatDuration(command.captureMs.load)} loading ·{" "}
-                  {formatDuration(command.captureMs.settle)} settling ·{" "}
-                  {formatDuration(command.captureMs.read)} reading ·{" "}
-                  {formatDuration(command.captureMs.images)} staging images
-                </div>
+                <CaptureTimings
+                  captureMs={command.captureMs}
+                  className="mt-0.5"
+                />
               ) : null}
               <Disclosure trace summary="Capture exchange">
                 <RunCaptureExchange
                   runId={runPublicId}
                   pageRef={command.pageRef}
                   status={command.status}
+                  showTimings={!command.captureMs}
                 />
               </Disclosure>
             </div>
