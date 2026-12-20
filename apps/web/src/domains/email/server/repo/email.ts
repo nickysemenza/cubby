@@ -509,9 +509,6 @@ const emailRead: ListReadOptions<EmailRow> = {
       loadShopOrdersByEmailIds(db, ids),
     );
     return [
-      bind(rawEmailOut.pick({ displayName: true }), (row) => ({
-        displayName: row.subject?.trim() || row.sender?.trim() || row.shortcode,
-      })),
       shopOrders.fields(
         rawEmailOut.pick({ shopOrders: true }),
         (row, loaded) => ({
@@ -726,7 +723,9 @@ export const emailScaffold = listScaffold("email", emailTable, {
   },
   read: {
     ...emailRead,
-    title: sql`COALESCE(NULLIF(${trimTextSql(outer(emailTable.subject))}, ''), NULLIF(${trimTextSql(outer(emailTable.sender))}, ''), ${outer(emailTable.shortcode)})`,
+    columns: {
+      displayName: sql<string>`COALESCE(NULLIF(${trimTextSql(outer(emailTable.subject))}, ''), NULLIF(${trimTextSql(outer(emailTable.sender))}, ''), ${outer(emailTable.shortcode)})`,
+    },
   },
 });
 

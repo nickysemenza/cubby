@@ -11,10 +11,7 @@ import type {
   ProductId,
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
-import {
-  inventoryDisplayName,
-  inventoryValuationGapKind,
-} from "@cubby/schemas/inventory";
+import { inventoryValuationGapKind } from "@cubby/schemas/inventory";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import { inventoryValuationStatus } from "@cubby/schemas/inventory-fields";
 import {
@@ -55,6 +52,7 @@ import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import {
@@ -64,7 +62,12 @@ import {
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
-import { inventoryEntry, ledgerParty, product } from "~/server/db/schema";
+import {
+  inventoryEntry,
+  ledgerParty,
+  location,
+  product,
+} from "~/server/db/schema";
 import { resolveEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import {
   type MutationReceipt,
@@ -157,14 +160,26 @@ const storedValuation = storedDerivedSql(
 
 // The ownership resolver runs once per request, only when it filters by owner.
 
-/** The declared read's row: stored columns plus the names `displayName` reads. */
+/** The declared read's row: stored columns plus the helper shortcodes bindings read. */
 type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
-  readonly productName: string;
-  readonly locationName: string;
   readonly sourceExpenseShortcode: string | null;
   readonly explicitSourcePurchaseShortcode: string | null;
   readonly [key: string]: unknown;
 };
+
+// includes-deleted: matches the previous helper columns and title; the list
+// population narrows normal reads to live products and locations.
+const inventoryProduct = related(
+  product,
+  (p) => eq(p.id, outer(inventoryEntry.productId)),
+  { includeDeleted: true },
+);
+const inventoryLocation = related(
+  location,
+  (l) => eq(l.id, outer(inventoryEntry.locationId)),
+  { includeDeleted: true },
+);
+const inventoryDisplayNameSql = sql<string>`(${inventoryProduct.value<string>((p) => p.name)} || COALESCE(' · ' || NULLIF(${inventoryLocation.value<string>((l) => l.name)}, ''), ''))`;
 
 // Resolve the filter's canonical identity to the UUID used by record projections.
 const ownerGroupKey = sql`(SELECT ${ledgerParty.id} FROM ${ledgerParty} WHERE ${ledgerParty.shortcode} = ${inventoryOwnerFilterSql()})`;
@@ -223,7 +238,6 @@ export const inventoryScaffold = listScaffold<
         ELSE ${inventoryValuationStatus.enum.unpriceable}::text END`,
   },
   read: {
-    title: sql<string>`(SELECT p."name" || CASE WHEN l."name" IS NOT NULL THEN ' · ' || l."name" ELSE '' END FROM "Product" p INNER JOIN "Location" l ON l."id" = "InventoryEntry"."locationId" WHERE p."id" = "InventoryEntry"."productId")`,
     search: inventorySearch,
     graphMetadata: (column) => ({
       quantity: sql`${column(inventoryEntry.amountValue.name)}::text`,
@@ -231,8 +245,7 @@ export const inventoryScaffold = listScaffold<
       placement: sql`${column(inventoryEntry.placement.name)}::text`,
     }),
     columns: {
-      productName: sql<string>`(SELECT p."name" FROM "Product" p WHERE p."id" = ${inventoryEntry.productId})`,
-      locationName: sql<string>`(SELECT l."name" FROM "Location" l WHERE l."id" = ${inventoryEntry.locationId})`,
+      displayName: inventoryDisplayNameSql,
       sourceExpenseShortcode: sql<
         string | null
       >`(SELECT e."shortcode" FROM "Expense" e WHERE e."id" = ${inventoryEntry.sourceExpenseId} AND ${notDeleted("e")})`,
@@ -337,12 +350,6 @@ export const inventoryScaffold = listScaffold<
               : null,
           }),
         ),
-        bind(rawInventoryList.pick({ displayName: true }), (row) => ({
-          displayName: inventoryDisplayName({
-            productName: row.productName,
-            locationName: row.locationName,
-          }),
-        })),
         // Owner and trace are stored projections the plan binds generically; a
         // page shows no resolution, a record read explains the stored owner.
         bind(rawInventoryList.pick({ fieldResolutions: true }), () => ({
