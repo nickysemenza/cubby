@@ -1574,7 +1574,7 @@ async function loadVendorAccountContextPurchases(
 
 async function loadAccountRepairContextBranch(
   db: Database,
-  runId: RunId,
+  observedPages: Promise<BrowserCommandObservation[]>,
   run: { dispatchEventId: string | null; status: string },
   input: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
   member: NonNullable<
@@ -1582,7 +1582,7 @@ async function loadAccountRepairContextBranch(
   >["member"],
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
-  selection: AccountSelection = {},
+  selection: AccountSelection,
 ): Promise<PurchaseRepairContextResult> {
   const q = repositoryQueries(db);
   const vendorId = parseEntityId("vendor", input.vendorId);
@@ -1593,10 +1593,6 @@ async function loadAccountRepairContextBranch(
     !orderNumbers && !selection.afterPurchase
       ? input.reconciliation
       : undefined;
-  const observedPages =
-    !orderNumbers && !selection.afterPurchase && generation
-      ? completedObservations(db, runId, generation)
-      : Promise.resolve([]);
   const [
     [vendorRow],
     { rows: accountPage, anchor, digest, ...progress },
@@ -1794,6 +1790,7 @@ export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
   selection: AccountSelection = {},
+  preloadGeneration?: string | null,
 ): Promise<PurchaseRepairContextResult> {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded) {
@@ -1828,16 +1825,44 @@ export async function loadPurchaseRepairContext(
   }
 
   if (input.targetKind === "vendor_account") {
-    return loadAccountRepairContextBranch(
-      db,
-      runId,
-      loaded.run,
-      input,
-      member,
-      verifiedInitialUrl,
-      hasConnectedBrowser,
-      selection,
-    );
+    const generation = loaded.run.dispatchEventId;
+    const observedPages =
+      !selection.orderNumbers && !selection.afterPurchase && generation
+        ? completedObservations(db, runId, generation)
+        : Promise.resolve([]);
+    const read = (page: AccountSelection) =>
+      loadAccountRepairContextBranch(
+        db,
+        observedPages,
+        loaded.run,
+        input,
+        member,
+        verifiedInitialUrl,
+        hasConnectedBrowser,
+        page,
+      );
+    // Use the same filtered read as inspect_target_purchase. A focus can
+    // include unrelated shortcodes, so never hide one to save a model turn.
+    // Attached pages can carry unassigned purchase matches that a filtered
+    // read would omit. Keep the full inspection for those investigations.
+    if (
+      preloadGeneration &&
+      !input.reconciliation &&
+      input.focusOrderIds?.length &&
+      preloadGeneration === generation &&
+      !(await observedPages).length
+    ) {
+      const focused = await read({ orderNumbers: input.focusOrderIds });
+      const orders = focused.vendorAccount?.purchases ?? [];
+      if (
+        orders.length &&
+        !input.focusPurchaseShortcodes?.some(
+          (code) => !orders.some((order) => order.shortcode === code),
+        )
+      )
+        return focused;
+    }
+    return read(selection);
   }
 
   const staleInitial =

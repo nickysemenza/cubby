@@ -429,7 +429,9 @@ Keep it private and out of the corpus viewer. Use the simplified HTML and
 reviewed thumbnails for shared development cases. Safari lacks this export.
 
 To check one or more saved photo pages against the current source, pass
-their paths from the repo root. No extension build or signed-in profile is needed.
+their paths from the repo root. Generate the Capture WebAssembly bindings once
+with `node tools/ensure.ts capture-web`. The check runs without building the
+extension or opening a signed-in profile.
 
 ```sh
 pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
@@ -441,6 +443,13 @@ cannot be read, a visible photo slot still contains a placeholder or the
 snapshot kept no HTTPS image URLs. It cannot recover
 missing bytes or confirm that a photo depicts the ordered variant.
 Recapture the live page to test lazy loading.
+
+For a Chrome archive with an HTTPS snapshot address, `orderPhotos` shows
+how many order rows the DOM reader found and how many photos it paired
+with those rows. Compare the digest against a reviewed run on the same file.
+Swapping two photos between orders changes the digest even when the counts
+stay the same. A missing address yields `null`. This check stops before
+the browser sends evidence to Pi. Keep the output with the private archive.
 
 In Run detail, expand **Evidence → Capture exchange** for a command. The
 request shows the saved command fields. The report includes the observation

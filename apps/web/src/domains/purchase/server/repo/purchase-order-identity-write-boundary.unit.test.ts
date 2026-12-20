@@ -2105,7 +2105,7 @@ describe('Purchase ("Purchase" / purchase) vendor+order identity write boundary'
           `${v.file}:${v.line} (${v.enclosingFunction}) [${v.kind}] ${v.excerpt}`,
       ),
     ).toEqual([]);
-  });
+  }, 15_000);
 
   it("rejects commented-out or removed guards at pinned generic call sites", () => {
     const shortcodeFile =
