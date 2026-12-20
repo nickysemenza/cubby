@@ -156,6 +156,18 @@ export function ResolutionEvidence({
 }) {
   if (!evidence) return null;
   const contributors = evidence.contributors ?? [];
+  // Single records share one header. Keep independent priority chains intact.
+  const first = contributors[0]?.chain;
+  const flat =
+    first &&
+    contributors.every(
+      ({ chain, steps, coverage }) =>
+        chain.rows.length === 1 &&
+        (!chain.title || chain.title === chain.rows[0]?.title) &&
+        !chain.footer &&
+        !steps?.length &&
+        !coverage?.omitted,
+    );
   const contributorKeys = uniqueKeys(
     contributors,
     (item) => item.chain.key ?? item.chain.title ?? "contributor",
@@ -211,13 +223,26 @@ export function ResolutionEvidence({
           <h4 className={sectionLabelClassName}>
             Contributing records ({contributors.length})
           </h4>
-          {contributors.map((contributor, index) => (
-            <ContributorLedger
-              key={contributorKeys[index]}
-              contributor={contributor}
+          {flat ? (
+            <ResolutionLedger
+              block={{
+                ...first,
+                title: undefined,
+                rows: contributors.flatMap(({ chain }) => chain.rows),
+              }}
+              nextSource={null}
+              previewingReset={false}
               renderFieldWhy={renderFieldWhy}
             />
-          ))}
+          ) : (
+            contributors.map((contributor, index) => (
+              <ContributorLedger
+                key={contributorKeys[index]}
+                contributor={contributor}
+                renderFieldWhy={renderFieldWhy}
+              />
+            ))
+          )}
         </section>
       ) : null}
     </section>
