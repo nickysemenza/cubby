@@ -14,6 +14,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  type ExpenseSpendingCategoryResolutionDraft,
   expenseSpendingCategoryResolutionSql,
   parseExpenseCategoryResolution,
   spendingClassificationRevision,
@@ -231,6 +232,22 @@ export async function loadFinanceSuggestionContext(
       "objects",
     ),
   );
+  // Resolve dependent facts as they would appear after Reset. Keep the raw
+  // stored fields in evidence so an edit still invalidates a pending review.
+  const draft: ExpenseSpendingCategoryResolutionDraft | undefined =
+    entity === "purchase"
+      ? {
+          purchases: [
+            { id: parseEntityId("purchase", id), spendingCategoryId: null },
+          ],
+        }
+      : entity === "expense"
+        ? {
+            expenses: [
+              { id: parseEntityId("expense", id), spendingCategoryId: null },
+            ],
+          }
+        : undefined;
   const lines = rowsSchema.parse(
     await database.execute(
       sql`
@@ -238,7 +255,7 @@ export async function loadFinanceSuggestionContext(
       p.shortcode AS purchase, g.shortcode AS product, g.name AS "productName", (SELECT b.name FROM "Vendor" b WHERE b.id=g."brandId" AND ${notDeleted("b")}) AS "brandName", g.model, g.notes AS "productNotes",
       pc.shortcode AS "productCategoryId", pc.name AS "productCategory",
       e."spendingCategoryId" AS "storedSpendingCategoryId", c.shortcode AS "spendingCategoryId", c.name AS "spendingCategory",
-      ${expenseSpendingCategoryResolutionSql("e")} AS "classification"
+      ${expenseSpendingCategoryResolutionSql("e", draft)} AS "classification"
     FROM "Expense" e LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "Product" g ON g.id = e."productId" AND ${notDeleted("g")}
     LEFT JOIN "ProductCategory" pc ON pc.id = g."categoryId" AND ${notDeleted("pc")}
@@ -274,9 +291,11 @@ export async function loadFinanceSuggestionContext(
   const categoryAllocations =
     entity === "expense"
       ? ((
-          await loadExpenseSpendingAllocations(db, [
-            parseEntityId("expense", id),
-          ])
+          await loadExpenseSpendingAllocations(
+            db,
+            [parseEntityId("expense", id)],
+            draft,
+          )
         ).get(parseEntityId("expense", id)) ?? [])
       : [];
   const truncated =
@@ -300,7 +319,16 @@ export async function loadFinanceSuggestionContext(
         promptRow(allocation, evidenceIds.categoryAllocation),
       ),
     purchases: evidence.purchases.map((row) =>
-      promptRow(row, evidenceIds.purchase),
+      promptRow(
+        row,
+        entity === "purchase"
+          ? [
+              ...evidenceIds.purchase,
+              "spendingCategory",
+              "spendingCategoryOrigin",
+            ]
+          : evidenceIds.purchase,
+      ),
     ),
     allocations: evidence.allocations.map((row) =>
       promptRow(row, evidenceIds.allocation),
@@ -312,7 +340,12 @@ export async function loadFinanceSuggestionContext(
           ? (categoryPath.get(resolution.value) ?? null)
           : null;
       return {
-        ...promptRow(line, evidenceIds.line),
+        ...promptRow(
+          line,
+          entity === "expense"
+            ? [...evidenceIds.line, "spendingCategory"]
+            : evidenceIds.line,
+        ),
         classification: promptRow(
           {
             category: value,
@@ -366,6 +399,8 @@ export async function loadFinanceSuggestionContext(
     subject,
     fingerprint,
     declinesSuggestion,
+    hasImportedCategory:
+      entity === "purchase" && row.spendingCategoryOrigin === "source",
     hasSignal:
       lines.length > 0 ||
       purchases.some((p) => p.vendor || p.displayLabel || p.notes),
@@ -455,6 +490,11 @@ export async function applyFinanceCategorySuggestion(
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The saved finance record or linked evidence changed; review again before applying the category.",
+      );
+    if (current.hasImportedCategory)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This purchase has an imported category. Edit the expense instead.",
       );
     await resolveOrThrow(db, "spendingCategory", spendingCategoryId);
     const result = await executeEntityAs(

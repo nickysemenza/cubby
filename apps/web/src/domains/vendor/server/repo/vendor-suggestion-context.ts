@@ -30,23 +30,6 @@ const principalLine = sqlEnumConstant(
   expenseLineKindSchema.enum.principal,
 );
 
-/** `Parent > Child` for a SpendingCategory id, or null when it is not live. */
-function spendingCategoryPath(
-  categories: readonly { id: string; name: string; parentId: string | null }[],
-  id: string,
-): string | null {
-  const byId = new Map(categories.map((category) => [category.id, category]));
-  const names: string[] = [];
-  const seen = new Set<string>();
-  let current = byId.get(id);
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id);
-    names.unshift(current.name);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  return names.length ? names.join(" > ") : null;
-}
-
 /** Authoritative saved evidence deliberately excludes vendor-resolved category summaries. */
 export async function loadVendorSuggestionContext(
   db: Database | DrizzleTransaction,
@@ -156,16 +139,12 @@ export async function loadVendorSuggestionContext(
       }),
     )
     .digest("hex");
-  const { defaultSpendingCategoryId, ...savedVendor } = root;
+  // Both review targets stay in the fingerprint, never in the model input.
+  const basis = { name: root.name, website: root.website, notes: root.notes };
   // Null fields tell the model nothing, so the replacer drops them.
   const subject = JSON.stringify(
     {
-      savedVendor: {
-        ...savedVendor,
-        defaultSpendingCategory: defaultSpendingCategoryId
-          ? spendingCategoryPath(categories, defaultSpendingCategoryId)
-          : null,
-      },
+      savedVendor: basis,
       principalLines: lines
         .slice(0, 200)
         .map(
@@ -211,12 +190,7 @@ export async function loadVendorSuggestionContext(
     lines: lines.slice(0, 200),
     truncated,
     hasSignal: lines.length > 0 || !!root.name,
-    basis: {
-      name: root.name,
-      website: root.website,
-      notes: root.notes,
-      spendingProfile: root.spendingProfile,
-    },
+    basis,
     groups: [...groups.values()].map(({ purchases, ...group }) => ({
       ...group,
       name: `${group.name} · ${group.principalLineCount} lines / ${purchases.size} purchases`,

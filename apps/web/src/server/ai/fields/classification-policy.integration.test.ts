@@ -310,6 +310,99 @@ describe("reviewed linked finance category suggestions", () => {
       context,
     };
   }
+  it.each(["expense", "purchase"] as const)(
+    "isolates %s category from its own inputs",
+    async (entity) => {
+      const f = await fixture();
+      const code =
+        entity === "expense" ? f.line.shortcode : f.purchase.shortcode;
+      const before = (await f.suggest(entity, code)).suggestions
+        .spendingCategoryId;
+      const prior = f.decisionPort.mock.calls.at(-1)?.[0].state;
+      expect(prior).toBeTruthy();
+      if (entity === "expense")
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { spendingCategoryId: f.explicit.id },
+          eq(expense.id, f.line.id),
+        );
+      else
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { spendingCategoryId: f.explicit.id },
+          eq(purchaseTable.id, f.purchase.id),
+        );
+      const after = (await f.suggest(entity, code)).suggestions
+        .spendingCategoryId;
+      const state = f.decisionPort.mock.calls.at(-1)?.[0].state;
+      expect(f.decisionPort).toHaveBeenCalledTimes(2);
+      expect(after?.financeReview?.fingerprint).toBeTruthy();
+      expect(before?.financeReview?.fingerprint).not.toBe(
+        after?.financeReview?.fingerprint,
+      );
+      expect(state).toBe(prior);
+    },
+  );
+
+  it("invalidates a pending review on origin changes and preserves imported categories", async () => {
+    const f = await fixture();
+    const readReview = async () => {
+      const proposal = (await f.suggest("purchase", f.purchase.shortcode))
+        .suggestions.spendingCategoryId;
+      if (!proposal?.financeReview)
+        throw new Error("Missing purchase category review");
+      return financeCategoryApplyInput.parse({
+        ...proposal.financeReview,
+        spendingCategoryId: proposal.value,
+      });
+    };
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { spendingCategoryId: f.explicit.id, spendingCategoryOrigin: "legacy" },
+      eq(purchaseTable.id, f.purchase.id),
+    );
+    const previous = await readReview();
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { spendingCategoryOrigin: "source" },
+      eq(purchaseTable.id, f.purchase.id),
+    );
+    await expect(
+      applyFinanceCategorySuggestion(f.context, previous),
+    ).rejects.toThrow(/changed/);
+    const current = await readReview();
+    expect(f.decisionPort.mock.calls[1]?.[0].state).toBe(
+      f.decisionPort.mock.calls[0]?.[0].state,
+    );
+    await expect(
+      applyFinanceCategorySuggestion(f.context, current),
+    ).rejects.toThrow(/imported category/);
+    expect(await readReview()).toEqual(current);
+  });
+
+  it("isolates vendor default from its own inputs", async () => {
+    const f = await fixture();
+    const before = await loadVendorSuggestionContext(
+      ctx.db,
+      f.vendor.shortcode,
+    );
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({
+        defaultSpendingCategoryId: f.explicit.id,
+        spendingProfile: "food_retail",
+      })
+      .where(eq(vendorTable.id, f.vendor.id));
+    const after = await loadVendorSuggestionContext(ctx.db, f.vendor.shortcode);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(after.subject).toBe(before.subject);
+    expect(after.basis).toEqual(before.basis);
+  });
+
   it("uses persisted own-line evidence and refuses changed Product or cost before applying", async () => {
     const f = await fixture();
     const proposal = (await f.suggest()).suggestions.spendingCategoryId;
