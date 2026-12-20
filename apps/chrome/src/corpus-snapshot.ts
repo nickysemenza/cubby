@@ -113,6 +113,23 @@ export function readCorpusHtml(
       .replace(/[\p{Cc}\p{Cf}]/gu, " ")
       .trim();
   }
+  // A product filename can be long even when each word is short. Only
+  // treat separators as word breaks in a sized raster filename. Apply
+  // the same route exclusions and opaque directory limit to the full path.
+  function safeImagePath(path: string): boolean {
+    if (safePath.test(path)) return true;
+    const dir = path.lastIndexOf("/") + 1;
+    const name = path.slice(dir);
+    return (
+      /^[a-z0-9]{1,16}(?:[_-]{1,2}[a-z]{2,16}[0-9]{0,2}){3,10}(?:[_-]\d{1,6})?[_-]\d{2,4}x\d{2,4}\.(?:jpe?g|webp|avif|png)$/iu.test(
+        name,
+      ) &&
+      !/(?:^|[_-])(?:sig|signature|key|code|bearer|access|refresh|api)(?:[_-]|$)/iu.test(
+        name,
+      ) &&
+      safePath.test(path.slice(0, dir) + name.replace(/[_-]/gu, "."))
+    );
+  }
   function safeImageSrc(image: HTMLImageElement): string | null {
     const raw = image.currentSrc || image.getAttribute("src");
     if (!raw || raw.length > 2_000) return null;
@@ -125,7 +142,7 @@ export function readCorpusHtml(
       url.port ||
       !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/iu.test(url.hostname) ||
       /[a-z0-9-]{32}/iu.test(url.hostname) ||
-      !safePath.test(url.pathname)
+      !safeImagePath(url.pathname)
     )
       return null;
     return url.origin + url.pathname;
