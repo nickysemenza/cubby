@@ -96,6 +96,18 @@ export async function settleImages(
   // Reserve the last part of the budget for replacements mounted by the page.
   const deadline = performance.now() + 3500;
   const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
+  // A throttled scroll callback or an unrelated image decode can outlast
+  // the deadline between iterations. Bound the waits themselves too.
+  let stopScrolling = false;
+  const revealUntil =
+    mode === "reveal" && permitted.length
+      ? new Promise<void>((resolve) =>
+          setTimeout(() => {
+            stopScrolling = true;
+            resolve();
+          }, 2400),
+        )
+      : timeout;
   const decode = () =>
     Promise.race([
       Promise.allSettled(
@@ -104,7 +116,7 @@ export async function settleImages(
           return image.decode();
         }),
       ),
-      timeout,
+      revealUntil,
     ]);
   if (mode !== "linked") await decode();
   const start = { left: scrollX, top: scrollY, behavior: "instant" as const };
@@ -112,7 +124,7 @@ export async function settleImages(
   try {
     for (const image of mode === "reveal" ? images : []) {
       if (location.href !== expectedUrl) return null;
-      if (performance.now() >= deadline - (permitted.length ? 750 : 0)) break;
+      if (stopScrolling || performance.now() >= deadline) break;
       if (!placeholder(image)) continue;
       const rect = image.getBoundingClientRect();
       if (rect.top < innerHeight && rect.bottom > 0) continue;
@@ -137,7 +149,7 @@ export async function settleImages(
       try {
         await Promise.race([
           changed,
-          timeout,
+          revealUntil,
           new Promise<void>((resolve) => setTimeout(resolve, 180)),
         ]);
       } finally {
