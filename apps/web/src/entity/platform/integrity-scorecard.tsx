@@ -108,11 +108,7 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
       title: "Conflicting order line decisions",
       description:
         "An order line was linked and cleared at the same time. Check the receipt before restoring or clearing the link.",
-      remediation: {
-        kind: "route",
-        to: "/finance/triage",
-        label: "Finance triage",
-      },
+      remediation: { kind: "route", to: "/work", label: "Review in Work" },
     },
     unappliedOrderCancellation: {
       group: "invariant",

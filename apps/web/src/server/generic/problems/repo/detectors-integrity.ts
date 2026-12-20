@@ -1821,7 +1821,7 @@ export async function findConflictingOrderLineDecisions(
     currentKind: string;
   }>(sql`
     WITH conflicts AS (
-      SELECT DISTINCT c.subject, c.slot, c.kind, d.value #>> '{}' AS expense_id
+      SELECT DISTINCT c.kind, d.value #>> '{}' AS expense_id
       FROM "DecisionCurrentState" c
       JOIN "Decision" d ON d.subject=c.subject AND d.channel=c.channel AND d.slot=c.slot
         AND d.at=c.at AND d.kind=${decisionKind.enum.set}
@@ -1838,7 +1838,7 @@ export async function findConflictingOrderLineDecisions(
       WHEN pg_input_is_valid(c.expense_id, ${"uuid"}) THEN c.expense_id::uuid
     END AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
-    ORDER BY p.shortcode, e.shortcode, c.subject, c.slot
+    ORDER BY p.shortcode, e.shortcode, c.kind
   `);
   return result.rows.map((row) =>
     problemDetectors.conflictingOrderLineDecisions.item.parse({
