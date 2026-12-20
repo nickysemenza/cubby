@@ -382,8 +382,16 @@ test("only archive reveal loads an unambiguous lazy photo from a known gallery",
     gallery + "one.webp",
   ]);
   requests.length = 0;
+  // An unrelated decode can stay pending in a background document.
+  // It must not consume the time reserved for the permitted gallery.
+  await page.evaluate(() => {
+    const stalled = document.createElement("img");
+    stalled.hidden = true;
+    stalled.decode = () => new Promise<void>(() => {});
+    document.body.append(stalled);
+  });
   expect(await settle("reveal")).toEqual({
-    total: 7,
+    total: 8,
     loaded: 3,
     placeholders: 4,
   });
