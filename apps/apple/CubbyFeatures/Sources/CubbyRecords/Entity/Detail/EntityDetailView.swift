@@ -660,7 +660,6 @@ struct EntityDetailContent: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.detailRefreshToken) private var detailRefreshToken
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
     /// The field whose explanation is pinned, kept across records so the next one opens on it too.
@@ -799,12 +798,6 @@ struct EntityDetailContent: View {
             }
     }
 
-    /// At accessibility sizes the bar's tiles stack into a tall column; the record's own facts
-    /// (an amount, a due date, its status) lead so the first screen still says what this is.
-    private var actionsFollowGlance: Bool {
-        dynamicTypeSize.isAccessibilitySize && !presentation.summarySlots.isEmpty
-    }
-
     /// The action bar under the hero (`ActionPlacement.actionBar`, at most four tiles).
     @ViewBuilder private var actionBar: some View {
         if let onAction {
@@ -839,7 +832,7 @@ struct EntityDetailContent: View {
                 onAddPhoto: onAddPhoto
             ) { EmptyView() }
             .detailCanvasRow()
-            if !actionsFollowGlance { actionBar }
+            actionBar
         }
         if let lifecycle {
             Section {
@@ -854,14 +847,11 @@ struct EntityDetailContent: View {
         }
     }
 
-    /// The glance, the trailing action bar at accessibility sizes, and the Needs you row.
+    /// The glance and the Needs you row.
     @ViewBuilder private var glanceSections: some View {
         if !presentation.summarySlots.isEmpty {
             Section { DetailGlanceGrid(descriptor: descriptor, row: row) }
                 .sunroomRowOnPhone()
-        }
-        if actionsFollowGlance {
-            Section { actionBar }
         }
         needsSection
     }

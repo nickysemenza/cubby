@@ -263,7 +263,6 @@ struct PhotoLibraryStagePanel: View {
     var startsExpanded = false
     @State private var expanded = false
     @State private var eta = PhotoStageETA()
-    @Environment(\.dynamicTypeSize) private var textSize
 
     /// The one line shown while collapsed: the derived status, else the first running stage so
     /// active work never reads as idle.
@@ -333,10 +332,10 @@ struct PhotoLibraryStagePanel: View {
     }
 
     /// A failure's raw message is never truncated, so it takes its own line under the stage
-    /// label rather than squeezing beside it; accessibility sizes stack every stage the same way.
+    /// label rather than squeezing beside it.
     private func stageRow(_ stage: PhotoLibraryStages.Stage) -> some View {
         Group {
-            if textSize.isAccessibilitySize || stage.isFailed {
+            if stage.isFailed {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         stageGlyph(stage.state)

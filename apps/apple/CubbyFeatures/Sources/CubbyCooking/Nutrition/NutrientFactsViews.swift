@@ -105,31 +105,25 @@ struct NutrientGrid: View {
     let facts: [NutrientFact]
     var prominent = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private var pairs: [[NutrientFact]] {
         stride(from: 0, to: facts.count, by: 2).map { Array(facts[$0..<min($0 + 2, facts.count)]) }
     }
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            column(wrapping: true)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                    ForEach(facts) { cell($0) }
-                }
-                Grid(
-                    alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
-                    verticalSpacing: CubbyTokens.Space.sm
-                ) {
-                    ForEach(pairs, id: \.first?.id) { pair in
-                        GridRow { ForEach(pair) { cell($0) } }
-                    }
-                }
-                column(wrapping: false)
-                column(wrapping: true)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                ForEach(facts) { cell($0) }
             }
+            Grid(
+                alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                verticalSpacing: CubbyTokens.Space.sm
+            ) {
+                ForEach(pairs, id: \.first?.id) { pair in
+                    GridRow { ForEach(pair) { cell($0) } }
+                }
+            }
+            column(wrapping: false)
+            column(wrapping: true)
         }
     }
 

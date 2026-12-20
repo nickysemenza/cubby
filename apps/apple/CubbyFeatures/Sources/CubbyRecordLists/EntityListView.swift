@@ -64,7 +64,6 @@ package struct EntityListView: View {
 
     package let key: EntityKey
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     /// Regular-width iPad table columns take their declared `display.width` bucket and grow with
     /// Dynamic Type; the header and every row read the same widths, keeping columns aligned.
@@ -1078,7 +1077,7 @@ package struct EntityListView: View {
             set: { id in selectPresentation(id, model: model) })
         // A plain choice, not ViewThatFits: a toolbar item proposes unbounded width, so
         // ViewThatFits sized its pill to the widest candidate and drew a wide blank capsule.
-        if !dynamicTypeSize.isAccessibilitySize && presentationChoices.count <= 3 {
+        if presentationChoices.count <= 3 {
             Picker("View", selection: selection) {
                 ForEach(presentationChoices) { choice in
                     Text(choice.label)
@@ -1854,7 +1853,7 @@ package struct EntityListView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(titleParts.title)
                                 .font(.body.weight(.medium))
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                .lineLimit(1)
                                 .truncationMode(.tail)
                             if let subtitle = titleSubtitle {
                                 Text(subtitle)
@@ -1892,7 +1891,7 @@ package struct EntityListView: View {
     @ViewBuilder
     private func tableReference(_ reference: EntityFieldValue.Reference, value: String) -> some View {
         let label = Text(value)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .lineLimit(1)
             .frame(
                 minWidth: CubbyTokens.touchTarget,
                 minHeight: tableCellMinimumHeight, alignment: .leading
@@ -2036,7 +2035,7 @@ package struct EntityListView: View {
                             .accessibilityLabel(fact.spokenValue)
                     }
                 }
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(1)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             }

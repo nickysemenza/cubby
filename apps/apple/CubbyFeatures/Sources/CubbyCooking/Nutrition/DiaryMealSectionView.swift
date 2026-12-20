@@ -44,8 +44,6 @@ struct DiaryCaptureBar: View {
     let onPhoto: () -> Void
     let onVoice: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             Button(action: onSearch) {
@@ -69,22 +67,11 @@ struct DiaryCaptureBar: View {
             .accessibilityIdentifier("nutrition.action.log")
             .keyboardShortcut("f", modifiers: .command)
 
-            if dynamicTypeSize.isAccessibilitySize {
-                Menu {
-                    Button("Scan barcode", systemImage: CubbyIcon.scanBarcode.systemName, action: onBarcode)
-                    Button("Photo estimate", systemImage: CubbyIcon.camera.systemName, action: onPhoto)
-                    Button("Voice estimate", systemImage: CubbyIcon.activity.systemName, action: onVoice)
-                } label: {
-                    captureGlyph(.more)
-                }
-                .accessibilityLabel("More ways to log")
-            } else {
-                captureButton(
-                    .scanBarcode, label: "Scan barcode", id: "nutrition.action.barcode", action: onBarcode)
-                captureButton(.camera, label: "Photo estimate", id: "nutrition.action.photo", action: onPhoto)
-                captureButton(
-                    .activity, label: "Voice estimate", id: "nutrition.action.voice", action: onVoice)
-            }
+            captureButton(
+                .scanBarcode, label: "Scan barcode", id: "nutrition.action.barcode", action: onBarcode)
+            captureButton(.camera, label: "Photo estimate", id: "nutrition.action.photo", action: onPhoto)
+            captureButton(
+                .activity, label: "Voice estimate", id: "nutrition.action.voice", action: onVoice)
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
@@ -223,8 +210,6 @@ private struct DiaryMealCardView: View {
     let actions: DiaryRowActions
     @Binding var selection: Set<String>?
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private var isSelecting: Bool { selection != nil }
     private var showsEveryone: Bool { model.scope == .both }
 
@@ -283,21 +268,11 @@ private struct DiaryMealCardView: View {
     }
 
     private var header: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    MealLeadPhoto(photos: card.photos, mealName: card.title, isWide: true)
-                    identity
-                    HStack(spacing: CubbyTokens.Space.xs) { controls }
-                }
-            } else {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                    MealLeadPhoto(photos: card.photos, mealName: card.title)
-                    identity
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 0) { controls }
-                }
-            }
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+            MealLeadPhoto(photos: card.photos, mealName: card.title)
+            identity
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 0) { controls }
         }
         .padding(.leading, CubbyTokens.Space.md)
         .padding(.trailing, CubbyTokens.Space.xs)
@@ -534,7 +509,6 @@ private struct DiaryFoodRowView: View {
     let onCopy: () -> Void
     let onDelete: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var thumbSize: CGFloat = 36
 
     private var food: MealNutritionFood { entry.food }
@@ -565,7 +539,7 @@ private struct DiaryFoodRowView: View {
                     .foregroundStyle(isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
                     .accessibilityHidden(true)
             }
-            if !dynamicTypeSize.isAccessibilitySize, !isUnderSharedTitle {
+            if !isUnderSharedTitle {
                 Thumb(
                     url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                     contentMode: .fill

@@ -30,7 +30,6 @@ package struct EntityShelfView: View {
     package var sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
 
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var openedRecord: RecordSelection?
 
     package init(
@@ -65,17 +64,11 @@ package struct EntityShelfView: View {
     }
 
     private var minimumWidth: CGFloat {
-        if dynamicTypeSize.isAccessibilitySize {
-            return density == .compact ? 144 : 200
-        }
-        return density == .compact ? 96 : 160
+        density == .compact ? 96 : 160
     }
 
     private var maximumWidth: CGFloat {
-        if dynamicTypeSize.isAccessibilitySize {
-            return density == .compact ? 220 : 280
-        }
-        return density == .compact ? 140 : 240
+        density == .compact ? 140 : 240
     }
 
     private var gridSpacing: CGFloat {
@@ -210,8 +203,6 @@ struct EntityCard: View {
     var loadingDetails = false
     var failedDetails = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
         VStack(alignment: .leading, spacing: density == .compact ? 4 : CubbyTokens.Space.sm) {
             GeometryReader { geometry in
@@ -225,7 +216,7 @@ struct EntityCard: View {
             Text(title)
                 .font(density == .compact ? .caption.weight(.semibold) : .body.weight(.semibold))
                 .foregroundStyle(CubbyTokens.foreground)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .lineLimit(2)
                 .multilineTextAlignment(.leading)
 
             if let subtitlePieces {
@@ -246,7 +237,7 @@ struct EntityCard: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(1)
             }
             if loadingDetails || failedDetails {
                 Text(loadingDetails ? "Loading details…" : "Some details unavailable")

@@ -42,7 +42,6 @@ package struct EntityEditorSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var textSize
     @State private var model: GenericEntityEditModel?
     @State private var initializedIdentity: EditorIdentity?
     @State private var selections: [PhotoSelectionItem] = []
@@ -313,11 +312,7 @@ package struct EntityEditorSheet: View {
             if !fields.isEmpty {
                 let rows = ForEach(fieldRows) { row in
                     if row.fields.count == 2 {
-                        let layout =
-                            textSize.isAccessibilitySize
-                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-                            : AnyLayout(HStackLayout(alignment: .top, spacing: CubbyTokens.Space.md))
-                        layout {
+                        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
                             ForEach(row.fields, id: \.key) { field in
                                 editorField(field, model: model, stackedNumber: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)

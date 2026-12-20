@@ -84,7 +84,6 @@ package struct RecordSelectionIdentity: View {
     let resolver: RecordSelectionResolver
     /// Nil where the identity sits inside a button, which cannot hold a Retry of its own.
     var retry: (@MainActor () async -> Void)?
-    @Environment(\.dynamicTypeSize) private var textSize
 
     package init(
         id: String, descriptor: EntityDescriptor, resolver: RecordSelectionResolver,
@@ -103,7 +102,7 @@ package struct RecordSelectionIdentity: View {
                     url: row.imageURL, size: RecordRowMetrics.thumbnail,
                     symbol: descriptor.recordSymbol(in: row), emoji: descriptor.recordEmoji(in: row))
                 Text(resolver.title(id, descriptor: descriptor))
-                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if resolver.missing.contains(id) {

@@ -31,34 +31,6 @@ package enum KitchenSinkAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Dynamic Type preview override for the Kitchen Sink sandbox.
-package enum KitchenSinkTextSize: String, CaseIterable, Identifiable {
-    case app
-    case defaultSize
-    case large
-    case ax2
-
-    package var id: Self { self }
-
-    package var title: String {
-        switch self {
-        case .app: "App"
-        case .defaultSize: "Default"
-        case .large: "Large"
-        case .ax2: "AX2"
-        }
-    }
-
-    package var dynamicTypeSize: DynamicTypeSize? {
-        switch self {
-        case .app: nil
-        case .defaultSize: .large
-        case .large: .xxLarge
-        case .ax2: .accessibility2
-        }
-    }
-}
-
 /// Shared simulation flags threaded into every specimen section.
 nonisolated package struct KitchenSinkConfig: Hashable, Sendable {
     package var worstCase = false
@@ -71,22 +43,6 @@ nonisolated package struct KitchenSinkConfig: Hashable, Sendable {
 
     package func pick<T>(_ normal: T, _ stress: T) -> T {
         worstCase ? stress : normal
-    }
-}
-
-/// Applies an optional `DynamicTypeSize` override without branching view identity.
-private struct PreviewDynamicTypeModifier: ViewModifier {
-    let size: DynamicTypeSize?
-    @Environment(\.dynamicTypeSize) private var envSize
-
-    func body(content: Content) -> some View {
-        content.dynamicTypeSize(size ?? envSize)
-    }
-}
-
-extension View {
-    func previewDynamicType(_ size: DynamicTypeSize?) -> some View {
-        modifier(PreviewDynamicTypeModifier(size: size))
     }
 }
 

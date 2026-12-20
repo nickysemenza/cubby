@@ -15,8 +15,6 @@ package struct CoachingReplayComparisonView: View {
     package let recomputeError: String?
     package let onRecompute: @MainActor () async -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     package init(
         overview: CoachingOverviewOut,
         healthStatus: HealthStatus?,
@@ -251,8 +249,7 @@ package struct CoachingReplayComparisonView: View {
                         }
                     }
                 }
-                .frame(height: dynamicTypeSize.isAccessibilitySize ? 160 : 128)
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .frame(height: 128)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Trend weight replay comparison chart")
                 .accessibilityValue(
@@ -338,8 +335,7 @@ package struct CoachingReplayComparisonView: View {
                         }
                     }
                 }
-                .frame(height: dynamicTypeSize.isAccessibilitySize ? 160 : 128)
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .frame(height: 128)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Expenditure replay comparison chart")
                 .accessibilityValue(

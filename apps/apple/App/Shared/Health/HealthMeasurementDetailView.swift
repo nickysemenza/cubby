@@ -201,7 +201,6 @@ struct HealthMeasurementDetailView: View {
 
 private struct HealthSeriesChartSection: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let type: String
     let title: String
@@ -305,8 +304,6 @@ private struct HealthSeriesChartSection: View {
             } else {
                 headerReadout
                 chartView
-                    // Keep axis labels apart on compact phones. The readout and VoiceOver retain full values.
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 if let label = series?.label, !label.isEmpty {
                     Text(label)
                         .font(.caption)
@@ -332,7 +329,7 @@ private struct HealthSeriesChartSection: View {
     }
 
     private var chartHeight: CGFloat {
-        dynamicTypeSize.isAccessibilitySize ? 220 : 188
+        188
     }
 
     @ViewBuilder private var headerReadout: some View {
@@ -446,7 +443,7 @@ private struct HealthSeriesChartSection: View {
             }
         }
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
                 value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(CubbyTokens.hairline)

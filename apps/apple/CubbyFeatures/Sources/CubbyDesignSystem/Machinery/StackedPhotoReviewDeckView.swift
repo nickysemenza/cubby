@@ -65,7 +65,6 @@ package struct StackedPhotoReviewDeckView: View {
     @AccessibilityFocusState private var focus: DeckFocus?
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.previewReduceMotion) private var previewReduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
@@ -151,11 +150,7 @@ package struct StackedPhotoReviewDeckView: View {
     // MARK: Actions
 
     private func actions(top: ReviewDeckCard?) -> some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-        return layout {
+        HStack(spacing: CubbyTokens.Space.sm) {
             deckButton("Skip", symbol: .close, role: .secondary, decision: .skip, top: top)
             deckButton("Edit", symbol: .edit, role: .quiet, decision: .edit, top: top)
             deckButton("Keep", symbol: .check, role: .primary, decision: .keep, top: top)
@@ -310,10 +305,13 @@ private struct DeckCard: View {
         let offset = isTop ? drag : .zero
         let progress = min(abs(offset.width) / Self.threshold, 1)
         VStack(alignment: .leading, spacing: 0) {
-            Image(decorative: card.preview, scale: 1)
-                .resizable()
-                .scaledToFill()
+            Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    Image(decorative: card.preview, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                }
                 .clipped()
                 .overlay(alignment: .top) {
                     if offset.width != 0 {

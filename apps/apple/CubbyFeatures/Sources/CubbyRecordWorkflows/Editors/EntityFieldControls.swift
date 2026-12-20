@@ -14,7 +14,6 @@ package struct EntityFieldControl: View {
     @Bindable package var model: GenericEntityEditModel
     /// Titles of picked references, so a row shows a name rather than a shortcode.
     @Binding package var pickedTitles: [String: String]
-    @Environment(\.dynamicTypeSize) private var textSize
     enum Placement { case standalone, form, sources }
     private let stackedNumber: Bool
     private var placement: Placement = .standalone
@@ -77,7 +76,7 @@ package struct EntityFieldControl: View {
             validation
         } else {
             let ordinary = Self.ordinarySource(field, model: model, envelope: envelope, stale: stale)
-            let inline = ordinary && placement == .standalone && !textSize.isAccessibilitySize
+            let inline = ordinary && placement == .standalone
             // Preserve the control's focus and picker state when a draft changes its caption.
             let layout =
                 inline
@@ -494,7 +493,7 @@ package struct EntityFieldControl: View {
     private func inputRow<Content: View>(
         stacked: Bool = false, @ViewBuilder content: () -> Content
     ) -> some View {
-        if stacked || textSize.isAccessibilitySize {
+        if stacked {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 attributeTitle
                     .font(.cubbyLabel)
@@ -896,13 +895,9 @@ package struct EntityFieldControl: View {
     @ViewBuilder
     private func dateRangeEndpoint(_ endpoint: String, title: String) -> some View {
         let day = value[endpoint]?.stringValue
-        let layout =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading))
-            : AnyLayout(HStackLayout())
-        layout {
+        HStack {
             Text(title)
-            if !textSize.isAccessibilitySize { Spacer() }
+            Spacer()
             if let day {
                 DatePicker(
                     title,

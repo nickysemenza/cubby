@@ -14,7 +14,6 @@ struct WeightTrendChartView: View {
 
     @State private var showImportedBenchmark = true
     @State private var selectedDate: Date?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct Point: Identifiable {
         let id: String
@@ -156,7 +155,6 @@ struct WeightTrendChartView: View {
                     selectionReadout(selected, isCarried: carriedDates.contains(selected.id))
                 }
                 chart
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 legend
             }
         }
@@ -353,7 +351,7 @@ struct WeightTrendChartView: View {
         .chartYScale(domain: yDomain)
         .chartXSelection(value: $selectedDate)
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
                 value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(CubbyTokens.hairline)
@@ -379,7 +377,7 @@ struct WeightTrendChartView: View {
                 }
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .frame(height: 184)
         .accessibilityRepresentation {
             VStack {
                 Text("Weight trend chart")
@@ -463,7 +461,6 @@ struct ExpenditureIntakeChartView: View {
 
     @State private var showImportedBenchmark = true
     @State private var selectedDate: Date?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct DayPoint: Identifiable {
         let id: String
@@ -643,7 +640,6 @@ struct ExpenditureIntakeChartView: View {
                     selectionReadout(selected)
                 }
                 chart
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 legend
                 Text(assumptions)
                     .font(.caption)
@@ -878,7 +874,7 @@ struct ExpenditureIntakeChartView: View {
         .chartYScale(domain: yDomain)
         .chartXSelection(value: $selectedDate)
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
                 value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(CubbyTokens.hairline)
@@ -904,7 +900,7 @@ struct ExpenditureIntakeChartView: View {
                 }
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .frame(height: 184)
         .accessibilityRepresentation {
             VStack {
                 Text("Adaptive expenditure and daily intake chart")

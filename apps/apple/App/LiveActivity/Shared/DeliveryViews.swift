@@ -74,8 +74,8 @@ extension DeliveryActivityAttributes.ContentState {
         return count == 1 && totalCount == 1 ? "Out for delivery" : "\(count) out for delivery"
     }
 
-    func visibleCount(_ size: DynamicTypeSize) -> Int {
-        min(items.count, size.isAccessibilitySize ? 1 : size >= .xLarge ? 2 : 3)
+    var visibleCount: Int {
+        min(items.count, 3)
     }
 }
 
@@ -90,27 +90,22 @@ struct DeliveryHeading: View {
                     .minimumScaleFactor(0.8)
             }.font(.subheadline.weight(.semibold)).lineLimit(1)
         }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.headline)
     }
 }
 
 struct DeliveryOverflow: View {
-    @Environment(\.dynamicTypeSize) private var size
     let state: DeliveryActivityAttributes.ContentState
     var body: some View {
-        let extra = state.totalCount - state.visibleCount(size)
+        let extra = state.totalCount - state.visibleCount
         if extra > 0 {
-            Text(size.isAccessibilitySize ? "+\(extra)" : "+\(extra) more").dynamicTypeSize(
-                ...DynamicTypeSize.accessibility1
-            ).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            Text("+\(extra) more").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
     }
 }
 
 struct DeliveryLockScreenView: View {
-    @Environment(\.dynamicTypeSize) private var size
     let state: DeliveryActivityAttributes.ContentState
     let thumbnails: [String: Data]
 
@@ -119,9 +114,9 @@ struct DeliveryLockScreenView: View {
             HStack {
                 DeliveryHeading(state: state)
                 Spacer(minLength: 4)
-                if state.totalCount > state.visibleCount(size) {
+                if state.totalCount > state.visibleCount {
                     DeliveryOverflow(state: state).fixedSize()
-                } else if size <= .large {
+                } else {
                     Text("Cubby").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -131,12 +126,11 @@ struct DeliveryLockScreenView: View {
 }
 
 struct DeliveryDetails: View {
-    @Environment(\.dynamicTypeSize) private var size
     let state: DeliveryActivityAttributes.ContentState
     let thumbnails: [String: Data]
 
     var body: some View {
-        let visible = state.items.prefix(state.visibleCount(size))
+        let visible = state.items.prefix(state.visibleCount)
         ViewThatFits(in: .horizontal) {
             if state.allDelivered && visible.count > 1
                 && visible.allSatisfy({ $0.trackingSuffix == nil || state.sharedPackageTitle != nil })
@@ -188,14 +182,10 @@ struct DeliveryDetails: View {
                                             .layoutPriority(1)
                                     }
                                 }
-                                if let subtitle = item.subtitle,
-                                    !size.isAccessibilitySize || state.totalCount == 1
-                                {
+                                if let subtitle = item.subtitle {
                                     Text(subtitle).foregroundStyle(.secondary)
                                 }
-                                if state.totalCount == 1, !size.isAccessibilitySize,
-                                    let contents = item.contents
-                                {
+                                if state.totalCount == 1, let contents = item.contents {
                                     Text(contents).foregroundStyle(.secondary)
                                 }
                             }
@@ -204,7 +194,7 @@ struct DeliveryDetails: View {
                     }
                 }
             }
-            .font(.caption).lineLimit(1).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .font(.caption).lineLimit(1)
         }
     }
 
@@ -231,7 +221,7 @@ struct DeliveryDetails: View {
 struct DeliveryCount: View {
     let state: DeliveryActivityAttributes.ContentState
     var body: some View {
-        Text("\(state.totalCount)").dynamicTypeSize(...DynamicTypeSize.xxxLarge).font(
+        Text("\(state.totalCount)").font(
             .caption.weight(.semibold)
         ).monospacedDigit()
     }
@@ -251,7 +241,6 @@ struct DeliveryMark: View {
         } else {
             let symbol: CubbyIcon = state.allDelivered ? .success : state.showingDelay ? .overdue : .shipment
             Image(systemName: symbol.systemName)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .symbolVariant(state.allDelivered || state.showingDelay ? .none : .fill)
                 .foregroundStyle(
                     state.allDelivered ? Color.green : state.showingDelay ? .orange : Color("Interaction")

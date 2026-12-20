@@ -579,7 +579,6 @@ private struct EntityPickerComparison: View {
     let close: () -> Void
 
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 84
     @State private var details: [String: EntityRow] = [:]
     @State private var failure: String?
@@ -625,7 +624,7 @@ private struct EntityPickerComparison: View {
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, textSize.isAccessibilitySize ? 320 : 240))
+            .frame(height: min(contentHeight, 240))
         }
         .background(CubbyTokens.surface)
         .overlay(alignment: .bottom) { Divider() }
@@ -686,24 +685,16 @@ private struct EntityPickerComparison: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The label column and two equal record columns; accessibility sizes stack them.
+    /// The label column and two equal record columns.
     private func columns(
         label: String = "", @ViewBuilder leading: () -> some View, @ViewBuilder trailing: () -> some View
     ) -> some View {
-        let layout =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-        return layout {
-            if !textSize.isAccessibilitySize || !label.isEmpty {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(
-                        width: textSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading
-                    )
-                    .accessibilityHidden(label.isEmpty)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: labelWidth, alignment: .leading)
+                .accessibilityHidden(label.isEmpty)
             leading().frame(maxWidth: .infinity, alignment: .leading)
             trailing().frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -726,7 +717,7 @@ private struct EntityPickerComparison: View {
                 Text(descriptor.pickerTitle(of: row))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                    .lineLimit(3)
             }
             if let choose, !selectedIDs.contains(row.id) {
                 Button("Choose") { choose(row) }

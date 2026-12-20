@@ -25,22 +25,32 @@ package struct ChoiceStrip<Value: Hashable>: View {
     package var body: some View {
         #if os(macOS)
             if showsTitle {
-                LabeledContent(title) { strip }
+                LabeledContent(title) { fittingStrip }
             } else {
-                strip
+                fittingStrip
             }
         #else
-            Picker(title, selection: $selection) {
-                ForEach(0..<options.count, id: \.self) { index in
-                    Text(options[index].label).tag(options[index].value)
+            ViewThatFits(in: .horizontal) {
+                segmentedPicker
+                ScrollView(.horizontal) {
+                    compactStrip
                 }
+                .scrollIndicators(.hidden)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
         #endif
     }
 
     #if os(macOS)
+        private var fittingStrip: some View {
+            ViewThatFits(in: .horizontal) {
+                strip
+                ScrollView(.horizontal) {
+                    strip
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+
         private var strip: some View {
             HStack(spacing: 2) {
                 ForEach(0..<options.count, id: \.self) { index in
@@ -72,6 +82,48 @@ package struct ChoiceStrip<Value: Hashable>: View {
                     .fill(CubbyTokens.inset)
             )
             .fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(title)
+        }
+    #else
+        private var segmentedPicker: some View {
+            Picker(title, selection: $selection) {
+                ForEach(0..<options.count, id: \.self) { index in
+                    Text(options[index].label).tag(options[index].value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+
+        private var compactStrip: some View {
+            HStack(spacing: 2) {
+                ForEach(0..<options.count, id: \.self) { index in
+                    let option = options[index]
+                    let isOn = option.value == selection
+                    Button {
+                        selection = option.value
+                    } label: {
+                        Text(option.label)
+                            .font(.subheadline.weight(isOn ? .semibold : .regular))
+                            .lineLimit(1)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .frame(minHeight: 32)
+                            .foregroundStyle(
+                                isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
+                            )
+                            .background(
+                                Capsule().fill(isOn ? CubbyTokens.surface : Color.clear)
+                            )
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 4)
+            .background(Capsule().fill(CubbyTokens.inset))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
         }

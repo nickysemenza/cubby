@@ -46,7 +46,6 @@ package struct PlotChart<Accessory: View>: View {
     private let height: CGFloat
     @Binding private var selection: MarkSelection
     private let accessory: (PlotReading) -> Accessory
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(
@@ -76,13 +75,11 @@ package struct PlotChart<Accessory: View>: View {
             bucket: nil, lane: frame.lanes.first { $0.id == selection.active }, locked: selection.isLocked)
     }
 
-    private var chartHeight: CGFloat { dynamicTypeSize.isAccessibilitySize ? height * 1.3 : height }
-
     // MARK: Time modes
 
     private var timeChart: some View {
         let keys = frame.bucketIDs
-        let labels = Set(PlotAxis.labelKeys(keys, count: dynamicTypeSize.isAccessibilitySize ? 3 : 5))
+        let labels = Set(PlotAxis.labelKeys(keys, count: 5))
         let crossesZero = frame.lanes.contains { lane in
             lane.points.contains { lane.plotted($0.value ?? 0) < 0 }
         }
@@ -155,7 +152,7 @@ package struct PlotChart<Accessory: View>: View {
                     })
             }
         }
-        .frame(height: chartHeight)
+        .frame(height: height)
         .accessibilityChartDescriptor(PlotAudioGraph(title: title, frame: frame))
     }
 
@@ -294,7 +291,7 @@ package struct PlotChart<Accessory: View>: View {
         }
         .chartForegroundStyleScale(domain: frame.lanes.map(\.id), range: frame.lanes.map(\.style.color))
         .chartLegend(.hidden)
-        .frame(height: chartHeight)
+        .frame(height: height)
         .markReading(
             $selection, ids: ids, label: title,
             spoken: { id in

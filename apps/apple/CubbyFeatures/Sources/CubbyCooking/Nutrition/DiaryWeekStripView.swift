@@ -11,8 +11,6 @@ struct DiaryWeekStrip: View {
     let onSelect: (String) -> Void
     let onShiftWeek: (Int) -> Void
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private var days: [String] {
         DiaryWeekMath.days(from: DiaryWeekMath.weekStart(for: selectedDay) ?? selectedDay)
     }
@@ -20,28 +18,19 @@ struct DiaryWeekStrip: View {
     /// Arrows beside the days where a full week of tap targets fits between them; otherwise the arrows
     /// take their own row, and the days scroll once even a row to themselves is too narrow.
     var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: CubbyTokens.Space.xs) {
-                    navigationRow
-                    scrollingDays
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: CubbyTokens.Space.xs) {
-                        shiftButton(-1)
-                        HStack(spacing: 2) { cells(stretch: true) }
-                        shiftButton(1)
-                    }
-                    VStack(spacing: CubbyTokens.Space.xs) {
-                        navigationRow
-                        HStack(spacing: 2) { cells(stretch: true) }
-                    }
-                    VStack(spacing: CubbyTokens.Space.xs) {
-                        navigationRow
-                        scrollingDays
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                shiftButton(-1)
+                HStack(spacing: 2) { cells(stretch: true) }
+                shiftButton(1)
+            }
+            VStack(spacing: CubbyTokens.Space.xs) {
+                navigationRow
+                HStack(spacing: 2) { cells(stretch: true) }
+            }
+            VStack(spacing: CubbyTokens.Space.xs) {
+                navigationRow
+                scrollingDays
             }
         }
         .accessibilityElement(children: .contain)

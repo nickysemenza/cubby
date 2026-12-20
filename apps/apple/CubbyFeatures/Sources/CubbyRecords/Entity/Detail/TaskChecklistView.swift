@@ -174,7 +174,6 @@ private struct TaskChecklistFieldRow: View {
     let edit: PlacedAction?
     let perform: ((PlacedAction) -> Void)?
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModel.self) private var app
 
     private var reference: EntityFieldValue.Reference? {
@@ -204,21 +203,17 @@ private struct TaskChecklistFieldRow: View {
     }
 
     var body: some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-        let content = layout {
+        let content = HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Label {
                 Text(field.label).foregroundStyle(CubbyTokens.foreground)
             } icon: {
                 Image(symbol).foregroundStyle(.secondary)
             }
-            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
+            Spacer(minLength: CubbyTokens.Space.sm)
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(value ?? "None")
                     .foregroundStyle(value == nil ? Color.secondary : CubbyTokens.interaction)
-                    .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                    .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
                 FieldValueStatus(raw: row.raw, field: field)
                 if edit != nil {

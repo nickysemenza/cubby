@@ -16,8 +16,6 @@ struct MealNutritionPeopleView: View {
     var showMealHeadings = false
     var layout: Layout = .panels
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private var hasPartialEstimate: Bool {
         summary.people.contains { $0.shownTotals.macros.containsPartialEstimate }
     }
@@ -73,7 +71,7 @@ struct MealNutritionPeopleView: View {
     }
 
     private var peopleColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 310), alignment: .top)]
+        [GridItem(.adaptive(minimum: 310), alignment: .top)]
     }
 
     /// Each food with its meal heading where the meal changes. In a section, each food is its own
@@ -273,29 +271,23 @@ struct MacroSummaryGrid: View {
     let facts: [NutrientFact]
     var prominent = false
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            column(wrapping: true)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                    ForEach(facts) { cell($0) }
-                }
-                Grid(
-                    alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
-                    verticalSpacing: CubbyTokens.Space.sm
-                ) {
-                    ForEach(Array(stride(from: 0, to: facts.count, by: 2)), id: \.self) { start in
-                        GridRow {
-                            ForEach(facts[start..<min(start + 2, facts.count)]) { cell($0) }
-                        }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                ForEach(facts) { cell($0) }
+            }
+            Grid(
+                alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                verticalSpacing: CubbyTokens.Space.sm
+            ) {
+                ForEach(Array(stride(from: 0, to: facts.count, by: 2)), id: \.self) { start in
+                    GridRow {
+                        ForEach(facts[start..<min(start + 2, facts.count)]) { cell($0) }
                     }
                 }
-                column(wrapping: false)
-                column(wrapping: true)
             }
+            column(wrapping: false)
+            column(wrapping: true)
         }
     }
 

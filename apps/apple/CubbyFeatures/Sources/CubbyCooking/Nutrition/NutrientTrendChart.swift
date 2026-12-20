@@ -15,7 +15,6 @@ struct NutrientTrendChart: View {
     @State private var reading = MarkSelection()
     private var selectedDate: String? { reading.active }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct Bar: Identifiable {
         var id: String { day.date }
@@ -41,7 +40,7 @@ struct NutrientTrendChart: View {
 
     /// About five labels, however long the period is.
     private var labelledDates: [String] {
-        let wanted = dynamicTypeSize.isAccessibilitySize ? 3 : 5
+        let wanted = 5
         let step = max(1, Int((Double(dates.count) / Double(wanted)).rounded(.up)))
         return stride(from: 0, to: dates.count, by: step).map { dates[$0] }
     }
@@ -60,7 +59,7 @@ struct NutrientTrendChart: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                chart(bars).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                chart(bars)
                 if let selected {
                     readout(selected)
                     if reading.isLocked {
@@ -129,7 +128,7 @@ struct NutrientTrendChart: View {
                 }
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .frame(height: 184)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: bars.map(\.planned))
         .chartOverlay { proxy in
             GeometryReader { geometry in

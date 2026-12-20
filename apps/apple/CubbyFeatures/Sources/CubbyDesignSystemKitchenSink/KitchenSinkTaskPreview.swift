@@ -16,7 +16,6 @@ struct KitchenSinkTaskPreview: View {
     let config: KitchenSinkConfig
 
     @Environment(\.cubbyOrchardStyle) private var style
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var titleIsFocused: Bool
     @State private var title = "Order seed trays"
     @State private var tasks = [
@@ -50,12 +49,7 @@ struct KitchenSinkTaskPreview: View {
     }
 
     private var taskForm: some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyOrchardStyle.cardGap))
-            : AnyLayout(HStackLayout(alignment: .bottom, spacing: CubbyOrchardStyle.cardGap))
-
-        return layout {
+        HStack(alignment: .bottom, spacing: CubbyOrchardStyle.cardGap) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Task name")
                     .font(.cubbyLabel)
@@ -81,13 +75,8 @@ struct KitchenSinkTaskPreview: View {
     }
 
     private func taskRow(_ task: Task, toggle: @escaping () -> Void) -> some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(spacing: CubbyOrchardStyle.cardGap))
-
-        return Button(action: toggle) {
-            layout {
+        Button(action: toggle) {
+            HStack(spacing: CubbyOrchardStyle.cardGap) {
                 Label(task.title, icon: task.isDone ? .success : .incomplete)
                     .font(.subheadline)
                     .labelStyle(
