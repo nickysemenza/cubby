@@ -465,7 +465,7 @@ describe("purchase application workflows", () => {
         (entry) => entry.action === "update" && entry.changes?.purchaseId,
       ),
     ).toHaveLength(1);
-    const parts = await splitExpenseWorkflow(
+    const { items: parts } = await splitExpenseWorkflow(
       context,
       splitExpenseInput.parse({
         expenseId: original.id,

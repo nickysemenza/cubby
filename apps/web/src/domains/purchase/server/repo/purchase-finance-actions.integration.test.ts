@@ -5,7 +5,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { expenseLineRoleClassifier } from "~/domains/expense/server/service/expense-line-role";
-import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  insertPurchaseEventRows,
+  updatePurchaseEventWhere,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
@@ -16,7 +19,7 @@ import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE } from "~/server/ai/policy/features";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, expenseAttribution } from "~/server/db/schema";
 
@@ -387,6 +390,48 @@ describe("split and attach checks against the ledger", () => {
       expect(check.split).not.toBeNull();
     });
 
+    it("refuses a moved Expense after role classification even when the costs still balance", async () => {
+      const source = await original(10);
+      const { target } = await world();
+      const expenseId = parseShortcodeFor("expense", source.shortcode);
+      const classify = vi.fn(async () => {
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { purchaseId: target.id },
+          eq(expense.id, source.id),
+          ctx.actor,
+        );
+        return "principal" as const;
+      });
+      await expect(
+        splitExpense(
+          ctx.db,
+          {
+            expenseId,
+            parts: [4, 6].map((cost, i) => ({
+              costType: line.costType,
+              trade: line.trade,
+              name: "Replacement " + i,
+              cost,
+              projectId: null,
+              productId: null,
+              productQuantity: null,
+              ...(i ? { lineKind: "principal" as const } : {}),
+            })),
+          },
+          ctx.actor,
+          classify,
+        ),
+      ).rejects.toThrow(/changed while/);
+      expect(classify).toHaveBeenCalledTimes(1);
+      const live = await unwrapDb(ctx.db)
+        .select({ id: expense.id, purchaseId: expense.purchaseId })
+        .from(expense)
+        .where(and(notDeleted(expense), eq(expense.id, source.id)));
+      expect(live).toEqual([{ id: source.id, purchaseId: target.id }]);
+    });
+
     it("writes the roles decided by the check exactly once", async () => {
       const source = await original(10);
       const code = parseShortcodeFor("expense", source.shortcode);
@@ -513,7 +558,33 @@ describe("split and attach checks against the ledger", () => {
         attributionPolicy: "inherit",
       });
       if (!decided.split) throw new Error("expected a split body");
-      const result = await splitExpense(ctx.db, decided.split, ctx.actor);
+      const split = decided.split;
+      const snapshot = async () => ({
+        lines: await unwrapDb(ctx.db)
+          .select()
+          .from(expense)
+          .orderBy(expense.id),
+        shares: await unwrapDb(ctx.db)
+          .select()
+          .from(expenseAttribution)
+          .orderBy(expenseAttribution.expenseId),
+      });
+      const before = await snapshot();
+      const rollback = new Error("Abort enclosing edit");
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          const staged = await splitExpense(tx, split, ctx.actor);
+          expect(staged.conservation).toEqual({
+            originalCost: 10,
+            partsSum: 10,
+            delta: 0,
+          });
+          expect(staged.items).toHaveLength(2);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+      expect(await snapshot()).toEqual(before);
+      const result = await splitExpense(ctx.db, split, ctx.actor);
       expect(result.items).toHaveLength(2);
       // The parts inherit live copies; the original's own share goes with it.
       const shares = await unwrapDb(ctx.db)
