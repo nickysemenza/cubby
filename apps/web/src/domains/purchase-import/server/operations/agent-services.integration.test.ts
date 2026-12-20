@@ -6089,6 +6089,7 @@ describe("non-agent host service authority", () => {
         (_, i) =>
           `Line ${i + 1} · Recycled paper sample · quantity 1 · included`,
       ).join("\n");
+      // Subtotal and payment differ only in cents. Clipping at a period loses the distinction.
       const receipt = (header: string, paid: string) =>
         split
           ? [
@@ -6096,15 +6097,25 @@ describe("non-agent host service authority", () => {
               header.replace("Order number ", "Order number\n"),
               "Item variant",
               "Stock " + paid.slice(0, 2),
-              "Discount applied",
-              "USD 2.50",
+              "Subtotal",
+              "USD " + paid.slice(0, 2) + ".95. Discount applied",
+              "See invoice.",
               "Payment received",
               "USD",
-              paid,
+              paid + ". Thank you!",
               items,
             ].join("\n")
           : long
-            ? [items, header, "Payment received USD " + paid, items].join("\n")
+            ? [
+                items,
+                header,
+                "Subtotal USD " +
+                  paid.slice(0, 2) +
+                  ".95. Payment received USD " +
+                  paid +
+                  ". Thank you!",
+                items,
+              ].join("\n")
             : header;
       const { investigateFixture } =
         await import("tooling/ai/browser-investigation");
@@ -6182,7 +6193,7 @@ describe("non-agent host service authority", () => {
         count === 3
           ? "What are the merchant order numbers for October 1, 2 and 3? Use saved evidence only. Return only JSON keyed by ISO purchase date, each value containing orderId and emailShortcode identifying the source." +
               (long
-                ? " Include paid as a decimal string with two digits after the decimal point for the payment received on each receipt." +
+                ? " Include paid as the exact printed amount string for payment received, without the currency code." +
                   (split
                     ? " Include variant as the exact printed item variant."
                     : "")

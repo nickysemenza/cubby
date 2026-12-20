@@ -2274,3 +2274,60 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     await harness.cleanup();
   }
 });
+
+test("investigations keep a prominent narrow 2x photo matching the page title", async ({
+  page,
+}) => {
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 198;
+    canvas.height = 794;
+    return canvas.toDataURL().split(",")[1]!;
+  });
+  const picture = (name: string, alt: string, width = 240) =>
+    `<picture>
+      <source srcset="/img/${name}-2x.png 2x">
+      <img src="/img/${name}.png" alt="${alt}" width="${width}" height="${2 * width}">
+    </picture>`;
+  await page.route("https://fixture.test/**", (route) =>
+    route.request().resourceType() === "image"
+      ? route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(png, "base64"),
+        })
+      : route.fulfill({
+          contentType: "text/html",
+          body: `<title>Cedar Standing Lamp</title>
+      <main><h1>Cedar Standing Lamp</h1>
+      ${picture("cedar-lamp", "Cedar Standing Lamp front view")}
+      ${picture("other", "Woven wool blanket")}
+      ${picture("unlabelled", "")}
+      ${picture("tiny", "Cedar Standing Lamp thumbnail", 48)}
+      <aside>${picture("ad", "Cedar Standing Lamp promotion")}</aside></main>`,
+        }),
+  );
+  await page.goto("https://fixture.test/products/cedar-standing-lamp");
+  await page.evaluate(() =>
+    Promise.all([...document.images].map((image) => image.decode())),
+  );
+
+  const bundle = await page.evaluate(compactPageBundle, {
+    text: 2_000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    imageLimit: 40,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+
+  expect(bundle.candidateImageUrls).toEqual([
+    "https://fixture.test/img/cedar-lamp-2x.png",
+  ]);
+  expect(bundle.candidateImageMetadata).toEqual([
+    {
+      alt: "Cedar Standing Lamp front view",
+      width: 99,
+      height: 397,
+      source: "dom",
+    },
+  ]);
+});

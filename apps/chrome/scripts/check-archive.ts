@@ -18,12 +18,16 @@ import {
 import { settleImages } from "../src/page-archive.ts";
 
 const files = process.argv.slice(2);
+const scale = files[0]?.startsWith("--scale=")
+  ? Number(files.shift()?.slice(8))
+  : 1;
 if (
   process.env.CI ||
+  !(scale >= 1 && scale <= 4) ||
   !files.length ||
   files.some((file) => !file.endsWith(".mhtml"))
 )
-  throw new Error("Pass local .mhtml files outside CI.");
+  throw new Error("Pass [--scale=1..4] and local .mhtml files outside CI.");
 
 initSync({
   module: await readFile(
@@ -67,6 +71,7 @@ async function orderPhotos(page: Page, file: string) {
       : (row.imageSrcs ?? []).map((src) => JSON.stringify([row.orderId, src])),
   );
   return {
+    candidates: bundle.candidateImageUrls.length,
     rows: bundle.orderRows.length,
     pairs: pairs.length,
     digest: pairs.length
@@ -82,6 +87,7 @@ const browser = await chromium.launch({
 try {
   for (const [index, file] of files.entries()) {
     const page = await browser.newPage({
+      deviceScaleFactor: scale,
       offline: true,
       javaScriptEnabled: false,
       serviceWorkers: "block",
@@ -108,6 +114,7 @@ try {
       console.log(
         JSON.stringify({
           archive: index + 1,
+          scale,
           images,
           orderPhotos: await orderPhotos(page, file),
           snapshotImages: tags.length,

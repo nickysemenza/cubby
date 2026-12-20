@@ -1607,6 +1607,30 @@ export function compactPageBundle(limits: {
       hostStopwords,
     );
 
+    const titleOverlap = (image: HTMLImageElement) => {
+      let overlap = 0;
+      if (pageTokens.size > 0 && image.alt) {
+        for (const token of titleTokensOf(image.alt, hostStopwords)) {
+          if (pageTokens.has(token)) overlap += 1;
+        }
+      }
+      return overlap;
+    };
+
+    // Responsive images report density-adjusted dimensions. A narrow
+    // product can fill the gallery even when its natural width is small.
+    const prominentPhoto = (
+      image: HTMLImageElement,
+      rect: DOMRect,
+      anchor: HTMLAnchorElement | null,
+      overlap: number,
+    ) =>
+      Boolean(limits.imageLimit) &&
+      !anchor &&
+      overlap >= 2 &&
+      Math.max(image.naturalWidth, image.naturalHeight) >= 200 &&
+      Math.min(rect.width, rect.height) >= 200;
+
     const domImages = [...document.images];
     const hasLayout = domImages.some((img) => {
       const r = img.getBoundingClientRect();
@@ -1620,11 +1644,8 @@ export function compactPageBundle(limits: {
       // Keep the larger minimum for ordinary product cover candidates.
       const minimum =
         limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
-      if (
-        !readableImage(image) ||
-        Math.min(image.naturalWidth, image.naturalHeight) < minimum
-      )
-        continue;
+      const shortSide = Math.min(image.naturalWidth, image.naturalHeight);
+      if (shortSide < 80 || !readableImage(image)) continue;
       if (
         image.closest(AD_OR_CHROME_IMAGE) ||
         insideRecommendationSection(image, false, {
@@ -1641,6 +1662,9 @@ export function compactPageBundle(limits: {
       if (natRatio > 5.0) continue;
 
       const rect = image.getBoundingClientRect();
+      const overlap = titleOverlap(image);
+      if (shortSide < minimum && !prominentPhoto(image, rect, anchor, overlap))
+        continue;
       if (hasLayout) {
         const minimumDisplay = minimumDisplaySide(image);
         if (rect.width < minimumDisplay || rect.height < minimumDisplay)
@@ -1703,12 +1727,6 @@ export function compactPageBundle(limits: {
               ? 0.45
               : 0.2;
 
-      let overlap = 0;
-      if (pageTokens.size > 0 && image.alt) {
-        for (const token of titleTokensOf(image.alt, hostStopwords)) {
-          if (pageTokens.has(token)) overlap += 1;
-        }
-      }
       const titleBonus = overlap >= 2 ? 250 : overlap === 1 ? 100 : 0;
       const score = (area * framing * position + titleBonus) * linkPenalty;
       ranked.push({ image, score });
