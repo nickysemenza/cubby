@@ -25,7 +25,10 @@ import {
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { DecisionPort } from "~/server/ai/decision-model";
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  insertFieldsFixture as insertWithShortcode,
+  setFieldsFixture,
+} from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   expense,
@@ -237,6 +240,7 @@ describe("reviewed linked finance category suggestions", () => {
       kind: "purchase",
       status: "posted",
       amount: moneyToMinor(29.99),
+      rawDescription: "Fixture apparel checkout",
       postedDate: "2026-09-01",
       spendingCategoryId: explicit.id,
     });
@@ -343,6 +347,48 @@ describe("reviewed linked finance category suggestions", () => {
         after?.financeReview?.fingerprint,
       );
       expect(state).toBe(prior);
+    },
+  );
+
+  it.each(["expense", "purchase"] as const)(
+    "uses live payment evidence for %s and invalidates stale reviews",
+    async (entity) => {
+      const f = await fixture();
+      const code =
+        entity === "expense" ? f.line.shortcode : f.purchase.shortcode;
+      const read = async () => {
+        const result = await f.suggest(entity, code);
+        const review = result.suggestions.spendingCategoryId?.financeReview;
+        if (!review) throw new Error("Missing linked review");
+        return { review, state: f.decisionPort.mock.calls.at(-1)![0].state };
+      };
+      const before = await read();
+      expect(before.state).toContain("Fixture apparel checkout");
+      expect(before.state).toContain('"amount":29.99');
+      expect(before.state).not.toContain(f.charge.shortcode);
+      await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
+        spendingCategoryId: null,
+      });
+      expect(await read()).toEqual(before);
+      await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
+        rawDescription: "Revised bank descriptor",
+      });
+      const changed = await read();
+      expect(changed.state).toContain("Revised bank descriptor");
+      expect(changed.review.fingerprint).not.toBe(before.review.fingerprint);
+      await expect(
+        applyFinanceCategorySuggestion(
+          f.context,
+          financeCategoryApplyInput.parse({
+            ...before.review,
+            spendingCategoryId: f.category.shortcode,
+          }),
+        ),
+      ).rejects.toThrow(/changed.*review again/i);
+      await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
+        status: "void",
+      });
+      expect((await read()).state).not.toContain("Revised bank descriptor");
     },
   );
 

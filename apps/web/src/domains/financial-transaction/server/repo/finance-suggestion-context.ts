@@ -136,7 +136,7 @@ const evidenceIds = {
     "spendingCategoryId",
     "classification",
   ],
-  allocation: [],
+  allocation: ["transaction"],
   categoryAllocation: ["spendingCategoryId", "spendingCategoryShortcode"],
 } as const;
 
@@ -266,19 +266,25 @@ export async function loadFinanceSuggestionContext(
       "objects",
     ),
   );
-  const allocations =
-    entity === "financialTransaction"
-      ? rowsSchema.parse(
-          await database.execute(
-            sql`
-    SELECT p.shortcode AS purchase, (${minorToDollarsSql(sql`a."amountMinor"`, "float8")}) AS amount FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id = a."purchaseId"
-    WHERE a."transactionId" = ${id} AND ${notDeleted("a")} AND ${notDeleted("p")}
-    ORDER BY p.shortcode LIMIT 101
+  // A split charge contributes only this order's signed share. Keep bank
+  // facts independent of any category inferred from the order itself.
+  const allocations = rowsSchema.parse(
+    await database.execute(
+      sql`
+    SELECT p.shortcode AS purchase, t.shortcode AS transaction,
+      ${minorToDollarsSql(sql`a."amountMinor"`, "float8")} AS amount,
+      t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status,
+      coalesce(t."postedDate", t."transactionDate") AS date
+    FROM "FinancialTransactionAllocation" a
+    JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
+    JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
+    WHERE ${notDeleted("a")} AND t.status <> ${"void"}
+      AND ${entity === "financialTransaction" ? sql`t.id = ${id}` : sql`p.id IN (${links})`}
+    ORDER BY p.shortcode, t.shortcode LIMIT 101
   `,
-            "objects",
-          ),
-        )
-      : [];
+      "objects",
+    ),
+  );
   const categories = rowsSchema.parse(
     await database.execute(
       sql`
@@ -403,6 +409,9 @@ export async function loadFinanceSuggestionContext(
       entity === "purchase" && row.spendingCategoryOrigin === "source",
     hasSignal:
       lines.length > 0 ||
+      allocations.some(
+        (payment) => payment.merchant || payment.rawDescription,
+      ) ||
       purchases.some((p) => p.vendor || p.displayLabel || p.notes),
     basis,
     truncated,
