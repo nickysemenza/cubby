@@ -86,20 +86,18 @@ const columns = createCubbyColumnCollection<ModelRow>((add) => {
     helper.accessor("model", {
       header: "Model",
       size: 245,
-      cell: ({ row }) => (
-        <div className="py-1">
-          <div className="font-medium break-all whitespace-normal">
-            {row.original.model}
-          </div>
-          <div className="text-xs text-muted-foreground">
-            {row.original.provider} · {roles[row.original.role]}
-            {row.original.chatTiers.length
-              ? " · " + row.original.chatTiers.join(", ")
-              : null}
-          </div>
-        </div>
-      ),
+      cell: ({ getValue }) => <span className="font-medium">{getValue()}</span>,
     }),
+  );
+  add(
+    helper.accessor(
+      (row) => [row.provider, roles[row.role], ...row.chatTiers].join(" · "),
+      {
+        id: "providerRole",
+        header: "Provider · Role",
+        size: 215,
+      },
+    ),
   );
   for (const [key, header] of [
     ["inputPerMillion", "Input / 1M"],
@@ -110,20 +108,7 @@ const columns = createCubbyColumnCollection<ModelRow>((add) => {
         header,
         size: 118,
         meta: { numeric: true },
-        cell: ({ getValue, row }) => (
-          <>
-            {formatAiCost(getValue())}
-            {row.original.tiers.map((tier) => (
-              <div
-                className="text-xs text-muted-foreground"
-                key={tier.inputTokensAbove}
-              >
-                &gt;{formatCount(tier.inputTokensAbove)} ·{" "}
-                {formatAiCost(tier[key])}
-              </div>
-            ))}
-          </>
-        ),
+        cell: ({ getValue }) => formatAiCost(getValue()),
       }),
     );
   add(
@@ -216,6 +201,18 @@ function ModelComparison({ days }: { days: number }) {
         withoutImages="Rows are model rates."
         emptyState="No models configured"
       />
+      {data.flatMap(({ model, tiers }) =>
+        tiers.map((tier) => (
+          <p
+            key={model + ":" + tier.inputTokensAbove}
+            className="text-xs text-muted-foreground"
+          >
+            {model} above {formatCount(tier.inputTokensAbove)} input tokens ·{" "}
+            {formatAiCost(tier.inputPerMillion)} input / 1M ·{" "}
+            {formatAiCost(tier.outputPerMillion)} output / 1M
+          </p>
+        )),
+      )}
     </Stack>
   );
 }
