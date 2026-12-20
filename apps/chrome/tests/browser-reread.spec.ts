@@ -2509,6 +2509,13 @@ test("shopping memory reads only a unique selected one-time offer", async ({
     ),
   ).toBe(15.5);
   expect(
+    await read(
+      choice(
+        '<span style="opacity:0"> $15.50 </span><span aria-hidden="true">$15.50</span>',
+      ),
+    ),
+  ).toBe(15.5);
+  expect(
     await read(choice('<span style="opacity:0">$13</span>')),
   ).toBeUndefined();
   expect(

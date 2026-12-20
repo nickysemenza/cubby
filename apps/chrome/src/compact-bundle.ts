@@ -3780,7 +3780,8 @@ export function compactPageBundle(limits: {
                 node.nextElementSibling?.matches("[aria-hidden=true]") ===
                   true &&
                 rendered(node.nextElementSibling) &&
-                node.textContent === node.nextElementSibling.textContent)),
+                node.textContent.trim() ===
+                  node.nextElementSibling.textContent.trim())),
         ),
       );
       if (panel) {
