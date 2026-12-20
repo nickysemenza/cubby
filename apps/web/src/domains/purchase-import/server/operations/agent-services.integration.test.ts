@@ -45,6 +45,7 @@ import { z } from "zod";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createPendingImageRecord } from "~/domains/image/server/repo/image";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
@@ -95,6 +96,7 @@ import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import * as mediaStore from "~/server/clients/s3";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import {
@@ -114,6 +116,7 @@ import {
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
+  browserMediaReservation,
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
@@ -6165,6 +6168,145 @@ describe("non-agent host service authority", () => {
       direct,
     };
   }
+
+  it("reads a staged photo only from this active private dispatch and rechecks after storage", async () => {
+    const { db, owned, party, invoke, member, generation, target } =
+      await receiptFixture();
+    const home = "https://paper.example/";
+    const scope = async (allowedOrigins: string[]) =>
+      db
+        .update(run)
+        .set({
+          input: {
+            ...target,
+            initialUrl: home,
+            reconciliation: { mode: "fill_gaps" },
+            allowedOrigins,
+            includedOnly: true,
+          },
+        })
+        .where(eq(run.id, owned.id));
+    await scope([]);
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active") throw Error("Missing browser");
+    const grantId = instance.grant.id;
+    const key = crypto.randomUUID();
+    const image = await createPendingImageRecord(ctx.db, {
+      key,
+      filename: "photo.webp",
+      size: 3,
+      contentType: "image/webp",
+    });
+    const stagedMediaKey = image.shortcode;
+    await db.insert(browserMediaReservation).values({
+      imageId: image.id,
+      grantId,
+      userId: ctx.actor.userId,
+      ledgerPartyId: party.id,
+      contentType: "image/webp",
+      byteLength: 3,
+    });
+    const storage = vi
+      .spyOn(mediaStore, "getS3ObjectRange")
+      .mockImplementation(async () => new Response("ABC"));
+    const action = "repair_image";
+    const read = (operationId: string) =>
+      invoke("run_read", {
+        action,
+        input: { stagedMediaKey },
+        _runExecution: { runId: owned.id, generation, operationId },
+      });
+    expect((await read("read:unobserved")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await db.insert(browserAgentCommand).values({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      targetGrantId: grantId,
+      piTaskId: "seed",
+      kind: "read",
+      url: home,
+      expectedHost: "paper.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url: home,
+        finalUrl: home,
+        origin: new URL(home).origin,
+        title: "Account home",
+        kind: "page",
+        headings: [],
+        text: "Orders",
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [
+          {
+            ref: "i1",
+            alt: "Synthetic",
+            src: home + "photo.webp",
+            width: 24,
+            height: 24,
+            stagedMediaKey,
+          },
+        ],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    expect((await read("read:outside")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await scope(["paper.example"]);
+    const setTarget = async (targetGrantId: string | null) =>
+      db
+        .update(browserAgentCommand)
+        .set({ targetGrantId })
+        .where(eq(browserAgentCommand.runId, owned.id));
+    await setTarget(null);
+    expect((await read("read:no-grant")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await setTarget(grantId);
+    const result = await read("read:photo");
+    expect(result.structuredContent).toMatchObject({
+      originalAttachment: {
+        attachmentId: stagedMediaKey,
+        mimeType: "image/webp",
+        dataBase64: "QUJD",
+      },
+    });
+    expect(JSON.stringify(result.content)).not.toContain("QUJD");
+    expect(storage).toHaveBeenCalledExactlyOnceWith(key, 3);
+    const direct = await member("run_read", {
+      action,
+      input: { runId: owned.shortcode, stagedMediaKey },
+    });
+    expect(direct.content).toContainEqual({
+      type: "image",
+      data: "QUJD",
+      mimeType: "image/webp",
+    });
+    storage.mockResolvedValueOnce(new Response("ABC", { status: 206 }));
+    expect((await read("read:oversized")).isError).toBe(true);
+    storage.mockImplementationOnce(async () => {
+      await db
+        .update(browserMediaReservation)
+        .set({ consumedAt: new Date() })
+        .where(eq(browserMediaReservation.imageId, image.id));
+      return new Response("ABC");
+    });
+    const stale = await read("read:consumed");
+    expect(stale.isError).toBe(true);
+    expect(stale.structuredContent).toBeUndefined();
+    expect(storage).toHaveBeenCalledTimes(4);
+  });
 
   it("returns matching Shop evidence only while the repair dispatch stays current", async () => {
     const { db, generation, invoke, order, owned, party, vendor } =

@@ -64,6 +64,12 @@ export async function completedRunPages(
 ) {
   return repositoryQueries(db)
     .select({
+      kind: browserAgentCommand.kind,
+      generation: browserAgentCommand.generation,
+      runId: browserAgentCommand.runId,
+      ledgerPartyId: browserAgentCommand.ledgerPartyId,
+      userId: browserAgentCommand.userId,
+      targetGrantId: browserAgentCommand.targetGrantId,
       id: browserAgentCommand.id,
       url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,

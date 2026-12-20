@@ -402,7 +402,7 @@ export function cubbyToolResult(
     const image = imageBlock.safeParse(block);
     if (image.success) content.push(image.data);
   }
-  // `purchase_import_read.mail_read` returns an attachment's original bytes; the model receives
+  // Mail and private repair reads return an attachment’s bytes. The model receives
   // them as media rather than as base64 text.
   const original = attachmentResult.safeParse(parsed.structuredContent);
   if (original.success) {

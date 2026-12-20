@@ -59,6 +59,7 @@ import {
   coordinatorModelFor,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
+import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import {
   applyBrowserRepairProposalInput,
   readBrowserRepairProposalInput,
@@ -67,6 +68,7 @@ import {
   verifyStagedImageInput,
   type PurchaseRepairContextResult,
   type repairContextSelection,
+  type repairImageResult,
   type searchRepairProductCandidatesResult,
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -145,7 +147,12 @@ import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
-import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
+import {
+  deleteS3Object,
+  getS3Object,
+  getS3ObjectRange,
+  uploadToS3,
+} from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
@@ -255,6 +262,7 @@ import {
   accountSiteColumns,
   parseVerifiedBrowserUrl,
   commandStillAllowed,
+  deliverableObservation,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
   browserWaiters,
@@ -2155,17 +2163,11 @@ async function classifyStagedImageCached(args: {
   );
 }
 
-/**
- * Visually classify a Run-staged image using Cloudflare Workers AI Clef
- * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
- * never proposes store logos, promo banners, or unrelated products as covers.
- */
-export async function verifyStagedImageForRun(
+async function observedImageReservation(
   db: Database,
   runId: RunId,
-  rawInput: z.input<typeof verifyStagedImageInput>,
-): Promise<z.infer<typeof verifyStagedImageResult>> {
-  const input = verifyStagedImageInput.parse(rawInput);
+  key: string,
+) {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (
     !loaded ||
@@ -2174,16 +2176,16 @@ export async function verifyStagedImageForRun(
   ) {
     throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
   }
-  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
+  const parsedKey = imageShortcode.safeParse(key);
   if (!parsedKey.success) {
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
       "Invalid stagedMediaKey.",
     );
   }
-  const stagedEvidence = await stagedImageEvidence(
-    await completedRunPages(db, runId, loaded.run.dispatchEventId),
-  );
+  const generation = loaded.run.dispatchEventId;
+  const pages = await completedRunPages(db, runId, generation);
+  const stagedEvidence = await stagedImageEvidence(pages);
   if (!stagedEvidence.has(parsedKey.data)) {
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
@@ -2200,6 +2202,7 @@ export async function verifyStagedImageForRun(
   const imageId = parseEntityId("image", resolvedUuid);
   const [row] = await repositoryQueries(db)
     .select({
+      grantId: browserMediaReservation.grantId,
       key: imageTable.key,
       contentType: browserMediaReservation.contentType,
       byteLength: browserMediaReservation.byteLength,
@@ -2227,6 +2230,100 @@ export async function verifyStagedImageForRun(
       `Staged media ${parsedKey.data} has no live member reservation.`,
     );
   }
+
+  return { row, loaded, pages, generation, parsedKey };
+}
+
+export async function repairImageSource(
+  db: Database,
+  runId: RunId,
+  dispatch: string | null,
+  key: ImageShortcode,
+) {
+  const { row, loaded, pages, generation } = await observedImageReservation(
+    db,
+    runId,
+    key,
+  );
+  const page = pages.find((p) =>
+    p.observation?.images.some((image) => image.stagedMediaKey === key),
+  );
+  if (
+    !dispatch ||
+    generation !== dispatch ||
+    page?.targetGrantId !== row.grantId ||
+    (loaded.input.targetGrantId &&
+      loaded.input.targetGrantId !== row.grantId) ||
+    page.observation?.challenge.detected ||
+    !(await deliverableObservation(db, page, loaded))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The photo is outside the current browser scope.",
+    );
+  return { ...row, generation, pageId: page.id };
+}
+
+// Fetch outside the transaction. The grant, target and reservation must
+// still authorize this exact page when the bytes return.
+export async function readRepairImage(
+  key: ImageShortcode,
+  source: () => ReturnType<typeof repairImageSource>,
+): Promise<z.infer<typeof repairImageResult>> {
+  const row = await source();
+  const mimeType = row.contentType;
+  if (
+    (mimeType !== "image/png" &&
+      mimeType !== "image/jpeg" &&
+      mimeType !== "image/webp") ||
+    row.byteLength > MAIL_ATTACHMENT_MAX_BYTES
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "This staged file is not a supported photo.",
+    );
+  const response = await getS3ObjectRange(row.key, row.byteLength);
+  if (response.status !== 200)
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "The staged photo is unavailable.",
+    );
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (
+    bytes.length !== row.byteLength ||
+    canonicalJson(await source()) !== canonicalJson(row)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The staged photo changed during the read.",
+    );
+  return {
+    originalAttachment: {
+      attachmentId: key,
+      filename: key + "." + mimeType.slice(6),
+      mimeType,
+      checksum: await sha256Hex(bytes),
+      dataBase64: bytesToBase64(bytes),
+    },
+  };
+}
+
+/**
+ * Visually classify a Run-staged image using Cloudflare Workers AI Clef
+ * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
+ * never proposes store logos, promo banners, or unrelated products as covers.
+ */
+export async function verifyStagedImageForRun(
+  db: Database,
+  runId: RunId,
+  rawInput: z.input<typeof verifyStagedImageInput>,
+): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const input = verifyStagedImageInput.parse(rawInput);
+  const { row, parsedKey } = await observedImageReservation(
+    db,
+    runId,
+    input.stagedMediaKey,
+  );
   if (row.byteLength > CLEF_MAX_BYTES) {
     return {
       stagedMediaKey: parsedKey.data,

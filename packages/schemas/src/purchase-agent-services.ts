@@ -8,8 +8,11 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { financialReconciliationSummary } from "./financial-reconciliation";
-import { emailShortcode } from "./identifier-fields";
-import { receiptImageContext } from "./mailbox-research";
+import { emailShortcode, imageShortcode } from "./identifier-fields";
+import {
+  receiptImageContext,
+  mailAttachmentOriginal,
+} from "./mailbox-research";
 import { receiptNumberPreview } from "./email-actions";
 import { z } from "zod";
 import { vendorOrderEvidence } from "./vendor-import-fields";
@@ -574,6 +577,16 @@ const oneReceiptTarget = (value: {
   purchaseShortcode?: string;
   orderId?: string;
 }) => (value.purchaseShortcode !== undefined) !== (value.orderId !== undefined);
+export const repairImageRequest = z.strictObject({
+  stagedMediaKey: imageShortcode,
+});
+export const repairImageResult = z.strictObject({
+  originalAttachment: mailAttachmentOriginal.safeExtend({
+    attachmentId: imageShortcode,
+    mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
+  }),
+});
+
 export const repairShopRequest = z.strictObject({});
 export const repairShopResult = z.object({
   linkedOrders: z

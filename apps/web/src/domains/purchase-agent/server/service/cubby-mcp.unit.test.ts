@@ -976,44 +976,52 @@ describe("stampGeneration", () => {
 });
 
 describe("Email work-item memory", () => {
-  it("holds attachment media in memory and keeps only a placeholder durable", () => {
-    const dataBase64 = "QUJD".repeat(50_000);
-    const read = {
-      originalAttachment: {
-        attachmentId: "synthetic-attachment",
-        filename: "synthetic-receipt.png",
-        mimeType: "image/png",
-        checksum: "d".repeat(64),
-        dataBase64,
-      },
-    };
-    const images = new AttachmentImages();
-    const result = cubbyToolResult(
-      { content: [], structuredContent: read },
-      false,
-      images,
-    );
-    expect(JSON.stringify(result)).not.toContain(dataBase64);
-    expect(images.size).toBe(1);
-    const [hydrated] = hydrateAttachmentImages(
-      [
-        {
-          role: "toolResult",
-          toolCallId: "call-1",
-          toolName: "mcp__cubby__purchase_import_read",
-          isError: false,
-          timestamp: 0,
-          content: result.output ?? [],
+  it.each(["synthetic-attachment", "IMG-AAAA"])(
+    "holds %s in memory and keeps only a placeholder durable",
+    (attachmentId) => {
+      const dataBase64 = "QUJD".repeat(50_000);
+      const read = {
+        originalAttachment: {
+          attachmentId,
+          filename: "synthetic-receipt.png",
+          mimeType: "image/png",
+          checksum: "d".repeat(64),
+          dataBase64,
         },
-      ],
-      images,
-    );
-    expect(hydrated?.role === "toolResult" && hydrated.content[1]).toEqual({
-      type: "image",
-      data: dataBase64,
-      mimeType: "image/png",
-    });
-  });
+      };
+      const images = new AttachmentImages();
+      const result = cubbyToolResult(
+        { content: [], structuredContent: read },
+        false,
+        images,
+      );
+      expect(JSON.stringify(result)).not.toContain(dataBase64);
+      const script = JSON.stringify(
+        cubbyToolResult({ content: [], structuredContent: read }, true, false),
+      );
+      expect(script).toContain(read.originalAttachment.checksum);
+      expect(script).not.toContain(dataBase64);
+      expect(images.size).toBe(1);
+      const [hydrated] = hydrateAttachmentImages(
+        [
+          {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "mcp__cubby__purchase_import_read",
+            isError: false,
+            timestamp: 0,
+            content: result.output ?? [],
+          },
+        ],
+        images,
+      );
+      expect(hydrated?.role === "toolResult" && hydrated.content[1]).toEqual({
+        type: "image",
+        data: dataBase64,
+        mimeType: "image/png",
+      });
+    },
+  );
 
   it.each([
     [{ kind: "none" }, true],

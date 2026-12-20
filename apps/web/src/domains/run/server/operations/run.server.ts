@@ -23,6 +23,8 @@ import {
 import {
   loadPurchaseRepairContext,
   readInitialBrowserPage,
+  readRepairImage,
+  repairImageSource,
   searchRepairProductCandidates,
   loadSavedOrderContext,
   startPurchaseRepairRun,
@@ -357,6 +359,12 @@ export const runHandlers = implementOperationDomain(runContract, {
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
   },
+  repairImage: async (context, { runId, stagedMediaKey }) =>
+    readRepairImage(stagedMediaKey, () =>
+      withPrivateRepair(context, runId, (tx, id, dispatch) =>
+        repairImageSource(tx, id, dispatch, stagedMediaKey),
+      ),
+    ),
   repairShop: async (context, { runId }) => {
     const scope = () =>
       withPrivateRepair(context, runId, async (tx, id, dispatch) => {

@@ -969,13 +969,21 @@ export async function enqueueBrowserCommand(
 
 // A parked command can wake after its account, generation or permissions
 // changed. Apply the same checks to a durable replay and a fresh delivery.
-async function deliverableObservation(
+export async function deliverableObservation(
   db: Database,
-  row: typeof browserAgentCommand.$inferSelect,
+  row: BrowserVisit &
+    Pick<
+      typeof browserAgentCommand.$inferSelect,
+      "targetGrantId" | "ledgerPartyId" | "userId" | "observation"
+    >,
+  current?: NonNullable<
+    Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
+  >,
 ) {
-  const loaded = await loadActivePurchaseRepairRun(db, row.runId);
+  const loaded = current ?? (await loadActivePurchaseRepairRun(db, row.runId));
   if (
     !loaded ||
+    loaded.run.id !== row.runId ||
     loaded.run.status !== "running" ||
     loaded.run.dispatchEventId !== row.generation ||
     loaded.member.userId !== row.userId ||
