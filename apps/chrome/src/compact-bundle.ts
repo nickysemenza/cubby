@@ -1579,6 +1579,7 @@ export function compactPageBundle(
       string,
       NonNullable<PageBundle["candidateImageMetadata"]>[number]
     >();
+    const owners = new Map<string, Set<BundleOrderRow> | null>();
     const addImage = (
       raw: unknown,
       meta: {
@@ -1593,6 +1594,8 @@ export function compactPageBundle(
       if (!url || SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
       const prior = images.get(url);
       if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
+      if (orderRows.length && meta.source === "dom" && !owners.has(url))
+        owners.set(url, new Set());
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;
@@ -1751,24 +1754,32 @@ export function compactPageBundle(
         alt: image.alt,
         source: "dom",
       });
-    // A metadata image may have a labelled thumbnail too small to rank.
-    // Fill only missing labels for the exact URL without changing rank.
-    const fillLabels = () => {
-      if (![...images.values()].some((meta) => !meta.alt)) return;
+    // Size chooses which photos to keep, not which orders own them.
+    // Resolve every rendered occurrence, including smaller copies. A copy
+    // outside an order makes the entire hint ambiguous.
+    const labels =
+      investigation && [...images.values()].some((meta) => !meta.alt);
+    const matchOccurrences = () => {
       for (const image of domImages) {
-        if (!image.alt) continue;
         const url = safeUrl(image.currentSrc || image.src, true);
-        const meta = url && images.get(url);
-        if (meta && !meta.alt && galleryImage(image))
+        if (!url) continue;
+        const meta = images.get(url);
+        if (!meta || !galleryImage(image)) continue;
+        if (labels && !meta.alt && image.alt)
           meta.alt = sliceSafe(clean(image.alt), 300);
+        const group = owners.get(url);
+        if (!group) continue;
+        const href = image.closest("a[href]")?.getAttribute("href");
+        if (href && RECOMMENDATION_LINK.test(href)) continue;
+        const row = orderPhotoRow(image);
+        if (row) group.add(row);
+        else owners.set(url, null);
       }
+      for (const [url, group] of owners)
+        for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
     };
-    if (investigation) fillLabels();
-    return {
-      urls: [...images.keys()],
-      metadata: [...images.values()],
-      domImages: ranked,
-    };
+    if (owners.size || labels) matchOccurrences();
+    return { urls: [...images.keys()], metadata: [...images.values()] };
   };
 
   const escapeHtml = (value: string) =>
@@ -3381,29 +3392,6 @@ export function compactPageBundle(
     };
   };
 
-  // Preserve rendered grouping without making a photo proof of an order.
-  // Each occurrence needs a unique row. Several rows can show the same photo.
-  const attachOrderRowImages = (
-    rows: BundleOrderRow[],
-    photos: readonly { image: HTMLImageElement }[],
-    urls: readonly string[],
-  ) => {
-    if (!rows.length || !photos.length) return;
-    const cards = new Map<string, Set<BundleOrderRow> | null>();
-    for (const { image } of photos) {
-      const url = safeUrl(image.currentSrc || image.src, true);
-      if (!url || !urls.includes(url)) continue;
-      const row = orderPhotoRow(image);
-      const group = cards.get(url);
-      if (!row) cards.set(url, null);
-      else if (group === undefined) cards.set(url, new Set([row]));
-      else group?.add(row);
-    }
-    for (const [url, group] of cards) {
-      for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
-    }
-  };
-
   const readQueryOrderIds = () => {
     const ids = new Set<string>();
     const params = new URL(location.href).searchParams;
@@ -3637,9 +3625,8 @@ export function compactPageBundle(
   const lines = scanLabels ? readLines() : [];
   const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
-    mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
+    mode === "probe" ? { urls: [], metadata: [] } : readImages();
   const headings = readHeadings();
-  attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows
       .filter((row) => !row.conflictingDetail)
@@ -3664,8 +3651,8 @@ export function compactPageBundle(
     return (
       pageKind === "product" &&
       (queryOrderIds.some((id) => id.shown) ||
-        [title, compactText, ...lines].some((text) =>
-          /\b(?:order|confirmation)\b/iu.test(text),
+        [title, compactText, ...lines].some(
+          (text) => labeledOrderIds(text.replaceAll("#:", "#")).length > 0,
         ))
     );
   };
@@ -3884,94 +3871,54 @@ export function compactPageBundle(
   const computeReadiness = (): BundleReadiness => {
     const primaryRoot =
       document.querySelector("main, [role='main'], article") ?? document.body;
-    const cloneChars = (): number => {
-      if (!primaryRoot) return 0;
-      let text =
-        (primaryRoot instanceof HTMLElement
-          ? primaryRoot.innerText
-          : primaryRoot.textContent) ?? "";
-      if (primaryRoot === document.body) {
-        for (const chrome of document.querySelectorAll(
-          "header, nav, footer, aside",
-        )) {
-          const ct =
-            (chrome instanceof HTMLElement
-              ? chrome.innerText
-              : chrome.textContent) ?? "";
-          if (ct.length > 0 && text.length >= ct.length) {
-            text = text.replace(ct, " ");
-          }
-        }
+    const renderedText = (element: Element | null) =>
+      element instanceof HTMLElement
+        ? element.innerText
+        : (element?.textContent ?? "");
+    let text =
+      primaryRoot && rendered(primaryRoot) ? renderedText(primaryRoot) : "";
+    if (primaryRoot === document.body) {
+      for (const chrome of document.querySelectorAll(
+        "header, nav, footer, aside",
+      )) {
+        const label = renderedText(chrome);
+        if (label) text = text.replace(label, " ");
       }
-      return clean(text).length;
-    };
-    const primaryChars = cloneChars();
-    const linkCount = primaryRoot
-      ? primaryRoot.querySelectorAll("a[href]").length
-      : 0;
+    }
+    const primaryChars = clean(text).length;
+    const linkCount = primaryRoot?.querySelectorAll("a[href]").length ?? 0;
+    const pending = '[aria-busy="true"], [role="progressbar"]';
     const busy = Boolean(
-      (primaryRoot ?? document).querySelector(
-        '[aria-busy="true"], [role="progressbar"]',
-      ),
+      primaryRoot?.matches(pending) ||
+      (primaryRoot ?? document).querySelector(pending),
     );
-    const isOrderHistoryPath =
-      /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(path);
-    const hasEmptyOrdersMessage =
-      /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
-        (primaryRoot?.textContent ?? "").slice(0, 4_000),
-      );
-    if (busy) {
-      return {
-        ready: false,
-        reason: "busy_indicator",
-        primaryChars,
-        linkCount,
-        busy: true,
-      };
-    }
-    if (
-      isOrderHistoryPath &&
-      orderRows.length === 0 &&
-      lines.length === 0 &&
-      !hasEmptyOrdersMessage &&
-      primaryChars < 600
-    ) {
-      return {
-        ready: false,
-        reason: "order_history_hydrating",
-        primaryChars,
-        linkCount,
-        busy: false,
-      };
-    }
-    const looksLikeLoadingShell =
-      primaryChars < 120 &&
-      /\b(?:loading|please\s+wait|fetching)\b/iu.test(
-        (primaryRoot?.textContent ?? "").slice(0, 300),
-      );
-    if (
-      looksLikeLoadingShell ||
-      (primaryChars < 80 &&
-        jsonLd.length === 0 &&
-        orderRows.length === 0 &&
-        lines.length === 0 &&
-        pageKind === "page")
-    ) {
-      return {
-        ready: false,
-        reason: "thin_primary_shell",
-        primaryChars,
-        linkCount,
-        busy: false,
-      };
-    }
-    return {
-      ready: true,
-      reason: "ready",
+    const status = (reason: string) => ({
+      ready: reason === "ready",
+      reason,
       primaryChars,
       linkCount,
-      busy: false,
-    };
+      busy,
+    });
+    if (busy) return status("busy_indicator");
+    if (
+      primaryChars < 120 &&
+      /\b(?:loading|please\s+wait|fetching)\b/iu.test(text.slice(0, 300))
+    )
+      return status("thin_primary_shell");
+    const isOrderHistoryPath =
+      /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(path);
+    if (!orderRows.length && !lines.length) {
+      if (isOrderHistoryPath && primaryChars < 600) {
+        const empty =
+          /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
+            text.slice(0, 4000),
+          );
+        return status(empty ? "ready" : "order_history_hydrating");
+      }
+      if (primaryChars < 80 && !jsonLd.length && pageKind === "page")
+        return status("thin_primary_shell");
+    }
+    return status("ready");
   };
 
   const passiveContext = investigation ? undefined : computePassiveContext();
@@ -3998,7 +3945,7 @@ export function compactPageBundle(
     const hidden =
       document.body?.querySelectorAll("[hidden],[aria-hidden='true']").length ??
       0;
-    return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+    return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}${readiness.busy ? ":busy" : ""}`;
   };
   return {
     pageUrl,
@@ -4070,23 +4017,28 @@ export function waitForStableDom(options: {
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const pending = '[aria-busy="true"], [role="progressbar"]';
     const primaryStats = () => {
       const root =
         document.querySelector("main, [role='main'], article") ?? document.body;
+      const renderedText = (element: Element | null) =>
+        element instanceof HTMLElement
+          ? element.innerText
+          : (element?.textContent ?? "");
       let text =
-        (root instanceof HTMLElement ? root.innerText : root?.textContent) ??
-        "";
+        root &&
+        root.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+          ? renderedText(root)
+          : "";
       if (root === document.body) {
         for (const chrome of document.querySelectorAll(
           "header, nav, footer, aside",
         )) {
-          const ct =
-            (chrome instanceof HTMLElement
-              ? chrome.innerText
-              : chrome.textContent) ?? "";
-          if (ct.length > 0 && text.length >= ct.length) {
-            text = text.replace(ct, " ");
-          }
+          const label = renderedText(chrome);
+          if (label) text = text.replace(label, " ");
         }
       }
       const primaryChars = text.replace(/\s+/gu, " ").trim().length;
@@ -4094,9 +4046,7 @@ export function waitForStableDom(options: {
         document.querySelector('script[type="application/ld+json"]'),
       );
       const busy = Boolean(
-        (root ?? document).querySelector(
-          '[aria-busy="true"], [role="progressbar"]',
-        ),
+        root?.matches(pending) || (root ?? document).querySelector(pending),
       );
       const isOrderHistory =
         /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(
@@ -4123,10 +4073,10 @@ export function waitForStableDom(options: {
         (isOrderHistory
           ? hasOrderLinks || hasEmptyOrders || primaryChars >= 600
           : hasLd || primaryChars >= 80);
-      return { primaryChars, ready };
+      return { primaryChars, ready, busy };
     };
 
-    const currentSignature = () => {
+    const currentSignature = (busy: boolean) => {
       const visibleStr = document.body?.innerText ?? "";
       const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
       let hash = 0x811c9dc5;
@@ -4140,24 +4090,25 @@ export function waitForStableDom(options: {
       const hidden =
         document.body?.querySelectorAll("[hidden],[aria-hidden='true']")
           .length ?? 0;
-      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}`;
+      return `${(hash >>> 0).toString(16)}:${visibleStr.length}:${rawStr.length}:${nodes}:${hidden}${busy ? ":busy" : ""}`;
     };
 
+    const initial = primaryStats();
     const baseline =
       options.previousSignature ??
-      (waitForMutation ? currentSignature() : null);
+      (waitForMutation ? currentSignature(initial.busy) : null);
 
     // Read layout once per quiet period, never per mutation. A cosmetic
     // change alone must not exhaust the passive receipt retry.
     const finish = (reason: "quiet" | "timeout" | "navigation") => {
       if (done) return;
-      const stats = primaryStats();
-      const mutated = baseline !== null && currentSignature() !== baseline;
+      const { ready, primaryChars, busy } = primaryStats();
+      const mutated = baseline !== null && currentSignature(busy) !== baseline;
       const samePage = location.href === startUrl;
       if (
         reason === "quiet" &&
         samePage &&
-        (!stats.ready || (waitForMutation && !mutated))
+        (!ready || (waitForMutation && !mutated))
       )
         return;
       done = true;
@@ -4169,7 +4120,8 @@ export function waitForStableDom(options: {
         settled: samePage && (reason === "quiet" || mutated),
         url: location.href,
         mutated,
-        ...stats,
+        ready,
+        primaryChars,
       });
     };
 
@@ -4221,7 +4173,7 @@ export function waitForStableDom(options: {
     }, 150);
 
     if (
-      primaryStats().ready &&
+      initial.ready &&
       (!waitForMutation || options.previousSignature !== undefined)
     )
       bumpQuiet();

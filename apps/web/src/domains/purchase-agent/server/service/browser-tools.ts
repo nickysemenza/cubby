@@ -459,6 +459,7 @@ function summarizeObservationForModel(
 ): JsonValue {
   // Repeated labels need their printed context. Never infer a position
   // from link order or use the excerpt as authority to follow a URL.
+  const contextChars = 160;
   const labelCounts = new Map<string, number>();
   for (const { label } of obs.links)
     labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
@@ -471,7 +472,7 @@ function summarizeObservationForModel(
     )
       return;
     const before = obs.text
-      .slice(Math.max(0, offset - 160), offset)
+      .slice(Math.max(0, offset - contextChars), offset)
       .split("\n---\n")
       .at(-1)
       ?.trim();
@@ -563,29 +564,25 @@ function summarizeObservationForModel(
     }
     return value;
   };
-  // Reserve room for photos and the links their order cards refer to before
-  // unrelated navigation. Fall back to the usual preview if any card is lost.
+  // Give verified orders and photos priority over unrelated links even when
+  // the page does not establish which photos belong to which order.
   type Orders = NonNullable<BrowserCommandObservation["visibleOrders"]>;
-  const byLink = new Map<string, Orders>();
-  for (const row of obs.visibleOrders ?? []) {
-    const rows = byLink.get(row.linkRef);
-    if (rows) rows.push(row);
-    else byLink.set(row.linkRef, [row]);
-  }
-  const compactLinks = full.links.map(
-    ({ ref, label, kind, precedingText }) => ({
-      ref,
-      label,
-      kind,
-      ...(precedingText && { precedingText }),
-    }),
-  );
-  for (const mode of ["history", "listing", "preview"]) {
-    const prioritized = mode === "history";
-    const candidate = mode === "preview" ? preview : listing;
+  const orders = obs.visibleOrders ?? [];
+  const compactLinks = full.links.map(({ href: _href, ...link }) => link);
+  // With no photo ownership evidence, keep a short page introduction
+  // alongside the gallery so linked invoices fit too.
+  const history = {
+    ...listing,
+    text: orders.some((row) => row.imageRefs?.length)
+      ? listing.text
+      : Array.from(listing.text).slice(0, contextChars).join(""),
+  };
+  for (const candidate of [history, listing, preview]) {
+    const prioritized = candidate === history;
     if (
       prioritized &&
-      (!full.visibleOrders?.some((row) => row.imageRefs?.length) ||
+      (!orders.length ||
+        !full.images.length ||
         bytes({
           ...listing,
           images: full.images,
@@ -613,14 +610,14 @@ function summarizeObservationForModel(
       if (prioritized) continue;
       return candidate;
     }
-    const ordered = prioritized
-      ? compactLinks.toSorted(
-          (a, b) => Number(byLink.has(b.ref)) - Number(byLink.has(a.ref)),
-        )
-      : compactLinks;
-    for (const item of ordered) {
-      // A verified order number disambiguates repeated labels in history.
-      const rows = byLink.get(item.ref) ?? [];
+    // Keep each link and its rows together.
+    const entries = compactLinks.map((link) => ({
+      link,
+      rows: orders.filter((row) => row.linkRef === link.ref),
+    }));
+    if (prioritized)
+      entries.sort((a, b) => Number(!!b.rows.length) - Number(!!a.rows.length));
+    for (const { link: item, rows } of entries) {
       const link =
         prioritized && rows.length
           ? { ref: item.ref, label: item.label, kind: item.kind }
@@ -636,8 +633,7 @@ function summarizeObservationForModel(
       visibleOrders.push(...rows);
       remaining -= size;
     }
-    if (prioritized && visibleOrders.length !== full.visibleOrders?.length)
-      continue;
+    if (prioritized && visibleOrders.length !== orders.length) continue;
     const omittedLinks = full.links.length - links.length;
     const result = withImages({
       ...candidate,
@@ -648,21 +644,18 @@ function summarizeObservationForModel(
     // Keep photo pointers local to this preview without mutating the saved page.
     const shown = new Set(result.images.map((image) => image.ref));
     const included = new Set(visibleOrders);
-    for (const row of obs.visibleOrders ?? []) {
+    for (const row of orders) {
       if (!included.has(row))
         for (const ref of row.imageRefs ?? []) shown.delete(ref);
     }
-    if (
-      !visibleOrders.some((row) =>
-        row.imageRefs?.some((ref) => !shown.has(ref)),
-      )
-    )
-      return result;
+    if (!visibleOrders.length) return result;
     return {
       ...result,
-      visibleOrders: visibleOrders.map(({ imageRefs, ...row }) => {
-        const refs = imageRefs?.filter((ref) => shown.has(ref));
-        return refs?.length ? { ...row, imageRefs: refs } : row;
+      visibleOrders: visibleOrders.map((order) => {
+        if (!order.imageRefs?.some((ref) => !shown.has(ref))) return order;
+        const { imageRefs, ...row } = order;
+        const refs = imageRefs.filter((ref) => shown.has(ref));
+        return refs.length ? { ...row, imageRefs: refs } : row;
       }),
     };
   }

@@ -88,6 +88,17 @@ the resulting model input to the selected provider. The HTML archive and answer
 key stay local. For a complete order, the grader compares the order number,
 date, total in cents and ordered SKU/quantity pairs.
 
+An order history with gallery links could lose both photos and order
+links in the compact preview when the page did not pair photos with orders.
+Replay the same history without `imageRefs`. Check each order and invoice
+link, photo label and staging key. Leave ownership unspecified and verify
+that the full saved observation is unchanged.
+
+Check repeated photos at different sizes. A thumbnail too small to select
+on its own can repeat a selected photo in a second order. Keep both rows.
+If a copy also appears outside any order, keep the photo without assigning
+it. A photo’s position alone cannot verify a Product match.
+
 For a history, set `expected.destinations` to a map from printed order
 numbers (without the leading #) to independently verified detail URLs.
 The grader checks that MCP retained each destination before calling Pi,
@@ -1176,7 +1187,8 @@ cards even with no order number. In the [Chrome fixture](../../apps/chrome/tests
 check that Pi keeps the table and skips the item scan. A number in the URL
 alone changes nothing. When the page also prints that number, keep the item
 title so the classifier can recognize a receipt without a total. Check
-structured orders and the manual clip separately.
+structured orders and the manual clip separately. “Order within two hours”
+must not trigger the scan. A printed “Order #: SYN-1042” still should.
 
 The quick probe and full read must agree on a bot check, a visible password
 field, a hidden password field and a newsletter widget on a substantive page.
@@ -1184,6 +1196,9 @@ A cosmetic class change used to end a passive reread before a late receipt
 appeared. Check that a burst of receipt updates yields a single settled
 result without measuring the whole page on every mutation.
 
-Keep the hydration window for late content. A blank page alone proves
+Keep the hydration window for late content. When the main region alone is
+busy, clearing that flag must wake a reread even if the text stays the same.
+An empty history message can end the wait only when rendered. Test a hidden
+message and a script containing the same words. A blank page alone proves
 neither a challenge nor an empty history. On installed clients compare the
 printed rows, links, image references and account proof separately.

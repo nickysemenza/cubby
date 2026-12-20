@@ -444,6 +444,13 @@ extension or opening a signed-in profile.
 pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
 ```
 
+For quick edits to `src/compact-bundle.ts`, pass `--loop` before any scale or
+paths. Choose a few archives with HTTPS snapshot addresses. Press Enter after
+each edit to run the reader again on the same offline pages. `changed` compares
+order link and photo counts and digests with the first read. Press Ctrl-D to
+exit. Restart for other source or archive changes. Only the first pass checks
+the snapshot and placeholders. Test loading and staging in the extension.
+
 Chromium opens the archive offline with page scripts disabled. The command
 prints counts for each archive. Chrome may save only the photo selected
 for the original screen density. Local archive replies report that density
