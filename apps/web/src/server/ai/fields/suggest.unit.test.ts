@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
+import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
+import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
 import type { RawBasis } from "~/server/ai/policy/field-suggest";
 import type { Database } from "~/server/db";
 
@@ -452,6 +454,42 @@ describe("suggestFields", () => {
     );
     expect(trade?.[0].state).not.toContain("Kitchen Remodel");
     expect(labels.mock.calls.flat()).not.toContain("PRJ-AAAA");
+  });
+
+  it("ranks locally by alias but fits a large taxonomy using complete paths", async () => {
+    const spec = FIELD_SUGGEST_REGISTRY["product.categoryId"];
+    const parent = {
+      id: testShortcode("productCategory", "CAT-2ABC"),
+      name: "Workshop",
+    };
+    const id = testShortcode("productCategory", "CAT-3ABC");
+    const options = Array.from({ length: 240 }, (_, index) => {
+      const name = "Supply " + index;
+      return {
+        id,
+        name,
+        path: [parent, { id, name }],
+        ancestorIds: [parent.id],
+        aliases: index === 239 ? ["Spanner"] : [],
+        description: "Extended vocabulary. ".repeat(10),
+        feature: null,
+        groupOnly: false,
+      };
+    });
+    const roster = await spec.roster(
+      fakeDb,
+      { name: "Spanner" },
+      {},
+      async () => options,
+    );
+    const choices = roster.map(spec.renderLine);
+    expect(choices).toHaveLength(options.length);
+    expect(choices[0]).toBe("Workshop > Supply 239");
+    expect(
+      decisionInputFitsContext(
+        buildChoiceInput({ subject: "Spanner", choices, rules: spec.rules }),
+      ),
+    ).toBe(true);
   });
 
   it("never suggests a child category's feature", async () => {

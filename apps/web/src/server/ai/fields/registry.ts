@@ -338,29 +338,11 @@ const renderProductCandidate = (candidate: InternalSearchCandidate): string =>
 
 type ProductCategorySuggestionOption = Awaited<
   ReturnType<typeof listProductCategoryTreeOptions>
->[number] & {
-  aliases?: readonly string[];
-  description?: string | null;
-};
+>[number];
 
 const productCategoryPath = (
   candidate: ProductCategorySuggestionOption,
 ): string => candidate.path.map(({ name }) => name).join(" > ");
-
-/** Give the decision model every lexical handle attached to a category, while keeping the
- * hierarchy visible so a similarly named leaf is never selected in isolation. */
-const renderProductCategoryOption = (
-  candidate: ProductCategorySuggestionOption,
-): string => {
-  const aliases = candidate.aliases?.filter(Boolean).join(", ");
-  return [
-    productCategoryPath(candidate),
-    aliases ? `aliases: ${aliases}` : null,
-    candidate.description ? `description: ${candidate.description}` : null,
-  ]
-    .filter((part): part is string => part != null)
-    .join(" — ");
-};
 
 const jsonStringArraySchema = z.array(z.string());
 
@@ -482,8 +464,9 @@ const FIELD_SUGGEST_OVERRIDES = {
       ),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
-    detailOf: (c) => productCategoryPath(c),
-    renderLine: renderProductCategoryOption,
+    detailOf: productCategoryPath,
+    // Aliases and descriptions rank candidates locally. Send every path once.
+    renderLine: productCategoryPath,
     parentIdOf: (c) => c.ancestorIds.at(-1) ?? null,
   } satisfies ReferenceSuggestSpec<ProductCategorySuggestionOption>,
   "product.ingredientId": {
