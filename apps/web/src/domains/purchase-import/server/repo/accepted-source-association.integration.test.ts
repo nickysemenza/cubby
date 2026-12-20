@@ -48,6 +48,7 @@ import {
   run as runTable,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   createImageFixture,
   createProductFixture,
@@ -1169,7 +1170,24 @@ describe("reviewed accepted source Product association", () => {
       expect(review.resolution.lines[0]).toMatchObject(resolution.lines[0]!);
       expect(review.resolution.lines[2]?.productId).toBeNull();
       expect(await refusalSnapshot(w)).toEqual(before);
+      const links = () =>
+        w.db
+          .select({
+            slot: decision.slot,
+            subject: decision.subject,
+            id: decision.id,
+          })
+          .from(decision)
+          .where(
+            sql`${decision.channel} = ${"assignment"} AND ${decision.slot} LIKE 'line-record:%'`,
+          );
+      const originalIds = new Set((await links()).map((d) => d.id));
       expect((await w.commit(resolution)).alreadyApplied).toBe(false);
+      const written = (await links()).filter((d) => !originalIds.has(d.id));
+      expect(written.length).toBeGreaterThan(0);
+      expect(
+        new Set(written.map((d) => JSON.stringify([d.subject, d.slot]))).size,
+      ).toBe(written.length);
       const [bound] = await w.db
         .select()
         .from(expense)
