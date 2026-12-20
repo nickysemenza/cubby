@@ -79,12 +79,6 @@ import { answer } from "~/server/db/tables/field-provenance";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
-import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
-import {
-  embedTexts,
-  queryEmbeddingSpec,
-  semanticEmbeddingsConfigured,
-} from "~/server/generic/embedding/service/semantic/embeddings";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
@@ -105,7 +99,7 @@ import {
   fieldPredictionHash,
   fieldQuestionInput,
   independentCategory,
-  categoryPredictionModels,
+  fieldPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -254,21 +248,6 @@ async function readLiveRow(
   return row && !(plan.hasDeletedAt && row.deletedAt) ? row : null;
 }
 
-/** A query vector for field preparation, or null when search is unavailable. */
-async function readQueryEmbedding(
-  db: Database,
-  text: string,
-): Promise<number[] | null> {
-  if (!semanticEmbeddingsConfigured()) return null;
-  const input = queryEmbeddingSpec.input.parse({ text, interactive: false });
-  const [vector] = await embedTexts([formatQueryEmbeddingText(input.text)], {
-    db,
-    operation: "queryEmbedding",
-    interactive: false,
-  });
-  return vector ?? null;
-}
-
 async function storedAnswer(db: Database, inputHash: string) {
   const [row] = await repositoryQueries(db)
     .select({ output: answer.output })
@@ -324,11 +303,8 @@ async function fieldQuestionAnswer(
       inputHash: researchHash,
       output: researched.data,
     };
-  const models = independentCategory(input.entity, input.field)
-    ? categoryPredictionModels
-    : [undefined];
-  for (const includedModel of models) {
-    const question = includedModel ? { ...input, includedModel } : input;
+  for (const includedModel of fieldPredictionModels) {
+    const question = { ...input, includedModel };
     const produced = await runProduce(async () => {
       if (ports.produce)
         return {
@@ -336,11 +312,7 @@ async function fieldQuestionAnswer(
           model: includedModel,
           tier: feature.tier,
         };
-      const [prepared] = await prepareFieldQuestions(db, [question], {
-        readQueryEmbedding: includedModel
-          ? undefined
-          : (_input, text) => readQueryEmbedding(db, text),
-      });
+      const [prepared] = await prepareFieldQuestions(db, [question]);
       if (!prepared || prepared.incomplete || !prepared.questions.length)
         return null;
       return produceFieldAnswer(
@@ -352,7 +324,7 @@ async function fieldQuestionAnswer(
     if (produced.status === "failed") {
       const wait = findFundingWait(produced.error);
       if (wait) {
-        if (includedModel !== models.at(-1)) continue;
+        if (includedModel !== fieldPredictionModels.at(-1)) continue;
         await deferPrediction(
           wait,
           {

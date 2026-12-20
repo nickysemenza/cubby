@@ -7,10 +7,7 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { runEntityId } from "@cubby/schemas/identifiers";
 
 import { prepareSuggestionClassification } from "~/domains/spending-category/server/repo/classification-field-policy";
-import {
-  withAiInputs,
-  type QueryEmbeddingReader,
-} from "~/server/ai/evaluation-inputs";
+import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import {
   prepareSavedFields,
   type PreparedField,
@@ -37,7 +34,6 @@ import {
 
 export type PreparedFieldQuestions = {
   questions: NonNullable<FieldAskInput["questions"]>;
-  queryEmbeddings: readonly string[];
   incomplete: boolean;
 };
 
@@ -112,12 +108,6 @@ export async function produceFieldAnswer(
 export async function prepareFieldQuestions(
   db: Database,
   inputs: readonly FieldAskInput[],
-  options: {
-    readQueryEmbedding?: (
-      input: FieldAskInput,
-      query: string,
-    ) => Promise<number[] | null>;
-  } = {},
 ): Promise<PreparedFieldQuestions[]> {
   const unchanged = await unchangedFieldInputs(db, inputs);
   const current = inputs.filter((input) => unchanged.has(input));
@@ -156,17 +146,13 @@ export async function prepareFieldQuestions(
   return Promise.all(
     inputs.map(async (input) => {
       const basis = byInput.get(input);
-      if (!basis)
-        return { questions: [], queryEmbeddings: [], incomplete: false };
+      if (!basis) return { questions: [], incomplete: false };
       const productContext = isProductSavedContext(input.savedContext)
         ? input.savedContext
         : null;
       const result = await evaluateField(db, input, null, basis, {
         prepareOnly: true,
         resolveLabels,
-        readQueryEmbedding: options.readQueryEmbedding
-          ? (query) => options.readQueryEmbedding!(input, query)
-          : undefined,
         classification,
         categoryOptions: productContext
           ? async () => productContext.productCategories
@@ -174,7 +160,6 @@ export async function prepareFieldQuestions(
       });
       return {
         questions: result.output.questions ?? [],
-        queryEmbeddings: result.output.queryEmbeddings ?? [],
         incomplete: result.output.incomplete ?? false,
       };
     }),
@@ -189,13 +174,11 @@ async function evaluateField(
   {
     prepareOnly,
     resolveLabels,
-    readQueryEmbedding,
     classification,
     categoryOptions,
   }: {
     prepareOnly: boolean;
     resolveLabels?: SuggestFieldsPorts["resolveLabels"];
-    readQueryEmbedding?: QueryEmbeddingReader;
     classification?: SuggestFieldsPorts["classification"];
     categoryOptions?: SuggestFieldsPorts["categoryOptions"];
   },
@@ -238,7 +221,6 @@ async function evaluateField(
     {
       providerFree: true,
       expected: prepareOnly ? undefined : input.questions,
-      readQueryEmbedding,
     },
   );
   const { result: evaluated, inputs } = captured;
@@ -248,7 +230,6 @@ async function evaluateField(
         proposal: null,
         outcome: "prepared",
         questions: captured.questions,
-        queryEmbeddings: captured.queryEmbeddings,
         incomplete: captured.incomplete,
       },
       model: null,

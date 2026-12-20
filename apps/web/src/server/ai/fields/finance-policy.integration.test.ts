@@ -189,15 +189,18 @@ describe("reviewed finance suggestions", () => {
         fields: ["itemizationExpectation"],
       },
       {
-        produce: async () => ({
-          proposal: {
-            value: "required",
-            label: null,
-            confidence: 1,
-            runnerUp: null,
-          },
-          outcome: "synthetic",
-        }),
+        produce: async (input) => {
+          expect(input.includedModel).toBe("gemini-decision-2");
+          return {
+            proposal: {
+              value: "required",
+              label: null,
+              confidence: 1,
+              runnerUp: null,
+            },
+            outcome: "synthetic",
+          };
+        },
       },
     );
     expect(result).toMatchObject([

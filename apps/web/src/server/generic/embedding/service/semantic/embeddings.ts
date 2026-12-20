@@ -10,7 +10,6 @@ import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
   markPreparationIncomplete,
   preparingWithoutProviders,
-  readPreparationQueryEmbedding,
 } from "~/server/ai/evaluation-inputs";
 import {
   cachedCall,
@@ -272,10 +271,10 @@ const queryEmbeddingInput = z.object({
     .transform((text) => text.replace(/\s+/g, " ").toLowerCase()),
   interactive: z.boolean().default(false),
 });
-export type QueryEmbeddingInput = z.output<typeof queryEmbeddingInput>;
+type QueryEmbeddingInput = z.output<typeof queryEmbeddingInput>;
 
 /** The cached `Answer` for one normalized query text (ADR 0036). */
-export const queryEmbeddingSpec = {
+const queryEmbeddingSpec = {
   feature: SEMANTIC_QUERY_FEATURE.feature,
   producer: "embedding",
   promptVersion: SEMANTIC_QUERY_FEATURE.promptVersion,
@@ -317,15 +316,11 @@ export async function embedQueryWithMeta(
   });
   const normalized = input.text;
   // Preparation may consume a stored vector, but cannot claim or produce it.
-  // The scoped reader also captures missing Answers as input dependencies.
   if (preparingWithoutProviders()) {
-    const vector = await readPreparationQueryEmbedding(normalized, async () => {
-      if (!opts?.db) return null;
-      return (
-        (await readModelAnswer(opts.db, queryEmbeddingSpec, input))?.output ??
-        null
-      );
-    });
+    const vector = opts?.db
+      ? ((await readModelAnswer(opts.db, queryEmbeddingSpec, input))?.output ??
+        null)
+      : null;
     if (!vector) markPreparationIncomplete();
     return vector ? { vector, cacheStatus: "ask" } : null;
   }

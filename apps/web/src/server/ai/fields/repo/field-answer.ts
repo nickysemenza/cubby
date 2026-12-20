@@ -109,9 +109,9 @@ export async function fieldQuestionInput(
   };
 }
 
-// Browse-only category predictions. Only a funding refusal may advance
+// Included background predictions. Only a funding refusal may advance
 // to the other provider. Neither route grants permission to edit a field.
-export const categoryPredictionModels = [
+export const fieldPredictionModels = [
   "gemini-decision-2",
   "classifier:gpt-6-luna",
 ] as const satisfies readonly SupportedDecisionModel[];
@@ -132,7 +132,7 @@ export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
       entity: input.entity,
       field: input.field,
       recordId: input.recordId,
-      models: categoryPredictionModels,
+      models: fieldPredictionModels,
       basis: {
         ...productContext.basis,
         brandId: productContext.brandName,
@@ -145,12 +145,12 @@ export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
       entity: input.entity,
       field: input.field,
       recordId: input.recordId,
-      models: categoryPredictionModels,
+      models: fieldPredictionModels,
       subject: input.savedContext.subject,
       categories: input.savedContext.categories,
     };
   } else {
-    basis = input.entity === "product" ? { ...input, basisVersion: 1 } : input;
+    basis = { ...input, models: fieldPredictionModels };
   }
   return fieldAnswerHash(feature.feature, feature.promptVersion, basis);
 }
