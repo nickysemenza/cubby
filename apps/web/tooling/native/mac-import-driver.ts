@@ -295,6 +295,8 @@ export class MacImportDriver {
           node.identifier === "browse.product.table",
       )
     ) {
+      // The primary snapshot can take seconds, during which focus can change.
+      this.guardForeground();
       const supplemental = z
         .array(nodeSchema)
         .parse(
@@ -419,7 +421,7 @@ export class MacImportDriver {
       )?.identifier;
     if (
       buttonScope &&
-      role(node) === "button" &&
+      (role(node) === "button" || role(node) === "popupbutton") &&
       node.identifier &&
       this.presentationAction("press", buttonScope, node.identifier)
     ) {
