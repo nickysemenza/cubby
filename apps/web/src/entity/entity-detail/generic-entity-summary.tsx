@@ -525,7 +525,7 @@ function KeyFacts({
 }
 
 /**
- * The curated Summary every entity without a specialized one gets: the
+ * Every Summary shares one article, masthead, figures and footer. The
  * shared blocks composed from the record's declared glance, fields, prose,
  * photos and report cells, arranged by the entity's declared `summaryLayout`.
  * Every block hides when the record has nothing for it.
@@ -536,7 +536,8 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   layout,
   onOpenFullRecord,
   fullRecordLinks,
-}: EntitySummaryProps<E>) {
+  children,
+}: EntitySummaryProps<E> & { children?: ReactNode }) {
   const model = useSummaryModel(entity, record);
   const [heroFact, ...restFacts] = model.figures;
   const hero = heroFact ? toFigure(heroFact) : undefined;
@@ -574,6 +575,14 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   );
 
   const body = (() => {
+    if (children != null)
+      return (
+        <>
+          {masthead}
+          {figures}
+          {children}
+        </>
+      );
     switch (layout) {
       case "passport":
       case "editorial":
