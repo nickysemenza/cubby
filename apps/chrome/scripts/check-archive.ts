@@ -1,6 +1,15 @@
 // Run outside the test runner so a failed check never saves page snapshots.
+import { createHash } from "node:crypto";
+import { open, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { chromium } from "@playwright/test";
+import { initSync, json_ld_schema } from "@cubby/recipebridge/capture-web";
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+} from "@cubby/schemas/values/browser-capture";
+import { chromium, type Page } from "@playwright/test";
+import { compactPageBundle, type PageBundle } from "../src/compact-bundle.ts";
+import { isSharedCommercePage, orderLinkDomain } from "../src/deny-list.ts";
 import {
   CORPUS_HTML_BUDGET,
   CORPUS_PATH_PATTERN,
@@ -15,6 +24,56 @@ if (
   files.some((file) => !file.endsWith(".mhtml"))
 )
   throw new Error("Pass local .mhtml files outside CI.");
+
+initSync({
+  module: await readFile(
+    new URL(
+      "cubby_capture_bg.wasm",
+      import.meta.resolve("@cubby/recipebridge/capture-web"),
+    ),
+  ),
+});
+
+// Keep the offline document at file://. Only the injected reader needs the
+// original address to recognize the list and resolve relative order links.
+async function orderPhotos(page: Page, file: string) {
+  const handle = await open(file, "r");
+  const header = Buffer.alloc(8192);
+  try {
+    await handle.read(header);
+  } finally {
+    await handle.close();
+  }
+  const address = /^Snapshot-Content-Location: (https:\/\/[^\r\n]+)/imu.exec(
+    header.toString().split(/\r?\n\r?\n/u, 1)[0] ?? "",
+  )?.[1];
+  if (!address) return null;
+  const href = new URL(address).href;
+  const limits: Parameters<typeof compactPageBundle>[0] = {
+    mode: "evidence",
+    text: BROWSER_COMMAND_MAX_TEXT_CHARS,
+    imageLimit: BROWSER_COMMAND_MAX_IMAGES,
+    recipeHtml: 0,
+    jsonLdSchema: json_ld_schema(),
+    orderLinkDomain: orderLinkDomain(href),
+    sharedHistory: isSharedCommercePage(href) ? href : undefined,
+  };
+  const bundle = await page.evaluate<PageBundle>(
+    `((location) => (${compactPageBundle.toString()})(${JSON.stringify(limits)}))(new URL(${JSON.stringify(href)}))`,
+  );
+  const pairs = bundle.orderRows.flatMap((row) =>
+    row.conflictingDetail
+      ? []
+      : (row.imageSrcs ?? []).map((src) => JSON.stringify([row.orderId, src])),
+  );
+  return {
+    rows: bundle.orderRows.length,
+    pairs: pairs.length,
+    digest: pairs.length
+      ? createHash("sha256").update(pairs.sort().join("\n")).digest("hex")
+      : null,
+  };
+}
 
 const browser = await chromium.launch({
   channel: "chromium",
@@ -50,6 +109,7 @@ try {
         JSON.stringify({
           archive: index + 1,
           images,
+          orderPhotos: await orderPhotos(page, file),
           snapshotImages: tags.length,
           urls,
         }),
