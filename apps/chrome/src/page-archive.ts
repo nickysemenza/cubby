@@ -48,37 +48,68 @@ export async function archiveChunk({ id, offset }: Record<string, unknown>) {
   return { chunk: btoa(binary), next };
 }
 
-// Runs only in the temporary inspection tab. Use the browser's own URL
+// Only the temporary inspection tab loads resources. Use the browser's own URL
 // selection (picture/srcset) and request policy, including for CDN images.
-async function settleImages(expectedUrl: string, reveal: boolean) {
+export async function settleImages(
+  expectedUrl: string,
+  mode: "reveal" | "retry" | "inspect",
+) {
   if (location.href !== expectedUrl) return null;
-  const images = Array.from(document.images);
-  for (const image of images)
-    if (image.loading === "lazy") image.loading = "eager";
-  const deadline = performance.now() + 4000;
-  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
-  const decode = () =>
-    Promise.race([
-      Promise.allSettled(images.map((image) => image.decode())),
-      timeout,
-    ]);
-  await decode();
   // Some pages replace a tiny placeholder only when its row enters the
   // viewport. Visit the original rows only. Never follow infinite scroll.
   const placeholder = (image: HTMLImageElement) => {
     if (!image.isConnected || image.naturalWidth > 2 || image.naturalHeight > 2)
       return false;
+    if (
+      !image.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+    )
+      return false;
     const rect = image.getBoundingClientRect();
-    return (
-      rect.width >= 32 &&
-      rect.height >= 32 &&
-      image.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    );
+    if (rect.width >= 32 && rect.height >= 32) return true;
+    // Some links reserve the photo area while their labelled image stays
+    // pixel-sized until it intersects the viewport.
+    const link = image.alt.trim() && image.closest("a[href]");
+    if (!link) return false;
+    const slot = link.getBoundingClientRect();
+    return slot.width >= 32 && slot.height >= 32;
   };
+  const measure = () => {
+    let loaded = 0;
+    let placeholders = 0;
+    for (const image of document.images) {
+      if (placeholder(image)) placeholders++;
+      else if (
+        image.complete &&
+        (image.naturalWidth > 2 || image.naturalHeight > 2)
+      )
+        loaded++;
+    }
+    return { total: document.images.length, loaded, placeholders };
+  };
+  // Offline archives have no page scripts or timers to drive lazy loading.
+  if (mode === "inspect") return measure();
+  const images = Array.from(document.images);
+  // Reserve the last part of the budget for replacements mounted by the page.
+  const deadline = performance.now() + 3500;
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
+  const decode = () =>
+    Promise.race([
+      Promise.allSettled(
+        Array.from(document.images, (image) => {
+          if (image.loading === "lazy") image.loading = "eager";
+          return image.decode();
+        }),
+      ),
+      timeout,
+    ]);
+  await decode();
   const start = { left: scrollX, top: scrollY, behavior: "instant" as const };
   let moved = false;
   try {
-    for (const image of reveal ? images : []) {
+    for (const image of mode === "reveal" ? images : []) {
       if (location.href !== expectedUrl) return null;
       if (performance.now() >= deadline) break;
       if (!placeholder(image)) continue;
@@ -86,25 +117,25 @@ async function settleImages(expectedUrl: string, reveal: boolean) {
       if (rect.top < innerHeight && rect.bottom > 0) continue;
       window.scrollBy({ top: rect.top - 16, behavior: "instant" });
       moved = true;
-      await Promise.race([
-        new Promise((resolve) => setTimeout(resolve, 80)),
-        timeout,
-      ]);
+      // Wait for a rendering update before scrolling past this row. Timers
+      // alone can fire before the store observes it, or stall in a hidden tab.
+      let observer: IntersectionObserver | undefined;
+      const rendered = new Promise<void>((resolve) => {
+        observer = new IntersectionObserver(() => resolve());
+        observer.observe(image);
+      });
+      try {
+        await Promise.race([rendered, timeout]);
+      } finally {
+        observer?.disconnect();
+      }
     }
     if (moved && location.href === expectedUrl) await decode();
   } finally {
     if (moved && location.href === expectedUrl) window.scrollTo(start);
   }
   if (location.href !== expectedUrl) return null;
-  const all = Array.from(document.images);
-  return {
-    total: all.length,
-    loaded: all.filter(
-      (image) =>
-        image.complete && image.naturalWidth > 0 && !placeholder(image),
-    ).length,
-    placeholders: all.filter(placeholder).length,
-  };
+  return measure();
 }
 
 export async function savePageArchive(
@@ -120,7 +151,7 @@ export async function savePageArchive(
     const [status] = await chrome.scripting.executeScript({
       target: { tabId, documentIds: [documentId] },
       func: settleImages,
-      args: [href, attempt === 0],
+      args: [href, attempt === 0 ? "reveal" : "retry"],
     });
     if (status?.documentId !== documentId || !status.result) return null;
     try {

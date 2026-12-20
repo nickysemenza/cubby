@@ -11,13 +11,36 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
  const observer = new IntersectionObserver(entries => {
    for (const entry of entries) {
      if (!entry.isIntersecting) continue;
-     entry.target.src = "https://cdn.shop.example/revealed.png";
+     if (entry.target.tagName === "A") {
+       const replacement = new Image();
+       replacement.alt = "Mounted item";
+       replacement.loading = "lazy";
+       replacement.src = "https://cdn.shop.example/mounted.png";
+       entry.target.replaceChildren(replacement);
+     } else entry.target.src = "https://cdn.shop.example/revealed.png";
      observer.unobserve(entry.target);
    }
  });
  setTimeout(()=>{
  document.querySelector("main").innerHTML='<table style="margin-top:20000px"><tr><td>ORDER-LIVE-104</td><td><img loading="lazy" src="https://cdn.shop.example/item.png" alt="Synthetic cup"></td></tr></table><img width="160" height="160" src="/pixel.svg" alt="Second item"><img width="160" height="160" src="/pixel.svg" alt="Still waiting">';
  observer.observe(document.querySelector('img[alt="Second item"]'));
+ // The link reserves the photo area. The image itself stays at its intrinsic
+ // pixel size until the page sees it, even in an inactive tab.
+ for (let i=0; i<16; i++) {
+   const link = document.createElement("a");
+   link.href = "/items/"+i;
+   link.style.cssText = "display:block;width:180px;height:210px;margin-top:150px";
+   link.innerHTML = '<div><img src="/pixel.svg" alt="Linked item '+i+'"></div>';
+   document.querySelector("main").append(link);
+   if(i<15) observer.observe(link.querySelector("img"));
+ }
+ const row = document.createElement("a");
+ row.href = "/items/mounted";
+ row.style.cssText = "display:block;width:180px;height:210px;margin-top:2000px;margin-bottom:2000px";
+ row.innerHTML = '<img alt="Waiting for mount" style="width:0;height:0">';
+ document.querySelector("main").append(row);
+ observer.observe(row);
+ document.querySelector("main").insertAdjacentHTML("beforeend", '<img hidden src="/pixel.svg">');
  },20);
  </script>`,
     );
@@ -76,7 +99,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       data: {
         archive: {
           size: expect.any(Number),
-          images: { total: 3, loaded: 2, placeholders: 1 },
+          images: { total: 21, loaded: 18, placeholders: 2 },
         },
       },
     });
@@ -84,6 +107,16 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       "https://cdn.shop.example/revealed.png",
     );
     expect(reply.data.snapshot.html).toContain("Still waiting");
+    const linked =
+      reply.data.snapshot.html.match(/<img alt="Linked item \d+"[^>]*>/gu) ??
+      [];
+    expect(linked).toHaveLength(16);
+    expect(
+      linked.filter((tag) =>
+        tag.includes('src="https://cdn.shop.example/revealed.png"'),
+      ),
+    ).toHaveLength(15);
+    expect(linked[15]).not.toContain("src=");
     expect(reply.data.snapshot.html).not.toContain("pixel.svg");
     const { id, size } = reply.data.archive;
     let offset = 0;
@@ -103,6 +136,9 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       .toString("latin1")
       .replaceAll("=\r\n", "");
     expect(raw).toContain("ORDER-LIVE-104");
+    expect(raw).toContain(
+      "Content-Location: https://cdn.shop.example/mounted.png",
+    );
     expect(raw).toContain(
       "Content-Location: https://cdn.shop.example/revealed.png",
     );
