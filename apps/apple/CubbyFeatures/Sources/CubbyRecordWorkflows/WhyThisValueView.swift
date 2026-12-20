@@ -328,8 +328,8 @@ package struct WhyThisValueView: View {
     /// Hands a suggested field over through `fieldAuthority.apply`: Keep or "Wrong, clear it" on
     /// Cubby's value, Let Cubby decide on a person's (web `FieldOriginLine`).
     @ViewBuilder
-    private func authorityActions(_ origin: FieldOrigin) -> some View {
-        let actions = FieldAuthorityChoice.offered(by: origin)
+    private func authorityActions(_ origin: FieldOrigin, envelope: FieldEnvelope) -> some View {
+        let actions = Self.authorityChoices(for: origin, entity: subject.entity, envelope: envelope)
         if allowsActions, !actions.isEmpty, inspection.authorityNotice == nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions, id: \.self) { action in
@@ -353,7 +353,25 @@ package struct WhyThisValueView: View {
 
     // MARK: Content
 
-    /// One line naming who set a suggested field's value, or Cubby's guess for an empty one.
+    /// Guards `fieldAuthority.apply` against review-only fields, unknown policies, unsaved values,
+    /// and Product rows (which require an Activity audit cursor).
+    static func authorityChoices(
+        for origin: FieldOrigin, entity: EntityKey, envelope: FieldEnvelope? = nil
+    ) -> [FieldAuthorityChoice] {
+        if let envelope {
+            guard case .value = envelope.assignment else { return [] }
+        }
+        switch origin.apply {
+        case .review, .unrecognized:
+            return []
+        case .auto, .offer:
+            if origin.holder == .cubby, entity == .product { return [] }
+            return FieldAuthorityChoice.offered(by: origin)
+        }
+    }
+
+    /// One line naming who set a suggested field's value, or the policy for an unset one.
+    /// Predictions themselves render separately in `ReviewPredictionCard`.
     static func originLine(_ origin: FieldOrigin) -> String? {
         let when = origin.at.map { " · \(DatePresentation.format($0, as: .monthDay))" } ?? ""
         if origin.released { return "You let Cubby decide\(when)" }
@@ -372,12 +390,160 @@ package struct WhyThisValueView: View {
             default: return "Set here"
             }
         case .open:
-            guard let guess = origin.guess else { return "Not set." }
-            let sure = Int((guess.confidence * 100).rounded())
-            return "Not set. Cubby's guess is \(sure)% sure; it saves on its own at 85%."
+            guard origin.guess != nil else { return "Not set." }
+            switch origin.apply {
+            case .auto:
+                return "Not set. Saves automatically at 85% confidence."
+            case .review:
+                return "Not set. Predictions wait for review."
+            case .offer:
+                return "Not set. Predictions are offered in the picker."
+            case .unrecognized:
+                return "Not set."
+            }
         case .unrecognized:
             return nil
         }
+    }
+
+    struct ReviewPrediction: Equatable {
+        enum DisplayValue: Equatable {
+            case reference(entity: EntityKey, id: String, label: String?)
+            case text(String)
+            case value(JSONValue)
+        }
+
+        let heading: String
+        let displayValue: DisplayValue
+        let metadata: [String]
+    }
+
+    /// Extracts Cubby's separate review prediction from `origin.guess` (including under direct
+    /// saved overrides) without exposing raw IDs or hashes.
+    static func reviewPrediction(
+        _ origin: FieldOrigin,
+        raw: JSONValue? = nil,
+        field: FieldDescriptor,
+        surface: String = "detail",
+        sources: [FieldExplanationSource] = [],
+        referenceName: (EntityKey, String) -> String? = { _, _ in nil }
+    ) -> ReviewPrediction? {
+        guard let guess = origin.guess else { return nil }
+        let guessJSON = raw?["origin"]?["guess"]
+        guard
+            let displayValue = reviewPredictionValue(
+                guess.value,
+                guessJSON: guessJSON,
+                field: field,
+                surface: surface,
+                sources: sources,
+                referenceName: referenceName)
+        else { return nil }
+        var metadata: [String] = []
+        if let date = predictionDate(from: guessJSON) {
+            metadata.append(DatePresentation.format(date, as: .monthDay))
+        }
+        if let model = cleanedLabel(guessJSON?["model"]?.stringValue) {
+            metadata.append(model)
+        }
+        if guess.confidence.isFinite, (0...1).contains(guess.confidence) {
+            metadata.append("\(Int((guess.confidence * 100).rounded()))% sure")
+        }
+        return ReviewPrediction(
+            heading: "Review prediction",
+            displayValue: displayValue,
+            metadata: metadata)
+    }
+
+    private static func reviewPredictionValue(
+        _ value: JSONValue,
+        guessJSON: JSONValue?,
+        field: FieldDescriptor,
+        surface: String,
+        sources: [FieldExplanationSource],
+        referenceName: (EntityKey, String) -> String?
+    ) -> ReviewPrediction.DisplayValue? {
+        let guessLabel = cleanedLabel(guessJSON?["label"]?.stringValue, excluding: value.stringValue)
+        if let reference = field.reference, !reference.multiple,
+            let rawID = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawID.isEmpty
+        {
+            let label =
+                cleanedLabel(guessLabel, excluding: rawID)
+                ?? cleanedLabel(resolvedSourceName(rawID, in: sources), excluding: rawID)
+                ?? cleanedLabel(referenceName(reference.entity, rawID), excluding: rawID)
+            if EntityCatalog.descriptor(forShortcode: rawID)?.key == reference.entity {
+                return .reference(entity: reference.entity, id: rawID, label: label)
+            }
+            return .text(label ?? EntityCatalog[reference.entity].linkedRecordLabel)
+        }
+        switch value {
+        case .null:
+            return nil
+        case .bool(let flag):
+            return .text(guessLabel ?? (flag ? "Yes" : "No"))
+        case .number(let number):
+            let formatted =
+                EntityFieldValue.text(
+                    in: .object([field.key: value]), field: field, surface: surface)
+                ?? ValueFormat.number(number)
+            return .text(guessLabel ?? formatted)
+        case .string(let rawString):
+            let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if let descriptor = EntityCatalog.descriptor(forShortcode: trimmed) {
+                let label =
+                    cleanedLabel(guessLabel, excluding: trimmed)
+                    ?? cleanedLabel(resolvedSourceName(trimmed, in: sources), excluding: trimmed)
+                    ?? cleanedLabel(referenceName(descriptor.key, trimmed), excluding: trimmed)
+                return .reference(entity: descriptor.key, id: trimmed, label: label)
+            }
+            if field.reference?.multiple == true || UUID(uuidString: trimmed) != nil {
+                if let guessLabel { return .text(guessLabel) }
+                if let reference = field.reference {
+                    return .text(EntityCatalog[reference.entity].linkedRecordLabel)
+                }
+                return nil
+            }
+            let formatted =
+                EntityFieldValue.text(
+                    in: .object([field.key: .string(trimmed)]), field: field, surface: surface)
+                ?? EntityFieldValue.text(.string(trimmed), field: field)
+            if let formatted, formatted != trimmed { return .text(formatted) }
+            return .text(guessLabel ?? formatted ?? trimmed)
+        case .array(let items):
+            if let guessLabel { return .text(guessLabel) }
+            guard !items.isEmpty else { return nil }
+            let allUUIDs = items.allSatisfy { item in
+                item.stringValue.map { UUID(uuidString: $0) != nil } ?? false
+            }
+            if allUUIDs {
+                return field.reference.map { .text(EntityCatalog[$0.entity].linkedRecordLabel) }
+            }
+            return .value(value)
+        case .object(let fields):
+            if let guessLabel { return .text(guessLabel) }
+            return fields.isEmpty ? nil : .value(value)
+        }
+    }
+
+    private static func predictionDate(from guessJSON: JSONValue?) -> Date? {
+        for key in ["at", "createdAt", "date"] {
+            if let value = guessJSON?[key]?.stringValue, let parsed = DatePresentation.parse(value) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func cleanedLabel(_ candidate: String?, excluding rawID: String? = nil) -> String? {
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            trimmed != rawID,
+            UUID(uuidString: trimmed) == nil,
+            EntityCatalog.descriptor(forShortcode: trimmed) == nil
+        else { return nil }
+        return trimmed
     }
 
     @ViewBuilder
@@ -518,7 +684,17 @@ package struct WhyThisValueView: View {
             Text(line).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("field.explanation.origin")
         }
-        if let origin { authorityActions(origin) }
+        if let origin,
+            let prediction = Self.reviewPrediction(
+                origin, raw: inspection.raw, field: field, surface: surface,
+                sources: resolved?.sources ?? [],
+                referenceName: { [appModel] entity, id in
+                    appModel.referenceTitles.name(for: entity, id: id)
+                })
+        {
+            ReviewPredictionCard(prediction: prediction, subjectKey: subject.entity.rawValue)
+        }
+        if let origin { authorityActions(origin, envelope: envelope) }
     }
 
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {
@@ -666,7 +842,11 @@ package struct WhyThisValueView: View {
     /// A reference id's name only when the explanation names that same record.
     private func resolvedSourceName(_ id: String) -> String? {
         guard let resolved else { return nil }
-        for source in resolved.sources where source.entity?.entityId == id {
+        return Self.resolvedSourceName(id, in: resolved.sources)
+    }
+
+    private static func resolvedSourceName(_ id: String, in sources: [FieldExplanationSource]) -> String? {
+        for source in sources where source.entity?.entityId == id {
             if let name = (try? JSONValue(encoding: source.value))?["name"]?.stringValue { return name }
             return source.label
         }
@@ -876,6 +1056,46 @@ package struct WhyThisValueView: View {
     }
 
     private func sectionLabel(_ text: String) -> some View { InspectorSectionLabel(text) }
+}
+
+/// Separate card for `origin.guess` so an unapplied review prediction stays distinct from the
+/// effective result and the record's own saved choice.
+struct ReviewPredictionCard: View {
+    let prediction: WhyThisValueView.ReviewPrediction
+    let subjectKey: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            InspectorSectionLabel(prediction.heading)
+            Group {
+                switch prediction.displayValue {
+                case .reference(let entity, let id, let label):
+                    RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: label))
+                case .text(let text):
+                    Text(text).textSelection(.enabled)
+                case .value(let value):
+                    ExplanationEvidenceValue(value: value, subjectKey: subjectKey)
+                }
+            }
+            .font(.callout)
+            .accessibilityIdentifier("field.explanation.review-prediction.value")
+            if !prediction.metadata.isEmpty {
+                Text(prediction.metadata.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("field.explanation.review-prediction.meta")
+            }
+        }
+        .padding(CubbyTokens.Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                .fill(CubbyTokens.well)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("field.explanation.review-prediction")
+    }
 }
 
 // MARK: - Display image chain
