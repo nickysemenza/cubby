@@ -184,6 +184,15 @@ function toolOutput(result: ToolResultMessage) {
   return parsed.success ? parsed.data : text;
 }
 
+// Only project the reason. A failed tool can carry other private fields.
+function toolError(result: ToolResultMessage) {
+  const value = toolOutput(result);
+  if (!value || typeof value !== "object") return String(value);
+  if ("refused" in value && typeof value.refused === "string")
+    return value.refused;
+  return "Tool failed.";
+}
+
 function userMessage(
   entry: EntryRecord,
   message: UserMessage,
@@ -293,7 +302,7 @@ function assistantMessage(
       return {
         ...part,
         state: "output-error",
-        errorText: String(toolOutput(result)),
+        errorText: toolError(result),
         ...(output === undefined ? {} : { output }),
         durationMs,
         ...(refs ? { refs } : {}),

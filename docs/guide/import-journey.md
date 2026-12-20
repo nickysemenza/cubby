@@ -266,6 +266,14 @@ can retain returned text after the source is cleared. Clearing a receipt
 blocks new reads. A missing or truncated receipt
 leaves the fact open. Reading it grants no authority to change an order.
 
+For a single online order with no starting page, Pi can open a direct
+order link printed on its receipt. The sender must identify the vendor.
+The link must carry the exact order number and use an already allowed
+store host. Cubby skips tracking redirects and ambiguous matches. It
+checks the receipt again before Chrome visits the page and when Chrome
+returns evidence. The link alone cannot fill the saved order URL or
+confirm delivery.
+
 During account reconciliation, a complete order detail can also reveal an
 unlinked receipt. Pi can read it using the order number and Email shortcode
 shown together in the account context. The sender must identify the same

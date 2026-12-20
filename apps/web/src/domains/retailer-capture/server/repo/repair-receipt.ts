@@ -9,6 +9,8 @@ import {
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -37,6 +39,7 @@ import { purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { observedParcelOrders } from "../policy/order-finding";
+import { receiptOrderPage } from "../policy/receipt-order-page";
 import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
@@ -281,4 +284,88 @@ export async function readRepairReceipt(
       continuation: { checksum: row.checksum, byteOffset: nextByteOffset },
     }),
   };
+}
+
+// A receipt can supply a navigation hint, never a saved locator. Bind the
+// immutable original and live ownership so later checks need no blob I/O.
+async function orderPageSource(
+  db: Database,
+  member: CaptureMember,
+  purchaseId: string,
+) {
+  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase}
+ WHERE ${purchase.id}=${purchaseId} AND ${memberOwnsPurchase(member)} AND ${notDeleted(purchase)}`;
+  const { rows } = await repositoryQueries(db).execute<{
+    emailId: string;
+    checksum: string;
+    contentObjectKey: string;
+    sender: string | null;
+    vendorId: string;
+    website: string;
+    orderId: string;
+    accountId: string | null;
+  }>(sql`SELECT DISTINCT r."emailId",r.checksum,r."contentObjectKey",e.sender,
+ p."vendorId",v.website,p."orderId",p."vendorAccountId" AS "accountId"
+ FROM (${repairReceiptSourcesSql(requested, member)}) r
+ JOIN "Email" e ON e.id=r."emailId"
+ JOIN "Purchase" p ON p.id=r."purchaseId"
+ JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
+ WHERE v."orderEvidence"=${vendorOrderEvidence.enum.online_account} AND v.website IS NOT NULL
+ AND e."mailKeysChecksum"=e.checksum AND jsonb_typeof(e."orderKeys")='array'
+ AND e."orderKeys" ? p."orderId" LIMIT 2`);
+  const row = rows[0];
+  if (
+    !row ||
+    rows.length !== 1 ||
+    (await senderProofVendor(db, row.sender))?.vendor.id !== row.vendorId
+  )
+    return null;
+  return row;
+}
+
+type PageSource = NonNullable<Awaited<ReturnType<typeof orderPageSource>>>;
+function pageProof(row: PageSource, url: string) {
+  return sha256Hex(
+    JSON.stringify([
+      url,
+      row.emailId,
+      row.checksum,
+      row.contentObjectKey,
+      row.vendorId,
+      row.accountId,
+      row.website,
+      row.orderId,
+    ]),
+  );
+}
+
+export async function receiptStart(
+  db: Database,
+  member: CaptureMember,
+  purchaseId: string,
+) {
+  const row = await orderPageSource(db, member, purchaseId);
+  if (!row) return null;
+  const content = await resolveOrderMailContent({
+    contentObjectKey: row.contentObjectKey,
+    headers: null,
+  }).catch(() => null);
+  // Optional navigation must not prevent a Run starting when storage is unavailable.
+  if (!content) return null;
+  const url = receiptOrderPage(
+    content.bodyText ?? "",
+    row.website,
+    row.orderId,
+  );
+  return url ? { url, proof: await pageProof(row, url) } : null;
+}
+
+export async function currentReceiptStart(
+  db: Database,
+  member: CaptureMember,
+  purchaseId: string,
+  start: { url: string; proof: string },
+) {
+  const row = await orderPageSource(db, member, purchaseId);
+  return !!row && (await pageProof(row, start.url)) === start.proof;
 }

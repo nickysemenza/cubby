@@ -592,6 +592,9 @@ export const purchaseRepairRunInput = z.union([
     mode: purchaseRepairMode,
     purchaseId: z.uuid(),
     purchaseShortcode: purchaseShortcode,
+    receiptStart: z
+      .object({ url: z.url().max(2048), proof: z.string().length(64) })
+      .optional(),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
     includedOnly: z.literal(true).optional(),

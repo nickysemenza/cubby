@@ -189,6 +189,33 @@ describe("projectConversation", () => {
     ]);
   });
 
+  it("shows the refusal in Run detail without dumping the tool response", () => {
+    const failed = structuredClone(entries);
+    const result = failed[2]?.model?.[0];
+    if (result?.role !== "toolResult") throw Error("Missing tool fixture");
+    result.isError = true;
+    result.content = [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          refused: "Order link expired.",
+          other: "private",
+        }),
+      },
+    ];
+    const view = projectConversation({
+      entries: failed,
+      contextCalls: new Map(),
+      running: false,
+      settlements: [],
+    });
+    expect(view.messages[1]?.parts[1]).toMatchObject({
+      state: "output-error",
+      errorText: "Order link expired.",
+    });
+  });
+
   it.each([
     [250, false, 250, "02.750"],
     [0, true, 0, "03.000"],

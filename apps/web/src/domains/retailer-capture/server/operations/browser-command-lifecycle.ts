@@ -86,6 +86,7 @@ import {
   memberOwnsPurchase,
   purchaseWindow,
 } from "../repo/purchase-scope";
+import { currentReceiptStart } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -261,7 +262,24 @@ async function orderBindings(
       ),
     )
     .groupBy(browserOrderLocator.detailUrl);
-  return new Map(bindings.map(({ url, allowed }) => [url, allowed]));
+  const result = new Map(bindings.map(({ url, allowed }) => [url, allowed]));
+  if (
+    !account &&
+    input.receiptStart &&
+    urls.includes(input.receiptStart.url) &&
+    !result.has(input.receiptStart.url)
+  ) {
+    result.set(
+      input.receiptStart.url,
+      await currentReceiptStart(
+        db,
+        member,
+        input.purchaseId,
+        input.receiptStart,
+      ),
+    );
+  }
+  return result;
 }
 
 export async function orderBinding(
