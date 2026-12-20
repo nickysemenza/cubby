@@ -1,11 +1,15 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { getColumnTable } from "drizzle-orm";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import { mailResolveInput } from "@cubby/schemas/mailbox-research";
+import { eq, getColumnTable } from "drizzle-orm";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { resolveMail } from "~/domains/purchase-import/server/operations/mail-tool";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { syncShipmentTrackingKeys } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
@@ -14,6 +18,9 @@ import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  email,
+  emailPurchaseLink,
+  emailTrackingRef,
   entityAttachment,
   entityExternalId,
   entityLink,
@@ -453,28 +460,19 @@ describe("findDependencyCycles", () => {
 
 describe("shipment evidence pages", () => {
   const ctx = withTestDb();
-  it("counts the full population and keeps evidence beyond the first sample reachable", async () => {
+  async function addParcel(
+    purchaseId: PurchaseId,
+    trackingNumber: string | null,
+  ) {
     const db = ctx.db;
-    const vendorId = await findOrCreateVendor(db, "Synthetic parcel store");
-    const codes = [];
-    for (let i = 0; i < 51; i++) {
-      const p = await insertWithShortcode(db, "purchase", {
-        vendorId,
-        date: "2026-06-01",
-      });
-      codes.push(p.shortcode);
-      for (const trackingNumber of [
-        null,
-        "PKG" + String(i).padStart(12, "0"),
-      ]) {
-        const ship = await insertWithShortcode(db, "shipment", {
-          name: "Synthetic parcel",
-          purpose: "incoming",
-          purchaseId: p.id,
-        });
-        if (!trackingNumber) continue;
-        const sourceKey = uniq("source");
-        await getDb(db).execute(sql`
+    const ship = await insertWithShortcode(db, "shipment", {
+      name: "Synthetic parcel",
+      purpose: "incoming",
+      purchaseId,
+    });
+    if (!trackingNumber) return ship;
+    const sourceKey = uniq("source");
+    await getDb(db).execute(sql`
       WITH cap AS (
         INSERT INTO "ShipmentSourceCapture" ("sourceKey", source, checksum, "actorUserId")
         VALUES (
@@ -508,6 +506,156 @@ describe("shipment evidence pages", () => {
       )
       UPDATE "Shipment" SET "trackingNumber" = ${trackingNumber} WHERE id = ${ship.id}
     `);
+    await syncShipmentTrackingKeys(getDb(db), [ship.id]);
+    return ship;
+  }
+  it("keeps a recorded delivery scoped to the tracking number in the email", async () => {
+    const db = ctx.db;
+    const party = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const purchase = await insertWithShortcode(db, "purchase", {
+      vendorId: await findOrCreateVendor(db, "Synthetic vendor"),
+      date: "2026-06-01",
+      orderId: "SYN12345",
+      purchaserOverrideId: party.id,
+    });
+    const mailboxId = "synthetic-box";
+    const trackingNumber = "1Z999AA10123456784";
+    const original = await retainedMailFixture(db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "delivered",
+      checksum: "b".repeat(64),
+      subject: "Your order was delivered",
+      bodyText: "Order SYN12345 was delivered.",
+    });
+    await resolveMail(
+      db,
+      mailResolveInput.parse({
+        mailboxId,
+        messageId: original.messageId,
+        checksum: original.rawChecksum,
+        disposition: {
+          kind: "linked",
+          event: "delivered",
+          purchaseIds: [purchase.shortcode],
+        },
+      }),
+      ctx.actor,
+    );
+    const parcel = await addParcel(purchase.id, trackingNumber);
+    await addParcel(purchase.id, "PKG000000000002");
+    const items = async () =>
+      (
+        await executeProblem(db, "shipmentFulfillmentAnomalies", {
+          pageIndex: 0,
+          sampleSize: 25,
+        })
+      ).items;
+    expect(await items()).toMatchObject([
+      { shipmentIds: expect.arrayContaining([parcel.shortcode]) },
+    ]);
+    const [mail] = await getDb(db)
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.orderMailId, original.id));
+    await getDb(db)
+      .insert(emailTrackingRef)
+      .values({ emailId: mail!.id, normalizedNumber: trackingNumber });
+    expect(await items()).toMatchObject([{ shipmentIds: [parcel.shortcode] }]);
+  });
+  it("surfaces a linked delivery notice without a mail event only for its exact parcel", async () => {
+    const db = ctx.db;
+    const party = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic recipient",
+      kind: "member",
+    });
+    const purchase = await insertWithShortcode(db, "purchase", {
+      vendorId: await findOrCreateVendor(db, "Synthetic parcel store"),
+      date: "2026-06-01",
+      orderId: "SYN12345",
+      purchaserOverrideId: party.id,
+    });
+    const trackingNumber = "PKG000000000001";
+    const parcel = await addParcel(purchase.id, trackingNumber);
+    await addParcel(purchase.id, "PKG000000000002");
+    const checksum = "a".repeat(64);
+    const q = getDb(db);
+    const delivered = "Your order has been delivered!";
+    async function addMail(
+      subject: string,
+      mailKeysChecksum: string | null,
+      numbers: string[],
+      ownerEligible = true,
+      order = "SYN12345",
+    ) {
+      const mail = await insertWithShortcode(db, "email", {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic",
+        messageId: uniq("delivery"),
+        status: "completed",
+        classification: "related",
+        checksum,
+        subject,
+        orderKeys: [order],
+        mailKeysChecksum,
+      });
+
+      await q.insert(emailPurchaseLink).values({
+        emailId: mail.id,
+        purchaseId: purchase.id,
+        kind: "linked",
+        source: "heuristic",
+        ownerEligible,
+      });
+      for (const normalizedNumber of numbers) {
+        await q
+          .insert(emailTrackingRef)
+          .values({ emailId: mail.id, normalizedNumber });
+      }
+      return mail;
+    }
+    const key = "shipmentFulfillmentAnomalies";
+    const count = async () =>
+      (await executeProblem(db, key, { mode: "count" })).count;
+    await addMail("Your order will be delivered", checksum, [trackingNumber]);
+    await addMail(delivered, null, [trackingNumber]);
+    await addMail(delivered, checksum, [trackingNumber], false);
+    await addMail(delivered, checksum, [trackingNumber], true, "OTHER");
+    await addMail(delivered, checksum, [trackingNumber, "PKG000000000002"]);
+    await addMail(delivered, checksum, []);
+    expect(await count()).toBe(0);
+    const mail = await addMail(delivered, checksum, [trackingNumber]);
+    expect(await count()).toBe(1);
+    expect(
+      (await executeProblem(db, key, { pageIndex: 0, sampleSize: 25 })).items,
+    ).toMatchObject([
+      {
+        kind: "delivered_email_open_shipment",
+        purchaseId: purchase.shortcode,
+        emailId: mail.shortcode,
+        shipmentIds: [parcel.shortcode],
+      },
+    ]);
+  });
+  it("counts the full population and keeps evidence beyond the first sample reachable", async () => {
+    const db = ctx.db;
+    const vendorId = await findOrCreateVendor(db, "Synthetic parcel store");
+    const codes = [];
+    for (let i = 0; i < 51; i++) {
+      const p = await insertWithShortcode(db, "purchase", {
+        vendorId,
+        date: "2026-06-01",
+      });
+      codes.push(p.shortcode);
+      for (const trackingNumber of [
+        null,
+        "PKG" + String(i).padStart(12, "0"),
+      ]) {
+        await addParcel(p.id, trackingNumber);
       }
     }
     const key = "shipmentFulfillmentAnomalies";
