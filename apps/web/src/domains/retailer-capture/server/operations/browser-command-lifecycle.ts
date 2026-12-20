@@ -343,6 +343,7 @@ async function authorizedVisitKind(
   target: BrowserTarget,
   command: BrowserVisit & { preferStart?: boolean },
   visited = new Set<string>(),
+  parentBinding?: boolean | null,
 ): Promise<BrowserVisit["kind"] | null> {
   const { runId, generation, kind, url } = command;
   const preferStart = kind === "follow" && command.preferStart;
@@ -351,9 +352,13 @@ async function authorizedVisitKind(
   const key = kind + ":" + url;
   if (visited.has(key)) return null;
   visited.add(key);
-  const bound = await orderBinding(db, target, url);
-  if (bound === false) return null;
+  if (parentBinding === false) return null;
   if (kind !== "follow" || preferStart) {
+    const bound =
+      parentBinding === undefined
+        ? await orderBinding(db, target, url)
+        : parentBinding;
+    if (bound === false) return null;
     const start = preferStart ? "read" : kind;
     if (bound || (await collectAuthorizedStartUrls(db, target, url)).has(url))
       return start;
@@ -397,18 +402,26 @@ async function authorizedVisitKind(
             ),
       ),
     );
+  if (!parents.length) return null;
+  // Check the link and its possible sources in one snapshot. A redirect
+  // outside the selection disqualifies only that source. Never reuse this
+  // proof across visits, claims or deliveries.
+  const urls = new Set([url]);
   for (const parent of parents) {
-    if (
-      parent.finalUrl !== parent.url &&
-      (await orderBinding(db, target, parent.finalUrl)) === false
-    )
-      continue;
+    urls.add(parent.url);
+    urls.add(parent.finalUrl);
+  }
+  const bindings = await orderBindings(db, target, [...urls]);
+  if (bindings.get(url) === false) return null;
+  for (const parent of parents) {
+    if (bindings.get(parent.finalUrl) === false) continue;
     if (
       await authorizedVisitKind(
         db,
         target,
         { runId, generation, kind: parent.kind, url: parent.url },
         visited,
+        bindings.get(parent.url) ?? null,
       )
     )
       return kind;
@@ -461,25 +474,20 @@ async function collectAuthorizedStartUrls(
   }
 
   const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
-  const [purchaseRow] = await q
-    .select({ vendorId: purchase.vendorId })
+  const [site] = await q
+    .select({ website: vendor.website })
     .from(purchase)
+    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
     .where(
       and(
         eq(purchase.id, purchaseId),
         memberOwnsPurchase(loaded.member),
         notDeleted(purchase),
+        notDeleted(vendor),
       ),
     )
     .limit(1);
-  if (purchaseRow?.vendorId) {
-    const [vendorRow] = await q
-      .select({ website: vendor.website })
-      .from(vendor)
-      .where(and(eq(vendor.id, purchaseRow.vendorId), notDeleted(vendor)))
-      .limit(1);
-    add(vendorRow?.website);
-  }
+  add(site?.website);
   return urls;
 }
 

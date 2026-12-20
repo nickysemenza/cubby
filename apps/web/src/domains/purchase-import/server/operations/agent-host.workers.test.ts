@@ -490,7 +490,7 @@ it("releases a finished page when the queue caller never returns", async () => {
   });
 });
 
-describe("mail_import immediate idle settlement", () => {
+describe("coordinator idle settlement", () => {
   const GENERATION = "synthetic-generation";
 
   const claim = (token: string) => ({
@@ -548,7 +548,7 @@ describe("mail_import immediate idle settlement", () => {
     };
   };
 
-  async function mountMailSettlementHost(
+  async function mountTestSettlementHost(
     state: ConstructorParameters<typeof PurchaseImportRunAgent>[0],
     instance: unknown,
     options: {
@@ -558,6 +558,7 @@ describe("mail_import immediate idle settlement", () => {
       pending: () => boolean;
       onWaitUntilParked?: () => Promise<void>;
       wakeWaitingDispatch?: () => Promise<WakeOutcome>;
+      listPendingPurchaseRepairSignalsForRun?: typeof import("./agent-services").listPendingPurchaseRepairSignalsForRun;
       onAgentFetch?: (request: Request) => Promise<Response>;
     },
   ) {
@@ -579,7 +580,12 @@ describe("mail_import immediate idle settlement", () => {
     sql.exec(
       "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
       "identity",
-      JSON.stringify({ runId: options.runId, purpose: "mail_import" }),
+      JSON.stringify({
+        runId: options.runId,
+        purpose: options.listPendingPurchaseRepairSignalsForRun
+          ? "purchase_repair"
+          : "mail_import",
+      }),
     );
     sql.exec(
       "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
@@ -625,6 +631,8 @@ describe("mail_import immediate idle settlement", () => {
           fromPartial({
             coordinatorRetired: async () => false,
           }),
+        listPendingPurchaseRepairSignalsForRun:
+          options.listPendingPurchaseRepairSignalsForRun,
         wakeWaitingDispatch:
           options.wakeWaitingDispatch ?? vi.fn().mockResolvedValue("woken"),
       }),
@@ -656,7 +664,7 @@ describe("mail_import immediate idle settlement", () => {
         );
         return { reconciled: true, status: "completed" as const };
       });
-      const { hasSettlementJob } = await mountMailSettlementHost(
+      const { hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -714,7 +722,7 @@ describe("mail_import immediate idle settlement", () => {
           reconciled: true,
           status: "completed",
         });
-        const { hasSettlementJob } = await mountMailSettlementHost(
+        const { hasSettlementJob } = await mountTestSettlementHost(
           state,
           instance,
           {
@@ -740,6 +748,64 @@ describe("mail_import immediate idle settlement", () => {
     },
   );
 
+  it("recovers a missed Chrome callback without replaying delivered tasks or replacing buffered results", async () => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "purchase_repair"),
+    );
+    await runInDurableObject(stub, async (instance, state) => {
+      const key = crypto.randomUUID();
+      const tasks = Array.from({ length: 44 }, (_, index) => ({
+        signalKind: "browser_command" as const,
+        taskId: String(index + 1),
+        key,
+        value: { commandId: key, status: "completed" },
+      }));
+      const suffix = (taskId: string) =>
+        repairSignalKey("browser_command", key, taskId);
+      const fetched: unknown[] = [];
+      await mountTestSettlementHost(state, instance, {
+        runId,
+        operationId: "repair",
+        reconcileSettledRun: vi
+          .fn()
+          .mockResolvedValue({ reconciled: true, status: "completed" }),
+        pending: () => false,
+        listPendingPurchaseRepairSignalsForRun: async () => tasks,
+        onAgentFetch: async (request) => {
+          fetched.push(await request.json());
+          return Response.json({ result: "delivered" });
+        },
+      });
+      for (const { taskId } of tasks.slice(0, -2)) {
+        await state.storage.put(
+          "cubby_delivered_signal:" + suffix(taskId),
+          true,
+        );
+      }
+      const buffered = {
+        ...tasks[42],
+        value: {
+          commandId: key,
+          status: "completed",
+          observedUrl: "https://paper.example/order",
+        },
+      };
+      await state.storage.put(
+        "cubby_pending_signal:" + suffix("43"),
+        JSON.stringify(buffered),
+      );
+      expect(await instance.work(claim("repair"))).toEqual({ state: "idle" });
+      expect(fetched).toEqual([buffered, tasks[43]]);
+      expect(
+        (await state.storage.list({ prefix: "cubby_pending_signal:" })).size,
+      ).toBe(0);
+      expect(
+        (await state.storage.list({ prefix: "cubby_delivered_signal:" })).size,
+      ).toBe(tasks.length);
+    });
+  });
+
   it("preserves the recovery alarm when a buffered signal remains after the callback drain loop", async () => {
     const runId = crypto.randomUUID();
     const operationId = "mail-op-buffered-signal";
@@ -753,7 +819,7 @@ describe("mail_import immediate idle settlement", () => {
         status: "completed",
       });
       let parkCount = 0;
-      const { hasSettlementJob } = await mountMailSettlementHost(
+      const { hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -804,7 +870,7 @@ describe("mail_import immediate idle settlement", () => {
         status: "completed",
       });
       const host = instance as HostInternals;
-      const { hasSettlementJob } = await mountMailSettlementHost(
+      const { hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -842,7 +908,7 @@ describe("mail_import immediate idle settlement", () => {
         .fn()
         .mockRejectedValueOnce(new Error("transient outage"))
         .mockResolvedValue({ reconciled: true, status: "completed" });
-      const { hasSettlementJob } = await mountMailSettlementHost(
+      const { hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -914,7 +980,7 @@ describe("mail_import immediate idle settlement", () => {
         runStatus === "running" ? "woken" : "terminal",
       );
 
-      const { host, hasSettlementJob } = await mountMailSettlementHost(
+      const { host, hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -990,7 +1056,7 @@ describe("mail_import immediate idle settlement", () => {
       );
       const wake = vi.fn(async (): Promise<WakeOutcome> => "woken");
 
-      const { host, hasSettlementJob } = await mountMailSettlementHost(
+      const { host, hasSettlementJob } = await mountTestSettlementHost(
         state,
         instance,
         {
@@ -1083,7 +1149,7 @@ describe("mail_import immediate idle settlement", () => {
         return "woken";
       });
 
-      const { host } = await mountMailSettlementHost(state, instance, {
+      const { host } = await mountTestSettlementHost(state, instance, {
         runId,
         operationId,
         reconcileSettledRun: vi.fn(),
@@ -1164,7 +1230,7 @@ describe("mail_import immediate idle settlement", () => {
       const wake = vi
         .fn<() => Promise<WakeOutcome>>()
         .mockRejectedValue(new Error("wake unavailable"));
-      const { host } = await mountMailSettlementHost(state, instance, {
+      const { host } = await mountTestSettlementHost(state, instance, {
         runId,
         operationId,
         reconcileSettledRun: vi.fn(),
@@ -1204,7 +1270,7 @@ describe("mail_import immediate idle settlement", () => {
 
     await runInDurableObject(stub, async (instance, state) => {
       const wake = vi.fn(async (): Promise<WakeOutcome> => "deferred");
-      const { host } = await mountMailSettlementHost(state, instance, {
+      const { host } = await mountTestSettlementHost(state, instance, {
         runId,
         operationId,
         reconcileSettledRun: vi.fn(),
