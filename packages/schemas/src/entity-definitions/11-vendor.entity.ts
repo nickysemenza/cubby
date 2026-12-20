@@ -830,6 +830,7 @@ const { definition, readSchemas } = defineEntityModel({
         control: {
           kind: "select",
           suggest: {
+            apply: "review",
             fillOnly: true,
             basis: ["name", "website", "notes"],
             rules: [
