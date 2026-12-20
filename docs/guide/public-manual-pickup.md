@@ -10,6 +10,14 @@ To take over one pending case, choose **Continue manually**. In a member MCP ses
 
 If the saved brand, model, or Product revision changes, the previous candidate appears as historical evidence. You can queue a new search while the manual gap is open.
 
+## Finish a manual search after handback
+
+The Run keeps the handback decision. Check the Product’s current attachments before uploading anything. Any uploaded PDF closes the manual gap, so open the file and verify its purpose. A support page can list a service guide, safety leaflet and user manual for the same model.
+
+1. Match the full model suffix on the manufacturer’s support page. If the PDF covers a series, keep the publisher’s link between the exact variant and the document. Check the contents for operating instructions.
+2. In a member MCP session, read the Product with `entity_read.get` and `resultDetail: "full"`. If the manual is missing, use `image.attach_file` with the publisher URL, `sourcePageUrl`, `sourceAssetUrl`, a stable `idempotencyKey`, `expectedBytes`, `expectedSha256` and the current attachment count as `expectedImageCount`. Stop on drift.
+3. Read back the Product. Verify the checksum, source links and original cover. Check the new attachment with `image_read.read_document_text`. A saved document and a searchable document are separate checks.
+
 ## Runner configuration
 
 Leave the Worker bindings unset until there is a trusted runner and an approved public source. Keep the setup across sessions.
