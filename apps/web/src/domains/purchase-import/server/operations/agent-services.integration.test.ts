@@ -4436,6 +4436,110 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
+  it("shows optional merchandise for comparison only in Refresh all", async () => {
+    const { vendor, account, owned } = await paperAccount();
+    const db = getDb(ctx.db);
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-08-17",
+      orderId: "PAPER-201",
+    });
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Optional supplies",
+      productExpectation: "not_expected",
+    });
+    const prohibited = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "No products",
+      productExpectation: "not_allowed",
+    });
+    // Substring search also finds the unrelated accessory.
+    await insertWithShortcode(ctx.db, "product", { name: "Blue bookcase" });
+    await insertWithShortcode(ctx.db, "product", { name: "Book" });
+    for (const name of [
+      "Blue book",
+      "Stamp",
+      "Labor",
+      "Share",
+      "Waived",
+      "Declined",
+    ]) {
+      if (name !== "Blue book")
+        await insertWithShortcode(ctx.db, "product", { name });
+      const row = await insertWithShortcode(ctx.db, "expense", {
+        name,
+        purchaseId: order.id,
+        date: "2026-08-17",
+        trade: "other",
+        cost: 500n,
+        lineKind: "principal",
+        spendingCategoryId: name === "Stamp" ? prohibited.id : category.id,
+        lineBasis: name === "Share" ? "allocation" : "item_line",
+        costType: name === "Labor" ? "services" : "materials",
+      });
+      if (name === "Waived")
+        await db.insert(dataExceptionRecord).values({
+          entityKind: "expense",
+          entityId: row.id,
+          check: "expense_product_resolution",
+          reason: "insufficient_detail",
+          note: "No model.",
+        });
+      if (name === "Declined")
+        await db.insert(decision).values({
+          channel: "assignment",
+          subject: "expense:" + row.id,
+          slot: "productId",
+          field: "productId",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          value: null,
+          kind: "none",
+          at: new Date(),
+        });
+    }
+    for (const mode of ["fill_gaps", "refresh_all"] as const) {
+      await db
+        .update(run)
+        .set({
+          purpose: "purchase_repair",
+          dispatchEventId: crypto.randomUUID(),
+          input: {
+            kind: "purchase_repair",
+            targetKind: "vendor_account",
+            mode: "investigate",
+            vendorAccountId: account.id,
+            vendorAccountShortcode: account.shortcode,
+            vendorId: vendor.id,
+            vendorName: vendor.name,
+            initialUrl: null,
+            allowedOrigins: ["paper.example"],
+            reconciliation: { mode },
+          },
+        })
+        .where(eq(run.id, owned.id));
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+      expect(result.structuredContent).toMatchObject({
+        vendorAccount: {
+          catalogCandidates: mode === "refresh_all" ? [{ name: "Book" }] : [],
+          purchases: [
+            {
+              shortcode: order.shortcode,
+              gaps: expect.not.arrayContaining(["unlinked_expense"]),
+              expenses: Array.from({ length: 6 }, () => ({
+                productExpected: false,
+                productShortcode: null,
+              })),
+            },
+          ],
+        },
+      });
+    }
+  });
+
   it("keeps observed product links reachable after an account batch while enforcing the Run limit", async () => {
     const { party, owned, vendor, account } = await paperAccount();
     const db = getDb(ctx.db);

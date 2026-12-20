@@ -205,6 +205,7 @@ import {
 import { accountIndex } from "../policy/repair-account-index";
 import {
   titleEvidenceTokenSet,
+  tokenSetCorroboratesTitle,
   matchesProductTitles,
 } from "../policy/repair-title-proof";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
@@ -1174,13 +1175,17 @@ function flattenBulkEntryCandidates(
 async function loadRelevantCatalogCandidates(
   db: Database,
   queries: Awaited<ReturnType<typeof repairPurchaseEvidence>>["unlinkedItems"],
+  includeOptional = false,
 ) {
   const seen = new Set<string>();
   const items: typeof queries = [];
-  // Spend the bounded lookup on listing evidence before title-only guesses.
+  // Reserve space for gaps first. Refresh all can also compare optional items.
   for (const query of queries.toSorted(
-    (a, b) => Number(!!b.externalIds) - Number(!!a.externalIds),
+    (a, b) =>
+      Number(a.optional) - Number(b.optional) ||
+      Number(!!b.externalIds) - Number(!!a.externalIds),
   )) {
+    if (query.optional && !includeOptional) continue;
     const name = query.name.trim().slice(0, 200);
     if (name.length < 2 && !query.externalIds) continue;
     const item = { ...query, name };
@@ -1203,7 +1208,18 @@ async function loadRelevantCatalogCandidates(
   }> = [];
   const rank = { external_id: 0, exact_name: 1, lexical: 2 };
   const candidates = bulk.entries
-    .flatMap(flattenBulkEntryCandidates)
+    .flatMap((entry) => {
+      const hits = flattenBulkEntryCandidates(entry);
+      if (!items[entry.requestIndices[0]!]!.optional) return hits;
+      // Package terms alone retrieve unrelated items. A shorter catalog
+      // title can still help compare a line, never authorize its link.
+      const tokens = titleEvidenceTokenSet(entry.name);
+      return hits.filter(
+        (hit) =>
+          hit.matchReason !== "lexical" ||
+          tokenSetCorroboratesTitle(tokens, hit.name),
+      );
+    })
     .sort((a, b) => rank[a.matchReason] - rank[b.matchReason]);
   for (const c of candidates) {
     if (candidateCodes.has(c.shortcode)) continue;
@@ -1735,6 +1751,7 @@ async function loadAccountRepairContextBranch(
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
     items.unlinkedItems,
+    input.reconciliation?.mode === "refresh_all",
   );
   const purchases = index.purchases.map((row) => {
     const lines = items.forPurchase(row.id);
