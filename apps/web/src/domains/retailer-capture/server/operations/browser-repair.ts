@@ -249,6 +249,7 @@ import {
   completedObservations,
   completedRunPages,
   observedReceiptSources,
+  receiptStart,
 } from "../repo/repair-receipt";
 import { readMemberSettings } from "../repo/settings";
 import {
@@ -942,6 +943,10 @@ export async function startPurchaseRepairRun(
       parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
     ]);
 
+    const hint =
+      !initialParsed && target.orderId && allowedOrigins.length
+        ? await receiptStart(db, member, target.id)
+        : null;
     runVendorId = target.vendorId ?? null;
     runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${target.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
     runInput = {
@@ -950,6 +955,12 @@ export async function startPurchaseRepairRun(
       mode: input.mode,
       ...(input.reconciliation && { reconciliation: input.reconciliation }),
       ...(input.includedOnly && { includedOnly: true as const }),
+      ...(hint &&
+        isOriginAllowedForRun(
+          new URL(hint.url).hostname,
+          allowedOrigins,
+          settings,
+        ) && { receiptStart: hint }),
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
       initialUrl: initialParsed?.toString() ?? null,
@@ -1914,7 +1925,7 @@ export async function loadPurchaseRepairContext(
   const staleInitial =
     verifiedInitialUrl &&
     (await orderBinding(db, loaded, verifiedInitialUrl)) === false;
-  return loadOrderContext(
+  const context = await loadOrderContext(
     db,
     member,
     {
@@ -1930,6 +1941,14 @@ export async function loadPurchaseRepairContext(
       hasConnectedBrowser,
     },
   );
+  if (
+    !context.initialUrl &&
+    !context.purchase?.orderUrl &&
+    input.receiptStart &&
+    (await orderBinding(db, loaded, input.receiptStart.url)) === true
+  )
+    return { ...context, initialUrl: input.receiptStart.url };
+  return context;
 }
 
 export async function loadSavedOrderContext(
@@ -4485,6 +4504,7 @@ export async function respondBrowserIntervention(
       const origins = parsed.data.allowedOrigins;
       const next = purchaseRepairRunInput.safeParse({
         ...parsed.data,
+        receiptStart: undefined,
         initialUrl: nextUrlString,
         allowedOrigins: isOriginAllowedForRun(host, origins, settings)
           ? origins
