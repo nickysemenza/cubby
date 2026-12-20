@@ -320,6 +320,8 @@ export const plotQueryInputSchema = z
     compare: plotCompareModeSchema.default("none"),
     /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
     trimLeadingEmpty: z.boolean().optional(),
+    /** Separate household-wide bank evidence for the displayed dates. */
+    includeUnmatchedSpending: z.boolean().optional(),
     /** Request every named group for a paged ledger, subject to the query cell budget. */
     exactPivot: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
@@ -577,6 +579,12 @@ const plotSeriesOutSchema = z.object({
 export type PlotSeriesOut = z.infer<typeof plotSeriesOutSchema>;
 
 export const plotQueryOutputSchema = z.object({
+  unmatchedSpending: z
+    .object({
+      count: z.number().int().nonnegative(),
+      netCents: z.number().int(),
+    })
+    .optional(),
   dateFrom: plainDateSchema,
   dateTo: plainDateSchema,
   granularity: plotGranularitySchema,

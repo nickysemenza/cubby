@@ -486,6 +486,7 @@ describe("executePlotExpenseRows", () => {
     const netChart = await executePlotQuery(
       context,
       {
+        includeUnmatchedSpending: true,
         dateFrom: "2024-03-01",
         dateTo: "2024-04-30",
         granularity: "month",
@@ -501,6 +502,7 @@ describe("executePlotExpenseRows", () => {
       },
       { loadCoachingOverview: vi.fn() },
     );
+    expect(netChart.unmatchedSpending).toEqual({ count: 0, netCents: 0 });
     const otherSeries = netChart.series.find((s) => s.role === "other")!;
     const otherDrill = plotExpenseRowsOutputSchema.parse(
       await executePlotExpenseRows(context, {

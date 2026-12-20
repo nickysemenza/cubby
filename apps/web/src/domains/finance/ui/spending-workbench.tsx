@@ -445,6 +445,7 @@ function SpendingSummaryHeader({
   dateFrom,
   dateTo,
   importedThrough,
+  unmatchedSpending,
   hasPartialBucket,
   unpricedCount,
 }: {
@@ -453,6 +454,7 @@ function SpendingSummaryHeader({
   dateFrom: string;
   dateTo: string;
   importedThrough: string | null | undefined;
+  unmatchedSpending: PlotQueryOutput["unmatchedSpending"];
   hasPartialBucket: boolean;
   unpricedCount: number;
 }) {
@@ -476,6 +478,14 @@ function SpendingSummaryHeader({
           ? ` · ${formatCount(unpricedCount)} unpriced excluded`
           : ""}
       </p>
+      {unmatchedSpending && unmatchedSpending.count > 0 && (
+        <p className="my-0 text-xs text-muted-foreground">
+          {formatCount(unmatchedSpending.count)} unmatched bank{" "}
+          {unmatchedSpending.count === 1 ? "transaction" : "transactions"} ·{" "}
+          {formatCentsFixed(unmatchedSpending.netCents)} net · excluded from
+          spending
+        </p>
+      )}
       <Disclosure summary="How calculated" className="text-xs">
         <dl className="grid gap-1.5 pt-1 text-xs text-muted-foreground sm:grid-cols-[auto_1fr] sm:gap-x-4">
           <dt className="font-medium text-foreground">Formula</dt>
@@ -616,6 +626,7 @@ function useSpendingWorkbenchQueries({
       granularity,
       compare,
       trimLeadingEmpty,
+      includeUnmatchedSpending: categoryFilters ? undefined : true,
       series: [
         {
           seriesKey: CATEGORY_REQUEST,
@@ -1385,6 +1396,11 @@ export function SpendingWorkbench({
             dateFrom={displayedDateFrom}
             dateTo={displayedDateTo}
             importedThrough={importedThrough}
+            unmatchedSpending={
+              heroQuery.isPlaceholderData
+                ? undefined
+                : heroQuery.data?.unmatchedSpending
+            }
             hasPartialBucket={hasPartialBucket}
             unpricedCount={totalSeries?.meta?.unpricedCount ?? 0}
           />
