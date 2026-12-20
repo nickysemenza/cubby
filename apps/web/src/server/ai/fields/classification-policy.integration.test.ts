@@ -356,6 +356,47 @@ describe("reviewed linked finance category suggestions", () => {
         after?.financeReview?.fingerprint,
       );
       expect(state).toBe(prior);
+
+      // Forwarding a saved child override in basis must not suppress an
+      // ancestor spending category pick on interactive suggestFields.
+      const child = await insertWithShortcode(ctx.db, "spendingCategory", {
+        name: "Fixture shirts",
+        parentId: f.category.id,
+        itemizationExpectation: "unknown",
+        productExpectation: "unknown",
+      });
+      if (entity === "expense")
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { spendingCategoryId: child.id },
+          eq(expense.id, f.line.id),
+        );
+      else
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { spendingCategoryId: child.id },
+          eq(purchaseTable.id, f.purchase.id),
+        );
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "ai_suggest",
+      });
+      const ancestorOut = await suggestFields(
+        ctx.db,
+        { runId },
+        fieldSuggestionsInput.parse({
+          entity,
+          entityId: code,
+          basisMode: "provided",
+          targets: ["spendingCategoryId"],
+          basis: { spendingCategoryId: child.shortcode },
+        }),
+        { decisionPort: f.decisionPort },
+      );
+      expect(ancestorOut.suggestions.spendingCategoryId?.value).toBe(
+        f.category.shortcode,
+      );
     },
   );
 

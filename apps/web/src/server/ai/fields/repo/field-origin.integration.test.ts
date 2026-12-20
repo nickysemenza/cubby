@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
@@ -295,17 +295,23 @@ describe("field-origin provenance and guess isolation", () => {
     });
   });
 
-  it("rejects flat research answers on finance review fields", async () => {
-    const spend = await seedSpendingCategory("Synthetic travel");
+  it("rejects flat research answers on finance review fields without blocking fill-job predictions", async () => {
+    const researched = await seedSpendingCategory("Synthetic travel");
+    const predicted = await seedSpendingCategory("Synthetic transit");
     const { line } = await seedExpenseFixture(
       "Synthetic rail line",
       "Synthetic train ticket",
       "2026-09-01",
     );
     const category = fieldTarget("expense", line.id, "spendingCategoryId");
+    const { predictionHash, researchHash } = await currentHashes(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+    );
 
     await category.answer({
-      ...pick(spend, 0.94),
+      ...pick(researched, 0.94),
       hashKind: "research",
       model: "synthetic-research",
     });
@@ -314,6 +320,80 @@ describe("field-origin provenance and guess isolation", () => {
     expect(await category.origin()).toMatchObject({
       holder: "open",
       guess: null,
+    });
+
+    const produce = vi.fn(async () => proposalOutput(pick(predicted, 0.91)));
+    const [outcome] = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "expense",
+        recordId: line.id,
+        fields: ["spendingCategoryId"],
+      },
+      { produce },
+    );
+
+    expect(produce).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      field: "spendingCategoryId",
+      inputHash: predictionHash,
+      result: "review",
+    });
+    expect(outcome?.inputHash).not.toBe(researchHash);
+    expect(await category.guess()).toMatchObject({
+      value: predicted.shortcode,
+      confidence: 0.91,
+    });
+  });
+
+  it("only short-circuits fill-job on research answers matching field-origin guards", async () => {
+    const staleResearchBrand = await seedVendor("Synthetic Stale Brand");
+    const predictedBrand = await seedVendor("Synthetic Fresh Brand");
+    const validResearchBrand = await seedVendor("Synthetic Researched Brand");
+
+    const staleProduct = await seedProduct("Synthetic camp kettle");
+    const staleTarget = fieldTarget("product", staleProduct.id, "brandId");
+    await staleTarget.answer({
+      ...pick(staleResearchBrand, 0.94),
+      hashKind: "research",
+      promptVersion: "0",
+      model: "synthetic-research",
+    });
+    expect(await staleTarget.guess()).toBeNull();
+
+    const staleProduce = vi.fn(async () =>
+      proposalOutput(pick(predictedBrand, 0.9)),
+    );
+    const [staleOutcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: staleProduct.id, fields: ["brandId"] },
+      { produce: staleProduce },
+    );
+    expect(staleProduce).toHaveBeenCalledTimes(1);
+    expect(staleOutcome?.result).toBe("review");
+    expect(await staleTarget.guess()).toMatchObject({
+      value: predictedBrand.shortcode,
+    });
+
+    const validProduct = await seedProduct("Synthetic camp skillet");
+    const validTarget = fieldTarget("product", validProduct.id, "brandId");
+    await validTarget.answer({
+      ...pick(validResearchBrand, 0.94),
+      hashKind: "research",
+      model: "synthetic-research",
+    });
+    const validProduce = vi.fn(async () =>
+      proposalOutput(pick(predictedBrand, 0.9)),
+    );
+    const [validOutcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: validProduct.id, fields: ["brandId"] },
+      { produce: validProduce },
+    );
+    expect(validProduce).not.toHaveBeenCalled();
+    expect(validOutcome?.result).toBe("review");
+    expect(await validTarget.guess()).toMatchObject({
+      value: validResearchBrand.shortcode,
     });
   });
 

@@ -770,6 +770,164 @@ describe("suggestFields", () => {
     expect(refinement.suggestions.categoryId?.value).toBe("CAT-BBBB");
   });
 
+  it("does not let a saved independent category override suppress an ancestor pick", async () => {
+    interface Node {
+      id: string;
+      name: string;
+      parent: string | null;
+    }
+    const productTree: Node[] = [
+      { id: "CAT-AAAA", name: "Food", parent: null },
+      { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
+      { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
+    ];
+    const productSpec: ReferenceSuggestSpec<Node> = {
+      kind: "reference",
+      entity: "productCategory",
+      rules: "Pick the one classification.",
+      maxCandidates: 10,
+      roster: async () => productTree,
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => `${c.id} | ${c.name}`,
+      subject: (basis) => String(basis.name),
+      parentIdOf: (c) => c.parent,
+    };
+    const pickParent = vi.fn<DecisionPort>(async () => ({
+      answers: {
+        selection: {
+          type: "choice" as const,
+          choice: "c0",
+          confidence: 0.9,
+          probabilities: { c0: 0.9, c1: 0.04, c2: 0.04, none: 0.02 },
+        },
+      },
+    }));
+    const pickSibling = vi.fn<DecisionPort>(async () => ({
+      answers: {
+        selection: {
+          type: "choice" as const,
+          choice: "c2",
+          confidence: 0.85,
+          probabilities: { c0: 0.1, c1: 0.03, c2: 0.85, none: 0.02 },
+        },
+      },
+    }));
+
+    const productCode = testShortcode("product", 1);
+    const savedProductContext = {
+      kind: "product" as const,
+      recordId: "00000000-0000-4000-8000-000000000010",
+      publicId: productCode,
+      basis: {
+        name: "Synthetic dumplings",
+        brandId: null,
+        model: null,
+        notes: null,
+        classificationEvidence: null,
+      },
+      brandName: null,
+      productCategories: [],
+      taxonomy: [],
+    };
+    const productOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        entityId: productCode,
+        targets: ["categoryId"],
+        basis: { name: "Synthetic dumplings", categoryId: "CAT-BBBB" },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickParent,
+        savedContext: savedProductContext,
+        precedents: false,
+        registry: { "product.categoryId": productSpec },
+      },
+    );
+    expect(productOut.suggestions.categoryId).toMatchObject({
+      value: "CAT-AAAA",
+      label: "Food",
+    });
+
+    const siblingOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        entityId: productCode,
+        targets: ["categoryId"],
+        basis: { name: "Synthetic dumplings", categoryId: "CAT-BBBB" },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickSibling,
+        savedContext: savedProductContext,
+        precedents: false,
+        registry: { "product.categoryId": productSpec },
+      },
+    );
+    expect(
+      siblingOut.suggestions.categoryId?.alternatives.map((a) => a.value),
+    ).toContain("CAT-AAAA");
+
+    const spendingTree: Node[] = [
+      { id: "SPC-AAAA", name: "Dining", parent: null },
+      { id: "SPC-BBBB", name: "Cafes", parent: "SPC-AAAA" },
+      { id: "SPC-CCCC", name: "Groceries", parent: null },
+    ];
+    const spendingSpec: ReferenceSuggestSpec<Node> = {
+      kind: "reference",
+      entity: "spendingCategory",
+      rules: "Pick the one spending category.",
+      maxCandidates: 10,
+      roster: async () => spendingTree,
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => `${c.id} | ${c.name}`,
+      subject: (basis) => String(basis.name),
+      parentIdOf: (c) => c.parent,
+    };
+    const expenseCode = testShortcode("expense", 1);
+    const expenseOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "expense",
+        entityId: expenseCode,
+        targets: ["spendingCategoryId"],
+        basis: {
+          name: "Synthetic noodle bowl",
+          lineKind: "principal",
+          spendingCategoryId: "SPC-BBBB",
+        },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickParent,
+        savedContext: {
+          publicId: expenseCode,
+          subject: '{"savedRecord":{"name":"Synthetic noodle bowl"}}',
+          categories: [],
+          fingerprint: "a".repeat(64),
+          declinesSuggestion: () => false,
+          hasImportedCategory: false,
+          hasSignal: true,
+          basis: { name: "Synthetic noodle bowl", lineKind: "principal" },
+          truncated: false,
+        },
+        precedents: false,
+        registry: { "expense.spendingCategoryId": spendingSpec },
+      },
+    );
+    expect(expenseOut.suggestions.spendingCategoryId).toMatchObject({
+      value: "SPC-AAAA",
+      label: "Dining",
+    });
+  });
+
   describe("gap-prone Ingredient vocabulary", () => {
     interface Option {
       id: string;

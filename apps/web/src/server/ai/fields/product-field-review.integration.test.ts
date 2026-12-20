@@ -762,6 +762,60 @@ describe("Product field review and correction", () => {
     expect(JSON.stringify(draftEdited)).toContain(
       "Synthetic hooded rain shell",
     );
+
+    // Interactive suggestions on a saved Product must not suppress an ancestor
+    // pick when the caller forwards the saved categoryId override in basis.
+    const childCategory = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic hardshells",
+      parentId: jacket.id,
+    });
+    await getDb(ctx.db)
+      .update(product)
+      .set({ categoryId: childCategory.id })
+      .where(eq(product.id, subject.id));
+    const pickParentPort: DecisionPort = vi.fn(async (input) => {
+      const entries = Object.entries(input.questions.selection.criteria);
+      const match = entries.find(([, label]) =>
+        label.endsWith("Synthetic rain jackets"),
+      );
+      if (!match) throw new Error("Missing parent product category choice");
+      return {
+        answers: {
+          selection: {
+            type: "choice" as const,
+            choice: match[0],
+            confidence: 0.92,
+            probabilities: Object.fromEntries(
+              entries.map(([key]) => [
+                key,
+                key === match[0] ? 0.92 : 0.08 / (entries.length - 1),
+              ]),
+            ),
+          },
+        },
+      };
+    });
+    const { result: ancestorOut } = await withAiInputs(false, () =>
+      suggestFields(
+        ctx.db,
+        { runId },
+        {
+          entity: "product",
+          entityId: subject.shortcode,
+          targets: ["categoryId"],
+          basisMode: "provided",
+          basis: {
+            ...recordBasis,
+            categoryId: childCategory.shortcode,
+          },
+        },
+        { decisionPort: pickParentPort },
+      ),
+    );
+    expect(ancestorOut.suggestions.categoryId).toMatchObject({
+      value: jacket.shortcode,
+      label: "Synthetic rain jackets",
+    });
   });
 
   it("offers even a maximally confident field answer for explicit review", async () => {

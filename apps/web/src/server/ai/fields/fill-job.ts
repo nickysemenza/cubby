@@ -93,6 +93,8 @@ import {
 } from "./analysis";
 import type { FieldAskInput } from "./field-question";
 import {
+  FIELD_RESEARCH_FEATURE,
+  FIELD_RESEARCH_PROMPT_VERSION,
   fieldAnswer,
   fieldAnswerHash,
   fieldResearchHash,
@@ -256,6 +258,29 @@ async function storedAnswer(db: Database, inputHash: string) {
   return row?.output;
 }
 
+/** Matches field-origin's research provenance guards so fill-job never
+ * short-circuits on a row field-origin refuses. */
+async function storedFieldResearchAnswer(
+  db: Database,
+  input: FieldAskInput,
+  inputHash: string,
+) {
+  const [row] = await repositoryQueries(db)
+    .select({ output: answer.output })
+    .from(answer)
+    .where(
+      and(
+        eq(answer.inputHash, inputHash),
+        eq(answer.feature, FIELD_RESEARCH_FEATURE),
+        eq(answer.promptVersion, FIELD_RESEARCH_PROMPT_VERSION),
+        eq(answer.producer, "model"),
+        eq(answer.recordKey, recordScopeKey(input.entity, input.recordId)),
+        eq(answer.field, input.field),
+      ),
+    );
+  return row?.output;
+}
+
 const log = createLogger("field-fill");
 
 /** A funding window may outlast ordinary queue retries. Preserve the
@@ -292,17 +317,20 @@ async function fieldQuestionAnswer(
   const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
   if (stored.success)
     return { kind: "answered", inputHash, output: stored.data };
-  // A Member session's research over this basis answers before the model.
-  const researchHash = await fieldResearchHash(input);
-  const researched = fieldAnswer.safeParse(
-    await storedAnswer(db, researchHash),
-  );
-  if (researched.success)
-    return {
-      kind: "answered",
-      inputHash: researchHash,
-      output: researched.data,
-    };
+  // A Member session's research over this basis answers before the model,
+  // except on finance review fields where field-origin refuses research.
+  if (!financeReviewContext(input.entity, input.field)) {
+    const researchHash = await fieldResearchHash(input);
+    const researched = fieldAnswer.safeParse(
+      await storedFieldResearchAnswer(db, input, researchHash),
+    );
+    if (researched.success)
+      return {
+        kind: "answered",
+        inputHash: researchHash,
+        output: researched.data,
+      };
+  }
   for (const includedModel of fieldPredictionModels) {
     const question = { ...input, includedModel };
     const produced = await runProduce(async () => {

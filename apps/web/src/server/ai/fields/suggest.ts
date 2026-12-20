@@ -91,6 +91,7 @@ import {
   fieldSuggestSpecFor,
   type FieldSuggestSpec,
 } from "./registry";
+import { independentCategory } from "./repo/field-answer";
 import { fieldPrecedents } from "./repo/precedents";
 import {
   isProductSavedContext,
@@ -1313,16 +1314,23 @@ export async function suggestFields(
         ports,
         input,
       );
+      // Saved independent categories ignore the record's current override so
+      // interactive suggestions match background predictions and keep ancestors.
+      const currentValue =
+        (savedContext || input.entityId) &&
+        independentCategory(input.entity, target)
+          ? null
+          : normalizeBasisValue(
+              input.basis[target],
+              basisValueLimitFor(input.entity, target),
+            );
       const resolve = () =>
         resolveSpec(
           db,
           spec,
           resolvedBasis,
           rawBasis,
-          normalizeBasisValue(
-            input.basis[target],
-            basisValueLimitFor(input.entity, target),
-          ),
+          currentValue,
           usage,
           ports?.decisionPort,
           categoryOptions,
