@@ -31,6 +31,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { gardenEntrySearch } from "~/domains/garden/server/repo/search-read-garden-entry";
 import { plantingSearch } from "~/domains/garden/server/repo/search-read-planting";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
@@ -65,7 +66,6 @@ import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   gardenEntry,
-  location,
   plant,
   planting,
   product,
@@ -910,14 +910,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
       )`,
   },
   read: {
-    columns: {
-      // includes-deleted: a garden entry's displayName retains its location's name after soft-delete.
-      displayName: sql<string>`initcap(${outer(gardenEntry.kind)}::text) || ' · ' || to_char(${outer(gardenEntry.observedOn)}, 'YYYY-MM-DD') || ' · ' || ${related(
-        location,
-        (l) => eq(l.id, outer(gardenEntry.locationId)),
-        { includeDeleted: true },
-      ).value((l) => l.name)}`,
-    },
+    columns: { displayName: gardenEntryTitleSql() },
     search: gardenEntrySearch,
     // `createdAt desc` is a deliberate stable tiebreak — a `tieBreaker`, not
     // a `resolve` special-case, so it can't swallow a second user-requested

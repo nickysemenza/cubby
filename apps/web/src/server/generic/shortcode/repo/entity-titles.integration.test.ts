@@ -99,7 +99,7 @@ describe("entity titles", () => {
     ).toEqual(both("Lunch"));
     expect(
       await titles("meal", await make({ name: null, mealType: null })),
-    ).toEqual(both(date));
+    ).toEqual(both("Jan 2, 2026"));
   });
 
   it("names purchases by vendor and label, date or order", async () => {

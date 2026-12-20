@@ -229,6 +229,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { calendarDaySql } from "~/server/db/computed/calendar-day";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import {
@@ -398,7 +399,7 @@ const purchaseTitleSql = sql<string>`(SELECT CASE
     CASE WHEN t."vendor" IS NOT NULL AND NOT starts_with(lower(t."label"), lower(t."vendor"))
       THEN t."vendor" || ' · ' || t."label" ELSE t."label" END
   WHEN t."vendor" IS NOT NULL THEN
-    t."vendor" || COALESCE(' · ' || COALESCE(to_char(t."date", 'FMMon FMDD, YYYY'), t."orderId"), '')
+    t."vendor" || COALESCE(' · ' || COALESCE(${calendarDaySql(sql`t."date"`)}, t."orderId"), '')
   ELSE COALESCE(t."orderId", 'Purchase')
 END FROM (SELECT
   NULLIF(${trimTextSql(sql`(${purchaseVendorName})`)}, '') AS "vendor",
