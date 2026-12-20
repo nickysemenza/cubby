@@ -453,7 +453,11 @@ For a Chrome archive with an HTTPS snapshot address, `orderPhotos` shows
 how many order rows the DOM reader found and how many photos it paired
 with those rows. Compare the digest against a reviewed run on the same file.
 Swapping two photos between orders changes the digest even when the counts
-stay the same. A missing address yields `null`. This check stops before
+stay the same. `orderLinks` counts unambiguous order and detail URL pairs
+and reports conflicting rows separately. Its digest covers the sorted pairs,
+so changes to destinations show up even when the photos match. Compare
+against the same archive because tracking parameters can change between
+visits. A missing address yields `null`. This check stops before
 the browser sends evidence to Pi. Keep the output with the private archive.
 
 In Run detail, expand **Evidence → Capture exchange** for a command. The
