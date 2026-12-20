@@ -109,11 +109,11 @@ const composeFinancialSettlementSection = (
           ]),
     ],
     notes: [
-      "Settlement amounts are evidence only. Expense lines remain Cubby's only source of spend.",
+      "Only posted transactions confirm payment. Expense lines determine spend.",
     ],
     items: linked.map((transaction) => linkedItem(purchase.id, transaction)),
     emptyText:
-      "No linked transactions. Settlement evidence can remain unmatched until there is one truthful Purchase to link.",
+      "No linked transactions. An unmatched amount does not establish a balance due or identify who paid.",
     actions: [
       {
         id: "matchStatement",

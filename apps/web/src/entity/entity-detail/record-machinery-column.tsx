@@ -464,7 +464,7 @@ function RecordGapsSection() {
                 <QualityIssueLink
                   check={check}
                   anchor={assessment.anchor(check)}
-                  className="min-w-0 truncate text-foreground hover:text-link hover:underline"
+                  className="min-w-0 wrap-anywhere text-foreground hover:text-link hover:underline"
                 />
                 <span
                   className={cn(
@@ -481,7 +481,7 @@ function RecordGapsSection() {
           })}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">No open gaps</p>
+        <p className="text-xs text-muted-foreground">No open quality gaps</p>
       )}
       {folded > 0 ? (
         <button

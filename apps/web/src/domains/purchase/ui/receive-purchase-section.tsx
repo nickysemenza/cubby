@@ -4,6 +4,7 @@ import { useState, type FC } from "react";
 
 import { ReceiveExpenseDialog } from "~/domains/expense/ui/receive-expense-dialog";
 import { VerbButton } from "~/entity/actions/action-verb-ui";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
@@ -45,11 +46,7 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         onRetry={() => void lines.refetch()}
       />
     );
-  const productLines = lines.data.items.filter((line) => {
-    const effectiveLineProductId = fieldValueOf(line.fields.productId);
-    return effectiveLineProductId;
-  });
-  if (productLines.length === 0)
+  if (!receivable?.length)
     return (
       <Description size="xs">
         No line on this purchase names a Product to receive.
@@ -64,9 +61,11 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         Importing a purchase never counts stock. Receive a line only for units
         that actually arrived.
       </Description>
-      {productLines.map((line) => (
-        <ReceiveLine key={line.id} line={line} onReceive={setReceiving} />
-      ))}
+      <div className="divide-y divide-border">
+        {receivable.map((line) => (
+          <ReceiveLine key={line.id} line={line} onReceive={setReceiving} />
+        ))}
+      </div>
       {receiving && receivingProductId ? (
         <ReceiveExpenseDialog
           open
@@ -86,16 +85,25 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
 const ReceiveLine: FC<{
   line: ExpenseOut;
   onReceive: (line: ExpenseOut) => void;
-}> = ({ line, onReceive }) => (
-  <Row align="center" justify="between" gap="sm" wrap>
-    <span className="min-w-0 text-sm">
-      {line.name}
-      {line.productName ? (
-        <span className="text-muted-foreground"> · {line.productName}</span>
-      ) : null}
-    </span>
-    <VerbButton verb="receive" onClick={() => onReceive(line)} />
-  </Row>
-);
+}> = ({ line, onReceive }) => {
+  const productId = fieldValueOf(line.fields.productId);
+  return (
+    <Row align="center" justify="between" gap="sm" wrap className="py-1.5">
+      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
+        {line.name !== line.productName ? line.name : null}
+        {productId ? (
+          <EntityRefLink
+            entity="product"
+            id={productId}
+            name={line.productName}
+          />
+        ) : (
+          line.productName
+        )}
+      </span>
+      <VerbButton verb="receive" onClick={() => onReceive(line)} />
+    </Row>
+  );
+};
 
 type ExpenseOut = ListRowOf<"expense">;
