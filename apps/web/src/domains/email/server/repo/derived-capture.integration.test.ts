@@ -83,6 +83,9 @@ describe("derived capture for the Email relationship declaration", () => {
       };
       await queue.drain(ctx.db);
       expect(queue.messages).toEqual([]);
+      expect(queue.fieldFills).toContainEqual(
+        expect.objectContaining({ entity: "vendor", recordId: vendor.id }),
+      );
       expect(await read()).toEqual({ linked: true, linkState: "linked" });
       await getDb(ctx.db).delete(decision).where(eq(decision.id, link.id));
       const captured = (await readCapturedWrites(ctx.db, 100)).some(

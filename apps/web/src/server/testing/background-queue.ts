@@ -27,6 +27,8 @@ export {
 /** Direct v4 BACKGROUND_QUEUE capture and deterministic drain for tests (ADR 0036). */
 export function captureBackgroundQueue() {
   const messages: (BackgroundTaskMessage | BackgroundJobMessage)[] = [];
+  const fieldFills: Extract<BackgroundJobMessage, { kind: "field_fill" }>[] =
+    [];
   const freshness = new DatabaseFreshnessFake();
   const enqueueOne = (body: unknown) => {
     const v4 = parseBackgroundJobMessage(body);
@@ -52,6 +54,7 @@ export function captureBackgroundQueue() {
   );
   return {
     messages,
+    fieldFills,
     freshness,
     runStep(runId: string) {
       const steps = messages
@@ -76,6 +79,12 @@ export function captureBackgroundQueue() {
         const next = messages.shift();
         const v4 = parseBackgroundJobMessage(next);
         if (!v4) continue;
+        // Derived-data tests share the queue with provider work. Capture those
+        // requests for assertions without spending a drain step or calling AI.
+        if (v4.kind === "field_fill") {
+          fieldFills.push(v4);
+          continue;
+        }
         await executeBackgroundJobV4(db, v4);
         total += 1;
       }
