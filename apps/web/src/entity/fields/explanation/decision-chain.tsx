@@ -15,6 +15,8 @@ import {
 } from "@cubby/schemas/field-envelope-presentation";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
+import { isEqual } from "es-toolkit";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
@@ -116,7 +118,7 @@ function ResultValue({
   entity,
   field,
 }: {
-  envelope: ReadableFieldEnvelope;
+  envelope: Pick<ReadableFieldEnvelope, "result">;
   entity: Entity;
   field: string;
 }) {
@@ -133,6 +135,278 @@ function ResultValue({
       field={field}
       value={decision.outcome.value}
     />
+  );
+}
+
+/** Server-computed reset preview and whether the saved override matches it. */
+export function readyResetPreview(envelope: ReadableFieldEnvelope | null) {
+  if (!envelope) return null;
+  const { assignment, controls } = envelope.current;
+  if (
+    controls.kind !== "editable" ||
+    controls.reset.kind !== "available" ||
+    controls.reset.preview.kind !== "ready"
+  )
+    return null;
+  const result = controls.reset.preview.result;
+  const provenance = result.decision.provenance;
+  const source =
+    provenance?.kind === "inherited" || provenance?.kind === "default"
+      ? provenance.source
+      : null;
+  const isRedundant =
+    assignment?.kind === "value" &&
+    result.decision.outcome.kind === "value" &&
+    isEqual(assignment.value, result.decision.outcome.value);
+  return { result, source, isRedundant };
+}
+
+function DecidingOwnerLine({
+  envelope,
+  by,
+  outcome,
+}: {
+  envelope: Pick<ReadableFieldEnvelope, "result"> & {
+    current?: ReadableFieldEnvelope["current"];
+  };
+  by: string | null;
+  outcome?: NonNullable<
+    FieldExplanationOutput["resolutionEvidence"]
+  >["outcome"];
+}) {
+  if (envelope.result.kind === "missing")
+    return <span className="text-warning-ink">{FIELD_WAITING_LABEL}</span>;
+  const decision = fieldDecisionOf(envelope);
+  const provenance = decision?.provenance;
+  const assignment = envelope.current?.assignment ?? null;
+  const isBlocked =
+    decision?.outcome.kind === "empty" && decision.outcome.reason === "blocked";
+  const tone = isBlocked ? "text-destructive" : "text-positive";
+  if (assignment?.kind === "none")
+    return (
+      <span className={tone}>
+        {fieldDecidingLine({ kind: "none", by: by ?? "you" })}
+      </span>
+    );
+  if (provenance?.kind === "own")
+    return (
+      <span className={tone}>
+        {by ? fieldDecidingLine({ kind: "set", by }) : "This record"}
+      </span>
+    );
+  if (
+    (provenance?.kind === "inherited" || provenance?.kind === "default") &&
+    provenance.source
+  )
+    return (
+      <span className={cn("inline-flex flex-wrap items-center gap-1", tone)}>
+        <span>From</span>
+        <ExplanationEntityLink
+          entity={provenance.source.entityKind}
+          id={provenance.source.entityId}
+          name={provenance.source.name}
+        />
+      </span>
+    );
+  if (provenance?.kind === "allocated")
+    return (
+      <span className={tone}>
+        {outcome === "mixed"
+          ? "Mixed across contributing items"
+          : "Allocated from contributing items"}
+      </span>
+    );
+  if (provenance?.kind === "computed")
+    return <span className={tone}>{fieldDecidingLine({ kind: "cubby" })}</span>;
+  if (assignment?.kind === "inherit")
+    return (
+      <span className="text-muted-foreground">{FIELD_RELEASED_LABEL}</span>
+    );
+  return null;
+}
+
+/**
+ * Compact header for a layered field whose full priority ledger is rendered
+ * directly below: effective value, deciding owner, edit/authority actions,
+ * server reset preview and redundancy notice, without duplicating the 4-row
+ * generic chain.
+ */
+export function FieldDecisionSummary({
+  entity,
+  id,
+  field,
+  envelope,
+  data,
+  pending,
+  onSet,
+  readOnly,
+  previewingReset = false,
+  onToggleResetPreview,
+}: {
+  entity: Entity;
+  id: string;
+  field: string;
+  envelope: ReadableFieldEnvelope;
+  data?: FieldExplanationOutput;
+  pending?: ReactNode;
+  onSet?: () => void;
+  readOnly?: boolean;
+  previewingReset?: boolean;
+  onToggleResetPreview?: () => void;
+}) {
+  const session = authClient.useSession();
+  const { controls } = envelope.current;
+  const origin = data?.origin ?? null;
+  const by = origin?.writer
+    ? writerName(origin.writer, session.data?.user.name)
+    : null;
+  const resetPreview = readyResetPreview(envelope);
+  const showingPreview = Boolean(previewingReset && resetPreview);
+  const displayedEnvelope = showingPreview
+    ? { result: resetPreview!.result }
+    : envelope;
+
+  return (
+    <section
+      aria-label="Current value summary"
+      className="grid min-w-0 gap-2.5"
+    >
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="grid min-w-0 gap-0.5" aria-live="polite">
+          <div className="text-lg leading-tight font-semibold text-foreground-strong">
+            <ResultValue
+              envelope={displayedEnvelope}
+              entity={entity}
+              field={field}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium">
+            {showingPreview ? (
+              <span className="text-positive">
+                Preview ·{" "}
+                <DecidingOwnerLine
+                  envelope={displayedEnvelope}
+                  by={null}
+                  outcome={data?.resolutionEvidence?.outcome}
+                />
+              </span>
+            ) : (
+              <DecidingOwnerLine
+                envelope={envelope}
+                by={by}
+                outcome={data?.resolutionEvidence?.outcome}
+              />
+            )}
+            {!showingPreview && envelope.result.kind === "cached" ? (
+              <span className="font-normal text-muted-foreground">
+                <DateDisplay timestamp={envelope.result.computedAt} />
+                {envelope.result.freshness === "stale"
+                  ? ` · ${FIELD_STALE_LABEL}`
+                  : null}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        {resetPreview && onToggleResetPreview ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            aria-pressed={showingPreview}
+            onClick={onToggleResetPreview}
+          >
+            {showingPreview ? "Exit preview" : "Preview reset"}
+          </Button>
+        ) : null}
+      </div>
+
+      {data && origin ? (
+        <FieldOriginLine
+          data={data}
+          origin={origin}
+          resetOffered={
+            controls.kind === "editable" && controls.reset.kind === "available"
+          }
+          guess={
+            origin.guess ? (
+              <DecisionValue
+                entity={entity}
+                field={field}
+                value={origin.guess.value}
+              />
+            ) : null
+          }
+        />
+      ) : null}
+
+      {resetPreview ? (
+        <div
+          data-slot="reset-preview"
+          className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs leading-5 text-foreground"
+        >
+          {showingPreview ? (
+            <p className="text-muted-foreground">
+              Preview only. Your saved override is unchanged.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5">
+              {resetPreview.isRedundant ? (
+                <strong className="font-semibold text-foreground-strong">
+                  Redundant override.
+                </strong>
+              ) : null}
+              <span className="text-muted-foreground">
+                {FIELD_RESET_LABEL}:
+              </span>
+              <span className="font-medium">
+                <ResultValue
+                  envelope={{ result: resetPreview.result }}
+                  entity={entity}
+                  field={field}
+                />
+              </span>
+              {resetPreview.source ? (
+                <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground">
+                  <span>from</span>
+                  <ExplanationEntityLink
+                    entity={resetPreview.source.entityKind}
+                    id={resetPreview.source.entityId}
+                    name={resetPreview.source.name}
+                  />
+                </span>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {!readOnly && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {onSet && controls.kind === "editable" ? (
+            <Button variant="link" size="xs" onClick={onSet}>
+              Set value…
+            </Button>
+          ) : null}
+          <FieldResolutionEntityActions
+            entity={entity}
+            id={id}
+            field={field}
+            resolution={envelope}
+          />
+        </div>
+      )}
+
+      {pending ? (
+        <div className="grid gap-1">
+          <p className="text-xs font-medium text-foreground">
+            Cubby&apos;s suggestion
+          </p>
+          <IridescentProposalFrame innerClassName="p-2">
+            {pending}
+          </IridescentProposalFrame>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -210,14 +484,14 @@ function OwnLevel({
         </div>
       )}
       {resetPreview ? (
-        <p className="flex flex-wrap gap-1 text-muted-foreground">
+        <div className="flex flex-wrap gap-1 text-muted-foreground">
           <span>{FIELD_RESET_LABEL}:</span>
           <DecisionValue
             entity={entity}
             field={field}
             value={fieldValueOf({ result: resetPreview })}
           />
-        </p>
+        </div>
       ) : null}
     </div>
   );
