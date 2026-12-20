@@ -2385,3 +2385,58 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
     },
   ]);
 });
+
+test("shopping memory reads only a unique selected one-time offer", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<main><h1>Sample item</h1></main>",
+    }),
+  );
+  await page.goto("https://fixture.test/products/sample");
+  const read = async (html: string) => {
+    await page.setContent(`<main><h1>Sample item</h1>${html}</main>`);
+    return (
+      await page.evaluate(compactPageBundle, {
+        text: 24000,
+        recipeHtml: 0,
+        mode: "evidence" as const,
+        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      })
+    ).pagePrice;
+  };
+  const choice = (text: string) =>
+    `<div role="button" aria-expanded="true"><h3>One-time purchase <span>${text}</span></h3></div>`;
+  expect(
+    await read(
+      `<div role="radio" aria-checked="true">Subscribe $14.00</div>${choice('<span style="opacity:0">$15.50</span><span aria-hidden="true">$15.50</span> $1.55 per ounce')}`,
+    ),
+  ).toBe(15.5);
+  expect(await read(choice("$12.00") + choice("$15.50"))).toBeUndefined();
+  expect(await read(choice("$10.00 – $25.00"))).toBeUndefined();
+  expect(await read(choice("<s>$25.00</s> $19.00"))).toBe(19);
+  expect(
+    await read(`<div data-private>${choice("$13.00")}</div>`),
+  ).toBeUndefined();
+  expect(
+    await read('<div itemprop="price">$12.00 or $8.00</div>'),
+  ).toBeUndefined();
+  const price = '<span data-testid="product-price">$16.00</span>';
+  for (const style of ["opacity:0", "visibility:hidden", "display:none"]) {
+    expect(
+      await read(
+        `<div style="${style}"><span itemprop="price" content="99">$99</span></div>${price}`,
+      ),
+    ).toBe(16);
+  }
+  expect(
+    await read(choice('<span style="visibility:hidden">$99</span>')),
+  ).toBeUndefined();
+  expect(
+    await read('<span itemprop="price">$19</span>' + price),
+  ).toBeUndefined();
+  expect(await read(choice("") + price)).toBe(16);
+  expect(await read('<meta itemprop="price" content="28.25">')).toBe(28.25);
+});

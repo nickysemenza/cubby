@@ -2174,9 +2174,9 @@ export function compactPageBundle(limits: {
     };
   };
 
-  const thumbnailSize = (img: HTMLImageElement) =>
-    !(img.naturalWidth > 0 && img.naturalWidth < 16) &&
-    !(img.naturalHeight > 0 && img.naturalHeight < 16);
+  const thumbnailSize = (img: HTMLImageElement, minimum = 16) =>
+    !(img.naturalWidth > 0 && img.naturalWidth < minimum) &&
+    !(img.naturalHeight > 0 && img.naturalHeight < minimum);
 
   const thumbnailUrl = (img: HTMLImageElement) => {
     const url = safeUrl(img.currentSrc || img.src, true);
@@ -2479,139 +2479,64 @@ export function compactPageBundle(limits: {
     return keys.size;
   };
 
-  const isDisallowedCardContainer = (current: Element, chrome: string) =>
-    current === document.body ||
-    current.matches("main, html, body, section, article, table") ||
-    current.matches(BASE_LINE_SELECTOR) ||
-    Boolean(current.closest(chrome)) ||
-    Boolean(current.querySelector(chrome)) ||
-    Boolean(current.querySelector(BASE_LINE_SELECTOR)) ||
-    Boolean(
-      current.querySelector("select, table, section, article, header, footer"),
-    );
-
-  const discoverLinkedOrderCards = (candidateSet: Set<Element>) => {
-    for (const anchor of [
-      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].slice(0, 1_500)) {
-      if (
-        !visible(anchor) ||
-        anchor.closest(NON_LINE_CHROME) ||
-        anchor.closest(BASE_LINE_SELECTOR) ||
-        insideRecommendationSection(anchor) ||
-        !productLinkKey(anchor)
-      )
-        continue;
-      const label = clean(walkText(anchor));
-      if (label.length < 2 || ACTION_LINK.test(label)) continue;
-      let pricedFallback: Element | null = null;
-      let withImage: Element | null = null;
-      let current: Element | null = anchor.parentElement;
-      for (
-        let depth = 0;
-        current && depth < 6;
-        depth++, current = current.parentElement
-      ) {
-        if (isDisallowedCardContainer(current, NON_LINE_CHROME)) break;
-        const text = elementText(current);
-        if (text.length > 1_500 || SUMMARY_CUE.test(text)) break;
-        if (distinctProductKeys(current, true) > 1) break;
-        if (!HAS_MONEY.test(text)) continue;
-        if (!pricedFallback) pricedFallback = current;
-        if (lineImage(current)) {
-          withImage = current;
-          break;
-        }
-      }
-      const chosen = withImage ?? pricedFallback;
-      if (chosen) candidateSet.add(chosen);
-    }
-  };
-
   const ITEM_QUANTITY_CUE = /\b(?:qty|quantity|unit price)\b/iu;
-  const discoverLinklessOrderCards = (candidateSet: Set<Element>) => {
-    for (const img of [...document.querySelectorAll("img")].slice(0, 500)) {
-      if (
-        !visible(img) ||
-        img.closest(NON_LINE_CHROME) ||
-        img.closest(BASE_LINE_SELECTOR) ||
-        insideRecommendationSection(img) ||
-        (img.naturalWidth > 0 && img.naturalWidth < 32) ||
-        (img.naturalHeight > 0 && img.naturalHeight < 32)
-      )
-        continue;
-      let current: Element | null = img.parentElement;
-      for (
-        let depth = 0;
-        current && depth < 7;
-        depth++, current = current.parentElement
-      ) {
-        if (isDisallowedCardContainer(current, NON_LINE_CHROME)) break;
-        if (current.querySelectorAll("img").length > 2) break;
-        const text = elementText(current);
-        if (text.length > 600 || SUMMARY_CUE.test(text)) break;
-        if (HAS_MONEY.test(text) && ITEM_QUANTITY_CUE.test(text)) {
-          candidateSet.add(current);
-          break;
-        }
-      }
-    }
-  };
 
-  const discoverCollapsedOrderLines = (): {
-    element: Element;
-    line: BundleLine;
-  }[] => {
-    const root = document.querySelector("main") ?? document.body;
-    if (!root) return [];
-    const collapsedSet = new Set<Element>();
-    for (const anchor of [
-      ...root.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].slice(0, 600)) {
+  // Stop at the first boundary between items. A visible product link can
+  // borrow a sibling thumbnail, but never one across a summary or second SKU.
+  const orderCard = (
+    start: HTMLAnchorElement | HTMLImageElement,
+    collapsed = false,
+  ) => {
+    const linked = start instanceof HTMLAnchorElement;
+    if (linked) {
+      if (!productLinkKey(start)) return;
+      const label = clean(walkText(start, collapsed));
+      if (label.length < 2 || ACTION_LINK.test(label)) return;
+    } else if (!thumbnailSize(start, 32)) return;
+
+    const limit = collapsed ? 1000 : linked ? 1500 : 600;
+    let fallback: Element | undefined;
+    let node = start.parentElement;
+    for (
+      let depth = linked && !collapsed ? 6 : 7;
+      node && depth > 0;
+      depth--, node = node.parentElement
+    ) {
       if (
-        visible(anchor) ||
-        anchor.closest(PRIVATE) ||
-        anchor.closest(COLLAPSED_CHROME) ||
-        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "") ||
-        !productLinkKey(anchor) ||
-        !hasVisibleAncestor(anchor)
+        node.matches("main, html, body, section, article, table") ||
+        node.querySelector("select, table, section, article, header, footer")
       )
-        continue;
-      const label = clean(walkText(anchor, true));
-      if (label.length < 2 || ACTION_LINK.test(label)) continue;
-      let current: Element | null = anchor.parentElement;
-      const isDisallowedCollapsed = (candidate: Element) =>
-        candidate === document.body ||
-        candidate.matches("main, html, body, section, article, table") ||
-        Boolean(candidate.closest(COLLAPSED_CHROME)) ||
-        Boolean(
-          candidate.querySelector(
-            "select, table, section, article, header, footer",
-          ),
-        ) ||
-        containsRecommendationHeading(candidate, true);
-      for (
-        let depth = 0;
-        current && depth < 7;
-        depth++, current = current.parentElement
-      ) {
-        if (isDisallowedCollapsed(current)) break;
-        const text = clean(walkText(current, true));
-        if (text.length > 1_000 || SUMMARY_CUE.test(text)) break;
-        if (distinctProductKeys(current, false) > 1) break;
-        if (HAS_MONEY.test(text)) {
-          collapsedSet.add(current);
+        break;
+      if (collapsed) {
+        if (
+          node.closest(COLLAPSED_CHROME) ||
+          containsRecommendationHeading(node, true)
+        )
           break;
-        }
+      } else if (
+        node.matches(BASE_LINE_SELECTOR) ||
+        node.closest(NON_LINE_CHROME) ||
+        node.querySelector(NON_LINE_CHROME) ||
+        node.querySelector(BASE_LINE_SELECTOR)
+      )
+        break;
+      const text = collapsed ? clean(walkText(node, true)) : elementText(node);
+      if (text.length > limit || SUMMARY_CUE.test(text)) break;
+      if (
+        linked
+          ? distinctProductKeys(node, !collapsed) > 1
+          : node.querySelectorAll("img").length > 2
+      )
+        break;
+      if (!HAS_MONEY.test(text)) continue;
+      if (!linked) {
+        if (ITEM_QUANTITY_CUE.test(text)) return node;
+      } else {
+        if (collapsed || lineImage(node)) return node;
+        fallback ??= node;
       }
     }
-    const found: { element: Element; line: BundleLine }[] = [];
-    for (const element of collapsedSet) {
-      if (element.closest(COLLAPSED_CHROME)) continue;
-      const line = readOrderLine(element, true);
-      if (line) found.push({ element, line });
-    }
-    return found;
+    return fallback;
   };
 
   type OrderCandidates = {
@@ -2624,12 +2549,46 @@ export function compactPageBundle(limits: {
     const visibleCandidates = new Set<Element>(
       [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
     );
-    discoverLinkedOrderCards(visibleCandidates);
-    discoverLinklessOrderCards(visibleCandidates);
-    return {
-      visibleCandidates,
-      collapsedEntries: discoverCollapsedOrderLines(),
-    };
+    const starts = [
+      ...[...document.querySelectorAll<HTMLAnchorElement>("a[href]")].slice(
+        0,
+        1500,
+      ),
+      ...[...document.querySelectorAll("img")].slice(0, 500),
+    ];
+    for (const start of starts) {
+      if (
+        !visible(start) ||
+        start.closest(NON_LINE_CHROME) ||
+        start.closest(BASE_LINE_SELECTOR) ||
+        insideRecommendationSection(start)
+      )
+        continue;
+      const card = orderCard(start);
+      if (card) visibleCandidates.add(card);
+    }
+    const root = document.querySelector("main") ?? document.body;
+    const collapsed = new Set<Element>();
+    for (const anchor of [
+      ...(root?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []),
+    ].slice(0, 600)) {
+      if (
+        visible(anchor) ||
+        anchor.closest(PRIVATE) ||
+        anchor.closest(COLLAPSED_CHROME) ||
+        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "") ||
+        !hasVisibleAncestor(anchor)
+      )
+        continue;
+      const card = orderCard(anchor, true);
+      if (card) collapsed.add(card);
+    }
+    const collapsedEntries = [];
+    for (const element of collapsed) {
+      const line = readOrderLine(element, true);
+      if (line) collapsedEntries.push({ element, line });
+    }
+    return { visibleCandidates, collapsedEntries };
   };
 
   // A card enclosing a row is not another item. Walk each shared ancestor
@@ -2681,7 +2640,7 @@ export function compactPageBundle(limits: {
     candidates: OrderCandidates,
   ): Element[] => {
     // Collapsed containers require positive order-item evidence from
-    // `discoverCollapsedOrderLines` (same-store product link + money + visible
+    // `orderCard` (same-store product link + money + visible
     // ancestor); generic hidden `<li>`/`<tr>` rows never qualify.
     const collapsedContainerSet = new Set<Element>(
       candidates.collapsedEntries.map(({ element }) => element),
@@ -3741,111 +3700,109 @@ export function compactPageBundle(limits: {
   const extractPagePrice = (): { price?: number; currency?: string } => {
     if (
       investigation ||
-      (pageKind !== "product" &&
-        !/\/(?:dp|gp\/product|product|products|item|p)\//iu.test(path))
+      (pageKind !== "product" && !PRODUCT_ITEM_PATH.test(path))
     )
       return {};
-    const parseNum = (raw: unknown): number | undefined => {
-      if (typeof raw === "number" && Number.isFinite(raw) && raw > 0)
-        return raw;
-      if (typeof raw === "string") {
-        const cleaned = raw.replace(/[^0-9.]/gu, "");
-        const n = Number(cleaned);
-        if (Number.isFinite(n) && n > 0 && n <= 1_000_000) return n;
-      }
-      return undefined;
+    const offerValue = (amount: unknown, code?: unknown) => {
+      if (typeof amount !== "number" && typeof amount !== "string") return null;
+      const raw = String(amount).trim();
+      if (!/^[$€£]?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/u.test(raw))
+        return null;
+      const price = parseMoney(raw);
+      if (!price || price > 1_000_000) return null;
+      const currency =
+        typeof code === "string" ? code.trim().toUpperCase() : "";
+      if (/^[A-Z]{3}$/u.test(currency)) return { price, currency };
+      if (raw.startsWith("€")) return { price, currency: "EUR" };
+      if (raw.startsWith("£")) return { price, currency: "GBP" };
+      if (!raw.startsWith("$")) return { price };
+      const host = location.hostname;
+      return {
+        price,
+        currency: host.endsWith(".ca")
+          ? "CAD"
+          : host.endsWith(".com.au")
+            ? "AUD"
+            : "USD",
+      };
     };
     const walk = (
       node: unknown,
       depth: number,
     ): { price?: number; currency?: string } | null => {
       if (!node || typeof node !== "object" || depth > 5) return null;
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          const hit = walk(item, depth + 1);
-          if (hit) return hit;
-        }
-        return null;
-      }
       const rec = node as Record<string, unknown>;
-      const t = String(rec["@type"] ?? "").toLowerCase();
-      if (t.includes("offer")) {
-        const price = parseNum(rec["price"] ?? rec["lowPrice"]);
-        if (price !== undefined) {
-          const cur =
-            typeof rec["priceCurrency"] === "string"
-              ? rec["priceCurrency"].trim().toUpperCase()
-              : undefined;
-          return {
-            price,
-            ...(cur && cur.length === 3 ? { currency: cur } : {}),
-          };
-        }
+      if (String(rec["@type"]).toLowerCase().includes("offer")) {
+        const hit = offerValue(
+          rec["price"] ?? rec["lowPrice"],
+          rec["priceCurrency"],
+        );
+        if (hit) return hit;
       }
-      for (const key of ["offers", "mainEntity", "@graph"]) {
-        if (rec[key]) {
-          const hit = walk(rec[key], depth + 1);
-          if (hit) return hit;
-        }
+      const children = Array.isArray(node)
+        ? node
+        : [rec["offers"], rec["mainEntity"], rec["@graph"]];
+      for (const child of children) {
+        const hit = walk(child, depth + 1);
+        if (hit) return hit;
       }
       return null;
     };
-    const fromLd = walk(jsonLd, 0);
-    if (fromLd) return fromLd;
-    const ogPrice = parseNum(openGraph["product:price:amount"]);
-    if (ogPrice !== undefined) {
-      const ogCur = openGraph["product:price:currency"]?.trim().toUpperCase();
-      return {
-        price: ogPrice,
-        ...(ogCur && ogCur.length === 3 ? { currency: ogCur } : {}),
-      };
-    }
-    // Narrow buy-box DOM fallback for product pages without structured Product JSON-LD.
-    const parseDomPriceText = (
-      rawText: string,
-    ): { price?: number; currency?: string } | null => {
-      const text = rawText.replace(/\s+/gu, " ").trim();
-      if (!text || text.length > 32) return null;
-      // Reject ambiguous price ranges (e.g. "$6.97 - $13.94") or per-unit strings.
-      if (text.includes("-") || text.includes("–") || text.includes("/"))
-        return null;
-      const hostName = location.hostname.toLowerCase();
-      const cur = text.includes("$")
-        ? hostName.endsWith(".ca")
-          ? "CAD"
-          : hostName.endsWith(".com.au")
-            ? "AUD"
-            : "USD"
-        : text.includes("€")
-          ? "EUR"
-          : text.includes("£")
-            ? "GBP"
-            : undefined;
-      const price = parseNum(text);
-      if (price === undefined) return null;
-      return { price, ...(cur ? { currency: cur } : {}) };
-    };
-    const buyBoxSelectors = [
-      "#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen",
-      "#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen",
-      "#apex_desktop .a-price:not(.a-text-price) .a-offscreen",
-      "#priceblock_ourprice",
-      "#priceblock_dealprice",
-      '[itemprop="price"]',
-      '[data-testid="product-price"]',
-    ];
-    for (const sel of buyBoxSelectors) {
-      const el = document.querySelector(sel);
-      if (!el) continue;
-      if (el.closest("del, s, .a-text-price, #snsAccordionRowMiddle")) continue;
-      const raw =
+    const structured =
+      walk(jsonLd, 0) ??
+      offerValue(
+        openGraph["product:price:amount"],
+        openGraph["product:price:currency"],
+      );
+    if (structured) return structured;
+    // A selected offer can include a per-unit comparison and a duplicate
+    // visual label. Read the accessible price once, never a range or a plan.
+    const selected = [
+      ...document.querySelectorAll(
+        '[role="button"][aria-expanded=true],[role="radio"][aria-checked=true]',
+      ),
+    ].filter(navigationVisible);
+    // Screen reader text can be transparent inside a visible choice.
+    const choices = innermost(selected)
+      .map((el) =>
+        clean(
+          walkText(
+            el,
+            false,
+            (node) =>
+              !node.closest(PRIVATE + ",del,s,[inert]") &&
+              node.checkVisibility({ visibilityProperty: true }),
+          ),
+        ),
+      )
+      .filter((text) => /^one[ -]time purchase\b/iu.test(text));
+    if (choices.length > 1) return {};
+    const raw = choices[0]
+      ?.replace(/^one[ -]time purchase\s*:?\s*/iu, "")
+      .replace(/\s+[$€£][\d,.]+\s+per\b.*/iu, "");
+    if (raw) return offerValue(raw) ?? {};
+    let found;
+    for (const el of document.querySelectorAll(
+      '[itemprop="price"],[data-testid="product-price"]',
+    )) {
+      if (
+        el.closest(PRIVATE + ",del,s,[inert]") ||
+        (!(el instanceof HTMLMetaElement) && !rendered(el))
+      )
+        continue;
+      const value = offerValue(
         el.getAttribute("content") ??
-        (el instanceof HTMLElement ? el.textContent : "") ??
-        "";
-      const parsed = parseDomPriceText(raw);
-      if (parsed?.price !== undefined) return parsed;
+          clean(walkText(el, false, navigationVisible)),
+      );
+      if (!value) continue;
+      if (
+        found &&
+        (value.price !== found.price || value.currency !== found.currency)
+      )
+        return {};
+      found = value;
     }
-    return {};
+    return found ?? {};
   };
   const offer = extractPagePrice();
 
