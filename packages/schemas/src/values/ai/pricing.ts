@@ -282,7 +282,7 @@ interface AiModelPricingOptions {
   now?: () => number;
 }
 
-export type AiModelPricingSource = "models.dev" | "workers_ai_fallback";
+type AiModelPricingSource = "models.dev" | "workers_ai_fallback";
 
 export interface AiModelPricingSnapshot {
   pricing: AiModelPricing | null;

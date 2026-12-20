@@ -131,7 +131,7 @@ function formatTokens(value: number | null | undefined): string {
   return formatCount(value ?? 0);
 }
 
-function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
+export function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
   return rows.reduce<UsageTotals>(
     (totals, row) => ({
       calls: totals.calls + row.count,
@@ -259,7 +259,7 @@ function UsageSection({
   );
 }
 
-function useUsageTable<TRow extends RowData>({
+export function useUsageTable<TRow extends RowData>({
   data,
   columns,
   getRowId,
@@ -633,7 +633,7 @@ function DimensionSelect({
   );
 }
 
-const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
+export const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
   AI_USAGE_DEFAULT_DAYS,
   30,
   90,

@@ -4,53 +4,9 @@ import {
   projectAiModelPricing,
   type AiModelPricingSnapshot,
 } from "@cubby/schemas/values/ai/pricing";
-import type {
-  Model,
-  ModelCost,
-  Provider,
-  ProviderMap,
-} from "@opencode-ai/models";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildAiModelPricingOut } from "./model-pricing";
-
-function catalog(
-  overrides: Record<string, Record<string, ModelCost>> = {},
-): ProviderMap {
-  const model = (id: string, cost: ModelCost): Model => ({
-    id,
-    name: id,
-    description: "",
-    attachment: false,
-    reasoning: false,
-    tool_call: false,
-    release_date: "2026-01",
-    last_updated: "2026-01",
-    modalities: { input: ["text"], output: ["text"] },
-    open_weights: false,
-    limit: { context: 128_000, output: 16_000 },
-    cost,
-  });
-  const provider = (
-    id: string,
-    costs: Record<string, ModelCost>,
-  ): Provider => ({
-    id,
-    env: [],
-    npm: "",
-    name: id,
-    doc: "",
-    models: Object.fromEntries(
-      Object.entries(costs).map(([modelId, cost]) => [
-        modelId,
-        model(modelId, cost),
-      ]),
-    ),
-  });
-  return Object.fromEntries(
-    Object.entries(overrides).map(([id, costs]) => [id, provider(id, costs)]),
-  );
-}
 
 describe("ai.modelPricing", () => {
   it("validates strict empty input and output schema", () => {
@@ -59,17 +15,11 @@ describe("ai.modelPricing", () => {
   });
 
   it("includes every active declared model with telemetry ids and excludes retired models", () => {
+    const pricing = projectAiModelPricing({});
+    pricing["typesafe/jev"].cost = { input: 0.042, output: 0, cache_read: 0 };
+    pricing["@cf/cloudflare/clef"].cost = { input: 0.24, output: 0 };
     const snapshot: AiModelPricingSnapshot = {
-      pricing: projectAiModelPricing(
-        catalog({
-          "cloudflare-ai-gateway": {
-            "typesafe/jev": { input: 0.042, output: 0, cache_read: 0 },
-          },
-          "cloudflare-workers-ai": {
-            "@cf/cloudflare/clef": { input: 0.24, output: 0 },
-          },
-        }),
-      ),
+      pricing,
       sources: {
         "typesafe/jev": "models.dev",
         "@cf/cloudflare/clef": "models.dev",
@@ -161,32 +111,26 @@ describe("ai.modelPricing", () => {
   });
 
   it("sanitizes invalid or negative rates to null rather than zero", () => {
+    const pricing = projectAiModelPricing({});
+    pricing["typesafe/jev"].cost = { input: Number.NaN, output: -1 };
+    pricing["gemini-decision-2"].cost = {
+      input: 0.5,
+      output: 0,
+      tiers: [
+        {
+          input: 1,
+          output: 0,
+          tier: { type: "context", size: 100_000 },
+        },
+        {
+          input: -2,
+          output: 0,
+          tier: { type: "context", size: 200_000 },
+        },
+      ],
+    };
     const snapshot: AiModelPricingSnapshot = {
-      pricing: projectAiModelPricing(
-        catalog({
-          "cloudflare-ai-gateway": {
-            "typesafe/jev": { input: Number.NaN, output: -1 },
-          },
-          google: {
-            "gemini-decision-2": {
-              input: 0.5,
-              output: 0,
-              tiers: [
-                {
-                  input: 1,
-                  output: 0,
-                  tier: { type: "context", size: 100_000 },
-                },
-                {
-                  input: -2,
-                  output: 0,
-                  tier: { type: "context", size: 200_000 },
-                },
-              ],
-            },
-          },
-        }),
-      ),
+      pricing,
       sources: {
         "typesafe/jev": "models.dev",
         "gemini-decision-2": "models.dev",

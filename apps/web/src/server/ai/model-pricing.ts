@@ -6,7 +6,10 @@ import {
   tiersForChatModel,
   workersAiNeuronsPerMillionInputTokens,
 } from "@cubby/schemas/values/ai/models";
-import type { AiModelPricingSnapshot } from "@cubby/schemas/values/ai/pricing";
+import type {
+  AiModelPricingSnapshot,
+  AiModelPricing,
+} from "@cubby/schemas/values/ai/pricing";
 import { recordKeys } from "@cubby/schemas/values/record";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
@@ -24,91 +27,43 @@ function finiteRate(value: number | undefined | null): number | null {
     : null;
 }
 
-function mapPiCost(
-  cost: PiModelCost,
-): Pick<
-  AiModelPricingItem,
-  | "inputPerMillion"
-  | "outputPerMillion"
-  | "cacheReadPerMillion"
-  | "cacheWritePerMillion"
-  | "tiers"
-> {
+function mapRates(
+  pi: PiModelCost | null,
+  catalog: AiModelPricing[AiModelId]["cost"],
+) {
   const tiers: AiModelPricingItem["tiers"] = [];
-  for (const tier of cost.tiers ?? []) {
+  for (const tier of (pi ?? catalog)?.tiers ?? []) {
+    if ("tier" in tier && tier.tier.type !== "context") continue;
+    const inputTokensAbove =
+      "tier" in tier ? tier.tier.size : tier.inputTokensAbove;
     const inputPerMillion = finiteRate(tier.input);
     const outputPerMillion = finiteRate(tier.output);
     if (
-      !Number.isSafeInteger(tier.inputTokensAbove) ||
-      tier.inputTokensAbove < 0 ||
+      !Number.isSafeInteger(inputTokensAbove) ||
+      inputTokensAbove < 0 ||
       inputPerMillion === null ||
       outputPerMillion === null
-    ) {
+    )
       continue;
-    }
     tiers.push({
-      inputTokensAbove: tier.inputTokensAbove,
+      inputTokensAbove,
       inputPerMillion,
       outputPerMillion,
-      cacheReadPerMillion: finiteRate(tier.cacheRead),
-      cacheWritePerMillion: finiteRate(tier.cacheWrite),
+      cacheReadPerMillion: finiteRate(
+        "tier" in tier ? tier.cache_read : tier.cacheRead,
+      ),
+      cacheWritePerMillion: finiteRate(
+        "tier" in tier ? tier.cache_write : tier.cacheWrite,
+      ),
     });
   }
   return {
-    inputPerMillion: finiteRate(cost.input),
-    outputPerMillion: finiteRate(cost.output),
-    cacheReadPerMillion: finiteRate(cost.cacheRead),
-    cacheWritePerMillion: finiteRate(cost.cacheWrite),
+    inputPerMillion: finiteRate((pi ?? catalog)?.input),
+    outputPerMillion: finiteRate((pi ?? catalog)?.output),
+    cacheReadPerMillion: finiteRate(pi ? pi.cacheRead : catalog?.cache_read),
+    cacheWritePerMillion: finiteRate(pi ? pi.cacheWrite : catalog?.cache_write),
     tiers,
   };
-}
-
-function mapCatalogCost(
-  cost: NonNullable<
-    NonNullable<AiModelPricingSnapshot["pricing"]>[AiModelId]["cost"]
-  >,
-): Pick<
-  AiModelPricingItem,
-  | "inputPerMillion"
-  | "outputPerMillion"
-  | "cacheReadPerMillion"
-  | "cacheWritePerMillion"
-  | "tiers"
-> {
-  const tiers: AiModelPricingItem["tiers"] = [];
-  for (const tier of cost.tiers ?? []) {
-    if (tier.tier.type !== "context") continue;
-    const inputPerMillion = finiteRate(tier.input);
-    const outputPerMillion = finiteRate(tier.output);
-    if (
-      !Number.isSafeInteger(tier.tier.size) ||
-      tier.tier.size < 0 ||
-      inputPerMillion === null ||
-      outputPerMillion === null
-    ) {
-      continue;
-    }
-    tiers.push({
-      inputTokensAbove: tier.tier.size,
-      inputPerMillion,
-      outputPerMillion,
-      cacheReadPerMillion: finiteRate(tier.cache_read),
-      cacheWritePerMillion: finiteRate(tier.cache_write),
-    });
-  }
-  return {
-    inputPerMillion: finiteRate(cost.input),
-    outputPerMillion: finiteRate(cost.output),
-    cacheReadPerMillion: finiteRate(cost.cache_read),
-    cacheWritePerMillion: finiteRate(cost.cache_write),
-    tiers,
-  };
-}
-
-function activeRoleOf(
-  role: (typeof AI_MODELS)[AiModelId]["role"],
-): AiModelPricingItem["role"] | null {
-  return role === "retired" ? null : role;
 }
 
 /**
@@ -127,39 +82,21 @@ export function buildAiModelPricingOut(
   const items: AiModelPricingItem[] = [];
   for (const id of recordKeys(AI_MODELS)) {
     const declaration = AI_MODELS[id];
-    const role = activeRoleOf(declaration.role);
-    if (!role) continue;
+    const { role } = declaration;
+    if (role === "retired") continue;
 
     const piCost = piCostFor(id);
     const catalogRow = snapshot.pricing?.[id] ?? null;
     const catalogCost =
       catalogRow?.provider === declaration.provider ? catalogRow.cost : null;
 
-    let rates: ReturnType<typeof mapPiCost>;
-    let pricingSource: AiModelPricingItem["pricingSource"];
-    if (piCost) {
-      rates = mapPiCost(piCost);
-      pricingSource =
-        rates.inputPerMillion !== null || rates.outputPerMillion !== null
+    const rates = mapRates(piCost, catalogCost);
+    const pricingSource =
+      rates.inputPerMillion === null && rates.outputPerMillion === null
+        ? null
+        : piCost
           ? "pi_sdk"
-          : null;
-    } else if (catalogCost) {
-      rates = mapCatalogCost(catalogCost);
-      pricingSource =
-        rates.inputPerMillion !== null || rates.outputPerMillion !== null
-          ? (snapshot.sources[id] ?? "models.dev")
-          : null;
-    } else {
-      rates = {
-        inputPerMillion: null,
-        outputPerMillion: null,
-        cacheReadPerMillion: null,
-        cacheWritePerMillion: null,
-        tiers: [],
-      };
-      pricingSource = null;
-    }
-
+          : (snapshot.sources[id] ?? "models.dev");
     const chatModel = supportedChatModelSchema.safeParse(id);
     items.push({
       model: id,

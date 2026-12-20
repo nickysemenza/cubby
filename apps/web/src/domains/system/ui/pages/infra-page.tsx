@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { AiFundingSettings } from "~/domains/account/ui/ai-funding";
+import { AiModelsPage } from "~/domains/ai/ui/ai-models-page";
 import { AiUsagePage } from "~/domains/ai/ui/ai-usage-page";
 import { DbMetrics } from "~/domains/ai/ui/db-metrics";
 import { DecisionsCatalog } from "~/domains/ai/ui/decisions-catalog";
@@ -22,6 +23,7 @@ const INFRA_VIEWS = [
   { value: "execution", label: "Execution" },
   { value: "database", label: "Database" },
   { value: "decisions", label: "AI decisions" },
+  { value: "models", label: "Models" },
   { value: "usage", label: "AI usage" },
   { value: "fetches", label: "Fetches" },
 ] as const satisfies readonly { value: InfraView; label: string }[];
@@ -85,6 +87,7 @@ export function InfraPage() {
             }
           />
         ) : null}
+        {activeView === "models" ? <AiModelsPage /> : null}
         {activeView === "usage" ? (
           <Stack gap="lg">
             <Section id="ai-funding" headingAs="h2" title="AI funding">

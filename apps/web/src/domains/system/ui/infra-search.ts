@@ -7,6 +7,7 @@ export const infraViewSchema = z.enum([
   "execution",
   "database",
   "decisions",
+  "models",
   "usage",
   "fetches",
 ]);

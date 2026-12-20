@@ -353,7 +353,14 @@ export const HUBS: readonly Hub[] = [
         label: "Infra",
         name: "Infra",
         icon: InfrastructureIcon,
-        aliases: ["Web fetches", "AI usage", "AI decisions", "Database"],
+        aliases: [
+          "Web fetches",
+          "AI usage",
+          "AI models",
+          "Model pricing",
+          "AI decisions",
+          "Database",
+        ],
       },
       {
         to: "/system/schema",
