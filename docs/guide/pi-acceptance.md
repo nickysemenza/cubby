@@ -102,7 +102,15 @@ it. A photo’s position alone cannot verify a Product match.
 For a history, set `expected.destinations` to a map from printed order
 numbers (without the leading #) to independently verified detail URLs.
 
-Check the compact preview first with the same directory and case IDs. Add
+For edits to the preview alone, import
+`summarizeObservationForModel` from
+[`browser-preview.ts`](../../apps/web/src/domains/purchase-agent/server/service/browser-preview.ts)
+directly in a private Node script. Pass a page reference, a frozen scoped
+observation and `true` for compact mode. Compare the entire result with
+the saved preview locally and report only differences in counts and size.
+This skips agent startup and cannot test permissions or model behavior.
+
+Then check the MCP response with the same directory and case IDs. Add
 `expected.photoRefs` to check which image references must survive. This
 runs the scope filter with the page domain and again with no allowed
 domain. It checks destination coverage, staging keys and the byte limit

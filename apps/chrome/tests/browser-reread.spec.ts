@@ -2395,7 +2395,9 @@ test("repair keeps linked gallery labels past the preview without staging the wh
           const src = "https://cdn.shop.example/photos/" + i + ".png";
           return (
             (i === names.length - 1 ? "<div>" : "") +
-            "<article><h2>Order #" +
+            "<article>" +
+            (i === 5 ? extra("Lid") : "") +
+            "<h2>Order #" +
             (71000 + i) +
             "</h2>" +
             (i
@@ -2422,7 +2424,6 @@ test("repair keeps linked gallery labels past the preview without staging the wh
             (i === 4
               ? '<img width="18" height="18" alt="" src="https://cdn.shop.example/photos/tiny.png">'
               : "") +
-            (i === 5 ? extra("Lid") : "") +
             (i === 7
               ? '<img width="18" height="18" style="width:18px;height:18px" alt="" src="https://cdn.shop.example/photos/Lid.png">'
               : "") +
@@ -2464,6 +2465,9 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       expect(offset).toBeGreaterThanOrEqual(positions[i - 1]?.offset ?? 0);
       expect(offset).toBeLessThanOrEqual(text.length);
     }
+    const lid = images.find((image) => image.alt === "Lid")!;
+    const leading = positions.find((item) => item.ref === lid.ref)!;
+    expect(text.slice(leading.offset)).toMatch(/^Order #71005/);
     const shared = images.find((image) => image.alt === "Refill")!;
     expect(positions.filter((item) => item.ref === shared.ref)).toHaveLength(2);
     expect(

@@ -872,6 +872,23 @@ export function compactPageBundle(
       }
       current = "";
     };
+    // A section can start with a photo or a link before its first text node.
+    const enterSection = (element: Element) => {
+      const section = element.closest("main, section, article, aside");
+      if (section === lastSection) return;
+      flush();
+      if (
+        lastSection !== undefined &&
+        lines.length &&
+        lines.at(-1) !== "---" &&
+        length + 4 <= limits.text
+      ) {
+        lines.push("---");
+        length += 4;
+      }
+      lastSection = section;
+      lastParent = undefined;
+    };
     for (
       let node = walker.nextNode();
       node && length < limits.text;
@@ -882,6 +899,7 @@ export function compactPageBundle(
         const anchor = selectedAnchors.get(node);
         const photo = gallery.get(node);
         if (anchor || photo) {
+          enterSection(node);
           const offset = length + clean(current).length;
           if (anchor) positions.push({ offset, link: links.indexOf(anchor) });
           if (photo)
@@ -903,24 +921,13 @@ export function compactPageBundle(
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,main,aside",
       );
-      const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
       if (anchor && fullRead && !navigationVisible(parent)) continue;
-      if (block !== lastParent || section !== lastSection) {
+      enterSection(parent);
+      if (block !== lastParent) {
         flush();
-        if (
-          lastSection !== undefined &&
-          section !== lastSection &&
-          lines.length > 0 &&
-          lines.at(-1) !== "---" &&
-          length + 4 <= limits.text
-        ) {
-          lines.push("---");
-          length += 4;
-        }
         lastParent = block;
         lastElement = parent;
-        lastSection = section;
         lastAnchor = anchor;
       } else if (
         current &&
