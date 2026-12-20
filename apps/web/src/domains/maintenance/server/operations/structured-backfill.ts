@@ -646,7 +646,7 @@ async function writePlannedBackfills(
 }
 
 /** `settleFieldEdits`' best-effort `field_fill` wake, once per page. */
-async function enqueueFieldFillsAfterCommit(
+export async function enqueueFieldFillsAfterCommit(
   tx: DrizzleTransaction,
   productIds: readonly string[],
 ) {
@@ -665,7 +665,7 @@ async function enqueueFieldFillsAfterCommit(
         // SILENT: Best-effort async field-fill enqueue; daily upkeep backstops missed fills.
       }),
     );
-  await runAfterCommit(tx, publish).catch(publish);
+  await runAfterCommit(tx, publish);
 }
 
 /**
