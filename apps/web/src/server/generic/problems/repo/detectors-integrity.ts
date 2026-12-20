@@ -1817,8 +1817,9 @@ export async function findConflictingOrderLineDecisions(
 ): Promise<ProblemItem<"conflictingOrderLineDecisions">[]> {
   const result = await getDb(db).execute<{
     purchaseId: string;
-    expenseId: string;
+    expenseId: string | null;
     currentKind: string;
+    missingShares: number;
   }>(sql`
     WITH conflicts AS (
       SELECT DISTINCT c.kind, d.value #>> '{}' AS expense_id
@@ -1832,21 +1833,43 @@ export async function findConflictingOrderLineDecisions(
            AND cleared.channel=c.channel AND cleared.slot=c.slot AND cleared.at=c.at
            AND cleared.kind=${decisionKind.enum.none})
     )
-    SELECT p.shortcode AS "purchaseId",e.shortcode AS "expenseId", c.kind AS "currentKind"
+    SELECT p.shortcode AS "purchaseId", e.shortcode AS "expenseId", c.kind AS "currentKind", 0 AS "missingShares"
     FROM conflicts c
     JOIN "Expense" e ON e.id = CASE
       WHEN pg_input_is_valid(c.expense_id, ${"uuid"}) THEN c.expense_id::uuid
     END AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
-    ORDER BY p.shortcode, e.shortcode, c.kind
+    UNION ALL
+    -- A reviewed share can point at a provisional id even after a later
+    -- decision fixes the line. Never guess its replacement from the amount.
+    SELECT p.shortcode, NULL, ${decisionKind.enum.set}, count(*)::int
+    FROM "DecisionCurrentState" share
+    JOIN "SourceOrderObservation" o ON o.id = CASE
+      WHEN pg_input_is_valid(split_part(share.slot, ':', 4), ${"uuid"})
+      THEN split_part(share.slot, ':', 4)::uuid END
+    JOIN "Purchase" p ON p.id=o."purchaseId" AND ${notDeleted("p")}
+    WHERE share.channel=${decisionChannel.enum.assignment}
+      AND share."subjectType"='purchaseEvent'
+      AND share.slot LIKE 'record:ExpenseAttribution:review:%'
+      AND share.kind=${decisionKind.enum.set}
+      -- includes-deleted: retired expenses still identify real historical rows.
+      AND NOT EXISTS (
+        SELECT FROM "Expense" recorded WHERE recorded.id = CASE
+          WHEN pg_input_is_valid(share.value #>> '{values,expenseId}', ${"uuid"})
+          THEN (share.value #>> '{values,expenseId}')::uuid END
+      )
+    GROUP BY p.shortcode
+    ORDER BY "purchaseId", "expenseId", "currentKind"
   `);
   return result.rows.map((row) =>
     problemDetectors.conflictingOrderLineDecisions.item.parse({
       ...row,
       description:
-        row.currentKind === "set"
-          ? "The link is active despite a simultaneous clear. Check the original order."
-          : "The link is cleared despite a simultaneous assignment. Check the original order.",
+        row.missingShares > 0
+          ? "Reviewed shares reference missing Expenses. Check the original order and current allocations."
+          : row.currentKind === "set"
+            ? "The link is active despite a simultaneous clear. Check the original order."
+            : "The link is cleared despite a simultaneous assignment. Check the original order.",
     }),
   );
 }

@@ -107,7 +107,7 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
       group: "invariant",
       title: "Conflicting order line decisions",
       description:
-        "An order line was linked and cleared at the same time. Check the receipt before restoring or clearing the link.",
+        "An order line has simultaneous decisions or a reviewed share refers to a missing expense.",
       remediation: { kind: "route", to: "/work", label: "Review in Work" },
     },
     unappliedOrderCancellation: {

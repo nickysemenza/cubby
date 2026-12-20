@@ -36,6 +36,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -1561,7 +1562,7 @@ describe("accepted source financial reconciliation", () => {
     );
   });
 
-  async function itemizeLateReceipt(bankOnly: boolean) {
+  async function itemizeLateReceipt(bankOnly: boolean, newerShare = false) {
     const { party, vendor, account, run, database } = await (async () => {
       const party = await insertWithShortcode(ctx.db, "ledgerParty", {
         kind: "member",
@@ -1768,6 +1769,20 @@ describe("accepted source financial reconciliation", () => {
       },
       ctx.actor,
     );
+    if (newerShare) {
+      const naturalKey = `review:${observation.id}:1:funder:${party.id}`;
+      const slot = `record:ExpenseAttribution:${naturalKey}`;
+      await database.insert(decision).values({
+        channel: "assignment",
+        kind: "none",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+        field: slot,
+        slot,
+        subject: `purchaseEvent:purchase:${recorded.id}`,
+        at: new Date(Date.now() + 60_000),
+      });
+    }
     await keepRecordedOrderReviewPage(ctx.db);
 
     const live = await database
@@ -1779,6 +1794,18 @@ describe("accepted source financial reconciliation", () => {
           sql`${expense.deletedAt} IS NULL`,
         ),
       );
+    const result = {
+      live,
+      charge,
+      priorShares,
+      recorded,
+      observation,
+      aggregate,
+      settlement,
+      before,
+      database,
+    };
+    if (newerShare) return result;
     expect(live).toHaveLength(2);
     const principal = live.find((row) => row.lineKind === "principal");
     const tax = live.find((row) => row.lineKind === "tax");
@@ -1844,13 +1871,81 @@ describe("accepted source financial reconciliation", () => {
         }),
       );
     expect(await settlement()).toEqual(before);
-    return { live, charge, priorShares };
+    return result;
   }
 
+  it("rolls back receipt itemization when a newer share decision overrides publication", async () => {
+    const {
+      live,
+      aggregate,
+      settlement,
+      before,
+      database,
+      priorShares,
+      observation,
+    } = await itemizeLateReceipt(false, true);
+    expect(live).toEqual([
+      expect.objectContaining({
+        id: aggregate.id,
+        cost: 4000n,
+        lineBasis: "allocation",
+      }),
+    ]);
+    expect(await settlement()).toEqual(before);
+    expect(
+      await database
+        .select()
+        .from(expenseAttribution)
+        .where(eq(expenseAttribution.expenseId, aggregate.id)),
+    ).toEqual(expect.arrayContaining(priorShares));
+    expect(
+      await database
+        .select()
+        .from(decision)
+        .where(
+          sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
+        ),
+    ).toHaveLength(1);
+  });
   it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
     const { priorShares } = await itemizeLateReceipt(false);
     expect(priorShares).toHaveLength(2);
   });
+  it("keeps dangling reviewed shares visible after line assignments have been resolved", async () => {
+    const { recorded, observation } = await itemizeLateReceipt(false);
+    const db = getDb(ctx.db);
+    const read = async () =>
+      (await executeProblem(ctx.db, "conflictingOrderLineDecisions", {})).items;
+    expect(await read()).toEqual([]);
+    const originals = await db
+      .select()
+      .from(decision)
+      .where(
+        sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
+      )
+      .limit(2);
+    expect(originals).toHaveLength(2);
+    const append = async (broken: boolean, offset: number) => {
+      for (const original of originals)
+        await db.insert(decision).values({
+          ...original,
+          id: crypto.randomUUID(),
+          at: new Date(original.at.getTime() + offset),
+          value: broken
+            ? sql`jsonb_set(${JSON.stringify(original.value)}::jsonb,'{values,expenseId}',to_jsonb(gen_random_uuid()))`
+            : original.value,
+        });
+    };
+    await append(true, 1000);
+    expect(await read()).toMatchObject([
+      { purchaseId: recorded.shortcode, expenseId: null, missingShares: 2 },
+    ]);
+    await append(false, 2000);
+    expect(await read()).toEqual([]);
+    await append(true, 3000);
+    expect(await read()).toHaveLength(1);
+  });
+
   it("retains the bank booking on each receipt line without a saved vendor account", async () => {
     const { live, charge, priorShares } = await itemizeLateReceipt(true);
     expect(priorShares).toHaveLength(0);

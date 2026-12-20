@@ -140,7 +140,10 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
@@ -261,7 +264,7 @@ async function insertReconciliationDecisions(
         ? ("agent" as const)
         : ("member" as const);
   const actorId = actor.agentId ?? actor.userId;
-  await repositoryQueries(db)
+  const inserted = await repositoryQueries(db)
     .insert(decision)
     .values(
       entries.map((entry) => {
@@ -307,6 +310,37 @@ async function insertReconciliationDecisions(
           actorId,
         };
       }),
+    )
+    .returning({ id: decision.id, field: decision.field });
+  // Expense rows and their replay instructions must commit together. A later
+  // choice can win a slot even when the insert and money checks both succeed.
+  const links = inserted.filter(
+    ({ field }) =>
+      field?.startsWith("line-record:") ||
+      field?.startsWith("record:ExpenseAttribution:review:"),
+  );
+  if (!links.length) return;
+  const current = await repositoryQueries(db)
+    .select({ id: decision.id })
+    .from(decision)
+    .innerJoin(
+      decisionCurrentState,
+      and(
+        eq(decisionCurrentState.subject, decision.subject),
+        eq(decisionCurrentState.channel, decision.channel),
+        eq(decisionCurrentState.slot, decision.slot),
+        eq(decisionCurrentState.decisionId, decision.id),
+      ),
+    )
+    .where(
+      inArray(
+        decision.id,
+        links.map(({ id }) => id),
+      ),
+    );
+  if (current.length !== links.length)
+    throw new Error(
+      "A different order line or share decision is current. Review the order again.",
     );
 }
 

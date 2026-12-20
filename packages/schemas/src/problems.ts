@@ -612,8 +612,9 @@ export const rawProblemDetectors = {
     "defect",
     z.object({
       purchaseId: purchaseShortcode,
-      expenseId: expenseShortcode,
+      expenseId: expenseShortcode.nullable(),
       currentKind: z.enum(["none", "set"]),
+      missingShares: z.number().int().nonnegative(),
       description: z.string().min(1),
     }),
   ),

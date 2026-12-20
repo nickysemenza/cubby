@@ -41,12 +41,15 @@ const privateProblemEntry = (
       return {
         refs: [
           { type: "purchase", shortcode: parsed.purchaseId },
-          { type: "expense", shortcode: parsed.expenseId },
+          ...(parsed.expenseId
+            ? [{ type: "expense" as const, shortcode: parsed.expenseId }]
+            : []),
         ],
         fingerprintPayload: JSON.stringify([
           parsed.purchaseId,
           parsed.expenseId,
           parsed.currentKind,
+          parsed.missingShares,
         ]),
         reason: parsed.description,
       };

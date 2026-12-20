@@ -361,14 +361,13 @@ export const derivedProblemQueries = [
     continuation: {
       kind: "none",
       reason:
-        "Each result identifies a live Expense with conflicting order line decisions.",
+        "Results group assignment conflicts by Expense and missing share targets by Purchase.",
     },
     freshness: { kind: "live" },
     title: "Conflicting order line decisions",
     description:
-      "An order line was linked to an Expense and cleared at the same time. Review the original receipt before changing the link.",
-    emptyMessage:
-      "No current order line links have simultaneous clear decisions.",
+      "Review simultaneous order line assignments and clears, and shares that reference missing Expenses.",
+    emptyMessage: "No conflicting links or missing share targets found.",
     source: {
       kind: "derived",
       diagnostic: "conflicting-order-line-decisions",
@@ -376,7 +375,7 @@ export const derivedProblemQueries = [
       operations: [
         {
           label:
-            "Check current order line assignments against clears at the same timestamp",
+            "Check assignments against simultaneous clears and verify that reviewed share targets exist",
         },
       ],
     },
