@@ -1616,7 +1616,8 @@ async function applySourceOrderReconciliation(
     }>;
   }> = [];
   const directAttributionReplaces: Array<{
-    expenseId: string;
+    lineIndex: number;
+    expenseId: typeof expense.$inferSelect.id;
     allocations: Array<{
       role: (typeof expenseAttribution.$inferInsert)["role"];
       ledgerPartyId: (typeof expenseAttribution.$inferInsert)["ledgerPartyId"];
@@ -1651,15 +1652,12 @@ async function applySourceOrderReconciliation(
     const stableLine = binding?.stableLineId ?? String(entry.binding.lineIndex);
     const existing =
       action.kind === "attach" || action.reuse ? entry.existing : undefined;
-    if (existing) reused.add(existing.id);
+    if (existing) {
+      reused.add(existing.id);
+      lineExpenses.set(entry.binding.lineIndex, existing.id);
+      assign(`purchaseEvent:${key}`, `line-record:${stableLine}`, existing.id);
+    }
     const naturalKey = `line:${stableLine}`;
-    const expenseId = existing?.id ?? crypto.randomUUID();
-    lineExpenses.set(entry.binding.lineIndex, expenseId);
-    assign(
-      `purchaseEvent:${key}`,
-      `line-record:${stableLine}`,
-      existing?.id ?? null,
-    );
     const productId = resolvedProducts.get(entry.binding.lineIndex) ?? null;
     assign(
       `purchaseEvent:${key}`,
@@ -1698,21 +1696,10 @@ async function applySourceOrderReconciliation(
         reject("ExpenseAttribution", priorShare.id);
       if (existing) {
         directAttributionReplaces.push({
+          lineIndex: entry.binding.lineIndex,
           expenseId: existing.id,
           allocations: action.allocations,
         });
-      }
-      for (const allocation of action.allocations) {
-        const shareKey = `${reviewedAttributionPrefix(head.id)}${entry.binding.lineIndex}:${allocation.role}:${allocation.ledgerPartyId ?? "unattributed"}`;
-        assign(
-          `purchaseEvent:${scope.key}`,
-          `record:ExpenseAttribution:${shareKey}`,
-          {
-            table: "ExpenseAttribution",
-            naturalKey: shareKey,
-            values: { expenseId, ...allocation },
-          },
-        );
       }
     }
   }
@@ -1757,35 +1744,53 @@ async function applySourceOrderReconciliation(
       value: jsonSnapshot.parse(createdExpense.id),
     });
     if (createItem.allocations.length > 0) {
-      await tx.insert(expenseAttribution).values(
-        createItem.allocations.map((allocation) => ({
-          expenseId: createdExpense.id,
-          ...allocation,
-        })),
-      );
+      directAttributionReplaces.push({
+        lineIndex: createItem.lineIndex,
+        expenseId: createdExpense.id,
+        allocations: createItem.allocations,
+      });
     }
   }
-  if (createdLineRecordDecisions.length > 0) {
-    await insertReconciliationDecisions(
-      database,
-      actor,
-      createdLineRecordDecisions,
-    );
-  }
-  for (const replaceItem of directAttributionReplaces) {
-    const targetExpenseId = parseEntityId("expense", replaceItem.expenseId);
-    await tx
-      .delete(expenseAttribution)
-      .where(eq(expenseAttribution.expenseId, targetExpenseId));
-    if (replaceItem.allocations.length > 0) {
-      await tx.insert(expenseAttribution).values(
-        replaceItem.allocations.map((allocation) => ({
-          expenseId: targetExpenseId,
-          ...allocation,
-        })),
-      );
+  // Record shares only after inserts have returned their permanent Expense ids.
+  for (const {
+    expenseId,
+    lineIndex,
+    allocations,
+  } of directAttributionReplaces) {
+    if (reused.has(expenseId)) {
+      const now = new Date();
+      await tx
+        .update(expenseAttribution)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(expenseAttribution.expenseId, expenseId),
+            notDeleted(expenseAttribution),
+          ),
+        );
+    }
+    if (!allocations.length) continue;
+    const rows = allocations.map((allocation) => ({
+      expenseId,
+      ...allocation,
+    }));
+    await tx.insert(expenseAttribution).values(rows);
+    for (const values of rows) {
+      const naturalKey = `${reviewedAttributionPrefix(head.id)}${lineIndex}:${values.role}:${values.ledgerPartyId ?? "unattributed"}`;
+      createdLineRecordDecisions.push({
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${scope.key}`,
+        field: `record:ExpenseAttribution:${naturalKey}`,
+        value: { table: "ExpenseAttribution", naturalKey, values },
+      });
     }
   }
+  await insertReconciliationDecisions(
+    database,
+    actor,
+    createdLineRecordDecisions,
+  );
   if (removedExpenseIds.length > 0) {
     const removalNow = new Date();
     const parsedRemoved = removedExpenseIds.map((id) =>

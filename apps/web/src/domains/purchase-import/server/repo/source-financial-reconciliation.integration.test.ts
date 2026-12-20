@@ -23,7 +23,9 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   email,
   expense,
+  expenseAttribution,
   financialAccount,
+  financialTransaction,
   financialTransactionAllocation,
   importSourceClaim,
   importSourceOrder,
@@ -33,6 +35,7 @@ import {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -1558,7 +1561,7 @@ describe("accepted source financial reconciliation", () => {
     );
   });
 
-  it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
+  async function itemizeLateReceipt(bankOnly: boolean) {
     const { party, vendor, account, run, database } = await (async () => {
       const party = await insertWithShortcode(ctx.db, "ledgerParty", {
         kind: "member",
@@ -1593,7 +1596,7 @@ describe("accepted source financial reconciliation", () => {
 
     const recorded = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
-      vendorAccountId: account.id,
+      vendorAccountId: bankOnly ? null : account.id,
       orderId: "SYN-BALANCED-TAX-1",
       purchaserOverrideId: party.id,
       date: "2026-09-02",
@@ -1609,20 +1612,21 @@ describe("accepted source financial reconciliation", () => {
       projectId: project.id,
       spendingCategoryId: category.id,
     });
-    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
-      {
-        expenseId: aggregate.id,
-        role: "beneficiary",
-        ledgerPartyId: party.id,
-        weight: 1,
-      },
-      {
-        expenseId: aggregate.id,
-        role: "funder",
-        ledgerPartyId: party.id,
-        weight: 1,
-      },
-    ]);
+    if (!bankOnly)
+      await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+        {
+          expenseId: aggregate.id,
+          role: "beneficiary",
+          ledgerPartyId: party.id,
+          weight: 1,
+        },
+        {
+          expenseId: aggregate.id,
+          role: "funder",
+          ledgerPartyId: party.id,
+          weight: 1,
+        },
+      ]);
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Synthetic balanced card",
       identity: { kind: "credit_card", network: "visa" },
@@ -1643,6 +1647,32 @@ describe("accepted source financial reconciliation", () => {
       },
     ]);
 
+    if (bankOnly)
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "expense",
+        { bookingTransactionCode: charge.shortcode },
+        eq(expense.id, aggregate.id),
+        ctx.actor,
+      );
+    const settlement = () =>
+      database
+        .select()
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          financialTransaction,
+          eq(
+            financialTransactionAllocation.transactionId,
+            financialTransaction.id,
+          ),
+        )
+        .where(eq(financialTransactionAllocation.purchaseId, recorded.id));
+    const before = await settlement();
+    expect(before).toHaveLength(1);
+    const priorShares = await database
+      .select()
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.expenseId, aggregate.id));
     // Email received AFTER purchase.createdAt (late receipt).
     const checksum = "d".repeat(64);
     const mail = await retainedMailFixture(ctx.db, {
@@ -1764,6 +1794,70 @@ describe("accepted source financial reconciliation", () => {
       projectId: null,
       spendingCategoryId: null,
     });
+    // A competing "none" at the same timestamp can win the decision-id tie.
+    const assignments = await database
+      .select({ kind: decision.kind, value: decision.value })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          inArray(decision.field, ["line-record:0", "line-record:line-1"]),
+        ),
+      );
+    expect(assignments).toHaveLength(2);
+    expect(assignments).toEqual(
+      expect.arrayContaining(
+        live.map((row) => ({ kind: "set", value: row.id })),
+      ),
+    );
+    const recordedShares = await database
+      .select({ id: sql<string>`${decision.value}->'values'->>'expenseId'` })
+      .from(decision)
+      .where(
+        sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
+      );
+    const shares = await database
+      .select()
+      .from(expenseAttribution)
+      .where(
+        inArray(
+          expenseAttribution.expenseId,
+          live.map((row) => row.id),
+        ),
+      );
+    expect(recordedShares).toHaveLength(4);
+    expect.soft(recordedShares.map((s) => s.id).sort()).toEqual(
+      shares
+        .filter((s) => !s.deletedAt)
+        .map((s) => s.expenseId)
+        .sort(),
+    );
+    for (const prior of priorShares)
+      expect.soft(shares).toContainEqual(
+        expect.objectContaining({
+          id: prior.id,
+          expenseId: prior.expenseId,
+          ledgerPartyId: prior.ledgerPartyId,
+          role: prior.role,
+          weight: prior.weight,
+          deletedAt: expect.any(Date),
+        }),
+      );
+    expect(await settlement()).toEqual(before);
+    return { live, charge, priorShares };
+  }
+
+  it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
+    const { priorShares } = await itemizeLateReceipt(false);
+    expect(priorShares).toHaveLength(2);
+  });
+  it("retains the bank booking on each receipt line without a saved vendor account", async () => {
+    const { live, charge, priorShares } = await itemizeLateReceipt(true);
+    expect(priorShares).toHaveLength(0);
+    expect(live.map((row) => row.bookingTransactionCode)).toEqual([
+      charge.shortcode,
+      charge.shortcode,
+    ]);
   });
 
   it("commits a zero-delta source-order reconciliation atomically over member MCP without prior preview", async () => {
