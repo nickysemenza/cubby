@@ -265,6 +265,305 @@ describe("machinery retention", () => {
     expect(options.model).toEqual(["gpt-synthetic", "gpt-synthetic-fresh"]);
   });
 
+  it("preserves usage metrics and live job grouping across partial retention batches", async () => {
+    const db = getDb(ctx.db);
+    const endDay = "2026-12-05";
+    const day = "2026-10-15";
+    const key = {
+      feature: "field-suggestion",
+      provider: "openai",
+      model: "gpt-synthetic",
+      operation: "generate",
+      transport: "gateway" as const,
+    };
+    const [untouched] = await db
+      .insert(aiUsageDailyRollup)
+      .values([
+        {
+          ...key,
+          day: "2026-10-01",
+          jobKind: "describe_image",
+          cacheStatus: "hit",
+          applicationCacheStatus: "none",
+          inputTokens: 400,
+          standardCost: 1.5,
+          chargedCost: 0.5,
+          savings: 1,
+          comparedCalls: 2,
+          callCount: 2,
+          billingReasons: ["discount"],
+        },
+        {
+          ...key,
+          day,
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 20_000,
+          cacheWriteTokens: 10_000,
+          standardCost: 1,
+          chargedCost: 0.5,
+          standardUnpricedCount: 1,
+          savings: 0.5,
+          comparedCalls: 1,
+          callCount: 2,
+          failedWithoutUsageCount: 1,
+          billingReasons: ["plan"],
+          splitInput: 0.25,
+          splitCacheWrite: 0.125,
+          splitCacheRead: 0.0625,
+          splitOutput: 0.5,
+          unsplitCost: 0.0625,
+          savedPlan: 0.5,
+          durationMs: 100,
+        },
+      ])
+      .returning();
+
+    const estimate = { source: "estimate" } as const;
+    const rated = {
+      ...estimate,
+      pricingSnapshot: {
+        provider: key.provider,
+        model: key.model,
+        capturedAt: "2026-10-15T00:00:00Z",
+        rates: { input: 2, output: 8, cache_read: 0.5, cache_write: 4 },
+      },
+    };
+    const calls: Partial<typeof aiUsage.$inferInsert>[] = [
+      {
+        inputTokens: 1_000_000,
+        outputTokens: 500_000,
+        cacheReadTokens: 500_000,
+        cacheWriteTokens: 250_000,
+        standardCost: 7.25,
+        chargedCost: 0,
+        costEvidence: {
+          billingReason: "plan",
+          standard: rated,
+          charged: estimate,
+        },
+        durationMs: 400,
+      },
+      {
+        standardCost: 4,
+        chargedCost: 0,
+        costEvidence: {
+          billingReason: "cache",
+          standard: rated,
+          charged: estimate,
+          avoidedUsage: {
+            inputTokens: 500_000,
+            outputTokens: 250_000,
+            cacheReadTokens: 1_000_000,
+            cacheWriteTokens: 125_000,
+          },
+        },
+        durationMs: 20,
+      },
+      {
+        inputTokens: 100,
+        outputTokens: 50,
+        standardCost: 1.5,
+        chargedCost: 0.25,
+        costEvidence: {
+          billingReason: "subscriber_credit",
+          standard: estimate,
+          charged: estimate,
+        },
+        durationMs: 120,
+      },
+      {
+        inputTokens: 200,
+        outputTokens: 100,
+        standardCost: 1,
+        chargedCost: 0.75,
+        costEvidence: {
+          billingReason: "discount",
+          standard: estimate,
+          charged: estimate,
+        },
+        durationMs: 80,
+      },
+      {
+        inputTokens: 50,
+        outputTokens: 25,
+        standardCost: 0.5,
+        costEvidence: {
+          billingReason: "unknown",
+          standard: estimate,
+          charged: null,
+        },
+        durationMs: 60,
+      },
+      {
+        inputTokens: 40,
+        outputTokens: 20,
+        chargedCost: 0.25,
+        costEvidence: {
+          billingReason: "standard",
+          standard: null,
+          charged: estimate,
+        },
+        durationMs: 45,
+      },
+      { status: "failed", durationMs: 30 },
+      { status: "failed", inputTokens: 10, durationMs: 25 },
+      {
+        jobKind: "describe_image",
+        cacheStatus: "hit",
+        applicationCacheStatus: "miss",
+        inputTokens: 500,
+        outputTokens: 250,
+        standardCost: 0.25,
+        chargedCost: 0.125,
+        durationMs: 90,
+      },
+      {
+        jobKind: "describe_image",
+        jobId: "fresh",
+        cacheStatus: "miss",
+        applicationCacheStatus: "hit",
+        inputTokens: 300,
+        outputTokens: 50,
+        standardCost: 0.5,
+        chargedCost: 0.5,
+        durationMs: 120,
+        createdAt: new Date("2026-12-03T19:00:00.000Z"),
+      },
+    ];
+    await db.insert(aiUsage).values(
+      calls.map((call, index) => ({
+        ...call,
+        ...key,
+        durationMs: call.durationMs ?? 0,
+        jobId: call.jobId ?? `old-${index}`,
+        createdAt: call.createdAt ?? new Date(`${day}T19:00:00.000Z`),
+      })),
+    );
+    const summarize = () => summarizeAiUsage(ctx.db, 90, "by_feature", endDay);
+    const before = await summarize();
+    expect(
+      before.find((row) => row.day === day && row.jobKind === null),
+    ).toMatchObject({
+      jobId: null,
+      cacheStatus: null,
+      applicationCacheStatus: null,
+      inputTokens: 1_100_400,
+      outputTokens: 550_195,
+      cacheReadTokens: 520_000,
+      cacheWriteTokens: 260_000,
+      standardCost: 15.25,
+      chargedCost: 1.75,
+      standardUnpricedCount: 3,
+      chargedUnpricedCount: 2,
+      savings: 13.25,
+      comparedCalls: 5,
+      count: 10,
+      failedWithoutUsageCount: 2,
+      billingReasons: [
+        "standard",
+        "plan",
+        "subscriber_credit",
+        "cache",
+        "discount",
+        "unknown",
+      ],
+      standardCostSplit: {
+        input: 3.25,
+        cacheWrite: 1.625,
+        cacheRead: 0.8125,
+        output: 6.5,
+        unsplitCost: 3.0625,
+        unsplitCount: 5,
+      },
+      savingsByReason: {
+        plan: 7.75,
+        subscriberCredit: 1.25,
+        cache: 4,
+        discount: 0.25,
+      },
+      durationMs: 880,
+    });
+    expect(
+      before.find((row) => row.day === day && row.jobKind === "describe_image"),
+    ).toMatchObject({
+      count: 1,
+      cacheStatus: "hit",
+      applicationCacheStatus: "miss",
+    });
+    expect(await summarizeAiUsage(ctx.db, 90, "by_job", endDay)).toHaveLength(
+      10,
+    );
+
+    for (const affected of [2, 2, 2, 2, 1]) {
+      expect(await rollupOldAiUsage(ctx.db, { now, batchSize: 2 })).toEqual({
+        affected,
+        more: affected === 2,
+      });
+    }
+
+    expect(await summarize()).toEqual(before);
+    expect(await summarizeAiUsage(ctx.db, 90, "by_job", endDay)).toMatchObject([
+      {
+        jobId: "fresh",
+        cacheStatus: "miss",
+        applicationCacheStatus: "hit",
+        count: 1,
+      },
+    ]);
+    const rollups = await db.select().from(aiUsageDailyRollup);
+    expect(rollups).toHaveLength(3);
+    expect(rollups.find((row) => row.day === "2026-10-01")).toEqual(untouched);
+    expect(
+      rollups.find((row) => row.day === day && row.jobKind === ""),
+    ).toMatchObject({
+      cacheStatus: "",
+      applicationCacheStatus: "",
+      callCount: 10,
+    });
+  });
+
+  it("adds each row once when concurrent retention batches share a rollup key", async () => {
+    const db = getDb(ctx.db);
+    const reasons = ["plan", "cache", "discount", "subscriber_credit"] as const;
+    await db.insert(aiUsage).values(
+      reasons.map((billingReason, index) => ({
+        feature: "concurrent-rollup",
+        provider: "openai",
+        model: "gpt-synthetic",
+        operation: "generate",
+        transport: "gateway" as const,
+        inputTokens: 10 * (index + 1),
+        standardCost: 0.5,
+        chargedCost: 0.25,
+        costEvidence: { billingReason, standard: null, charged: null },
+        durationMs: 100,
+        createdAt: new Date("2026-10-16T19:00:00.000Z"),
+      })),
+    );
+
+    const roll = () => rollupOldAiUsage(ctx.db, { now, batchSize: 2 });
+    const batches = await Promise.all([roll(), roll()]);
+    expect(batches.map(({ affected }) => affected)).toEqual([2, 2]);
+    expect(await db.select({ id: aiUsage.id }).from(aiUsage)).toHaveLength(0);
+    expect(await db.select().from(aiUsageDailyRollup)).toMatchObject([
+      {
+        inputTokens: 100,
+        standardCost: 2,
+        chargedCost: 1,
+        savings: 1,
+        comparedCalls: 4,
+        callCount: 4,
+        durationMs: 400,
+        billingReasons: [...reasons].sort(),
+        savedPlan: 0.25,
+        savedSubscriberCredit: 0.25,
+        savedCache: 0.25,
+        savedDiscount: 0.25,
+      },
+    ]);
+  });
+
   it("strips input from completed mail_discovery and failed ai_refresh Runs while keeping failed mail_discovery, mail_import, and active successors", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();

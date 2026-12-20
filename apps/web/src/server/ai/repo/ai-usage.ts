@@ -1,7 +1,6 @@
 import {
   type AiUsageRecentFilters,
   type AiUsageRecentInput,
-  aiUsageStatus,
 } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
@@ -9,10 +8,7 @@ import {
   imageProcessingJobKind,
 } from "@cubby/schemas/image-processing";
 import { photoRunProcessor } from "@cubby/schemas/photo-run-input";
-import {
-  type AiCostEvidence,
-  aiCostEvidenceSchema,
-} from "@cubby/schemas/values/ai/pricing";
+import { type AiCostEvidence } from "@cubby/schemas/values/ai/pricing";
 import {
   type AnyColumn,
   type SQL,
@@ -37,17 +33,24 @@ import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDayRangeConditions,
-  householdDaySql,
   uuidArrayParam,
 } from "~/server/db/helpers/query";
 import { aiUsage, aiUsageDailyRollup } from "~/server/db/schema";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
+import {
+  AI_USAGE_BILLING_REASONS,
+  aiUsageRaw as u,
+  aiUsageRawDay,
+  aiUsageRawMetricsSql,
+  failedWithoutUsageSql,
+} from "./ai-usage-aggregation";
+
 /**
  * A failed call that reported no tokens had nothing to price: it is counted
  * separately rather than as an unpriced call.
  */
-const failedWithoutUsage = sql`(${aiUsage.status} = ${aiUsageStatus.enum.failed} and ${aiUsage.inputTokens} is null and ${aiUsage.outputTokens} is null and ${aiUsage.cacheReadTokens} is null and ${aiUsage.cacheWriteTokens} is null)`;
+const failedWithoutUsage = failedWithoutUsageSql(aiUsage);
 
 /**
  * What a charge-only reader needs. A list of Runs sums thousands of calls per
@@ -188,8 +191,6 @@ export async function listRecentAiUsage(
   return rows;
 }
 
-const BILLING_REASONS = aiCostEvidenceSchema.shape.billingReason.options;
-
 const summaryRow = z.object({
   day: z.string(),
   feature: z.string(),
@@ -227,10 +228,6 @@ const summaryRow = z.object({
   durationMs: z.coerce.number(),
 });
 
-const usageRates = sql`${aiUsage.costEvidence}#>'{standard,pricingSnapshot,rates}'`;
-const usageAvoided = sql`${aiUsage.costEvidence}->'avoidedUsage'`;
-const usageReason = sql`${aiUsage.costEvidence}->>'billingReason'`;
-
 /**
  * Usage per household day and call shape. Group keys stay scalars. Rate and
  * avoided JSON is read inside each aggregate, not carried through a CTE, so
@@ -247,60 +244,32 @@ export async function summarizeAiUsage(
     ? householdDateTime(sinceDay)
     : new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   const [, liveEnd] = householdDayRangeConditions(
-    aiUsage.createdAt,
+    u.createdAt,
     undefined,
     endDay,
   );
   // One row per job multiplies a long window's rows by its job count.
   const byJob = groupBy === "by_job";
-  const day = householdDaySql(aiUsage.createdAt);
-  const jobId = byJob ? aiUsage.jobId : sql`NULL::text`;
+  const day = aiUsageRawDay;
+  const jobId = byJob ? u.jobId : sql`NULL::text`;
   const liveSelect = sql`
     SELECT
       to_char(${day}, 'YYYY-MM-DD') AS "day",
-      ${aiUsage.feature} AS "feature",
-      ${aiUsage.provider} AS "provider",
-      ${aiUsage.model} AS "model",
-      ${aiUsage.operation} AS "operation",
-      ${aiUsage.jobKind} AS "jobKind",
+      ${u.feature} AS "feature",
+      ${u.provider} AS "provider",
+      ${u.model} AS "model",
+      ${u.operation} AS "operation",
+      ${u.jobKind} AS "jobKind",
       ${jobId} AS "jobId",
-      ${aiUsage.cacheStatus} AS "cacheStatus",
-      ${aiUsage.applicationCacheStatus} AS "applicationCacheStatus",
-      ${aiUsage.transport} AS "transport",
-      coalesce(sum(${aiUsage.inputTokens}), 0)::bigint AS "inputTokens",
-      coalesce(sum(${aiUsage.outputTokens}), 0)::bigint AS "outputTokens",
-      coalesce(sum(${aiUsage.cacheReadTokens}), 0)::bigint AS "cacheReadTokens",
-      coalesce(sum(${aiUsage.cacheWriteTokens}), 0)::bigint AS "cacheWriteTokens",
-      coalesce(sum(${aiUsage.standardCost}), 0)::float8 AS "standardCost",
-      coalesce(sum(${aiUsage.chargedCost}), 0)::float8 AS "chargedCost",
-      count(*) FILTER (WHERE ${aiUsage.standardCost} IS NULL AND NOT ${failedWithoutUsage}) AS "standardUnpricedCount",
-      count(*) FILTER (WHERE ${aiUsage.chargedCost} IS NULL AND NOT ${failedWithoutUsage}) AS "chargedUnpricedCount",
-      coalesce(sum(${aiUsage.standardCost} - ${aiUsage.chargedCost}) FILTER (WHERE ${aiUsage.standardCost} IS NOT NULL AND ${aiUsage.chargedCost} IS NOT NULL), 0)::float8 AS "savings",
-      count(*) FILTER (WHERE ${aiUsage.standardCost} IS NOT NULL AND ${aiUsage.chargedCost} IS NOT NULL) AS "comparedCalls",
-      count(*) AS "count",
-      count(*) FILTER (WHERE ${failedWithoutUsage}) AS "failedWithoutUsageCount",
-      ARRAY[${sql.join(
-        BILLING_REASONS.map(
-          (reason) => sql`bool_or(${usageReason} = ${reason})`,
-        ),
-        sql`, `,
-      )}] AS "reasons",
-      ${splitClass(aiUsage.inputTokens, "inputTokens", "input")} AS "splitInput",
-      ${splitClass(aiUsage.cacheWriteTokens, "cacheWriteTokens", "cache_write")} AS "splitCacheWrite",
-      ${splitClass(aiUsage.cacheReadTokens, "cacheReadTokens", "cache_read")} AS "splitCacheRead",
-      ${splitClass(aiUsage.outputTokens, "outputTokens", "output")} AS "splitOutput",
-      coalesce(sum(${aiUsage.standardCost}) FILTER (WHERE ${usageRates} IS NULL), 0)::float8 AS "unsplitCost",
-      count(*) FILTER (WHERE ${usageRates} IS NULL AND NOT ${failedWithoutUsage}) AS "unsplitCount",
-      ${savedFor("plan")} AS "savedPlan",
-      ${savedFor("subscriber_credit")} AS "savedSubscriberCredit",
-      ${savedFor("cache")} AS "savedCache",
-      ${savedFor("discount")} AS "savedDiscount",
-      coalesce(sum(${aiUsage.durationMs}), 0)::bigint AS "durationMs"
-    FROM ${aiUsage}
-    WHERE ${aiUsage.createdAt} >= ${since}${liveEnd ? sql` AND ${liveEnd}` : sql``}
-    GROUP BY ${day}, ${aiUsage.feature}, ${aiUsage.provider}, ${aiUsage.model},
-      ${aiUsage.operation}, ${aiUsage.jobKind}, ${jobId}, ${aiUsage.cacheStatus},
-      ${aiUsage.applicationCacheStatus}, ${aiUsage.transport}
+      ${u.cacheStatus} AS "cacheStatus",
+      ${u.applicationCacheStatus} AS "applicationCacheStatus",
+      ${u.transport} AS "transport",
+      ${aiUsageRawMetricsSql("live")}
+    FROM ${aiUsage} u
+    WHERE ${u.createdAt} >= ${since}${liveEnd ? sql` AND ${liveEnd}` : sql``}
+    GROUP BY ${day}, ${u.feature}, ${u.provider}, ${u.model},
+      ${u.operation}, ${u.jobKind}, ${jobId}, ${u.cacheStatus},
+      ${u.applicationCacheStatus}, ${u.transport}
   `;
   const result = await getDb(db).execute<z.input<typeof summaryRow>>(
     byJob
@@ -333,7 +302,7 @@ export async function summarizeAiUsage(
             ${aiUsageDailyRollup.callCount}::bigint AS "count",
             ${aiUsageDailyRollup.failedWithoutUsageCount}::bigint AS "failedWithoutUsageCount",
             ARRAY[${sql.join(
-              BILLING_REASONS.map(
+              AI_USAGE_BILLING_REASONS.map(
                 (reason) =>
                   sql`${aiUsageDailyRollup.billingReasons} ? ${reason}`,
               ),
@@ -370,7 +339,7 @@ export async function summarizeAiUsage(
           sum("count")::bigint AS "count",
           sum("failedWithoutUsageCount")::bigint AS "failedWithoutUsageCount",
           ARRAY[${sql.join(
-            BILLING_REASONS.map(
+            AI_USAGE_BILLING_REASONS.map(
               (_, index) => sql`bool_or("reasons"[${index + 1}])`,
             ),
             sql`, `,
@@ -411,7 +380,9 @@ export async function summarizeAiUsage(
         ...row
       }) => ({
         ...row,
-        billingReasons: BILLING_REASONS.filter((_, index) => reasons[index]),
+        billingReasons: AI_USAGE_BILLING_REASONS.filter(
+          (_, index) => reasons[index],
+        ),
         standardCostSplit: {
           input: splitInput,
           cacheWrite: splitCacheWrite,
@@ -429,18 +400,6 @@ export async function summarizeAiUsage(
       }),
     );
 }
-
-/** One token class's standard cost from each row's own rate snapshot. */
-function splitClass(
-  column: AnyColumn,
-  avoidedKey: string,
-  rate: "input" | "cache_write" | "cache_read" | "output",
-) {
-  return sql`coalesce(sum(coalesce(CASE WHEN ${usageAvoided} IS NOT NULL THEN (${usageAvoided}->>${avoidedKey})::numeric ELSE ${column} END, 0) * coalesce((${usageRates}->>${rate})::numeric, 0) / 1000000) FILTER (WHERE ${usageRates} IS NOT NULL), 0)::float8`;
-}
-
-const savedFor = (reason: AiCostEvidence["billingReason"]) =>
-  sql`coalesce(sum(${aiUsage.standardCost} - ${aiUsage.chargedCost}) FILTER (WHERE ${aiUsage.standardCost} IS NOT NULL AND ${aiUsage.chargedCost} IS NOT NULL AND ${usageReason} = ${reason}), 0)::float8`;
 
 const runUsageCursor = jsonCursor(
   z.object({ createdAt: z.iso.datetime(), id: z.uuid() }),
