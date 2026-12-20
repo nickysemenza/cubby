@@ -28,6 +28,7 @@ import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
 import {
   and,
   asc,
+  count,
   eq,
   getTableColumns,
   inArray,
@@ -41,6 +42,7 @@ import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/st
 import { categoryMappingSql } from "~/domains/product-category/server/repo/category-connections";
 import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
 import { assertProductCategoryChange } from "~/domains/product/server/repo/classification";
+import { assertAssignableSpendingCategory } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import {
   productCategoryRepositoryReadSchema,
@@ -504,18 +506,25 @@ const assertAffectedProductsRemainAdmissible = async (
   });
 };
 
+type CreateProductCategoryInput = Omit<
+  ProductCategoryCreateInput,
+  "groupOnly"
+> & {
+  groupOnly?: boolean;
+};
+
 export const createProductCategory = defineMutationWriter({
   entity: "productCategory",
   read: async (
     receipt: MutationReceipt<"productCategory">,
     db: Database,
-    _data: ProductCategoryCreateInput,
+    _data: CreateProductCategoryInput,
     _actor: ActorContext,
   ) => readMutationById(crud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
-    data: ProductCategoryCreateInput,
+    data: CreateProductCategoryInput,
     actor: ActorContext,
   ) => {
     const id = await withTransaction(db, async (tx) => {
@@ -526,6 +535,7 @@ export const createProductCategory = defineMutationWriter({
       const spendingCategoryId = data.spendingCategoryId
         ? await resolveOrThrow(tx, "spendingCategory", data.spendingCategoryId)
         : null;
+      await assertAssignableSpendingCategory(tx, spendingCategoryId);
       if (
         (data.spendingCategoryMode === "mapped") !==
         (spendingCategoryId !== null)
@@ -542,6 +552,7 @@ export const createProductCategory = defineMutationWriter({
         feature: data.feature,
         stockTracked: data.stockTracked,
         commodity: data.commodity,
+        groupOnly: data.groupOnly ?? false,
         spendingCategoryMode: data.spendingCategoryMode,
         spendingCategoryId,
       });
@@ -616,6 +627,20 @@ export const updateProductCategory = defineMutationWriter({
                 "spendingCategory",
                 data.spendingCategoryId,
               );
+      await assertAssignableSpendingCategory(tx, spendingCategoryId);
+      if (data.groupOnly === true) {
+        const [directProducts] = await unwrapDb(tx)
+          .select({ total: count() })
+          .from(product)
+          .where(and(eq(product.categoryId, id), notDeleted(product)));
+        const directCount = Number(directProducts?.total ?? 0);
+        if (directCount > 0) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            `Cannot mark item category ${before.name} (${before.shortcode}) as group-only while ${directCount} product${directCount === 1 ? "" : "s"} ${directCount === 1 ? "is" : "are"} assigned directly to it. Reassign them to child categories first.`,
+          );
+        }
+      }
       const spendingCategoryMode =
         data.spendingCategoryMode ?? before.spendingCategoryMode;
       if (
@@ -653,6 +678,7 @@ export const updateProductCategory = defineMutationWriter({
         feature: data.feature,
         stockTracked: data.stockTracked,
         commodity: data.commodity,
+        groupOnly: data.groupOnly,
       };
       const values = buildPartialUpdateValues(patch);
       if (Object.keys(values).length === 0) return;
@@ -688,6 +714,8 @@ export const refuseBoundCategories = async (
 import { effectiveFeature } from "./category-feature-read";
 
 export {
+  assertAssignableProductCategories,
+  assertAssignableProductCategory,
   getCategoryFeature,
   getCategoryFeaturesByShortcode,
   resolveProductCategory,
@@ -701,6 +729,7 @@ export async function listProductCategoryTreeOptions(db: Database) {
       name: productCategory.name,
       aliases: productCategory.aliases,
       description: productCategory.description,
+      groupOnly: productCategory.groupOnly,
       effectiveFeature,
     })
     .from(productCategory)
@@ -721,6 +750,7 @@ export async function listProductCategoryTreeOptions(db: Database) {
       })),
       aliases: row.aliases,
       description: row.description,
+      groupOnly: row.groupOnly,
       ancestorIds: path
         .slice(0, -1)
         .map(({ id }) => parseShortcodeFor("productCategory", id)),

@@ -28,6 +28,7 @@ import {
 } from "@cubby/schemas/values/shortcode";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { assertAssignableSpendingCategoryShortcode } from "~/domains/spending-category/server/repo/assignable";
 import {
   financeClusterKey,
   matchFinanceStandingRule,
@@ -214,6 +215,18 @@ async function insertRule(
   );
 }
 
+async function assertValidOutcomeReferences(
+  db: Database,
+  outcome: StandingRuleDraft["outcome"],
+): Promise<void> {
+  if (outcome.domain === "finance" && outcome.spendingCategoryId) {
+    await assertAssignableSpendingCategoryShortcode(
+      db,
+      outcome.spendingCategoryId,
+    );
+  }
+}
+
 /** Create a rule; members' rules default to `active`. */
 export async function createStandingRule(
   db: Database,
@@ -223,6 +236,7 @@ export async function createStandingRule(
 ): Promise<StandingRuleRecord> {
   const parsed = standingRuleCreateInputSchema.parse(input);
   const domain = assertDomainsAgree(parsed);
+  await assertValidOutcomeReferences(db, parsed.outcome);
   const row = await insertRule(db, {
     domain,
     status: parsed.status,
@@ -253,6 +267,7 @@ export async function updateStandingRule(
       "CONSTRAINT_VIOLATION",
       "A standing rule cannot change domain; create a new rule instead.",
     );
+  await assertValidOutcomeReferences(db, outcome);
   const [row] = await repositoryQueries(db)
     .update(standingRule)
     .set({
@@ -352,6 +367,7 @@ export async function saveMemberStandingRule(
   const match = standingRuleMatchSchema.parse(input.match);
   const outcome = standingRuleOutcomeSchema.parse(input.outcome);
   const domain = assertDomainsAgree({ match, outcome });
+  await assertValidOutcomeReferences(db, outcome);
   const existing = await findLiveRuleByMatch(db, domain, match);
   if (!existing)
     return createStandingRule(

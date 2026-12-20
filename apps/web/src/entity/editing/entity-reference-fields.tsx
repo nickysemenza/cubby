@@ -23,6 +23,7 @@ export function SingularReferencePickerField({
   description,
   scope,
   assignment,
+  allowGroupOnly,
 }: {
   field: PrimitiveFieldModel;
   form: UseFormReturn<FieldValues>;
@@ -30,6 +31,7 @@ export function SingularReferencePickerField({
   description?: ReactNode;
   scope: EntitySearchScope | null | undefined;
   assignment: FieldAssignmentPolicy | undefined;
+  allowGroupOnly?: boolean;
 }) {
   return (
     <PickerField
@@ -40,9 +42,14 @@ export function SingularReferencePickerField({
       label={field.label}
       clearable={field.nullable}
       description={description}
-      SearchProvider={(
-        assignment?.searchProviderFor ?? requireReferenceEntitySearch
-      )(referenceEntity)}
+      SearchProvider={
+        assignment?.searchProviderFor
+          ? assignment.searchProviderFor(referenceEntity)
+          : requireReferenceEntitySearch(
+              referenceEntity,
+              allowGroupOnly ? { allowGroupOnly: true } : undefined,
+            )
+      }
       scope={scope}
       suggestField={suggestFieldFor(Boolean(field.control?.suggest), field.key)}
     />

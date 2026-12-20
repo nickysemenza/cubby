@@ -11,6 +11,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { purchaseReceivingPendingSql } from "~/domains/inventory/server/repo/stock-tracking";
+import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
+import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import {
@@ -23,6 +25,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { findReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import {
@@ -571,5 +574,274 @@ describe("spending category stock tracking", () => {
       data: { stockTracked: null },
     });
     expect(fieldValueOf((await get()).fields.stockTracked)).toBe(false);
+  });
+});
+
+describe("spending category groupOnly", () => {
+  const ctx = withTestDb();
+  const context = () =>
+    entityKernelContextSchema.parse({
+      ...createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+      actorContext: ctx.actor,
+    });
+  const run = (input: unknown) =>
+    executeEntity(context(), entityCommandSchema.parse(input));
+  const createdId = z.object({ item: z.object({ id: z.string() }) });
+
+  it("allows child categories under a groupOnly parent while blocking direct assignments", async () => {
+    const groupRes = await run({
+      action: "create",
+      entity: "spendingCategory",
+      data: {
+        name: `Group Parent ${crypto.randomUUID()}`,
+        groupOnly: true,
+      },
+    });
+    const groupCode = parseShortcodeFor(
+      "spendingCategory",
+      createdId.parse(groupRes).item.id,
+    );
+
+    const childRes = await run({
+      action: "create",
+      entity: "spendingCategory",
+      data: {
+        name: `Assignable Leaf ${crypto.randomUUID()}`,
+        parentId: groupCode,
+      },
+    });
+    const childCode = parseShortcodeFor(
+      "spendingCategory",
+      createdId.parse(childRes).item.id,
+    );
+
+    // Vendor create & update refuse groupOnly target.
+    await expect(
+      run({
+        action: "create",
+        entity: "vendor",
+        data: {
+          name: `Blocked Vendor ${crypto.randomUUID()}`,
+          spendingProfile: "single_category",
+          defaultSpendingCategoryId: groupCode,
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    const shopRes = await run({
+      action: "create",
+      entity: "vendor",
+      data: {
+        name: `Leaf Vendor ${crypto.randomUUID()}`,
+        spendingProfile: "single_category",
+        defaultSpendingCategoryId: childCode,
+      },
+    });
+    const shopCode = parseShortcodeFor(
+      "vendor",
+      createdId.parse(shopRes).item.id,
+    );
+
+    await expect(
+      updateVendor(
+        ctx.db,
+        shopCode,
+        { defaultSpendingCategoryId: groupCode },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Purchase create & update refuse groupOnly target.
+    await expect(
+      run({
+        action: "create",
+        entity: "purchase",
+        data: {
+          vendorId: shopCode,
+          date: "2026-09-05",
+          spendingCategoryId: groupCode,
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    const orderRes = await run({
+      action: "create",
+      entity: "purchase",
+      data: {
+        vendorId: shopCode,
+        date: "2026-09-05",
+        spendingCategoryId: childCode,
+      },
+    });
+    const orderCode = createdId.parse(orderRes).item.id;
+
+    await expect(
+      run({
+        action: "update",
+        entity: "purchase",
+        id: orderCode,
+        data: { spendingCategoryId: groupCode },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Expense create & update refuse groupOnly target.
+    await expect(
+      run({
+        action: "create",
+        entity: "expense",
+        data: {
+          name: "Blocked line",
+          lineKind: "principal",
+          cost: 12,
+          costType: "materials",
+          trade: "other",
+          date: "2026-09-05",
+          spendingCategoryId: groupCode,
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    const lineRes = await run({
+      action: "create",
+      entity: "expense",
+      data: {
+        name: "Leaf line",
+        lineKind: "principal",
+        cost: 12,
+        costType: "materials",
+        trade: "other",
+        date: "2026-09-05",
+        spendingCategoryId: childCode,
+      },
+    });
+    const lineCode = createdId.parse(lineRes).item.id;
+
+    await expect(
+      run({
+        action: "update",
+        entity: "expense",
+        id: lineCode,
+        data: { spendingCategoryId: groupCode },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // ProductCategory mapping refuses groupOnly target.
+    await expect(
+      run({
+        action: "create",
+        entity: "productCategory",
+        data: {
+          name: `Blocked Item Cat ${crypto.randomUUID()}`,
+          spendingCategoryMode: "mapped",
+          spendingCategoryId: groupCode,
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Standing rule finance outcome refuses groupOnly target.
+    await expect(
+      createStandingRule(
+        ctx.db,
+        {
+          label: "Blocked group rule",
+          priority: 100,
+          status: "active",
+          match: {
+            domain: "finance",
+            field: "merchant",
+            patternKind: "exact",
+            pattern: "synthetic merchant",
+          },
+          outcome: {
+            domain: "finance",
+            kind: "purchase",
+            spendingCategoryId: groupCode,
+          },
+        },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Classification review preview refuses groupOnly targets.
+    await expect(
+      previewSpendingClassificationReview(ctx.db, {
+        action: "vendor",
+        vendorId: parseShortcodeFor("vendor", shopCode),
+        spendingProfile: "single_category",
+        defaultSpendingCategoryId: groupCode,
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    await expect(
+      previewSpendingClassificationReview(ctx.db, {
+        action: "expenses",
+        expenseIds: [parseShortcodeFor("expense", lineCode)],
+        spendingCategoryId: groupCode,
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Toggling groupOnly on child is blocked while direct assignments exist.
+    await expect(
+      run({
+        action: "update",
+        entity: "spendingCategory",
+        id: childCode,
+        data: { groupOnly: true },
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Merging a loser with direct assignments into a groupOnly keeper is blocked.
+    await expect(
+      previewSpendingClassificationReview(ctx.db, {
+        action: "spendingCategoryMerge",
+        keepId: groupCode,
+        mergeIds: [childCode],
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Once direct assignments are cleared, toggling groupOnly succeeds.
+    await run({
+      action: "update",
+      entity: "expense",
+      id: lineCode,
+      data: { spendingCategoryId: null },
+    });
+    await run({
+      action: "update",
+      entity: "purchase",
+      id: orderCode,
+      data: { spendingCategoryId: null },
+    });
+    await withReviewedSpendingClassification(ctx.db, () =>
+      updateVendor(
+        ctx.db,
+        shopCode,
+        { defaultSpendingCategoryId: null },
+        ctx.actor,
+      ),
+    );
+    await run({
+      action: "update",
+      entity: "spendingCategory",
+      id: childCode,
+      data: { groupOnly: true },
+    });
+    const updatedChild = z
+      .object({
+        item: z.object({
+          groupOnly: z.boolean(),
+        }),
+      })
+      .parse(
+        await run({
+          action: "get",
+          entity: "spendingCategory",
+          id: childCode,
+          missing: "error",
+        }),
+      );
+    expect(updatedChild.item.groupOnly).toBe(true);
   });
 });

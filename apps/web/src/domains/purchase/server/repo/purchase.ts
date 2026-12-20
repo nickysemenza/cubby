@@ -219,6 +219,10 @@ import {
   loadEmailsByPurchaseIds,
   type EmailPill,
 } from "~/domains/shop/server/repo/shop-order-emails";
+import {
+  assertAssignableSpendingCategories,
+  assertAssignableSpendingCategory,
+} from "~/domains/spending-category/server/repo/assignable";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   vendorLogoKeySql,
@@ -1899,6 +1903,7 @@ async function createPurchases(
     "spendingCategory",
     inputs.map((data) => data.spendingCategoryId),
   );
+  await assertAssignableSpendingCategories(tx, categoryIds);
   const purchaserIds = await resolveMemberAssignees(
     tx,
     inputs.map((data) => data.purchaserOverrideId),
@@ -1982,10 +1987,12 @@ const resolvePurchaseDefaultOutingUpdate = async (
 const resolvePurchaseCategoryUpdate = async (
   tx: DrizzleTransaction,
   shortcode: string | null | undefined,
-) =>
-  shortcode == null
-    ? shortcode
-    : resolveOrThrow(tx, "spendingCategory", shortcode);
+) => {
+  if (shortcode == null) return shortcode;
+  const id = await resolveOrThrow(tx, "spendingCategory", shortcode);
+  await assertAssignableSpendingCategory(tx, id);
+  return id;
+};
 
 const reviewedPurchaseCategoryOrigin = (
   value: PurchaseUpdateData["spendingCategoryId"],
@@ -2567,6 +2574,7 @@ async function writeIndependentPurchaseUpdates(
     "spendingCategory",
     edits.map(({ data }) => data.spendingCategoryId),
   );
+  await assertAssignableSpendingCategories(tx, categories);
 
   const writes = edits.map(({ id, data }, index) => {
     const before = beforeByCode.get(id)!;
@@ -3094,6 +3102,7 @@ export const splitExpense = async (
               );
         }),
       );
+      await assertAssignableSpendingCategories(tx, spendingCategoryIds);
       const outingShortcodes = uniq(
         parts
           .map((part) => part.outingId)

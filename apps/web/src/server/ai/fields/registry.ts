@@ -384,6 +384,7 @@ const spendingRosterRow = spendingCategoryOut.pick({
   id: true,
   name: true,
   parentId: true,
+  groupOnly: true,
 });
 type SpendingCategoryCandidate = z.infer<typeof spendingRosterRow> & {
   path: string;
@@ -398,25 +399,27 @@ async function spendingCategoryRoster(
       filters: spendingCategoryFiltersSchema.parse({}),
       sorts: [{ orderBy: "name", direction: "asc" }],
       pagination: { pageIndex, pageSize: MAX_PAGE_SIZE },
-      projection: ["id", "name", "parentId"],
+      projection: ["id", "name", "parentId", "groupOnly"],
     });
     rows.push(...spendingRosterRow.array().parse(page.data));
     if (!page.hasNextPage || page.data.length === 0) break;
   }
   const byId = new Map(rows.map((row) => [row.id, row]));
-  return rows.map((row) => {
-    const names = [row.name];
-    const seen = new Set([row.id]);
-    let parentId = row.parentId;
-    while (parentId !== null && !seen.has(parentId)) {
-      seen.add(parentId);
-      const parent = byId.get(parentId);
-      if (!parent) break;
-      names.unshift(parent.name);
-      parentId = parent.parentId;
-    }
-    return { ...row, path: names.join(" > ") };
-  });
+  return rows
+    .filter((row) => !row.groupOnly)
+    .map((row) => {
+      const names = [row.name];
+      const seen = new Set([row.id]);
+      let parentId = row.parentId;
+      while (parentId !== null && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        names.unshift(parent.name);
+        parentId = parent.parentId;
+      }
+      return { ...row, path: names.join(" > ") };
+    });
 }
 
 const spendingCategoryRuntime = {
@@ -472,7 +475,11 @@ const FIELD_SUGGEST_OVERRIDES = {
       basis,
       _raw,
       categoryOptions = createProductCategoryOptionsReader(db),
-    ) => rankCategoryCandidates(await categoryOptions(), basis),
+    ) =>
+      rankCategoryCandidates(
+        (await categoryOptions()).filter((option) => !option.groupOnly),
+        basis,
+      ),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
     detailOf: (c) => productCategoryPath(c),
