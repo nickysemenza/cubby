@@ -83,6 +83,7 @@ import {
   findVendorOrderOwner,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { assertCurrentOrderReferences } from "~/domains/purchase-money/server/repo/order-reference-decisions";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -140,10 +141,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  decision,
-  decisionCurrentState,
-} from "~/server/db/tables/field-provenance";
+import { decision } from "~/server/db/tables/field-provenance";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
@@ -320,28 +318,10 @@ async function insertReconciliationDecisions(
       field?.startsWith("record:ExpenseAttribution:review:"),
   );
   if (!links.length) return;
-  const current = await repositoryQueries(db)
-    .select({ id: decision.id })
-    .from(decision)
-    .innerJoin(
-      decisionCurrentState,
-      and(
-        eq(decisionCurrentState.subject, decision.subject),
-        eq(decisionCurrentState.channel, decision.channel),
-        eq(decisionCurrentState.slot, decision.slot),
-        eq(decisionCurrentState.decisionId, decision.id),
-      ),
-    )
-    .where(
-      inArray(
-        decision.id,
-        links.map(({ id }) => id),
-      ),
-    );
-  if (current.length !== links.length)
-    throw new Error(
-      "A different order line or share decision is current. Review the order again.",
-    );
+  await assertCurrentOrderReferences(
+    db,
+    links.map((d) => d.id),
+  );
 }
 
 /** Shared identity decision factory for reviewed new-product promotions. */

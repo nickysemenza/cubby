@@ -322,6 +322,19 @@ Read back the lines and settlement. Keep the original request and the
 the key in `undoEntryKey`. A later assignment, even for the same amount,
 requires another review.
 
+If Work reports a simultaneous order line assignment and clear, compare
+the accepted order with its live Expenses and shares. A direct member can
+submit `lineReferenceCorrection` alone through `entity.update` on the Purchase.
+Include `vendorAccountId` and a `lines` array. Each row needs the zero-based
+`lineIndex`, Expense shortcode in `expenseId`, exact `name`, dollar `amount`
+and `missingShares` count. The writer checks each share’s party, role and
+weight before changing its reference. It leaves amounts and allocations intact.
+
+Read back the order and Work findings. To undo, repeat the request with the
+`lineReferenceCorrection` audit entry key in `undoEntryKey`. This restores
+the prior effective choices and reopens the findings. A later choice or a
+change to the underlying evidence blocks undo.
+
 In **Reconcile now**, **Use included credits and plan only** limits a single
 Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a
 Purchase or Vendor Account. The restriction follows the Run through retries

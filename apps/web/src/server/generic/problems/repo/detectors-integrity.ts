@@ -1832,6 +1832,14 @@ export async function findConflictingOrderLineDecisions(
         AND EXISTS (SELECT 1 FROM "Decision" cleared WHERE cleared.subject=c.subject
            AND cleared.channel=c.channel AND cleared.slot=c.slot AND cleared.at=c.at
            AND cleared.kind=${decisionKind.enum.none})
+      UNION ALL
+      SELECT c.kind, r.value->>'expenseId'
+      FROM "DecisionCurrentState" r
+      JOIN "DecisionCurrentState" c ON c.subject=r.subject AND c.channel=r.channel
+        AND c.slot=substring(r.slot FROM 10) AND c."decisionId"::text=r.value->>'restored'
+      WHERE r.channel=${decisionChannel.enum.assignment}
+        AND r."subjectType"='purchaseEvent' AND r.slot LIKE 'restored:line-record:%'
+        AND r.kind=${decisionKind.enum.set}
     )
     SELECT p.shortcode AS "purchaseId", e.shortcode AS "expenseId", c.kind AS "currentKind", 0 AS "missingShares"
     FROM conflicts c

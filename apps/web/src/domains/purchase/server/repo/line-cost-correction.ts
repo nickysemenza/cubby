@@ -29,7 +29,7 @@ import { readPurchaseUndoEvidence } from "./purchase-cancellation-undo";
 function stale(): never {
   throw createAppError(
     "RECORD_WORK_STALE",
-    "Review the account, order, line costs and current assignments together before correcting these amounts.",
+    "Review the account, order, line costs and current assignments together before correcting these lines.",
   );
 }
 
@@ -46,38 +46,15 @@ export async function correctLineCosts(
   const request = data.lineCostCorrection;
   if (
     !request ||
-    !isDirectMember(actor) ||
     Object.entries(data).some(
       ([key, value]) => key !== "lineCostCorrection" && value !== undefined,
     ) ||
-    !row.vendorAccountId ||
-    !row.vendorId ||
     row.sourceCurrency !== null ||
     row.lifecycleDisposition !== "active" ||
     row.orderId !== request.orderId
   )
     stale();
-  const [owner] = await tx
-    .select({ party: ledgerParty.id })
-    .from(vendorAccount)
-    .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
-    .where(
-      and(
-        eq(vendorAccount.id, row.vendorAccountId),
-        eq(vendorAccount.shortcode, request.vendorAccountId),
-        eq(vendorAccount.vendorId, row.vendorId),
-        isNull(vendorAccount.deletedAt),
-        eq(ledgerParty.kind, "member"),
-        isNull(ledgerParty.deletedAt),
-        eq(ledgerParty.userId, actor.userId),
-      ),
-    )
-    .for("share");
-  if (
-    !owner ||
-    (row.purchaserOverrideId && row.purchaserOverrideId !== owner.party)
-  )
-    stale();
+  await requireLineOwner(tx, row, request.vendorAccountId, actor);
   const { undoEntryKey, ...review } = request;
   const snapshot = await readPurchaseUndoEvidence(tx, row);
   if (snapshot.orders.length) stale();
@@ -139,34 +116,10 @@ export async function correctLineCosts(
       .orderBy(state.subject);
   const before = await bindings();
   if (undoEntryKey) {
-    let auditId: string;
-    try {
-      auditId = z.uuid().parse(decodeAuditCursor(undoEntryKey).id);
-    } catch {
-      // SILENT: Treat malformed and stale undo receipts alike.
-      stale();
-    }
-    const [entry] = await tx
-      .select({
-        id: auditLog.id,
-        createdAt: auditLog.createdAt,
-        changes: auditLog.changes,
-      })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.id, auditId),
-          eq(auditLog.entityKind, "purchase"),
-          eq(auditLog.entityId, row.id),
-          eq(auditLog.userId, actor.userId),
-          eq(auditLog.action, "update"),
-        ),
-      );
+    const entry = await lineCorrectionAudit(tx, row, undoEntryKey, actor);
     if (
-      !entry ||
-      encodeAuditCursor(entry) !== undoEntryKey ||
       entry.changes?.lineCostCorrection?.to !==
-        (await sha256CanonicalJson([review, snapshot.digest, before]))
+      (await sha256CanonicalJson([review, snapshot.digest, before]))
     )
       stale();
   } else if (before.some((b) => b.kind !== "release")) stale();
@@ -208,4 +161,71 @@ export async function correctLineCosts(
           },
         },
   });
+}
+
+export async function requireLineOwner(
+  tx: DrizzleTransaction,
+  row: Row,
+  account: NonNullable<
+    PurchaseUpdateData["lineCostCorrection"]
+  >["vendorAccountId"],
+  actor: ActorContext,
+) {
+  if (!row.vendorAccountId || !row.vendorId || !isDirectMember(actor)) stale();
+  const [owner] = await tx
+    .select({ party: ledgerParty.id })
+    .from(vendorAccount)
+    .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
+    .where(
+      and(
+        eq(vendorAccount.id, row.vendorAccountId),
+        eq(vendorAccount.shortcode, account),
+        eq(vendorAccount.vendorId, row.vendorId),
+        isNull(vendorAccount.deletedAt),
+        eq(ledgerParty.kind, "member"),
+        isNull(ledgerParty.deletedAt),
+        eq(ledgerParty.userId, actor.userId),
+      ),
+    )
+    .for("share");
+  if (
+    !owner ||
+    (row.purchaserOverrideId && row.purchaserOverrideId !== owner.party)
+  )
+    stale();
+
+  return owner.party;
+}
+export async function lineCorrectionAudit(
+  tx: DrizzleTransaction,
+  row: Row,
+  undoEntryKey: string,
+  actor: ActorContext,
+) {
+  let auditId: string;
+  try {
+    auditId = z.uuid().parse(decodeAuditCursor(undoEntryKey).id);
+  } catch {
+    // SILENT: Treat malformed and stale undo receipts alike.
+    stale();
+  }
+  const [entry] = await tx
+    .select({
+      id: auditLog.id,
+      createdAt: auditLog.createdAt,
+      changes: auditLog.changes,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.id, auditId),
+        eq(auditLog.entityKind, "purchase"),
+        eq(auditLog.entityId, row.id),
+        eq(auditLog.userId, actor.userId),
+        eq(auditLog.action, "update"),
+      ),
+    );
+
+  if (!entry || encodeAuditCursor(entry) !== undoEntryKey) stale();
+  return entry;
 }

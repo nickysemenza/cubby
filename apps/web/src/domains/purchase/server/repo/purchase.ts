@@ -321,6 +321,7 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { correctLineCosts } from "./line-cost-correction";
+import { correctLineReferences } from "./line-reference-correction";
 import { prepareReceiptNumber } from "./order-number-correction";
 import { pendingShipmentEvidence } from "./pending-shipment";
 import {
@@ -2040,6 +2041,7 @@ const SNAPSHOT_AFFECTING_PURCHASE_FIELDS = new Set<string>([
   "cancellationOffsets",
   "undoCancellation",
   "receiptNumber",
+  "lineReferenceCorrection",
   "lineCostCorrection",
   "pendingImageIds",
   "removeImageIds",
@@ -2275,6 +2277,11 @@ export const updatePurchase = defineMutationWriter({
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
       }
       resolvedShortcode = before.shortcode;
+      if (request.lineReferenceCorrection) {
+        await correctLineReferences(tx, before, request, actor);
+        await refreshPurchaseReadSnapshots(tx, [id]);
+        return;
+      }
       if (request.lineCostCorrection) {
         await correctLineCosts(tx, before, request, actor);
         await refreshPurchaseReadSnapshots(tx, [id]);
@@ -2503,6 +2510,7 @@ const requiresOrderedPurchaseUpdate = (data: PurchaseUpdateData) =>
     data.cancellationOffsets,
     data.undoCancellation,
     data.receiptNumber,
+    data.lineReferenceCorrection,
     data.lineCostCorrection,
   ].some((value) => value !== undefined);
 
