@@ -5,7 +5,11 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import {
+  getChatModelConfig,
+  paidChatEndpoint,
+  supportedChatModelSchema,
+} from "@cubby/schemas/values/ai/models";
 
 import {
   assertSelectedMailSources,
@@ -37,22 +41,18 @@ function runningOwnerMatches(
   );
 }
 
-/**
- * Whether a request is a frontier chat call. Compare the path only: pi-ai's
- * Anthropic SDK posts `v1/messages?beta=true`.
- */
-const isChatEndpoint = (request: GatewayFetchRequest) =>
-  ["responses", "v1/messages"].includes(request.endpoint.split("?")[0] ?? "");
-
 async function selectedCoordinatorExecution(
   db: Database,
   runId: RunId,
   request: GatewayFetchRequest,
 ): Promise<boolean> {
-  const body = await request.query();
+  const model = supportedChatModelSchema.safeParse(
+    (await request.query()).model,
+  );
+  const path = request.endpoint.split("?")[0] ?? "";
   if (
-    isChatEndpoint(request) &&
-    supportedChatModelSchema.safeParse(body.model).success
+    model.success &&
+    paidChatEndpoint(getChatModelConfig(model.data).gatewayProvider, path)
   ) {
     const selected = await readMailImportLineage(db, runId);
     if (!selected?.ledgerPartyId) return false;

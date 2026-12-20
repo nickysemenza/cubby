@@ -5,16 +5,16 @@ import {
   FUNDING_SOURCE_IDS,
 } from "@cubby/schemas/values/ai/funding";
 import {
-  anthropicChatModelSchema,
-  CHAT_TIER_MODELS,
+  CHAT_PROVIDERS,
+  CHAT_PROVIDER_IDS,
+  chatModelIds,
   type ChatGatewayProvider,
   type ChatTier,
   chatTierOf,
   type DecisionGatewayProvider,
   getChatModelConfig,
   getDecisionModelConfig,
-  geminiChatModelSchema,
-  openAiChatModelSchema,
+  getChatProvider,
   openAiDecisionModelSchema,
   supportedChatModelSchema,
   type SupportedChatModel,
@@ -25,7 +25,6 @@ import {
   FLEX_RATE_MULTIPLIER,
   type AiCostEvidence,
 } from "@cubby/schemas/values/ai/pricing";
-import { recordKeys } from "@cubby/schemas/values/record";
 import {
   createProvider,
   isModelType,
@@ -71,10 +70,8 @@ import {
 /**
  * Cubby's chat models as pi-ai providers, one per AI Gateway route. Both the
  * web Worker and the purchase agent build their `Models` from this, so a
- * model id, its limits, and its price are declared once. The transport is the
- * caller's: the agent passes its AI-binding `gateway.run` shim, the web Worker
- * its `gatewayFetch`. Every request therefore rides the Gateway; the base URLs
- * are the unroutable placeholders only those shims resolve.
+ * model id, limits, and price share one declaration. The caller supplies the
+ * fetch that resolves the SDK's placeholder URL and sends the request.
  */
 export type GatewayFetchFor = (
   provider: ChatGatewayProvider,
@@ -470,26 +467,21 @@ export function cubbyPiClassifierProviders(
 }
 
 const chatAdapters: Record<
-  ChatGatewayProvider,
+  ReturnType<typeof getChatProvider>["protocol"],
   {
-    name: string;
     catalog: () => Provider;
-    modelIds: readonly string[];
     streams: () => ProviderStreams;
     structuredOptions: (
       options: StructuredChatOptions["structured"],
     ) => ProviderStreamOptions;
     path?: string;
-    creditOnly?: boolean;
     hostedSearch?: false;
     serialToolCalls?: boolean;
     prepareFetch?: (fetch: typeof globalThis.fetch) => typeof globalThis.fetch;
   }
 > = {
-  openai: {
-    name: "OpenAI",
+  responses: {
     catalog: openaiProvider,
-    modelIds: openAiChatModelSchema.options,
     streams: openAIResponsesApi,
     structuredOptions: ({ toolName, effort }) => ({
       toolChoice: { type: "function", name: toolName },
@@ -497,10 +489,8 @@ const chatAdapters: Record<
     }),
     prepareFetch: withPdfInputFiles,
   },
-  anthropic: {
-    name: "Anthropic",
+  messages: {
     catalog: anthropicProvider,
-    modelIds: anthropicChatModelSchema.options,
     streams: anthropicMessagesApi,
     // Claude rejects a forced tool choice while thinking.
     structuredOptions: ({ effort }) => ({
@@ -510,10 +500,8 @@ const chatAdapters: Record<
     }),
     prepareFetch: withAnthropicPdfDocuments,
   },
-  "google-ai-studio": {
-    name: "Gemini",
+  "generate-content": {
     catalog: googleProvider,
-    modelIds: geminiChatModelSchema.options,
     streams: googleGenerativeAIApi,
     structuredOptions: ({ effort }) => ({
       toolChoice: "any",
@@ -528,7 +516,6 @@ const chatAdapters: Record<
       },
     }),
     path: "/v1beta",
-    creditOnly: true,
     hostedSearch: false,
     serialToolCalls: true,
   },
@@ -538,22 +525,23 @@ function cubbyPiProvider(
   route: ChatGatewayProvider,
   fetchFor: GatewayFetchFor,
 ): Provider {
-  const adapter = chatAdapters[route];
+  const provider = getChatProvider(route);
+  const adapter = chatAdapters[provider.protocol];
+  const funding = provider.paidEndpoint ? undefined : creditFundingFor(route);
+  if (!provider.paidEndpoint && !funding)
+    throw new Error(`No funding source registered for ${route}`);
   return createProvider({
     id: route,
-    name: `${adapter.name} through Cubby AI Gateway`,
+    name: `${provider.name} through Cubby AI Gateway`,
     auth: gatewayAuth(route),
     models: catalogModels(
       adapter.catalog(),
-      adapter.modelIds,
+      chatModelIds(route),
       gatewayBaseURL(route) + (adapter.path ?? ""),
     ).map((model) => ({ ...model, provider: route })),
     api: throughFetch(
       adapter.streams(),
       (unbilled) => {
-        const funding = adapter.creditOnly
-          ? creditFundingFor(route)
-          : undefined;
         const fetch = fetchFor(route, unbilled, funding);
         return adapter.prepareFetch?.(fetch) ?? fetch;
       },
@@ -563,37 +551,38 @@ function cubbyPiProvider(
 }
 
 export function cubbyPiProviders(fetchFor: GatewayFetchFor): Provider[] {
-  return recordKeys(chatAdapters).map((route) =>
-    cubbyPiProvider(route, fetchFor),
-  );
+  return CHAT_PROVIDER_IDS.map((route) => cubbyPiProvider(route, fetchFor));
 }
 
 /**
  * Each funding source answers with its model of the requested tier, in
  * AI_FUNDING_SOURCES order. A pinned model runs on its own provider's sources.
  */
-function fundedChatAttempts(
-  policy: { tier: ChatTier } | { model: SupportedChatModel },
-): readonly {
-  model: SupportedChatModel;
-  funding: InferenceFunding;
-}[] {
-  if ("model" in policy) {
-    const route = getChatModelConfig(policy.model).gatewayProvider;
-    const credit = creditFundingFor(route);
-    if (!credit) throw new Error(`Missing credit route for ${policy.model}`);
-    const sources: InferenceFunding[] = [credit];
-    if (route === "openai") sources.push("subscription");
-    if (!chatAdapters[route].creditOnly) sources.push("paid");
-    return sources.map((funding) => ({ model: policy.model, funding }));
-  }
-  const models = CHAT_TIER_MODELS[policy.tier];
-  return FUNDING_SOURCE_IDS.map((id) => {
+function fundedChatAttempts(requested: SupportedChatModel, tier?: ChatTier) {
+  const pinned =
+    tier === undefined
+      ? getChatModelConfig(requested).gatewayProvider
+      : undefined;
+  return FUNDING_SOURCE_IDS.flatMap((id) => {
     const source = AI_FUNDING_SOURCES[id];
-    return {
-      model: models["provider" in source ? source.provider : "openai"],
-      funding: source.funding,
-    };
+    const provider =
+      "provider" in source
+        ? source.provider
+        : id === "paid"
+          ? (pinned ?? "openai")
+          : "openai";
+    if (pinned && pinned !== provider) return [];
+    if (id === "paid" && !getChatProvider(provider).paidEndpoint) return [];
+    return [
+      {
+        provider,
+        model:
+          tier === undefined
+            ? requested
+            : CHAT_PROVIDERS[provider].models[tier],
+        funding: source.funding,
+      },
+    ];
   });
 }
 
@@ -648,19 +637,20 @@ export function fundedCubbyPiProviders(
             ? policy.funding()
             : policy.funding;
         const attempts = fundedChatAttempts(
-          tier && !policy.pinned ? { tier } : { model: requested },
+          requested,
+          policy.pinned ? undefined : tier,
         ).filter(
-          ({ funding, model }) =>
+          ({ funding, provider }) =>
             allowsFunding(selectedFunding, funding) &&
             (!options?.requiresHostedSearch ||
-              chatAdapters[getChatModelConfig(model).gatewayProvider]
-                .hostedSearch !== false),
+              chatAdapters[getChatProvider(provider).protocol].hostedSearch !==
+                false),
         );
         if (!attempts.length)
           throw new Error(`No eligible funding source for ${requested}`);
         for (const [index, attempt] of attempts.entries()) {
           let wireFailure: Omit<FundingFailure, "funding"> | undefined;
-          const route = getChatModelConfig(attempt.model).gatewayProvider;
+          const route = attempt.provider;
           const selected = cubbyPiProvider(route, (provider, unbilled) => {
             const fetch = fetchFor(provider, unbilled, attempt.funding);
             return async (input, init) => {
@@ -716,7 +706,7 @@ export function fundedCubbyPiProviders(
           let end = Infinity;
           if (
             !failed &&
-            chatAdapters[route].serialToolCalls &&
+            chatAdapters[getChatProvider(route).protocol].serialToolCalls &&
             policy.singleToolCall
           ) {
             const first = result.content.findIndex(

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { classifyFundingRefusal } from "./funding-refusal";
+import {
+  classifyFundingRefusal,
+  gatewayFundingRefused,
+} from "./funding-refusal";
 import {
   type GatewayQuery,
   creditRefusedResponse,
@@ -223,11 +226,13 @@ describe("inference funding", () => {
       reason: "Synthetic provider limit",
     };
     expect(
-      openAiCreditRefused(await creditRefusedResponse(refusal).text()),
+      openAiCreditRefused(
+        await creditRefusedResponse(refusal, "subscriber_credit").text(),
+      ),
     ).toBe(false);
     expect(
       openAiCreditRefused(
-        await creditRefusedResponse(refusal, "openai").text(),
+        await creditRefusedResponse(refusal, "openai_credit").text(),
       ),
     ).toBe(true);
   });
@@ -238,7 +243,7 @@ describe("inference funding", () => {
         until: Date.parse("2099-01-01T00:00:00Z"),
         reason: "Synthetic billing limit",
       },
-      "google-ai-studio",
+      "google_credit",
     ).json();
     expect(held).toMatchObject({
       error: { type: "cubby_credit_refused", funding: "google_credit" },
@@ -441,6 +446,55 @@ describe("inference funding", () => {
   it("recognizes subscription exhaustion without retrying the paid stage", () => {
     const body = '{"error":{"code":"usage_limit_reached"}}';
     expect(fundingRefused(429, body, "subscription")).toBe(true);
+    expect(fundingRefused(402, body, "subscription")).toBe(false);
     expect(fundingRefused(429, body, "paid")).toBe(false);
+  });
+
+  it.each([
+    [
+      "subscriber_credit",
+      400,
+      "Your credit balance is too low to access the Anthropic API.",
+    ],
+    ["openai_credit", 429, '{"error":{"code":"credit_balance_exhausted"}}'],
+    [
+      "google_credit",
+      402,
+      '{"error":{"message":"Your prepayment credits are depleted."}}',
+    ],
+  ] as const)(
+    "scopes %s refusals to their funding source",
+    (source, status, text) => {
+      for (const candidate of [
+        "subscriber_credit",
+        "openai_credit",
+        "google_credit",
+      ] as const) {
+        expect(fundingRefused(status, text, candidate)).toBe(
+          source === candidate,
+        );
+        expect(terminalRefused(text, candidate)).toBe(source === candidate);
+      }
+    },
+  );
+
+  it("recognizes a Google credit refusal without knowing the funding source", () => {
+    const body =
+      '{"error":{"message":"Your prepayment credits are depleted."}}';
+    expect(gatewayFundingRefused(400, body)).toBe(true);
+    expect(gatewayFundingRefused(401, body)).toBe(false);
+  });
+
+  it.each([
+    '{"error":{"type":"cubby_subscription_unavailable"}}',
+    '{"error":{"code":"subscription_unavailable"}}',
+  ])("recognizes a local subscription refusal in %s", (text) => {
+    expect(
+      classifyFundingRefusal({
+        status: 429,
+        text,
+        funding: "subscription",
+      }),
+    ).toMatchObject({ kind: "plan_unsupported", local: true });
   });
 });

@@ -6,6 +6,7 @@ import { pendingFundingResumeAt } from "~/domains/run/server/repo/execution-cont
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
+import { classifyFundingRefusal } from "~/server/ai/funding-refusal";
 import { gatewayProviderStop } from "~/server/ai/gateway-egress-client";
 import {
   declaredRefusal,
@@ -43,13 +44,9 @@ const agentTurnAsk = {
   maxAttempts: 4,
 };
 
-/** The error types Cubby's agent transport answers with before sending. */
+/** Pre-send transport failures outside the funding classifier. */
 const CUBBY_LOCAL_REFUSAL =
-  /"(?:type|code)"\s*:\s*"(?:cubby_admission_refused|cubby_plan_budget_reached|cubby_credit_refused|cubby_transport_failed|subscription_unavailable)"/u;
-
-/** Pre-send funding refusal types emitted before any provider charge. */
-const CUBBY_FUNDING_REFUSAL =
-  /"(?:type|code)"\s*:\s*"(?:cubby_plan_budget_reached|cubby_credit_refused|subscription_unavailable)"/u;
+  /"(?:type|code)"\s*:\s*"(?:cubby_admission_refused|cubby_transport_failed)"/u;
 
 const CREDIT_REFUSED_UNTIL = /refused until (\d{4}-\d{2}-\d{2}T[^;\s"]+)/u;
 
@@ -172,8 +169,9 @@ export async function runAgentTurn(
           ? await fundingDeferral(db, runId)
           : null;
       if (
-        CUBBY_FUNDING_REFUSAL.test(output.body) ||
         providerStop?.kind === "funding" ||
+        classifyFundingRefusal({ text: output.body, funding: "subscription" })
+          ?.local ||
         runFunding !== null
       ) {
         const until =

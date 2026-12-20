@@ -1,5 +1,6 @@
 import {
-  CHAT_TIER_MODELS,
+  supportedChatModelSchema,
+  tiersForChatModel,
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
   FAST_VISION_DECISION_MODEL,
@@ -12,8 +13,6 @@ export function usageModelTier(model: string): string {
     return "decision";
   if (model === EXTRACTION_MODEL || model === EXTRACTION_ESCALATION_MODEL)
     return "extraction";
-  const tiers = Object.entries(CHAT_TIER_MODELS).filter(
-    ([, models]) => models.openai === model || models.anthropic === model,
-  );
-  return tiers.map(([tier]) => tier).join("/") || "unknown";
+  const chat = supportedChatModelSchema.safeParse(model);
+  return (chat.success && tiersForChatModel(chat.data).join("/")) || "unknown";
 }

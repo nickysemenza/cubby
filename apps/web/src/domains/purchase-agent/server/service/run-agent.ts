@@ -25,6 +25,7 @@ import {
   type RunProgressStamp,
 } from "@cubby/schemas/run-fields";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import { creditFundingFor } from "@cubby/schemas/values/ai/funding";
 import {
   QUALITY_MODEL,
   STANDARD_MODEL,
@@ -1340,16 +1341,17 @@ export class PurchaseImportRunAgent
     // Durable and bound to one submission, unlike the usage row below, which may
     // not be written: a later attempt must not inherit this turn's funding stop.
     const errorText = message.errorMessage ?? "";
+    const credit = creditFundingFor(message.provider);
     // A funding refusal that survives the ladder parks the Run.
     this.writeState(
       STATE_KEYS.fundingUnavailable,
       message.stopReason === "error" &&
         (exhaustedFunding(message) ||
           paidFundingRefusal(errorText) !== null ||
-          (message.provider !== "anthropic" &&
+          (credit &&
             classifyFundingRefusal({
               text: errorText,
-              funding: "openai_credit",
+              funding: credit,
             }) !== null))
         ? (this.readState(STATE_KEYS.latestSubmission) ?? "")
         : "",

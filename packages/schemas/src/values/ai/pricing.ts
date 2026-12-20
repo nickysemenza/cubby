@@ -10,7 +10,12 @@ import {
 
 import { getErrorMessage } from "../error-utils";
 import { mapRecord, recordKeys } from "../record";
-import { AI_MODELS, type AiModelId, type AiProvider } from "./models";
+import {
+  AI_MODELS,
+  getChatProvider,
+  type AiModelId,
+  type AiProvider,
+} from "./models";
 
 /**
  * AI model prices, read live from models.dev through its official client.
@@ -158,7 +163,10 @@ function quoteAiRequest(
   const rates = decisionQuoteRates(
     price.cost,
     bounds.input,
-    role === "chat" && price.provider === "anthropic" ? 2 : 1,
+    declaration.role === "chat" &&
+      getChatProvider(declaration.gatewayProvider).protocol === "messages"
+      ? 2
+      : 1,
   );
   if (!rates) return null;
   const inputTokens = bounds.input * request.questionCount;

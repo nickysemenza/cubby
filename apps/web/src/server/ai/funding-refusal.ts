@@ -2,10 +2,10 @@ import {
   AI_FUNDING_SOURCES,
   CREDIT_SOURCE_IDS,
   isCreditFunding,
+  type CreditFunding,
+  type InferenceFunding,
 } from "@cubby/schemas/values/ai/funding";
 import { z } from "zod";
-
-import type { InferenceFunding } from "./gateway-request";
 
 /**
  * Why one funding source refused a request (ADR 0027). Only capacity and
@@ -13,7 +13,7 @@ import type { InferenceFunding } from "./gateway-request";
  * limits on paid or credit routes stay ordinary failures.
  */
 type FundingRefusalKind =
-  /** A provider credit balance or spend limit (Claude or OpenAI). */
+  /** A provider credit balance or spend limit. */
   | "credit_exhausted"
   /** The ChatGPT plan's usage or rate limit. */
   | "plan_quota"
@@ -65,7 +65,9 @@ const BYOK_MISSING = /has no BYOK credential/u;
 const PLAN_QUOTA_CODE =
   /"(?:code|type)"\s*:\s*"(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)"|"detail"\s*:\s*"Rate limit exceeded"/u;
 const PLAN_UNSUPPORTED_CODE =
-  /"(?:code|type)"\s*:\s*"(?:subscription_sharing_unsupported_capability|subscription_unavailable)"/u;
+  /"(?:code|type)"\s*:\s*"subscription_sharing_unsupported_capability"/u;
+const PLAN_UNAVAILABLE_CODE =
+  /"(?:code|type)"\s*:\s*"(?:cubby_)?subscription_unavailable"/u;
 const PLAN_BUDGET_CODE = /"(?:code|type)"\s*:\s*"cubby_plan_budget_reached"/u;
 const PLAN_QUOTA_TERMINAL =
   /^(?:Error Code )?(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded):/u;
@@ -151,6 +153,35 @@ function namedUntil(text: string, now: number): number | null {
   return relative ? now + Number(relative[1]) * 1000 : null;
 }
 
+const CREDIT_FUNDINGS: CreditFunding[] = CREDIT_SOURCE_IDS.map(
+  (id) => AI_FUNDING_SOURCES[id].funding,
+);
+
+type CreditRefusalMatcher = (failure: {
+  text: string;
+  http: boolean;
+}) => boolean;
+
+/** Exhaustive per-provider credit refusal matchers; new credit sources must register here. */
+const CREDIT_REFUSAL_MATCHERS = {
+  openai_credit: ({ text, http }) => {
+    const embedded = http ? undefined : embeddedJson(text);
+    return (
+      isOpenAiCredit(text) ||
+      (embedded !== undefined && isOpenAiCredit(embedded))
+    );
+  },
+  subscriber_credit: ({ text, http }) =>
+    (http ? CLAUDE_CREDIT : CLAUDE_CREDIT_TERMINAL).test(text),
+  google_credit: ({ text }) => {
+    const message =
+      providerErrorMessage(text) ??
+      providerErrorMessage(embeddedJson(text) ?? "") ??
+      text;
+    return GOOGLE_BILLING_REFUSAL.test(message);
+  },
+} satisfies Record<CreditFunding, CreditRefusalMatcher>;
+
 function kindOf({
   status,
   text,
@@ -165,7 +196,8 @@ function kindOf({
   if (funding === "subscription") {
     if (http && status === 402) return null;
     if (PLAN_BUDGET_CODE.test(text)) return "plan_budget";
-    if (PLAN_UNSUPPORTED_CODE.test(text)) return "plan_unsupported";
+    if (PLAN_UNAVAILABLE_CODE.test(text) || PLAN_UNSUPPORTED_CODE.test(text))
+      return "plan_unsupported";
     if (http) return PLAN_QUOTA_CODE.test(text) ? "plan_quota" : null;
     return PLAN_QUOTA_TERMINAL.test(text) ||
       text === PLAN_QUOTA_SENTENCE ||
@@ -173,30 +205,14 @@ function kindOf({
       ? "plan_quota"
       : null;
   }
-  if (funding === "openai_credit") {
-    const embedded = http ? undefined : embeddedJson(text);
-    return isOpenAiCredit(text) || (embedded && isOpenAiCredit(embedded))
-      ? "credit_exhausted"
-      : null;
-  }
-  if (funding === "google_credit") {
-    const message =
-      providerErrorMessage(text) ??
-      providerErrorMessage(embeddedJson(text) ?? "") ??
-      text;
-    return GOOGLE_BILLING_REFUSAL.test(message) ? "credit_exhausted" : null;
-  }
-  return (http ? CLAUDE_CREDIT : CLAUDE_CREDIT_TERMINAL).test(text)
-    ? "credit_exhausted"
-    : null;
+  const matcher: CreditRefusalMatcher = CREDIT_REFUSAL_MATCHERS[funding];
+  return matcher({ text, http }) ? "credit_exhausted" : null;
 }
 
 const localCreditError = z.object({
   error: z.object({
     type: z.literal("cubby_credit_refused"),
-    funding: z
-      .enum(CREDIT_SOURCE_IDS.map((id) => AI_FUNDING_SOURCES[id].funding))
-      .optional(),
+    funding: z.enum(CREDIT_FUNDINGS).optional(),
   }),
 });
 
@@ -237,7 +253,11 @@ export function classifyFundingRefusal(
   return {
     funding: failure.funding,
     kind,
-    local: kind === "plan_budget" || LOCAL_REFUSAL.test(failure.text),
+    local:
+      kind === "plan_budget" ||
+      (kind === "plan_unsupported" &&
+        PLAN_UNAVAILABLE_CODE.test(failure.text)) ||
+      LOCAL_REFUSAL.test(failure.text),
     until: namedUntil(failure.text, now),
   };
 }
@@ -248,3 +268,17 @@ export function classifyFundingRefusal(
  */
 export const paidFundingRefusal = (text: string, now = Date.now()) =>
   classifyFundingRefusal({ text, funding: "paid" }, now);
+
+/** A gateway failure whose funding route is unknown. */
+export function gatewayFundingRefused(
+  status: number | undefined,
+  text: string,
+) {
+  return (
+    status === 402 ||
+    paidFundingRefusal(text) !== null ||
+    CREDIT_FUNDINGS.some((funding) =>
+      classifyFundingRefusal({ status, text, funding }),
+    )
+  );
+}

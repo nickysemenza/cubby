@@ -1,7 +1,7 @@
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
-import { CHAT_TIER_MODELS } from "@cubby/schemas/values/ai/models";
+import { FAST_MODEL } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, inArray } from "drizzle-orm";
 
@@ -244,7 +244,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
   await agent.configure({
     // OpenAI credit answers first, with the fast tier's OpenAI model.
     expectedInference: {
-      model: CHAT_TIER_MODELS.fast.openai,
+      model: FAST_MODEL,
       effort: importRunAgentManifest.mail_import.effort,
     },
     steps: [

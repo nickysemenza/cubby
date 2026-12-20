@@ -33,6 +33,8 @@ export type CreditSourceId = {
     ? K
     : never;
 }[FundingSourceId];
+export type CreditFunding =
+  (typeof AI_FUNDING_SOURCES)[CreditSourceId]["funding"];
 
 export const CREDIT_SOURCE_IDS = FUNDING_SOURCE_IDS.filter(
   (id): id is CreditSourceId => "provider" in AI_FUNDING_SOURCES[id],
@@ -41,7 +43,9 @@ export const CREDIT_SOURCE_IDS = FUNDING_SOURCE_IDS.filter(
 export const creditSourceFor = (provider: string) =>
   CREDIT_SOURCE_IDS.find((id) => AI_FUNDING_SOURCES[id].provider === provider);
 
-export const isCreditFunding = (funding: InferenceFunding | undefined) =>
+export const isCreditFunding = (
+  funding: InferenceFunding | undefined,
+): funding is CreditFunding =>
   CREDIT_SOURCE_IDS.some((id) => AI_FUNDING_SOURCES[id].funding === funding);
 
 export const creditFundingFor = (provider: string) => {

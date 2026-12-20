@@ -1,18 +1,11 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
-import {
-  AI_FUNDING_SOURCES,
-  CREDIT_SOURCE_IDS,
-} from "@cubby/schemas/values/ai/funding";
 import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { retryAfterMs, sleep } from "~/lib/retry";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "~/server/ai/funding-refusal";
+import { gatewayFundingRefused } from "~/server/ai/funding-refusal";
 import {
   isSubscriptionRefusal,
   type GatewayControls,
@@ -76,17 +69,7 @@ export class GatewayProviderStopError extends WorkDeferredError {
 
 /** Classify the actual provider response once, before retrying or wrapping it. */
 export function gatewayProviderStop(status: number, body: string) {
-  if (
-    status === 402 ||
-    paidFundingRefusal(body) ||
-    CREDIT_SOURCE_IDS.some((id) =>
-      classifyFundingRefusal({
-        status,
-        text: body,
-        funding: AI_FUNDING_SOURCES[id].funding,
-      }),
-    )
-  )
+  if (gatewayFundingRefused(status, body))
     return new GatewayProviderStopError("funding", status, body);
   if (status === 401 || status === 403)
     return new GatewayProviderStopError("configuration", status, body);

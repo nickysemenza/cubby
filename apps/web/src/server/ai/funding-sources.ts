@@ -92,12 +92,10 @@ const PLAN_BLOCKER = {
   FundingAvailability["blocker"]
 >;
 
-async function readGatewayRefusals(now = new Date()): Promise<FundingRefusals> {
+export async function readGatewayRefusals(
+  now = new Date(),
+): Promise<FundingRefusals> {
   return (await egress()?.fundingRefusals(now.getTime())) ?? {};
-}
-
-export async function readOpenAiCreditRefusal() {
-  return (await readGatewayRefusals()).openaiCredit;
 }
 
 export async function readAiFundingSources(ports: FundingStatusPorts = {}) {

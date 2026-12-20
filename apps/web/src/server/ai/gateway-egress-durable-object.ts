@@ -7,7 +7,6 @@ import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   AI_FUNDING_SOURCES,
   CREDIT_SOURCE_IDS,
-  creditSourceFor,
   creditProvider,
 } from "@cubby/schemas/values/ai/funding";
 import { mapRecord } from "@cubby/schemas/values/record";
@@ -30,7 +29,7 @@ import {
 import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import {
   creditRefusedResponse,
-  isSubscriberCreditRequest,
+  subscriberCreditSource,
   paidRefusedResponse,
   runProviderGateway,
   workersAiModel,
@@ -474,12 +473,10 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     const byokJev = isByokJevEndpoint(input.provider, input.endpoint);
     if (byokJev && !this.env.AI_GATEWAY_API_KEY)
       throw new Error("Jev BYOK requires the AI_GATEWAY_API_KEY Worker secret");
-    const credit = isSubscriberCreditRequest(
+    const credit = subscriberCreditSource(
       input.provider,
       new Headers(input.headers),
-    )
-      ? creditSourceFor(input.provider)
-      : undefined;
+    );
     const source =
       credit ?? (input.provider === "workers-ai" ? undefined : "paid");
     const refusalBucket = source && REFUSAL_BUCKETS[source];
@@ -490,7 +487,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     );
     if (admitted.kind === "refused")
       return credit
-        ? creditRefusedResponse(admitted, input.provider)
+        ? creditRefusedResponse(admitted, AI_FUNDING_SOURCES[credit].funding)
         : paidRefusedResponse(admitted);
     if (admitted.kind === "wait")
       return new Response(

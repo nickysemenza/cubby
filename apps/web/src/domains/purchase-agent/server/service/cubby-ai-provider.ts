@@ -4,6 +4,7 @@ import {
   type ChatGatewayProvider,
   type SupportedChatModel,
   getChatModelConfig,
+  getChatProvider,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import type { AssistantMessage, Provider } from "@earendil-works/pi-ai";
@@ -77,18 +78,20 @@ const responseToolBatch = z.object({
   tools: z.array(z.unknown()).min(1),
 });
 
+type ChatProtocol = ReturnType<typeof getChatProvider>["protocol"];
+
 function withSequentialToolCalls(
-  route: ChatGatewayProvider,
+  protocol: ChatProtocol,
   body: GatewayQuery,
 ): GatewayQuery {
-  if (route === "google-ai-studio") return body;
+  if (protocol === "generate-content") return body;
   const topLevelTools = Array.isArray(body.tools) && body.tools.length > 0;
   const transcriptTools =
-    route === "openai" &&
+    protocol === "responses" &&
     Array.isArray(body.input) &&
     body.input.some((item) => responseToolBatch.safeParse(item).success);
   if (!topLevelTools && !transcriptTools) return body;
-  if (route === "anthropic") {
+  if (protocol === "messages") {
     const choice = anthropicToolChoice.safeParse(body.tool_choice).data ?? {
       type: "auto",
     };
@@ -136,12 +139,12 @@ const breakpoints = (value: unknown): number =>
  * key their prompt cache to the coordinator purpose, shared across Runs.
  */
 function withWorkItemCaching(
-  route: ChatGatewayProvider,
+  protocol: ChatProtocol,
   body: GatewayQuery,
   cacheKey: string | undefined,
 ): GatewayQuery {
-  if (route === "google-ai-studio") return body;
-  if (route === "openai")
+  if (protocol === "generate-content") return body;
+  if (protocol === "responses")
     return cacheKey && body.prompt_cache_key === undefined
       ? { ...body, prompt_cache_key: cacheKey }
       : body;
@@ -248,14 +251,15 @@ export function createCubbyGatewayFetch(
   options: AgentFetchOptions,
 ): typeof fetch {
   const { testModel } = options;
+  const { protocol } = getChatProvider(route);
   const routedFetch = (policy: AgentTransportPolicy) =>
     gatewayFetchThrough({
       provider: route,
       funding: options.funding,
       rewriteQuery: (body) =>
         withWorkItemCaching(
-          route,
-          withSequentialToolCalls(route, body),
+          protocol,
+          withSequentialToolCalls(protocol, body),
           options.cacheKey?.(),
         ),
       chatGpt: options.subscription,

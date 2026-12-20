@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { recordKeys } from "../record";
+
 /**
  * Cubby's AI model declarations: every model id a feature, usage row, agent,
  * or tool can name, with what each runtime needs to route it. Pure data with
@@ -8,47 +10,90 @@ import { z } from "zod";
  * the live catalog by each row's `catalogProvider` and id.
  */
 
-/** The vendor a usage row is billed to (`AiUsage.provider`). */
-const aiProviderSchema = z.enum([
-  "anthropic",
-  "openai",
-  "typesafe",
-  "cloudflare",
-  "google-ai-studio",
-]);
-export type AiProvider = z.infer<typeof aiProviderSchema>;
+const chatTierSchema = z.enum(["fast", "standard", "quality"]);
+export type ChatTier = z.infer<typeof chatTierSchema>;
 
-/**
- * The gateway's provider segment — the first path element of a provider route
- * (`/anthropic/v1/messages`, `/openai/responses`, `/compat/chat/completions`).
- * `compat` is not a provider at all but the gateway's unified OpenAI-shaped
- * route, which is how Google AI Studio and Workers AI models are reached.
- */
+interface ChatProviderDeclaration {
+  name: string;
+  protocol: "responses" | "messages" | "generate-content";
+  models: Readonly<Record<ChatTier, string>>;
+  catalogProvider?: string;
+  paidEndpoint?: readonly [native: string, unified: string];
+  unifiedModelAliases?: Readonly<Record<string, string>>;
+}
+
+/** Register a chat provider and its Pi catalog model IDs here. Credits are funding sources. */
+export const CHAT_PROVIDERS = {
+  openai: {
+    name: "OpenAI",
+    protocol: "responses",
+    models: {
+      fast: "gpt-6-luna",
+      standard: "gpt-6.1-terra",
+      quality: "gpt-6.1-sol",
+    },
+    paidEndpoint: ["responses", "responses"],
+  },
+  anthropic: {
+    name: "Anthropic",
+    protocol: "messages",
+    models: {
+      fast: "claude-haiku-5-5",
+      standard: "claude-sonnet-5-5",
+      quality: "claude-sonnet-5-5",
+    },
+    paidEndpoint: ["v1/messages", "messages"],
+    unifiedModelAliases: {
+      "claude-haiku-5-5": "claude-haiku-5.5",
+      "claude-sonnet-5-5": "claude-sonnet-5.5",
+    },
+  },
+  "google-ai-studio": {
+    name: "Gemini",
+    protocol: "generate-content",
+    catalogProvider: "google",
+    models: {
+      fast: "gemini-4-hydrogen",
+      standard: "gemini-4-neon",
+      quality: "gemini-4-carbon",
+    },
+  },
+} as const satisfies Record<string, ChatProviderDeclaration>;
+
+export const CHAT_PROVIDER_IDS = recordKeys(CHAT_PROVIDERS);
+export type ChatGatewayProvider = keyof typeof CHAT_PROVIDERS;
+
+export function isChatGatewayProvider(
+  route: string,
+): route is ChatGatewayProvider {
+  return Object.hasOwn(CHAT_PROVIDERS, route);
+}
+
+/** The vendor a usage row is billed to. */
+export type AiProvider = ChatGatewayProvider | "typesafe" | "cloudflare";
+
 export const gatewayProviderSchema = z.enum([
-  "anthropic",
-  "openai",
-  "compat",
-  "google-ai-studio",
+  ...CHAT_PROVIDER_IDS,
   "workers-ai",
 ]);
 export type GatewayProvider = z.infer<typeof gatewayProviderSchema>;
+export type DecisionGatewayProvider = "workers-ai" | "openai";
 
-/** The gateway route a chat model's wire format rides. */
-const chatGatewayProviderSchema = gatewayProviderSchema.extract([
-  "openai",
-  "anthropic",
-  "google-ai-studio",
-]);
-export type ChatGatewayProvider = z.infer<typeof chatGatewayProviderSchema>;
+export function getChatProvider(
+  route: ChatGatewayProvider,
+): ChatProviderDeclaration {
+  return CHAT_PROVIDERS[route];
+}
 
-/** The gateway route a decision model's wire format rides. */
-const decisionGatewayProviderSchema = gatewayProviderSchema.extract([
-  "workers-ai",
-  "openai",
-]);
-export type DecisionGatewayProvider = z.infer<
-  typeof decisionGatewayProviderSchema
->;
+export function paidChatEndpoint(
+  provider: string,
+  path: string,
+): string | undefined {
+  const endpoint = isChatGatewayProvider(provider)
+    ? getChatProvider(provider).paidEndpoint
+    : undefined;
+  return endpoint?.[0] === path ? endpoint[1] : undefined;
+}
 
 interface ModelDeclaration {
   provider: AiProvider;
@@ -58,7 +103,6 @@ interface ModelDeclaration {
 
 interface ChatModelDeclaration extends ModelDeclaration {
   role: "chat";
-  /** `openai` is `/openai/responses`; `anthropic` is `/anthropic/v1/messages`. */
   gatewayProvider: ChatGatewayProvider;
   /** Explicit Cloudflare catalog id for the dedicated paid REST API. */
   unifiedModelId: string;
@@ -127,44 +171,39 @@ type AiModelDeclaration =
   | ExtractionModelDeclaration
   | RetiredModelDeclaration;
 
+type ChatModels = {
+  [
+    Route in ChatGatewayProvider as (typeof CHAT_PROVIDERS)[Route]["models"][ChatTier]
+  ]: ChatModelDeclaration & {
+    gatewayProvider: Route;
+  };
+};
+
+/** One entry per model even when a provider uses it for multiple tiers. */
+export function chatModelIds(route: ChatGatewayProvider) {
+  return [...new Set(Object.values(CHAT_PROVIDERS[route].models))];
+}
+
+// SAFETY: the entries come directly from each provider's typed model ids.
+const chatModels = Object.fromEntries(
+  CHAT_PROVIDER_IDS.flatMap((route) => {
+    const provider = getChatProvider(route);
+    return chatModelIds(route).map((model) => [
+      model,
+      {
+        role: "chat",
+        provider: route,
+        catalogProvider: provider.catalogProvider ?? route,
+        gatewayProvider: route,
+        unifiedModelId: `${route}/${provider.unifiedModelAliases?.[model] ?? model}`,
+      },
+    ]);
+  }),
+) as ChatModels;
+
 /** Every model Cubby can call, keyed by the id the provider itself wants. */
 export const AI_MODELS = {
-  "gpt-6-luna": {
-    role: "chat",
-    unifiedModelId: "openai/gpt-6-luna",
-    provider: "openai",
-    catalogProvider: "openai",
-    gatewayProvider: "openai",
-  },
-  "gpt-6.1-terra": {
-    role: "chat",
-    unifiedModelId: "openai/gpt-6.1-terra",
-    provider: "openai",
-    catalogProvider: "openai",
-    gatewayProvider: "openai",
-  },
-  "gpt-6.1-sol": {
-    role: "chat",
-    unifiedModelId: "openai/gpt-6.1-sol",
-    provider: "openai",
-    catalogProvider: "openai",
-    gatewayProvider: "openai",
-  },
-  "claude-sonnet-5-5": {
-    role: "chat",
-    unifiedModelId: "anthropic/claude-sonnet-5.5",
-    provider: "anthropic",
-    catalogProvider: "anthropic",
-    gatewayProvider: "anthropic",
-  },
-  // Haiku 5.5 rejects a thinking budget or a forced tool (400).
-  "claude-haiku-5-5": {
-    role: "chat",
-    unifiedModelId: "anthropic/claude-haiku-5.5",
-    provider: "anthropic",
-    catalogProvider: "anthropic",
-    gatewayProvider: "anthropic",
-  },
+  ...chatModels,
   "@cf/google/embeddinggemma-2": {
     role: "embedding",
     provider: "cloudflare",
@@ -181,27 +220,6 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     maxInputTokens: 512,
     neuronsPerMillionInputTokens: 283,
-  },
-  "gemini-4-hydrogen": {
-    role: "chat",
-    unifiedModelId: "google-ai-studio/gemini-4-hydrogen",
-    provider: "google-ai-studio",
-    catalogProvider: "google",
-    gatewayProvider: "google-ai-studio",
-  },
-  "gemini-4-neon": {
-    role: "chat",
-    unifiedModelId: "google-ai-studio/gemini-4-neon",
-    provider: "google-ai-studio",
-    catalogProvider: "google",
-    gatewayProvider: "google-ai-studio",
-  },
-  "gemini-4-carbon": {
-    role: "chat",
-    unifiedModelId: "google-ai-studio/gemini-4-carbon",
-    provider: "google-ai-studio",
-    catalogProvider: "google",
-    gatewayProvider: "google-ai-studio",
   },
   "text-embedding-3-small": {
     role: "retired",
@@ -333,76 +351,30 @@ export const openAiDecisionModelSchema = z.enum(
 export const openAiChatModelSchema = z.enum(
   idsWhere({ role: "chat", gatewayProvider: "openai" }),
 );
-export type OpenAiChatModel = z.infer<typeof openAiChatModelSchema>;
-
-/** Chat models reached over Anthropic's Messages API. */
-export const anthropicChatModelSchema = z.enum(
-  idsWhere({ role: "chat", gatewayProvider: "anthropic" }),
-);
-type AnthropicChatModel = z.infer<typeof anthropicChatModelSchema>;
-
-/** Chat models reached over the Gemini Generate Content API. */
-export const geminiChatModelSchema = z.enum(
-  idsWhere({ role: "chat", gatewayProvider: "google-ai-studio" }),
-);
-type GeminiChatModel = z.infer<typeof geminiChatModelSchema>;
 
 /** Every model a feature record can name. */
 export type AiModel = SupportedChatModel | SupportedDecisionModel;
 
-const chatTierSchema = z.enum(["fast", "standard", "quality"]);
-/**
- * What a chat call needs from its model, not which model it is: `fast` for
- * interactive and bulk calls, `standard` for evidence that writes money,
- * `quality` where accuracy outweighs cost.
- */
-export type ChatTier = z.infer<typeof chatTierSchema>;
-
-/**
- * Each tier's model on each funding route (ADR 0027). The funding ladder asks
- * every source for its route's model of the requested tier; changing a tier's
- * model is one edit here. Anthropic has no model priced like Terra, so Sonnet
- * serves both upper tiers on Claude credit.
- */
-export const CHAT_TIER_MODELS = {
-  fast: {
-    openai: "gpt-6-luna",
-    anthropic: "claude-haiku-5-5",
-    "google-ai-studio": "gemini-4-hydrogen",
-  },
-  standard: {
-    openai: "gpt-6.1-terra",
-    anthropic: "claude-sonnet-5-5",
-    "google-ai-studio": "gemini-4-neon",
-  },
-  quality: {
-    openai: "gpt-6.1-sol",
-    anthropic: "claude-sonnet-5-5",
-    "google-ai-studio": "gemini-4-carbon",
-  },
-} as const satisfies Record<
-  ChatTier,
-  {
-    openai: OpenAiChatModel;
-    anthropic: AnthropicChatModel;
-    "google-ai-studio": GeminiChatModel;
-  }
->;
-
-/**
- * Callers name a tier by its OpenAI model: features, agent manifests and usage
- * rows keep one model id per tier, and the ladder substitutes the route's model.
- */
-export const FAST_MODEL = CHAT_TIER_MODELS.fast.openai;
-export const STANDARD_MODEL = CHAT_TIER_MODELS.standard.openai;
-export const QUALITY_MODEL = CHAT_TIER_MODELS.quality.openai;
+/** Default tier names retained by features, manifests, and stored rows. */
+export const FAST_MODEL = CHAT_PROVIDERS.openai.models.fast;
+export const STANDARD_MODEL = CHAT_PROVIDERS.openai.models.standard;
+export const QUALITY_MODEL = CHAT_PROVIDERS.openai.models.quality;
 
 /** The tier a requested model names, if it names one. */
 export function chatTierOf(model: SupportedChatModel): ChatTier | undefined {
   return chatTierSchema.options.find(
-    (tier) => CHAT_TIER_MODELS[tier].openai === model,
+    (tier) => CHAT_PROVIDERS.openai.models[tier] === model,
   );
 }
+
+/** A served model can represent more than one requested tier. */
+export function tiersForChatModel(model: SupportedChatModel): ChatTier[] {
+  const { gatewayProvider } = getChatModelConfig(model);
+  return chatTierSchema.options.filter(
+    (tier) => CHAT_PROVIDERS[gatewayProvider].models[tier] === model,
+  );
+}
+
 /**
  * The decision tier's baseline model: TypeSafe's Jev, a closed-set decision model
  * served through AI Gateway with TypeSafe BYOK rather than a chat endpoint, so it

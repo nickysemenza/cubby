@@ -4,7 +4,7 @@ import {
   CREDIT_SOURCE_IDS,
   creditProvider,
 } from "@cubby/schemas/values/ai/funding";
-import { AI_MODELS } from "@cubby/schemas/values/ai/models";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
 import { mapRecord } from "@cubby/schemas/values/record";
 import { and, gte, inArray, sql } from "drizzle-orm";
@@ -19,17 +19,6 @@ import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
 import { planPauseRefusal } from "./funding-sources";
-
-/**
- * Frontier chat-model spend per fixed six-hour UTC window (ADR 0027), for
- * diagnostics: no source has a household spend limit. Work runs the funding
- * ladder until every source refuses; only provider refusals make it wait.
- */
-/** Chat models, which spend household credit under ADR 0027. */
-const FRONTIER_MODELS: readonly string[] = Object.entries(AI_MODELS)
-  .filter(([, model]) => model.role === "chat")
-  .map(([id]) => id);
-const aiBudgetCovers = (model: string) => FRONTIER_MODELS.includes(model);
 
 /**
  * The funding ladder is exhausted: every source refused, the paid rung
@@ -63,7 +52,7 @@ const billingReason = aiCostEvidenceSchema.shape.billingReason.enum;
 const creditUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.subscriber_credit}`;
 const planUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.plan}`;
 
-/** Spend reads the `AiUsage` ledger, which the telemetry queue writes after each call. */
+/** Chat-model spend from the `AiUsage` ledger for the six-hour window (ADR 0027). */
 export async function readAiBudget(
   db: Database,
   now = new Date(),
@@ -83,7 +72,7 @@ export async function readAiBudget(
     .where(
       and(
         gte(aiUsage.createdAt, window.start),
-        inArray(aiUsage.model, [...FRONTIER_MODELS]),
+        inArray(aiUsage.model, supportedChatModelSchema.options),
       ),
     );
   return {
@@ -124,6 +113,11 @@ export function withPlanAvailability<R>(
   call: { model: string },
   preflight: ((request: R) => Promise<string | null>) | undefined,
 ): ((request: R) => Promise<string | null>) | undefined {
-  if (preflight || !db || !aiBudgetCovers(call.model)) return preflight;
+  if (
+    preflight ||
+    !db ||
+    !supportedChatModelSchema.safeParse(call.model).success
+  )
+    return preflight;
   return () => planPauseRefusal();
 }

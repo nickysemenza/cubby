@@ -1,10 +1,13 @@
 import {
   creditFundingFor,
+  creditSourceFor,
   isCreditFunding,
+  type CreditFunding,
   type InferenceFunding,
 } from "@cubby/schemas/values/ai/funding";
 import {
   getChatModelConfig,
+  paidChatEndpoint,
   supportedChatModelSchema,
 } from "@cubby/schemas/values/ai/models";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
@@ -483,14 +486,14 @@ export function creditRefusedResponse(
     until: number;
     reason: string;
   },
-  provider = "anthropic",
+  funding: CreditFunding,
 ): Response {
   return Response.json(
     {
       type: "error",
       error: {
         type: "cubby_credit_refused",
-        funding: creditFundingFor(provider),
+        funding,
         message: `Provider credit refused until ${new Date(refusal.until).toISOString()}; Cubby skips it until then, probing once per six-hour window. Retry it in Settings → AI funding or MCP ai_funding.reset_funding_refusal. Upstream: ${refusal.reason}`,
       },
     },
@@ -710,11 +713,12 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       routes.onTransport?.("gateway");
       return observe(await testPeer(request));
     }
+    const openAiResponses =
+      routes.provider === "openai" && endpoint === "responses";
     const planRefusal =
       routes.chatGpt &&
       (routes.funding === undefined || routes.funding === "subscription") &&
-      routes.provider === "openai" &&
-      endpoint === "responses"
+      openAiResponses
         ? ((await routes.beforePlanRequest?.(request)) ?? null)
         : undefined;
     if (planRefusal && routes.funding === "subscription") {
@@ -759,12 +763,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
     else await admitHostedTools();
     request.signal?.throwIfAborted();
     routes.onTransport?.("gateway");
-    if (
-      routes.flex &&
-      routes.provider === "openai" &&
-      endpoint === "responses" &&
-      routes.funding !== "subscriber_credit"
-    ) {
+    if (routes.flex && openAiResponses) {
       const flex = await flexAttempt(
         await routes.gateway({
           ...request,
@@ -896,16 +895,12 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
   });
 }
 
-/** The same credit identity owns native routing and shared capacity/cooldowns. */
-export function isSubscriberCreditRequest(
-  provider: string,
-  headers: Headers,
-): boolean {
-  return (
-    creditFundingFor(provider) !== undefined &&
-    headers.get("cf-aig-byok-alias") === "subscriber-credit" &&
+/** Select the credit source that owns capacity and cooldowns for this request. */
+export function subscriberCreditSource(provider: string, headers: Headers) {
+  return headers.get("cf-aig-byok-alias") === "subscriber-credit" &&
     headers.get("cf-aig-no-wholesale") === "true"
-  );
+    ? creditSourceFor(provider)
+    : undefined;
 }
 
 /** Preserve provider wire formats while selecting the funded gateway transport. */
@@ -924,18 +919,14 @@ export async function runProviderGateway(args: {
   // Native and Universal routes can reject paid fallback when named BYOK keys
   // exist. Dedicated /ai routes consult only default BYOK. Never erase explicit
   // alias or no-wholesale intent to make a request eligible for paid routing.
-  const paid =
-    !isSubscriberCreditRequest(args.provider, headers) &&
-    !headers.has("cf-aig-byok-alias") &&
-    !headers.has("cf-aig-no-wholesale") &&
-    ((args.provider === "openai" &&
-      (path === "responses" || path === "chat/completions")) ||
-      (args.provider === "anthropic" && path === "v1/messages"));
+  const paidPath =
+    !headers.has("cf-aig-byok-alias") && !headers.has("cf-aig-no-wholesale")
+      ? paidChatEndpoint(args.provider, path)
+      : undefined;
   const query = await args.request.query();
   let body = query;
   let url = gatewayProviderUrl({ ...args, endpoint: args.request.endpoint });
-  const rest = `https://api.cloudflare.com/client/v4/accounts/${args.accountId}/ai`;
-  if (paid) {
+  if (paidPath !== undefined) {
     const model = getChatModelConfig(
       supportedChatModelSchema.parse(query.model),
     );
@@ -944,10 +935,7 @@ export async function runProviderGateway(args: {
         "Paid gateway model does not match its declared provider",
       );
     body = { ...query, model: model.unifiedModelId };
-    const paidPath = path === "v1/messages" ? "messages" : path;
-    url = `${rest}/v1/${paidPath}${endpoint.search}`;
-  }
-  if (paid) {
+    url = `https://api.cloudflare.com/client/v4/accounts/${args.accountId}/ai/v1/${paidPath}${endpoint.search}`;
     headers.delete("cf-aig-authorization");
     headers.set("authorization", `Bearer ${args.token}`);
     headers.set("cf-aig-gateway-id", args.gatewayId);
