@@ -41,31 +41,22 @@ type FieldEdit = {
 
 /** Coalesce edits to the same record across savepoints. Rolled-back
  * writes never publish work, even when queue delivery is unavailable. */
-export async function enqueueFieldFillAfterCommit(
+async function enqueueFieldFillAfterCommit(
   db: Database,
   entity: ShortcodeEntity,
   recordId: string,
-  fields?: readonly string[],
 ) {
   if (!getBackgroundQueue()) return;
   await runAfterCommit(db, {
     key: `field_fill:${recordScopeKey(entity, recordId)}`,
-    items: [fields],
-    flush: async (_db, requests) =>
+    items: [],
+    flush: async () =>
       afterResponse(async () => {
-        const allFields = requests.includes(undefined);
         await enqueueBackgroundJob({
           version: 4,
           kind: "field_fill",
           entity,
           recordId,
-          ...(allFields
-            ? {}
-            : {
-                fields: [
-                  ...new Set(requests.flatMap((request) => request ?? [])),
-                ],
-              }),
         }).catch(() => {
           // SILENT: daily upkeep backstops missed fills.
         });

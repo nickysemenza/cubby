@@ -1,5 +1,4 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { financeReviewFields } from "@cubby/schemas/field-suggestion-policy";
 import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
 import {
   generateShortcode,
@@ -31,7 +30,6 @@ import {
   updatePurchaseRowWithOrderIdentity,
   type PurchaseOrderIdentitySnapshot,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
-import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
 import { assignmentKind } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -71,6 +69,7 @@ import {
   moneyPatchSql,
   type MoneyPatch,
 } from "./money-patches";
+import { enqueueSpendingPredictions } from "./spending-predictions";
 
 type Table<K extends PurchaseEventTable> =
   (typeof purchaseEventTables)[K]["table"];
@@ -87,42 +86,6 @@ type SavedMap = {
   >;
 };
 type Saved<K extends PurchaseEventTable> = SavedMap[K];
-
-/** Schedule the changed record and both sides of a move. The field job
- * rechecks the live evidence hash before it asks a provider. */
-async function enqueueSpendingPredictions(
-  db: Database,
-  entity: PurchaseEventTable,
-  row: {
-    id: string | null;
-    purchaseId?: string | null;
-    vendorId?: string | null;
-  },
-) {
-  if (entity === "ExpenseAttribution" || !row.id) return;
-  if (entity === "expense")
-    await enqueueFieldFillAfterCommit(
-      db,
-      "expense",
-      row.id,
-      financeReviewFields("finance"),
-    );
-  const purchaseId = entity === "purchase" ? row.id : row.purchaseId;
-  if (purchaseId)
-    await enqueueFieldFillAfterCommit(
-      db,
-      "purchase",
-      purchaseId,
-      financeReviewFields("finance"),
-    );
-  if (row.vendorId)
-    await enqueueFieldFillAfterCommit(
-      db,
-      "vendor",
-      row.vendorId,
-      financeReviewFields("vendor"),
-    );
-}
 
 const serializeAuditValue = (value: unknown) =>
   typeof value === "bigint"
@@ -879,7 +842,11 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
     const { table, target } = purchaseEventTablesImported[entity];
     const q = repositoryQueries(tx);
     const rows = await q
-      .select({ id: table.id, deletedAt: table.deletedAt })
+      .select({
+        id: table.id,
+        deletedAt: table.deletedAt,
+        ...("purchaseId" in table ? { purchaseId: table.purchaseId } : {}),
+      })
       .from(table)
       .where(where);
     if (rows.length === 0) return;
@@ -888,6 +855,12 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
       .filter((row) => row.deletedAt === null)
       .map((row) => row.id);
     if (newlyRemovedIds.length > 0) {
+      for (const row of rows)
+        if (!row.deletedAt)
+          await enqueueSpendingPredictions(tx, entity, {
+            ...row,
+            removed: true,
+          });
       if (entity === "expense") {
         await deleteByPolicy(tx, {
           entity: "expense",

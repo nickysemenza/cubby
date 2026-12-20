@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import {
   insertPurchaseEventRows,
   updatePurchaseEventWhere,
@@ -531,51 +532,82 @@ describe("reviewed linked finance category suggestions", () => {
     }
   });
 
-  it("publishes spending work once per record after commit and drops rolled-back edits", async () => {
-    const f = await fixture();
-    const messages: { kind: string }[] = [];
-    const write = (rollback: boolean) =>
-      withCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            sendBatch: async (batch: Iterable<{ body: { kind: string } }>) => {
-              for (const { body } of batch) messages.push(body);
+  it.each(["payment", "line"])(
+    "publishes scoped spending work after a committed %s edit only",
+    async (edit) => {
+      const f = await fixture();
+      const sibling = await insertWithShortcode(ctx.db, "expense", {
+        lineKind: "principal",
+        name: "Fixture gift wrap",
+        cost: 0n,
+        date: "2026-09-01",
+        costType: "materials",
+        trade: "other",
+        purchaseId: f.purchase.id,
+      });
+      const messages: { kind: string }[] = [];
+      const write = (rollback: boolean) =>
+        withCfEnv(
+          fromPartial<Env>({
+            BACKGROUND_QUEUE: {
+              sendBatch: async (
+                batch: Iterable<{ body: { kind: string } }>,
+              ) => {
+                for (const { body } of batch) messages.push(body);
+              },
             },
-          },
-        }),
-        () =>
-          withTransactionDatabase(ctx.db, async (tx) => {
-            for (const name of ["First pass", "Finished line"]) {
-              await updatePurchaseEventWhere(
-                tx,
-                "expense",
-                { name },
-                eq(expense.id, f.line.id),
-              );
-            }
-            expect(messages).toEqual([]);
-            if (rollback) throw new Error("Discard changes");
           }),
-      );
-    await expect(write(true)).rejects.toThrow("Discard changes");
-    expect(messages).toEqual([]);
-    await write(false);
-    expect(
-      messages.filter((message) => message.kind === "field_fill"),
-    ).toHaveLength(2);
-    for (const [entity, recordId] of [
-      ["expense", f.line.id],
-      ["purchase", f.purchase.id],
-    ]) {
+          () =>
+            withTransactionDatabase(ctx.db, async (tx) => {
+              for (const name of ["First pass", "Finished line"]) {
+                if (edit === "payment") {
+                  await updateFinancialTransaction(
+                    tx,
+                    f.charge.shortcode,
+                    { rawDescription: name },
+                    ctx.actor,
+                  );
+                  continue;
+                }
+                await updatePurchaseEventWhere(
+                  tx,
+                  "expense",
+                  { name },
+                  eq(expense.id, f.line.id),
+                );
+              }
+              expect(messages).toEqual([]);
+              if (rollback) throw new Error("Discard changes");
+            }),
+        );
+      await expect(write(true)).rejects.toThrow("Discard changes");
+      expect(messages).toEqual([]);
+      await write(false);
+      expect(
+        messages.filter((message) => message.kind === "field_fill"),
+      ).toHaveLength(edit === "payment" ? 4 : 3);
       expect(messages).toContainEqual({
         version: 4,
         kind: "field_fill",
-        entity,
-        recordId,
-        fields: ["spendingCategoryId"],
+        entity: "vendor",
+        recordId: f.vendor.id,
+        fields: ["spendingProfile", "defaultSpendingCategoryId"],
       });
-    }
-  });
+      for (const [entity, recordId] of [
+        ["expense", f.line.id],
+        ...(edit === "payment" ? [["expense", sibling.id]] : []),
+        ["purchase", f.purchase.id],
+      ]) {
+        expect(messages).toContainEqual({
+          version: 4,
+          kind: "field_fill",
+          entity,
+          recordId,
+          fields: ["spendingCategoryId"],
+        });
+      }
+    },
+  );
 
   it("invalidates a pending review on origin changes and preserves imported categories", async () => {
     const f = await fixture();

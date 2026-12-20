@@ -136,6 +136,7 @@ import {
   moneyPatchSql,
   rethrowMoneyRefusal,
 } from "./money-patches";
+import { refreshPaidPurchases } from "./spending-predictions";
 
 const accountName = sql<string | null>`(
   SELECT fa.name FROM "FinancialAccount" fa
@@ -897,10 +898,9 @@ export async function allocateFreshFinancialBookings(
     return { transactionId: row.id, next };
   });
   await writeAllocationSets(layer.tx, sets, new Map(), actor);
-  await snapForeignPurchasesFxAfterCommit(
-    layer.tx,
-    bookings.map(({ purchase }) => purchase.id),
-  );
+  const purchaseIds = bookings.map(({ purchase }) => purchase.id);
+  await refreshPaidPurchases(layer.tx, purchaseIds);
+  await snapForeignPurchasesFxAfterCommit(layer.tx, purchaseIds);
   layer.audit(
     actor,
     allocationChangeAudits(
@@ -1332,11 +1332,9 @@ export const touchAllocatedPurchases = async (
     .select({ purchaseId: financialTransactionAllocation.purchaseId })
     .from(financialTransactionAllocation)
     .where(inArray(financialTransactionAllocation.transactionId, ids));
-  await touchUpdatedAt(
-    tx,
-    purchase,
-    allocations.map((row) => row.purchaseId),
-  );
+  const purchaseIds = allocations.map((row) => row.purchaseId);
+  await touchUpdatedAt(tx, purchase, purchaseIds);
+  await refreshPaidPurchases(tx, purchaseIds);
 };
 
 /**

@@ -253,7 +253,17 @@ export async function enqueueBackgroundJob(
   message: BackgroundJobMessage,
   options?: { delaySeconds?: number },
 ): Promise<boolean> {
-  const parsed = backgroundJobMessageSchema.parse(message);
+  return enqueueBackgroundJobs([message], options);
+}
+
+/** Send bounded groups of small field jobs using the same queue contract. */
+export async function enqueueBackgroundJobs(
+  messages: readonly BackgroundJobMessage[],
+  options?: { delaySeconds?: number },
+): Promise<boolean> {
+  const parsed = messages.map((message) =>
+    backgroundJobMessageSchema.parse(message),
+  );
   const queue = getBackgroundQueue();
   if (!queue) return false;
   const delaySeconds = normalizeDelaySeconds(options?.delaySeconds);
@@ -261,19 +271,21 @@ export async function enqueueBackgroundJob(
   // JSON-serializable body (v3 kernel permits during transition and v4 direct jobs).
   const directQueue = queue as unknown as DirectBackgroundQueueBinding;
   if (typeof directQueue.sendBatch === "function") {
-    await directQueue.sendBatch([
-      {
-        body: parsed,
-        ...(delaySeconds > 0 ? { delaySeconds } : {}),
-      },
-    ]);
+    for (let offset = 0; offset < parsed.length; offset += 100)
+      await directQueue.sendBatch(
+        parsed.slice(offset, offset + 100).map((body) => ({
+          body,
+          ...(delaySeconds > 0 ? { delaySeconds } : {}),
+        })),
+      );
     return true;
   }
   if (typeof directQueue.send === "function") {
-    await directQueue.send(
-      parsed,
-      delaySeconds > 0 ? { delaySeconds } : undefined,
-    );
+    for (const body of parsed)
+      await directQueue.send(
+        body,
+        delaySeconds > 0 ? { delaySeconds } : undefined,
+      );
     return true;
   }
   return false;
