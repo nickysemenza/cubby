@@ -127,16 +127,19 @@ describe("projectAiModelPricing", () => {
   it("falls back to verified Workers AI rates for newly added Cloudflare slugs absent from models.dev", () => {
     expect(pricing["@cf/cloudflare/clef-flash"]).toEqual({
       provider: "cloudflare",
+      fallback: true,
       cost: { input: 0.038, output: 0 },
       limit: null,
     });
     expect(pricing["@cf/cloudflare/clairic-flash"]).toEqual({
       provider: "cloudflare",
+      fallback: true,
       cost: { input: 0.1, output: 0 },
       limit: null,
     });
     expect(pricing["@cf/cloudflare/clairic"]).toEqual({
       provider: "cloudflare",
+      fallback: true,
       cost: { input: 0.24, output: 0 },
       limit: null,
     });
@@ -172,6 +175,7 @@ describe("projectAiModelPricing", () => {
         cost: { input: 0.12, output: 0 },
       };
     const projected = projectAiModelPricing(providers);
+    expect(projected["@cf/cloudflare/clairic-flash"].fallback).toBeUndefined();
     expect(projected["@cf/cloudflare/clairic-flash"]?.cost).toEqual({
       input: 0.12,
       output: 0,
@@ -366,18 +370,6 @@ describe("createAiModelPricing", () => {
     now = 1001;
     await pricing.current();
     expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it("reports per-model pricing provenance from currentSnapshot", async () => {
-    const { fetch } = catalogFetch(async () => Response.json(catalog()));
-    const pricing = createAiModelPricing({ fetch, onError: () => {} });
-    const snapshot = await pricing.currentSnapshot();
-    expect(snapshot.sources["typesafe/jev"]).toBe("models.dev");
-    expect(snapshot.sources["@cf/cloudflare/clef"]).toBe("models.dev");
-    expect(snapshot.sources["@cf/cloudflare/clef-flash"]).toBe(
-      "workers_ai_fallback",
-    );
-    expect(snapshot.sources["claude-sonnet-5-5"]).toBeUndefined();
   });
 
   it("reports a failure as unknown once, and backs off instead of retrying per row", async () => {

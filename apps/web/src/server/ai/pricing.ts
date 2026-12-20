@@ -50,5 +50,5 @@ export async function snapshotAiUsagePrice(
 
 /** Current live models.dev pricing snapshot paired with per-model rate provenance. */
 export async function currentAiModelPricingSnapshot() {
-  return pricing.currentSnapshot();
+  return pricing.current();
 }

@@ -1,6 +1,7 @@
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { enumIconSchema } from "@cubby/schemas/values/enum-palette";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
@@ -78,7 +79,7 @@ function BasisFieldList({
         >
           {item.icon ? (
             <AttributeIcon
-              name={item.icon}
+              name={enumIconSchema.parse(item.icon)}
               className={compact ? "size-3" : "size-3.5"}
             />
           ) : null}

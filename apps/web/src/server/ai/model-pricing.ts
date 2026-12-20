@@ -6,10 +6,7 @@ import {
   tiersForChatModel,
   workersAiNeuronsPerMillionInputTokens,
 } from "@cubby/schemas/values/ai/models";
-import type {
-  AiModelPricingSnapshot,
-  AiModelPricing,
-} from "@cubby/schemas/values/ai/pricing";
+import type { AiModelPricing } from "@cubby/schemas/values/ai/pricing";
 import { recordKeys } from "@cubby/schemas/values/record";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
@@ -76,7 +73,7 @@ function mapRates(
  * Missing, non-finite, or negative rates become `null`, never `0`.
  */
 export function buildAiModelPricingOut(
-  snapshot: AiModelPricingSnapshot,
+  pricing: AiModelPricing | null,
   piCostFor: (id: AiModelId) => PiModelCost | null = getPiModelStandardCost,
 ): AiModelPricingOut {
   const items: AiModelPricingItem[] = [];
@@ -86,7 +83,7 @@ export function buildAiModelPricingOut(
     if (role === "retired") continue;
 
     const piCost = piCostFor(id);
-    const catalogRow = snapshot.pricing?.[id] ?? null;
+    const catalogRow = pricing?.[id] ?? null;
     const catalogCost =
       catalogRow?.provider === declaration.provider ? catalogRow.cost : null;
 
@@ -96,7 +93,9 @@ export function buildAiModelPricingOut(
         ? null
         : piCost
           ? "pi_sdk"
-          : (snapshot.sources[id] ?? "models.dev");
+          : catalogRow?.fallback
+            ? "workers_ai_fallback"
+            : "models.dev";
     const chatModel = supportedChatModelSchema.safeParse(id);
     items.push({
       model: id,
@@ -112,7 +111,7 @@ export function buildAiModelPricingOut(
 
   return {
     items,
-    catalogAvailable: snapshot.pricing !== null,
+    catalogAvailable: pricing !== null,
   };
 }
 

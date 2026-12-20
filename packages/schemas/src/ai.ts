@@ -7,7 +7,7 @@ import type {
   FinanceReviewField,
 } from "./field-suggestion-policy";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
-import { enumIconSchema, enumRoles } from "@cubby/schemas/values/enum-palette";
+import { enumRoles } from "@cubby/schemas/values/enum-palette";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
@@ -627,7 +627,7 @@ const decisionCatalogRowSchema = z.object({
     z.object({
       key: z.string(),
       label: z.string(),
-      icon: enumIconSchema.optional(),
+      icon: z.string().min(1).optional(),
     }),
   ),
   options: z.array(
@@ -635,7 +635,7 @@ const decisionCatalogRowSchema = z.object({
       value: z.string(),
       label: z.string(),
       description: z.string().nullable(),
-      glyph: enumIconSchema.optional(),
+      glyph: z.string().min(1).optional(),
       color: z.string().optional(),
       role: z.enum(enumRoles).optional(),
     }),

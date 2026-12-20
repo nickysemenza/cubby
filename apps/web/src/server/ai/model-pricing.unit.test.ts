@@ -1,9 +1,6 @@
 import { aiModelPricingInput, aiModelPricingOut } from "@cubby/schemas/ai";
 import { AI_MODELS } from "@cubby/schemas/values/ai/models";
-import {
-  projectAiModelPricing,
-  type AiModelPricingSnapshot,
-} from "@cubby/schemas/values/ai/pricing";
+import { projectAiModelPricing } from "@cubby/schemas/values/ai/pricing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildAiModelPricingOut } from "./model-pricing";
@@ -18,18 +15,8 @@ describe("ai.modelPricing", () => {
     const pricing = projectAiModelPricing({});
     pricing["typesafe/jev"].cost = { input: 0.042, output: 0, cache_read: 0 };
     pricing["@cf/cloudflare/clef"].cost = { input: 0.24, output: 0 };
-    const snapshot: AiModelPricingSnapshot = {
-      pricing,
-      sources: {
-        "typesafe/jev": "models.dev",
-        "@cf/cloudflare/clef": "models.dev",
-        "@cf/cloudflare/clef-flash": "workers_ai_fallback",
-        "@cf/cloudflare/clairic-flash": "workers_ai_fallback",
-        "@cf/cloudflare/clairic": "workers_ai_fallback",
-      },
-    };
 
-    const result = aiModelPricingOut.parse(buildAiModelPricingOut(snapshot));
+    const result = aiModelPricingOut.parse(buildAiModelPricingOut(pricing));
     expect(result.catalogAvailable).toBe(true);
 
     const activeIds = Object.entries(AI_MODELS)
@@ -88,9 +75,7 @@ describe("ai.modelPricing", () => {
   });
 
   it("keeps pi_sdk models priced during a models.dev outage and leaves catalog models null", () => {
-    const result = aiModelPricingOut.parse(
-      buildAiModelPricingOut({ pricing: null, sources: {} }),
-    );
+    const result = aiModelPricingOut.parse(buildAiModelPricingOut(null));
     expect(result.catalogAvailable).toBe(false);
 
     const byModel = new Map(result.items.map((item) => [item.model, item]));
@@ -129,15 +114,8 @@ describe("ai.modelPricing", () => {
         },
       ],
     };
-    const snapshot: AiModelPricingSnapshot = {
-      pricing,
-      sources: {
-        "typesafe/jev": "models.dev",
-        "gemini-decision-2": "models.dev",
-      },
-    };
 
-    const result = buildAiModelPricingOut(snapshot, () => null);
+    const result = buildAiModelPricingOut(pricing, () => null);
     const byModel = new Map(result.items.map((item) => [item.model, item]));
     expect(byModel.get("typesafe/jev")).toMatchObject({
       inputPerMillion: null,
