@@ -211,7 +211,9 @@ const matchDescription = (text: SQL) =>
 /** A read-only projection of exact correction reuse. Group overrides before
  * joining targets, so a common item never builds a pair per prior purchase.
  * Two distinct source IDs per category suffice to exclude the target itself.
- * A product identity always takes precedence over a potentially ambiguous name. */
+ * A product identity always takes precedence over a potentially ambiguous name.
+ * A booking label can identify a payee instead of an item. Returns and offsets
+ * need the original item, never another credit with the same description. */
 export function expenseCategoryRepeatsSql(
   draft?: ExpenseSpendingCategoryResolutionDraft,
   subject?: SQL,
@@ -236,7 +238,9 @@ export function expenseCategoryRepeatsSql(
     ${scope}
     LEFT JOIN "Product" product ON product.id=line."productId" AND ${notDeleted("product")}
     WHERE ${notDeleted("line")} AND line."lineKind"=${principalLine}
-      AND (line."productId" IS NULL OR product.id IS NOT NULL)
+      AND (product.id IS NOT NULL OR (line."productId" IS NULL
+        AND line."bookingTransactionCode" IS NULL AND line."offsetsExpenseId" IS NULL
+        AND line."costMinor" > 0))
   ), keyed AS (
     SELECT id,shortcode,category,CASE
       WHEN "productId" IS NOT NULL THEN "productId"::text
