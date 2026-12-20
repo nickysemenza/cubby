@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { settleImages } from "../src/page-archive.ts";
 
 import {
   CORPUS_HTML_BUDGET,
@@ -320,4 +321,70 @@ test("corpus retains visible thumbnails inside redundant links without their tex
     '<a href="https://shop.example/pot">Blue pot</a>',
   );
   expect(result.html).not.toMatch(/SECRET|private|invisible|hidden/);
+});
+
+test("only archive reveal loads an unambiguous lazy photo from a known gallery", async ({
+  page,
+}) => {
+  const gallery = "https://cdn.example/photos/";
+  const requests: string[] = [];
+  await page.route("**/*", async (route) => {
+    const dest = route.request().url();
+    if (route.request().resourceType() === "document") {
+      const slots = [
+        'data-imgurl="' + gallery + 'wanted.webp"',
+        'data-src="' + gallery + 'signed.webp?key=secret"',
+        'data-src="https://other.example/photos/new.webp"',
+        'data-src="' + gallery + 'a.png" data-lazy-src="' + gallery + 'b.png"',
+        'data-src="https://cdn.example/other/item.png"',
+      ];
+      return route.fulfill({
+        contentType: "text/html",
+        body:
+          '<a href="/listing"><img alt="One" src="' +
+          gallery +
+          'one.webp"></a>' +
+          slots
+            .map(
+              (attrs) =>
+                '<a href="/item" style="display:block;width:150px;height:80px"><img alt="Two" src="/pixel" ' +
+                attrs +
+                "></a>",
+            )
+            .join(""),
+      });
+    }
+    if (dest.endsWith("wanted.webp")) {
+      expect(route.request().headers().referer).toBeUndefined();
+    }
+    requests.push(dest);
+    const size = dest.endsWith("/pixel") ? 1 : 140;
+    return route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      contentType: "image/svg+xml",
+      body:
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+        size +
+        '" height="' +
+        size +
+        '"/>',
+    });
+  });
+  await page.goto(url);
+  const settle = (mode: string) =>
+    page.evaluate(
+      `(${settleImages.toString()})(location.href,"${mode}",["https://cdn.example/photos/wanted.webp","https://other.example/photos/new.webp","https://cdn.example/other/item.png"])`,
+    );
+  await settle("inspect");
+  await settle("retry");
+  expect(requests.filter((u) => u.startsWith(gallery))).toEqual([
+    gallery + "one.webp",
+  ]);
+  requests.length = 0;
+  expect(await settle("reveal")).toEqual({
+    total: 6,
+    loaded: 2,
+    placeholders: 4,
+  });
+  expect(requests).toEqual([gallery + "wanted.webp"]);
 });

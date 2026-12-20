@@ -217,6 +217,7 @@ export type PageBundle = {
 
 export function compactPageBundle(limits: {
   diagnostics?: boolean;
+  imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
   sharedHistory?: string;
@@ -1464,7 +1465,7 @@ export function compactPageBundle(limits: {
         return;
       }
       const prior = images.get(url);
-      if (!prior && images.size >= 8) return;
+      if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;

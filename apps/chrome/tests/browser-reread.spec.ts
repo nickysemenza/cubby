@@ -2137,3 +2137,72 @@ test("product reads keep the visible label with its exact image variant", async 
     await harness.cleanup();
   }
 });
+
+test("repair keeps linked gallery labels past the preview without staging the whole page", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/history";
+    await harness.context.route(
+      "https://cdn.shop.example/photos/**",
+      async (route) => {
+        const { PNG } = await import("./mock-cubby.ts");
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
+    await harness.serve(
+      url,
+      `<title>Orders</title><main><h1>Orders</h1>${names
+        .map((name, i) => {
+          const src = "https://cdn.shop.example/photos/" + i + ".png";
+          return (
+            "<article><h2>Order #" +
+            (71000 + i) +
+            '</h2><a style="display:block;width:240px;height:240px" href="/listing/' +
+            i +
+            '"><img width="240" height="240" alt="' +
+            name +
+            '" ' +
+            (i === 0 ? 'src="' : 'src="/pixel.svg" data-src="') +
+            src +
+            '"></a></article>'
+          );
+        })
+        .join("")}</main>`,
+    );
+    await harness.serve(
+      "https://store.example/pixel.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
+      "image/svg+xml",
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const { images } = result.observation;
+    expect(images.map((image) => image.alt).sort()).toEqual(names.sort());
+    expect(
+      images.filter((image) => image.stagedMediaKey).length,
+    ).toBeLessThanOrEqual(4);
+  } finally {
+    await harness.cleanup();
+  }
+});

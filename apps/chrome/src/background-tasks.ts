@@ -13,7 +13,10 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
-import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+} from "@cubby/schemas/values/browser-capture";
 import type { WorkerRequest } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -54,7 +57,7 @@ import {
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
-import { keepArchive, savePageArchive } from "./page-archive.ts";
+import { keepArchive, savePageArchive, settleImages } from "./page-archive.ts";
 import {
   CORPUS_HTML_BUDGET,
   CORPUS_PATH_PATTERN,
@@ -1295,6 +1298,7 @@ export async function inspectUrlInBackground<
               documentId,
               href,
               grantAllowsRead,
+              await permittedGallery(guarded.tabId, documentId, href),
             );
             if (!archiveFile)
               return {
@@ -1924,7 +1928,9 @@ function pairVisibleOrderLinks(
 }
 
 function observationImages(bundle: PageBundle) {
-  const urls = new Set(bundle.candidateImageUrls ?? []);
+  // Keep the existing staging order and reserve space for row references.
+  const ranked = bundle.candidateImageUrls ?? [];
+  const urls = new Set(ranked.slice(0, 4));
   for (const asset of bundle.tableAssets ?? []) {
     if (
       asset.imageSrc &&
@@ -1933,7 +1939,8 @@ function observationImages(bundle: PageBundle) {
     )
       urls.add(asset.imageSrc);
   }
-  return [...urls].slice(0, 12);
+  for (const url of ranked) urls.add(url);
+  return [...urls].slice(0, BROWSER_COMMAND_MAX_IMAGES);
 }
 
 function buildObservedImages(
@@ -2031,6 +2038,36 @@ async function executeClaimedAgentCommand(
   return observeAgentPage(connection, command, initiatingGrantId);
 }
 
+// Resolve only declared image candidates in the worker under the same
+// deny policy as media staging. The injected reader rechecks the live slot.
+async function permittedGallery(
+  tabId: number,
+  documentId: string,
+  href: string,
+) {
+  const [read] = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] },
+    func: (expected: string) => {
+      if (location.href !== expected) return [];
+      const urls = new Set<string>();
+      for (const image of document.images) {
+        if (urls.size >= 40) break;
+        const src =
+          image.dataset.src || image.dataset.lazySrc || image.dataset.imgurl;
+        if (src && src.length <= 2000 && src.startsWith("https://"))
+          urls.add(src);
+      }
+      return [...urls];
+    },
+    args: [href],
+  });
+  if (!read?.result?.length || read.documentId !== documentId) return [];
+  const state = await readState();
+  return isDenied(href, state)
+    ? []
+    : read.result.filter((src) => !isDenied(src, state));
+}
+
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -2078,11 +2115,40 @@ async function observeAgentPage(
     const observed =
       BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
     const readStart = performance.now();
+    const documentId = guarded.documentId ?? observed?.documentId;
+    // Only an inactive, leased document may resolve linked gallery photos.
+    // Never scroll the member's page or broaden the upload budget.
+    if (
+      documentId &&
+      guarded.settledTab.url &&
+      !guarded.settledTab.active &&
+      command.kind !== "reread"
+    ) {
+      const permitted = await permittedGallery(
+        guarded.tabId,
+        documentId,
+        guarded.settledTab.url,
+      );
+      if (
+        permitted.length &&
+        agentTab === guarded.tabId &&
+        (await agentBindingStillValid(
+          connection,
+          command.url,
+          initiatingGrantId,
+        ))
+      )
+        await chrome.scripting.executeScript({
+          target: { tabId: guarded.tabId, documentIds: [documentId] },
+          func: settleImages,
+          args: [guarded.settledTab.url, "linked", permitted],
+        });
+    }
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
       command.kind === "reread" ? command.sectionHint : null,
-      guarded.documentId ?? observed?.documentId,
+      documentId,
       command.url,
     );
     const readMs = Math.round(performance.now() - readStart);

@@ -52,7 +52,8 @@ export async function archiveChunk({ id, offset }: Record<string, unknown>) {
 // selection (picture/srcset) and request policy, including for CDN images.
 export async function settleImages(
   expectedUrl: string,
-  mode: "reveal" | "retry" | "inspect",
+  mode: "reveal" | "retry" | "inspect" | "linked",
+  permitted: string[] = [],
 ) {
   if (location.href !== expectedUrl) return null;
   // Some pages replace a tiny placeholder only when its row enters the
@@ -105,7 +106,7 @@ export async function settleImages(
       ),
       timeout,
     ]);
-  await decode();
+  if (mode !== "linked") await decode();
   const start = { left: scrollX, top: scrollY, behavior: "instant" as const };
   let moved = false;
   try {
@@ -117,20 +118,132 @@ export async function settleImages(
       if (rect.top < innerHeight && rect.bottom > 0) continue;
       window.scrollBy({ top: rect.top - 16, behavior: "instant" });
       moved = true;
-      // Wait for a rendering update before scrolling past this row. Timers
-      // alone can fire before the store observes it, or stall in a hidden tab.
-      let observer: IntersectionObserver | undefined;
-      const rendered = new Promise<void>((resolve) => {
-        observer = new IntersectionObserver(() => resolve());
-        observer.observe(image);
+      // Entering the viewport can precede a throttled scroll handler. Move
+      // on when the site swaps the source or replaces the image itself.
+      const src = image.src;
+      let observer: MutationObserver | undefined;
+      const changed = new Promise<void>((resolve) => {
+        observer = new MutationObserver(() => {
+          if (!image.isConnected || image.src !== src || !placeholder(image))
+            resolve();
+        });
+        observer.observe(image.closest("a") ?? image.parentElement ?? image, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["src", "srcset"],
+        });
       });
       try {
-        await Promise.race([rendered, timeout]);
+        await Promise.race([
+          changed,
+          timeout,
+          new Promise<void>((resolve) => setTimeout(resolve, 180)),
+        ]);
       } finally {
         observer?.disconnect();
       }
     }
     if (moved && location.href === expectedUrl) await decode();
+    // A background document may never run its scroll handler. In the
+    // temporary tab only, resolve a labelled spacer from one unambiguous
+    // lazy source on a photo CDN already used by a decoded peer.
+    if (
+      permitted.length &&
+      mode !== "retry" &&
+      location.href === expectedUrl &&
+      performance.now() < deadline
+    ) {
+      const photo = (raw: string) => {
+        if (raw.length > 2000) return null;
+        const url = URL.parse(raw);
+        if (
+          !url ||
+          url.protocol !== "https:" ||
+          url.origin === location.origin ||
+          url.username ||
+          url.password ||
+          url.port ||
+          url.search ||
+          url.hash ||
+          !/^\/[\w~-]+\/[\w./~+-]+\.(?:webp|png|jpe?g|avif)$/iu.test(
+            url.pathname,
+          )
+        )
+          return null;
+        return url;
+      };
+      const peerPath = (url: URL) => url.href.split("/");
+      const matches = (url: URL, peer: string[]) => {
+        const parts = peerPath(url);
+        // Same HTTPS origin and directory prefix. Only a single image ID
+        // or filename may differ from the resource the page already used.
+        return (
+          parts.length === peer.length &&
+          parts[2] === peer[2] &&
+          parts[3] === peer[3] &&
+          parts.filter((part, i) => part !== peer[i]).length === 1
+        );
+      };
+      const peers: string[][] = [];
+      for (const image of images) {
+        if (peers.length >= 40) break;
+        const url = photo(image.currentSrc);
+        if (
+          url &&
+          image.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          }) &&
+          image.naturalWidth >= 100 &&
+          image.naturalHeight >= 100 &&
+          image.alt.trim() &&
+          image.closest("a[href]")
+        )
+          peers.push(peerPath(url));
+      }
+      const pending: HTMLImageElement[] = [];
+      for (const image of images) {
+        if (pending.length >= 40 || performance.now() >= deadline) break;
+        if (
+          !placeholder(image) ||
+          !image.alt.trim() ||
+          !image.closest("a[href]") ||
+          image.srcset ||
+          image.closest("picture") ||
+          !image.complete ||
+          !image.naturalWidth ||
+          !image.naturalHeight
+        )
+          continue;
+        const sources = new Set(
+          [
+            image.dataset.src,
+            image.dataset.lazySrc,
+            image.dataset.imgurl,
+          ].filter(Boolean),
+        );
+        if (sources.size !== 1) continue;
+        const url = photo([...sources][0] ?? "");
+        if (
+          !url ||
+          !permitted.includes(url.href) ||
+          !peers.some((peer) => matches(url, peer))
+        )
+          continue;
+        // Changing crossorigin with a live src can request the spacer again.
+        image.removeAttribute("src");
+        image.referrerPolicy = "no-referrer";
+        image.crossOrigin = "anonymous";
+        image.src = url.href;
+        pending.push(image);
+      }
+      if (pending.length)
+        await Promise.race([
+          Promise.allSettled(pending.map((img) => img.decode())),
+          timeout,
+        ]);
+    }
   } finally {
     if (moved && location.href === expectedUrl) window.scrollTo(start);
   }
@@ -143,6 +256,7 @@ export async function savePageArchive(
   documentId: string,
   href: string,
   allowed: Archive["allowed"],
+  permitted: string[],
 ) {
   // Only retry a missing temporary file. Pin every attempt to the same
   // document and grant without reloading the page.
@@ -151,7 +265,7 @@ export async function savePageArchive(
     const [status] = await chrome.scripting.executeScript({
       target: { tabId, documentIds: [documentId] },
       func: settleImages,
-      args: [href, attempt === 0 ? "reveal" : "retry"],
+      args: [href, attempt === 0 ? "reveal" : "retry", permitted],
     });
     if (status?.documentId !== documentId || !status.result) return null;
     try {

@@ -1,3 +1,4 @@
+export const BROWSER_COMMAND_MAX_IMAGES = 40;
 export const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
 
 /**
