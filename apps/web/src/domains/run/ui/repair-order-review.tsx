@@ -6,19 +6,11 @@ import type {
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { WebIcon } from "~/ui/icons/web.gen";
 import { Badge } from "~/ui/primitives/badge";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
-
 type Order = NonNullable<BrowserLiveState["inspectedOrders"]>[number];
 type Page = BrowserLiveState["visitedPages"][number];
 
@@ -174,34 +166,38 @@ export function RepairOrderReview({
             Saved totals and settlement reflect the inspection. Store pages
             alone do not establish payment.
           </p>
-          <Table aria-label="Orders and sources" className="@max-2xl:block">
-            <TableHeader className="@max-2xl:sr-only">
-              <TableRow>
-                {["Order", "Total", "Settlement", "Repair", "Source"].map(
-                  (label) => (
-                    <TableHead key={label}>{label}</TableHead>
-                  ),
-                )}
-              </TableRow>
-            </TableHeader>
-            <TableBody className="@max-2xl:block">
-              {rows.map(({ code, order, changes, pages }) => (
-                <TableRow
-                  key={code}
-                  className="@max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:py-1"
-                >
-                  <TableCell className="min-w-0 whitespace-normal @max-2xl:col-span-2">
+          {rows.length ? (
+            <StaticTable
+              aria-label="Orders and sources"
+              className="@max-2xl:block @max-2xl:[&_tbody]:block @max-2xl:[&_thead]:sr-only"
+              rowClassName="@max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:py-1"
+              rows={rows}
+              rowKey={({ code }) => code}
+              columns={[
+                {
+                  id: "order",
+                  header: "Order",
+                  cellClassName:
+                    "min-w-0 whitespace-normal @max-2xl:col-span-2",
+                  cell: ({ code, order }) => (
                     <EntityRefLink
                       entity="purchase"
                       id={code}
                       name={order?.orderId ? `#${order.orderId}` : undefined}
                     />
-                  </TableCell>
-                  <TableCell className="font-mono tabular-nums">
-                    {total(order)}
-                  </TableCell>
-                  <TableCell>
-                    {order?.settlementStatus === "match" ? (
+                  ),
+                },
+                {
+                  id: "total",
+                  header: "Total",
+                  numeric: true,
+                  cell: ({ order }) => total(order),
+                },
+                {
+                  id: "settlement",
+                  header: "Settlement",
+                  cell: ({ order }) =>
+                    order?.settlementStatus === "match" ? (
                       <span className="inline-flex items-center gap-1 text-positive">
                         <CheckIcon aria-hidden="true" />
                         Matched
@@ -216,10 +212,14 @@ export function RepairOrderReview({
                       >
                         {settlements[order?.settlementStatus ?? "unknown"]}
                       </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="whitespace-normal">
-                    {changes.length
+                    ),
+                },
+                {
+                  id: "repair",
+                  header: "Repair",
+                  cellClassName: "whitespace-normal",
+                  cell: ({ changes }) =>
+                    changes.length
                       ? changes.map((action) => (
                           <button
                             type="button"
@@ -236,9 +236,13 @@ export function RepairOrderReview({
                             {actionStatus(action)}
                           </button>
                         ))
-                      : "—"}
-                  </TableCell>
-                  <TableCell className="whitespace-normal">
+                      : "—",
+                },
+                {
+                  id: "source",
+                  header: "Source",
+                  cellClassName: "whitespace-normal",
+                  cell: ({ pages }) => (
                     <div className="flex flex-wrap gap-2">
                       {pages.length
                         ? pages.map((page) => (
@@ -246,24 +250,22 @@ export function RepairOrderReview({
                           ))
                         : "—"}
                     </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {other.map((page) => (
-                <TableRow
-                  key={page.pageRef}
-                  className="@max-2xl:flex @max-2xl:flex-wrap"
-                >
-                  <TableCell colSpan={4} className="whitespace-normal">
-                    {page.title || page.url} · No explicit purchase link
-                  </TableCell>
-                  <TableCell>
-                    <PageLink page={page} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+                  ),
+                },
+              ]}
+            />
+          ) : null}
+          {other.map((page) => (
+            <div
+              key={page.pageRef}
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2"
+            >
+              <span className="min-w-0 wrap-anywhere">
+                {page.title || page.url} · No explicit purchase link
+              </span>
+              <PageLink page={page} />
+            </div>
+          ))}
         </section>
       ) : null}
     </div>

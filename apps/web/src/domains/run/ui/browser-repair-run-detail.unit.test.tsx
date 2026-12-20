@@ -67,7 +67,14 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
         browserState={fromPartial({
           visitedPages: [
             {
+              pageRef: "previous",
+              url: "https://store.example/orders/123",
+              title: "Previous visit",
+              kind: "order",
+            },
+            {
               pageRef: "p1",
+              inspectedDetail: true,
               url: "https://store.example/orders/123",
               title: "Order detail",
               kind: "order",
@@ -133,6 +140,9 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
       .getByRole("link", { name: "Source p1 · Order detail" })
       .getAttribute("href"),
   ).toBe("https://store.example/orders/123");
+  expect(
+    screen.getByRole("link", { name: "Visit previous · Previous visit" }),
+  ).toBeTruthy();
   expect(screen.getByText("Order number SYN-123456").textContent).toBe(
     "Order number\nSYN-123456",
   );

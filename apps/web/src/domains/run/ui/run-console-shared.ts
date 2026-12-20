@@ -282,6 +282,33 @@ function deriveWaterfallMarkers(
   return markers;
 }
 
+function useLastLiveTrace(
+  id: string,
+  observing: boolean,
+  observed: AgentConversationObservationSnapshot,
+) {
+  // Keep the mounted transcript through the gap between the last live
+  // event and the history response. Only the trace may use this fallback:
+  // stale approval controls must never outlive their live snapshot.
+  const [lastLive, setLastLive] = useState<{
+    id: string;
+    trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
+  }>();
+  if (
+    observing &&
+    observed.conversation &&
+    (lastLive?.id !== id ||
+      observed.conversation.messages !== lastLive.trace.messages ||
+      observed.conversation.settlements !== lastLive.trace.settlements ||
+      observed.conversation.tracing !== lastLive.trace.tracing)
+  ) {
+    const { messages, settlements, tracing } = observed.conversation;
+    setLastLive({ id, trace: { messages, settlements, tracing } });
+  }
+
+  return lastLive;
+}
+
 /**
  * Unified data hook shared by Orchard Console (`?lens=summary`) and Telemetry
  * Deck (`?lens=record`). Only the Deck requests the full AI timeline.
@@ -326,24 +353,7 @@ export function useRunConsoleData(
     emptyAgentSnapshot,
   );
 
-  // Keep the mounted transcript through the gap between the last live
-  // event and the history response. Only the trace may use this fallback:
-  // stale approval controls must never outlive their live snapshot.
-  const [lastLive, setLastLive] = useState<{
-    id: string;
-    trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
-  }>();
-  if (
-    observing &&
-    observed.conversation &&
-    (lastLive?.id !== record.id ||
-      observed.conversation.messages !== lastLive.trace.messages ||
-      observed.conversation.settlements !== lastLive.trace.settlements ||
-      observed.conversation.tracing !== lastLive.trace.tracing)
-  ) {
-    const { messages, settlements, tracing } = observed.conversation;
-    setLastLive({ id: record.id, trace: { messages, settlements, tracing } });
-  }
+  const lastLive = useLastLiveTrace(record.id, observing, observed);
 
   const history = useQuery({
     queryKey: ["agent-history", record.id],

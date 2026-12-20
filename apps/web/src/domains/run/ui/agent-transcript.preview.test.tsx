@@ -34,7 +34,7 @@ const messages = Array.from(
   },
 );
 
-function trace(live: boolean) {
+function trace(live: boolean, messageJump?: { id: string }) {
   return (
     <div className="mx-auto max-w-5xl p-4">
       <div style={{ width: 124 }}>
@@ -48,6 +48,7 @@ function trace(live: boolean) {
         />
       </div>
       <AgentTranscript
+        messageJump={messageJump}
         messages={messages}
         live={live}
         settlements={[]}
@@ -93,3 +94,13 @@ it("keeps the tool being read in place through completion at record widths", asy
     else delete document.documentElement.dataset.theme;
   }
 }, 30000);
+
+it("refocuses a message when the same waterfall marker is selected twice", () => {
+  const view = render(trace(false, { id: "16" }));
+  const row = view.container.querySelector<HTMLElement>("#trace-msg-16")!;
+  expect(document.activeElement).toBe(row);
+  row.blur();
+  view.rerender(trace(false, { id: "16" }));
+  expect(document.activeElement).toBe(row);
+  view.unmount();
+});

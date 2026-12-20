@@ -494,7 +494,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
   const [highlightedEntityIds, setHighlightedEntityIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [messageJump, setMessageJump] = useState<{ id: string } | null>(null);
   const [cursorMs, setCursorMs] = useState<number | null>(null);
   const [machineryOpen, setMachineryOpen] = useState(false);
 
@@ -556,7 +556,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
         onSelectTime={setCursorMs}
         onSelectMarker={(markerId) => {
           setTraceFilter("all");
-          setActiveMessageId(markerId);
+          setMessageJump({ id: markerId });
         }}
         onExecuteControl={(action) =>
           data.controlMutation.mutate({ runId: run.publicId, action })
@@ -685,7 +685,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
                   hideHeader
                   filter={traceFilter}
                   highlightedEntityIds={highlightedEntityIds}
-                  activeMessageId={activeMessageId}
+                  messageJump={messageJump}
                   onHoverEntityIds={setHighlightedEntityIds}
                 />
 

@@ -623,7 +623,8 @@ function EvidenceDrawer({
                         rel="noreferrer"
                         className="mr-2 text-2xs text-muted-foreground underline hover:text-foreground"
                       >
-                        Source {page.pageRef} · {page.title || page.url}
+                        {page.inspectedDetail ? "Source" : "Visit"}{" "}
+                        {page.pageRef} · {page.title || page.url}
                       </a>
                     ))}
                   {finding.missingOrder ? (

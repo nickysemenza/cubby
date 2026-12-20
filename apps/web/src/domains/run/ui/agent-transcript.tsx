@@ -365,7 +365,7 @@ export function AgentTranscript({
   hideHeader = false,
   filter = "all",
   highlightedEntityIds,
-  activeMessageId,
+  messageJump,
   onHoverEntityIds,
   onInspectPart,
 }: {
@@ -387,7 +387,8 @@ export function AgentTranscript({
   hideHeader?: boolean;
   filter?: TraceFilter;
   highlightedEntityIds?: ReadonlySet<string>;
-  activeMessageId?: string | null;
+  /** Each marker selection requests a jump, even for the same message. */
+  messageJump?: { id: string } | null;
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
@@ -463,16 +464,17 @@ export function AgentTranscript({
   }, [contained, messages, live, retry, renderToolTimeline, hideHeader]);
 
   useEffect(() => {
-    if (!activeMessageId) return;
-    const node = document.getElementById(traceMessageEventId(activeMessageId));
+    if (!messageJump) return;
+    const node = document.getElementById(traceMessageEventId(messageJump.id));
     if (node && typeof node.scrollIntoView === "function") {
+      if (contained) setPinned(false);
       node.focus({ preventScroll: true });
       node.scrollIntoView({
         behavior: prefersReducedMotion() ? "instant" : "smooth",
         block: "nearest",
       });
     }
-  }, [activeMessageId]);
+  }, [messageJump, contained]);
 
   const triggerToolJump = (toolCallId: string) => {
     const target = findToolPart(messages, toolCallId);
@@ -646,7 +648,7 @@ export function AgentTranscript({
                     filter={filter}
                     settlementsAfter={placed.afterTool}
                     highlightedEntityIds={highlightedEntityIds}
-                    isFocused={activeMessageId === message.id}
+                    isFocused={messageJump?.id === message.id}
                     jumpedToolId={jumpedToolId}
                     onHoverEntityIds={onHoverEntityIds}
                     onInspectPart={onInspectPart}
