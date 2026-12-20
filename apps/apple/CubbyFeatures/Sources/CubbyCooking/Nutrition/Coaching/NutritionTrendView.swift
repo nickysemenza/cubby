@@ -9,7 +9,6 @@ import SwiftUI
 /// owner weekly check-in & uncertain-day review, and replay comparison / switch readiness.
 package struct NutritionTrendView: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let initialMemberId: String?
 
@@ -540,43 +539,23 @@ package struct NutritionTrendView: View {
                 DisclosureGroup("Weekly schedule (avg \(CoachingFormat.kcal(weekly.average.kcal)))") {
                     ForEach(CoachingFormat.orderedDayTargets(weekly), id: \.day) { entry in
                         let isToday = entry.day == todayItem
-                        Group {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                                        Text(CoachingFormat.shortWeekday(entry.day))
-                                            .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
-                                            .foregroundStyle(
-                                                isToday ? CubbyTokens.interaction : CubbyTokens.foreground)
-                                        Text(CoachingFormat.kcal(entry.target.kcal))
-                                            .font(.cubbyData.weight(isToday ? .semibold : .regular))
-                                    }
-                                    Text(
-                                        "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
-                                    )
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                }
-                            } else {
-                                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                                    Text(CoachingFormat.shortWeekday(entry.day))
-                                        .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
-                                        .foregroundStyle(
-                                            isToday
-                                                ? CubbyTokens.interaction
-                                                : CubbyTokens.foreground
-                                        )
-                                        .frame(minWidth: 38, alignment: .leading)
-                                    Text(CoachingFormat.kcal(entry.target.kcal))
-                                        .font(.cubbyData.weight(isToday ? .semibold : .regular))
-                                    Spacer(minLength: CubbyTokens.Space.xs)
-                                    Text(
-                                        "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
-                                    )
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                }
-                            }
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                            Text(CoachingFormat.shortWeekday(entry.day))
+                                .font(isToday ? .subheadline.weight(.semibold) : .subheadline)
+                                .foregroundStyle(
+                                    isToday
+                                        ? CubbyTokens.interaction
+                                        : CubbyTokens.foreground
+                                )
+                                .frame(minWidth: 38, alignment: .leading)
+                            Text(CoachingFormat.kcal(entry.target.kcal))
+                                .font(.cubbyData.weight(isToday ? .semibold : .regular))
+                            Spacer(minLength: CubbyTokens.Space.xs)
+                            Text(
+                                "P \(entry.target.proteinG) · C \(entry.target.carbsG) · F \(entry.target.fatG)"
+                            )
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(
@@ -853,30 +832,25 @@ package struct NutritionTrendView: View {
 
 private struct TargetMacroGrid: View {
     let target: DailyMacroTarget
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.lg) { cells }
-                Grid(
-                    alignment: .leading,
-                    horizontalSpacing: CubbyTokens.Space.lg,
-                    verticalSpacing: CubbyTokens.Space.sm
-                ) {
-                    GridRow {
-                        cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
-                        cell(.protein, value: "\(target.proteinG)", unit: "g")
-                    }
-                    GridRow {
-                        cell(.carbs, value: "\(target.carbsG)", unit: "g")
-                        cell(.fat, value: "\(target.fatG)", unit: "g")
-                    }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.lg) { cells }
+            Grid(
+                alignment: .leading,
+                horizontalSpacing: CubbyTokens.Space.lg,
+                verticalSpacing: CubbyTokens.Space.sm
+            ) {
+                GridRow {
+                    cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
+                    cell(.protein, value: "\(target.proteinG)", unit: "g")
                 }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
+                GridRow {
+                    cell(.carbs, value: "\(target.carbsG)", unit: "g")
+                    cell(.fat, value: "\(target.fatG)", unit: "g")
+                }
             }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
         }
     }
 

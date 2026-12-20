@@ -39,7 +39,6 @@ import {
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -1598,10 +1597,6 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
           />
         </>
       )}
-      <FullRecordBridgeFooter
-        items={fullRecordLinks}
-        onOpenFullRecord={onOpenFullRecord}
-      />
     </div>
   );
 };

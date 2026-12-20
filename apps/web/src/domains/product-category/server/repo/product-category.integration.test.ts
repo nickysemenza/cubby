@@ -31,6 +31,7 @@ import {
   productCategoryScaffold,
   listProductCategoryTreeOptions,
   loadCategorySummaries,
+  resolveProductCategory,
   updateProductCategory,
 } from "./product-category";
 
@@ -762,5 +763,97 @@ describe("product category hierarchy", () => {
       taxonomyShortcode("food"),
       foodType.output.id,
     ]);
+  });
+
+  it("blocks assigning products to groupOnly categories and refuses toggling while products remain", async () => {
+    const group = await createProductCategory(
+      ctx.db,
+      {
+        spendingCategoryId: null,
+        spendingCategoryMode: "inherit",
+        name: "Group Only Parent",
+        aliases: [],
+        description: null,
+        parentId: taxonomyShortcode("tools"),
+        sortOrder: 0,
+        feature: null,
+        groupOnly: true,
+      },
+      ctx.actor,
+    );
+    expect(group.output.groupOnly).toBe(true);
+
+    const leaf = await createProductCategory(
+      ctx.db,
+      {
+        spendingCategoryId: null,
+        spendingCategoryMode: "inherit",
+        name: "Assignable Tool Leaf",
+        aliases: [],
+        description: null,
+        parentId: group.output.id,
+        sortOrder: 0,
+        feature: null,
+      },
+      ctx.actor,
+    );
+    expect(leaf.output.groupOnly).toBe(false);
+
+    // Direct assignment on product create is refused.
+    await expect(
+      createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({
+          name: "Blocked Group Tool",
+          categoryId: group.output.id,
+        }),
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Creating under the child leaf succeeds.
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Assignable Leaf Tool",
+        categoryId: leaf.output.id,
+      }),
+      ctx.actor,
+    );
+
+    // Toggling groupOnly on the leaf while a product is assigned is refused.
+    await expect(
+      updateProductCategory(
+        ctx.db,
+        leaf.output.id,
+        { groupOnly: true },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Once the product moves away, toggling groupOnly succeeds.
+    await getDb(ctx.db)
+      .update(productTable)
+      .set({ categoryId: null })
+      .where(eq(productTable.id, item.entityId));
+
+    const updatedLeaf = await updateProductCategory(
+      ctx.db,
+      leaf.output.id,
+      { groupOnly: true },
+      ctx.actor,
+    );
+    expect(updatedLeaf.output.groupOnly).toBe(true);
+
+    // resolveProductCategory refuses explicit groupOnly target and skips groupOnly feature roots.
+    await expect(
+      resolveProductCategory(ctx.db, group.entityId, null),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    await getDb(ctx.db)
+      .update(productCategory)
+      .set({ groupOnly: true })
+      .where(eq(productCategory.shortcode, taxonomyShortcode("books")));
+    expect(await resolveProductCategory(ctx.db, null, "books")).toBeNull();
   });
 });

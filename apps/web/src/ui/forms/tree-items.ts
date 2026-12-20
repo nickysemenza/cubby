@@ -16,6 +16,9 @@ export interface TreePickerItemsOptions<T> {
   /** A node's own picker row (thumb, status, trailing chips) to arrange into
    * the tree; the tree supplies its value path, group, depth and row label. */
   itemOf?: (node: T) => ComboboxItem;
+  /** Optional reason explaining why a node cannot be selected while staying
+   * visible as a tree row (e.g. `"Group only"`). */
+  disabledReasonOf?: (node: T) => string | undefined;
 }
 
 /**
@@ -41,6 +44,7 @@ export function treePickerItems<T>(
     detailOf,
     rootOrder,
     itemOf,
+    disabledReasonOf,
   }: TreePickerItemsOptions<T>,
 ): ComboboxItem[] {
   const { roots: groupedRoots, childrenByParent } = groupForest(
@@ -62,6 +66,7 @@ export function treePickerItems<T>(
     ancestorLabels: readonly string[],
   ) => {
     const own = itemOf?.(node);
+    const disabledReason = disabledReasonOf?.(node);
     items.push({
       ...own,
       id: idOf(node),
@@ -78,6 +83,7 @@ export function treePickerItems<T>(
             : ancestorLabels.join(" > "),
       presentation: {
         ...own?.presentation,
+        ...(disabledReason !== undefined ? { disabledReason } : {}),
         group: { id: rootId, label: rootLabel, order: rootOrderIndex },
         depth,
         rowLabel: labelOf(node),

@@ -9,7 +9,6 @@ import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-cont
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useUnitSystemPreference } from "~/lib/quantity-presentation";
-import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
@@ -101,8 +100,6 @@ const EMPTY_DECISIONS: RecipeDecisions = {};
  */
 export const RecipeSummary: EntitySummaryComponent<"recipe"> = ({
   record: recipe,
-  onOpenFullRecord,
-  fullRecordLinks,
 }) => {
   const hydrated = useHydrated();
   const [mode, setMode] = useRecipeSummaryMode();
@@ -224,10 +221,6 @@ export const RecipeSummary: EntitySummaryComponent<"recipe"> = ({
         enabled={hydrated}
       />
       {body}
-      <FullRecordBridgeFooter
-        items={fullRecordLinks}
-        onOpenFullRecord={onOpenFullRecord}
-      />
     </Stack>
   );
 };

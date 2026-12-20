@@ -263,7 +263,7 @@ function UnifiedCategoryTreeSheet() {
             expenses: metrics?.count ?? 0,
             netCents: metrics?.netCents ?? 0,
             unpricedCount: metrics?.unpricedCount ?? 0,
-            hasGap: true,
+            hasGap: hasProductGap(cat),
             hasDivergence: hasSpendDivergence(cat.id),
           },
         });
@@ -649,17 +649,33 @@ function UnifiedCategoryTreeSheet() {
           }}
           treeTrailing={(row) => {
             if (row.data.kind === "spending") {
+              const isGroupOnly = row.data.record.groupOnly;
               return (
-                <Badge variant="info" size="xs">
-                  SPC
-                </Badge>
+                <span className="inline-flex items-center gap-1">
+                  {isGroupOnly && (
+                    <Badge variant="outline" size="xs">
+                      Group
+                    </Badge>
+                  )}
+                  <Badge variant="info" size="xs">
+                    SPC
+                  </Badge>
+                </span>
               );
             }
             if (row.data.kind === "product") {
+              const isGroupOnly = row.data.record.groupOnly;
               return (
-                <Badge variant="secondary" size="xs">
-                  CAT
-                </Badge>
+                <span className="inline-flex items-center gap-1">
+                  {isGroupOnly && (
+                    <Badge variant="outline" size="xs">
+                      Group
+                    </Badge>
+                  )}
+                  <Badge variant="secondary" size="xs">
+                    CAT
+                  </Badge>
+                </span>
               );
             }
             return (

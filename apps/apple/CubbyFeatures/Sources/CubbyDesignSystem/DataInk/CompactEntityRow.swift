@@ -23,7 +23,6 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     private let context: Context
     private let rail: Rail
     private let supplement: Supplement
-    @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 120
 
     package init(
@@ -54,27 +53,21 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
 
     package var body: some View {
         HStack(
-            alignment: textSize.isAccessibilitySize ? .top : .center,
+            alignment: .center,
             spacing: RecordRowMetrics.columnSpacing
         ) {
             if imageURL != nil || emoji != nil || showsFallbackImage {
                 Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
             VStack(alignment: .leading, spacing: 2) {
-                // Accessibility sizes stack the rail under the title by type size alone, never
-                // from measured geometry, so the row cannot feed its width back into state.
-                let layout =
-                    textSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(
-                        RecordRowColumns(
-                            spacing: RecordRowMetrics.columnSpacing, minimumIdentityWidth: identityWidth))
-                layout {
+                RecordRowColumns(
+                    spacing: RecordRowMetrics.columnSpacing, minimumIdentityWidth: identityWidth
+                ) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title)
                             .font(RecordRowMetrics.titleFont)
                             .foregroundStyle(CubbyTokens.foreground)
-                            .lineLimit(textSize.isAccessibilitySize ? nil : titleLineLimit)
+                            .lineLimit(titleLineLimit)
                             .truncationMode(.tail)
                             .accessibilityIdentifier(titleIdentifier)
                             .fixedSize(horizontal: false, vertical: true)
@@ -82,7 +75,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                             context
                                 .font(RecordRowMetrics.contextFont)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                                .lineLimit(1)
                                 .truncationMode(.tail)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -221,11 +214,9 @@ package struct RecordRailCell: Identifiable, Hashable {
 }
 
 /// Up to two compact trailing rail columns. Empty cells are omitted rather than reserving width
-/// for "—" placeholders, so rows keep full horizontal room for titles and context. At accessibility
-/// sizes each populated column becomes one labeled wrapping line under the title.
+/// for "—" placeholders, so rows keep full horizontal room for titles and context.
 package struct RecordRailColumns: View {
     package let cells: [RecordRailCell]
-    @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
 
     package init(cells: [RecordRailCell]) {
@@ -237,24 +228,6 @@ package struct RecordRailColumns: View {
     package var body: some View {
         if visible.isEmpty {
             EmptyView()
-        } else if textSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(visible) { cell in
-                    // Concrete colors: the row's rail already sits in a secondary style, and a
-                    // nested hierarchical `.secondary` would fade the line to tertiary.
-                    let headline = cell.value.map { "\(cell.label) \($0)" }
-                    let parts = [headline, cell.sub].compactMap { $0 }
-                    let line =
-                        headline == nil && !parts.isEmpty
-                        ? "\(cell.label) \(parts[0])" : parts.joined(separator: " · ")
-                    Text(line)
-                        .foregroundStyle(
-                            cell.tone == .destructive ? CubbyTokens.destructive : Color.secondary)
-                }
-            }
-            .font(.footnote)
-            .monospacedDigit()
-            .fixedSize(horizontal: false, vertical: true)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, cell in

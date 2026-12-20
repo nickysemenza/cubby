@@ -274,7 +274,7 @@ export interface LivelineCardProps {
   value: number;
   /** CSS color; defaults to `--chart-1`. */
   color?: string;
-  /** Force a theme; the Run Telemetry Deck cockpit passes `dark`. */
+  /** Override the ambient color scheme when the host has its own theme. */
   theme?: "light" | "dark";
   /** Visible window in seconds. */
   window?: number;

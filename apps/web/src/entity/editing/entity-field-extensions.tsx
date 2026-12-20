@@ -35,6 +35,7 @@ interface SingularReferenceFieldProps {
   description?: ReactNode;
   scope: EntitySearchScope | null | undefined;
   assignment: FieldAssignmentPolicy | undefined;
+  allowGroupOnly?: boolean;
 }
 
 interface PrimitiveSelectFieldProps {

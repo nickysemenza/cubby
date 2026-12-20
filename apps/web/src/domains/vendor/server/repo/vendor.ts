@@ -82,6 +82,7 @@ import {
   verifyDuplicateSourceOrder,
 } from "~/domains/purchase/server/repo/source-order-fold";
 import { repointShipmentCarrierReferences } from "~/domains/shipment/server/repo/carrier-references";
+import { assertAssignableSpendingCategory } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/domains/vendor-account/server/repo/vendor-account";
 import { vendorPurchaseFolds } from "~/domains/vendor/server/policy/purchase-folds";
@@ -1005,6 +1006,10 @@ export const createVendor = vendorReader.createWriter(
     await enterVendorNameWrite(tx);
     const { distinctFrom, ...data } = input;
     const values = await ENTITY_STORED_WRITES.vendor.create(tx, data);
+    await assertAssignableSpendingCategory(
+      tx,
+      values.defaultSpendingCategoryId,
+    );
     const candidateNames = [values.name, ...(values.aliases ?? [])];
     const [matches, compactMatches] = await Promise.all([
       vendorIdentityMatches(tx, {
@@ -1154,6 +1159,7 @@ export const updateVendor = defineMutationWriter({
               "spendingCategory",
               data.defaultSpendingCategoryId,
             );
+    await assertAssignableSpendingCategory(db, defaultSpendingCategoryId);
     let reclassifies = false;
     if (
       data.spendingProfile !== undefined ||

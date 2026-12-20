@@ -6,8 +6,6 @@ import SwiftUI
 /// The week strip: seven days, Sunday first, with what each day holds marked under it. Used by
 /// the iPhone Week agenda and by Today, where tapping a day opens the calendar there.
 package struct CalendarWeekStrip: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     let days: [EpochDay]
     let today: EpochDay
     let selected: EpochDay?
@@ -15,11 +13,7 @@ package struct CalendarWeekStrip: View {
     let onSelect: (EpochDay) -> Void
 
     package var body: some View {
-        let layout =
-            typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 0))
-        layout {
+        HStack(spacing: 0) {
             ForEach(days, id: \.self, content: dayButton)
         }
     }
@@ -27,57 +21,34 @@ package struct CalendarWeekStrip: View {
     private func dayButton(_ day: EpochDay) -> some View {
         let dayMarks = marks(day)
         let summary = dayMarks.map(\.title).joined(separator: ", ")
-        let date = CalendarStyle.longDay(day) + (day == today ? " · Today" : "")
         return Button {
             onSelect(day)
         } label: {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(date)
-                        .font(.body.weight(day == today ? .bold : .regular))
-                    if !summary.isEmpty {
-                        Text(summary)
-                            .font(.footnote)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            VStack(spacing: 2) {
+                Text(CalendarStyle.weekdaySymbols(short: true)[CalendarDays.weekday(day)])
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text("\(CalendarDays.civil(day).day)")
+                    .font(.body.weight(day == today ? .bold : .regular).monospacedDigit())
+                    .fixedSize(horizontal: true, vertical: true)
+                    .foregroundStyle(
+                        day == today ? CubbyTokens.onAccent : CubbyTokens.foreground
+                    )
+                    .frame(minWidth: 32, minHeight: 32)
+                    .background {
+                        if day == today {
+                            Circle().fill(CubbyTokens.cta)
+                        }
                     }
-                }
-                .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, CubbyTokens.Space.md)
-                .padding(.vertical, CubbyTokens.Space.sm)
-                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-                .background(day == selected ? CubbyTokens.interaction.opacity(0.14) : .clear)
-                .overlay(alignment: .top) {
-                    if day != days.first { Divider() }
-                }
-                .contentShape(Rectangle())
-            } else {
-                VStack(spacing: 2) {
-                    Text(CalendarStyle.weekdaySymbols(short: true)[CalendarDays.weekday(day)])
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    Text("\(CalendarDays.civil(day).day)")
-                        .font(.body.weight(day == today ? .bold : .regular).monospacedDigit())
-                        .fixedSize(horizontal: true, vertical: true)
-                        .foregroundStyle(
-                            day == today ? CubbyTokens.onAccent : CubbyTokens.foreground
-                        )
-                        .frame(minWidth: 32, minHeight: 32)
-                        .background {
-                            if day == today {
-                                Circle().fill(CubbyTokens.cta)
-                            }
+                    .overlay {
+                        if day == selected {
+                            Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2).padding(-2)
                         }
-                        .overlay {
-                            if day == selected {
-                                Circle().strokeBorder(CubbyTokens.interaction, lineWidth: 2).padding(-2)
-                            }
-                        }
-                    CalendarMarks(marks: dayMarks)
-                }
-                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
-                .contentShape(Rectangle())
+                    }
+                CalendarMarks(marks: dayMarks)
             }
+            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(CalendarStyle.longDay(day) + (day == today ? ", Today" : ""))
@@ -659,100 +630,24 @@ struct CalendarMonthDots: View {
     }
 }
 
-/// At accessibility text sizes every grid becomes this: one section per day with its items.
-struct CalendarDayList: View {
-    let model: CalendarModel
-    let window: CalendarWindow
-    let onSelectDay: (EpochDay) -> Void
-    let onOpen: (CalendarEntry, EpochDay) -> Void
-
-    var body: some View {
-        let range = model.range.active
-        let running = window.running(in: range, model: model)
-        let showsEmptyDays = model.period == .week || model.period == .month
-        List {
-            if !running.isEmpty {
-                Section {
-                    ForEach(running) { entry in
-                        Button {
-                            onOpen(
-                                entry,
-                                range.contains(model.today) ? model.today : max(entry.start, range.start))
-                        } label: {
-                            CalendarEntryRow(entry: entry, today: model.today)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    Text("Running").font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground).textCase(nil)
-                }
-            }
-            ForEach(Array(range.start..<range.end), id: \.self) { day in
-                let entries = window.entries(on: day, where: model.isVisible).filter {
-                    !$0.isMultiDay || $0.lateDays(today: model.today) != nil
-                }
-                if showsEmptyDays || !entries.isEmpty || day == model.today {
-                    Section {
-                        ForEach(entries) { entry in
-                            Button {
-                                onOpen(entry, day)
-                            } label: {
-                                CalendarEntryRow(entry: entry, today: model.today)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if entries.isEmpty {
-                            Text(day < model.today ? "Nothing recorded" : "Nothing planned")
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        }
-                    } header: {
-                        Button {
-                            onSelectDay(day)
-                        } label: {
-                            Text(CalendarStyle.longDay(day) + (day == model.today ? " · Today" : ""))
-                                .font(.cubbyTitle)
-                                .foregroundStyle(CubbyTokens.foreground)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(
-                                    maxWidth: .infinity, minHeight: CubbyTokens.touchTarget,
-                                    alignment: .leading
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .textCase(nil)
-                        .accessibilityAddTraits(model.selectedDay == day ? .isSelected : [])
-                    }
-                }
-            }
-        }
-        .listStyle(.plain)
-    }
-}
-
 #if os(iOS)
     /// Today's glance at this week: the week strip, a tap on a day opening the calendar there. On
     /// iPhone the calendar pushes on Today; in an iPad sidebar it is its own tab.
     package struct CalendarWeekGlance: View {
         @Environment(AppModel.self) private var appModel
         @Environment(\.horizontalSizeClass) private var sizeClass
-        @Environment(\.dynamicTypeSize) private var typeSize
         @State private var model: CalendarModel?
 
         package init() {}
 
         package var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                let layout =
-                    typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-                layout {
+                HStack(alignment: .firstTextBaseline) {
                     Text("This week")
                         .font(.cubbyTitle)
                         .foregroundStyle(CubbyTokens.foreground)
                         .accessibilityAddTraits(.isHeader)
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Button {
                         open(nil)
                     } label: {
@@ -763,10 +658,7 @@ struct CalendarDayList: View {
                         }
                         .font(.subheadline)
                         .fixedSize(horizontal: true, vertical: false)
-                        .frame(
-                            maxWidth: typeSize.isAccessibilitySize ? .infinity : nil,
-                            minHeight: CubbyTokens.touchTarget, alignment: .leading
-                        )
+                        .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

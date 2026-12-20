@@ -38,6 +38,8 @@ export interface IndexedSection {
   /** Quiet line over the content. */
   description?: ReactNode;
   content: ReactNode;
+  /** Keep inactive tools from subscribing to live data or owning shortcuts. */
+  mountWhenVisible?: boolean;
   /** The gutter's commands: Add, Open all, a toolbar, a rolled-up stat. */
   headerAction?: ReactNode;
   /** Resolved emptiness for data already in the record: the band is a ghost. */
@@ -265,7 +267,9 @@ function SectionBand({
           {section.description != null ? (
             <p className="record-band-caption">{section.description}</p>
           ) : null}
-          {report.mount ? section.content : null}
+          {report.mount && !(hidden && section.mountWhenVisible)
+            ? section.content
+            : null}
         </div>
       </section>
     </BandContext>,

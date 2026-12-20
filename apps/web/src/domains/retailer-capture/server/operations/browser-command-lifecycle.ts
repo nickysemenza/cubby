@@ -181,15 +181,34 @@ export function scopeObservationLinks(
     );
     owner.set(href, owner.has(href) && owner.get(href) !== key ? null : key);
   }
-  const sanitizedVisibleOrders = observation.visibleOrders?.filter((row) => {
+  // Card layout is context only. A duplicate image reference or a competing
+  // card (including one outside the allowed scope) makes that hint ambiguous.
+  const photos = new Map<string, string | null>();
+  for (const { ref } of observation.images)
+    photos.set(ref, photos.has(ref) ? null : "");
+  for (const row of observation.visibleOrders ?? []) {
     const key = browserOrderKey(row.orderId);
-    const href = allowed.get(row.linkRef);
-    return (
-      href !== undefined &&
-      destination.get(key) === href &&
-      owner.get(href) === key
-    );
-  });
+    for (const ref of row.imageRefs ?? []) {
+      const prior = photos.get(ref);
+      photos.set(ref, key && (prior === "" || prior === key) ? key : null);
+    }
+  }
+  const sanitizedVisibleOrders = observation.visibleOrders
+    ?.filter((row) => {
+      const key = browserOrderKey(row.orderId);
+      const href = allowed.get(row.linkRef);
+      return (
+        href !== undefined &&
+        destination.get(key) === href &&
+        owner.get(href) === key
+      );
+    })
+    .map(({ imageRefs, ...row }) => {
+      const refs = [...new Set(imageRefs)].filter(
+        (ref) => photos.get(ref) === browserOrderKey(row.orderId),
+      );
+      return refs.length ? { ...row, imageRefs: refs } : row;
+    });
   return {
     ...observation,
     links: sanitizedLinks,

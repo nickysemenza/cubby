@@ -82,14 +82,9 @@ private struct TodayTrendRow: View {
     let frame: PlotFrame
     let label: String
     @Binding var selection: MarkSelection
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: CubbyTokens.Space.md))
-        layout {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
                     .font(.subheadline.weight(.medium))
@@ -109,7 +104,7 @@ private struct TodayTrendRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
                 PeriodSeriesChart(lane: lane, selection: $selection, height: 20)
-                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 128)
+                    .frame(maxWidth: 128)
                 if selection.isLocked {
                     PlotDrillLink(lane: lane, frame: frame, bucket: frame.bucket(selection.locked))
                 }

@@ -19,7 +19,6 @@ struct CompactEntityRowRenderingTests {
             DateDisplay("2026-10-13T12:00:00Z")
         }
         .frame(width: width)
-        .environment(\.dynamicTypeSize, .large)
 
         let renderer = ImageRenderer(content: row)
         let image = try #require(renderer.cgImage)
@@ -38,7 +37,6 @@ struct CompactEntityRowRenderingTests {
             ])
         }
         .frame(width: 240)
-        .environment(\.dynamicTypeSize, .large)
 
         let image = try #require(ImageRenderer(content: row).cgImage)
         #expect(image.height >= Int(RecordRowMetrics.minHeight))
@@ -56,13 +54,11 @@ struct CompactEntityRowRenderingTests {
             ])
         }
         .frame(width: 240)
-        .environment(\.dynamicTypeSize, .large)
 
         let noRail = CompactEntityRow(title: "Replace furnace air filter", symbol: .approve) {
             Text("Done")
         }
         .frame(width: 240)
-        .environment(\.dynamicTypeSize, .large)
 
         let emptyHeight = try #require(ImageRenderer(content: emptyRail).cgImage).height
         let plainHeight = try #require(ImageRenderer(content: noRail).cgImage).height
@@ -84,7 +80,6 @@ struct CompactEntityRowRenderingTests {
             ])
         }
         .frame(width: 340)
-        .environment(\.dynamicTypeSize, .large)
 
         let single = CompactEntityRow(
             title: "Silicone Roasting Racks - 2 Pack - Black", symbol: .item
@@ -96,28 +91,9 @@ struct CompactEntityRowRenderingTests {
             ])
         }
         .frame(width: 340)
-        .environment(\.dynamicTypeSize, .large)
 
         let sparseImage = try #require(ImageRenderer(content: sparse).cgImage)
         let singleImage = try #require(ImageRenderer(content: single).cgImage)
         #expect(sparseImage.height == singleImage.height)
-    }
-
-    @Test func accessibilitySizeShowsWrappedContext() throws {
-        func height(width: CGFloat) throws -> Int {
-            let row = CompactEntityRow(title: "Workshop drill", symbol: .tools) {
-                Text(
-                    "Garage shelf · Upper cabinet · Household tools · Long handled garden tools · Repair supplies"
-                )
-            } rail: {
-                Text("Available")
-            }
-            .frame(width: width)
-            .environment(\.dynamicTypeSize, .accessibility3)
-            return try #require(ImageRenderer(content: row).cgImage).height
-        }
-        // macOS keeps its platform font metrics when Dynamic Type is set. Wrapping must
-        // still grow the row as its available width shrinks, on either platform.
-        #expect(try height(width: 320) > height(width: 640))
     }
 }

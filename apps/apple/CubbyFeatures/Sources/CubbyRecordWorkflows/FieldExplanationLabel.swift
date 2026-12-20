@@ -75,14 +75,12 @@ package struct FieldExplanationLabel: View {
     }
 }
 
-/// Structured evidence remains readable at accessibility text sizes.
 struct ExplanationEvidenceValue: View {
     let value: JSONValue
     var property: String? = nil
     var hidesByteIdentity = false
     var subjectKey: String? = nil
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 102
 
     var body: some View { content(value) }
@@ -105,9 +103,8 @@ struct ExplanationEvidenceValue: View {
     }
 
     @ViewBuilder private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
-        let stack = fullWidth || typeSize.isAccessibilitySize
         let layout =
-            stack
+            fullWidth
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
         if property == "checks", let outcome = CheckOutcome(published: item.stringValue) {
@@ -116,7 +113,7 @@ struct ExplanationEvidenceValue: View {
             layout {
                 Text(factLabel(key))
                     .font(.caption).foregroundStyle(.secondary)
-                    .frame(width: stack ? nil : labelWidth, alignment: .leading)
+                    .frame(width: fullWidth ? nil : labelWidth, alignment: .leading)
                 ExplanationEvidenceValue(
                     value: item, property: key, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey
                 )

@@ -14,7 +14,7 @@ enum KitchenSinkDataInkSection {
             title: "CompactEntityRow & RecordRailColumns",
             files: ["DataInk/CompactEntityRow.swift"],
             summary:
-                "Shared two-line + data-ink record row with trailing tabular rail columns, supplement slot, and AX stacking."
+                "Shared two-line + data-ink record row with trailing tabular rail columns and supplement slot."
         ) { CompactEntityRowSpecimen(config: $0) },
         .rendered(
             "progressMeter",

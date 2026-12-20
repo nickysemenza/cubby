@@ -76,6 +76,10 @@ import { foreignExpenseOriginSql } from "~/domains/purchase-money/server/repo/wr
 import { renameChargeOrderId } from "~/domains/purchase/server/repo/order-number-correction";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
+  assertAssignableSpendingCategories,
+  assertAssignableSpendingCategory,
+} from "~/domains/spending-category/server/repo/assignable";
+import {
   assertClassificationPolicies,
   classificationFieldsToClear,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
@@ -657,6 +661,7 @@ export const updateExpense = defineMutationWriter({
         resolveOptionalRef(tx, "purchase", purchaseId),
         resolveOptionalRef(tx, "spendingCategory", data.spendingCategoryId),
       ]);
+      await assertAssignableSpendingCategory(tx, resolvedSpendingCategoryId);
       const update: ResolvedExpenseUpdate = {
         ...restColumns,
         spendingCategoryId: resolvedSpendingCategoryId,
@@ -1038,6 +1043,7 @@ async function writeExpenseSet(
         edits.map(({ data }) => data.spendingCategoryId),
       ),
     ]);
+  await assertAssignableSpendingCategories(tx, categories);
   const rows = edits.map(({ data }, index) => {
     const id = ids[index]!;
     const before = beforeById.get(id)!;
@@ -1585,6 +1591,7 @@ async function createExpenses(
       "spendingCategory",
       inputs.map((data) => data.spendingCategoryId),
     );
+    await assertAssignableSpendingCategories(tx, categoryIds);
     const created = await createPurchaseEventRecords(
       tx,
       "expense",

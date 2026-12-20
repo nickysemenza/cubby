@@ -1828,6 +1828,7 @@ async function observationContent(
     inspection,
     postState,
     safeUrl,
+    rawImages,
   );
   return {
     kind,
@@ -1868,26 +1869,31 @@ export function observationNavigation(
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   postState: ExtensionState,
   safeUrl: string,
+  rawImages?: readonly string[],
 ) {
   const denied = deniedDomains(postState.config?.config);
   const links = agentLinksFromBundle(bundle, denied);
   const visibleOrders = pairVisibleOrderLinks(
+    bundle,
     inspection,
     links,
     postState,
     safeUrl,
     denied,
+    rawImages,
   );
   return { links, visibleOrders };
 }
 
 function pairVisibleOrderLinks(
+  bundle: PageBundle,
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   links: ReturnType<typeof agentLinksFromBundle>,
   postState: Awaited<ReturnType<typeof readState>>,
   pageUrl: string,
   extraDenied: readonly string[],
-): { orderId: string; linkRef: string }[] {
+  rawImages?: readonly string[],
+): { orderId: string; linkRef: string; imageRefs?: string[] }[] {
   if (inspection.kind !== "order_list" || !inspection.visibleOrders.length)
     return [];
   // Two-pass pairing across ALL visible rows (not just the first 60) so a
@@ -1912,10 +1918,26 @@ function pairVisibleOrderLinks(
     candidates.push({ orderId, cleanHref });
   }
 
+  const photos = new Map<string, string[]>();
+  if (rawImages) {
+    for (const row of bundle.orderRows ?? []) {
+      if (row.conflictingDetail || !row.imageSrcs?.length) continue;
+      const refs = row.imageSrcs.flatMap((src) => {
+        const index = rawImages.indexOf(src);
+        return index >= 0 && bareUrl(src) ? [`i${index + 1}`] : [];
+      });
+      if (refs.length) photos.set(orderKey(row.orderId), refs);
+    }
+  }
+
   const refByHref = new Map<string, string>();
   for (const l of links) refByHref.set(l.href, l.ref);
   const seenOrders = new Set<string>();
-  const visibleOrders: { orderId: string; linkRef: string }[] = [];
+  const visibleOrders: {
+    orderId: string;
+    linkRef: string;
+    imageRefs?: string[];
+  }[] = [];
   for (const { orderId, cleanHref } of candidates) {
     if (visibleOrders.length >= 60) break;
     if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
@@ -1926,7 +1948,12 @@ function pairVisibleOrderLinks(
     const ref = refByHref.get(cleanHref);
     if (!ref) continue;
     seenOrders.add(normKey);
-    visibleOrders.push({ orderId, linkRef: ref });
+    const imageRefs = photos.get(normKey);
+    visibleOrders.push({
+      orderId,
+      linkRef: ref,
+      ...(imageRefs ? { imageRefs } : {}),
+    });
   }
   return visibleOrders;
 }
@@ -2438,7 +2465,7 @@ export type SeededTabObservation = {
     height: number;
     stagedMediaKey?: string | null;
   }[];
-  visibleOrders?: { orderId: string; linkRef: string }[];
+  visibleOrders?: { orderId: string; linkRef: string; imageRefs?: string[] }[];
   incomplete?: {
     reason: string;
     textChars: number;

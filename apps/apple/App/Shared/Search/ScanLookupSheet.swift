@@ -22,7 +22,6 @@ import SwiftUI
 
         @Environment(AppModel.self) private var model
         @Environment(\.dismiss) private var dismiss
-        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         @State private var manualEntry = ""
         @State private var resolving = false
         @State private var outcome: LookupOutcome?
@@ -107,12 +106,7 @@ import SwiftUI
         private var manualEntryField: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text("Barcode, ISBN, or label").cubbyEyebrow()
-                // Accessibility sizes put Look up under the field so neither is squeezed.
-                let layout =
-                    dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-                    : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-                layout {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     TextField("Barcode, ISBN, or label", text: $manualEntry)
                         .keyboardDismissBar()
                         .font(.cubbyCode)

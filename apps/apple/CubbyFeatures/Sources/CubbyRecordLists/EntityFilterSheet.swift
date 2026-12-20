@@ -566,8 +566,6 @@ struct EntityFilterRecoveryRows: View {
     let recoveries: [EntityFilterCounts.Recovery]
     let remove: (EntityFilterDraft.Chip) -> Void
 
-    @Environment(\.dynamicTypeSize) private var textSize
-
     var body: some View {
         // A recovery outlives its chip for one pass while new filters are counted.
         ForEach(recoveries) { recovery in
@@ -576,12 +574,7 @@ struct EntityFilterRecoveryRows: View {
                 Button {
                     remove(chip)
                 } label: {
-                    let layout =
-                        textSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                        : AnyLayout(
-                            HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-                    layout {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                         Label("Remove \(chip.label)", icon: .clear)
                             .foregroundStyle(CubbyTokens.interaction)
                             .frame(maxWidth: .infinity, alignment: .leading)

@@ -17,7 +17,6 @@ struct EntityCardRenderingTests {
         let density: ListPresentationChoice
         let width: CGFloat
         let colorScheme: ColorScheme
-        let dynamicTypeSize: DynamicTypeSize
     }
 
     private struct GridSpec {
@@ -64,8 +63,7 @@ struct EntityCardRenderingTests {
     /// and preserves the natural height of taller content.
     @Test func tableTitleCellIsATwoLineFigure() throws {
         func height(_ view: some View) throws -> Int {
-            let renderer = ImageRenderer(
-                content: view.frame(width: 180).environment(\.dynamicTypeSize, .large))
+            let renderer = ImageRenderer(content: view.frame(width: 180))
             renderer.scale = 2
             return try #require(renderer.cgImage).height
         }
@@ -86,24 +84,10 @@ struct EntityCardRenderingTests {
 
     @Test func rendersDensityAppearanceAndAccessibilityEvidence() throws {
         let specs = [
-            Spec(
-                name: "cards-light", density: .cards, width: 220, colorScheme: .light,
-                dynamicTypeSize: .large),
-            Spec(
-                name: "cards-dark", density: .cards, width: 220, colorScheme: .dark,
-                dynamicTypeSize: .large),
-            Spec(
-                name: "compact-light", density: .compact, width: 140, colorScheme: .light,
-                dynamicTypeSize: .large),
-            Spec(
-                name: "compact-dark", density: .compact, width: 140, colorScheme: .dark,
-                dynamicTypeSize: .large),
-            Spec(
-                name: "cards-accessibility", density: .cards, width: 280, colorScheme: .light,
-                dynamicTypeSize: .accessibility5),
-            Spec(
-                name: "compact-accessibility", density: .compact, width: 220,
-                colorScheme: .dark, dynamicTypeSize: .accessibility5),
+            Spec(name: "cards-light", density: .cards, width: 220, colorScheme: .light),
+            Spec(name: "cards-dark", density: .cards, width: 220, colorScheme: .dark),
+            Spec(name: "compact-light", density: .compact, width: 140, colorScheme: .light),
+            Spec(name: "compact-dark", density: .compact, width: 140, colorScheme: .dark),
         ]
         for spec in specs {
             let view = EntityCard(
@@ -118,7 +102,6 @@ struct EntityCardRenderingTests {
             .padding(16)
             .background(CubbyTokens.canvas)
             .environment(\.colorScheme, spec.colorScheme)
-            .environment(\.dynamicTypeSize, spec.dynamicTypeSize)
 
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
@@ -162,7 +145,6 @@ struct EntityCardRenderingTests {
             .background(CubbyTokens.canvas)
             .environment(AppModel.preview(signedIn: true))
             .environment(\.horizontalSizeClass, spec.sizeClass)
-            .environment(\.dynamicTypeSize, .large)
 
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2

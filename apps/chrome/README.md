@@ -406,6 +406,12 @@ start at zero and refer to the links and images in that observation. Optional
 does not contact stores to load images. An order may link to a product
 without displaying its photo. Capture the product page separately in that case.
 
+In Run detail and the corpus viewer, open **Photos by order** to see the
+labels and references Capture grouped with each order on the page. A card
+can contain several photos. Capture leaves a photo unassigned if it appears
+under different orders. Pi can use `visibleOrders[].imageRefs` to read the
+layout. Linking a Product still requires separate evidence.
+
 For offline testing with loaded resources, run
 `node apps/chrome/native-host/archive.mjs https://shop.example/orders /private/path/example.mhtml`
 with a new path outside the checkout. Chrome saves the rendered page after

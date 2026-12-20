@@ -13,7 +13,6 @@ package struct DesignSystemKitchenSinkView: View {
     @FocusState private var searchIsFocused: Bool
     @State private var filter: KitchenSinkFilter
     @State private var appearance: KitchenSinkAppearance = .app
-    @State private var textSize: KitchenSinkTextSize = .app
     @State private var worstCase = false
     @State private var reduceMotion = false
     @State private var deckDragging = false
@@ -94,7 +93,6 @@ package struct DesignSystemKitchenSinkView: View {
                             .previewAppearance(effectiveAppearance.scheme)
                     }
                 }
-                .previewDynamicType(textSize.dynamicTypeSize)
                 .environment(\.previewReduceMotion, reduceMotion)
             }
             .scrollDisabled(deckDragging)
@@ -106,6 +104,7 @@ package struct DesignSystemKitchenSinkView: View {
         .navigationTitle("Design System")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(effectiveAppearance.scheme, for: .navigationBar)
         #endif
         .onChange(of: initialLayer) { _, next in
             filter = KitchenSinkFilter.from(queryValue: next)
@@ -138,6 +137,7 @@ package struct DesignSystemKitchenSinkView: View {
                 }
                 .cubbyField(isFocused: searchIsFocused)
             }
+            .padding(.horizontal, CubbyTokens.Space.md)
 
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.xs) {
@@ -166,43 +166,32 @@ package struct DesignSystemKitchenSinkView: View {
                     }
                 }
             }
+            .contentMargins(.horizontal, CubbyTokens.Space.md, for: .scrollContent)
             .scrollIndicators(.hidden)
 
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 controlGroup("Appearance") {
-                    Picker("Appearance", selection: $appearance) {
-                        ForEach(availableAppearances) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: supportsSideBySide ? 320 : 230)
-                }
-
-                controlGroup("Type") {
-                    Picker("Dynamic Type", selection: $textSize) {
-                        ForEach(KitchenSinkTextSize.allCases) { size in
-                            Text(size.title).tag(size)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 250)
+                    ChoiceStrip(
+                        "Appearance",
+                        selection: $appearance,
+                        options: availableAppearances.map { ($0, $0.title) }
+                    )
                 }
 
                 Toggle("Worst-case", isOn: $worstCase)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption.weight(.medium))
+                    .fixedSize()
 
                 Toggle("Reduce motion", isOn: $reduceMotion)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption.weight(.medium))
+                    .fixedSize()
             }
+            .padding(.horizontal, CubbyTokens.Space.md)
         }
-        .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
         .foregroundStyle(style.ink)
         .background(style.tray)
@@ -344,7 +333,7 @@ package struct DesignSystemKitchenSinkView: View {
                                 symbol: entry.isRendered ? .success : .metalworking
                             )
                         }
-                        HStack(spacing: CubbyTokens.Space.xs) {
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                             Text(entry.categoryTitle)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(style.secondaryInk)

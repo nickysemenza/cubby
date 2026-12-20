@@ -119,7 +119,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "organization",
           title: "Organization",
-          fields: ["parentId", "emoji", "sortOrder"],
+          fields: ["parentId", "emoji", "sortOrder", "groupOnly"],
         },
       ],
     },
@@ -177,6 +177,7 @@ const { definition, readSchemas } = defineEntityModel({
             "feature",
             "stockTracked",
             "commodity",
+            "groupOnly",
           ],
         },
         {
@@ -679,6 +680,16 @@ Rules:
         validation: optionalVal(z.boolean().nullable()),
       },
       {
+        key: "groupOnly",
+        column: { defaultValue: false },
+        kind: "boolean",
+        description:
+          "Organizes child categories without accepting direct product assignments.",
+        control: { kind: "checkbox" },
+        display: { columnGroup: "Classification", listHidden: true },
+        validation: defaultVal(z.boolean(), false),
+      },
+      {
         key: "parentName",
         kind: "text",
         nullable: true,
@@ -834,6 +845,13 @@ Rules:
         deriveSchema: true,
         placeholder: "Filter by commodity...",
         options: booleanOptions("Commodity", "Not a commodity"),
+      },
+      {
+        columnId: "groupOnly",
+        kind: "boolean",
+        deriveSchema: true,
+        placeholder: "Filter by group-only...",
+        options: booleanOptions("Group only", "Assignable"),
       },
       {
         columnId: "effectiveSpendingCategory",

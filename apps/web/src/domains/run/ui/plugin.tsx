@@ -183,9 +183,13 @@ export const plugin = defineEntityWebPlugin("run")({
   detailSummary: lazy(() =>
     named(import("./run-console"), "RunConsoleSummary"),
   ),
-  detailRecord: lazy(() =>
-    named(import("./run-telemetry-deck"), "RunTelemetryDeck"),
-  ),
+  recordToolTab: {
+    id: "telemetry",
+    title: "Telemetry",
+    component: lazy(() =>
+      named(import("./run-telemetry-deck"), "RunTelemetryDeck"),
+    ),
+  },
   headerAction: headerAction<"run">(() =>
     named(import("./detail-actions"), "RunDetailActions"),
   ),

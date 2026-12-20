@@ -186,7 +186,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "organization",
           title: "Organization",
-          fields: ["parentId", "emoji"],
+          fields: ["parentId", "emoji", "groupOnly"],
         },
       ],
     },
@@ -516,6 +516,16 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: optionalVal(z.boolean().nullable()),
       },
+      {
+        key: "groupOnly",
+        column: { defaultValue: false },
+        kind: "boolean",
+        description:
+          "Organizes child categories without accepting direct assignments from expenses, purchases, vendors, or item categories.",
+        control: { kind: "checkbox" },
+        display: { list: false },
+        validation: defaultVal(z.boolean(), false),
+      },
       ...recordBaseFields(code, { detail: false, list: false }),
     ],
 
@@ -562,6 +572,13 @@ const { definition, readSchemas } = defineEntityModel({
         deriveSchema: true,
         placeholder: "Filter by stock tracking...",
         options: booleanOptions("Tracked", "Not tracked"),
+      },
+      {
+        columnId: "groupOnly",
+        kind: "boolean",
+        deriveSchema: true,
+        placeholder: "Filter by group-only...",
+        options: booleanOptions("Group only", "Assignable"),
       },
       {
         columnId: "name",

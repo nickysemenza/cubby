@@ -2,5 +2,5 @@ import { specialistListReadProjection } from "~/entity/entity-list/list-read-dem
 
 export const spendingCategoryListReadProjection = specialistListReadProjection({
   nesting: "flat",
-  always: ["parentId", "productCategories"],
+  always: ["parentId", "productCategories", "groupOnly"],
 });

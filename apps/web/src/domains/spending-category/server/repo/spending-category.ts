@@ -9,7 +9,7 @@ import {
   ENTITY_NOT_FOUND_REASON,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -17,6 +17,7 @@ import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/re
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
 import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
+import { assertNoDirectSpendingCategoryAssignments } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import {
   spendingCategoryRepositoryReadSchema,
@@ -289,6 +290,8 @@ const update = defineMutationWriter({
   ) =>
     withTransaction(db, async (tx) => {
       const id = await resolveOrThrow(tx, "spendingCategory", code);
+      if (data.groupOnly === true)
+        await assertNoDirectSpendingCategoryAssignments(tx, id, "toggle");
       const receipt = await crud.update(
         tx,
         id,
@@ -389,6 +392,13 @@ async function mergeSpendingCategories(
       loserIds,
       actor,
     });
+    const [keeper] = await unwrapDb(tx)
+      .select({ groupOnly: spendingCategory.groupOnly })
+      .from(spendingCategory)
+      .where(and(eq(spendingCategory.id, keepId), notDeleted(spendingCategory)))
+      .limit(1);
+    if (keeper?.groupOnly)
+      await assertNoDirectSpendingCategoryAssignments(tx, keepId, "merge");
     // Lines that moved into a `not_allowed` keeper cannot keep a Product.
     await validateProductPolicy(tx, {
       inherited: { kind: "spendingCategory", ids: [keepId] },

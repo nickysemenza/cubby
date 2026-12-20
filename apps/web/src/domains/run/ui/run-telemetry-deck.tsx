@@ -5,26 +5,22 @@ import type {
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
-import type { EntityRecordProps } from "~/entity/entity-detail/summary-contract";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
-import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCompactCount, formatCount } from "~/lib/number-format";
 import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import { CopyIcon } from "~/ui/icons/copy.gen";
-import { LockIcon } from "~/ui/icons/lock.gen";
-import { UnlockIcon } from "~/ui/icons/unlock.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -39,7 +35,6 @@ import {
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -61,6 +56,7 @@ import {
   type TraceFilter,
 } from "./agent-transcript";
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import { RunAnchorPrefix } from "./run-anchor";
 import type { AnnunciatorTileId } from "./run-annunciator";
 import {
   formatRunErrorReport,
@@ -130,7 +126,7 @@ const VIEW_MODE_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: "table", label: "Trace table" },
-  { value: "trace", label: "Beat trace" },
+  { value: "trace", label: "Transcript" },
 ];
 
 const INSPECTOR_TABS: ReadonlyArray<{ value: InspectorTab; label: string }> = [
@@ -309,10 +305,10 @@ function DeckInspector({
     <aside
       aria-label="Live inspector"
       data-testid="telemetry-inspector"
-      className="flex min-w-0 flex-col rounded-sheet border border-border bg-card"
+      className="flex min-w-0 flex-col border-t border-border pt-3 @[48rem]/telemetry:border-t-0 @[48rem]/telemetry:border-l @[48rem]/telemetry:pt-0 @[48rem]/telemetry:pl-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <span className="text-xs font-semibold text-foreground-strong">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+        <span className="text-sm font-semibold text-foreground-strong">
           Inspector
         </span>
         <Picker
@@ -333,7 +329,7 @@ function DeckInspector({
         />
       </div>
 
-      <div className="grid min-w-0 gap-3 p-3 text-xs">
+      <div className="grid min-w-0 gap-3 py-3 text-sm">
         {tab === "outcomes" ? (
           <Stack gap="sm">
             {run.purpose === "purchase_repair" ? (
@@ -489,7 +485,7 @@ function DeckInspector({
                   {kernelStageLabel(selection.pass.stage)}
                 </Badge>
               </div>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs tabular-nums">
                 <dt className="text-muted-foreground">Key</dt>
                 <dd className="break-all text-foreground">
                   {selection.pass.key}
@@ -631,12 +627,18 @@ function DeckInspector({
 }
 
 /**
- * Telemetry Deck — the Full Record (`?lens=record`, `V`) dark-cockpit control
- * room for diagnosing stalls, 429 provider gates, pass retries, token deltas,
- * and deep trace inspection with synchronized Clock Lock. Keeps the declared
- * RecordDetailBody mounted below in a `keepMounted` disclosure so hash links
- * and E2E section helpers stay 100% functional.
+ * Run diagnostics inside the standard Full
+ * Record (`DetailSections`) for diagnosing stalls, 429 provider gates, pass
+ * retries, token deltas, and deep trace inspection with a shared time cursor.
+ * Adapts to its enclosing record container width and inherits the active
+ * Orchard light/dark appearance.
  */
+interface RunTelemetryDeckProps {
+  record: DetailRecordOf<"run">;
+  /** Switch back to the Summary (Console) lens. */
+  onOpenSummary: () => void;
+}
+
 function useDeckTelemetry(
   data: ReturnType<typeof useRunConsoleData>,
   runStartMs: number,
@@ -710,26 +712,19 @@ function useDeckTelemetry(
   };
 }
 
-export function RunTelemetryDeck(props: EntityRecordProps<"run">) {
+export function RunTelemetryDeck(props: RunTelemetryDeckProps) {
   return (
-    <ColorSchemeOverrideProvider value="dark">
-      <RunTelemetryDeckBody {...props} />
-    </ColorSchemeOverrideProvider>
+    <RunAnchorPrefix value="telemetry-">
+      <TelemetryContent key={props.record.id} {...props} />
+    </RunAnchorPrefix>
   );
 }
 
-function RunTelemetryDeckBody({
-  record,
-  onOpenSummary,
-  fallbackRecordBody,
-}: EntityRecordProps<"run">) {
+function TelemetryContent({ record, onOpenSummary }: RunTelemetryDeckProps) {
   const [streamPaused, setStreamPaused] = useState(false);
   const data = useRunConsoleData(record, {
     includeTimeline: true,
     paused: streamPaused,
-  });
-  const hash = useLocation({
-    select: (location) => location.hash.replace(/^#/u, ""),
   });
 
   const runStartMs = data.run ? Date.parse(data.run.startedAt) : data.now;
@@ -739,28 +734,6 @@ function RunTelemetryDeckBody({
   const [selection, setSelection] = useState<DeckSelection>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [armedId, setArmedId] = useState<string | null>(null);
-  const [rawOpen, setRawOpen] = useState(() => hash !== "");
-
-  // When a deep link (#import-purchases, #changes, #evidence) lands on or
-  // updates the Telemetry Deck after SSR hydration, open the declared record
-  // disclosure and jump to the target band once the deck settles.
-  useEffect(() => {
-    if (!hash) return;
-    setRawOpen(true);
-  }, [hash]);
-
-  useEffect(() => {
-    if (!hash || !rawOpen || data.runQuery.isPending) return;
-    const frame = requestAnimationFrame(() => {
-      const target =
-        document.getElementById(hash) ??
-        document.querySelector<HTMLElement>(
-          `[data-anchor="${CSS.escape(hash)}"]`,
-        );
-      target?.scrollIntoView({ behavior: "instant", block: "start" });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [hash, rawOpen, data.runQuery.isPending]);
 
   useScopedHotkeys((event) => {
     if (!data.active || (event.key !== "l" && event.key !== "L")) return false;
@@ -800,12 +773,12 @@ function RunTelemetryDeckBody({
 
   if (data.runQuery.isPending) {
     return (
-      <div className="grid gap-3 p-4">
-        <Skeleton className="h-14 w-full" />
-        <div className="grid gap-3 xl:grid-cols-[17rem_minmax(0,1fr)_21rem]">
-          <Skeleton className="h-80 w-full" />
-          <Skeleton className="h-80 w-full" />
-          <Skeleton className="h-80 w-full" />
+      <div className="@container/telemetry grid w-full min-w-0 gap-3">
+        <Skeleton className="h-24 w-full rounded-sheet" />
+        <Skeleton className="h-44 w-full rounded-sheet" />
+        <div className="grid gap-3 @[48rem]/telemetry:grid-cols-[minmax(0,1fr)_minmax(17rem,21rem)]">
+          <Skeleton className="h-64 w-full rounded-sheet" />
+          <Skeleton className="h-64 w-full rounded-sheet" />
         </div>
       </div>
     );
@@ -813,13 +786,12 @@ function RunTelemetryDeckBody({
 
   if (data.runQuery.isError || !data.run || !data.annunciator) {
     return (
-      <div className="grid gap-4 p-4">
+      <div className="grid w-full min-w-0 gap-3">
         <ErrorDisplay
           error={data.runQuery.error ?? new Error("Run telemetry unavailable")}
-          title="Telemetry Deck"
+          title="run telemetry"
           onRetry={() => void data.runQuery.refetch()}
         />
-        {fallbackRecordBody}
       </div>
     );
   }
@@ -846,7 +818,7 @@ function RunTelemetryDeckBody({
     }
   };
 
-  // Highlight the row nearest the locked clock cursor when Clock Lock is active.
+  // Highlight the row nearest the locked clock cursor when reviewing history.
   const clockMatchedRowId =
     cursorMs !== null && denseRows.length > 0
       ? denseRows.reduce((best, row) =>
@@ -859,39 +831,35 @@ function RunTelemetryDeckBody({
   return (
     <div
       data-testid="run-telemetry-deck"
-      data-theme="dark"
-      className="mx-auto flex w-full max-w-[1680px] min-w-0 flex-col gap-3 bg-background px-3 py-3 text-foreground sm:px-4"
+      className="@container/telemetry flex w-full min-w-0 flex-col gap-3 text-foreground"
     >
-      {/* Top Control Bar + 8-Tile First-Out Annunciator Band */}
-      <div className="grid gap-2.5 rounded-sheet border border-border bg-card p-3">
+      {/* Run controls and health */}
+      <div className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold tracking-tight text-foreground-strong">
-              Telemetry Deck
+            <span className="text-sm font-semibold text-foreground-strong">
+              Run health
             </span>
-            <Button
-              type="button"
-              size="sm"
-              variant={!live ? "secondary" : "outline"}
-              aria-pressed={!live}
-              title="Switch between live and historical telemetry (L)"
-              onClick={toggleClock}
-              disabled={!data.active}
-            >
-              {!live ? (
-                <LockIcon className="size-3.5" aria-hidden="true" />
-              ) : (
-                <UnlockIcon className="size-3.5" aria-hidden="true" />
-              )}
-              Clock Lock
-              {live ? (
-                <span className="text-muted-foreground">· Live</span>
-              ) : null}
-              <Kbd className="ml-0.5 hidden sm:inline-flex">L</Kbd>
-            </Button>
+            {data.active ? (
+              <>
+                <Picker
+                  mode="segmented"
+                  label="Telemetry time range"
+                  options={[
+                    { value: "live", label: "Live" },
+                    { value: "history", label: "History" },
+                  ]}
+                  value={live ? "live" : "history"}
+                  onValueChange={(next) => {
+                    if (next !== (live ? "live" : "history")) toggleClock();
+                  }}
+                />
+                <Kbd className="hidden sm:inline-flex">L</Kbd>
+              </>
+            ) : null}
             {cursorMs !== null ? (
-              <span className="bg-row-selected/60 inline-flex items-center gap-1.5 rounded-chip border border-link/40 px-2 py-0.5 font-mono text-2xs text-foreground tabular-nums">
-                T+{formatDuration(Math.max(0, cursorMs - runStartMs))}
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                {formatDuration(Math.max(0, cursorMs - runStartMs))} elapsed
                 <button
                   type="button"
                   aria-label="Clear clock position"
@@ -942,7 +910,7 @@ function RunTelemetryDeckBody({
               variant="ghost"
               onClick={onOpenSummary}
             >
-              Console (V)
+              Summary <Kbd className="hidden sm:inline-flex">V</Kbd>
             </Button>
           </div>
         </div>
@@ -950,7 +918,7 @@ function RunTelemetryDeckBody({
         {armedCommand ? (
           <fieldset className="flex flex-wrap items-center gap-2 rounded-well border border-warning/40 bg-warning-surface px-2.5 py-1.5 text-xs">
             <legend className="sr-only">Confirm {armedCommand.label}</legend>
-            <Badge variant="warning">Armed</Badge>
+            <Badge variant="warning">Please confirm</Badge>
             <p className="min-w-0 flex-1 text-foreground">
               {armedCommand.preflight}
             </p>
@@ -998,380 +966,179 @@ function RunTelemetryDeckBody({
         />
       </div>
 
-      {/* 3-Column Dark-Cockpit Grid: Systems Rail | Timeline + Trace | Live Inspector */}
-      <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[17rem_minmax(0,1fr)_21rem]">
-        {/* Left: Systems Rail */}
-        <aside
-          aria-label="Systems rail"
-          className="grid min-w-0 gap-3 rounded-sheet border border-border bg-card p-3 text-xs"
+      {/* Full-width Phase Waterfall + Telemetry Charts so timelines stay legible in narrow record containers */}
+      <section
+        aria-label="Run timeline and telemetry charts"
+        className="min-w-0 border-t border-border pt-4"
+      >
+        <RunPhaseWaterfall
+          health={health}
+          overview={data.stepOverview}
+          operations={run.operations}
+          clock={clock}
+          waitUntil={health.waitingOn?.until ?? null}
+          now={data.now}
+          markers={data.waterfallMarkers}
+          cursorMs={cursorMs}
+          onSelectTime={previewTime}
+          onLockTime={lockTime}
+          onSelectMarker={(markerId) => {
+            const msg = messages.find((m) => m.id === markerId);
+            if (msg) {
+              const ts = Date.parse(msg.createdAt);
+              if (Number.isFinite(ts)) lockTime(ts);
+              const firstTool = msg.parts.find(
+                (p): p is ToolPart => p.type === "tool",
+              );
+              if (firstTool) {
+                setSelection({
+                  kind: "tool",
+                  messageId: msg.id,
+                  part: firstTool,
+                  actionName: displayToolAction(
+                    firstTool.toolName,
+                    firstTool.input,
+                  ),
+                });
+                setInspectorTab("details");
+              }
+            }
+          }}
+          compact
+        />
+        <div className="mt-2">
+          <RunTelemetryCharts
+            live={live}
+            active={data.active}
+            paused={streamPaused}
+            onPausedChange={setStreamPaused}
+            clock={clock}
+            samples={samples}
+            operations={operations}
+            selected={selectedBucket}
+            locked={clockLocked}
+            onPreview={(index) =>
+              previewTime(
+                index === null ? null : (samples[index]?.atMs ?? null),
+              )
+            }
+            onLock={(index) => {
+              const sample = samples[index];
+              if (sample) lockTime(sample.atMs);
+            }}
+            onClear={clearClock}
+          />
+        </div>
+      </section>
+
+      {/* Container-responsive Trace + Live Inspector split */}
+      <div className="grid min-w-0 items-start gap-4 border-t border-border pt-4 @[48rem]/telemetry:grid-cols-[minmax(0,1fr)_minmax(17rem,21rem)]">
+        <section
+          aria-label="Synchronized telemetry trace"
+          className="@container/trace grid min-w-0 gap-3"
         >
-          <div className="grid gap-1.5">
-            <h3 className="font-semibold text-foreground-strong">
-              Liveness & lease
-            </h3>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
-              <dt className="text-muted-foreground">Heartbeat</dt>
-              <dd className="text-foreground">
-                {health.heartbeatAgeS !== null
-                  ? `${formatAge(health.heartbeatAgeS)} ago`
-                  : "—"}
-              </dd>
-              <dt className="text-muted-foreground">Progress</dt>
-              <dd className="text-foreground">
-                {health.lastProgressAgeS !== null
-                  ? `${formatAge(health.lastProgressAgeS)} ago`
-                  : "—"}
-              </dd>
-              <dt className="text-muted-foreground">Lease</dt>
-              <dd
-                className={cn(
-                  health.lease?.expired
-                    ? "font-semibold text-destructive"
-                    : "text-foreground",
-                )}
-              >
-                {health.lease
-                  ? `${health.lease.executor ?? "executor"}${health.lease.expired ? " (expired)" : ""}`
-                  : "Unclaimed"}
-              </dd>
-              <dt className="text-muted-foreground">Next wake</dt>
-              <dd className="text-foreground">
-                {health.nextWakeAt
-                  ? `${formatCountdown(Date.parse(health.nextWakeAt), data.now)} · ${clockTime(health.nextWakeAt)}`
-                  : "—"}
-              </dd>
-            </dl>
-          </div>
-
-          {health.externalGate ? (
-            <div className="grid gap-1 border-t border-border pt-2.5">
-              <div className="flex items-center justify-between gap-1">
-                <h3 className="font-semibold text-foreground-strong">
-                  External gate
-                </h3>
-                <Badge
-                  variant={
-                    health.externalGate.status === "open"
-                      ? "positive"
-                      : "warning"
-                  }
-                  size="xs"
-                >
-                  {GATE_STATUS_LABEL[health.externalGate.status]}
-                </Badge>
-              </div>
-              <p className="truncate text-foreground">
-                {health.externalGate.label}
-              </p>
-              <p className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {formatCount(health.externalGate.upstream429Count)}× 429 ·
-                streak {formatCount(health.externalGate.streak)} ·{" "}
-                {formatCount(health.externalGate.localDeferralCount)} deferred
-              </p>
-              {health.externalGate.lastErrorDetail ? (
-                <p className="line-clamp-2 font-mono text-2xs text-destructive">
-                  {health.externalGate.lastErrorDetail}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {steps.length ? (
-            <section className="grid gap-1.5 border-t border-border pt-2.5">
-              <h3 className="font-semibold text-foreground-strong">
-                Step timings
-              </h3>
-              <p className="text-2xs text-muted-foreground">
-                Elapsed wall time, including pauses
-              </p>
-              <ul className="grid gap-1">
-                {steps.map((step) => (
-                  <li key={step.key}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelection({ kind: "pass", pass: step });
-                        setInspectorTab("details");
-                      }}
-                      aria-pressed={
-                        selection?.kind === "pass" &&
-                        "source" in selection.pass &&
-                        selection.pass.key === step.key
-                      }
-                      className="aria-pressed:bg-row-selected flex w-full min-w-0 items-center justify-between gap-1 border-b border-border py-1 text-left hover:bg-well"
-                    >
-                      <span className="min-w-0">
-                        <span
-                          className="block truncate text-xs font-medium"
-                          title={step.label}
-                        >
-                          {step.label}
-                        </span>
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                          {formatDuration(step.lastDurationMs)} last ·{" "}
-                          {formatDuration(step.p50DurationMs)} p50 ·{" "}
-                          {formatCount(step.sampleCount)}{" "}
-                          {step.sampleCount === 1 ? "sample" : "samples"}
-                        </span>
-                      </span>
-                      <DurationSpark
-                        durations={step.durationHistory}
-                        p50={step.p50DurationMs}
-                        label={`${step.label} recent elapsed durations`}
-                      />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-          {claims.length ? (
-            <div className="grid gap-1.5 border-t border-border pt-2.5">
-              <div className="flex items-center justify-between gap-1">
-                <h3 className="font-semibold text-foreground-strong">Passes</h3>
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {formatCount(claims.length)}
-                </span>
-              </div>
-              <ul className="grid gap-1">
-                {claims.map((pass) => {
-                  const exhausted =
-                    pass.stage === "stuck" || pass.attempts >= pass.maxAttempts;
-                  const activePass =
-                    selection?.kind === "pass" &&
-                    "name" in selection.pass &&
-                    selection.pass.name === pass.name &&
-                    selection.pass.key === pass.key;
-                  return (
-                    <li key={`${pass.name}:${pass.key}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelection({ kind: "pass", pass });
-                          setInspectorTab("details");
-                        }}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-well border px-2 py-1.5 text-left transition-colors",
-                          activePass
-                            ? "bg-row-selected/60 border-link"
-                            : exhausted
-                              ? "border-destructive/40 bg-destructive-surface/40"
-                              : "border-border bg-well/30 hover:bg-well/70",
-                        )}
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-mono text-2xs font-medium text-foreground">
-                            {pass.name}
-                          </div>
-                          <div className="font-mono text-2xs text-muted-foreground tabular-nums">
-                            {pass.attempts}/{pass.maxAttempts} ·{" "}
-                            {kernelStageLabel(pass.stage)}
-                          </div>
-                        </div>
-                        <DurationSpark
-                          durations={pass.durationHistory}
-                          label={`${pass.name} recent elapsed durations`}
-                        />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : null}
-
-          <div className="grid gap-1.5 border-t border-border pt-2.5">
-            <h3 className="font-semibold text-foreground-strong">
-              Tokens & cache
-            </h3>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
-              <dt className="text-muted-foreground">Input</dt>
-              <dd className="text-foreground">
-                {formatCompactCount(health.cost.tokensIn, 1)}
-              </dd>
-              <dt className="text-muted-foreground">Output</dt>
-              <dd className="text-foreground">
-                {formatCompactCount(health.cost.tokensOut, 1)}
-              </dd>
-              <dt className="text-muted-foreground">Cache hit</dt>
-              <dd className="text-foreground">
-                {annunciator.context.cacheHitPercent !== null
-                  ? `${annunciator.context.cacheHitPercent}%`
-                  : "—"}
-              </dd>
-              <dt className="text-muted-foreground">Turns</dt>
-              <dd className="text-foreground">
-                {formatCount(annunciator.context.turnCount)}
-              </dd>
-            </dl>
-          </div>
-        </aside>
-
-        {/* Center: Synchronized Phase Waterfall + Dense Trace Table / Beat Trace */}
-        <main className="grid min-w-0 gap-3">
-          <div className="rounded-sheet border border-border bg-card p-3">
-            <RunPhaseWaterfall
-              health={health}
-              overview={data.stepOverview}
-              operations={run.operations}
-              clock={clock}
-              waitUntil={health.waitingOn?.until ?? null}
-              now={data.now}
-              markers={data.waterfallMarkers}
-              cursorMs={cursorMs}
-              onSelectTime={previewTime}
-              onLockTime={lockTime}
-              onSelectMarker={(markerId) => {
-                const msg = messages.find((m) => m.id === markerId);
-                if (msg) {
-                  const ts = Date.parse(msg.createdAt);
-                  if (Number.isFinite(ts)) lockTime(ts);
-                  const firstTool = msg.parts.find(
-                    (p): p is ToolPart => p.type === "tool",
-                  );
-                  if (firstTool) {
-                    setSelection({
-                      kind: "tool",
-                      messageId: msg.id,
-                      part: firstTool,
-                      actionName: displayToolAction(
-                        firstTool.toolName,
-                        firstTool.input,
-                      ),
-                    });
-                    setInspectorTab("details");
-                  }
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Picker
+              mode="segmented"
+              label="Trace view"
+              options={VIEW_MODE_OPTIONS}
+              value={centerMode}
+              onValueChange={(next) => {
+                if (next === "table" || next === "trace") setCenterMode(next);
+              }}
+            />
+            <Picker
+              mode="segmented"
+              label="Filter trace rows"
+              options={FILTER_OPTIONS}
+              value={filter}
+              onValueChange={(next) => {
+                if (
+                  next === "all" ||
+                  next === "tools" ||
+                  next === "thinking" ||
+                  next === "writes" ||
+                  next === "errors"
+                ) {
+                  setFilter(next);
                 }
               }}
-              compact
             />
-            <div className="mt-2">
-              <RunTelemetryCharts
-                live={live}
-                active={data.active}
-                paused={streamPaused}
-                onPausedChange={setStreamPaused}
-                clock={clock}
-                samples={samples}
-                operations={operations}
-                selected={selectedBucket}
-                locked={clockLocked}
-                onPreview={(index) =>
-                  previewTime(
-                    index === null ? null : (samples[index]?.atMs ?? null),
-                  )
-                }
-                onLock={(index) => {
-                  const sample = samples[index];
-                  if (sample) lockTime(sample.atMs);
-                }}
-                onClear={clearClock}
-              />
-            </div>
           </div>
 
-          <section
-            aria-label="Synchronized telemetry trace"
-            className="grid min-w-0 gap-2 rounded-sheet border border-border bg-card p-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Picker
-                mode="segmented"
-                label="Center trace view"
-                options={VIEW_MODE_OPTIONS}
-                value={centerMode}
-                onValueChange={(next) => {
-                  if (next === "table" || next === "trace") setCenterMode(next);
-                }}
-              />
-              <Picker
-                mode="segmented"
-                label="Filter trace rows"
-                options={FILTER_OPTIONS}
-                value={filter}
-                onValueChange={(next) => {
-                  if (
-                    next === "all" ||
-                    next === "tools" ||
-                    next === "thinking" ||
-                    next === "writes" ||
-                    next === "errors"
-                  ) {
-                    setFilter(next);
-                  }
-                }}
-              />
-            </div>
-
-            {centerMode === "trace" ? (
-              <AgentTranscript
-                tracing={conversation?.tracing}
-                runId={run.publicId}
-                messages={messages}
-                settlements={settlements}
-                live={liveCalls}
-                generating={Boolean(conversation?.generating)}
-                staleHeartbeat={annunciator.staleHeartbeat}
-                now={data.now}
-                contained
-                hideHeader
-                filter={filter}
-                onInspectPart={(target) => {
-                  setSelection(target);
-                  setInspectorTab("details");
-                }}
-              />
-            ) : denseRows.length > 0 ? (
-              <div className="max-h-[34rem] overflow-auto rounded-well border border-border">
-                <div className="sticky top-0 z-10 grid grid-cols-[5rem_minmax(7rem,11rem)_minmax(0,1fr)_4.5rem] items-center gap-2 border-b border-border bg-tray px-2 py-1.5 text-2xs font-medium text-muted-foreground">
-                  <span className="font-mono">Offset</span>
-                  <span>Beat</span>
-                  <span>Detail</span>
-                  <span className="text-right font-mono">Dur</span>
-                </div>
-                <ul
-                  aria-label="Dense trace rows"
-                  className="divide-y divide-border/60 text-xs"
-                >
-                  {denseRows.map((row) => {
-                    const isClockMatch = row.id === clockMatchedRowId;
-                    const isSelected =
-                      selection !== null &&
-                      row.inspection !== null &&
-                      ((selection.kind === "tool" &&
-                        row.inspection.kind === "tool" &&
-                        selection.part.toolCallId ===
-                          row.inspection.part.toolCallId) ||
-                        (selection.kind === "reasoning" &&
-                          row.inspection.kind === "reasoning" &&
-                          selection.messageId === row.inspection.messageId));
-                    return (
-                      <li key={row.id}>
-                        <button
-                          type="button"
-                          onMouseEnter={() => previewTime(row.atMs)}
-                          onMouseLeave={() => previewTime(null)}
-                          onClick={() => {
-                            lockTime(row.atMs);
-                            if (row.inspection) {
-                              setSelection(row.inspection);
-                              setInspectorTab("details");
-                            }
-                          }}
-                          className={cn(
-                            "grid w-full grid-cols-[5rem_minmax(7rem,11rem)_minmax(0,1fr)_4.5rem] items-center gap-2 px-2 py-1 text-left transition-colors hover:bg-row-hover focus-visible:bg-row-hover focus-visible:outline-none",
-                            (isSelected || isClockMatch) &&
-                              "bg-row-selected/70",
-                          )}
-                        >
-                          <span className="font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
-                            +{formatDuration(row.offsetMs)}
-                          </span>
+          {centerMode === "trace" ? (
+            <AgentTranscript
+              tracing={conversation?.tracing}
+              runId={run.publicId}
+              messages={messages}
+              settlements={settlements}
+              live={liveCalls}
+              generating={Boolean(conversation?.generating)}
+              staleHeartbeat={annunciator.staleHeartbeat}
+              now={data.now}
+              contained
+              hideHeader
+              filter={filter}
+              onInspectPart={(target) => {
+                setSelection(target);
+                setInspectorTab("details");
+              }}
+            />
+          ) : denseRows.length > 0 ? (
+            <div className="max-h-[34rem] overflow-auto border-y border-border">
+              <div className="sticky top-0 z-10 grid grid-cols-[4rem_minmax(0,1fr)_3.75rem] items-center gap-2 border-b border-border bg-card px-2 py-2 text-xs font-medium text-muted-foreground @[32rem]/trace:grid-cols-[4.5rem_minmax(6.5rem,10rem)_minmax(0,1fr)_4.25rem]">
+                <span>Offset</span>
+                <span>Event</span>
+                <span className="hidden @[32rem]/trace:inline">Detail</span>
+                <span className="text-right">Duration</span>
+              </div>
+              <ul
+                aria-label="Trace events"
+                className="divide-y divide-border/60 text-xs"
+              >
+                {denseRows.map((row) => {
+                  const isClockMatch = row.id === clockMatchedRowId;
+                  const isSelected =
+                    selection !== null &&
+                    row.inspection !== null &&
+                    ((selection.kind === "tool" &&
+                      row.inspection.kind === "tool" &&
+                      selection.part.toolCallId ===
+                        row.inspection.part.toolCallId) ||
+                      (selection.kind === "reasoning" &&
+                        row.inspection.kind === "reasoning" &&
+                        selection.messageId === row.inspection.messageId) ||
+                      (selection.kind === "signal" &&
+                        row.inspection.kind === "signal" &&
+                        selection.message.id === row.inspection.message.id));
+                  return (
+                    <li key={row.id}>
+                      <button
+                        type="button"
+                        aria-pressed={isSelected}
+                        onMouseEnter={() => previewTime(row.atMs)}
+                        onMouseLeave={() => previewTime(null)}
+                        onClick={() => {
+                          lockTime(row.atMs);
+                          if (row.inspection) {
+                            setSelection(row.inspection);
+                            setInspectorTab("details");
+                          }
+                        }}
+                        className={cn(
+                          "grid w-full grid-cols-[4rem_minmax(0,1fr)_3.75rem] items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-row-hover focus-visible:bg-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset @[32rem]/trace:grid-cols-[4.5rem_minmax(6.5rem,10rem)_minmax(0,1fr)_4.25rem] @[32rem]/trace:py-1",
+                          (isSelected || isClockMatch) && "bg-row-selected/70",
+                        )}
+                      >
+                        <span className="font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                          +{formatDuration(row.offsetMs)}
+                        </span>
+                        <span className="grid min-w-0 @[32rem]/trace:contents">
                           <span
                             className={cn(
                               "truncate font-medium",
                               row.kind === "attention"
-                                ? "text-warning"
+                                ? "text-warning-ink"
                                 : row.kind === "error"
                                   ? "text-destructive"
                                   : "text-foreground",
@@ -1379,58 +1146,56 @@ function RunTelemetryDeckBody({
                           >
                             {row.label}
                           </span>
-                          <span className="truncate text-muted-foreground">
+                          <span className="truncate text-2xs text-muted-foreground @[32rem]/trace:text-xs">
                             {row.detail}
                           </span>
-                          <span className="text-right font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
-                            {row.durationMs !== null
-                              ? formatDuration(row.durationMs)
-                              : "—"}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ) : data.stepOverview ? (
-              <div className="max-h-[34rem] overflow-auto rounded-well border border-border">
-                <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_8rem_7rem] items-center gap-2 border-b border-border bg-tray px-2 py-1.5 text-2xs font-medium text-muted-foreground">
-                  <span>Step</span>
-                  <span>Phase</span>
-                  <span className="text-right font-mono">Processed</span>
-                </div>
-                <ul
-                  aria-label="Run steps"
-                  className="divide-y divide-border/60 text-xs"
-                >
-                  {data.stepOverview.steps.map((step) => (
-                    <li
-                      key={step.key}
-                      className="grid grid-cols-[minmax(0,1fr)_8rem_7rem] items-center gap-2 px-2 py-1.5 hover:bg-row-hover"
-                    >
-                      <span className="truncate font-medium text-foreground">
-                        {step.label}
-                      </span>
-                      <span className="truncate font-mono text-2xs text-muted-foreground">
-                        {step.phase}
-                      </span>
-                      <span className="text-right font-mono text-2xs tabular-nums">
-                        {formatCount(step.processed)} {step.unit}
-                      </span>
+                        </span>
+                        <span className="text-right font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+                          {row.durationMs !== null
+                            ? formatDuration(row.durationMs)
+                            : "—"}
+                        </span>
+                      </button>
                     </li>
-                  ))}
-                </ul>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : data.stepOverview ? (
+            <div className="max-h-[34rem] overflow-auto border-y border-border">
+              <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_6.5rem_5.5rem] items-center gap-2 border-b border-border bg-card px-2 py-2 text-xs font-medium text-muted-foreground @[32rem]/trace:grid-cols-[minmax(0,1fr)_8rem_7rem]">
+                <span>Step</span>
+                <span>Phase</span>
+                <span className="text-right">Processed</span>
               </div>
-            ) : (
-              <StatusText>
-                No trace entries recorded for this Run yet.
-              </StatusText>
-            )}
-          </section>
-        </main>
+              <ul
+                aria-label="Run steps"
+                className="divide-y divide-border/60 text-xs"
+              >
+                {data.stepOverview.steps.map((step) => (
+                  <li
+                    key={step.key}
+                    className="grid grid-cols-[minmax(0,1fr)_6.5rem_5.5rem] items-center gap-2 px-2 py-1.5 hover:bg-row-hover @[32rem]/trace:grid-cols-[minmax(0,1fr)_8rem_7rem]"
+                  >
+                    <span className="truncate font-medium text-foreground">
+                      {step.label}
+                    </span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">
+                      {step.phase}
+                    </span>
+                    <span className="text-right font-mono text-2xs tabular-nums">
+                      {formatCount(step.processed)} {step.unit}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <StatusText>No trace entries recorded for this Run yet.</StatusText>
+          )}
+        </section>
 
-        {/* Right: Live Inspector */}
+        {/* Live Inspector */}
         <DeckInspector
           selection={selection}
           tab={inspectorTab}
@@ -1444,21 +1209,214 @@ function RunTelemetryDeckBody({
         />
       </div>
 
-      {/* Declared Full Record sections kept mounted for hash deep links and E2E helpers */}
-      <section
-        aria-label="Full record schema and slots"
-        className="rounded-sheet border border-border bg-card px-3 py-2"
+      {/* Systems Rail: adaptive multi-column band inside narrow record containers */}
+      <aside
+        aria-label="Run details"
+        className="grid min-w-0 gap-3 border-t border-border pt-4 text-sm @[34rem]/telemetry:grid-cols-2 @[56rem]/telemetry:grid-cols-3"
       >
-        <Disclosure
-          trace
-          keepMounted
-          open={rawOpen}
-          onOpenChange={setRawOpen}
-          summary="Declared record sections, fields & audit log"
-        >
-          <div className="pt-2">{fallbackRecordBody}</div>
-        </Disclosure>
-      </section>
+        <div className="grid min-w-0 content-start gap-1.5 wrap-anywhere">
+          <h3 className="font-semibold text-foreground-strong">
+            Activity & lease
+          </h3>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs tabular-nums">
+            <dt className="text-muted-foreground">Heartbeat</dt>
+            <dd className="text-foreground">
+              {health.heartbeatAgeS !== null
+                ? `${formatAge(health.heartbeatAgeS)} ago`
+                : "—"}
+            </dd>
+            <dt className="text-muted-foreground">Progress</dt>
+            <dd className="text-foreground">
+              {health.lastProgressAgeS !== null
+                ? `${formatAge(health.lastProgressAgeS)} ago`
+                : "—"}
+            </dd>
+            <dt className="text-muted-foreground">Lease</dt>
+            <dd
+              className={cn(
+                health.lease?.expired
+                  ? "font-semibold text-destructive"
+                  : "text-foreground",
+              )}
+            >
+              {health.lease
+                ? `${health.lease.executor ?? "executor"}${health.lease.expired ? " (expired)" : ""}`
+                : "Unclaimed"}
+            </dd>
+            <dt className="text-muted-foreground">Next wake</dt>
+            <dd className="text-foreground">
+              {health.nextWakeAt
+                ? `${formatCountdown(Date.parse(health.nextWakeAt), data.now)} · ${clockTime(health.nextWakeAt)}`
+                : "—"}
+            </dd>
+          </dl>
+        </div>
+
+        <div className="grid min-w-0 content-start gap-1.5 wrap-anywhere">
+          <h3 className="font-semibold text-foreground-strong">
+            Tokens & cache
+          </h3>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs tabular-nums">
+            <dt className="text-muted-foreground">Input</dt>
+            <dd className="text-foreground">
+              {formatCompactCount(health.cost.tokensIn, 1)}
+            </dd>
+            <dt className="text-muted-foreground">Output</dt>
+            <dd className="text-foreground">
+              {formatCompactCount(health.cost.tokensOut, 1)}
+            </dd>
+            <dt className="text-muted-foreground">Cache hit</dt>
+            <dd className="text-foreground">
+              {annunciator.context.cacheHitPercent !== null
+                ? `${annunciator.context.cacheHitPercent}%`
+                : "—"}
+            </dd>
+            <dt className="text-muted-foreground">Turns</dt>
+            <dd className="text-foreground">
+              {formatCount(annunciator.context.turnCount)}
+            </dd>
+          </dl>
+        </div>
+
+        {health.externalGate ? (
+          <div className="grid min-w-0 content-start gap-1 wrap-anywhere">
+            <div className="flex items-center justify-between gap-1">
+              <h3 className="font-semibold text-foreground-strong">
+                External gate
+              </h3>
+              <Badge
+                variant={
+                  health.externalGate.status === "open" ? "positive" : "warning"
+                }
+                size="xs"
+              >
+                {GATE_STATUS_LABEL[health.externalGate.status]}
+              </Badge>
+            </div>
+            <p className="truncate text-foreground">
+              {health.externalGate.label}
+            </p>
+            <p className="font-mono text-2xs text-muted-foreground tabular-nums">
+              {formatCount(health.externalGate.upstream429Count)}× 429 · streak{" "}
+              {formatCount(health.externalGate.streak)} ·{" "}
+              {formatCount(health.externalGate.localDeferralCount)} deferred
+            </p>
+            {health.externalGate.lastErrorDetail ? (
+              <p className="line-clamp-2 font-mono text-2xs text-destructive">
+                {health.externalGate.lastErrorDetail}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {steps.length ? (
+          <section className="grid min-w-0 content-start gap-1.5 border-t border-border pt-3 wrap-anywhere @[34rem]/telemetry:col-span-2 @[56rem]/telemetry:col-span-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="font-semibold text-foreground-strong">
+                Step timings
+              </h3>
+              <p className="text-2xs text-muted-foreground">
+                Elapsed wall time, including pauses
+              </p>
+            </div>
+            <ul className="grid gap-1">
+              {steps.map((step) => (
+                <li key={step.key}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelection({ kind: "pass", pass: step });
+                      setInspectorTab("details");
+                    }}
+                    aria-pressed={
+                      selection?.kind === "pass" &&
+                      "source" in selection.pass &&
+                      selection.pass.key === step.key
+                    }
+                    className="aria-pressed:bg-row-selected flex w-full min-w-0 items-center justify-between gap-2 rounded-control border border-transparent px-2 py-1 text-left transition-colors hover:bg-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <span className="min-w-0">
+                      <span
+                        className="block truncate text-xs font-medium"
+                        title={step.label}
+                      >
+                        {step.label}
+                      </span>
+                      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        {formatDuration(step.lastDurationMs)} last ·{" "}
+                        {formatDuration(step.p50DurationMs)} p50 ·{" "}
+                        {formatCount(step.sampleCount)}{" "}
+                        {step.sampleCount === 1 ? "sample" : "samples"}
+                      </span>
+                    </span>
+                    <DurationSpark
+                      durations={step.durationHistory}
+                      p50={step.p50DurationMs}
+                      label={`${step.label} recent elapsed durations`}
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        {claims.length ? (
+          <div className="grid min-w-0 content-start gap-1.5 border-t border-border pt-3 wrap-anywhere @[34rem]/telemetry:col-span-2 @[56rem]/telemetry:col-span-3">
+            <div className="flex items-center justify-between gap-1">
+              <h3 className="font-semibold text-foreground-strong">Passes</h3>
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {formatCount(claims.length)}
+              </span>
+            </div>
+            <ul className="grid gap-1.5 @[34rem]/telemetry:grid-cols-2">
+              {claims.map((pass) => {
+                const exhausted =
+                  pass.stage === "stuck" || pass.attempts >= pass.maxAttempts;
+                const activePass =
+                  selection?.kind === "pass" &&
+                  "name" in selection.pass &&
+                  selection.pass.name === pass.name &&
+                  selection.pass.key === pass.key;
+                return (
+                  <li key={`${pass.name}:${pass.key}`}>
+                    <button
+                      type="button"
+                      aria-pressed={activePass}
+                      onClick={() => {
+                        setSelection({ kind: "pass", pass });
+                        setInspectorTab("details");
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 rounded-well border px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        activePass
+                          ? "bg-row-selected/60 border-link"
+                          : exhausted
+                            ? "border-destructive/40 bg-destructive-surface/40"
+                            : "border-border bg-card hover:bg-row-hover",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-2xs font-medium text-foreground">
+                          {pass.name}
+                        </div>
+                        <div className="font-mono text-2xs text-muted-foreground tabular-nums">
+                          {pass.attempts}/{pass.maxAttempts} ·{" "}
+                          {kernelStageLabel(pass.stage)}
+                        </div>
+                      </div>
+                      <DurationSpark
+                        durations={pass.durationHistory}
+                        label={`${pass.name} recent elapsed durations`}
+                      />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </aside>
     </div>
   );
 }

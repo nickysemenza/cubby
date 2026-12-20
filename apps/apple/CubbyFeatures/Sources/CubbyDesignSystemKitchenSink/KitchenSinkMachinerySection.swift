@@ -37,7 +37,7 @@ enum KitchenSinkMachinerySection {
             title: "LifecycleStepperView",
             files: ["Machinery/LifecycleStepperView.swift"],
             summary:
-                "Horizontal (and AX-stacked) milestone stepper showing done, current, finished, and failed lifecycle states."
+                "Horizontal milestone stepper showing done, current, finished, and failed lifecycle states."
         ) { LifecycleStepperSpecimen(config: $0) },
         .rendered(
             "cameraCaptureTray",

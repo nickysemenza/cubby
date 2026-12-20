@@ -102,7 +102,6 @@ package struct RankedBarRow: View {
     private let domain: ClosedRange<Double>
     private let linked: Bool
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 6
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(bar: RankedBar, domain: ClosedRange<Double>, linked: Bool = false) {
@@ -120,11 +119,7 @@ package struct RankedBarRow: View {
 
     package var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            let heading =
-                dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-            heading {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(bar.label)
                     .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
                     .frame(maxWidth: .infinity, alignment: .leading)

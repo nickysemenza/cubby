@@ -1,5 +1,8 @@
 import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
-import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  browserCommandObservation,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import { expect, it } from "vite-plus/test";
 
 import { resolveBrowserSettings } from "../policy/browser-policy";
@@ -111,4 +114,33 @@ it("rejects a shared destination and every destination of an ambiguous reference
   expect(
     scope([], "https://other.example.test/orders/1002", "l1").visibleOrders,
   ).toEqual([sibling]);
+});
+
+it("keeps only unambiguous photos from this observation, even when a rival link is denied", () => {
+  const photo = (ref: string) => ({
+    ref,
+    src: "https://shop.example.test/" + ref + ".png",
+    width: 120,
+    height: 120,
+    alt: "Mug",
+  });
+  const observation = browserCommandObservation.parse({
+    ...basePage,
+    images: ["i1", "i2", "i3", "i3", "i4"].map(photo),
+    links: [
+      ...basePage.links,
+      {
+        ...basePage.links[0],
+        ref: "l3",
+        href: "https://blocked.example.test/orders/1003",
+      },
+    ],
+    visibleOrders: [
+      { ...first, imageRefs: ["i1", "missing", "i2", "i3", "i1", "i4"] },
+      { ...sibling, imageRefs: ["i2"] },
+    ],
+  });
+  expect(
+    scopeObservationLinks(observation, allowedOrigins, settings).visibleOrders,
+  ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);
 });

@@ -23,6 +23,7 @@ import {
   type CubbyColumnCollection,
   type CubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
+import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -110,12 +111,24 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
       const list = useMemo(
         () => ({
           preview,
-          nameSuffix: (row: CategoryTreeRow<E>) =>
-            row.categoryContext ? (
-              <span className="shrink-0 text-xs text-muted-foreground">
-                Ancestor
+          nameSuffix: (row: CategoryTreeRow<E>) => {
+            const isGroupOnly = row.groupOnly;
+            if (!row.categoryContext && !isGroupOnly) return null;
+            return (
+              <span className="flex shrink-0 items-center gap-1.5">
+                {isGroupOnly ? (
+                  <Badge variant="outline" size="xs">
+                    Group
+                  </Badge>
+                ) : null}
+                {row.categoryContext ? (
+                  <span className="text-xs text-muted-foreground">
+                    Ancestor
+                  </span>
+                ) : null}
               </span>
-            ) : null,
+            );
+          },
         }),
         [],
       );

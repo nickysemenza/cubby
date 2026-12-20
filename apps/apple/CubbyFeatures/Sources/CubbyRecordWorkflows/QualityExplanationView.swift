@@ -30,7 +30,6 @@ struct QualityExplanationView: View {
     /// breakdown is itself current.
     let currentControls: [ExplainedQualityCheck]?
     @Bindable var inspection: FieldInspection
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var quality: QualityScore { QualityScore(breakdown: breakdown) }
     private var counted: [ExplainedQualityCheck] {
@@ -107,7 +106,7 @@ struct QualityExplanationView: View {
             }
         }
         .font(.caption.monospacedDigit())
-        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        .lineLimit(1)
     }
 
     private func contribution(_ check: ExplainedQualityCheck) -> String {
@@ -119,15 +118,7 @@ struct QualityExplanationView: View {
             let count = counted.filter(filter.admits).count
             return (value: filter, label: "\(filter.rawValue) \(ValueFormat.count(count))")
         }
-        if dynamicTypeSize.isAccessibilitySize {
-            // Four counted segments cannot hold their words at these sizes.
-            Picker("Filter checks", selection: $inspection.checkFilter) {
-                ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
-            }
-            .pickerStyle(.menu)
-        } else {
-            ChoiceStrip("Filter checks", selection: $inspection.checkFilter, options: options)
-        }
+        ChoiceStrip("Filter checks", selection: $inspection.checkFilter, options: options)
         let visible = counted.filter(inspection.checkFilter.admits)
         if visible.isEmpty {
             Text("No checks in this view.").foregroundStyle(CubbyTokens.graphiteSecondary)

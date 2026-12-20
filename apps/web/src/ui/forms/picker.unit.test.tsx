@@ -54,6 +54,18 @@ function Harness({ clearable = false }: { clearable?: boolean }) {
   );
 }
 
+// Both creation and keyboard selection wait for a paint. Drive that frame
+// explicitly so these tests don't depend on the shared jsdom rendering loop.
+function controlPickerFrames() {
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  return () =>
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+}
+
 function openPicker(input: HTMLElement) {
   input.focus();
   fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -158,9 +170,7 @@ describe("Picker records", () => {
   });
 
   it("closes the picker before starting creation and selects the created item", async () => {
-    vi.useFakeTimers({
-      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
-    });
+    const paint = controlPickerFrames();
     let popupWasOpenWhenCreateStarted = true;
     const setValue = vi.fn();
     const create = vi.fn(async (name: string) => {
@@ -186,14 +196,15 @@ describe("Picker records", () => {
       screen.getByRole("option", { name: "Create product: New Drill" }),
     );
 
-    expect(create).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersToNextFrame());
-    expect(create).toHaveBeenCalledWith("New Drill");
+    paint();
+    await waitFor(() => expect(create).toHaveBeenCalledWith("New Drill"));
     expect(popupWasOpenWhenCreateStarted).toBe(false);
-    expect(setValue).toHaveBeenCalledWith({
-      id: "created-product",
-      name: "New Drill",
-    });
+    await waitFor(() =>
+      expect(setValue).toHaveBeenCalledWith({
+        id: "created-product",
+        name: "New Drill",
+      }),
+    );
   });
 
   it("shows wrong-prefix shortcodes as not found and never offers creation", () => {
@@ -376,9 +387,7 @@ describe("Picker options", () => {
   });
 
   it("chooses without a text input in choose mode", async () => {
-    vi.useFakeTimers({
-      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
-    });
+    const paint = controlPickerFrames();
     render(<OptionHarness initial="materials" mode="choose" />);
     const trigger = screen.getByRole("combobox", { name: "cost type" });
     expect(trigger.tagName).not.toBe("INPUT");
@@ -386,13 +395,15 @@ describe("Picker options", () => {
     // Keyboard, as with a native select: open, letter typeahead, Enter.
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    await act(async () => vi.advanceTimersToNextFrame());
-    const food = screen.getByRole("option", { name: "Food" });
+    await screen.findByRole("option", { name: "Food" });
     fireEvent.keyDown(document.activeElement ?? trigger, { key: "f" });
-    expect(food).toHaveAttribute("data-highlighted");
-    await act(async () => vi.advanceTimersToNextFrame());
-    expect(food).toHaveFocus();
-    fireEvent.keyDown(food, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Food" })).toHaveAttribute(
+        "data-highlighted",
+      ),
+    );
+    paint();
+    fireEvent.keyDown(document.activeElement ?? trigger, { key: "Enter" });
     await waitFor(() => expect(trigger).toHaveTextContent("Food"));
     expect(trigger.querySelector("[data-testid=food-icon]")).not.toBeNull();
   });

@@ -8,7 +8,8 @@ import {
   type ProductCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -16,6 +17,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { productCategory } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 
 const parseFeature = (feature: string | null): ProductCategoryFeature | null =>
   productCategoryFeature.nullable().parse(feature);
@@ -69,21 +71,64 @@ export async function getCategoryFeaturesByShortcode(
   return resolved;
 }
 
+/** Refuses assigning any ProductCategory marked `groupOnly`. */
+export async function assertAssignableProductCategories(
+  db: Database | DrizzleTransaction,
+  ids: readonly (ProductCategoryId | null | undefined)[],
+): Promise<void> {
+  const uniqueIds = uniq(
+    ids.filter((id): id is ProductCategoryId => id != null),
+  );
+  if (uniqueIds.length === 0) return;
+  const [blocked] = await unwrapDb(db)
+    .select({
+      name: productCategory.name,
+      shortcode: productCategory.shortcode,
+    })
+    .from(productCategory)
+    .where(
+      and(
+        inArray(productCategory.id, uniqueIds),
+        eq(productCategory.groupOnly, true),
+        notDeleted(productCategory),
+      ),
+    )
+    .limit(1);
+  if (blocked) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Item category ${blocked.name} (${blocked.shortcode}) is group-only and cannot be assigned directly. Choose a child category instead.`,
+    );
+  }
+}
+
+/** Refuses assigning a single ProductCategory marked `groupOnly`. */
+export async function assertAssignableProductCategory(
+  db: Database | DrizzleTransaction,
+  id: ProductCategoryId | null | undefined,
+): Promise<void> {
+  if (id == null) return;
+  await assertAssignableProductCategories(db, [id]);
+}
+
 /**
  * Keeps an already-selected compatible descendant. If none was selected (or it
- * belongs to another feature tree), selects the category bound to that feature.
+ * belongs to another feature tree), selects the assignable category bound to
+ * that feature (skipping `groupOnly` roots so products never land on a group).
  */
 export async function resolveProductCategory(
   db: Database | DrizzleTransaction,
   requestedId: ProductCategoryId | null,
   requiredFeature: ProductCategoryFeature | null,
 ): Promise<ProductCategoryId | null> {
-  if (
-    requestedId &&
-    (requiredFeature === null ||
-      (await getCategoryFeature(db, requestedId)) === requiredFeature)
-  ) {
-    return requestedId;
+  if (requestedId) {
+    await assertAssignableProductCategory(db, requestedId);
+    if (
+      requiredFeature === null ||
+      (await getCategoryFeature(db, requestedId)) === requiredFeature
+    ) {
+      return requestedId;
+    }
   }
   if (requiredFeature === null) return null;
   const [root] = await unwrapDb(db)
@@ -92,6 +137,7 @@ export async function resolveProductCategory(
     .where(
       and(
         eq(productCategory.feature, requiredFeature),
+        eq(productCategory.groupOnly, false),
         notDeleted(productCategory),
       ),
     )

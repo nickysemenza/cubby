@@ -85,7 +85,6 @@ private struct CalendarContent: View {
     let isRegular: Bool
 
     @Environment(AppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var detail: CalendarDetailSubject?
@@ -235,7 +234,7 @@ private struct CalendarContent: View {
                 CalendarShadeBar(shade: $shade)
                     .padding(.horizontal, CubbyTokens.Space.md)
                     .padding(.vertical, CubbyTokens.Space.sm)
-                if isRegular && !typeSize.isAccessibilitySize {
+                if isRegular {
                     CalendarYearGrid(
                         model: model, window: window, shade: shade, selection: $rangeSelection,
                         onSelectDay: { select($0) },
@@ -257,8 +256,6 @@ private struct CalendarContent: View {
                     }
                 }
             }
-        } else if typeSize.isAccessibilitySize {
-            CalendarDayList(model: model, window: window, onSelectDay: { select($0) }, onOpen: open)
         } else if !isRegular && model.period == .week {
             CalendarAgenda(model: model, window: window, onSelectDay: { select($0) }, onOpen: open)
         } else if !isRegular {
@@ -675,27 +672,20 @@ private struct CalendarPeriodMenu: View {
     }
 }
 
-/// A phone's one line under the bar: the period's totals, then ‹ Today ›. At accessibility sizes
-/// the totals wrap on their own lines above the stepper.
+/// A phone's one line under the bar: the period's totals, then ‹ Today ›.
 private struct CalendarCompactBar: View {
     let model: CalendarModel
 
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     var body: some View {
-        let layout =
-            typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
-            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-        layout {
+        HStack(spacing: CubbyTokens.Space.sm) {
             if let window = model.window {
                 CalendarTotals.text(window, model: model)
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Spacer(minLength: 0)
             CalendarStepper(model: model).controlSize(.small)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

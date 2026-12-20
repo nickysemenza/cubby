@@ -49,10 +49,10 @@ export function DeckTelemetryReadings({
   return (
     <dl
       aria-live="polite"
-      className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs tabular-nums"
+      className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums"
     >
       <div className="flex gap-1.5">
-        <dt className="text-muted-foreground">Ctx</dt>
+        <dt className="text-muted-foreground">Context used</dt>
         <dd>
           {reading?.context == null
             ? "—"
@@ -81,7 +81,7 @@ export function DeckTelemetryReadings({
         </dd>
       </div>
       <div className="flex gap-1.5">
-        <dt className="text-muted-foreground">Tool latency · last</dt>
+        <dt className="text-muted-foreground">Last tool duration</dt>
         <dd>
           {reading?.lastLatency == null
             ? "—"
@@ -276,7 +276,6 @@ export function RunTelemetryCharts({
               Cumulative recorded context
             </p>
             <LivelineCard
-              theme="dark"
               height={84}
               window={window}
               paused={streamPaused}
@@ -293,7 +292,6 @@ export function RunTelemetryCharts({
               Public operation latency
             </p>
             <LivelineCard
-              theme="dark"
               height={84}
               window={window}
               paused={streamPaused}
@@ -451,7 +449,7 @@ export function RunTelemetryCharts({
               else onLock(index);
             }
           }}
-          className="min-h-6 w-full accent-destructive pointer-coarse:min-h-11"
+          className="min-h-6 w-full accent-link pointer-coarse:min-h-11"
         />
         <span className="self-center text-right font-mono text-2xs text-muted-foreground">
           {formatDuration((samples[index]?.atMs ?? clock.end) - clock.start)}

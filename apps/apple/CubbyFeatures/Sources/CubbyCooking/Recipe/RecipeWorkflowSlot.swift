@@ -233,7 +233,6 @@ private struct RecipeCoverageSection: View {
 struct RecipeCookModeView: View {
     @Bindable var session: RecipeCookingState.Session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
         @State private var previousIdleTimerDisabled: Bool?
     #endif
@@ -350,11 +349,7 @@ struct RecipeCookModeView: View {
             }
             .font(.headline)
         #else
-            let layout =
-                dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
-                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.md))
-            layout { controlButtons }
+            HStack(spacing: CubbyTokens.Space.md) { controlButtons }
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
         #endif

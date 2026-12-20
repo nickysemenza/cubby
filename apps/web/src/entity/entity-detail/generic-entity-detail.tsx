@@ -144,10 +144,7 @@ import type {
   EntitySummaryComponent,
   FullRecordBridgeItem,
 } from "./summary-contract";
-import {
-  resolveEntityRecordComponent,
-  resolveEntitySummaryComponent,
-} from "./summary-registry";
+import { resolveEntitySummaryComponent } from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -717,6 +714,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   operations = {},
   onEdit,
   compact,
+  onOpenSummary,
   page = true,
 }: {
   entity: E;
@@ -726,6 +724,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   onEdit: (() => void) | null;
   /** The record's cover, title and state on the page's sticky line. */
   compact?: ReactNode;
+  onOpenSummary?: () => void;
   /** False beside a list: no page identity or keys. */
   page?: boolean;
 }) {
@@ -803,7 +802,26 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   const leadingSections = sections.filter((section) =>
     leadingIds.has(section.id),
   );
+  const tool = getEntityWebPlugin(entity)?.recordToolTab;
+  // The registry erases the entity parameter. The tool and its record belong to this entity.
+  const toolSection: IndexedSection | null =
+    tool && onOpenSummary
+      ? {
+          id: tool.id,
+          title: tool.title,
+          mountWhenVisible: true,
+          content: (
+            <Suspense fallback={<BandPending />}>
+              <tool.component
+                record={record as never}
+                onOpenSummary={onOpenSummary}
+              />
+            </Suspense>
+          ),
+        }
+      : null;
   const bodySections = [
+    ...(toolSection ? [toolSection] : []),
     ...(map ? [map] : []),
     ...sections.filter((section) => !leadingIds.has(section.id)),
     ...(provenanceSection ? [provenanceSection] : []),
@@ -938,12 +956,14 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
       ? [{ id: "activity", label: "Activity" }]
       : []),
   ];
+  const tool = getEntityWebPlugin(entity)?.recordToolTab;
+  if (tool) links.unshift({ id: tool.id, label: tool.title });
   return [...links.slice(0, BRIDGE_LINKS - tail.length), ...tail];
 }
 
 /**
  * The Summary lens body: the page's identity row on the canvas, then the
- * entity's specialized Summary (or the generic one) on the record sheet,
+ * shared Summary with any domain content on the record sheet,
  * matching where Full Record draws the same identity and sheet.
  */
 function RecordSummaryLens<E extends GenericDetailEntity>({
@@ -977,14 +997,14 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
     <div className="record-workspace" data-detail-lens="summary">
       {identity != null ? <div className="record-title">{identity}</div> : null}
       <div className="record-sheet">
-        {Specialized ? (
-          <Suspense fallback={<BandPending />}>
-            {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
-            <Specialized {...props} />
-          </Suspense>
-        ) : (
-          <GenericEntitySummary {...props} />
-        )}
+        <GenericEntitySummary {...props}>
+          {Specialized ? (
+            <Suspense fallback={<BandPending />}>
+              {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
+              <Specialized {...props} />
+            </Suspense>
+          ) : null}
+        </GenericEntitySummary>
       </div>
     </div>
   );
@@ -1259,67 +1279,48 @@ function FullEntityDetail<E extends GenericDetailEntity>({
               onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
             />
           ) : (
-            (() => {
-              const SpecializedRecord = hosted
-                ? undefined
-                : resolveEntityRecordComponent(entity);
-              const fallbackRecordBody = (
-                <RecordDetailBody
-                  entity={entity}
-                  record={record}
-                  operations={operations}
-                  onEdit={editable ? () => setEditing(true) : null}
-                  compact={
-                    <>
-                      {emoji ? (
-                        <RecordEmoji
-                          entity={entity}
-                          record={record}
-                          emoji={emoji}
-                          size={16}
-                        />
-                      ) : heroImages?.length || heroDisplayImage ? (
-                        <EntityCover
-                          images={
-                            heroImages?.length
-                              ? heroImages
-                              : heroDisplayImage
-                                ? [heroDisplayImage]
-                                : []
-                          }
-                          entity={entity}
-                          alt=""
-                          size={20}
-                        />
-                      ) : (
-                        <DetailIdentityMark
-                          entity={entity}
-                          record={record}
-                          id={bag.id}
-                          title={title}
-                          emoji={null}
-                          compact
-                        />
-                      )}
-                      <span className="min-w-0 truncate">{title}</span>
-                    </>
-                  }
-                />
-              );
-              if (!SpecializedRecord) return fallbackRecordBody;
-              return (
-                <div data-detail-lens="record">
-                  <Suspense fallback={<BandPending />}>
-                    <SpecializedRecord
+            <RecordDetailBody
+              onOpenSummary={hosted ? undefined : () => setLens("summary")}
+              entity={entity}
+              record={record}
+              operations={operations}
+              onEdit={editable ? () => setEditing(true) : null}
+              compact={
+                <>
+                  {emoji ? (
+                    <RecordEmoji
                       entity={entity}
                       record={record}
-                      onOpenSummary={() => setLens("summary")}
-                      fallbackRecordBody={fallbackRecordBody}
+                      emoji={emoji}
+                      size={16}
                     />
-                  </Suspense>
-                </div>
-              );
-            })()
+                  ) : heroImages?.length || heroDisplayImage ? (
+                    <EntityCover
+                      images={
+                        heroImages?.length
+                          ? heroImages
+                          : heroDisplayImage
+                            ? [heroDisplayImage]
+                            : []
+                      }
+                      entity={entity}
+                      alt=""
+                      size={20}
+                    />
+                  ) : (
+                    <DetailIdentityMark
+                      entity={entity}
+                      record={record}
+                      id={bag.id}
+                      title={title}
+                      emoji={null}
+                      compact
+                    />
+                  )}
+                  <span className="min-w-0 truncate">{title}</span>
+                </>
+              }
+            />
           )}
           {editable && editing ? (
             EditOverride ? (

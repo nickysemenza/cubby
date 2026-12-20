@@ -87,6 +87,7 @@ function SpendingCategoryInspector({
                 "itemizationExpectation",
                 "productExpectation",
                 "stockTracked",
+                "groupOnly",
               ]}
             />
           </Section>

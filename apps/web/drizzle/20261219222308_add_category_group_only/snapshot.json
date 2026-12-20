@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "8f8d785f-7cd8-4f7f-86f1-d5ea149fd7f8",
+  "prevIds": [
+    "0e31f70e-5ed5-45c9-920a-383b52a7d28b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCategory",
+        "groupOnly"
+      ],
+      "writes": [
+        "s|col|public.ProductCategory.groupOnly",
+        "n|col|public.ProductCategory.groupOnly",
+        "e|col|public.ProductCategory.groupOnly"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SpendingCategory",
+        "groupOnly"
+      ],
+      "writes": [
+        "s|col|public.SpendingCategory.groupOnly",
+        "n|col|public.SpendingCategory.groupOnly",
+        "e|col|public.SpendingCategory.groupOnly"
+      ],
+      "reads": [
+        "n|tbl|public.SpendingCategory",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCategory",
+        "name": "groupOnly",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SpendingCategory",
+        "name": "groupOnly",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

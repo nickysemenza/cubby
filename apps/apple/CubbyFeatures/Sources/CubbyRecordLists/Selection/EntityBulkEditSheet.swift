@@ -225,7 +225,6 @@ struct EntityBulkEditSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var textSize
     @State private var pickedTitles: [String: String] = [:]
     @State private var preview = EntityBulkEditPreview()
     @State private var previewAttempt = 0
@@ -487,7 +486,7 @@ struct EntityBulkEditSheet: View {
             .monospacedDigit()
             .foregroundStyle(.secondary)
         }
-        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+        .lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)
