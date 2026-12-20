@@ -355,6 +355,33 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "conflictingOrderLineDecisions",
+    problemClass: PROBLEM_CLASS.conflictingOrderLineDecisions,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result identifies a live Expense with conflicting order line decisions.",
+    },
+    freshness: { kind: "live" },
+    title: "Conflicting order line decisions",
+    description:
+      "An order line was linked to an Expense and cleared at the same time. Review the original receipt before changing the link.",
+    emptyMessage:
+      "No current order line links have simultaneous clear decisions.",
+    source: {
+      kind: "derived",
+      diagnostic: "conflicting-order-line-decisions",
+      grain: "group",
+      operations: [
+        {
+          label:
+            "Check current order line assignments against clears at the same timestamp",
+        },
+      ],
+    },
+  }),
+  defineProblem({
     key: "unappliedOrderCancellation",
     problemClass: PROBLEM_CLASS.unappliedOrderCancellation,
     executionLane: "fast",

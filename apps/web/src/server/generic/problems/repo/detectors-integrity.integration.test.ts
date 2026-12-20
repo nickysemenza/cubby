@@ -29,6 +29,7 @@ import {
   recipeSectionIngredient,
   recipeSectionIngredientOption,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
@@ -668,5 +669,67 @@ describe("shipment evidence pages", () => {
     expect(page.items).toMatchObject([
       { kind: "phantom_untracked_shipment", purchaseId: codes.sort().at(-1) },
     ]);
+  });
+});
+
+describe("conflicting order line decisions", () => {
+  const ctx = withTestDb();
+  it("reports both tie outcomes until a later decision resolves each slot", async () => {
+    const db = ctx.db;
+    const vendorId = await findOrCreateVendor(db, "Synthetic line store");
+    const purchase = await insertWithShortcode(db, "purchase", { vendorId });
+    const expense = await insertWithShortcode(db, "expense", {
+      purchaseId: purchase.id,
+      name: "Synthetic item",
+      cost: 450n,
+      date: "2026-03-14",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future: false,
+    });
+    const at = new Date("2026-03-15T00:00:00Z");
+    const subject = "purchaseEvent:order:source:synthetic";
+    const choice = (line: number, kind: "set" | "none", time = at) => ({
+      channel: "assignment" as const,
+      subject,
+      field: `line-record:${line}`,
+      slot: `line-record:${line}`,
+      kind,
+      at: time,
+      value: kind === "set" ? expense.id : null,
+      actorKind: "system" as const,
+    });
+    const later = new Date(at.getTime() + 1000);
+    const key = "conflictingOrderLineDecisions";
+    await getDb(db)
+      .insert(decision)
+      .values([
+        { ...choice(1, "set"), id: "00000000-0000-4000-8000-000000000001" },
+        { ...choice(1, "none"), id: "00000000-0000-4000-8000-000000000002" },
+        { ...choice(2, "none"), id: "00000000-0000-4000-8000-000000000003" },
+        { ...choice(2, "set"), id: "00000000-0000-4000-8000-000000000004" },
+        choice(3, "set"),
+        choice(3, "none", later),
+        choice(4, "set"),
+        choice(4, "set"),
+      ]);
+    expect((await executeProblem(db, key, { mode: "count" })).count).toBe(2);
+    expect((await executeProblem(db, key, {})).items).toMatchObject([
+      {
+        purchaseId: purchase.shortcode,
+        expenseId: expense.shortcode,
+        currentKind: "none",
+      },
+      {
+        purchaseId: purchase.shortcode,
+        expenseId: expense.shortcode,
+        currentKind: "set",
+      },
+    ]);
+    await getDb(db)
+      .insert(decision)
+      .values([choice(1, "set", later), choice(2, "none", later)]);
+    expect((await executeProblem(db, key, { mode: "count" })).count).toBe(0);
   });
 });

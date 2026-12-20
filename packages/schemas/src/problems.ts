@@ -607,6 +607,16 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
+  conflictingOrderLineDecisions: detector(
+    "fast",
+    "defect",
+    z.object({
+      purchaseId: purchaseShortcode,
+      expenseId: expenseShortcode,
+      currentKind: z.enum(["none", "set"]),
+      description: z.string().min(1),
+    }),
+  ),
   // Active Purchases sitting beside current whole-order cancellation evidence
   // that has not been applied and not dismissed or resolved in DecisionCurrentState.
   unappliedOrderCancellation: detector(
@@ -849,6 +859,7 @@ export const PROBLEM_DECISION = {
   unsettledOrdersWithBankDuplicates: null,
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
+  conflictingOrderLineDecisions: null,
   unappliedOrderCancellation: null,
   cookbookSourceCoverageGaps: null,
   ingredientsWithPartialCoverage: null,

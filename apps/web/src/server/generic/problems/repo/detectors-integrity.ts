@@ -1809,3 +1809,44 @@ export async function findShipmentFulfillmentAnomalies(
     count,
   };
 }
+
+// UUID order makes a timestamp tie deterministic, but cannot establish intent.
+// Report either winner until a later assignment supersedes the whole tie.
+export async function findConflictingOrderLineDecisions(
+  db: Database,
+): Promise<ProblemItem<"conflictingOrderLineDecisions">[]> {
+  const result = await getDb(db).execute<{
+    purchaseId: string;
+    expenseId: string;
+    currentKind: string;
+  }>(sql`
+    WITH conflicts AS (
+      SELECT DISTINCT c.subject, c.slot, c.kind, d.value #>> '{}' AS expense_id
+      FROM "DecisionCurrentState" c
+      JOIN "Decision" d ON d.subject=c.subject AND d.channel=c.channel AND d.slot=c.slot
+        AND d.at=c.at AND d.kind=${decisionKind.enum.set}
+      WHERE c.channel=${decisionChannel.enum.assignment}
+        AND c."subjectType"='purchaseEvent' AND c.slot LIKE 'line-record:%'
+        AND c.kind IN (${decisionKind.enum.set},${decisionKind.enum.none})
+        AND EXISTS (SELECT 1 FROM "Decision" cleared WHERE cleared.subject=c.subject
+           AND cleared.channel=c.channel AND cleared.slot=c.slot AND cleared.at=c.at
+           AND cleared.kind=${decisionKind.enum.none})
+    )
+    SELECT p.shortcode AS "purchaseId",e.shortcode AS "expenseId", c.kind AS "currentKind"
+    FROM conflicts c
+    JOIN "Expense" e ON e.id = CASE
+      WHEN pg_input_is_valid(c.expense_id, ${"uuid"}) THEN c.expense_id::uuid
+    END AND ${notDeleted("e")}
+    JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
+    ORDER BY p.shortcode, e.shortcode, c.subject, c.slot
+  `);
+  return result.rows.map((row) =>
+    problemDetectors.conflictingOrderLineDecisions.item.parse({
+      ...row,
+      description:
+        row.currentKind === "set"
+          ? "The link is active despite a simultaneous clear. Check the original order."
+          : "The link is cleared despite a simultaneous assignment. Check the original order.",
+    }),
+  );
+}

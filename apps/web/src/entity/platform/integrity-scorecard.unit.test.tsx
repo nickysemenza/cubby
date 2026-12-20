@@ -35,6 +35,7 @@ const ZERO_BY_TYPE: ProblemsCount["byType"] = {
   unsettledOrdersWithBankDuplicates: 0,
   shipmentFulfillmentAnomalies: 0,
   cancellationConservationViolations: 0,
+  conflictingOrderLineDecisions: 0,
   unappliedOrderCancellation: 0,
   cookbookSourceCoverageGaps: 0,
   ingredientsWithPartialCoverage: 0,
