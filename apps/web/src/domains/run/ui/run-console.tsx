@@ -14,7 +14,6 @@ import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-cont
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
-import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import { SendIcon } from "~/ui/icons/send.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -108,7 +107,7 @@ function RunOutcomesRail({
       {run.affectedPurchases.length > 0 ? (
         <section
           aria-label="Purchases changed"
-          className="grid min-w-0 gap-2 overflow-hidden rounded-sheet border border-border bg-card p-3"
+          className="grid min-w-0 gap-2 border-t border-border pt-3"
         >
           <div className="flex min-w-0 items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-foreground-strong">
@@ -174,7 +173,7 @@ function RunOutcomesRail({
       {run.targets.length > 0 ? (
         <section
           aria-label="Items and outcomes"
-          className="grid min-w-0 gap-2 overflow-hidden rounded-sheet border border-border bg-card p-3"
+          className="grid min-w-0 gap-2 border-t border-border pt-3"
         >
           <div className="flex min-w-0 items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-foreground-strong">
@@ -486,7 +485,6 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = (props) => (
 const RunConsole: EntitySummaryComponent<"run"> = ({
   record,
   onOpenFullRecord,
-  fullRecordLinks,
 }) => {
   const data = useRunConsoleData(record);
   const [prompt, setPrompt] = useState("");
@@ -500,7 +498,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
 
   if (data.runQuery.isPending) {
     return (
-      <div className="grid gap-3 p-3 sm:p-4">
+      <div className="grid min-w-0 gap-3">
         <Skeleton className="h-20 w-full" />
         <div className="grid grid-cols-1 gap-4">
           <Skeleton className="h-64 w-full" />
@@ -512,13 +510,11 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
 
   if (data.runQuery.isError || !data.run || !data.annunciator) {
     return (
-      <div className="p-3 sm:p-4">
-        <ErrorDisplay
-          error={data.runQuery.error ?? new Error("Run data unavailable")}
-          title="this Run"
-          onRetry={() => void data.runQuery.refetch()}
-        />
-      </div>
+      <ErrorDisplay
+        error={data.runQuery.error ?? new Error("Run data unavailable")}
+        title="this Run"
+        onRetry={() => void data.runQuery.refetch()}
+      />
     );
   }
 
@@ -538,11 +534,8 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
     data.controlMutation.error ?? data.abortAgentMutation.error ?? null;
 
   return (
-    <div
-      data-testid="run-console"
-      className="flex min-w-0 flex-col gap-4 px-3 pb-4 sm:px-4"
-    >
-      {/* Zone 1: Sticky 2-row Run Deck */}
+    <div data-testid="run-console" className="flex min-w-0 flex-col gap-4">
+      {/* Integrated controls, alerts, timing & expandable phase timeline */}
       <RunDeck
         run={run}
         workPhase={data.workPhase}
@@ -566,7 +559,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
           data.controlMutation.isPending || data.abortAgentMutation.isPending
         }
         controlError={controlError}
-        onOpenTelemetryDeck={() => onOpenFullRecord()}
+        onOpenTelemetryDeck={() => onOpenFullRecord("telemetry")}
         onOpenMachinery={() => {
           setMachineryOpen(true);
           document.getElementById("run-machinery")?.scrollIntoView({
@@ -734,7 +727,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
             ) : !data.stepRun && !isMemberSession ? (
               <section
                 aria-label="Run results"
-                className="grid min-w-0 gap-3 rounded-sheet border border-border bg-card p-3"
+                className="grid min-w-0 gap-3 border-t border-border pt-3"
               >
                 <EntityReportSlot
                   slot="run.results"
@@ -795,9 +788,9 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => onOpenFullRecord()}
+              onClick={() => onOpenFullRecord("telemetry")}
             >
-              Open Telemetry Deck (V)
+              Open Telemetry
             </Button>
           }
         >
@@ -840,11 +833,6 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
           </Stack>
         </Disclosure>
       </section>
-
-      <FullRecordBridgeFooter
-        items={fullRecordLinks}
-        onOpenFullRecord={onOpenFullRecord}
-      />
     </div>
   );
 };

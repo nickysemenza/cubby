@@ -24,10 +24,7 @@ import { toggleInSet } from "~/lib/toggle-in-set";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
-import {
-  FullRecordBridgeFooter,
-  SummarySection,
-} from "~/ui/domain/summary-blocks";
+import { SummarySection } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -447,8 +444,6 @@ function MealDishes({
  */
 export const MealSummary: EntitySummaryComponent<"meal"> = ({
   record: meal,
-  onOpenFullRecord,
-  fullRecordLinks,
 }) => {
   const today = useHouseholdToday();
   const images = fieldValueOf(meal.fields.displayImages);
@@ -539,10 +534,6 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
           </SummarySection>
         </>
       )}
-      <FullRecordBridgeFooter
-        items={fullRecordLinks}
-        onOpenFullRecord={onOpenFullRecord}
-      />
       <AddFoodDialog
         mealId={meal.id}
         date={meal.date}

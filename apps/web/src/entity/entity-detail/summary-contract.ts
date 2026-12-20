@@ -1,5 +1,5 @@
 import type { DetailSummaryLayout } from "@cubby/schemas/entity-definitions/definition-constants";
-import type { FunctionComponent, LazyExoticComponent, ReactNode } from "react";
+import type { FunctionComponent, LazyExoticComponent } from "react";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 
@@ -10,7 +10,7 @@ export interface FullRecordBridgeItem {
   count?: number;
 }
 
-/** Props passed to every curated Summary renderer (generic or entity-specialized). */
+/** The shared Summary and its optional domain content receive the same record. */
 export interface EntitySummaryProps<E extends GenericDetailEntity> {
   entity: E;
   record: DetailRecordOf<E>;
@@ -27,19 +27,14 @@ export type EntitySummaryComponent<E extends GenericDetailEntity> =
 export type LazyEntitySummaryComponent<E extends GenericDetailEntity> =
   LazyExoticComponent<EntitySummaryComponent<E>>;
 
-/** Props passed to an entity-specialized Full Record renderer (e.g. Run Telemetry Deck). */
-export interface EntityRecordProps<E extends GenericDetailEntity> {
-  entity: E;
-  record: DetailRecordOf<E>;
-  /** Switch back to the Summary lens. */
-  onOpenSummary: () => void;
-  /** The generic declared-sections body, kept mountable for hash deep links. */
-  fallbackRecordBody: ReactNode;
+/** A tool inside the standard Full Record tabs, never a replacement page. */
+export interface RecordToolTab<E extends GenericDetailEntity> {
+  id: string;
+  title: string;
+  component: LazyExoticComponent<
+    FunctionComponent<{
+      record: DetailRecordOf<E>;
+      onOpenSummary: () => void;
+    }>
+  >;
 }
-
-type EntityRecordComponent<E extends GenericDetailEntity> = FunctionComponent<
-  EntityRecordProps<E>
->;
-
-export type LazyEntityRecordComponent<E extends GenericDetailEntity> =
-  LazyExoticComponent<EntityRecordComponent<E>>;

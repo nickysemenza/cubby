@@ -18,12 +18,16 @@ import {
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import type { RunDetail } from "~/domains/run/run.contract";
+import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
+import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import { RunConsoleSummary } from "./run-console";
+import { RunDeck } from "./run-deck";
 import { RunStepTimeline } from "./run-step-timeline";
 import { RunTelemetryDeck } from "./run-telemetry-deck";
 import type { RunStepView } from "./run-view-model";
@@ -32,6 +36,7 @@ let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 const operationCalls: Array<{ operation: string; input: unknown }> = [];
 
+const initialUrl = window.location.href;
 const NOW = Date.now();
 const at = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
 
@@ -87,6 +92,28 @@ const activeHealth: RunHealth = {
     lastErrorDetail: "Synthetic 429",
     waitingRunCount: 1,
     updatedAt: at(-5),
+  },
+  debug: {
+    ...syntheticEndedRunHealth.debug,
+    passes: [
+      {
+        name: "reconcile-pass",
+        key: "pass-1",
+        stage: "waiting",
+        attempts: 1,
+        maxAttempts: 3,
+        waitCause: "rate_limit",
+        availableAt: at(45),
+        claimToken: null,
+        claimDeadline: null,
+        lastError: null,
+        cursor: { page: 2 },
+        durationHistory: [
+          { at: at(-90), ms: 1_200 },
+          { at: at(-30), ms: 1_800 },
+        ],
+      },
+    ],
   },
 };
 
@@ -233,14 +260,44 @@ const runRecord = {
 };
 
 let currentRun: RunDetail;
+let failRunWork = false;
 beforeEach(() => {
   currentRun = syntheticRun;
+  failRunWork = false;
   harness = createBrowserTestHarness();
   operationCalls.length = 0;
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     operationCalls.push({ operation, input });
     if (operation === "entity.detail" || operation.startsWith("entityDetail."))
       return { ok: true, data: runRecord };
+    if (operation === "entity.graph")
+      return {
+        ok: true,
+        data: { nodes: [], edges: [], branches: [], truncated: false },
+      };
+    if (operation === "entity.connectedRecordsPreview")
+      return { ok: true, data: { views: [] } };
+    if (operation === "entity.detailActivity")
+      return { ok: true, data: { items: [], nextCursor: null } };
+    if (operation === "run.logs")
+      return { ok: true, data: { entries: [], truncated: false } };
+    if (operation === "entity.list")
+      return {
+        ok: true,
+        data: {
+          items: [],
+          selectedFields: [],
+          meta: {
+            hasNextPage: false,
+            pageIndex: 0,
+            pageSize: 50,
+            totalCount: 0,
+            sums: {},
+          },
+        },
+      };
+    if (operation === "run.work" && failRunWork)
+      throw new Error("Synthetic telemetry error");
     if (operation === "run.work") return { ok: true, data: currentRun };
     if (operation === "run.control")
       return { ok: true, data: { run: syntheticRun, successor: null } };
@@ -291,7 +348,40 @@ beforeEach(() => {
 afterEach(() => {
   restoreDispatch();
   harness.dispose();
+  window.history.replaceState(null, "", initialUrl);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("renders the run console inside the shared Summary and opens telemetry inside Full Record", async () => {
+  registerFeaturePluginLoader();
+  await preloadEntityWebPlugin("run");
+  const view = render(<GenericEntityDetail entity="run" record={runRecord} />, {
+    wrapper: harness.wrapper,
+  });
+  const consoleBody = await screen.findByTestId("run-console");
+  const summary = consoleBody.closest("article[data-summary-layout]");
+  expect(summary).toBeTruthy();
+  expect(summary?.querySelectorAll(":scope > footer")).toHaveLength(1);
+  expect(summary?.querySelector(":scope > header")).toBeTruthy();
+  fireEvent.click(screen.getByText("Jump to section"));
+  fireEvent.click(
+    within(summary!.querySelector("footer")!).getByText("Telemetry"),
+  );
+  await waitFor(() =>
+    expect(harness.router.state.location.hash).toBe("telemetry"),
+  );
+  // The test router uses memory history. Mirror the fragment the browser would expose.
+  window.location.hash = "telemetry";
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  const deck = await screen.findByTestId("run-telemetry-deck");
+  expect(deck.closest("#telemetry")).toBeVisible();
+  expect(deck.closest("[data-record-workspace]")).toBeTruthy();
+  expect(
+    view.container.querySelectorAll("[data-record-workspace]"),
+  ).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+  expect(screen.queryByTestId("run-telemetry-deck")).toBeNull();
 });
 
 describe("RunConsoleSummary (Orchard Console)", () => {
@@ -335,10 +425,19 @@ describe("RunConsoleSummary (Orchard Console)", () => {
       { wrapper: harness.wrapper },
     );
 
-    // Sticky deck loads with unified health gauges & controls
+    // Integrated controls & timing strip loads without duplicate shell, KPI strip, or bridge footer
     const deck = await screen.findByTestId("run-deck");
     expect(deck).toBeTruthy();
-    expect(screen.getByText("Held")).toBeTruthy();
+    expect(
+      within(deck).queryByRole("region", { name: "Run measurements" }),
+    ).toBeNull();
+    expect(screen.queryByText("In Full Record")).toBeNull();
+    const timing = within(deck).getByLabelText("Run timing and telemetry");
+    expect(within(timing).getByText("4.2s")).toBeTruthy();
+    expect(within(timing).getByText("45K in · 1.2K out")).toBeTruthy();
+    expect(within(timing).queryByText("AI cost")).toBeNull();
+    expect(within(timing).getByText("Elapsed")).toBeTruthy();
+    expect(within(deck).getByText("First issue")).toBeTruthy();
     const details = within(screen.getByRole("region", { name: "Run context" }));
     expect(details.getByText("4.2s across measured calls")).toBeTruthy();
     expect(details.queryByText("Elapsed")).toBeNull();
@@ -346,7 +445,7 @@ describe("RunConsoleSummary (Orchard Console)", () => {
     // 2-step armed command: clicking Stop run arms preflight without firing control yet
     const stopBtn = screen.getByRole("button", { name: "Stop run" });
     fireEvent.click(stopBtn);
-    expect(screen.getByText("Armed")).toBeTruthy();
+    expect(screen.getByText("Please confirm")).toBeTruthy();
     expect(
       operationCalls.filter((c) => c.operation === "run.control"),
     ).toHaveLength(0);
@@ -366,14 +465,112 @@ describe("RunConsoleSummary (Orchard Console)", () => {
     fireEvent.click(timelineBtn);
     expect(screen.getByTestId("run-phase-waterfall")).toBeTruthy();
 
-    // Deck button jumps to Full Record / Telemetry Deck
-    fireEvent.click(within(deck).getByRole("button", { name: /Deck/ }));
-    expect(onOpenFullRecord).toHaveBeenCalledTimes(1);
+    // Telemetry button jumps directly to Full Record section id "telemetry"
+    fireEvent.click(within(deck).getByRole("button", { name: /Telemetry/ }));
+    expect(onOpenFullRecord).toHaveBeenLastCalledWith("telemetry");
+    fireEvent.click(screen.getByRole("button", { name: "Open Telemetry" }));
+    expect(onOpenFullRecord).toHaveBeenLastCalledWith("telemetry");
+    expect(onOpenFullRecord).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders non-duplicate runtime telemetry in RunDeck without headline figures", () => {
+    const onOpenTelemetryDeck = vi.fn();
+    render(
+      <RunDeck
+        run={syntheticRun}
+        workPhase={null}
+        tiles={[]}
+        context={{
+          latestInputTokens: 45_600,
+          contextWindow: 200_000,
+          fillPercent: 23,
+          totalInputTokens: 45_000,
+          totalCacheReadTokens: 30_000,
+          cacheHitPercent: 67,
+          turnCount: 1,
+        }}
+        now={NOW}
+        hasActiveAgent
+        overview={null}
+        markers={[]}
+        cursorMs={null}
+        onSelectTime={vi.fn()}
+        onSelectMarker={vi.fn()}
+        onExecuteControl={vi.fn()}
+        onAbortAgent={vi.fn()}
+        controlPending={false}
+        controlError={null}
+        onOpenTelemetryDeck={onOpenTelemetryDeck}
+        onOpenMachinery={vi.fn()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const deck = screen.getByTestId("run-deck");
+    expect(
+      within(deck).queryByRole("region", { name: "Run measurements" }),
+    ).toBeNull();
+    const timing = within(deck).getByLabelText("Run timing and telemetry");
+    expect(within(timing).getByText("4.2s")).toBeTruthy();
+    expect(within(timing).getByText("45K in · 1.2K out")).toBeTruthy();
+    expect(within(timing).getByText("67%")).toBeTruthy();
+    expect(within(timing).getByText("23%")).toBeTruthy();
+    expect(within(timing).queryByText("AI cost")).toBeNull();
+    expect(within(timing).getByText("Elapsed")).toBeTruthy();
+    fireEvent.click(within(deck).getByRole("button", { name: /Telemetry/ }));
+    expect(onOpenTelemetryDeck).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("RunTelemetryDeck (Full Record)", () => {
-  it("shows blocked imports and failed attempts in the table and inspector", async () => {
+describe("RunTelemetryDeck", () => {
+  it("renders as embedded content without forced theme, nested disclosure, or nested main landmark", async () => {
+    const onOpenSummary = vi.fn();
+    render(
+      <RunTelemetryDeck record={runRecord} onOpenSummary={onOpenSummary} />,
+      { wrapper: harness.wrapper },
+    );
+
+    const deck = await screen.findByTestId("run-telemetry-deck");
+    expect(deck.getAttribute("data-theme")).toBeNull();
+    expect(deck.querySelector("[data-theme]")).toBeNull();
+    expect(deck.querySelector("main")).toBeNull();
+    expect(
+      screen.queryByText("Declared record sections, fields & audit log"),
+    ).toBeNull();
+
+    // Only the first issue gets a badge
+    expect(screen.getByTestId("run-annunciator-band")).toBeTruthy();
+    expect(screen.getAllByText("First issue")).toHaveLength(1);
+
+    // Console navigation callback
+    fireEvent.click(screen.getByRole("button", { name: /Summary/ }));
+    expect(onOpenSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches between live and historical readings with the picker and L shortcut", async () => {
+    render(<RunTelemetryDeck record={runRecord} onOpenSummary={vi.fn()} />, {
+      wrapper: harness.wrapper,
+    });
+
+    const historyButton = await screen.findByRole("button", {
+      name: "History",
+    });
+    expect(historyButton).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.keyDown(document.body, { key: "l" });
+    expect(historyButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("slider", { name: "Clock position" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "L" });
+    expect(historyButton).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(historyButton);
+    expect(historyButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Live" }));
+    expect(historyButton).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("shows blocked imports, failed attempts, trace filters, view modes, and inspector tabs", async () => {
     currentRun = {
       ...syntheticRun,
       status: "failed",
@@ -386,6 +583,12 @@ describe("RunTelemetryDeck (Full Record)", () => {
       toolName: "mcp__cubby__purchase_import",
     };
     const parts = [
+      {
+        type: "reasoning" as const,
+        text: "Checking purchase conflicts.",
+        startedAt: at(-50),
+        durationMs: 1_500,
+      },
       {
         ...commit,
         toolCallId: "failed",
@@ -424,74 +627,116 @@ describe("RunTelemetryDeck (Full Record)", () => {
         }),
       ),
     );
-    render(
-      <RunTelemetryDeck
-        entity="run"
-        record={runRecord}
-        onOpenSummary={vi.fn()}
-        fallbackRecordBody={null}
-      />,
-      { wrapper: harness.wrapper },
-    );
+
+    render(<RunTelemetryDeck record={runRecord} onOpenSummary={vi.fn()} />, {
+      wrapper: harness.wrapper,
+    });
+
     const blocked = await screen.findByRole("button", {
       name: /Import needs attention/,
     });
     expect(screen.getByRole("button", { name: /Call failed/ })).toBeTruthy();
     expect(screen.queryByText("Committed import")).toBeNull();
+
+    // Filter to Errors hides Thinking rows
+    const traceSection = screen.getByRole("region", {
+      name: "Synchronized telemetry trace",
+    });
+    const denseList = within(traceSection).getByRole("list", {
+      name: "Trace events",
+    });
+    fireEvent.click(
+      within(traceSection).getByRole("button", { name: "Errors" }),
+    );
+    expect(
+      within(denseList).queryByRole("button", { name: /Thinking/ }),
+    ).toBeNull();
+    expect(
+      within(denseList).getByRole("button", { name: /Call failed/ }),
+    ).toBeTruthy();
+
+    // Selecting blocked row locks clock position and populates inspector Details and Payload
     fireEvent.click(blocked);
+    const clearBtn = screen.getByRole("button", {
+      name: "Clear clock position",
+    });
+    fireEvent.click(clearBtn);
+    expect(
+      screen.queryByRole("button", { name: "Clear clock position" }),
+    ).toBeNull();
     const inspector = within(screen.getByTestId("telemetry-inspector"));
     expect(await inspector.findByText("Import needs attention")).toBeTruthy();
     expect(inspector.getByText("conflict garden")).toBeTruthy();
     expect(inspector.getByText("created pond")).toBeTruthy();
-  });
 
-  it("renders 8-tile ISA-18.2 annunciator with First-out badge, Clock Lock, and fallback record disclosure", async () => {
-    const onOpenSummary = vi.fn();
-    render(
-      <RunTelemetryDeck
-        entity="run"
-        record={runRecord}
-        onOpenSummary={onOpenSummary}
-        fallbackRecordBody={
-          <div data-detail-section="fields">Fallback declared fields</div>
-        }
-      />,
-      { wrapper: harness.wrapper },
-    );
+    fireEvent.click(inspector.getByRole("button", { name: "Payload" }));
+    expect(await inspector.findByText(/purchase_import/)).toBeTruthy();
 
-    const annunciator = await screen.findByTestId("run-annunciator-band");
-    expect(annunciator).toBeTruthy();
-    // External gate is rate_limited -> should own the single 1st (first-out) badge
-    expect(screen.getAllByText("1st")).toHaveLength(1);
+    // Outcomes tab shows affected purchases and targets
+    fireEvent.click(inspector.getByRole("button", { name: "Outcomes" }));
+    expect(inspector.getByText(/Affected purchases/)).toBeTruthy();
+    expect(inspector.getByText(/Targets/)).toBeTruthy();
 
-    // Active Runs start live. Clock Lock opens historical scrubbing.
-    const clockLock = screen.getByRole("button", { name: /Clock Lock/ });
-    expect(clockLock).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(clockLock);
-    expect(clockLock).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("slider", { name: "Clock position" })).toBeTruthy();
-    fireEvent.click(clockLock);
-    expect(clockLock).toHaveAttribute("aria-pressed", "false");
-
-    // Fallback record body remains mounted for #hash deep links & E2E helpers
-    expect(screen.getByText("Fallback declared fields")).toBeTruthy();
-
-    // Inspector Context tab surfaces the 10x10 WaffleChart token mix
-    fireEvent.click(
-      within(screen.getByTestId("telemetry-inspector")).getByRole("button", {
-        name: "Context",
-      }),
-    );
-    expect(await screen.findByText("Token mix")).toBeTruthy();
+    // Context tab shows token mix waffle chart
+    fireEvent.click(inspector.getByRole("button", { name: "Context" }));
+    expect(await inspector.findByText("Token mix")).toBeTruthy();
     expect(
       screen.getByRole("figure", {
         name: /Run token breakdown across cache read, input, cache write, and output/,
       }),
     ).toBeTruthy();
 
-    // Console button returns to Orchard Console
-    fireEvent.click(screen.getByRole("button", { name: /Console/ }));
-    expect(onOpenSummary).toHaveBeenCalledTimes(1);
+    // Switching to Transcript mode renders transcript view
+    fireEvent.click(
+      within(traceSection).getByRole("button", { name: "Transcript" }),
+    );
+    expect(screen.queryByRole("list", { name: "Trace events" })).toBeNull();
+    expect(
+      traceSection.querySelector("#telemetry-trace-tool-failed"),
+    ).toBeTruthy();
+  });
+
+  it("arms and confirms run controls and inspects passes from the systems rail", async () => {
+    render(<RunTelemetryDeck record={runRecord} onOpenSummary={vi.fn()} />, {
+      wrapper: harness.wrapper,
+    });
+
+    const stopBtn = await screen.findByRole("button", { name: "Stop run" });
+    fireEvent.click(stopBtn);
+    expect(stopBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      operationCalls.filter((c) => c.operation === "run.control"),
+    ).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm stop run" }));
+    await waitFor(() => {
+      expect(
+        operationCalls.filter((c) => c.operation === "run.control"),
+      ).toHaveLength(1);
+    });
+
+    // Run details exposes pass claims and updates the inspector on selection
+    const systemsRail = screen.getByRole("complementary", {
+      name: "Run details",
+    });
+    const passBtn = within(systemsRail).getByRole("button", {
+      name: /reconcile-pass/,
+    });
+    fireEvent.click(passBtn);
+    expect(passBtn).toHaveAttribute("aria-pressed", "true");
+    const inspector = within(screen.getByTestId("telemetry-inspector"));
+    expect(await inspector.findByText("reconcile-pass")).toBeTruthy();
+    expect(inspector.getByText("pass-1")).toBeTruthy();
+  });
+
+  it("renders error display cleanly when telemetry fails to load", async () => {
+    failRunWork = true;
+    render(<RunTelemetryDeck record={runRecord} onOpenSummary={vi.fn()} />, {
+      wrapper: harness.wrapper,
+    });
+
+    expect(await screen.findByText(/Couldn't load run telemetry/)).toBeTruthy();
+    expect(screen.getByText("Synthetic telemetry error")).toBeTruthy();
   });
 });
 

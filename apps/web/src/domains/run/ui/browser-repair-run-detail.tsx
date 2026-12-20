@@ -31,6 +31,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { RepairOrderReview } from "./repair-order-review";
+import { useRunAnchorPrefix } from "./run-anchor";
 
 const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   link_expense_product: "Link Product",
@@ -282,6 +283,7 @@ function ChangeRowItem({
   onToggle: (id: string) => void;
   onUndo: (ids: string[]) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const mediaKey = stagedMediaKeyOf(action);
   const change = proposedChange(action);
   const entityIds = actionEntityIds(action, outcome);
@@ -302,7 +304,7 @@ function ChangeRowItem({
 
   return (
     <div
-      id={`repair-change-${action.id}`}
+      id={`${prefix}repair-change-${action.id}`}
       tabIndex={-1}
       data-highlighted={highlighted ? "true" : undefined}
       onMouseEnter={
@@ -319,7 +321,7 @@ function ChangeRowItem({
     >
       {isPendingReview ? (
         <input
-          id={`repair-action-${action.id}`}
+          id={`${prefix}repair-action-${action.id}`}
           type="checkbox"
           aria-label={action.label}
           checked={checked}
@@ -460,6 +462,7 @@ function EvidenceDrawer({
     orderId: string,
   ) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const screenshots = browserState.screenshots ?? [];
   return (
     <Panel tone="default">
@@ -576,7 +579,7 @@ function EvidenceDrawer({
               {findings.map((finding) => (
                 <div
                   key={finding.id}
-                  id={`repair-finding-${finding.id}`}
+                  id={`${prefix}repair-finding-${finding.id}`}
                   tabIndex={-1}
                   className="px-2.5 py-2 text-xs wrap-anywhere"
                 >
@@ -1125,6 +1128,7 @@ export function BrowserRepairRunView({
   highlightedEntityIds?: ReadonlySet<string>;
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const queryClient = useQueryClient();
   const { status: chromeStatus } = useChromeBridgeStatus();
   const [submitting, setSubmitting] = useState(false);
@@ -1409,7 +1413,9 @@ export function BrowserRepairRunView({
           showFinding={(id) => {
             setEvidenceOpen(true);
             requestAnimationFrame(() => {
-              const target = document.getElementById(`repair-finding-${id}`);
+              const target = document.getElementById(
+                `${prefix}repair-finding-${id}`,
+              );
               target?.focus({ preventScroll: true });
               target?.scrollIntoView({ block: "center" });
             });

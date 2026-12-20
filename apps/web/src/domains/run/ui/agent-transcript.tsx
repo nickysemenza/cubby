@@ -85,6 +85,7 @@ import {
   traceToolEventId,
   type ToolTimelineSpan,
 } from "./agent-tool-timeline";
+import { useRunAnchorPrefix } from "./run-anchor";
 import { formatLiveTimer } from "./run-annunciator";
 import { RunTracing } from "./run-tracing";
 
@@ -392,6 +393,7 @@ export function AgentTranscript({
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const paneRef = useRef<HTMLDivElement>(null);
   const headerAboveRef = useRef<HTMLDivElement>(null);
   const prevHeaderHeightRef = useRef<number | null>(null);
@@ -465,7 +467,9 @@ export function AgentTranscript({
 
   useEffect(() => {
     if (!messageJump) return;
-    const node = document.getElementById(traceMessageEventId(messageJump.id));
+    const node = document.getElementById(
+      prefix + traceMessageEventId(messageJump.id),
+    );
     if (node && typeof node.scrollIntoView === "function") {
       if (contained) setPinned(false);
       node.focus({ preventScroll: true });
@@ -474,7 +478,7 @@ export function AgentTranscript({
         block: "nearest",
       });
     }
-  }, [messageJump, contained]);
+  }, [messageJump, contained, prefix]);
 
   const triggerToolJump = (toolCallId: string) => {
     const target = findToolPart(messages, toolCallId);
@@ -498,7 +502,9 @@ export function AgentTranscript({
 
   useEffect(() => {
     if (!pendingJumpToolId) return;
-    const node = document.getElementById(traceToolEventId(pendingJumpToolId));
+    const node = document.getElementById(
+      prefix + traceToolEventId(pendingJumpToolId),
+    );
     if (node) {
       if (typeof node.scrollIntoView === "function") {
         node.scrollIntoView({
@@ -517,6 +523,7 @@ export function AgentTranscript({
       setPendingJumpToolId(null);
     }
   }, [
+    prefix,
     pendingJumpToolId,
     filter,
     visibleMessages,
@@ -842,6 +849,7 @@ function TranscriptMessage({
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const messageEntityIds = useMemo(
     () => collectMessageEntityIds(message),
     [message],
@@ -875,7 +883,7 @@ function TranscriptMessage({
 
   return (
     <article
-      id={traceMessageEventId(message.id)}
+      id={prefix + traceMessageEventId(message.id)}
       tabIndex={-1}
       data-highlighted={isCrossHighlighted ? "true" : undefined}
       className={cn(
@@ -1349,6 +1357,7 @@ function ToolStep({
   isJumped?: boolean;
   onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const [showRaw, setShowRaw] = useState(false);
   const { call, presentation, failed, pending, renderer, attention, headline } =
     traceTool(part, live);
@@ -1378,7 +1387,7 @@ function ToolStep({
 
   return (
     <div
-      id={traceToolEventId(part.toolCallId)}
+      id={prefix + traceToolEventId(part.toolCallId)}
       tabIndex={-1}
       data-trace-entry="tool"
       data-tool-call-id={part.toolCallId}
@@ -1651,6 +1660,7 @@ function SignalLine({
   originMs: number | null;
   onInspect?: () => void;
 }) {
+  const prefix = useRunAnchorPrefix();
   const signal = message.signal;
   const compaction = signal?.type === "compaction";
   const attributes = signal?.attributes
@@ -1670,7 +1680,7 @@ function SignalLine({
   if (!detailText) {
     return (
       <div
-        id={traceMessageEventId(message.id)}
+        id={prefix + traceMessageEventId(message.id)}
         tabIndex={-1}
         data-trace-entry="signal"
         className={cn(
@@ -1715,7 +1725,7 @@ function SignalLine({
   return (
     <TraceCollapsible className="border-b border-border/50 py-1.5">
       <div
-        id={traceMessageEventId(message.id)}
+        id={prefix + traceMessageEventId(message.id)}
         tabIndex={-1}
         data-trace-entry="signal"
         className={cn(TRACE_ROW_GRID, "scroll-mt-40")}

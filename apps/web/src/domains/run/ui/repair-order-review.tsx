@@ -11,6 +11,8 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { WebIcon } from "~/ui/icons/web.gen";
 import { Badge } from "~/ui/primitives/badge";
+
+import { useRunAnchorPrefix } from "./run-anchor";
 type Order = NonNullable<BrowserLiveState["inspectedOrders"]>[number];
 type Page = BrowserLiveState["visitedPages"][number];
 
@@ -115,6 +117,7 @@ export function RepairOrderReview({
   showFinding: (id: string) => void;
   actionStatus: (action: BrowserRepairAction) => string;
 }) {
+  const prefix = useRunAnchorPrefix();
   const { rows, other } = comparison(state);
   const issues =
     state.latestProposal?.proposal.findings.filter(
@@ -227,7 +230,7 @@ export function RepairOrderReview({
                             className="block text-left text-link hover:underline"
                             onClick={() => {
                               const row = document.getElementById(
-                                `repair-change-${action.id}`,
+                                `${prefix}repair-change-${action.id}`,
                               );
                               row?.focus({ preventScroll: true });
                               row?.scrollIntoView({ block: "center" });
