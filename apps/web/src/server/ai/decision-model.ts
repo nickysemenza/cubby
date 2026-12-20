@@ -7,7 +7,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type Confidence, decisionConfidence } from "@cubby/schemas/ai";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { creditFundingFor } from "@cubby/schemas/values/ai/funding";
 import {
   getDecisionModelConfig,
   providerFor,
@@ -79,6 +78,7 @@ import { settleDecisionWork } from "./decision-work-batch";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import {
   gatewayProviderStop,
+  nativeInferenceFunding,
   isGatewayAdmissionWait,
 } from "./gateway-egress-client";
 import { modelAskSpecFor } from "./model-ask-spec";
@@ -507,7 +507,7 @@ async function sendDecisionRequest(
   // The last attempt's response; a throttled retry replaces the earlier one.
   let gateway: GatewayResponseInfo | undefined;
   // Native Decisions endpoints require API keys. Never send a plan token.
-  const funding = creditFundingFor(config.gatewayProvider);
+  const funding = nativeInferenceFunding(config.gatewayProvider, ctx.funding);
   const routedFetch = gatewayFetch(config.gatewayProvider, {
     ...(funding ? { funding } : {}),
     beforePaidRequest: ctx.beforePaidRequest,

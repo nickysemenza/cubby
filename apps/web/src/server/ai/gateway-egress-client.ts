@@ -1,4 +1,9 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
+import {
+  allowsFunding,
+  creditFundingFor,
+  type FundingPolicy,
+} from "@cubby/schemas/values/ai/funding";
 import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -45,6 +50,25 @@ const gatewayAdmissionWait = (error: UnparsedError) =>
 
 export const isGatewayAdmissionWait = (error: UnparsedError) =>
   gatewayAdmissionWait(error) !== undefined;
+
+/** Native classification and extraction use one fixed gateway route.
+ * Unrestricted interactive calls keep their existing transport. */
+export function nativeInferenceFunding(
+  provider: string,
+  policy: FundingPolicy | undefined,
+) {
+  const funding = creditFundingFor(provider);
+  if (!allowsFunding(policy, funding ?? "paid")) {
+    throw refusedBeforeSending(
+      new WorkDeferredError(
+        `The ${provider} route cannot use the requested funding source.`,
+        fundingResumeAt(),
+        executionWaitReason.enum.ai_funding_window,
+      ),
+    );
+  }
+  return funding;
+}
 
 /**
  * The provider needs funding or configuration; wait without exhausting

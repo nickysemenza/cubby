@@ -47,6 +47,7 @@ import { call, runEffect, Thrown } from "~/server/lib/effect-runtime";
 import { aiWorkDeferral } from "./cooperative-work";
 import {
   gatewayProviderStop,
+  nativeInferenceFunding,
   isGatewayAdmissionWait,
 } from "./gateway-egress-client";
 import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
@@ -436,6 +437,7 @@ async function sendClairicRequest(
   const routedFetch = port
     ? undefined
     : gatewayFetch(config.gatewayProvider, {
+        funding: nativeInferenceFunding(config.gatewayProvider, ctx.funding),
         beforePaidRequest: ctx.beforePaidRequest,
         collectPayload: feature.collectPayload,
         ...(feature.cache

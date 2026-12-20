@@ -560,6 +560,29 @@ describe("runDecisionChoice", () => {
     },
   );
 
+  it.each([
+    "typesafe/jev",
+    "@cf/cloudflare/clef",
+    "@cf/cloudflare/clef-flash",
+  ] as const)(
+    "refuses an included-only %s request before gateway transmission",
+    async (decisionModel) => {
+      resetDecisionTransport();
+      const send = vi.fn();
+      vi.stubGlobal("fetch", send);
+      const { runDecisionChoice: request } = await import("./decision-model");
+      await expect(
+        request({
+          ...base,
+          decisionModel,
+          choices: ["red", "blue"],
+          usage: { ...base.usage, funding: "included" },
+        }),
+      ).rejects.toMatchObject({ reason: "ai_funding_window" });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["gemini-decision-1", "gemini-decision-2"] as const)(
     "routes %s through Gemini Decisions with named credit and validates usage",
     async (decisionModel) => {
@@ -584,6 +607,7 @@ describe("runDecisionChoice", () => {
       const onTokenUsage = vi.fn();
       const args = {
         ...base,
+        usage: { ...base.usage, funding: "included" as const },
         decisionModel,
         choices: ["red", "blue"],
         onTokenUsage,
