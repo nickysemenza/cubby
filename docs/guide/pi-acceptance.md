@@ -88,6 +88,12 @@ the resulting model input to the selected provider. The HTML archive and answer
 key stay local. For a complete order, the grader compares the order number,
 date, total in cents and ordered SKU/quantity pairs.
 
+An order history with gallery links could lose both photos and order
+links in the compact preview when the page did not pair photos with orders.
+Replay the same history without `imageRefs`. Check each order and invoice
+link, photo label and staging key. Leave ownership unspecified and verify
+that the full saved observation is unchanged.
+
 For a history, set `expected.destinations` to a map from printed order
 numbers (without the leading #) to independently verified detail URLs.
 The grader checks that MCP retained each destination before calling Pi,

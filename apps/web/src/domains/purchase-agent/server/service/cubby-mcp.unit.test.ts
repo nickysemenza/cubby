@@ -1836,7 +1836,7 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
       src: url + "/" + ref + ".jpg",
     })),
   );
-  const { preview } = await readHistoryPreview({
+  const observation = {
     url,
     finalUrl: url,
     origin: new URL(url).origin,
@@ -1852,7 +1852,8 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
     images,
     visibleOrders,
     observedAt: new Date().toISOString(),
-  });
+  };
+  const { preview } = await readHistoryPreview(observation);
   expect(preview.visibleOrders).toEqual(visibleOrders);
   expect(preview.images).toEqual(
     images.map(({ src: _src, ...image }) => image),
@@ -1866,6 +1867,28 @@ it("keeps verified order links and unstaged photos ahead of gallery links", asyn
       label: "View order",
     });
   }
+
+  // Removing card associations must not hide the images from Pi or
+  // fabricate ownership from the order of the gallery.
+  const unpaired = visibleOrders.map(({ orderId, linkRef }) => ({
+    orderId,
+    linkRef,
+  }));
+  const { preview: gallery } = await readHistoryPreview({
+    ...observation,
+    visibleOrders: unpaired,
+    text: "Synthetic introduction. ".repeat(60),
+    links: links.map((link) =>
+      link.ref === "l4g0"
+        ? { ...link, label: "View invoice", href: url + "/invoice" }
+        : link,
+    ),
+  });
+  expect(gallery.visibleOrders).toEqual(unpaired);
+  expect(gallery.images).toEqual(preview.images);
+  expect(gallery.links).toContainEqual(
+    expect.objectContaining({ ref: "l4g0", label: "View invoice" }),
+  );
 });
 
 it("never makes a shared photo look unique by truncating the last order", async () => {
