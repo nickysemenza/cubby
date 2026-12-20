@@ -1163,3 +1163,16 @@ For the live comparison, count distinct listings opened and unresolved
 lines checked against a SKU and variant. Compare detail coverage, challenges,
 elapsed time and charges on the same account selection. Opening more pages
 alone does not prove better matches.
+
+### History rows and challenge checks
+
+J3 · In the synthetic Chrome fixture, two printed orders keep the same
+detail links and text in both reads. Only the manual capture needs separate
+receipt labels. Retain the label scan on ambiguous pages. Removing it there
+lost order numbers when adjacent cells ran together in the text.
+
+The quick probe and full read must agree on a bot check, a visible password
+field, a hidden password field and a newsletter widget on a substantive page.
+Keep the hydration window for late content. A blank page alone proves
+neither a challenge nor an empty history. On installed clients compare the
+printed rows, links, image references and account proof separately.

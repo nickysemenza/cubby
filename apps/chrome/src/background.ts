@@ -48,6 +48,7 @@ import {
   isEvidenceRunnerTab,
   runAgentCommands,
   wakeAgentCommandsBurst,
+  waitForTabDom,
 } from "./background-tasks.ts";
 import { inspectEvidenceAccess } from "./background-evidence.ts";
 import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
@@ -63,7 +64,6 @@ import {
   disconnectCommandDoorbell,
   syncCommandDoorbell,
 } from "./command-doorbell.ts";
-import { waitForStableDom } from "./compact-bundle.ts";
 import { archiveChunk } from "./page-archive.ts";
 import { MAX_NATIVE_FRAME_BYTES } from "./corpus-snapshot.ts";
 import {
@@ -691,24 +691,13 @@ async function waitAndRetrySpa(
       return;
     const state = await readState();
     if (!passiveAllowed(state, current.url)) return;
-    const [res] = await chrome.scripting
-      .executeScript({
-        target: { tabId },
-        func: waitForStableDom,
-        args: [
-          {
-            quietMs: DOM_QUIET_MS,
-            maxWaitMs: remaining,
-            waitForMutation: true,
-            ...(current.domSignature !== undefined
-              ? { previousSignature: current.domSignature }
-              : {}),
-          },
-        ],
-      })
-      .catch(() => []);
+    const outcome = await waitForTabDom(tabId, {
+      quietMs: DOM_QUIET_MS,
+      maxWaitMs: remaining,
+      waitForMutation: true,
+      previousSignature: current.domSignature,
+    });
     if (tabGeneration.get(tabId) !== gen) return;
-    const outcome = res?.result;
     if (!outcome || outcome.url !== current.url || !outcome.mutated) return;
     const again = await onPageSettled(tabId, current.url).catch(() => null);
     if (!again) return;

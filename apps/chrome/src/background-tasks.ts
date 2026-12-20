@@ -55,7 +55,7 @@ import {
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import { clipTab, readBundle, type ClipTargets } from "./clip.ts";
 import {
-  isChallengePage,
+  compactPageBundle,
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
@@ -554,6 +554,9 @@ async function closeTab(tabId: number) {
   await chrome.tabs.remove(tabId).catch(() => {});
 }
 
+const pageChallenge: () => "captcha" | "login_required" | null =
+  compactPageBundle;
+
 /**
  * Why the loaded tab wants a person: a CAPTCHA or bot challenge, a sign-in
  * page, or null when it is the page that was asked for. Only call it on a
@@ -562,15 +565,13 @@ async function closeTab(tabId: number) {
 async function needsHuman(
   tab: chrome.tabs.Tab,
 ): Promise<"captcha" | "login_required" | null> {
-  const captcha = /captcha|challenge/iu.test(tab.url ?? "");
   const fromUrl = humanUrl(tab.url);
   if (fromUrl) return fromUrl;
   if (tab.id === undefined) return null;
   const [result] = await chrome.scripting
-    .executeScript({ target: { tabId: tab.id }, func: isChallengePage })
+    .executeScript({ target: { tabId: tab.id }, func: pageChallenge })
     .catch(() => []);
-  if (!result?.result) return null;
-  return captcha ? "captcha" : "login_required";
+  return result?.result ?? null;
 }
 
 async function restoreIdleObservation(runner: RunnerTab) {
@@ -838,6 +839,21 @@ type PostReadCheck =
       redirectedHost?: boolean;
     };
 
+export async function waitForTabDom(
+  tabId: number,
+  options: Parameters<typeof waitForStableDom>[0],
+  documentId?: string,
+) {
+  const [wait] = await chrome.scripting
+    .executeScript({
+      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
+      func: waitForStableDom,
+      args: [options],
+    })
+    .catch(() => []);
+  return wait?.result;
+}
+
 /**
  * Shared guarded background-tab loader for `inspectUrlInBackground`,
  * `captureUrlInBackground`, and Pi `executeClaimedAgentCommand`.
@@ -852,7 +868,6 @@ async function openGuardedBackgroundTab(options: {
   requireSamePath?: boolean;
   allowRootRedirect?: boolean;
   pinDocument?: boolean;
-  quietMs?: number;
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
   allowLoadingParcel?: boolean;
@@ -999,18 +1014,11 @@ async function openGuardedBackgroundTab(options: {
       : undefined);
   const settleStart = performance.now();
   if (!options.exactUrl)
-    await chrome.scripting
-      .executeScript({
-        target: { tabId, ...(documentId && { documentIds: [documentId] }) },
-        func: waitForStableDom,
-        args: [
-          {
-            quietMs: options.quietMs ?? 350,
-            maxWaitMs: options.maxWaitMs ?? 8_500,
-          },
-        ],
-      })
-      .catch(() => []);
+    await waitForTabDom(
+      tabId,
+      { quietMs: 350, maxWaitMs: options.maxWaitMs ?? 8_500 },
+      documentId,
+    );
 
   const settleMs = Math.round(performance.now() - settleStart);
   const settled = await chrome.tabs.get(tabId).catch(() => null);
@@ -1043,59 +1051,48 @@ async function openGuardedBackgroundTab(options: {
   };
 }
 
-/**
- * Shared hydration-aware page read: if the first read shows an incomplete SPA
- * shell (e.g. a slow `/orders/` app still fetching its order list), waits for
- * meaningful primary-region updates within the remaining budget and re-reads.
- */
+// A thin page can still hydrate after the initial settle window.
 async function readReadyBundle(
   tabId: number,
-  maxExtraWaitMs = 6_000,
+  remainingMs: number,
   sectionHint: string | null,
   documentId: string | undefined,
   requestedPage?: string,
 ): Promise<PageBundle | null> {
-  const startedAt = Date.now();
-  let bundle = await readBundle(
-    tabId,
-    "investigation",
-    sectionHint,
-    documentId,
-    requestedPage,
-  ).catch(() => null);
-  if (!bundle) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!bundle.readiness || bundle.readiness.ready || bundle.challenge) break;
-    const remaining = maxExtraWaitMs - (Date.now() - startedAt);
-    if (remaining < 500) break;
-    const [waitRes] = await chrome.scripting
-      .executeScript({
-        target: { tabId, ...(documentId && { documentIds: [documentId] }) },
-        func: waitForStableDom,
-        args: [
-          {
-            quietMs: 350,
-            maxWaitMs: remaining,
-            waitForMutation: true,
-            ...(bundle.domSignature !== undefined
-              ? { previousSignature: bundle.domSignature }
-              : {}),
-          },
-        ],
-      })
-      .catch(() => []);
-    const outcome = waitRes?.result;
-    if (!outcome) break;
-    const next = await readBundle(
+  const read = () =>
+    readBundle(
       tabId,
       "investigation",
       sectionHint,
       documentId,
       requestedPage,
     ).catch(() => null);
+  const deadline = performance.now() + remainingMs;
+  let bundle = await read();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const maxWaitMs = Math.floor(deadline - performance.now());
+    if (
+      !bundle?.readiness ||
+      bundle.readiness.ready ||
+      bundle.challenge ||
+      maxWaitMs < 500
+    )
+      break;
+    const wait = await waitForTabDom(
+      tabId,
+      {
+        quietMs: 350,
+        maxWaitMs,
+        waitForMutation: true,
+        previousSignature: bundle.domSignature,
+      },
+      documentId,
+    );
+    if (!wait) break;
+    const next = await read();
     if (!next) break;
     bundle = next;
-    if (outcome.ready || bundle.readiness?.ready) break;
+    if (wait.ready) break;
   }
   return bundle;
 }
@@ -1739,79 +1736,24 @@ async function agentBindingStillValid(
   return true;
 }
 
-function reportGuardedAgentFailure(
-  connection: Connection,
-  commandId: string,
-  claimToken: string,
-  guarded: Extract<GuardedTabOutcome, { ok: false }>,
-  expectedGrantId?: string | null,
-): Promise<boolean> {
-  const safeObserved = sanitizeObservedUrl(guarded.url);
-  if (guarded.kind === "human") {
-    const isCaptcha = guarded.reason === "captcha";
-    return reportAgentCommandResult(
-      connection,
-      commandId,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode: isCaptcha ? "captcha" : "login_required",
-        errorMessage: isCaptcha
-          ? "Store displayed a CAPTCHA or bot check."
-          : "Store redirected to sign-in.",
-        ...(safeObserved ? { observedUrl: safeObserved } : {}),
-      },
-      expectedGrantId,
-    );
-  }
-  if (guarded.kind === "root_redirect") {
-    return reportAgentCommandResult(
-      connection,
-      commandId,
-      {
-        outcome: "failed",
-        claimToken,
-        errorCode: "login_required",
-        errorMessage:
-          "Store redirected to its homepage (sign-in likely required).",
-        ...(safeObserved ? { observedUrl: safeObserved } : {}),
-      },
-      expectedGrantId,
-    );
-  }
-  const errorCode =
-    guarded.kind === "timeout"
-      ? "timeout"
-      : guarded.kind === "tab_closed"
-        ? "tab_closed"
-        : guarded.kind === "denied"
-          ? "denied_domain"
-          : guarded.kind === "host_mismatch"
-            ? "host_changed"
-            : "other";
-  const errorMessage =
-    guarded.kind === "timeout"
-      ? "Page timed out before becoming readable."
-      : guarded.kind === "denied"
-        ? "Page redirected to a denied or forbidden host."
-        : guarded.kind === "host_mismatch"
-          ? "Page redirected to a different host."
-          : guarded.kind === "tab_closed"
-            ? "Background tab closed before observation finished."
-            : "Could not open background tab.";
-  return reportAgentCommandResult(
-    connection,
-    commandId,
-    {
-      outcome: "failed",
-      claimToken,
-      errorCode,
-      errorMessage,
-      ...(safeObserved ? { observedUrl: safeObserved } : {}),
-    },
-    expectedGrantId,
-  );
-}
+const pageFailures = {
+  captcha: ["captcha", "Store displayed a CAPTCHA or bot check."],
+  login_required: ["login_required", "Store requires sign-in."],
+  root_redirect: [
+    "login_required",
+    "Store redirected to its homepage (sign-in likely required).",
+  ],
+  timeout: ["timeout", "Page timed out before becoming readable."],
+  tab_closed: [
+    "tab_closed",
+    "Background tab closed before observation finished.",
+  ],
+  denied: ["denied_domain", "Page redirected to a denied or forbidden host."],
+  host_mismatch: ["host_changed", "Page redirected to a different host."],
+  navigated: ["host_changed", "Page navigated away during observation."],
+  open_failed: ["other", "Could not open background tab."],
+  unreadable: ["other", "Could not read DOM bundle from page."],
+} as const;
 
 /** A seeded tab and a subsequent Chrome read must agree about which
  * order the page can prove, including when no detail links are usable. */
@@ -2141,6 +2083,22 @@ async function observeAgentPage(
   initiatingGrantId: string,
 ) {
   const { claimToken } = command;
+  const fail = (kind: keyof typeof pageFailures, url?: string) => {
+    const [errorCode, errorMessage] = pageFailures[kind];
+    const observedUrl = sanitizeObservedUrl(url);
+    return reportAgentCommandResult(
+      connection,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken,
+        errorCode,
+        errorMessage,
+        ...(observedUrl && { observedUrl }),
+      },
+      initiatingGrantId,
+    );
+  };
   let tabId: number | undefined;
   try {
     const guarded = await openGuardedBackgroundTab({
@@ -2149,7 +2107,6 @@ async function observeAgentPage(
       taskId: `agent:${command.id}`,
       claimToken,
       grantId: initiatingGrantId,
-      quietMs: 350,
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
     });
     tabId = guarded.tabId;
@@ -2161,24 +2118,15 @@ async function observeAgentPage(
       ))
     )
       return false;
-    if (!guarded.ok) {
-      return await reportGuardedAgentFailure(
-        connection,
-        command.id,
-        claimToken,
-        guarded,
-        initiatingGrantId,
+    if (!guarded.ok)
+      return await fail(
+        guarded.kind === "human"
+          ? (guarded.reason ?? "login_required")
+          : guarded.kind,
+        guarded.url,
       );
-    }
 
-    if (agentTab !== guarded.tabId)
-      return await reportGuardedAgentFailure(
-        connection,
-        command.id,
-        claimToken,
-        { ok: false, kind: "tab_closed" },
-        initiatingGrantId,
-      );
+    if (agentTab !== guarded.tabId) return await fail("tab_closed");
     const observed =
       BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
     const readStart = performance.now();
@@ -2221,19 +2169,7 @@ async function observeAgentPage(
       command.url,
     );
     const readMs = Math.round(performance.now() - readStart);
-    if (!bundle) {
-      return await reportAgentCommandResult(
-        connection,
-        command.id,
-        {
-          outcome: "failed",
-          claimToken,
-          errorCode: "other",
-          errorMessage: "Could not read DOM bundle from page.",
-        },
-        initiatingGrantId,
-      );
-    }
+    if (!bundle) return await fail("unreadable");
 
     const post = await verifyPostReadDocument({
       tabId: guarded.tabId,
@@ -2241,58 +2177,15 @@ async function observeAgentPage(
       settledParsed: guarded.settledParsed,
       snapshotUrl: bundle.pageUrl,
     });
-    if (!post.ok) {
-      const safeObserved = sanitizeObservedUrl(post.url);
-      if (post.kind === "human") {
-        const isCaptcha = post.reason === "captcha";
-        return await reportAgentCommandResult(
-          connection,
-          command.id,
-          {
-            outcome: "failed",
-            claimToken,
-            errorCode: isCaptcha ? "captcha" : "login_required",
-            errorMessage: isCaptcha
-              ? "Store displayed a CAPTCHA or bot check."
-              : "Store redirected to sign-in.",
-            ...(safeObserved ? { observedUrl: safeObserved } : {}),
-          },
-          initiatingGrantId,
-        );
-      }
-      return await reportAgentCommandResult(
-        connection,
-        command.id,
-        {
-          outcome: "failed",
-          claimToken,
-          errorCode: post.kind === "denied" ? "denied_domain" : "host_changed",
-          errorMessage:
-            post.kind === "denied"
-              ? "Page redirected to a denied or forbidden host."
-              : "Page navigated away during observation.",
-        },
-        initiatingGrantId,
-      );
-    }
-
-    if (bundle.challenge) {
-      const safeObserved = sanitizeObservedUrl(
+    if (!post.ok)
+      return await (post.kind === "human"
+        ? fail(post.reason ?? "login_required", post.url)
+        : fail(post.kind));
+    if (bundle.challenge)
+      return await fail(
+        bundle.challengeReason ?? "login_required",
         guarded.settledTab.url ?? bundle.pageUrl,
       );
-      return await reportAgentCommandResult(
-        connection,
-        command.id,
-        {
-          outcome: "failed",
-          claimToken,
-          errorCode: "login_required",
-          errorMessage: "Store displayed a sign-in wall or challenge.",
-          ...(safeObserved ? { observedUrl: safeObserved } : {}),
-        },
-        initiatingGrantId,
-      );
-    }
 
     if (
       !(await agentBindingStillValid(
@@ -2372,13 +2265,7 @@ async function observeAgentPage(
         : undefined;
 
     if (!(await stillOwnDocument(guarded.tabId, observed?.documentId)))
-      return await reportGuardedAgentFailure(
-        connection,
-        command.id,
-        claimToken,
-        { ok: false, kind: "tab_closed" },
-        initiatingGrantId,
-      );
+      return await fail("tab_closed");
     const ok = await reportAgentCommandResult(
       connection,
       command.id,
@@ -3668,12 +3555,12 @@ async function readCorpusSnapshot(
   });
   const [challenge] = await chrome.scripting.executeScript({
     target,
-    func: isChallengePage,
+    func: pageChallenge,
   });
   if (
     read?.documentId !== documentId ||
     challenge?.documentId !== documentId ||
-    typeof challenge.result !== "boolean"
+    challenge.result === undefined
   ) {
     return {
       ok: false as const,

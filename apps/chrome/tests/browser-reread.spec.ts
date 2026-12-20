@@ -12,6 +12,19 @@ import { expect, test } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 import type { DebugSnapshot } from "../src/messages.ts";
 
+function queueRead(mock: MockCubby, url: string, expectedHost: string) {
+  mock.commands.push({
+    id: crypto.randomUUID(),
+    claimToken: crypto.randomUUID(),
+    runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+    kind: "read",
+    url,
+    expectedHost,
+    sectionHint: null,
+    claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+  });
+}
+
 test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
   page,
 }) => {
@@ -383,16 +396,7 @@ test("a long history retains printed orders beyond the clip preview limit", asyn
       <article>Order #SYN-9001 <a href="/orders/SYN-9001">View order details</a></article>
     </main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: host,
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, host);
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -431,17 +435,7 @@ for (const host of ["books.example.com", "www.shop.app"])
       <a href="/orders/SYN-1001?token=private">View details</a>
     </main>`,
         );
-        mock.commands.push({
-          id: crypto.randomUUID(),
-          claimToken: crypto.randomUUID(),
-          runShortcode:
-            "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-          kind: "read",
-          url,
-          expectedHost: host,
-          sectionHint: null,
-          claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-        });
+        queueRead(mock, url, host);
         await connect(harness);
         await expect.poll(() => mock.results.length).toBe(1);
         const result = mock.results[0];
@@ -535,16 +529,7 @@ test("a repeated order must have one unambiguous destination in either direction
         <a href="/orders/f6">View order details</a>
       </article></main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: host,
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, host);
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -606,16 +591,7 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
       <a href="/shelf?token=secret" rel="next">Next</a>
     </nav>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: "books.example.com",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, "books.example.com");
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -858,16 +834,7 @@ test("a commanded read pairs sibling order details while refusing untrusted and 
       <a href="https://orders.store.example/orders">All orders</a>
     </main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: host,
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, host);
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -1058,16 +1025,7 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
         )
         .join("")}</nav>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: host,
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, host);
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -1194,14 +1152,23 @@ test("order card spacing distinguishes layout cells from inline number fragments
     }),
   );
   await page.goto("https://www.store.example/history");
-  const result = await page.evaluate(compactPageBundle, {
+  const limits = {
     text: 4000,
     recipeHtml: 0,
     mode: "evidence" as const,
     diagnostics: true,
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const result = await page.evaluate(compactPageBundle, limits);
+  const pi = await page.evaluate(compactPageBundle, {
+    ...limits,
+    mode: "investigation" as const,
   });
+  expect(result.lines.length).toBeGreaterThan(0);
+  expect(pi.lines).toEqual([]);
+  expect(pi.orderRows).toEqual(result.orderRows);
+  expect(pi.compactText).toEqual(result.compactText);
   expect(result.orderRows.map((row) => row.orderId)).toEqual([
     "SYN-1011",
     "SYN-1012",
@@ -1564,16 +1531,7 @@ test("commanded history exposes opaque detail keys paired with printed order num
    <a href="${detail("601240")}?token=hidden">#601240</a>
    <a href="${detail("601241")}#private">#601241</a></main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: host,
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, host);
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -1633,17 +1591,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
    <tr><td><a href="/654321/account/orders/5000000000003">#SYN-1300</a></td></tr><tr><td><a href="${unscopedRoot}">#SYN-1239</a></td><td>Paid Fulfilled $22.00</td></tr></table></main>`,
     );
     for (const target of [url, unscopedUrl]) {
-      mock.commands.push({
-        id: crypto.randomUUID(),
-        claimToken: crypto.randomUUID(),
-        runShortcode:
-          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-        kind: "read",
-        url: target,
-        expectedHost: host,
-        sectionHint: null,
-        claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-      });
+      queueRead(mock, target, host);
     }
     const popup = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(2);
@@ -2206,16 +2154,7 @@ test("repair keeps visible columns, blank cells and same-row product and image r
  <tr><td style="display:none">copy</td><td><a href="/private" aria-hidden="true" tabindex="-1"><img data-private src="https://cdn.shop.example/private.png" alt="Private"><img style="opacity:0" src="https://cdn.shop.example/hidden.png" alt="Hidden"><img src="https://cdn.shop.example/cup.png" alt="Blue cup" width="80" height="80"></a><a href="/products/hand-painted-blue-coffee-cup-1">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
  </table><a href="/products/abcdef0123456789abcdef0123456789">Private</a><p>Order total $10.00</p></main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: "store.example",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, "store.example");
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -2257,16 +2196,7 @@ test("product reads keep the visible label with its exact image variant", async 
       <img src="https://cdn.shop.example/cup.png?color=blue" alt="Blue cup" width="240" height="240">
       </main>`,
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: "store.example",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, "store.example");
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -2364,16 +2294,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
       "image/svg+xml",
     );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: "store.example",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
+    queueRead(mock, url, "store.example");
     await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     const result = mock.results[0];
@@ -2595,4 +2516,31 @@ test("query order numbers require a complete printed identifier", async ({
     { value: "SYN-103", shown: false },
     { value: "SYN-104", shown: false },
   ]);
+});
+
+test("a challenge probe and the full read agree on visible gates", async ({
+  page,
+}) => {
+  const check = async (
+    html: string,
+    reason: "captcha" | "login_required" | null,
+  ) => {
+    await page.setContent(html);
+    expect(await page.evaluate<typeof reason>(compactPageBundle)).toBe(reason);
+    const bundle = await page.evaluate(compactPageBundle, {
+      mode: "investigation" as const,
+      text: 4000,
+      recipeHtml: 0,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(bundle.challenge).toBe(Boolean(reason));
+    expect(bundle.challengeReason ?? null).toBe(reason);
+  };
+  await check("<title>Verify you are human</title>", "captcha");
+  await check('<div hidden><input type="password"></div>', null);
+  await check('<input type="password">', "login_required");
+  await check(
+    "<main>" + "Details ".repeat(80) + '</main><div data-sitekey="test"></div>',
+    null,
+  );
 });
