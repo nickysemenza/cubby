@@ -709,10 +709,19 @@ function Sunburst({
 
   if (!wrapped) {
     return (
-      <>
+      <ChartCard
+        bare
+        title={`${data.name} breakdown`}
+        meta="Up to 2 rings shown; click a slice to drill in."
+        rows={rows}
+        rowsLabel={`${data.name} breakdown`}
+        formatValue={(val) => formatCount(val)}
+        total={data.total}
+        totalLabel={`Total ${unit}`}
+        footer={footer}
+      >
         {chartBody}
-        {footer}
-      </>
+      </ChartCard>
     );
   }
 

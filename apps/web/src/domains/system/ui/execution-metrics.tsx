@@ -397,7 +397,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("route", {
       id: "route",
       header: "Route",
-      size: 200,
+      size: 185,
       meta: attachCubbyColumnMeta<QuietWakeRow>({
         entityColumnRole: "identity",
       }),
@@ -414,7 +414,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("workload", {
       id: "workload",
       header: "Workload",
-      size: 130,
+      size: 112,
       cell: ({ getValue }) => (
         <span className="font-mono text-xs text-muted-foreground">
           {getValue()}
@@ -426,7 +426,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor((row) => row.operations || "", {
       id: "operations",
       header: "Operations",
-      size: 210,
+      size: 175,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ prose: true }),
       cell: ({ getValue }) =>
         getValue() ? (
@@ -444,7 +444,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("routine", {
       id: "kind",
       header: "Kind",
-      size: 130,
+      size: 118,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ widthKind: "state" }),
       cell: ({ getValue }) =>
         getValue() ? (
@@ -462,7 +462,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("invocations", {
       id: "invocations",
       header: "Calls",
-      size: 75,
+      size: 68,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -472,7 +472,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("queries", {
       id: "queries",
       header: "Queries",
-      size: 85,
+      size: 76,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -482,7 +482,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("acquires", {
       id: "acquires",
       header: "Acquires",
-      size: 85,
+      size: 78,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -492,7 +492,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("maxAcquireMs", {
       id: "maxAcquire",
       header: "Max acquire",
-      size: 105,
+      size: 100,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatDuration(getValue()),
@@ -561,7 +561,9 @@ const queueWorkloadColumns = createCubbyColumnCollection<QueueWorkloadRow>(
       queueWorkloadHelper.accessor("route", {
         id: "route",
         header: "Route",
-        size: 220,
+        size: 320,
+        maxSize: 560,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ prose: true }),
         cell: ({ getValue }) => (
           <MiddleTruncate
             text={getValue()}
