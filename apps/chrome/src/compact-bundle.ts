@@ -1182,16 +1182,16 @@ export function compactPageBundle(limits: {
     }
     return clean(parts.join(" "));
   };
-  // Dense order grids shrink real photos with CSS. Require decoded pixels
-  // independently of the space the grid gives a labeled thumbnail.
-  const minimumDisplaySide = (image: HTMLImageElement) =>
-    limits.imageLimit &&
-    orderRows.length > 0 &&
-    image.alt.trim() &&
-    image.closest("a[href]") &&
-    Math.min(image.naturalWidth, image.naturalHeight) >= 100
-      ? 32
-      : 100;
+  // Dense order grids shrink real photos. Without a linked label, require
+  // full-size pixels and a single visible order before keeping a thumbnail.
+  const fitsImageSlot = (image: HTMLImageElement, displayed: number) => {
+    if (displayed >= 100) return true;
+    if (!limits.imageLimit || !orderRows.length) return false;
+    const pixels = Math.min(image.naturalWidth, image.naturalHeight);
+    if (image.closest("a[href]"))
+      return displayed >= 32 && pixels >= 100 && Boolean(image.alt.trim());
+    return displayed >= 64 && pixels >= 200 && Boolean(orderPhotoRow(image));
+  };
   const linkedPhotoDestinations = () => {
     // A thumbnail can share its destination with a visible title. Reserve
     // room for that title only if it passes normal navigation checks.
@@ -1222,7 +1222,7 @@ export function compactPageBundle(limits: {
         limits.imageLimit &&
         navigationVisible(image) &&
         (image.naturalWidth <= 2 ||
-          Math.min(image.width, image.height) >= minimumDisplaySide(image)) &&
+          fitsImageSlot(image, Math.min(image.width, image.height))) &&
         !LINK_ACTION.test(image.alt) &&
         anchor.querySelectorAll("img").length === 1
       )
@@ -1666,9 +1666,7 @@ export function compactPageBundle(limits: {
       if (shortSide < minimum && !prominentPhoto(image, rect, anchor, overlap))
         continue;
       if (hasLayout) {
-        const minimumDisplay = minimumDisplaySide(image);
-        if (rect.width < minimumDisplay || rect.height < minimumDisplay)
-          continue;
+        if (!fitsImageSlot(image, Math.min(rect.width, rect.height))) continue;
         const renRatio =
           Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height);
         if (renRatio > 4.5) continue;
@@ -3402,19 +3400,12 @@ export function compactPageBundle(limits: {
     return pairOrderCards(byRow, ambiguous);
   };
 
-  // Preserve rendered grouping without making a photo proof of an order.
-  // Each occurrence needs a unique row. Several rows can show the same photo.
-  const attachOrderRowImages = (
-    rows: BundleOrderRow[],
-    photos: readonly { image: HTMLImageElement }[],
-    urls: readonly string[],
-  ) => {
-    if (!rows.length || !photos.length) return;
+  const orderImageOwner = (rows: BundleOrderRow[]) => {
     const byId = new Map(
       rows.map((row) => [row.orderId.replace(/^#\s*/u, "").toUpperCase(), row]),
     );
     const boundary = `main, [role=main], html, body, ${PRIVATE_CONTENT}, [inert], ${AD_OR_CHROME_IMAGE}`;
-    const ownerOf = (image: HTMLImageElement) => {
+    return (image: HTMLImageElement) => {
       let parent = image.parentElement;
       for (
         let depth = 0;
@@ -3437,11 +3428,21 @@ export function compactPageBundle(limits: {
       }
       return undefined;
     };
+  };
+
+  // Preserve rendered grouping without making a photo proof of an order.
+  // Each occurrence needs a unique row. Several rows can show the same photo.
+  const attachOrderRowImages = (
+    rows: BundleOrderRow[],
+    photos: readonly { image: HTMLImageElement }[],
+    urls: readonly string[],
+  ) => {
+    if (!rows.length || !photos.length) return;
     const cards = new Map<string, Set<BundleOrderRow> | null>();
     for (const { image } of photos) {
       const url = safeUrl(image.currentSrc || image.src, true);
       if (!url || !urls.includes(url)) continue;
-      const row = ownerOf(image);
+      const row = orderPhotoRow(image);
       const group = cards.get(url);
       if (!row) cards.set(url, null);
       else if (group === undefined) cards.set(url, new Set([row]));
@@ -3752,6 +3753,7 @@ export function compactPageBundle(limits: {
       : null;
 
   const orderRows = ordersPossible ? readOrderRows() : [];
+  const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
     mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
   const headings = readHeadings();
