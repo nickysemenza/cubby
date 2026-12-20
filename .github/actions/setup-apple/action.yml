@@ -1,6 +1,6 @@
 name: Setup Apple
 description: >-
-  Prepare a macOS runner for a native build: select the .xcode-version Xcode,
+  Prepare a macOS runner for a native build: select the apps/apple/.xcode-version Xcode,
   restore or build the CubbyFFI
   slices, install the Apple tools with an optional SPM clone cache, and restore
   the shared host and simulator compilation cache.
@@ -39,7 +39,7 @@ runs:
       id: toolchain
       shell: bash
       run: |
-        sudo xcode-select --switch "/Applications/Xcode_$(cat .xcode-version).app/Contents/Developer"
+        sudo xcode-select --switch "/Applications/Xcode_$(cat apps/apple/.xcode-version).app/Contents/Developer"
         version="$(xcodebuild -version)"
         printf '%s\n' "$version"
         echo "hash=$(printf '%s\n' "$version" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -15,7 +15,6 @@
     "./recipe-fixtures/*": "./crates/cubby-html/fixtures/*"
   },
   "scripts": {
-    "agent:setup": "pnpm install --frozen-lockfile",
     "cubby": "node tools/cubby.ts",
     "dev": "vpx --tsconfig apps/web/tsconfig.json apps/web/tooling/dev/index.ts",
     "build": "vp run build-cf",
@@ -52,10 +51,6 @@
     "lint:all": "vp lint --threads=2 .",
     "knip:all": "knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
     "safari-extension": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist"
-  },
-  "dependencies": {
-    "@neon/config": "^1.9.2",
-    "@neon/env": "^2.0.0"
   },
   "devDependencies": {
     "@cubby/schemas": "workspace:*",

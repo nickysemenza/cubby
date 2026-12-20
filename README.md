@@ -270,11 +270,11 @@ dispatcher at `.vite-hooks/_`. Run `pnpm install --frozen-lockfile` in each fres
 worktree. If a clone still points to retired Husky hooks, verify that no worktree
 needs them before running `pnpm exec vp hooks enable --replace-husky`.
 
-**MCP.** Agents connect to production at `https://cubby.nickysemenza.com/api/mcp` via the claude.ai custom connector for Claude Code or the ChatGPT connector for Codex. Both use OAuth, so never add a static `Authorization` header. Local development uses `cubby-localhost`. Copy `.mcp.json.example` to `.mcp.json`, then run `claude mcp login cubby-localhost` or `codex mcp login cubby-localhost`.
+**MCP.** Agents connect to production at `https://cubby.nickysemenza.com/api/mcp` via the claude.ai custom connector for Claude Code or the ChatGPT connector for Codex. Both use OAuth, so never add a static `Authorization` header. Local development exposes the same OAuth MCP endpoint at `http://localhost:3000/api/mcp`.
 
 Further docs:
 
-- [AGENTS.md](AGENTS.md) and household playbooks in [.agents/skills/](.agents/skills). `.claude/skills` symlinks there, and external MCP clients read playbooks via the Skills extension (`io.modelcontextprotocol/skills`, `skill://`) or the `playbook` tool.
+- [AGENTS.md](AGENTS.md) and household playbooks in [.agents/skills/](.agents/skills). External MCP clients read playbooks via the Skills extension (`io.modelcontextprotocol/skills`, `skill://`) or the `playbook` tool.
 - [Product ethos (web)](apps/web/PRODUCT.md), [web design ethos](apps/web/DESIGN.md), [product ethos (Apple)](apps/apple/PRODUCT.md), [Apple design ethos](apps/apple/DESIGN.md), and [GLOSSARY.md](GLOSSARY.md).
 - [Architecture decision records](docs/adr/README.md) and runbooks for [production migrations](docs/runbooks/production-migrations.md), [DO SQL](docs/runbooks/durable-object-sql.md), [Sentry triage](docs/runbooks/sentry-triage.md), [recover R2 orphans](docs/runbooks/recover-r2-orphans.md), [AI cost accounting](docs/runbooks/ai-cost-accounting.md), and [ChatGPT plan](docs/runbooks/chatgpt-plan.md).
 - [GitHub Issues](https://github.com/nickysemenza/cubby/issues) and the [Project board](https://github.com/users/nickysemenza/projects/2).
