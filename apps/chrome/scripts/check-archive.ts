@@ -16,7 +16,10 @@ if (
 )
   throw new Error("Pass local .mhtml files outside CI.");
 
-const browser = await chromium.launch({ channel: "chromium" });
+const browser = await chromium.launch({
+  channel: "chromium",
+  args: ["--host-resolver-rules=MAP * ~NOTFOUND"],
+});
 try {
   for (const [index, file] of files.entries()) {
     const page = await browser.newPage({
@@ -25,14 +28,19 @@ try {
       serviceWorkers: "block",
     });
     try {
-      await page.route(/^https?:/, (route) => route.abort());
       const url = pathToFileURL(file).href;
+      await page
+        .context()
+        .route("**/*", (route) =>
+          route.request().url() === url ? route.continue() : route.abort(),
+        );
       await page.goto(url);
+      if (page.url() !== url) throw new Error("Unexpected navigation");
       const images = await page.evaluate<
         Awaited<ReturnType<typeof settleImages>>
-      >(`(${settleImages.toString()})(location.href,"inspect")`);
+      >(`(${settleImages.toString()})(${JSON.stringify(url)},"inspect")`);
       const snapshot = await page.evaluate<ReturnType<typeof readCorpusHtml>>(
-        `(${readCorpusHtml.toString()})(location.href,${JSON.stringify(CORPUS_PATH_PATTERN)},${CORPUS_HTML_BUDGET})`,
+        `(${readCorpusHtml.toString()})(${JSON.stringify(url)},${JSON.stringify(CORPUS_PATH_PATTERN)},${CORPUS_HTML_BUDGET})`,
       );
       if (!images || !("html" in snapshot))
         throw new Error("Unreadable archive");

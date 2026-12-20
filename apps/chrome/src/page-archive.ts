@@ -72,7 +72,7 @@ export async function settleImages(
     // Some links reserve the photo area while their labelled image stays
     // pixel-sized until it intersects the viewport.
     const link = image.alt.trim() && image.closest("a[href]");
-    if (!link || !rect.width || !rect.height) return false;
+    if (!link) return false;
     const slot = link.getBoundingClientRect();
     return slot.width >= 32 && slot.height >= 32;
   };
@@ -81,20 +81,28 @@ export async function settleImages(
     let placeholders = 0;
     for (const image of document.images) {
       if (placeholder(image)) placeholders++;
-      else if (image.complete && image.naturalWidth > 0) loaded++;
+      else if (
+        image.complete &&
+        (image.naturalWidth > 2 || image.naturalHeight > 2)
+      )
+        loaded++;
     }
     return { total: document.images.length, loaded, placeholders };
   };
   // Offline archives have no page scripts or timers to drive lazy loading.
   if (mode === "inspect") return measure();
   const images = Array.from(document.images);
-  for (const image of images)
-    if (image.loading === "lazy") image.loading = "eager";
-  const deadline = performance.now() + 4000;
+  // Reserve the last part of the budget for replacements mounted by the page.
+  const deadline = performance.now() + 3500;
   const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
   const decode = () =>
     Promise.race([
-      Promise.allSettled(images.map((image) => image.decode())),
+      Promise.allSettled(
+        Array.from(document.images, (image) => {
+          if (image.loading === "lazy") image.loading = "eager";
+          return image.decode();
+        }),
+      ),
       timeout,
     ]);
   await decode();
@@ -109,10 +117,18 @@ export async function settleImages(
       if (rect.top < innerHeight && rect.bottom > 0) continue;
       window.scrollBy({ top: rect.top - 16, behavior: "instant" });
       moved = true;
-      await Promise.race([
-        new Promise((resolve) => setTimeout(resolve, 80)),
-        timeout,
-      ]);
+      // Wait for a rendering update before scrolling past this row. Timers
+      // alone can fire before the store observes it, or stall in a hidden tab.
+      let observer: IntersectionObserver | undefined;
+      const rendered = new Promise<void>((resolve) => {
+        observer = new IntersectionObserver(() => resolve());
+        observer.observe(image);
+      });
+      try {
+        await Promise.race([rendered, timeout]);
+      } finally {
+        observer?.disconnect();
+      }
     }
     if (moved && location.href === expectedUrl) await decode();
   } finally {

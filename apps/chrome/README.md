@@ -408,7 +408,7 @@ with a new path outside the checkout. Chrome saves the rendered page after
 a bounded wait for lazy images. In the temporary tab, Capture scrolls to
 offscreen rows with tiny placeholder images, then restores the scroll position.
 Check `images.placeholders` for large visible slots still showing tiny or missing
-images. These slots count toward `total` and are excluded from `loaded`.
+images. The `loaded` count excludes spacers, including hidden tracking pixels.
 Content behind interactions or outside a virtualized list can still be absent.
 This local archive may contain private data, embedded frames and signed URLs.
 Keep it private and out of the corpus viewer. Use the simplified HTML and
@@ -422,8 +422,9 @@ pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
 ```
 
 Chromium opens the archive offline with page scripts disabled. The command
-prints one JSON line per file and exits with a nonzero status if a visible photo slot still contains a
-placeholder or the snapshot kept no HTTPS image URLs. It cannot recover
+prints counts for each archive. It exits with a nonzero status if a file
+cannot be read, a visible photo slot still contains a placeholder or the
+snapshot kept no HTTPS image URLs. It cannot recover
 missing bytes or confirm that a photo depicts the ordered variant.
 Recapture the live page to test lazy loading.
 

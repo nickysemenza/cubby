@@ -11,7 +11,13 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
  const observer = new IntersectionObserver(entries => {
    for (const entry of entries) {
      if (!entry.isIntersecting) continue;
-     entry.target.src = "https://cdn.shop.example/revealed.png";
+     if (entry.target.tagName === "A") {
+       const replacement = new Image();
+       replacement.alt = "Mounted item";
+       replacement.loading = "lazy";
+       replacement.src = "https://cdn.shop.example/mounted.png";
+       entry.target.replaceChildren(replacement);
+     } else entry.target.src = "https://cdn.shop.example/revealed.png";
      observer.unobserve(entry.target);
    }
  });
@@ -28,6 +34,13 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
    document.querySelector("main").append(link);
    if(i<15) observer.observe(link.querySelector("img"));
  }
+ const row = document.createElement("a");
+ row.href = "/items/mounted";
+ row.style.cssText = "display:block;width:180px;height:210px;margin-top:2000px;margin-bottom:2000px";
+ row.innerHTML = '<img alt="Waiting for mount" style="width:0;height:0">';
+ document.querySelector("main").append(row);
+ observer.observe(row);
+ document.querySelector("main").insertAdjacentHTML("beforeend", '<img hidden src="/pixel.svg">');
  },20);
  </script>`,
     );
@@ -86,7 +99,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       data: {
         archive: {
           size: expect.any(Number),
-          images: { total: 19, loaded: 17, placeholders: 2 },
+          images: { total: 21, loaded: 18, placeholders: 2 },
         },
       },
     });
@@ -123,6 +136,9 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       .toString("latin1")
       .replaceAll("=\r\n", "");
     expect(raw).toContain("ORDER-LIVE-104");
+    expect(raw).toContain(
+      "Content-Location: https://cdn.shop.example/mounted.png",
+    );
     expect(raw).toContain(
       "Content-Location: https://cdn.shop.example/revealed.png",
     );
