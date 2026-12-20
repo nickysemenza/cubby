@@ -8,6 +8,7 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -15,6 +16,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { entityLink, image, product } from "~/server/db/schema";
 import {
@@ -50,6 +52,55 @@ describe("product ⟷ product component links (kit composition)", () => {
           liveLinks("productComponent"),
         ),
       );
+
+  it("refreshes predictions when only gallery evidence changes", async () => {
+    const item = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic brush" }),
+      ctx.actor,
+    );
+    const label = await createImageFixture(ctx.db, "synthetic-label");
+    const imageId = parseShortcodeFor("image", label.shortcode);
+    const messages: unknown[] = [];
+    await withCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          send: async (message: unknown) => {
+            messages.push(message);
+          },
+        },
+      }),
+      async () => {
+        await updateProduct(
+          ctx.db,
+          item.entityId,
+          { pendingImageIds: [imageId] },
+          ctx.actor,
+        );
+        expect(messages).toContainEqual(
+          expect.objectContaining({
+            kind: "field_fill",
+            entity: "product",
+            recordId: item.entityId,
+          }),
+        );
+        messages.length = 0;
+        await updateProduct(
+          ctx.db,
+          item.entityId,
+          { imageOrder: [imageId] },
+          ctx.actor,
+        );
+        expect(messages).not.toContainEqual(
+          expect.objectContaining({
+            kind: "field_fill",
+            entity: "product",
+            recordId: item.entityId,
+          }),
+        );
+      },
+    );
+  });
 
   it("attaches idempotently, lists both directions with quantity, and detaches", async () => {
     const kit = await createProduct(

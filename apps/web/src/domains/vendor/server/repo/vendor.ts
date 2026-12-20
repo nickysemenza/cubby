@@ -1885,7 +1885,6 @@ export const mergeVendors = async (
     const carriedFields = holdFieldsValues("vendor", carried);
     const carriedColumns = carriedFields.values;
     if (Object.keys(carriedColumns).length > 0) {
-      await carriedFields.lock(tx, keepId);
       const keeperBefore = keeperNamed ?? {};
       await tx.update(vendor).set(carriedColumns).where(eq(vendor.id, keepId));
       await carriedFields.settle(tx, actor, keepId, keeperBefore);

@@ -45,8 +45,8 @@ type FieldEdit = {
 
 /** Coalesce edits to the same record across savepoints. Rolled-back
  * writes never publish work, even when queue delivery is unavailable. */
-async function enqueueFieldFillAfterCommit(
-  db: Database,
+export async function enqueueFieldFillAfterCommit(
+  db: Database | DrizzleTransaction,
   entity: ShortcodeEntity,
   recordId: string,
 ) {
@@ -192,8 +192,6 @@ export async function settleFieldEdits(
  */
 export type HeldFieldsValues<V> = {
   values: V;
-  held: readonly string[];
-  lock(db: Database | DrizzleTransaction, recordId: string): Promise<void>;
   settle(
     db: Database | DrizzleTransaction,
     actor: ActorContext,
@@ -211,10 +209,6 @@ export function holdFieldsValues<V extends object>(
   const plan = fieldsPlanOf(entity);
   return {
     values: written,
-    held: [],
-    async lock() {
-      // No reconciler-owned write lock needed under direct writes (ADR 0036).
-    },
     async settle(db, actor, row, before, changes) {
       if (!plan) return;
       const recordId = typeof row === "string" ? row : row.id;
