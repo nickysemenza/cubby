@@ -40,6 +40,7 @@ import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 import {
   createFinancialTransaction,
   financialTransactionScaffold,
+  readUnmatchedSpending,
   updateFinancialTransaction,
 } from "./financial-transaction";
 
@@ -394,14 +395,68 @@ describe("financial repositories — critical invariants", () => {
       { purchaseId: p1.id, expenseIds: [expense.output.id] },
       ctx.actor,
     );
-    await createRepoEntity(ctx, "financialTransaction", {
+    const unmatched = () =>
+      readUnmatchedSpending(ctx.db, "2026-01-01", "2026-01-01");
+    const transaction = await createRepoEntity(ctx, "financialTransaction", {
       accountId: a.id,
-      purchaseId: p1.id,
       kind: "purchase",
       status: "posted",
       postedDate: "2026-01-01",
       amount: 10,
     });
+    for (const row of [
+      {
+        kind: "refund",
+        status: "posted",
+        transactionDate: "2026-01-01",
+        amount: -2.15,
+      },
+      {
+        kind: "purchase",
+        status: "pending",
+        transactionDate: "2026-01-01",
+        amount: 30,
+      },
+      {
+        kind: "purchase",
+        status: "posted",
+        transactionDate: "2026-01-01",
+        postedDate: "2026-01-02",
+        amount: 40,
+      },
+      {
+        kind: "income",
+        status: "posted",
+        postedDate: "2026-01-01",
+        amount: -50,
+      },
+    ] as const) {
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: a.id,
+        ...row,
+      });
+    }
+    expect(await unmatched()).toEqual({ count: 2, netCents: 785 });
+    const split = await updateFinancialTransaction(
+      ctx.db,
+      transaction.output.id,
+      {
+        allocations: [
+          { purchaseId: p1.id, amount: 6 },
+          { purchaseId: p2.id, amount: 4 },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(split.output.purchaseId).toBeNull();
+    expect(await unmatched()).toEqual({ count: 1, netCents: -215 });
+    await updateFinancialTransaction(
+      ctx.db,
+      transaction.output.id,
+      { purchaseId: p1.id },
+      ctx.actor,
+    );
+    expect(await unmatched()).toEqual({ count: 1, netCents: -215 });
     const p1Uuid = parseEntityId(
       "purchase",
       requireTestValue(
@@ -421,6 +476,7 @@ describe("financial repositories — critical invariants", () => {
       expense.output.id,
     ]);
     await deletePurchases(ctx.db, [p1.id], ctx.actor);
+    expect(await unmatched()).toEqual({ count: 2, netCents: 785 });
     const txs = await (
       await import("./financial-transaction")
     ).financialTransactionScaffold.read(ctx.db, {

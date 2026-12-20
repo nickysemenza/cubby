@@ -14,11 +14,9 @@ import type {
  * `ai.suggestFields`: resolve every requested target of one entity's basis in
  * one round trip. Each target runs through {@link FIELD_SUGGEST_REGISTRY}'s
  * matching spec — enum targets classify with the decision model, reference/text targets pick
- * from a roster with `runAiSelection`. In suggested-basis mode, a target
- * whose own basis names another requested target (`expense.trade`'s basis
- * includes `projectId`, itself a target when the caller asks for both) sees
- * that target's freshly resolved value when the client sent none of its own.
- * Provided-basis mode evaluates every target concurrently from supplied values.
+ * from a roster with `runAiSelection`.
+ * Each field reads the same draft and trusted inheritance. A fresh proposal
+ * in this batch has no independent qualification to inform another field.
  * Every requested target also gets an `outcomes` entry naming why it does or
  * doesn't carry a `suggestions` proposal — see `FieldSuggestionOutcome`.
  */
@@ -37,22 +35,16 @@ import {
   fieldSuggestionResolutionEvidence,
   type FieldSuggestionResolutionEvidence,
 } from "@cubby/schemas/field-suggestion";
-import {
-  type FinanceReviewContext,
-  financeReviewContext,
-  isFinanceReviewEntity,
-} from "@cubby/schemas/field-suggestion-policy";
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
-import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { classificationAllowsField } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   prepareSuggestionClassification,
   type SuggestionClassification,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
-import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { UnparsedError } from "~/lib/error-utils";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
@@ -99,7 +91,14 @@ import {
   fieldSuggestSpecFor,
   type FieldSuggestSpec,
 } from "./registry";
+import { independentCategory } from "./repo/field-answer";
 import { fieldPrecedents } from "./repo/precedents";
+import {
+  isProductSavedContext,
+  savedSuggestionContext,
+  type FinanceSavedSuggestionContext,
+  type SavedSuggestionContext,
+} from "./repo/saved-context";
 
 /** A client-supplied basis value beyond this length is truncated, not rejected. */
 
@@ -127,6 +126,8 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 };
 
 export interface SuggestFieldsPorts {
+  savedContext?: SavedSuggestionContext;
+  funding?: AiSelectionUsage["funding"];
   /** The caller already resolved this saved subject in its finite batch. */
   recordId?: string;
   /** False replays a question without household precedents. */
@@ -183,6 +184,7 @@ function suggestionUsage(
       ? { entityKind: input.entity, entityId: ports.recordId }
       : null,
     cacheStatus: "none",
+    funding: ports?.funding,
     force: ports?.force,
     applicationCache: ports?.applicationCache,
   };
@@ -316,12 +318,14 @@ function suggestionFieldEnvelopes(
 function resolveTargetSpecs(
   input: FieldSuggestionsInput,
   ports: SuggestFieldsPorts | undefined,
+  context: FinanceSavedSuggestionContext | null,
 ): Map<string, FieldSuggestSpec> {
   const targetSpecs = new Map<string, FieldSuggestSpec>();
   for (const target of input.targets) {
     const key = `${input.entity}.${target}`;
     const spec =
-      ports?.registry?.[key] ?? fieldSuggestSpecFor(input.entity, target);
+      ports?.registry?.[key] ??
+      fieldSuggestSpecFor(input.entity, target, context?.categories);
     if (!spec) {
       throw createAppError(
         "SUGGEST_FIELD_UNKNOWN",
@@ -331,30 +335,6 @@ function resolveTargetSpecs(
     targetSpecs.set(target, spec);
   }
   return targetSpecs;
-}
-
-/** This target's raw `{key: value}` basis: the client's own value when
- * sent, else — only when the key is itself a requested target — that
- * target's just-resolved raw value. */
-function effectiveRawBasis(
-  basisKeys: readonly string[],
-  clientBasis: ReadonlyMap<string, string | null>,
-  requestedTargets: ReadonlySet<string>,
-  resolvedRawByTarget: ReadonlyMap<string, string | null>,
-  authoritativeKeys: ReadonlySet<string>,
-): RawBasis {
-  return Object.fromEntries(
-    basisKeys.map((key) => {
-      const clientValue = clientBasis.get(key) ?? null;
-      const value = authoritativeKeys.has(key)
-        ? clientValue
-        : (clientValue ??
-          (requestedTargets.has(key)
-            ? (resolvedRawByTarget.get(key) ?? null)
-            : null));
-      return [key, value] as const;
-    }),
-  );
 }
 
 /**
@@ -396,12 +376,8 @@ async function resolveDisplayBasis(
   );
 }
 
-/** One target's resolved outcome: the suggestion to return, the raw value
- * (shortcode/enum member/string) a dependent sibling target chains, and the
- * `outcome` explaining why `suggestion` is or isn't a proposal. */
 interface TargetResolution {
   suggestion: FieldSuggestion | null;
-  rawValue: string | null;
   outcome: FieldSuggestionOutcome;
 }
 
@@ -411,7 +387,6 @@ function skipped(
 ): TargetResolution {
   return {
     suggestion: null,
-    rawValue: null,
     outcome: { kind: "skipped", reason },
   };
 }
@@ -450,7 +425,6 @@ async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
   if (!reason) throw error;
   return {
     suggestion: null,
-    rawValue: null,
     outcome: { kind: "failed", reason },
   };
 }
@@ -464,7 +438,6 @@ function declined(args: {
 }): TargetResolution {
   return {
     suggestion: null,
-    rawValue: null,
     outcome: {
       kind: "evaluated",
       answer: "none",
@@ -556,7 +529,6 @@ async function resolveEnumTarget(
       operation: "set",
       removals: [],
     },
-    rawValue: result.value,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -613,7 +585,6 @@ async function resolveEnumOverflow(
       operation: "set",
       removals: [],
     },
-    rawValue: value,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -748,7 +719,6 @@ async function resolveReferenceTarget(
         operation: "set",
         removals: [],
       },
-      rawValue: value,
       outcome: {
         kind: "evaluated",
         answer: "pick",
@@ -855,7 +825,6 @@ async function resolveTextTarget(
       operation: "set",
       removals: [],
     },
-    rawValue: outcome.selected,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -1104,7 +1073,6 @@ async function resolvePruneTarget(
       operation: "remove",
       removals,
     },
-    rawValue: null,
     outcome: {
       kind: "evaluated",
       answer: "pick",
@@ -1145,43 +1113,10 @@ function basisValueLimitFor(entity: string, key: string): number {
     : MAX_BASIS_VALUE_LENGTH;
 }
 
-async function savedSuggestionContext(
-  db: Database,
-  input: FieldSuggestionsInput,
-) {
-  return loadSavedSuggestionContext(db, input);
-}
-
-const requestsReview = (
-  input: FieldSuggestionsInput,
-  context: FinanceReviewContext,
-) =>
-  input.targets.some(
-    (target) => financeReviewContext(input.entity, target) === context,
-  );
-
-async function loadSavedSuggestionContext(
-  db: Database,
-  input: FieldSuggestionsInput,
-) {
-  return input.entityId &&
-    isFinanceReviewEntity(input.entity, "finance") &&
-    requestsReview(input, "finance")
-    ? await loadFinanceSuggestionContext(db, input.entity, input.entityId)
-    : input.entityId &&
-        isFinanceReviewEntity(input.entity, "vendor") &&
-        requestsReview(input, "vendor")
-      ? await loadVendorSuggestionContext(db, input.entityId)
-      : null;
-}
-
-type SavedSuggestionContext = Awaited<
-  ReturnType<typeof savedSuggestionContext>
->;
 function reviewedSuggestion(
   input: FieldSuggestionsInput,
   target: string,
-  context: SavedSuggestionContext,
+  context: FinanceSavedSuggestionContext | null,
   suggestion: FieldSuggestion | null,
 ): FieldSuggestion | null {
   if (
@@ -1222,7 +1157,19 @@ export async function suggestFields(
   rawInput: FieldSuggestionsInput,
   ports?: SuggestFieldsPorts,
 ): Promise<FieldSuggestionsOut> {
-  const financeContext = await savedSuggestionContext(db, rawInput);
+  const savedContext =
+    ports?.savedContext ??
+    (await savedSuggestionContext(
+      db,
+      rawInput.entity,
+      rawInput.entityId,
+      rawInput.targets,
+    ));
+  const productContext = isProductSavedContext(savedContext)
+    ? savedContext
+    : null;
+  const financeContext =
+    savedContext && !isProductSavedContext(savedContext) ? savedContext : null;
   const classifiedInput = {
     ...rawInput,
     basis: normalizeSuggestionDraft(rawInput.entity, rawInput.basis),
@@ -1284,14 +1231,8 @@ export async function suggestFields(
   const targetSpecs = resolveTargetSpecs(
     { ...input, targets: eligibleTargets },
     ports,
+    financeContext,
   );
-  const requestedTargets = new Set(targetSpecs.keys());
-
-  const targetBasisKeys = new Map<string, readonly string[]>();
-  for (const target of requestedTargets) {
-    targetBasisKeys.set(target, targetBasisKeysFor(model, target));
-  }
-
   const clientBasis = new Map<string, string | null>();
   for (const [key, value] of Object.entries(input.basis)) {
     clientBasis.set(
@@ -1299,56 +1240,41 @@ export async function suggestFields(
       normalizeBasisValue(value, basisValueLimitFor(input.entity, key)),
     );
   }
-  const authoritativeKeys = new Set(
-    Object.entries(fieldResolutions)
-      .filter(
-        ([key, resolution]) =>
-          input.basisMode === "provided" ||
-          !requestedTargets.has(key) ||
-          resolution.mode !== "inherit" ||
-          resolution.value !== null,
-      )
-      .map(([key]) => key),
-  );
   for (const [key, resolution] of Object.entries(fieldResolutions)) {
     clientBasis.set(key, scalarBasisValue(resolution.value));
   }
 
   const resolveLabels = ports?.resolveLabels ?? resolveFieldReferenceLabels;
   const categoryOptions =
-    ports?.categoryOptions ?? createProductCategoryOptionsReader(db);
+    ports?.categoryOptions ??
+    (productContext
+      ? async () => productContext.productCategories
+      : createProductCategoryOptionsReader(db));
   const admits =
     ports?.classification ?? (await prepareSuggestionClassification(db));
-  const resolvedRawByTarget = new Map<string, string | null>();
+  const savedBasis =
+    financeContext && new Map(Object.entries(financeContext.basis));
   const suggestions: Record<string, FieldSuggestion | null> = {};
 
-  const pending = new Map<string, Promise<void>>();
-  const resolveTarget = (target: string): Promise<void> => {
-    const existing = pending.get(target);
-    if (existing) return existing;
-    // Defer execution until registered: siblings share one dependency promise.
-    const task = Promise.resolve().then(async () => {
-      if (input.basisMode === "suggested") {
-        await Promise.all(
-          (targetBasisKeys.get(target) ?? [])
-            .filter((key) => key !== target && requestedTargets.has(key))
-            .map(resolveTarget),
-        );
-      }
-      const spec = targetSpecs.get(target)!;
-      const basisKeys = targetBasisKeys.get(target) ?? [];
-
+  await Promise.all(
+    [...targetSpecs].map(async ([target, spec]) => {
+      const basisKeys = targetBasisKeysFor(model, target);
       const linkedContext = financeReviewContext(input.entity, target)
         ? financeContext
         : null;
-      const rawBasis = effectiveRawBasis(
-        basisKeys,
-        linkedContext
-          ? new Map(Object.entries(linkedContext.basis))
-          : clientBasis,
-        requestedTargets,
-        input.basisMode === "suggested" ? resolvedRawByTarget : new Map(),
-        linkedContext ? new Set(basisKeys) : authoritativeKeys,
+      const source = linkedContext && savedBasis ? savedBasis : clientBasis;
+      const rawBasis: RawBasis = Object.fromEntries(
+        basisKeys.map((key) => [
+          key,
+          productContext &&
+          target === "categoryId" &&
+          key === "classificationEvidence"
+            ? normalizeBasisValue(
+                productContext.basis.classificationEvidence,
+                basisValueLimitFor(input.entity, key),
+              )
+            : (source.get(key) ?? null),
+        ]),
       );
       const resolvedBasis = await resolveDisplayBasis(
         db,
@@ -1364,7 +1290,6 @@ export async function suggestFields(
       if (!hasSignal || linkedContext?.truncated) {
         suggestions[target] = null;
         outcomes[target] = { kind: "skipped", reason: "no_signal" };
-        resolvedRawByTarget.set(target, null);
         return;
       }
       // Ask only questions that apply: never a field the record's
@@ -1379,7 +1304,6 @@ export async function suggestFields(
       ) {
         suggestions[target] = null;
         outcomes[target] = { kind: "skipped", reason: "no_candidates" };
-        resolvedRawByTarget.set(target, null);
         return;
       }
 
@@ -1390,16 +1314,23 @@ export async function suggestFields(
         ports,
         input,
       );
+      // Saved independent categories ignore the record's current override so
+      // interactive suggestions match background predictions and keep ancestors.
+      const currentValue =
+        (savedContext || input.entityId) &&
+        independentCategory(input.entity, target)
+          ? null
+          : normalizeBasisValue(
+              input.basis[target],
+              basisValueLimitFor(input.entity, target),
+            );
       const resolve = () =>
         resolveSpec(
           db,
           spec,
           resolvedBasis,
           rawBasis,
-          normalizeBasisValue(
-            input.basis[target],
-            basisValueLimitFor(input.entity, target),
-          ),
+          currentValue,
           usage,
           ports?.decisionPort,
           categoryOptions,
@@ -1409,15 +1340,14 @@ export async function suggestFields(
           precedents,
         );
       // Saved records learn from what people set on similar records.
+      const recordId = ports?.recordId ?? productContext?.recordId;
       const precedents =
         ports?.precedentText !== undefined
           ? ports.precedentText
-          : ports?.recordId &&
-              ports.precedents !== false &&
-              spec.kind !== "prune"
-            ? await fieldPrecedents(db, input.entity, target, ports.recordId)
+          : recordId && ports?.precedents !== false && spec.kind !== "prune"
+            ? await fieldPrecedents(db, input.entity, target, recordId)
             : null;
-      const { suggestion, rawValue, outcome } = await resolveOrFail(resolve);
+      const { suggestion, outcome } = await resolveOrFail(resolve);
       if (
         suggestion &&
         linkedContext &&
@@ -1435,7 +1365,6 @@ export async function suggestFields(
             ? { semanticUnavailable: outcome.semanticUnavailable }
             : {}),
         };
-        resolvedRawByTarget.set(target, null);
         return;
       }
       suggestions[target] = reviewedSuggestion(
@@ -1445,12 +1374,8 @@ export async function suggestFields(
         suggestion,
       );
       outcomes[target] = outcome;
-      resolvedRawByTarget.set(target, rawValue);
-    });
-    pending.set(target, task);
-    return task;
-  };
-  await Promise.all([...requestedTargets].map(resolveTarget));
+    }),
+  );
 
   return {
     suggestions,

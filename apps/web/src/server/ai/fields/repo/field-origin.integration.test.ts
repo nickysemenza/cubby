@@ -1,0 +1,699 @@
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  insertFieldsFixture,
+  setFieldsFixture,
+} from "~/server/ai/fields/fields.fixtures";
+import { runFieldFillJob } from "~/server/ai/fields/fill-job";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  expense,
+  product,
+  purchase,
+  spendingCategory,
+  vendor,
+} from "~/server/db/schema";
+import { answer, decision } from "~/server/db/tables/field-provenance";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import {
+  FIELD_RESEARCH_FEATURE,
+  FIELD_RESEARCH_PROMPT_VERSION,
+  fieldPredictionHash,
+  fieldQuestionInput,
+  fieldResearchHash,
+} from "./field-answer";
+import { describeFieldOrigin, readFieldGuess } from "./field-origin";
+import { fieldPlan } from "./plan";
+import { recordScopeKey } from "./provenance-keys";
+import { readStoredRows } from "./stored-field";
+
+type FieldEntity = "product" | "vendor" | "purchase" | "expense";
+
+interface ProposalSpec {
+  value: string;
+  label?: string | null;
+  confidence?: number;
+  runnerUp?: {
+    value: string;
+    label?: string | null;
+    confidence?: number;
+  } | null;
+}
+
+interface SeedAnswerOptions extends ProposalSpec {
+  inputHash?: string;
+  hashKind?: "prediction" | "research";
+  feature?: string;
+  promptVersion?: string;
+  model?: string;
+  outcome?: string;
+  createdAt?: Date;
+}
+
+interface SeedDecisionOptions {
+  channel: "assignment" | "veto";
+  kind: "set" | "veto" | "release";
+  slot?: string;
+  value: string;
+  at?: Date;
+}
+
+function pick(row: { id: string; name: string }, confidence = 0.9) {
+  return { value: row.id, label: row.name, confidence };
+}
+
+function proposalOutput(spec: ProposalSpec, outcome = "pick") {
+  return {
+    proposal: {
+      value: spec.value,
+      label: spec.label ?? null,
+      confidence: spec.confidence ?? 0.9,
+      runnerUp: spec.runnerUp
+        ? {
+            value: spec.runnerUp.value,
+            label: spec.runnerUp.label ?? null,
+            confidence: spec.runnerUp.confidence ?? 0.1,
+          }
+        : null,
+    },
+    outcome,
+  };
+}
+
+describe("field-origin provenance and guess isolation", () => {
+  const ctx = withTestDb();
+
+  const seedProduct = (name: string) =>
+    insertFieldsFixture(ctx.db, "product", { name });
+  const seedVendor = (name: string) =>
+    insertFieldsFixture(ctx.db, "vendor", { name });
+  const seedProductCategory = (name: string) =>
+    insertFieldsFixture(ctx.db, "productCategory", { name });
+  const seedSpendingCategory = (name: string) =>
+    insertFieldsFixture(ctx.db, "spendingCategory", { name });
+
+  async function seedExpenseFixture(
+    vendorName: string,
+    expenseName: string,
+    date: string,
+    cost = 1500n,
+  ) {
+    const merchant = await seedVendor(vendorName);
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: merchant.id,
+      date,
+    });
+    const line = await insertFieldsFixture(ctx.db, "expense", {
+      lineKind: "principal",
+      name: expenseName,
+      cost,
+      date,
+      costType: "materials",
+      trade: "other",
+      purchaseId: order.id,
+    });
+    return { merchant, order, line };
+  }
+
+  async function runOperation(operation: string, input: unknown) {
+    const session = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const http = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(session, { channel: "cli", credential: "api-key" }),
+    }).handleOperationRequest;
+    const response = await http(
+      new Request(`https://cubby.example/api/operations/${operation}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operation, input }),
+      }),
+    );
+    return response.json();
+  }
+
+  async function currentHashes(
+    entity: FieldEntity,
+    recordId: string,
+    field: string,
+  ) {
+    const plan = fieldPlan(entity, field);
+    if (!plan) throw new Error(`Missing plan for ${entity}.${field}`);
+    const stored = (
+      await readStoredRows(
+        ctx.db,
+        plan.entity,
+        [recordId],
+        [...plan.field.basis, field, "shortcode"],
+      )
+    ).get(recordId);
+    if (!stored)
+      throw new Error(`Missing stored row for ${entity}:${recordId}`);
+    const input = await fieldQuestionInput(
+      ctx.db,
+      plan.entity,
+      plan.field,
+      recordId,
+      stored,
+    );
+    return {
+      predictionHash: await fieldPredictionHash(ctx.db, input),
+      researchHash: await fieldResearchHash(input),
+    };
+  }
+
+  function fieldTarget(entity: FieldEntity, recordId: string, field: string) {
+    const recordKey = recordScopeKey(entity, recordId);
+    return {
+      guess: () => readFieldGuess(ctx.db, entity, recordId, field),
+      origin: () => describeFieldOrigin(ctx.db, entity, recordId, field),
+      async answer(options: SeedAnswerOptions) {
+        const isResearch = options.hashKind === "research";
+        const inputHash =
+          options.inputHash ??
+          (await currentHashes(entity, recordId, field))[
+            isResearch ? "researchHash" : "predictionHash"
+          ];
+        await getDb(ctx.db)
+          .insert(answer)
+          .values({
+            inputHash,
+            feature:
+              options.feature ??
+              (isResearch
+                ? FIELD_RESEARCH_FEATURE
+                : FIELD_SUGGESTION_FEATURE.feature),
+            producer: "model",
+            promptVersion:
+              options.promptVersion ??
+              (isResearch
+                ? FIELD_RESEARCH_PROMPT_VERSION
+                : FIELD_SUGGESTION_FEATURE.promptVersion),
+            output: proposalOutput(
+              options,
+              options.outcome ?? (isResearch ? "research" : "pick"),
+            ),
+            model: options.model ?? "gemini-decision-2",
+            field,
+            recordKey,
+            ...(options.createdAt ? { createdAt: options.createdAt } : {}),
+          });
+      },
+      async runFill(spec: ProposalSpec) {
+        const [outcome] = await runFieldFillJob(
+          ctx.db,
+          { entity, recordId, fields: [field] },
+          { produce: async () => proposalOutput(spec) },
+        );
+        return outcome;
+      },
+      async decide(options: SeedDecisionOptions) {
+        await getDb(ctx.db)
+          .insert(decision)
+          .values({
+            channel: options.channel,
+            kind: options.kind,
+            subject: recordKey,
+            slot: options.slot ?? field,
+            field,
+            value: options.value,
+            actorKind: "member",
+            actorId: ctx.actor.userId,
+            ...(options.at ? { at: options.at } : {}),
+          });
+      },
+    };
+  }
+
+  it("ignores newer benchmark, stale-version, and hash-colliding non-suggestion answers", async () => {
+    const predicted = await seedProductCategory("Synthetic outerwear");
+    const benchmarkPick = await seedProductCategory(
+      "Synthetic benchmark category",
+    );
+    const subject = await seedProduct("Synthetic alpine jacket");
+    const category = fieldTarget("product", subject.id, "categoryId");
+
+    await category.answer({
+      ...pick(benchmarkPick, 0.99),
+      inputHash: `benchmark:${crypto.randomUUID()}`,
+      feature: "benchmark:field-suggestion",
+      model: "synthetic-benchmark-model",
+      createdAt: new Date(Date.now() + 60_000),
+    });
+    await category.answer({
+      ...pick(benchmarkPick, 0.95),
+      inputHash: `stale:${crypto.randomUUID()}`,
+      promptVersion: "2025-01-01.0",
+      createdAt: new Date(Date.now() + 30_000),
+    });
+
+    expect(await category.guess()).toBeNull();
+    expect(await category.origin()).toMatchObject({
+      holder: "open",
+      guess: null,
+    });
+
+    // A benchmark row colliding with the current predictionHash is still rejected by feature guards.
+    const collisionProduct = await seedProduct(
+      "Synthetic benchmark collision jacket",
+    );
+    const collisionCategory = fieldTarget(
+      "product",
+      collisionProduct.id,
+      "categoryId",
+    );
+    await collisionCategory.answer({
+      ...pick(benchmarkPick, 0.99),
+      feature: "benchmark:field-suggestion",
+      model: "synthetic-benchmark-model",
+    });
+    expect(await collisionCategory.guess()).toBeNull();
+    expect(
+      await collisionCategory.runFill(pick(predicted, 0.91)),
+    ).toMatchObject({
+      result: "skipped",
+      inputHash: null,
+      reason: "The stored answer does not match this field question",
+    });
+
+    const racingProduct = await seedProduct("Synthetic concurrent jacket");
+    const racing = fieldTarget("product", racingProduct.id, "categoryId");
+    const [outcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: racingProduct.id, fields: ["categoryId"] },
+      {
+        produce: async () => {
+          await racing.answer({
+            ...pick(benchmarkPick, 0.99),
+            feature: "benchmark:field-suggestion",
+          });
+          return proposalOutput(pick(predicted, 0.91));
+        },
+      },
+    );
+    expect(outcome).toMatchObject({ result: "skipped", inputHash: null });
+    expect(await racing.guess()).toBeNull();
+
+    // A valid current prediction wins over newer benchmark and stale rows.
+    await category.answer(pick(predicted, 0.91));
+
+    const expectedGuess = {
+      value: predicted.shortcode,
+      model: "gemini-decision-2",
+      confidence: 0.91,
+    };
+    expect(await category.guess()).toMatchObject(expectedGuess);
+    expect(await category.origin()).toMatchObject({
+      holder: "open",
+      guess: expectedGuess,
+    });
+  });
+
+  it("rejects flat research answers on finance review fields without blocking fill-job predictions", async () => {
+    const researched = await seedSpendingCategory("Synthetic travel");
+    const predicted = await seedSpendingCategory("Synthetic transit");
+    const { line } = await seedExpenseFixture(
+      "Synthetic rail line",
+      "Synthetic train ticket",
+      "2026-09-01",
+    );
+    const category = fieldTarget("expense", line.id, "spendingCategoryId");
+    const { predictionHash, researchHash } = await currentHashes(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+    );
+
+    await category.answer({
+      ...pick(researched, 0.94),
+      hashKind: "research",
+      model: "synthetic-research",
+    });
+
+    expect(await category.guess()).toBeNull();
+    expect(await category.origin()).toMatchObject({
+      holder: "open",
+      guess: null,
+    });
+
+    const produce = vi.fn(async () => proposalOutput(pick(predicted, 0.91)));
+    const [outcome] = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "expense",
+        recordId: line.id,
+        fields: ["spendingCategoryId"],
+      },
+      { produce },
+    );
+
+    expect(produce).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      field: "spendingCategoryId",
+      inputHash: predictionHash,
+      result: "review",
+    });
+    expect(outcome?.inputHash).not.toBe(researchHash);
+    expect(await category.guess()).toMatchObject({
+      value: predicted.shortcode,
+      confidence: 0.91,
+    });
+  });
+
+  it("only short-circuits fill-job on research answers matching field-origin guards", async () => {
+    const staleResearchBrand = await seedVendor("Synthetic Stale Brand");
+    const predictedBrand = await seedVendor("Synthetic Fresh Brand");
+    const validResearchBrand = await seedVendor("Synthetic Researched Brand");
+
+    const staleProduct = await seedProduct("Synthetic camp kettle");
+    const staleTarget = fieldTarget("product", staleProduct.id, "brandId");
+    await staleTarget.answer({
+      ...pick(staleResearchBrand, 0.94),
+      hashKind: "research",
+      promptVersion: "0",
+      model: "synthetic-research",
+    });
+    expect(await staleTarget.guess()).toBeNull();
+
+    const staleProduce = vi.fn(async () =>
+      proposalOutput(pick(predictedBrand, 0.9)),
+    );
+    const [staleOutcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: staleProduct.id, fields: ["brandId"] },
+      { produce: staleProduce },
+    );
+    expect(staleProduce).toHaveBeenCalledTimes(1);
+    expect(staleOutcome?.result).toBe("review");
+    expect(await staleTarget.guess()).toMatchObject({
+      value: predictedBrand.shortcode,
+    });
+
+    const validProduct = await seedProduct("Synthetic camp skillet");
+    const validTarget = fieldTarget("product", validProduct.id, "brandId");
+    await validTarget.answer({
+      ...pick(validResearchBrand, 0.94),
+      hashKind: "research",
+      model: "synthetic-research",
+    });
+    const validProduce = vi.fn(async () =>
+      proposalOutput(pick(predictedBrand, 0.9)),
+    );
+    const [validOutcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: validProduct.id, fields: ["brandId"] },
+      { produce: validProduce },
+    );
+    expect(validProduce).not.toHaveBeenCalled();
+    expect(validOutcome?.result).toBe("review");
+    expect(await validTarget.guess()).toMatchObject({
+      value: validResearchBrand.shortcode,
+    });
+  });
+
+  it("suppresses soft-deleted reference targets and subjects across consumers", async () => {
+    const db = getDb(ctx.db);
+    const subject = await seedProduct("Synthetic titanium mug");
+    const primaryBrand = await seedVendor("Synthetic Primary Gear");
+    const runnerUpBrand = await seedVendor("Synthetic RunnerUp Gear");
+    const brand = fieldTarget("product", subject.id, "brandId");
+
+    const outcome = await brand.runFill({
+      ...pick(primaryBrand, 0.88),
+      runnerUp: pick(runnerUpBrand, 0.11),
+    });
+    expect(outcome?.inputHash).toBeTruthy();
+    expect(await brand.guess()).toMatchObject({
+      value: primaryBrand.shortcode,
+      runnerUp: { value: runnerUpBrand.shortcode, confidence: 0.11 },
+    });
+
+    // Soft-deleting runnerUp drops only runnerUp while preserving the live primary guess.
+    await db
+      .update(vendor)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendor.id, runnerUpBrand.id));
+    expect(await brand.guess()).toMatchObject({
+      value: primaryBrand.shortcode,
+      runnerUp: null,
+    });
+    expect(await brand.origin()).toMatchObject({
+      guess: { value: primaryBrand.shortcode, runnerUp: null },
+    });
+
+    // Soft-deleting the primary target suppresses the entire guess across consumers.
+    await db
+      .update(vendor)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendor.id, primaryBrand.id));
+    expect(await brand.guess()).toBeNull();
+    expect(await brand.origin()).toMatchObject({ holder: "open", guess: null });
+    expect(
+      await runOperation("fieldAuthority.guess", {
+        entity: "product",
+        id: subject.shortcode,
+        field: "brandId",
+      }),
+    ).toMatchObject({ ok: true, data: { guess: null } });
+
+    // Soft-deleted subject cleanly returns null without throwing.
+    await db
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, subject.id));
+    expect(await brand.guess()).toBeNull();
+    expect(await brand.origin()).toBeNull();
+  });
+
+  it("drops missing and malformed reference UUIDs without leaking raw ids", async () => {
+    const primaryBrand = await seedVendor("Synthetic Camp Supply");
+    const missingUuid = crypto.randomUUID();
+
+    // Nonexistent runnerUp UUID drops runnerUp without leaking the raw UUID.
+    const missingRunnerUp = fieldTarget(
+      "product",
+      (await seedProduct("Synthetic camp pot")).id,
+      "brandId",
+    );
+    await missingRunnerUp.answer({
+      ...pick(primaryBrand, 0.88),
+      model: "typesafe/jev",
+      runnerUp: { value: missingUuid, label: "Missing", confidence: 0.1 },
+    });
+    const guessWithMissingRunnerUp = await missingRunnerUp.guess();
+    expect(guessWithMissingRunnerUp).toMatchObject({
+      value: primaryBrand.shortcode,
+      runnerUp: null,
+    });
+    expect(JSON.stringify(guessWithMissingRunnerUp)).not.toContain(missingUuid);
+
+    // Nonexistent primary UUID never leaks as a raw UUID.
+    const missingPrimary = fieldTarget(
+      "product",
+      (await seedProduct("Synthetic camp stove")).id,
+      "brandId",
+    );
+    await missingPrimary.answer({
+      model: "typesafe/jev",
+      value: missingUuid,
+      label: "Deleted primary",
+      confidence: 0.92,
+    });
+    expect(await missingPrimary.guess()).toBeNull();
+    expect(await missingPrimary.origin()).toMatchObject({
+      holder: "open",
+      guess: null,
+    });
+
+    // Non-UUID malformed reference value is rejected cleanly instead of throwing.
+    const malformed = fieldTarget(
+      "product",
+      (await seedProduct("Synthetic camp lantern")).id,
+      "brandId",
+    );
+    await malformed.answer({
+      model: "typesafe/jev",
+      value: "not-a-uuid",
+      confidence: 0.8,
+    });
+    expect(await malformed.guess()).toBeNull();
+  });
+
+  it("keeps independent category overrides separate from predictions without false keptAt", async () => {
+    const predictedCategory = await seedProductCategory("Synthetic cookware");
+    const otherCategory = await seedProductCategory("Synthetic utensils");
+    const subject = await seedProduct("Synthetic cast iron skillet");
+    const category = fieldTarget("product", subject.id, "categoryId");
+
+    const filled = await category.runFill(pick(predictedCategory, 0.93));
+    expect(filled?.result).toBe("review");
+
+    const baselineGuess = await category.guess();
+    expect(baselineGuess).toMatchObject({
+      value: predictedCategory.shortcode,
+      confidence: 0.93,
+    });
+
+    // Direct override to another value keeps the exact same prediction.
+    await setFieldsFixture(ctx.db, "product", subject.id, {
+      categoryId: otherCategory.id,
+    });
+    expect(await category.guess()).toEqual(baselineGuess);
+
+    // Member override matching the prior review prediction must not set keptAt.
+    await getDb(ctx.db)
+      .update(product)
+      .set({ categoryId: predictedCategory.id })
+      .where(eq(product.id, subject.id));
+    await category.decide({
+      channel: "assignment",
+      kind: "set",
+      value: predictedCategory.id,
+      at: new Date(Date.now() + 10_000),
+    });
+
+    expect(await category.origin()).toMatchObject({
+      holder: "person",
+      keptAt: null,
+      writer: { kind: "member" },
+      guess: baselineGuess,
+    });
+  });
+
+  it("attributes unauthored non-independent review values to person and hides guesses", async () => {
+    const brand = await seedVendor("Synthetic Foundry");
+    const alternativeBrand = await seedVendor("Synthetic Forge");
+    const subject = await seedProduct("Synthetic enamel pot");
+    const target = fieldTarget("product", subject.id, "brandId");
+
+    await getDb(ctx.db)
+      .update(product)
+      .set({ brandId: brand.id })
+      .where(eq(product.id, subject.id));
+    await target.answer({
+      ...pick(alternativeBrand),
+      model: "typesafe/jev",
+    });
+
+    expect(await target.guess()).toBeNull();
+    expect(await target.origin()).toMatchObject({
+      holder: "person",
+      writer: null,
+      keptAt: null,
+      guess: null,
+    });
+  });
+
+  it("suppresses undecided placeholder guesses", async () => {
+    const merchant = await seedVendor("Synthetic Corner Market");
+    const profile = fieldTarget("vendor", merchant.id, "spendingProfile");
+
+    await profile.answer({
+      value: "unspecified",
+      label: "Unspecified",
+      confidence: 0.95,
+    });
+
+    expect(await profile.guess()).toBeNull();
+  });
+
+  it("preserves finance category predictions across overrides, veto release, explain, and invalidates on rename", async () => {
+    const cat = await seedSpendingCategory("Synthetic dining");
+    const overrideCat = await seedSpendingCategory("Synthetic snacks");
+    const { order, line } = await seedExpenseFixture(
+      "Synthetic Corner Bistro",
+      "Synthetic noodle bowl",
+      "2026-09-02",
+      1800n,
+    );
+    const expenseCat = fieldTarget("expense", line.id, "spendingCategoryId");
+    const purchaseCat = fieldTarget("purchase", order.id, "spendingCategoryId");
+
+    await expenseCat.runFill(pick(cat, 0.92));
+    const beforeVeto = await expenseCat.guess();
+    expect(beforeVeto).toMatchObject({ value: cat.shortcode });
+
+    // Expense override leaves the independent prediction intact.
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { spendingCategoryId: overrideCat.id },
+      eq(expense.id, line.id),
+    );
+    expect(await expenseCat.guess()).toEqual(beforeVeto);
+
+    // Explicit veto hides the guess; releasing the veto slot restores it.
+    const vetoSlot = `spendingCategoryId\u001f${cat.id}`;
+    const vetoAt = new Date();
+    await expenseCat.decide({
+      channel: "veto",
+      kind: "veto",
+      slot: vetoSlot,
+      value: cat.id,
+      at: vetoAt,
+    });
+    expect(await expenseCat.guess()).toBeNull();
+
+    await expenseCat.decide({
+      channel: "veto",
+      kind: "release",
+      slot: vetoSlot,
+      value: cat.id,
+      at: new Date(vetoAt.getTime() + 1000),
+    });
+    expect(await expenseCat.guess()).toEqual(beforeVeto);
+
+    // fieldExplanation.explain exposes the independent prediction under the override without false keptAt.
+    expect(
+      await runOperation("fieldExplanation.explain", {
+        entityKind: "expense",
+        entityId: line.shortcode,
+        field: "spendingCategoryId",
+        surface: "detail",
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: {
+        origin: {
+          holder: "person",
+          keptAt: null,
+          guess: { value: cat.shortcode },
+        },
+      },
+    });
+
+    // Renaming a spending category invalidates the prediction.
+    await getDb(ctx.db)
+      .update(spendingCategory)
+      .set({ name: "Synthetic renamed dining" })
+      .where(eq(spendingCategory.id, cat.id));
+    expect(await expenseCat.guess()).toBeNull();
+
+    // Purchase override is also isolated from its own prediction.
+    await purchaseCat.runFill({
+      value: cat.id,
+      label: "Synthetic renamed dining",
+      confidence: 0.9,
+    });
+    const purchaseGuess = await purchaseCat.guess();
+    expect(purchaseGuess).toMatchObject({ value: cat.shortcode });
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { spendingCategoryId: overrideCat.id },
+      eq(purchase.id, order.id),
+    );
+    expect(await purchaseCat.guess()).toEqual(purchaseGuess);
+  });
+});

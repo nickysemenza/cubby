@@ -1,6 +1,6 @@
 /**
  * The decision-tier runner: closed-set questions placed with Jev (text),
- * Clef (images), or OpenAI Decisions (Luna candidate) via pi-ai `classify()`
+ * Clef (images), OpenAI Decisions or Gemini Decisions
  * through shared egress. The chat-tier counterpart is `run-feature.ts`.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -13,6 +13,7 @@ import {
   DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
+  type DecisionGatewayProvider,
 } from "@cubby/schemas/values/ai/models";
 import {
   createModels,
@@ -77,6 +78,7 @@ import { settleDecisionWork } from "./decision-work-batch";
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import {
   gatewayProviderStop,
+  nativeInferenceFunding,
   isGatewayAdmissionWait,
 } from "./gateway-egress-client";
 import { modelAskSpecFor } from "./model-ask-spec";
@@ -251,7 +253,7 @@ function isPgNonNegativeInt(value: unknown): value is number {
  * omitted counts stay `undefined` (recorded as `null`) rather than `0`.
  */
 function validateRawDecisionPayload(
-  route: "workers-ai" | "openai",
+  route: DecisionGatewayProvider,
   rawBody: string,
   questionKeys: readonly string[],
   bodySuffix: string,
@@ -268,7 +270,7 @@ function validateRawDecisionPayload(
   }
   if (!isRecord(decoded)) throw invalid();
   let payload: Record<string, unknown> = decoded;
-  if (route === "workers-ai") {
+  if (route !== "openai") {
     if ("result" in payload && isRecord(payload.result)) {
       payload = payload.result;
     }
@@ -307,8 +309,14 @@ function validateRawDecisionPayload(
   const rawUsage = payload.usage;
   if (rawUsage === undefined) return undefined;
   if (!isRecord(rawUsage)) throw invalid();
-  const inputTokens = rawUsage.input_tokens;
-  const outputTokens = rawUsage.output_tokens;
+  const inputTokens =
+    route === "google-ai-studio"
+      ? rawUsage.total_input_tokens
+      : rawUsage.input_tokens;
+  const outputTokens =
+    route === "google-ai-studio"
+      ? rawUsage.total_output_tokens
+      : rawUsage.output_tokens;
   if (inputTokens !== undefined && !isPgNonNegativeInt(inputTokens))
     throw invalid();
   if (outputTokens !== undefined && !isPgNonNegativeInt(outputTokens))
@@ -337,7 +345,7 @@ function validateRawDecisionPayload(
 
 /** Validate pi-ai's parsed classifier answers against Cubby's choice bounds. */
 function readClassifierResult(
-  route: "workers-ai" | "openai",
+  route: DecisionGatewayProvider,
   result: ClassifierResult,
   questionKeys: readonly string[],
   rawBody: string | undefined,
@@ -428,6 +436,54 @@ function requestDecision(
   );
 }
 
+const geminiAnswers = z.object({
+  answers: z.record(
+    z.string(),
+    z.object({
+      type: z.literal("choice"),
+      choice: z.string(),
+      confidence: z.number(),
+      probabilities: z.record(z.string(), z.number()),
+    }),
+  ),
+});
+
+/** pi-ai has no Gemini Decisions adapter. Keep the gateway, retries, token
+ * accounting and validation shared with the other classifiers. */
+async function classifyGemini(
+  model: SupportedDecisionModel,
+  context: ClassifierContext,
+  send: typeof fetch,
+  signal: AbortSignal,
+): Promise<ClassifierResult> {
+  if (context.images?.length)
+    throw new Error("Gemini Decisions expects text evidence.");
+  const response = await send(
+    `${gatewayBaseURL("google-ai-studio")}/v1beta/decisions`,
+    {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        input: context.state.state,
+        questions: context.questions,
+      }),
+    },
+  );
+  // The shared retry loop handles non-2xx responses and their original bodies.
+  return {
+    api: "gemini-decisions",
+    provider: "google-ai-studio",
+    model,
+    answers: response.ok
+      ? geminiAnswers.parse(await response.json()).answers
+      : {},
+    stopReason: response.ok ? "stop" : "error",
+    timestamp: Date.now(),
+  };
+}
+
 async function sendDecisionRequest(
   request: {
     context: ClassifierContext;
@@ -450,14 +506,10 @@ async function sendDecisionRequest(
   let transport: AiUsageTransport = "unknown";
   // The last attempt's response; a throttled retry replaces the earlier one.
   let gateway: GatewayResponseInfo | undefined;
+  // Native Decisions endpoints require API keys. Never send a plan token.
+  const funding = nativeInferenceFunding(config.gatewayProvider, ctx.funding);
   const routedFetch = gatewayFetch(config.gatewayProvider, {
-    // OpenAI Decisions accepts API keys only (never ChatGPT plan tokens) and is
-    // not a Cloudflare Unified Billing `/ai/v1` endpoint. Cubby leaves the
-    // default OpenAI BYOK key unset for Unified Billing and stores the household
-    // OpenAI API key under the named `subscriber-credit` alias (`openai_credit`).
-    ...(config.gatewayProvider === "openai"
-      ? { funding: "openai_credit" as const }
-      : {}),
+    ...(funding ? { funding } : {}),
     beforePaidRequest: ctx.beforePaidRequest,
     collectPayload: feature.collectPayload,
     ...(feature.cache
@@ -484,8 +536,7 @@ async function sendDecisionRequest(
     attemptState.lastResponseBody = undefined;
   };
 
-  const models = createModels();
-  for (const provider of cubbyPiClassifierProviders((route) => {
+  const fetchFor = (route: DecisionGatewayProvider): typeof fetch => {
     return async (input, init) => {
       resetAttemptState();
       let targetInput: RequestInfo | URL = input;
@@ -530,7 +581,9 @@ async function sendDecisionRequest(
         headers: response.headers,
       });
     };
-  })) {
+  };
+  const models = createModels();
+  for (const provider of cubbyPiClassifierProviders(fetchFor)) {
     models.setProvider(provider);
   }
   const piModelId = config.piModelId ?? feature.model;
@@ -539,7 +592,7 @@ async function sendDecisionRequest(
     config.gatewayProvider,
     piModelId,
   );
-  if (!resolved) {
+  if (!resolved && config.gatewayProvider !== "google-ai-studio") {
     throw new Error(
       `pi-ai does not declare classifier ${config.gatewayProvider}/${piModelId}`,
     );
@@ -573,10 +626,7 @@ async function sendDecisionRequest(
               inputTokens: parsed?.usage?.input_tokens ?? null,
               outputTokens: parsed?.usage?.output_tokens ?? null,
             };
-        const usageCtx =
-          config.gatewayProvider === "openai"
-            ? { ...ctx, funding: "openai_credit" as const }
-            : ctx;
+        const usageCtx = funding ? { ...ctx, funding } : ctx;
         await recordFeatureUsage(feature, usageCtx, {
           transport,
           ...usage,
@@ -598,7 +648,14 @@ async function sendDecisionRequest(
         lastResult = undefined;
         const result = yield* Effect.tryPromise({
           try: (signal) =>
-            models.classify(resolved, context, { maxRetries: 0, signal }),
+            resolved
+              ? models.classify(resolved, context, { maxRetries: 0, signal })
+              : classifyGemini(
+                  feature.model,
+                  context,
+                  fetchFor("google-ai-studio"),
+                  signal,
+                ),
           catch: (error) => new Thrown(error),
         });
         lastResult = result;

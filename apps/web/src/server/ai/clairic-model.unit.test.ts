@@ -30,6 +30,20 @@ afterEach(async () => {
 });
 
 describe("clairic-model", () => {
+  it("never buys Workers AI extraction on an included-only call", async () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    await expect(
+      runClairicExtraction({
+        feature: { ...SYNTHETIC_FEATURE, cache: false },
+        state: "Synthetic label",
+        fields: { title: { type: "text", instructions: "Title" } },
+        usage: { operation: "syntheticExtract", funding: "included" },
+      }),
+    ).rejects.toMatchObject({ reason: "ai_funding_window" });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("extracts typed fields across supported types and unwraps Workers AI envelopes", async () => {
     const port: ClairicPort = vi.fn(async () => ({
       body: {

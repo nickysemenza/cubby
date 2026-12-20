@@ -142,9 +142,6 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
   );
   expect(screen.queryByText("Synthetic evidence 8")).not.toBeInTheDocument();
   await userEvent.click(screen.getByText("Published evidence"));
-  await userEvent.click(
-    await screen.findByText("Show 2 more evidence entries"),
-  );
   // The body fades in, so visibility settles a frame after it mounts.
   await waitFor(() =>
     expect(screen.getByText("Synthetic evidence 8")).toBeVisible(),
@@ -524,4 +521,594 @@ it("keeps the field across list records, and an unsaved form holds its record", 
   expect(await screen.findByText(/Save or cancel the open form/)).toBeVisible();
   expect(screen.getByTestId("second")).toHaveTextContent("current");
   expect(screen.getByLabelText("Note")).toHaveValue("Synthetic note");
+});
+
+const expenseId = testShortcode("expense", "EXP-4K7M");
+const purchaseId = testShortcode("purchase", "PUR-4K7M");
+const spendingCategoryId = testShortcode("spendingCategory", "SCT-4K7M");
+const fallbackCategoryId = testShortcode("spendingCategory", "SCT-8P2N");
+const productCategoryId = testShortcode("productCategory", "PCT-4K7M");
+
+function buildTwelveRowLedgerExplanation() {
+  const rows = [
+    {
+      entity: null,
+      id: null,
+      title: "Expense override",
+      trailing: "Synthetic landscaping",
+      at: "2026-12-18T14:32:00Z",
+      state: { kind: "done" as const, label: "Used" },
+      lines: [{ text: "Direct choice on this expense takes priority." }],
+    },
+    {
+      entity: "vendor",
+      id: vendorId,
+      title: "Food context",
+      trailing: null,
+      state: { kind: "skipped" as const, label: "Continue" },
+      lines: [
+        {
+          text: "Only applies to food at an eligible merchant.",
+          tone: "muted" as const,
+        },
+      ],
+    },
+    {
+      entity: "productCategory",
+      id: productCategoryId,
+      title: "Product category mapping",
+      trailing: null,
+      state: { kind: "skipped" as const, label: "Not set" },
+      lines: [
+        {
+          text: "No mapping recorded on this category or its parents.",
+          tone: "muted" as const,
+        },
+      ],
+    },
+    {
+      entity: "purchase",
+      id: purchaseId,
+      title: "Purchase default",
+      trailing: "Synthetic gardening",
+      at: "2026-12-16T10:15:00Z",
+      state: { kind: "skipped" as const, label: "Evaluated · overridden" },
+      lines: [
+        {
+          text: "Purchase default would apply after reset.",
+          tone: "muted" as const,
+        },
+      ],
+    },
+    {
+      entity: "vendor",
+      id: testShortcode("vendor", "VEN-8P2N"),
+      title: "Vendor default",
+      trailing: "Synthetic household",
+      state: { kind: "skipped" as const, label: "Blocks fallback" },
+      lines: [
+        {
+          text: "Mixed merchant default is blocked from deciding this line.",
+          tone: "warning" as const,
+        },
+      ],
+    },
+    {
+      entity: null,
+      id: null,
+      title: "Acquisition context",
+      trailing: null,
+      state: { kind: "done" as const, label: "Context" },
+      lines: [
+        {
+          text: "Single acquisition supplies shared line context.",
+          tone: "muted" as const,
+        },
+      ],
+    },
+    ...Array.from({ length: 6 }, (_, offset) => ({
+      entity: "spendingCategory",
+      id: testShortcode("spendingCategory", `SCT-${offset + 1}K7M`),
+      title: `Synthetic priority tier ${offset + 7}`,
+      trailing: `Synthetic candidate ${offset + 7}`,
+      state: { kind: "skipped" as const, label: "Evaluated · overridden" },
+      lines: [
+        {
+          text: `Lower priority candidate ${offset + 7} remains visible without caps.`,
+          tone: "muted" as const,
+        },
+      ],
+    })),
+  ];
+
+  const steps = [
+    {
+      source: "self",
+      reason: "explicit" as const,
+      effect: "used" as const,
+      rowIndex: 0,
+      observed: [
+        {
+          label: "Expense override",
+          entity: null,
+          value: "Synthetic landscaping",
+        },
+      ],
+    },
+    {
+      source: "vendor",
+      reason: "vendor_disabled" as const,
+      effect: "fallback" as const,
+      rowIndex: 1,
+      observed: [
+        {
+          label: "Merchant policy",
+          entity: { entityKind: "vendor" as const, entityId: vendorId },
+          value: {
+            name: "Synthetic supply house",
+            inventoryOwnerDefaultEnabled: false,
+          },
+        },
+      ],
+    },
+    {
+      source: "productCategory",
+      reason: "not_set" as const,
+      effect: "fallback" as const,
+      rowIndex: 2,
+      observed: [
+        {
+          label: "Category rule",
+          entity: {
+            entityKind: "productCategory" as const,
+            entityId: productCategoryId,
+          },
+          value: { name: "Synthetic mulch category", mapped: false },
+        },
+      ],
+    },
+    {
+      source: "purchase",
+      reason: "assigned" as const,
+      effect: "overridden" as const,
+      rowIndex: 3,
+      observed: [
+        {
+          label: "Order default",
+          entity: { entityKind: "purchase" as const, entityId: purchaseId },
+          value: { name: "Synthetic spring order", items: 4 },
+        },
+      ],
+    },
+    {
+      source: "vendor",
+      reason: "vendor_unusable" as const,
+      effect: "blocked" as const,
+      rowIndex: 4,
+      observed: [
+        {
+          label: "Blocked vendor policy",
+          entity: {
+            entityKind: "vendor" as const,
+            entityId: testShortcode("vendor", "VEN-8P2N"),
+          },
+          value: { name: "Synthetic mixed store", mixedMerchant: true },
+        },
+      ],
+    },
+    {
+      source: "acquisition",
+      reason: "acquisition_single" as const,
+      effect: "context" as const,
+      rowIndex: 5,
+      observed: [],
+    },
+    ...Array.from({ length: 6 }, (_, offset) => ({
+      source: "prediction",
+      reason: "assigned" as const,
+      effect: "overridden" as const,
+      rowIndex: offset + 6,
+      observed: [
+        {
+          label: `Observed model fact ${offset + 7}`,
+          entity: null,
+          value: { model: `Synthetic model ${offset + 7}`, score: 0.91 },
+        },
+      ],
+    })),
+  ];
+
+  return fieldExplanationOutput.parse({
+    subject: { entityKind: "expense", entityId: expenseId },
+    field: "spendingCategoryId",
+    label: "Spending category",
+    origin: {
+      holder: "person",
+      at: "2026-12-01T12:00:00Z",
+      confidence: null,
+      keptAt: null,
+      writer: null,
+      released: false,
+      apply: "review",
+      fillOnly: false,
+      guess: {
+        value: fallbackCategoryId,
+        confidence: 0.93,
+        suggestionId: "synthetic",
+        fingerprint: "synthetic",
+        model: "Synthetic independent classifier",
+        predictedAt: "2026-12-18T12:00:00Z",
+        runnerUp: null,
+      },
+    },
+    envelope: {
+      current: {
+        assignment: {
+          kind: "value",
+          value: spendingCategoryId,
+          ownership: { kind: "record" },
+        },
+        controls: {
+          kind: "editable",
+          canSetNone: false,
+          canConfirm: false,
+          reset: {
+            kind: "available",
+            preview: {
+              kind: "ready",
+              result: {
+                kind: "live",
+                decision: {
+                  outcome: { kind: "value", value: fallbackCategoryId },
+                  provenance: {
+                    kind: "inherited",
+                    source: {
+                      entityKind: "purchase",
+                      entityId: purchaseId,
+                      name: "Synthetic spring order",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "value", value: spendingCategoryId },
+          provenance: {
+            kind: "own",
+            ownership: { kind: "record" },
+          },
+        },
+      },
+    },
+    evaluatedAt: "2026-12-19T12:00:00Z",
+    interpretation: {
+      result: "Synthetic landscaping",
+      summary: "The direct override currently sets this spending category.",
+      caveats: [],
+      nextSteps: [],
+    },
+    rule: {
+      id: "expense.effective-spending-category",
+      revision: 2,
+      description: "Synthetic layered spending category precedence.",
+    },
+    sources: [],
+    resolutionEvidence: {
+      chain: {
+        kind: "records",
+        presentation: "timeline",
+        rows,
+        empty: "Nothing to inherit from",
+      },
+      steps,
+      fallbackSource: {
+        entityKind: "purchase",
+        entityId: purchaseId,
+        name: "Synthetic spring order",
+      },
+      outcome: "resolved",
+    },
+    truncated: false,
+    actions: [],
+  });
+}
+
+for (const width of [1366, 375] as const) {
+  it(`renders >10 expanded priority rows with fallback distinct from used, reset preview and actions at ${width}px`, async () => {
+    await page.viewport(width, 900);
+    harness = createBrowserTestHarness();
+    const data = buildTwelveRowLedgerExplanation();
+    let setClicked = 0;
+    restoreTransport = overrideOperationDispatch(async (op) => {
+      if (op === "fieldExplanation.explain") return { ok: true, data };
+      if (op === "entity.list")
+        return {
+          ok: true,
+          data: {
+            items: [
+              { id: spendingCategoryId, name: "Synthetic landscaping" },
+              { id: fallbackCategoryId, name: "Synthetic gardening" },
+            ],
+            total: 2,
+          },
+        };
+      throw new Error(op);
+    });
+    render(
+      <WhyValue
+        entity="expense"
+        id={expenseId}
+        field="spendingCategoryId"
+        label="Spending category"
+        resolution={data.envelope}
+        onSet={() => {
+          setClicked += 1;
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /how spending category is determined/i,
+      }),
+    );
+    const panel = await screen.findByRole(
+      width < 768 ? "dialog" : "complementary",
+      width < 768 ? {} : { name: "How Spending category is determined" },
+    );
+    const ui = within(panel);
+
+    expect(ui.getByText("Synthetic independent classifier")).toBeVisible();
+    expect(ui.getByText("93% confidence")).toBeVisible();
+    expect(ui.queryByText(/saves on its own/)).not.toBeInTheDocument();
+    // Every declared priority (>10 rows) renders immediately in order with no collapse.
+    const rows = await waitFor(() => {
+      const found = [...panel.querySelectorAll("li[data-ledger-row]")];
+      expect(found).toHaveLength(12);
+      return found;
+    });
+    expect(rows.map((row) => row.getAttribute("data-ledger-row"))).toEqual(
+      Array.from({ length: 12 }, (_, index) => String(index + 1)),
+    );
+    expect(
+      ui.queryByText("Inputs and source settings"),
+    ).not.toBeInTheDocument();
+    expect(
+      ui.queryByRole("list", { name: "Where this value comes from" }),
+    ).not.toBeInTheDocument();
+
+    // Only effect="used" is a winner; effect="fallback" is distinct and never marked used.
+    expect(rows[0]).toHaveAttribute("data-row-status", "used");
+    expect(rows[0]).toHaveAttribute("data-step-effect", "used");
+    expect(rows[0]).toHaveTextContent("✓ Used");
+
+    expect(rows[1]).toHaveAttribute("data-row-status", "fallback");
+    expect(rows[1]).toHaveAttribute("data-step-effect", "fallback");
+    expect(rows[1]).not.toHaveTextContent("✓");
+    expect(rows[1]).toHaveTextContent("Continue");
+    expect(
+      within(rows[1] as HTMLElement).getByRole("link", {
+        name: "Synthetic supply house",
+      }),
+    ).toHaveAttribute("href", `/vendors/${vendorId}`);
+
+    expect(rows[2]).toHaveAttribute("data-row-status", "fallback");
+    expect(rows[2]).toHaveAttribute("data-step-effect", "fallback");
+    expect(rows[2]).not.toHaveTextContent("✓");
+
+    expect(rows[3]).toHaveAttribute("data-row-status", "overridden");
+    expect(rows[3]).toHaveAttribute("data-next-on-reset", "true");
+    expect(rows[3]).toHaveTextContent("Next on reset");
+    expect(
+      within(rows[3] as HTMLElement).getAllByRole("link", {
+        name: "Synthetic spring order",
+      })[0],
+    ).toHaveAttribute("href", `/purchases/${purchaseId}`);
+
+    expect(rows[4]).toHaveAttribute("data-row-status", "blocked");
+    expect(rows[4]).toHaveAttribute("data-step-effect", "blocked");
+    expect(rows[4]).toHaveTextContent("Blocks fallback");
+
+    expect(rows[5]).toHaveAttribute("data-row-status", "context");
+    expect(rows[5]).not.toHaveTextContent("✓");
+
+    // 12th row and its inline observed facts are visible without clicking any disclosure.
+    expect(rows[11]).toHaveTextContent("Synthetic priority tier 12");
+    expect(rows[11]).toHaveTextContent("Observed model fact 12");
+    expect(rows[11]).toHaveTextContent("Synthetic model 12");
+
+    // Reset preview, interactive toggle, and edit actions remain available.
+    expect(
+      panel.querySelector("[data-slot='reset-preview']"),
+    ).toHaveTextContent("Let Cubby decide");
+    const previewToggle = ui.getByRole("button", { name: "Preview reset" });
+    await userEvent.click(previewToggle);
+    expect(
+      ui.getByText("Preview only. Your saved override is unchanged."),
+    ).toBeVisible();
+    expect(rows[3]).toHaveTextContent("Reset preview");
+    await userEvent.click(ui.getByRole("button", { name: "Exit preview" }));
+
+    await userEvent.click(ui.getByRole("button", { name: "Set value…" }));
+    expect(setClicked).toBe(1);
+
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+  });
+}
+
+it("renders all allocation contributors expanded without a 6-row cap and keeps non-layered chains", async () => {
+  await page.viewport(1366, 900);
+  harness = createBrowserTestHarness();
+  const allocated = fieldExplanationOutput.parse({
+    subject: { entityKind: "expense", entityId: expenseId },
+    field: "projectId",
+    label: "Project",
+    envelope: {
+      current: {
+        assignment: null,
+        controls: { kind: "readonly", reason: "allocated" },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "empty", reason: "mixed" },
+          provenance: { kind: "allocated" },
+        },
+      },
+    },
+    evaluatedAt: "2026-12-19T12:00:00Z",
+    rule: {
+      id: "expense.effective-project",
+      revision: 1,
+      description: "Synthetic allocated project resolution.",
+    },
+    sources: [],
+    resolutionEvidence: {
+      chain: {
+        kind: "records",
+        presentation: "timeline",
+        rows: [],
+        empty: "Follows contributing items",
+        footer: "8 allocation shares",
+      },
+      contributors: Array.from({ length: 8 }, (_, index) => ({
+        chain: {
+          kind: "records",
+          presentation: "timeline",
+          title: `Synthetic share ${index + 1}`,
+          empty: "No principal line",
+          rows: [
+            {
+              entity: "expense",
+              id: testShortcode("expense", `EXP-${index + 1}K7M`),
+              title: `Synthetic share ${index + 1}`,
+              trailing: `Synthetic project ${index + 1}`,
+              lines: [
+                {
+                  text: `$${index + 10}.00; positive allocation basis`,
+                },
+              ],
+            },
+            {
+              entity: null,
+              id: null,
+              title: "Principal item override",
+              trailing: `Synthetic project ${index + 1}`,
+              state: { kind: "done", label: "Used" },
+              lines: [
+                { text: "Assigned on the principal line.", tone: "muted" },
+              ],
+            },
+          ],
+        },
+      })),
+      fallbackSource: null,
+      outcome: "mixed",
+    },
+    truncated: false,
+    actions: [],
+  });
+  const nonLayered = fieldExplanationOutput.parse({
+    subject: { entityKind: "product", entityId: productId },
+    field: "name",
+    label: "Name",
+    envelope: {
+      current: {
+        assignment: {
+          kind: "value",
+          value: "Synthetic kettle",
+          ownership: { kind: "record" },
+        },
+        controls: {
+          kind: "editable",
+          canSetNone: false,
+          canConfirm: false,
+          reset: { kind: "unavailable", reason: "not_resettable" },
+        },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "value", value: "Synthetic kettle" },
+          provenance: { kind: "own", ownership: { kind: "record" } },
+        },
+      },
+    },
+    evaluatedAt: "2026-12-19T12:00:00Z",
+    rule: {
+      id: "product.name",
+      revision: 1,
+      description: "Synthetic direct name.",
+    },
+    sources: [],
+    resolutionEvidence: null,
+    truncated: false,
+    actions: [],
+  });
+
+  restoreTransport = overrideOperationDispatch(async (op, input) => {
+    if (op !== "fieldExplanation.explain") throw new Error(op);
+    const { field } = z.object({ field: z.string() }).parse(input);
+    return { ok: true, data: field === "projectId" ? allocated : nonLayered };
+  });
+
+  const { unmount } = render(
+    <WhyValue
+      entity="expense"
+      id={expenseId}
+      field="projectId"
+      label="Project"
+      resolution={allocated.envelope}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: /how project is determined/i }),
+  );
+  const allocatedPanel = await screen.findByRole("complementary", {
+    name: "How Project is determined",
+  });
+  await waitFor(() =>
+    expect(
+      allocatedPanel.querySelectorAll("[data-contributor-ledger]"),
+    ).toHaveLength(8),
+  );
+  expect(
+    within(allocatedPanel).queryByText(/Show .* more contributors/),
+  ).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      within(allocatedPanel).getByRole("heading", {
+        name: "Synthetic share 8",
+      }),
+    ).toBeVisible(),
+  );
+  expect(
+    within(allocatedPanel).getByText("$17.00; positive allocation basis"),
+  ).toBeVisible();
+  unmount();
+
+  render(
+    <WhyValue entity="product" id={productId} field="name" label="Name" />,
+    { wrapper: harness.wrapper },
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "How name is determined" }),
+  );
+  const directPanel = await screen.findByRole("complementary", {
+    name: "How Name is determined",
+  });
+  await waitFor(() =>
+    expect(
+      within(directPanel).getByRole("list", {
+        name: "Where this value comes from",
+      }),
+    ).toBeVisible(),
+  );
+  expect(within(directPanel).getByText("Synthetic kettle")).toBeVisible();
 });

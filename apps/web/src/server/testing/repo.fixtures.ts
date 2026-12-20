@@ -139,7 +139,6 @@ export async function insertEntityFixtures<T extends PgTable>(
       const id = row.id ?? crypto.randomUUID();
       return {
         id,
-        input: row,
         fields: holdFieldsValues(kind, { ...row, id }, "create"),
       };
     });
@@ -151,14 +150,7 @@ export async function insertEntityFixtures<T extends PgTable>(
     );
     for (const row of prepared)
       await row.fields.settle(tx, systemActor(), row.id);
-    return created.map((row, index) => ({
-      ...row,
-      ...Object.fromEntries(
-        Object.entries(prepared[index]!.input).filter(([key]) =>
-          prepared[index]!.fields.held.includes(key),
-        ),
-      ),
-    }));
+    return created;
   });
 }
 

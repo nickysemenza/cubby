@@ -1,9 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { type EntityActionDefinition } from "~/entity/actions/entity-action-definition";
-import { useRedundantOverrideBulkAction } from "~/entity/fields/field-resolution";
+import { useRedundantOverrideBulkActions } from "~/entity/fields/field-resolution";
 import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import type {
   BulkAction,
@@ -24,6 +24,7 @@ import {
   useBulkActions,
 } from "~/ui/data-ink/table/use-bulk-actions";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 
 import { verbBulkAction } from "../actions/action-verb-ui";
 import {
@@ -96,8 +97,19 @@ export function useListBulkActions<TData extends { id: string }>({
   const editableEntity = generatedBrowserCrudEntities.find(
     (candidate) => candidate === entity,
   );
-  const redundantOverrideAction =
-    useRedundantOverrideBulkAction<TData>(editableEntity);
+  const [reset, setReset] = useState<{
+    summary: string;
+    resolve: (approved: boolean) => void;
+  } | null>(null);
+  const confirmReset = useCallback(
+    (summary: string) =>
+      new Promise<boolean>((resolve) => setReset({ summary, resolve })),
+    [],
+  );
+  const redundantOverrideActions = useRedundantOverrideBulkActions<TData>(
+    editableEntity,
+    confirmReset,
+  );
 
   const config = useMemo((): BulkActionsConfig<TData> | undefined => {
     if (!selectable) return undefined;
@@ -105,7 +117,7 @@ export function useListBulkActions<TData extends { id: string }>({
       !deleteBulkAction &&
       !bulkActions &&
       !inspectAction &&
-      !redundantOverrideAction &&
+      !redundantOverrideActions.length &&
       registeredActions.length === 0
     )
       return undefined;
@@ -119,7 +131,7 @@ export function useListBulkActions<TData extends { id: string }>({
       actions: [
         ...(inspectAction ? [inspectAction] : []),
         ...registeredActions,
-        ...(redundantOverrideAction ? [redundantOverrideAction] : []),
+        ...redundantOverrideActions,
         ...(bulkActions?.actions ?? []),
         ...(deleteBulkAction ? [deleteBulkAction] : []),
       ],
@@ -129,7 +141,7 @@ export function useListBulkActions<TData extends { id: string }>({
     deleteBulkAction,
     inspectAction,
     registeredActions,
-    redundantOverrideAction,
+    redundantOverrideActions,
     selectable,
   ]);
   const emptyConfig = useMemo<BulkActionsConfig<TData>>(
@@ -171,7 +183,30 @@ export function useListBulkActions<TData extends { id: string }>({
     rowActions,
     /** The same instance's selection commands, which a batch row sends per member. */
     selectionCommands: registered.selectionActionItems,
-    actionDialogs: registered.dialogs,
+    actionDialogs: (
+      <>
+        {registered.dialogs}
+        {reset && (
+          <ConfirmDialog
+            open
+            title="Use inherited values?"
+            description={reset.summary}
+            action="Use inherited values"
+            irreversible={false}
+            onOpenChange={(open) => {
+              if (!open) {
+                reset.resolve(false);
+                setReset(null);
+              }
+            }}
+            onConfirm={() => {
+              reset.resolve(true);
+              setReset(null);
+            }}
+          />
+        )}
+      </>
+    ),
   };
 }
 

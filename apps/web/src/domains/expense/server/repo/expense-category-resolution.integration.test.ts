@@ -1,4 +1,6 @@
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { tradeSchema } from "@cubby/schemas/project";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   spendingCategoryMappingMode,
   vendorSpendingProfile,
@@ -15,8 +17,13 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { unwrapDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
-import { effectiveExpenseSpendingCategorySql } from "./expense-category-resolution";
-import { expenseSpendingCategoryResolutionSql } from "./expense-category-resolution";
+import {
+  effectiveExpenseSpendingCategorySql,
+  expenseCategoryRepeatsSql,
+  loadExpenseSpendingCategoryEvidence,
+  expenseSpendingCategoryResolutionSql,
+  purchaseDefaultSpendingCategorySql,
+} from "./expense-category-resolution";
 import { effectiveExpenseTradeSql } from "./expense-inheritance";
 import { expenseSpendingAllocationSql } from "./expense-spending-allocation";
 
@@ -31,6 +38,14 @@ const mappedMode = sqlEnumConstant(
 const mixedRetail = sqlEnumConstant(
   vendorSpendingProfile,
   vendorSpendingProfile.enum.mixed_retail,
+);
+const principalLine = sqlEnumConstant(
+  expenseLineKindSchema,
+  expenseLineKindSchema.enum.principal,
+);
+const sourceOrigin = sqlEnumConstant(
+  purchaseSpendingCategoryOrigin,
+  purchaseSpendingCategoryOrigin.enum.source,
 );
 
 const categoryPlanNode = z.object({
@@ -106,6 +121,92 @@ describe("Expense category resolution", () => {
       expense,
     };
   }
+  it("reuses only unanimous direct principal matches and projects all resets together", async () => {
+    const f = await fixture();
+    const line = (
+      name: string,
+      category: typeof f.gifts.id | null,
+      productId: typeof f.product.id | null = null,
+      cost = 100n,
+    ) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        spendingCategoryId: category,
+        productId,
+        purchaseId: f.purchase.id,
+        date: "2026-09-01",
+        cost,
+        costType: "materials",
+        lineKind: "principal",
+      });
+    const first = await line("Fixture sneaker", f.gifts.id, f.product.id);
+    const second = await line("Different wording", f.gifts.id, f.product.id);
+    const label = await line("Steel-bolt, 1.5 mm", f.clothing.id);
+    const same = await line(" STEEL   BOLT 1.5 mm ", null);
+    const different = await line("Steel bolt 15 mm", null);
+    const refund = await line("Steel bolt 1.5 mm", f.gifts.id, null, -100n);
+    const noCharge = await line("Steel bolt 1.5 mm", null, null, 0n);
+    await line("POS PURCHASE", f.electronics.id);
+    const generic = await line("pos purchase", null);
+    await line("Fixture mixed shop - payment 123", f.gifts.id);
+    const vendorOnly = await line("Fixture mixed shop payment 123", null);
+    const matches = async (reset: (typeof first.id)[] = []) => {
+      const rows = await unwrapDb(ctx.db).execute(
+        expenseCategoryRepeatsSql({
+          expenses: reset.map((id) => ({ id, spendingCategoryId: null })),
+        }),
+        "objects",
+      );
+      return new Map(rows.map((row) => [row.expenseId, row]));
+    };
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, same.shortcode))
+        ?.repeat,
+    ).toMatchObject({
+      source: { entityId: label.shortcode },
+      category: f.clothing.shortcode,
+      count: 1,
+    });
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, f.expense.shortcode))
+        ?.repeat?.category,
+    ).toBe(f.gifts.shortcode);
+    expect(await effective(f.expense.id)).toBe(f.clothing.id);
+    const initial = await matches();
+    expect(initial.get(f.expense.id)).toMatchObject({
+      spendingCategoryId: f.gifts.id,
+    });
+    expect(initial.get(first.id)).toMatchObject({
+      sourceCode: second.shortcode,
+    });
+    expect(initial.get(same.id)).toMatchObject({
+      sourceCode: label.shortcode,
+      spendingCategoryId: f.clothing.id,
+    });
+    for (const row of [label, different, generic, vendorOnly, refund, noCharge])
+      expect(initial.has(row.id)).toBe(false);
+    expect((await matches([first.id, second.id])).has(f.expense.id)).toBe(
+      false,
+    );
+    const competing = await line(
+      "Conflicting item",
+      f.electronics.id,
+      f.product.id,
+    );
+    expect(
+      (await loadExpenseSpendingCategoryEvidence(ctx.db, f.expense.shortcode))
+        ?.repeat,
+    ).toEqual({ source: null, category: null, count: 2 });
+    const conflicted = await matches();
+    expect(conflicted.get(f.expense.id)).toMatchObject({
+      spendingCategoryId: null,
+      sourceCode: null,
+    });
+    expect(conflicted.get(competing.id)).toMatchObject({
+      spendingCategoryId: f.gifts.id,
+    });
+  });
+
   async function effective(id: string) {
     const rows = await unwrapDb(ctx.db).execute(
       sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category,
@@ -384,5 +485,185 @@ describe("Expense category resolution", () => {
       spendingCategoryId: f.clothing.id,
       amount: 60,
     });
+  });
+
+  it("previews resetting multiple purchases together without affecting others, overrides, or stored values", async () => {
+    const f = await fixture();
+    const second = await createPurchaseEventRecord(ctx.db, "purchase", {
+      date: "2026-09-02",
+      vendorId: f.vendor.id,
+      spendingCategoryId: f.gifts.id,
+    });
+    const third = await createPurchaseEventRecord(ctx.db, "purchase", {
+      date: "2026-09-03",
+      vendorId: f.vendor.id,
+      spendingCategoryId: f.clothing.id,
+    });
+    const firstInherited = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "First inherited line",
+      date: "2026-09-01",
+      cost: 1000n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: f.purchase.id,
+    });
+    const firstOverridden = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "First overridden line",
+      date: "2026-09-01",
+      cost: 1200n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: f.purchase.id,
+      spendingCategoryId: f.gifts.id,
+    });
+    const secondInherited = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Second inherited line",
+      date: "2026-09-02",
+      cost: 1500n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: second.id,
+    });
+    const thirdInherited = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Third inherited line",
+      date: "2026-09-03",
+      cost: 1800n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: third.id,
+    });
+
+    const draft = {
+      purchases: [
+        { id: f.purchase.id, spendingCategoryId: null },
+        { id: second.id, spendingCategoryId: null },
+      ],
+    };
+
+    const previewRows = await unwrapDb(ctx.db).execute<{
+      id: string;
+      category: string | null;
+      explained: string | null;
+    }>(
+      sql`SELECT e.id,
+        ${effectiveExpenseSpendingCategorySql("e", draft)} AS category,
+        ${expenseSpendingCategoryResolutionSql("e", draft)}->>'categoryId' AS explained
+      FROM "Expense" e
+      WHERE e.id IN (${firstInherited.id}, ${firstOverridden.id}, ${secondInherited.id}, ${thirdInherited.id})`,
+      "objects",
+    );
+    const byId = new Map(previewRows.map((row) => [row.id, row]));
+    expect(byId.get(firstInherited.id)).toEqual({
+      id: firstInherited.id,
+      category: null,
+      explained: null,
+    });
+    expect(byId.get(firstOverridden.id)).toEqual({
+      id: firstOverridden.id,
+      category: f.gifts.id,
+      explained: f.gifts.id,
+    });
+    expect(byId.get(secondInherited.id)).toEqual({
+      id: secondInherited.id,
+      category: null,
+      explained: null,
+    });
+    expect(byId.get(thirdInherited.id)).toEqual({
+      id: thirdInherited.id,
+      category: f.clothing.id,
+      explained: f.clothing.id,
+    });
+
+    const fallbackRows = await unwrapDb(ctx.db).execute<{
+      id: string;
+      defaultCategory: string | null;
+    }>(
+      sql`SELECT p.id, ${purchaseDefaultSpendingCategorySql("p", draft)} AS "defaultCategory"
+      FROM "Purchase" p
+      WHERE p.id IN (${f.purchase.id}, ${second.id}, ${third.id})`,
+      "objects",
+    );
+    expect(
+      new Map(fallbackRows.map((row) => [row.id, row.defaultCategory])),
+    ).toEqual(
+      new Map([
+        [f.purchase.id, null],
+        [second.id, null],
+        [third.id, f.clothing.id],
+      ]),
+    );
+
+    const storedPurchases = await unwrapDb(ctx.db).execute<{
+      id: string;
+      spendingCategoryId: string | null;
+    }>(
+      sql`SELECT id, "spendingCategoryId" FROM "Purchase"
+      WHERE id IN (${f.purchase.id}, ${second.id}, ${third.id})`,
+      "objects",
+    );
+    expect(
+      new Map(storedPurchases.map((row) => [row.id, row.spendingCategoryId])),
+    ).toEqual(
+      new Map([
+        [f.purchase.id, f.electronics.id],
+        [second.id, f.gifts.id],
+        [third.id, f.clothing.id],
+      ]),
+    );
+    expect(await effective(firstInherited.id)).toBe(f.electronics.id);
+    expect(await effective(secondInherited.id)).toBe(f.gifts.id);
+    expect(await effective(thirdInherited.id)).toBe(f.clothing.id);
+  });
+
+  it("preserves source origin authority and prospective purchase resolution with purchase drafts", async () => {
+    const f = await fixture();
+    const sourced = await createPurchaseEventRecord(ctx.db, "purchase", {
+      date: "2026-09-02",
+      vendorId: f.vendor.id,
+      spendingCategoryId: f.electronics.id,
+    });
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Purchase" SET "spendingCategoryOrigin"=${sourceOrigin} WHERE id=${sourced.id}`,
+    );
+    const sourcedLine = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Sourced purchase line",
+      date: "2026-09-02",
+      cost: 900n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: sourced.id,
+    });
+    const draft = {
+      purchases: [{ id: sourced.id, spendingCategoryId: f.gifts.id }],
+    };
+    const [sourcedRow] = await unwrapDb(ctx.db).execute<{
+      category: string | null;
+    }>(
+      sql`SELECT ${effectiveExpenseSpendingCategorySql("e", draft)} AS category
+      FROM "Expense" e WHERE e.id=${sourcedLine.id}`,
+      "objects",
+    );
+    expect(sourcedRow?.category).toBeNull();
+
+    const singleVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Fixture single vendor",
+    });
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Vendor" SET "spendingProfile"=${vendorSpendingProfile.enum.single_category}, "defaultSpendingCategoryId"=${f.clothing.id} WHERE id=${singleVendor.id}`,
+    );
+    const [prospective] = await unwrapDb(ctx.db).execute<{
+      category: string | null;
+    }>(
+      sql`SELECT ${effectiveExpenseSpendingCategorySql("candidate", {
+        prospectivePurchase: {
+          vendorId: singleVendor.id,
+          name: "Prospective fixture purchase",
+        },
+        purchases: [{ id: f.purchase.id, spendingCategoryId: f.gifts.id }],
+      })} AS category
+      FROM (SELECT ${principalLine}::text AS "lineKind", NULL::uuid AS "productId", NULL::uuid AS "purchaseId", NULL::uuid AS "spendingCategoryId") candidate`,
+      "objects",
+    );
+    expect(prospective?.category).toBe(f.clothing.id);
   });
 });

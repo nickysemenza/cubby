@@ -2,27 +2,15 @@ import type { FieldSuggestion } from "@cubby/schemas/ai";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import type { UseQueryOptions } from "@tanstack/react-query";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import {
-  useFormState,
   type FieldValues,
   type Path,
   type PathValue,
   type UseFormReturn,
 } from "react-hook-form";
-import { z } from "zod";
 
 import { FIELD_SUGGEST_DEBOUNCE_MS } from "./field-suggestion";
-
-/** A row field's raw current value, parsed to text — `""` (not `null`) for
- * anything else, so it compares directly against `unsetValues`. */
-const textValueSchema = z.string().catch("");
-
-/** Silent auto-apply is a higher bar than the hint's own review gate
- * (`actionableSuggestion`'s 0.85/0.95 split, `suggestion-review.tsx`) — a
- * row commits itself with no operator glance at all, so it only does that
- * once the decision model is very sure. */
-const AUTO_APPLY_THRESHOLD = 0.95;
 
 /** Placeholder key for a row that is not askable yet (see `opts`); never fetched. */
 const IDLE_QUERY_KEY = ["row-enum-suggestion", "idle"] as const;
@@ -32,9 +20,7 @@ export interface UseRowEnumSuggestionResult {
   isPending: boolean;
   /** The row's current value already equals the suggestion. */
   applied: boolean;
-  /** Writes the suggestion, dirtying and touching the field — for the
-   * `FieldSuggestionHint` "Use suggestion" action once auto-apply declines
-   * (the row was touched, or the answer fell under the threshold). */
+  /** Applies only on an explicit choice. */
   apply: () => void;
 }
 
@@ -44,7 +30,7 @@ export interface UseRowEnumSuggestionResult {
  * future per-row enum a bulk editor grows. Distinct from
  * `useAutoFieldSuggestion` (`FieldSuggestionProvider`'s per-form batch
  * pipeline): a row has no entity-wide provider to share, so this hook owns
- * its own debounce → query → auto-apply loop directly against one
+ * its own debounce → query → review loop directly against one
  * `ai.*.queryOptions` factory.
  */
 export function useRowEnumSuggestion<
@@ -61,7 +47,6 @@ export function useRowEnumSuggestion<
   enabled = true,
   form,
   path,
-  unsetValues,
 }: {
   /** Builds this row's query options from the (debounced) basis — typically
    * `ai.<operation>.queryOptions(basis)`. */
@@ -77,10 +62,6 @@ export function useRowEnumSuggestion<
   enabled?: boolean;
   form: UseFormReturn<TFieldValues>;
   path: Path<TFieldValues>;
-  /** Row values that count as "not yet picked" — auto-apply only ever
-   * overwrites one of these, never a value the operator (or an earlier
-   * suggestion) actually set. */
-  unsetValues: readonly string[];
 }): UseRowEnumSuggestionResult {
   const [debouncedBasis] = useDebouncedValue(basis, {
     wait: FIELD_SUGGEST_DEBOUNCE_MS,
@@ -120,43 +101,12 @@ export function useRowEnumSuggestion<
   });
   const suggestion = settled ? (query.data ?? null) : null;
 
-  const formState = useFormState({ control: form.control, name: path });
-  const fieldState = form.getFieldState(path, formState);
-  // Touched, not dirty: a row appended through `useFieldArray` is born dirty
-  // (its blank default row differs from the record's empty array),
-  // so a dirty gate would block auto-apply on exactly the rows it exists for.
-  // Touched means the operator focused the cell themselves.
-  const isDirty = fieldState.isTouched;
-  const current: unknown = form.getValues(path);
-  const currentText = textValueSchema.parse(current);
-  const isUnset = unsetValues.includes(currentText);
-  const applied = suggestion?.value != null && currentText === suggestion.value;
-
-  useEffect(() => {
-    if (
-      !enabled ||
-      isDirty ||
-      !isUnset ||
-      !suggestion?.value ||
-      suggestion.probability == null ||
-      suggestion.probability < AUTO_APPLY_THRESHOLD ||
-      applied
-    ) {
-      return;
-    }
-    // SAFETY: `path` names a row's enum cell (caller-declared, e.g.
-    // `externalIdPaths.kind`); `suggestion.value` is one of that same enum's
-    // own members, so it is a valid value at that path even though the
-    // generic form type can't express the relationship here.
-    form.setValue(
-      path,
-      suggestion.value as PathValue<TFieldValues, Path<TFieldValues>>,
-    );
-  }, [enabled, isDirty, isUnset, suggestion, applied, form, path]);
+  const applied =
+    suggestion?.value != null && form.getValues(path) === suggestion.value;
 
   const apply = useCallback(() => {
     if (!suggestion?.value) return;
-    // SAFETY: same relationship as the auto-apply effect above.
+    // SAFETY: the caller binds this path to the same enum as the suggestion.
     form.setValue(
       path,
       suggestion.value as PathValue<TFieldValues, Path<TFieldValues>>,

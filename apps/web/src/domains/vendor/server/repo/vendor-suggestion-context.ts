@@ -8,6 +8,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { categoryMappingSql } from "~/domains/product-category/server/repo/category-connections";
+import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -29,23 +30,6 @@ const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
 );
-
-/** `Parent > Child` for a SpendingCategory id, or null when it is not live. */
-function spendingCategoryPath(
-  categories: readonly { id: string; name: string; parentId: string | null }[],
-  id: string,
-): string | null {
-  const byId = new Map(categories.map((category) => [category.id, category]));
-  const names: string[] = [];
-  const seen = new Set<string>();
-  let current = byId.get(id);
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id);
-    names.unshift(current.name);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  return names.length ? names.join(" > ") : null;
-}
 
 /** Authoritative saved evidence deliberately excludes vendor-resolved category summaries. */
 export async function loadVendorSuggestionContext(
@@ -127,17 +111,7 @@ export async function loadVendorSuggestionContext(
     ...row,
     mapping: categoryMappingSchema.nullable().parse(row.mapping),
   }));
-  const categories = await database
-    .select({
-      id: spendingCategory.id,
-      shortcode: spendingCategory.shortcode,
-      name: spendingCategory.name,
-      parentId: spendingCategory.parentId,
-      emoji: spendingCategory.emoji,
-    })
-    .from(spendingCategory)
-    .where(notDeleted(spendingCategory))
-    .orderBy(asc(spendingCategory.shortcode));
+  const categories = await spendingSuggestionOptions(db);
   const truncated = lines.length > 200;
   const evidenceRule =
     "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.";
@@ -156,16 +130,12 @@ export async function loadVendorSuggestionContext(
       }),
     )
     .digest("hex");
-  const { defaultSpendingCategoryId, ...savedVendor } = root;
+  // Both review targets stay in the fingerprint, never in the model input.
+  const basis = { name: root.name, website: root.website, notes: root.notes };
   // Null fields tell the model nothing, so the replacer drops them.
   const subject = JSON.stringify(
     {
-      savedVendor: {
-        ...savedVendor,
-        defaultSpendingCategory: defaultSpendingCategoryId
-          ? spendingCategoryPath(categories, defaultSpendingCategoryId)
-          : null,
-      },
+      savedVendor: basis,
       principalLines: lines
         .slice(0, 200)
         .map(
@@ -206,17 +176,14 @@ export async function loadVendorSuggestionContext(
     groups.set(group.id, group);
   }
   return {
+    publicId: code,
     subject,
+    categories,
     fingerprint,
     lines: lines.slice(0, 200),
     truncated,
     hasSignal: lines.length > 0 || !!root.name,
-    basis: {
-      name: root.name,
-      website: root.website,
-      notes: root.notes,
-      spendingProfile: root.spendingProfile,
-    },
+    basis,
     groups: [...groups.values()].map(({ purchases, ...group }) => ({
       ...group,
       name: `${group.name} · ${group.principalLineCount} lines / ${purchases.size} purchases`,

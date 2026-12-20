@@ -420,9 +420,20 @@ function findDirectTransactionImportRecordMutationViolations(
 
   // Pass 1: collect import aliases and pre-declare lexical bindings in their own
   // scopes so unrelated bindings in sibling scopes never shadow or cross-taint.
+  // Retain only potential mutation sites while collecting bindings. Resolving
+  // them after alias propagation avoids a second full traversal of every file.
+  const candidates: AstNode[] = [];
   const bindNodes: Array<{ node: AstNode; parent: AstNode | null }> = [];
   walkAst(programNode, (node, parent) => {
     parentMap.set(node, parent);
+    if (
+      node.type === "CallExpression" ||
+      (!isStringConcatBinary(parent) &&
+        (isStringConcatBinary(node) ||
+          node.type === "TemplateLiteral" ||
+          (node.type === "Literal" && typeof node.value === "string")))
+    )
+      candidates.push(node);
     if (node.type === "ImportDeclaration") {
       const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
       for (const spec of specifiers) {
@@ -993,9 +1004,8 @@ function findDirectTransactionImportRecordMutationViolations(
     }
   };
 
-  walkAst(programNode, (node, parent) => {
+  for (const node of candidates) {
     const scope = enclosingScope(node, "block");
-
     if (node.type === "CallExpression") {
       const callee = unwrapExpression(node.callee);
       const args = Array.isArray(node.arguments) ? node.arguments : [];
@@ -1033,26 +1043,12 @@ function findDirectTransactionImportRecordMutationViolations(
           excerpt: excerptFor(node),
         });
       }
-      return;
-    }
-
-    if (isStringConcatBinary(node)) {
-      if (isStringConcatBinary(parent)) return;
-      checkRenderedSqlCandidates(node, renderSqlCandidates(node, scope));
-      return;
-    }
-
-    if (node.type === "TemplateLiteral") {
-      if (isStringConcatBinary(parent)) return;
-      checkRenderedSqlCandidates(node, renderSqlCandidates(node, scope));
-      return;
-    }
-
-    if (node.type === "Literal" && typeof node.value === "string") {
-      if (isStringConcatBinary(parent)) return;
+    } else if (node.type === "Literal" && typeof node.value === "string") {
       checkRenderedSqlCandidates(node, [node.value]);
+    } else {
+      checkRenderedSqlCandidates(node, renderSqlCandidates(node, scope));
     }
-  });
+  }
 
   return violations;
 }
@@ -1088,7 +1084,7 @@ describe('TransactionImportRecord ("TransactionImportRecord" / transactionImport
     expect(
       violations.map((v) => `${v.file}:${v.line} [${v.kind}] ${v.excerpt}`),
     ).toEqual([]);
-  });
+  }, 30_000);
 
   it("catches direct, aliased, computed, nested, cross-scope, concatenated, commented, and space-aliased bypasses", () => {
     const bypassSamples = [

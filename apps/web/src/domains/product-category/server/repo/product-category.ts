@@ -734,7 +734,11 @@ export async function listProductCategoryTreeOptions(db: Database) {
     })
     .from(productCategory)
     .where(notDeleted(productCategory))
-    .orderBy(asc(productCategory.sortOrder), asc(productCategory.name));
+    .orderBy(
+      asc(productCategory.sortOrder),
+      asc(productCategory.name),
+      asc(productCategory.shortcode),
+    );
   const paths = await pathsFor(
     db,
     rows.map((row) => row.id),

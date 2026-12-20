@@ -1,6 +1,7 @@
 import type { FieldSuggestion } from "@cubby/schemas/ai";
 import { HIGH_CONFIDENCE_PROBABILITY } from "@cubby/schemas/ai-evaluation";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import {
@@ -205,12 +206,14 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   field,
   disabled = false,
   valueKind = "id",
+  applyPolicy = suggestApplyPolicy,
 }: {
   form: UseFormReturn<TFieldValues>;
   name: Path<TFieldValues>;
   field: string;
   disabled?: boolean;
   valueKind?: "id" | "item";
+  applyPolicy?: typeof suggestApplyPolicy;
 }): UseAutoFieldSuggestionResult {
   const queryClient = useQueryClient();
   const context = useFieldSuggestionContext();
@@ -234,6 +237,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   }, []);
   const suggestion = context?.suggestions[field] ?? null;
   const resolution = context?.resolutionFor(field) ?? null;
+  const autoApplyAllowed =
+    context !== null && applyPolicy(context.entity, field) === "auto";
   const current: unknown = form.getValues(name);
   const applied = suggestion
     ? currentEquals(current, suggestion, valueKind)
@@ -244,9 +249,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
       !context ||
       disabled ||
       context.mode !== "create" ||
-      (entityMetadata(queryClient, context.entity).fields.fields.find(
-        (candidate) => candidate.key === field,
-      )?.control?.suggest?.apply ?? "auto") !== "auto" ||
+      !autoApplyAllowed ||
       suggestion?.financeReview ||
       isDirty ||
       context.isFetching ||
@@ -284,9 +287,9 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     }
     context.markAutoFilled(field, suggestion.value);
   }, [
-    queryClient,
     context,
     disabled,
+    autoApplyAllowed,
     isDirty,
     suggestion,
     applied,
@@ -312,9 +315,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
       !context ||
       disabled ||
       context.mode !== "create" ||
-      (entityMetadata(queryClient, context.entity).fields.fields.find(
-        (candidate) => candidate.key === field,
-      )?.control?.suggest?.apply ?? "auto") !== "auto" ||
+      !autoApplyAllowed ||
       suggestion?.financeReview ||
       isDirty ||
       context.isFetching ||
@@ -333,7 +334,16 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
       );
     }
     context.clearAutoFilled(field);
-  }, [queryClient, context, disabled, isDirty, suggestion, form, name, field]);
+  }, [
+    context,
+    disabled,
+    autoApplyAllowed,
+    isDirty,
+    suggestion,
+    form,
+    name,
+    field,
+  ]);
 
   const apply = useCallback(async () => {
     if (

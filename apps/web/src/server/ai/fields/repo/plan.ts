@@ -1,26 +1,25 @@
-/**
- * Which columns the `fields` scope reads and writes, from the manifest's
- * `control.suggest` declarations (ADR 0029 section 2, ADR 0028 item 1).
- *
- * A field takes part when it is a declared target with a physical column on its
- * entity's table. Only `apply: "auto"` columns are written; `review` and
- * `offer` columns are read, so the scope can show their answers. The money
- * lane's entities (Purchase, Expense, FinancialTransaction) and every declared
- * spending review stay with the money lane: their columns are written by the
- * booking, import and spending-review writers, which only the money lane may
- * move. A prune target proposes the remaining array and always requires a member decision. A field with an inheritance mode column (Task project) stays
- * authored: the assignment channel has no `inherit` kind to record a
- * person's choice to inherit. A NOT NULL column without a default (Location
- * type, Purchase vendor, Expense cost type) stays authored: its creator
- * always supplies it, and only the kernel may write a column it owns. A
- * reference column is repointed only through the kernel during merge/removal.
- */
 import type { AuditFieldChange } from "@cubby/schemas/audit";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   shortcodeEntities,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
+/**
+ * Which columns the `fields` scope reads and writes, from the manifest's
+ * `control.suggest` declarations (ADR 0029 section 2, ADR 0028 item 1).
+ *
+ * A field takes part when it is a declared target with a physical column on its
+ * entity's table. Only `apply: "auto"` columns are written; `review` and
+ * `offer` columns are read, so the scope can show their answers. Spending
+ * questions can produce answers, but only the finance writers may apply them.
+ * A prune target proposes the remaining array and always requires a member decision. A field with an inheritance mode column (Task project) stays
+ * authored: the assignment channel has no `inherit` kind to record a
+ * person's choice to inherit. A NOT NULL column without a default (Location
+ * type, Purchase vendor, Expense cost type) stays authored: its creator
+ * always supplies it, and only the kernel may write a column it owns. A
+ * reference column is repointed only through the kernel during merge/removal.
+ */
+import type { DecisionKind } from "@cubby/schemas/field-provenance";
 import {
   financeReviewContext,
   suggestApplyPolicy,
@@ -78,7 +77,6 @@ const MONEY_LANE_ENTITIES = new Set<string>([
 ]);
 
 function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
-  if (MONEY_LANE_ENTITIES.has(entity)) return null;
   const table = SHORTCODE_TABLE[entity];
   const columns = getTableColumns(table);
   const has = (key: string) => Object.hasOwn(columns, key);
@@ -99,7 +97,8 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
       ([key]) => key === field.key,
     )?.[1];
     if (column?.notNull && !column.hasDefault) return [];
-    if (financeReviewContext(entity, field.key)) return [];
+    const review = financeReviewContext(entity, field.key);
+    if (!review && MONEY_LANE_ENTITIES.has(entity)) return [];
     const resolution: object | null | undefined =
       "resolution" in field ? field.resolution : null;
     if (resolution && "inheritMode" in resolution && resolution.inheritMode)
@@ -127,7 +126,7 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
         // With parents, one accepted prune would rerun every record of the
         // entity and re-ask each sibling's unchanged proposal under a new Ask.
         parents:
-          suggest.mode === "prune"
+          review || suggest.mode === "prune"
             ? []
             : basis.filter((key) => reference(key) !== null),
       },
@@ -202,7 +201,7 @@ export function fieldReviewPlan(
   field: string,
 ): ReturnType<typeof fieldPlan> {
   const owned = fieldPlan(entity, field);
-  if (owned) return owned;
+  if (owned && !financeReviewContext(entity, field)) return owned;
   if (!isShortcodeEntity(entity)) return null;
   const table = SHORTCODE_TABLE[entity];
   if (
@@ -240,4 +239,18 @@ export function fieldReviewPlan(
     },
     field: descriptor,
   };
+}
+
+// Category clears, including legacy held blanks, mean Reset. Other fields
+// can still distinguish an intentionally empty value from inheritance.
+export function assignmentKind(
+  entity: ShortcodeEntity,
+  field: string,
+  kind: DecisionKind,
+): DecisionKind {
+  return kind === "none" &&
+    (financeReviewContext(entity, field) ||
+      (entity === "product" && field === "categoryId"))
+    ? "release"
+    : kind;
 }

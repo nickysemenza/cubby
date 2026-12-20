@@ -36,6 +36,7 @@ import {
   moneyPatchSql,
   type MoneyPatch,
 } from "./money-patches";
+import { refreshPaymentEvidence } from "./spending-predictions";
 
 export const BANK_TRANSACTION_COLUMNS = [
   "accountId",
@@ -360,6 +361,16 @@ export async function updateBankTransactions(
         const diff = computeChanges(beforeAudit, afterAudit, auditFields);
         if (!diff) continue;
 
+        if (
+          diff.merchant ||
+          diff.rawDescription ||
+          diff.sourceCategory ||
+          diff.kind ||
+          diff.status ||
+          diff.postedDate ||
+          diff.transactionDate
+        )
+          await refreshPaymentEvidence(tx, id);
         patches.push({ id, values: { ...patch, updatedAt: now } });
         audits.push({
           entityKind: "financialTransaction",

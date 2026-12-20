@@ -7,6 +7,7 @@ import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 
 type SourceStatus =
   | "deciding"
+  | "context"
   | "skipped"
   | "unconsulted"
   | "blocked"
@@ -22,6 +23,8 @@ function StatusMarker({ status }: { status: SourceStatus }) {
   switch (status) {
     case "deciding":
       return <span className="size-2 rounded-full bg-foreground" />;
+    case "context":
+      return <span className="size-1.5 rounded-full bg-muted-foreground" />;
     case "skipped":
       return (
         <span className="size-2 rounded-full border border-hairline-strong" />

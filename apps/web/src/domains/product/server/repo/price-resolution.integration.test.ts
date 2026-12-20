@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -149,6 +150,7 @@ describe("Product valuation price resolution on canonical reads", () => {
       "expense",
       makeExpenseInput({
         name: "Synthetic quantified clamp purchase",
+        date: "2026-04-12",
         cost: 20,
         productId: product.id,
         productQuantity: 4,
@@ -179,6 +181,25 @@ describe("Product valuation price resolution on canonical reads", () => {
     };
     const override = await read();
     expect(override.price).toBe(8);
+    const explanation = await explainField(context, {
+      entityKind: "product",
+      entityId: product.id,
+      field: "price",
+      surface: "list",
+    });
+    expect(explanation.resolutionEvidence?.steps).toMatchObject([
+      { rowIndex: 0, effect: "used" },
+      { rowIndex: 1, effect: "overridden" },
+    ]);
+    expect(
+      explanation.resolutionEvidence?.contributors?.[0]?.chain.rows,
+    ).toMatchObject([
+      {
+        time: { kind: "date", value: "2026-04-12" },
+        lines: [{ text: "$20 ÷ 4 units" }],
+        trailing: "$5",
+      },
+    ]);
     expect(override.fieldResolutions.price).toEqual({
       mode: "explicit",
       storedValue: 8,

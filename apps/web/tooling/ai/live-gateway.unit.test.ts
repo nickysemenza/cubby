@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { liveReplayBudget } from "./live-replay-budget";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import liveGateway from "./live-gateway";
+import liveGateway, { isEvaluationFundingRefused } from "./live-gateway";
 
 // Failure modes: the agent keeps its pinned model; the swap drops other
 // request or reasoning settings; the web peer (no swap configured) or a
@@ -233,7 +233,167 @@ it("never transmits paid frontier calls under the replay guard", async () => {
     { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
   );
   expect(response.status).toBe(403);
+  expect(await isEvaluationFundingRefused(response)).toBe(true);
   expect(upstream).not.toHaveBeenCalled();
+
+  const mismatched = await liveGateway.fetch(
+    new Request("https://model.test/anthropic/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-cubby-inference-funding": "google_credit",
+        "cf-aig-byok-alias": "subscriber-credit",
+        "cf-aig-no-wholesale": "true",
+      },
+      body: JSON.stringify({ model: "claude-sonnet-5-5" }),
+    }),
+    { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
+  );
+  expect(mismatched.status).toBe(403);
+  expect(await isEvaluationFundingRefused(mismatched)).toBe(true);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["anthropic", "subscriber_credit"],
+  ["google-ai-studio", "google_credit"],
+] as const)(
+  "forwards only matching %s included-credit requests when CREDIT_ONLY_ROUTE is set",
+  async (route, funding) => {
+    vi.stubGlobal("fetch", upstream);
+    upstream.mockResolvedValue(new Response(null, { status: 429 }));
+    const creditEnv = { ...env, CREDIT_ONLY_ROUTE: route, ALLOW_PAID: "1" };
+    const makeRequest = (
+      override: {
+        url?: string;
+        method?: string;
+        headers?: Record<string, string | undefined>;
+      } = {},
+    ) => {
+      const headers = new Headers({
+        "x-cubby-inference-funding": funding,
+        "cf-aig-byok-alias": "subscriber-credit",
+        "cf-aig-no-wholesale": "true",
+        "cf-aig-collect-log-payload": "true",
+      });
+      for (const [name, value] of Object.entries(override.headers ?? {})) {
+        if (value === undefined) headers.delete(name);
+        else headers.set(name, value);
+      }
+      return new Request(
+        override.url ?? `https://gateway.example/${route}/test`,
+        {
+          method: override.method ?? "POST",
+          headers,
+        },
+      );
+    };
+    const otherFunding =
+      funding === "subscriber_credit" ? "google_credit" : "subscriber_credit";
+    const rejected = [
+      await liveGateway.fetch(
+        makeRequest({ url: "https://gateway.example/reset" }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ url: "https://gateway.example/usage" }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(makeRequest(), {
+        ...creditEnv,
+        CREDIT_ONLY_ROUTE: "openai",
+      }),
+      await liveGateway.fetch(makeRequest(), {
+        ...creditEnv,
+        CREDIT_ONLY_ROUTE: "",
+      }),
+      await liveGateway.fetch(
+        makeRequest({ url: `https://gateway.example/${route}` }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(makeRequest({ method: "GET" }), creditEnv),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "x-cubby-inference-funding": "paid" } }),
+        { ...creditEnv, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
+      ),
+      await liveGateway.fetch(
+        makeRequest({
+          url: "https://gateway.example/openai/responses",
+          headers: { "x-cubby-inference-funding": "paid" },
+        }),
+        { ...creditEnv, EVAL_BUDGET_URL: "http://127.0.0.1:9/synthetic" },
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "x-cubby-inference-funding": undefined } }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "x-cubby-inference-funding": otherFunding } }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({
+          headers: { "x-cubby-inference-funding": "subscription" },
+        }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "cf-aig-byok-alias": "paid" } }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "cf-aig-byok-alias": undefined } }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "cf-aig-no-wholesale": "false" } }),
+        creditEnv,
+      ),
+      await liveGateway.fetch(
+        makeRequest({ headers: { "cf-aig-no-wholesale": undefined } }),
+        creditEnv,
+      ),
+    ];
+    for (const response of rejected) {
+      expect(response.status).toBe(403);
+      expect(await isEvaluationFundingRefused(response)).toBe(true);
+    }
+    expect(upstream).not.toHaveBeenCalled();
+
+    const response = await liveGateway.fetch(makeRequest(), creditEnv);
+    expect(response.status).toBe(429);
+    expect(await isEvaluationFundingRefused(response)).toBe(false);
+    expect(
+      await isEvaluationFundingRefused(
+        new Response("forbidden", { status: 403 }),
+      ),
+    ).toBe(false);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const forwardedHeaders = new Headers(upstream.mock.lastCall?.[1]?.headers);
+    expect(forwardedHeaders.get("cf-aig-byok-alias")).toBe("subscriber-credit");
+    expect(forwardedHeaders.get("cf-aig-no-wholesale")).toBe("true");
+    expect(forwardedHeaders.get("cf-aig-collect-log-payload")).toBe("false");
+    expect(forwardedHeaders.get("x-cubby-inference-funding")).toBeNull();
+  },
+);
+
+it("preserves credit headers when ALLOW_PAID is set without EVAL_BUDGET_URL", async () => {
+  vi.stubGlobal("fetch", upstream);
+  upstream.mockResolvedValue(new Response("ok"));
+  await liveGateway.fetch(
+    new Request("https://model.test/openai/responses", {
+      method: "POST",
+      headers: {
+        "x-cubby-inference-funding": "paid",
+        "cf-aig-byok-alias": "subscriber-credit",
+        "cf-aig-no-wholesale": "true",
+      },
+      body: JSON.stringify(responsesBody),
+    }),
+    { ...env, ALLOW_PAID: "1" },
+  );
+  const headers = new Headers(upstream.mock.lastCall?.[1]?.headers);
+  expect(headers.get("cf-aig-byok-alias")).toBe("subscriber-credit");
+  expect(headers.get("cf-aig-no-wholesale")).toBe("true");
 });
 
 // An explicit paid comparison must not reclaim unknown earlier calls or

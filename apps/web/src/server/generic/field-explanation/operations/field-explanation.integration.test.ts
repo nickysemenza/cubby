@@ -22,6 +22,10 @@ import { expense } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {
+  evidenceBlock,
+  type Step,
+} from "~/server/generic/field-explanation/repo/evidence-presentation";
+import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
@@ -142,6 +146,18 @@ describe("derived field explanations against canonical records", () => {
     async ({ profile, contextWins }) => {
       const f = await categoryContextFixture(profile);
       const explanation = await explainExpenseCategory(f.line);
+      expect(explanation.resolutionEvidence?.chain.rows.at(-1)).toMatchObject({
+        title: "Matching expense overrides",
+        state: { kind: "skipped", label: "No eligible matching override" },
+      });
+      const evidence = explanation.resolutionEvidence;
+      const excluded = evidence?.chain.rows.findIndex(
+        (row) =>
+          row.id === (contextWins ? f.category.shortcode : f.vendor.shortcode),
+      );
+      expect(
+        evidence?.steps?.find((step) => step.rowIndex === excluded)?.effect,
+      ).toBe("fallback");
       expect(fieldValueOf(explanation.envelope)).toBe(
         contextWins ? f.contextual.shortcode : f.mapped.shortcode,
       );
@@ -173,6 +189,42 @@ describe("derived field explanations against canonical records", () => {
       ).toEqual({ kind: "skipped", label: "Evaluated · overridden" });
     },
   );
+
+  it("retains the deciding priority and every observation beyond the old display limit", async () => {
+    const observed = Array.from({ length: 51 }, (_, i) => ({
+      label: `Fact ${i}`,
+      entity: null,
+      value: i,
+    }));
+    const steps: Step[] = Array.from({ length: 52 }, (_, i) => ({
+      title: `Source ${i}`,
+      ref: null,
+      assigned: i === 51,
+      value: i === 51 ? "materials" : null,
+      decision: {
+        source: "fixture",
+        reason: i === 51 ? "assigned" : "not_set",
+        effect: i === 51 ? "used" : "fallback",
+        observed: i === 51 ? observed : [],
+      },
+    }));
+    const result = await evidenceBlock(
+      ctx.db,
+      "expense",
+      "costType",
+      steps,
+      51,
+      null,
+    );
+    expect(result.chain.rows).toHaveLength(52);
+    expect(result.chain.rows.at(-1)?.state?.label).toBe("Used");
+    expect(result.steps?.at(-1)).toMatchObject({
+      rowIndex: 51,
+      effect: "used",
+      observed,
+    });
+    expect(result.coverage?.omitted).toBe(0);
+  });
 
   it("refuses a field with no declared explanation as a bad request", async () => {
     const vendor = await createRepoEntity(ctx, "vendor", {
@@ -357,6 +409,11 @@ describe("derived field explanations against canonical records", () => {
       decision: { provenance: { kind: "allocated" } },
     });
     expect(explanation.resolutionEvidence?.outcome).toBe("mixed");
+    for (const block of explanation.resolutionEvidence?.contributors ?? []) {
+      const used = block.steps?.find((step) => step.effect === "used");
+      expect(used?.rowIndex).toBeGreaterThan(0);
+      expect(block.chain.rows[used!.rowIndex]?.state?.kind).toBe("done");
+    }
     expect(
       explanation.resolutionEvidence?.contributors
         ?.map((block) => block.chain.rows[0]?.id)

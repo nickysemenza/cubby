@@ -30,6 +30,7 @@ import {
   updatePurchaseRowWithOrderIdentity,
   type PurchaseOrderIdentitySnapshot,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
+import { assignmentKind } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -68,6 +69,7 @@ import {
   moneyPatchSql,
   type MoneyPatch,
 } from "./money-patches";
+import { enqueueSpendingPredictions } from "./spending-predictions";
 
 type Table<K extends PurchaseEventTable> =
   (typeof purchaseEventTables)[K]["table"];
@@ -230,6 +232,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           action: "create",
           changes: purchaseEventAuditDiff({}, entries),
         });
+        await enqueueSpendingPredictions(tx, "purchase", created);
         saved.push({
           ...created,
           shortcode: parseShortcodeFor("purchase", created.shortcode),
@@ -270,6 +273,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
               : {}),
           },
         });
+        await enqueueSpendingPredictions(tx, "expense", created);
         saved.push({
           ...created,
           shortcode: parseShortcodeFor("expense", created.shortcode),
@@ -307,6 +311,8 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
         .insert(financialTransactionAllocation)
         .values([...rows])
         .returning();
+      for (const row of inserted)
+        await enqueueSpendingPredictions(tx, entity, row);
       // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
       return inserted as Saved<K>[];
     }
@@ -540,6 +546,9 @@ export async function updatePurchaseEventRecordsReturning<
         for (const [field, value] of definedEntries) {
           if (!target.columns.includes(field)) continue;
           const release =
+            (value === null &&
+              target.entity &&
+              assignmentKind(target.entity, field, "none") === "release") ||
             (options.releaseOrderId &&
               entity === "purchase" &&
               field === "orderId" &&
@@ -564,6 +573,8 @@ export async function updatePurchaseEventRecordsReturning<
         const diff = purchaseEventAuditDiff(before, definedEntries);
         if (!diff) continue;
 
+        if ("vendorId" in diff || "purchaseId" in diff)
+          await enqueueSpendingPredictions(tx, entity, beforeRow);
         const values = Object.fromEntries(definedEntries);
         if (hasUpdatedAt && values.updatedAt === undefined)
           values.updatedAt = now;
@@ -613,6 +624,8 @@ export async function updatePurchaseEventRecordsReturning<
           await q.execute(moneyPatchSql(table, group));
         }
       }
+      for (const patch of patches)
+        await enqueueSpendingPredictions(tx, entity, rowById.get(patch.id)!);
       await logAuditEntries(tx, actor, audits);
     }
     return ids.map((id) => rowById.get(id)!);
@@ -829,7 +842,11 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
     const { table, target } = purchaseEventTablesImported[entity];
     const q = repositoryQueries(tx);
     const rows = await q
-      .select({ id: table.id, deletedAt: table.deletedAt })
+      .select({
+        id: table.id,
+        deletedAt: table.deletedAt,
+        ...("purchaseId" in table ? { purchaseId: table.purchaseId } : {}),
+      })
       .from(table)
       .where(where);
     if (rows.length === 0) return;
@@ -838,6 +855,12 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
       .filter((row) => row.deletedAt === null)
       .map((row) => row.id);
     if (newlyRemovedIds.length > 0) {
+      for (const row of rows)
+        if (!row.deletedAt)
+          await enqueueSpendingPredictions(tx, entity, {
+            ...row,
+            removed: true,
+          });
       if (entity === "expense") {
         await deleteByPolicy(tx, {
           entity: "expense",

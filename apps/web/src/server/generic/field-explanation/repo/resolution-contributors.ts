@@ -39,7 +39,6 @@ import {
   isTruncated,
   collectCodes,
   labelsForSteps,
-  chainBlock,
 } from "./evidence-presentation";
 const OWNERSHIP_STEP_TITLES = {
   acquisition: "Acquisition context",
@@ -110,6 +109,17 @@ async function expenseCategorySteps(
             ? "Not applicable to this line"
             : undefined,
       })) ?? []),
+      {
+        title: "Matching expense overrides",
+        ref: evidence?.repeat?.source ?? null,
+        value: evidence?.repeat?.category ?? null,
+        assigned: false,
+        unavailableReason: !evidence?.repeat
+          ? "No eligible matching override"
+          : evidence.repeat.count > 1
+            ? `Conflicting overrides across ${evidence.repeat.count} categories`
+            : "For review only",
+      },
     ],
     fallbackSource: evidence?.fallbackSource ?? null,
   };
@@ -568,8 +578,9 @@ async function allocatedExpenseEvidence(
   const codes = new Set<string>();
   for (const row of rows) collectCodes(row.value, codes);
   const labels = await shortcodeLabels(db, [...codes]);
-  let truncated = rows.length > CONTRIBUTOR_LIMIT;
+  const truncated = rows.length > CONTRIBUTOR_LIMIT;
   for (const row of rows.slice(0, CONTRIBUTOR_LIMIT)) {
+    let detail: Evidence | undefined;
     let chain: Evidence["chain"] = {
       kind: "records",
       presentation: "timeline",
@@ -590,14 +601,15 @@ async function allocatedExpenseEvidence(
           field,
           canonical,
         );
-        chain = await chainBlock(
+        detail = await evidenceBlock(
           db,
           "expense",
           field,
           ladder.steps,
           winnerIndex(ladder.steps, canonical),
+          null,
         );
-        truncated ||= ladder.steps.length > 50;
+        chain = detail.chain;
       }
     }
     if (!row.shortcode) {
@@ -618,6 +630,7 @@ async function allocatedExpenseEvidence(
       });
     }
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: row.name ?? row.purchaseName ?? "Purchase default share",
@@ -665,6 +678,17 @@ async function allocatedExpenseEvidence(
   };
 }
 
+/** Contributor chains prepend a record summary before their first decision. */
+function contributorSteps(detail: Evidence | undefined) {
+  return {
+    steps: detail?.steps?.map((step) => ({
+      ...step,
+      rowIndex: step.rowIndex + 1,
+    })),
+    coverage: detail?.coverage,
+  };
+}
+
 async function productPriceEvidence(
   db: Database,
   shortcode: string,
@@ -674,7 +698,7 @@ async function productPriceEvidence(
   const result = await unwrapDb(db).execute(
     sql`
     ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`)}
-    SELECT e.shortcode,e.name,(e."costMinor"::float8 / 100) AS cost,e."productQuantity",p.shortcode AS "productCode",p.name AS "productName",
+    SELECT e.shortcode,e.name,e.date,(e."costMinor"::float8 / 100) AS cost,e."productQuantity",p.shortcode AS "productCode",p.name AS "productName",
       ka."costWeight"::double precision AS "costWeight",ka."unitWeight"::double precision AS "unitWeight",ka.depth,
       count(*) OVER()::int AS total
     FROM kit_anc ka JOIN "Product" p ON p.id=ka."productId" AND ${notDeleted("p")}
@@ -688,6 +712,7 @@ async function productPriceEvidence(
       z.object({
         shortcode: z.string(),
         name: z.string().nullable(),
+        date: z.string().nullable(),
         cost: z.number(),
         productQuantity: z.number().nullable(),
         productCode: z.string(),
@@ -721,6 +746,9 @@ async function productPriceEvidence(
             entity: "expense",
             id: row.shortcode,
             title: row.name ?? "Acquisition",
+            ...(row.date
+              ? { time: { kind: "date" as const, value: row.date } }
+              : {}),
             trailing: row.productQuantity
               ? formatCurrency(
                   (row.cost * row.costWeight) /
@@ -738,41 +766,43 @@ async function productPriceEvidence(
                 text:
                   row.productQuantity === null
                     ? "Excluded from the unit-price numerator and denominator"
-                    : `Cost ${row.cost} × ${row.costWeight}; units ${Math.abs(row.productQuantity)} × ${row.unitWeight}`,
+                    : row.productQuantity === 0
+                      ? "Cost contributes without additional units."
+                      : row.depth === 0
+                        ? `${formatCurrency(row.cost)} ÷ ${Math.abs(row.productQuantity)} ${Math.abs(row.productQuantity) === 1 ? "unit" : "units"}`
+                        : `${formatCurrency(row.cost)} × ${row.costWeight} · ${Math.abs(row.productQuantity)} units × ${row.unitWeight}`,
               },
             ],
           },
-          {
-            entity: "product",
-            id: row.productCode,
-            title: row.productName,
-            trailing:
-              row.depth === 0
-                ? "Direct acquisition"
-                : `Kit projection: ${row.depth} hops`,
-            lines: [
-              {
-                text: "Blended acquisition cost divided by known units; the Product override wins over this fallback",
-              },
-            ],
-          },
+          ...(row.depth > 0
+            ? [
+                {
+                  entity: "product" as const,
+                  id: row.productCode,
+                  title: row.productName,
+                  trailing: `Kit projection · ${row.depth} ${row.depth === 1 ? "hop" : "hops"}`,
+                },
+              ]
+            : []),
         ],
       },
     }));
+  const detail = await evidenceBlock(
+    db,
+    "product",
+    "price",
+    steps,
+    winnerIndex(steps, resolution),
+    null,
+  );
   return {
     evidence: {
+      ...detail,
       chain: {
-        ...(await chainBlock(
-          db,
-          "product",
-          "price",
-          steps,
-          winnerIndex(steps, resolution),
-        )),
-        footer: `${rows[0]?.total ?? 0} acquisition contributions`,
+        ...detail.chain,
+        footer: `${rows[0]?.total ?? 0} acquisition ${rows[0]?.total === 1 ? "contribution" : "contributions"}`,
       },
       contributors,
-      fallbackSource: null,
       outcome: resolutionOutcome(steps, resolution),
     },
     truncated: rows.length > CONTRIBUTOR_LIMIT,
@@ -879,14 +909,17 @@ async function transactionPolicyEvidence(
       "itemizationExpectation",
       row.resolution,
     );
-    const chain = await chainBlock(
+    const detail = await evidenceBlock(
       db,
       "purchase",
       "itemizationExpectation",
       ladder.steps,
       winnerIndex(ladder.steps, row.resolution),
+      null,
     );
+    const chain = detail.chain;
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: row.name,
@@ -911,15 +944,15 @@ async function transactionPolicyEvidence(
   const fallback = steps.find((step) => !step.self && step.assigned);
   return {
     evidence: {
-      chain: await chainBlock(
+      ...(await evidenceBlock(
         db,
         "financialTransaction",
         "itemizationExpectation",
         steps,
         winnerIndex(steps, resolution),
-      ),
+        fallback?.ref ? { ...fallback.ref, name: null } : null,
+      )),
       contributors,
-      fallbackSource: fallback?.ref ? { ...fallback.ref, name: null } : null,
       // Different Purchase policies are inputs to an ordered aggregate (required,
       // unknown, not_expected), rather than a mixed scalar resolution.
       outcome: "resolved",
@@ -1077,16 +1110,12 @@ async function productOwnersEvidence(
         : { kind: "done", label: "Direct" },
     };
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: entry.locationName,
         rows: [summary, ...chain.rows],
       },
-      steps: detail.steps?.map((step) => ({
-        ...step,
-        rowIndex: step.rowIndex + 1,
-      })),
-      coverage: detail.coverage,
     });
   }
 

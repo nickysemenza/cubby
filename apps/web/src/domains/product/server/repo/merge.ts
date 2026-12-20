@@ -33,6 +33,7 @@ import { sumBy, uniq } from "es-toolkit";
 
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { refreshProductEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
@@ -1441,6 +1442,7 @@ export const mergeProducts = async (
     });
     await tx.update(product).set(held.values).where(eq(product.id, keepId));
     await held.settle(tx, actor, keepId, plan.keeper);
+    await refreshProductEvidence(tx, keepId, plan.carriedFields);
 
     const survivorChanges = productMergeSurvivorChanges(
       plan,

@@ -68,11 +68,12 @@ import {
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { QueryBuilder } from "drizzle-orm/pg-core";
-import { uniq } from "es-toolkit";
+import { isEqual, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { emailProductLinesRows } from "~/domains/email/server/repo/email-purchase-lines";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
+import { refreshProductEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { loadImageAnalysisSummaries } from "~/domains/image/server/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
@@ -124,7 +125,10 @@ import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/domain
 import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { referenceName } from "~/lib/produce-reference";
-import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
+import {
+  enqueueFieldFillAfterCommit,
+  holdFieldsValues,
+} from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -2092,7 +2096,7 @@ export async function updateProduct<TOutput>(
     };
     const updateData: Partial<typeof product.$inferInsert> = {
       ...columnData,
-      brandId: effectiveIdentity.brandId,
+      brandId: resolvedBrandId,
       aliases: resolvedTextCollection("aliases", aliases),
       tags: resolvedTextCollection("tags", tags),
     };
@@ -2239,21 +2243,10 @@ export async function updateProduct<TOutput>(
       const hasScalarChanges = Object.values(fields.values).some(
         (value) => value !== undefined,
       );
-      let updated = hasScalarChanges
+      const updated = hasScalarChanges
         ? await updateLiveAndReturn(tx, product, fields.values, id)
         : beforeProduct;
       await fields.settle(tx, actor, updated, beforeProduct);
-      // The kernel applied the held `fields` columns in this transaction.
-      if (fields.held.length)
-        updated =
-          (
-            await tx
-              .select()
-              .from(product)
-              .where(and(eq(product.id, id), notDeleted(product)))
-              .limit(1)
-          )[0] ?? updated;
-
       if (updated.categoryId !== beforeProduct.categoryId)
         await validateLiveInheritedPolicies(tx, { kind: "product", ids: [id] });
 
@@ -2302,11 +2295,15 @@ export async function updateProduct<TOutput>(
         { ...updated, externalIds: currentExternalIdRows },
         [...productAuditFields],
       );
-      const changes = galleryRequested
-        ? {
-            ...scalarChanges,
-            ...productGalleryIntent(beforeGallery, productImages),
-          }
+      await refreshProductEvidence(tx, id, Object.keys(scalarChanges ?? {}));
+      const gallery = galleryRequested
+        ? productGalleryIntent(beforeGallery, productImages)
+        : null;
+      const galleryChanged =
+        gallery && !isEqual(gallery.imageOrder.from, gallery.imageOrder.to);
+      if (galleryChanged) await enqueueFieldFillAfterCommit(tx, "product", id);
+      const changes = gallery
+        ? { ...scalarChanges, ...gallery }
         : scalarChanges;
 
       if (changes) {

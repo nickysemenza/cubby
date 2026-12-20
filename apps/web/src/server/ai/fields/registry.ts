@@ -1,14 +1,9 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import {
-  spendingCategoryFiltersSchema,
-  spendingCategoryOut,
-} from "@cubby/schemas/entities/spendingCategory";
-import {
   suggestFieldKeys,
   type GeneratedSuggestFieldKey,
 } from "@cubby/schemas/entity-fields";
 import { financialAccountIdentity } from "@cubby/schemas/financial-account-fields";
-import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import {
   TRADE_LABELS,
   type Trade,
@@ -27,7 +22,10 @@ import {
   listProductCategoryTreeOptions,
 } from "~/domains/product-category/server/repo/product-category";
 import { projectNameOptions } from "~/domains/project/server/repo/lookup";
-import { spendingCategoryScaffold } from "~/domains/spending-category/server/repo/spending-category";
+import {
+  spendingSuggestionOptions,
+  type SpendingCategoryCandidate,
+} from "~/domains/spending-category/server/repo/suggestion-options";
 import {
   sellerVendorOptions,
   vendorsNamedIn,
@@ -338,29 +336,11 @@ const renderProductCandidate = (candidate: InternalSearchCandidate): string =>
 
 type ProductCategorySuggestionOption = Awaited<
   ReturnType<typeof listProductCategoryTreeOptions>
->[number] & {
-  aliases?: readonly string[];
-  description?: string | null;
-};
+>[number];
 
 const productCategoryPath = (
   candidate: ProductCategorySuggestionOption,
 ): string => candidate.path.map(({ name }) => name).join(" > ");
-
-/** Give the decision model every lexical handle attached to a category, while keeping the
- * hierarchy visible so a similarly named leaf is never selected in isolation. */
-const renderProductCategoryOption = (
-  candidate: ProductCategorySuggestionOption,
-): string => {
-  const aliases = candidate.aliases?.filter(Boolean).join(", ");
-  return [
-    productCategoryPath(candidate),
-    aliases ? `aliases: ${aliases}` : null,
-    candidate.description ? `description: ${candidate.description}` : null,
-  ]
-    .filter((part): part is string => part != null)
-    .join(" — ");
-};
 
 const jsonStringArraySchema = z.array(z.string());
 
@@ -380,50 +360,16 @@ function pruneCandidates(raw: RawBasis, arrayKey: string): readonly string[] {
   return parseJsonStringArray(raw[arrayKey] ?? null) ?? [];
 }
 
-const spendingRosterRow = spendingCategoryOut.pick({
-  id: true,
-  name: true,
-  parentId: true,
-  groupOnly: true,
-});
-type SpendingCategoryCandidate = z.infer<typeof spendingRosterRow> & {
-  path: string;
-};
-
-async function spendingCategoryRoster(
+const spendingCategoryRoster = async (
   db: Database,
-): Promise<SpendingCategoryCandidate[]> {
-  const rows: z.infer<typeof spendingRosterRow>[] = [];
-  for (let pageIndex = 0; ; pageIndex++) {
-    const page = await spendingCategoryScaffold.read(db, {
-      filters: spendingCategoryFiltersSchema.parse({}),
-      sorts: [{ orderBy: "name", direction: "asc" }],
-      pagination: { pageIndex, pageSize: MAX_PAGE_SIZE },
-      projection: ["id", "name", "parentId", "groupOnly"],
-    });
-    rows.push(...spendingRosterRow.array().parse(page.data));
-    if (!page.hasNextPage || page.data.length === 0) break;
-  }
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  return rows
-    .filter((row) => !row.groupOnly)
-    .map((row) => {
-      const names = [row.name];
-      const seen = new Set([row.id]);
-      let parentId = row.parentId;
-      while (parentId !== null && !seen.has(parentId)) {
-        seen.add(parentId);
-        const parent = byId.get(parentId);
-        if (!parent) break;
-        names.unshift(parent.name);
-        parentId = parent.parentId;
-      }
-      return { ...row, path: names.join(" > ") };
-    });
-}
+  options?: readonly SpendingCategoryCandidate[],
+) =>
+  (options ?? (await spendingSuggestionOptions(db))).filter(
+    (row) => !row.groupOnly,
+  );
 
 const spendingCategoryRuntime = {
-  roster: spendingCategoryRoster,
+  roster: (db: Database) => spendingCategoryRoster(db),
   idOf: (c: SpendingCategoryCandidate) => c.id,
   labelOf: (c: SpendingCategoryCandidate) => c.name,
   detailOf: (c: SpendingCategoryCandidate) => c.path,
@@ -482,8 +428,9 @@ const FIELD_SUGGEST_OVERRIDES = {
       ),
     idOf: (c) => c.id,
     labelOf: (c) => c.name,
-    detailOf: (c) => productCategoryPath(c),
-    renderLine: renderProductCategoryOption,
+    detailOf: productCategoryPath,
+    // Aliases and descriptions rank candidates locally. Send every path once.
+    renderLine: productCategoryPath,
     parentIdOf: (c) => c.ancestorIds.at(-1) ?? null,
   } satisfies ReferenceSuggestSpec<ProductCategorySuggestionOption>,
   "product.ingredientId": {
@@ -669,6 +616,7 @@ export const FIELD_SUGGEST_REGISTRY = {
 export function fieldSuggestSpecFor(
   entity: string,
   field: string,
+  categories?: readonly SpendingCategoryCandidate[],
 ): FieldSuggestSpec | undefined {
   if (
     field === "emoji" &&
@@ -683,5 +631,14 @@ export function fieldSuggestSpecFor(
   // registry, while TypeScript retains only its full literal union.
   const spec =
     FIELD_SUGGEST_REGISTRY[key as keyof typeof FIELD_SUGGEST_REGISTRY];
+  if (
+    categories &&
+    spec.kind === "reference" &&
+    spec.roster === spendingCategoryRuntime.roster
+  )
+    return {
+      ...spec,
+      roster: (db: Database) => spendingCategoryRoster(db, categories),
+    };
   return spec;
 }

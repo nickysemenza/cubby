@@ -4,19 +4,22 @@
  * rows, grew statements with the page, or a unique violation aborted the page
  * instead of replaying it per Product.
  */
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray } from "drizzle-orm";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { withCfEnv } from "~/server/cf-env";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { auditLog, product } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
 import { writeBackfillPage } from "./converge-product-identity";
 import {
   applyBackfillPage,
+  enqueueFieldFillsAfterCommit,
   loadBackfillGuards,
   resolveExplicitBrands,
   type AgreedStructuredIdentity,
@@ -243,5 +246,87 @@ describe("structured identity backfill page", () => {
     expect(guards.current.get(kettle.id)?.name).toBe("Synthetic Kettle");
     expect([...guards.liveBrands]).toEqual([maker.id]);
     expect(guards.brandPeers.size).toBe(0);
+  });
+
+  it("never queues field_fill without a committed transaction", async () => {
+    const lamp = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Rollback Lamp",
+    });
+    const messages: Array<{
+      version?: number;
+      kind: string;
+      entity?: string;
+      recordId?: string;
+    }> = [];
+    const queueEnv = fromPartial<Env>({
+      BACKGROUND_QUEUE: {
+        sendBatch: async (
+          batch: Iterable<{
+            body: {
+              version?: number;
+              kind: string;
+              entity?: string;
+              recordId?: string;
+            };
+          }>,
+        ) => {
+          for (const { body } of batch) messages.push(body);
+        },
+      },
+    });
+    const identities = new Map([[lamp.id, agreed({ model: "RL-1" })]]);
+
+    await withCfEnv(queueEnv, async () => {
+      // Raw transaction has no withTransaction commit boundary: must reject without publishing.
+      await expect(
+        getDb(ctx.db).transaction(async (rawTx) => {
+          await enqueueFieldFillsAfterCommit(rawTx, [lamp.id]);
+        }),
+      ).rejects.toThrow(
+        "After-commit work requires a transaction opened with withTransaction",
+      );
+      expect(messages).toEqual([]);
+
+      // Rolled-back outer transaction must drop queued field_fill jobs.
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await applyBackfillPage(
+            tx,
+            ctx.actor,
+            [pageRow(lamp)],
+            identities,
+            50,
+          );
+          expect(messages).toEqual([]);
+          throw new Error("Synthetic backfill rollback");
+        }),
+      ).rejects.toThrow("Synthetic backfill rollback");
+      expect(messages).toEqual([]);
+
+      // Committed backfill publishes field_fill once after commit.
+      await applyBackfillPage(
+        ctx.db,
+        ctx.actor,
+        [pageRow(lamp)],
+        identities,
+        50,
+      );
+    });
+
+    const [row] = await getDb(ctx.db)
+      .select({ model: product.model })
+      .from(product)
+      .where(eq(product.id, lamp.id));
+    expect(row?.model).toBe("RL-1");
+    expect(messages.filter((message) => message.kind === "field_fill")).toEqual(
+      [
+        {
+          version: 4,
+          kind: "field_fill",
+          entity: "product",
+          recordId: lamp.id,
+        },
+      ],
+    );
   });
 });

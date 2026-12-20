@@ -78,6 +78,22 @@ interface SuggestedSpendingCategory {
   emoji?: string | null;
 }
 
+function isReclassifiableExpense(row: ListRowOf<"expense">) {
+  return (
+    fieldValueOf(row.fields.lineKind) === "principal" &&
+    row.fields.spendingCategoryId.current.controls.kind === "editable"
+  );
+}
+
+function canResetExpense(row: ListRowOf<"expense">) {
+  const { controls, assignment } = row.fields.spendingCategoryId.current;
+  return (
+    controls.kind === "editable" &&
+    assignment?.kind === "value" &&
+    controls.reset.kind === "available"
+  );
+}
+
 function ExpensesSliceTab({
   items,
   totalCount,
@@ -109,88 +125,113 @@ function ExpensesSliceTab({
       onRetry={onRetry}
       loadingLabel="Loading linked expenses…"
       items={items}
-      render={(rows) => (
-        <Stack gap="sm">
-          {rows.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Description className="text-xs">
-                {totalCount != null && totalCount > rows.length
-                  ? `Showing the latest ${rows.length} of ${totalCount} matching expenses. Open Ledger to review all ${totalCount}.`
-                  : `${rows.length} matching ${rows.length === 1 ? "expense" : "expenses"}`}
-              </Description>
-              <Button
-                type="button"
-                size="xs"
-                variant={reclassifyOpen ? "secondary" : "outline"}
-                onClick={() => onReclassifyOpenChange(!reclassifyOpen)}
-              >
-                {reclassifyOpen
-                  ? "Hide reclassify"
-                  : `Reclassify ${rows.length} shown`}
-              </Button>
-            </div>
-          )}
-          {reclassifyOpen && rows.length > 0 && (
-            <div className="rounded-md border border-border bg-muted/20 p-3">
-              <ExpenseItemDetailReview
-                canReset
-                expenseIds={rows.map((row) => row.id)}
-                suggestedCategory={suggestedExpenseCategory}
-              />
-            </div>
-          )}
-          <StaticTable
-            rows={rows}
-            rowKey={(row) => row.id}
-            emptyMessage="No expenses match this category slice."
-            columns={[
-              {
-                id: "date",
-                header: "Date",
-                cell: (row) =>
-                  row.date ? <DateDisplay start={row.date} /> : "—",
-              },
-              {
-                id: "expense",
-                header: "Expense",
-                cell: (row) => (
-                  <EntityRefLink entity="expense" id={row.id} name={row.name} />
-                ),
-              },
-              {
-                id: "spendingCategory",
-                header: "Spending category",
-                cell: (row) => {
-                  const spcId = fieldValueOf(row.fields.spendingCategoryId);
-                  if (!spcId) {
-                    return (
-                      <Badge variant="destructive" size="xs">
-                        Unclassified
-                      </Badge>
-                    );
-                  }
-                  const spc = workspace.spendingById.get(spcId);
-                  return (
-                    <EntityRefLink
-                      entity="spendingCategory"
-                      id={spcId}
-                      name={spc?.name}
+      render={(rows) => {
+        const eligibleRows = rows.filter(isReclassifiableExpense);
+        const skippedCount = rows.length - eligibleRows.length;
+        const canReset = eligibleRows.some(canResetExpense);
+        return (
+          <Stack gap="sm">
+            {rows.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Description className="text-xs">
+                  {totalCount != null && totalCount > rows.length
+                    ? `Showing the latest ${rows.length} of ${totalCount} matching expenses. Open Ledger to review all ${totalCount}.`
+                    : `${rows.length} matching ${rows.length === 1 ? "expense" : "expenses"}`}
+                </Description>
+                {(eligibleRows.length > 0 || reclassifyOpen) && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={reclassifyOpen ? "secondary" : "outline"}
+                    onClick={() => onReclassifyOpenChange(!reclassifyOpen)}
+                  >
+                    {reclassifyOpen
+                      ? "Hide reclassify"
+                      : `Reclassify ${eligibleRows.length} shown`}
+                  </Button>
+                )}
+              </div>
+            )}
+            {reclassifyOpen && rows.length > 0 && (
+              <div className="rounded-md border border-border bg-muted/20 p-3">
+                {eligibleRows.length > 0 ? (
+                  <Stack gap="xs">
+                    {skippedCount > 0 && (
+                      <Description className="text-xs">
+                        {`Skipping ${skippedCount} non-principal or read-only ${skippedCount === 1 ? "line" : "lines"}.`}
+                      </Description>
+                    )}
+                    <ExpenseItemDetailReview
+                      canReset={canReset}
+                      expenseIds={eligibleRows.map((row) => row.id)}
+                      suggestedCategory={suggestedExpenseCategory}
                     />
-                  );
+                  </Stack>
+                ) : (
+                  <Description className="text-xs">
+                    None of the shown lines are principal expenses that can be
+                    reclassified here.
+                  </Description>
+                )}
+              </div>
+            )}
+            <StaticTable
+              rows={rows}
+              rowKey={(row) => row.id}
+              emptyMessage="No expenses match this category slice."
+              columns={[
+                {
+                  id: "date",
+                  header: "Date",
+                  cell: (row) =>
+                    row.date ? <DateDisplay start={row.date} /> : "—",
                 },
-              },
-              {
-                id: "cost",
-                header: "Amount",
-                headClassName: "text-right",
-                cellClassName: "text-right font-mono tabular-nums",
-                cell: (row) =>
-                  row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
-              },
-            ]}
-          />
-        </Stack>
-      )}
+                {
+                  id: "expense",
+                  header: "Expense",
+                  cell: (row) => (
+                    <EntityRefLink
+                      entity="expense"
+                      id={row.id}
+                      name={row.name}
+                    />
+                  ),
+                },
+                {
+                  id: "spendingCategory",
+                  header: "Spending category",
+                  cell: (row) => {
+                    const spcId = fieldValueOf(row.fields.spendingCategoryId);
+                    if (!spcId) {
+                      return (
+                        <Badge variant="destructive" size="xs">
+                          Unclassified
+                        </Badge>
+                      );
+                    }
+                    const spc = workspace.spendingById.get(spcId);
+                    return (
+                      <EntityRefLink
+                        entity="spendingCategory"
+                        id={spcId}
+                        name={spc?.name}
+                      />
+                    );
+                  },
+                },
+                {
+                  id: "cost",
+                  header: "Amount",
+                  headClassName: "text-right",
+                  cellClassName: "text-right font-mono tabular-nums",
+                  cell: (row) =>
+                    row.cost != null ? <CurrencyValue value={row.cost} /> : "—",
+                },
+              ]}
+            />
+          </Stack>
+        );
+      }}
     />
   );
 }

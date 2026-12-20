@@ -233,6 +233,7 @@ const { definition, readSchemas } = defineEntityModel({
         control: entitySelect({
           suggest: {
             basis: ["name", "vendor", "productId", "notes", "lineKind"],
+            apply: "review",
             financeReview: { context: "finance" },
           },
         }),

@@ -1,20 +1,11 @@
-/**
- * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
- * run from a queue message instead of a kernel `fields` scope.
- *
- * It reads the record, its assignment and veto `Decision`s, its precedents
- * and the values each field held before, asks the field question for every
- * open or Cubby-held field ADR 0028's rules may still change, and stores the
- * result as an `Answer` keyed `entity:id`. A `write` verdict updates the
- * column directly, re-checked under a row lock, with an `AuditLog` row whose
- * provenance names that Answer, so Why this value (`field-origin.ts`) reads
- * it exactly as it read a kernel apply.
- */
 import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
+import {
+  financeReviewContext,
+  undecidedFieldValue,
+} from "@cubby/schemas/field-suggestion-policy";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -27,6 +18,20 @@ import {
   prepareShipmentRowsWriteGuard,
   shipmentPatchTouchesIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { findErrorCause } from "~/lib/error-diagnostics";
+/**
+ * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
+ * run from a queue message instead of a kernel `fields` scope.
+ *
+ * It reads the record, its assignment and veto `Decision`s, its precedents
+ * and the values each field held before, asks the field question for every
+ * open or Cubby-held field ADR 0028's rules may still change, and stores the
+ * result as an `Answer` keyed `entity:id`. A `write` verdict updates the
+ * column directly, re-checked under a row lock, with an `AuditLog` row whose
+ * provenance names that Answer, so Why this value (`field-origin.ts`) reads
+ * it exactly as it read a kernel apply.
+ */
+import { findFundingWait } from "~/server/ai/budget";
 import {
   prepareFieldQuestions,
   produceFieldAnswer,
@@ -40,6 +45,7 @@ import {
   type DecisionKind,
   type FieldAuditProvenance,
 } from "~/server/ai/fields/repo/provenance-keys";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
@@ -73,13 +79,12 @@ import { answer } from "~/server/db/tables/field-provenance";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
-import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
-import {
-  embedTexts,
-  queryEmbeddingSpec,
-  semanticEmbeddingsConfigured,
-} from "~/server/generic/embedding/service/semantic/embeddings";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
+import { createLogger } from "~/server/observability/log";
+import {
+  enqueueBackgroundJob,
+  type BackgroundJobMessage,
+} from "~/server/worker/background-jobs";
 
 import {
   locationDescriptionInput,
@@ -90,22 +95,25 @@ import type { FieldAskInput } from "./field-question";
 import {
   fieldAnswer,
   fieldAnswerHash,
-  fieldResearchHash,
+  readFieldAnswer,
+  fieldPredictionHash,
+  fieldQuestionInput,
+  independentCategory,
+  fieldPredictionModels,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
+  assignmentKind,
   fieldsPlanOf,
   type EntityFieldsPlan,
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
 import {
-  correctedSql,
-  PRECEDENT_LIMIT,
-  personHeldAtSql,
-  type Precedent,
-} from "./repo/precedents";
+  isProductSavedContext,
+  savedSuggestionContext,
+} from "./repo/saved-context";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 8;
@@ -124,6 +132,7 @@ export type FieldFillJobInput = {
 /** Test seam: a synthetic producer answers in place of the decision model. */
 export type FieldFillPorts = {
   produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
+  enqueue?: typeof enqueueBackgroundJob;
 };
 
 export type FieldFillOutcome = {
@@ -157,6 +166,7 @@ type FieldDecisions = {
 /** The record's assignment and veto decisions in force, newest per slot. */
 async function readFieldDecisions(
   db: Database,
+  entity: EntityFieldsPlan["entity"],
   subject: string,
 ): Promise<FieldDecisions> {
   const result = await repositoryQueries(db).execute<
@@ -171,7 +181,8 @@ async function readFieldDecisions(
   for (const raw of result.rows) {
     const row = decisionRow.parse(raw);
     if (!row.field) continue;
-    if (row.channel === "assignment") assignments.set(row.field, row.kind);
+    if (row.channel === "assignment")
+      assignments.set(row.field, assignmentKind(entity, row.field, row.kind));
     else if (row.channel === "veto" && row.kind === "veto")
       vetoes.set(row.field, [
         ...(vetoes.get(row.field) ?? []),
@@ -222,69 +233,6 @@ async function readReplaced(
   return replaced;
 }
 
-const candidateRow = z.object({ id: z.string(), corrected: z.boolean() });
-
-/**
- * A field's precedents: records sharing one of its parent values whose value
- * a person set, corrections first, then newest person-held first.
- */
-async function readPrecedents(
-  db: Database,
-  plan: EntityFieldsPlan,
-  field: FieldPlan,
-  row: FieldsRow,
-): Promise<Precedent[]> {
-  const parents = field.parents.filter((key) => !blank(row[key]));
-  if (!parents.length) return [];
-  const table = plan.table;
-  const columns = getTableColumns(table);
-  const column = (key: string) => {
-    const found = columns[key];
-    if (!found) throw new Error(`${plan.tableName} has no column ${key}`);
-    return sql`${table}.${sql.identifier(found.name)}`;
-  };
-  const sameParent = sql.join(
-    parents.map((key) => sql`${column(key)} = ${row[key]}`),
-    sql` OR `,
-  );
-  const heldAt = personHeldAtSql(plan.entity, field.key, sql`${table.id}`);
-  const corrected = correctedSql(plan.entity, field.key, sql`${table.id}`);
-  const candidates = z.array(candidateRow).parse(
-    (
-      await repositoryQueries(db).execute<Record<string, unknown>>(sql`
-        SELECT ${table.id}::text AS id, ${corrected} AS corrected
-        FROM ${table}
-        WHERE ${table.id} <> ${String(row.id)}::uuid AND (${sameParent})
-          ${plan.hasDeletedAt ? sql`AND ${column("deletedAt")} IS NULL` : sql``}
-          AND ${column(field.key)} IS NOT NULL AND ${heldAt} IS NOT NULL
-        ORDER BY ${corrected} DESC, ${heldAt} DESC, ${table.id}
-        LIMIT ${PRECEDENT_LIMIT}`)
-    ).rows,
-  );
-  if (!candidates.length) return [];
-  const shown = await repositoryQueries(db)
-    .select()
-    .from(table)
-    .where(
-      sql`${table.id} = ANY(${uuidArrayParam(candidates.map((entry) => entry.id))})`,
-    );
-  const byId = new Map(
-    shown.map((entry: FieldsRow) => [String(entry.id), entry]),
-  );
-  return candidates.flatMap(({ id, corrected: wasCorrected }) => {
-    const precedent = byId.get(id);
-    if (!precedent || blank(precedent[field.key])) return [];
-    const label = plan.label ? precedent[plan.label] : null;
-    return [
-      {
-        label: typeof label === "string" ? label : null,
-        value: fieldJson(precedent[field.key]),
-        corrected: wasCorrected,
-      },
-    ];
-  });
-}
-
 /** A record's live row, or null when it is absent or deleted. */
 async function readLiveRow(
   db: Database,
@@ -300,27 +248,33 @@ async function readLiveRow(
   return row && !(plan.hasDeletedAt && row.deletedAt) ? row : null;
 }
 
-/** A query vector for field preparation, or null when search is unavailable. */
-async function readQueryEmbedding(
-  db: Database,
-  text: string,
-): Promise<number[] | null> {
-  if (!semanticEmbeddingsConfigured()) return null;
-  const input = queryEmbeddingSpec.input.parse({ text, interactive: false });
-  const [vector] = await embedTexts([formatQueryEmbeddingText(input.text)], {
-    db,
-    operation: "queryEmbedding",
-    interactive: false,
-  });
-  return vector ?? null;
-}
-
 async function storedAnswer(db: Database, inputHash: string) {
   const [row] = await repositoryQueries(db)
     .select({ output: answer.output })
     .from(answer)
     .where(eq(answer.inputHash, inputHash));
   return row?.output;
+}
+
+const log = createLogger("field-fill");
+
+/** A funding window may outlast ordinary queue retries. Preserve the
+ * question and let the delivery retry if scheduling itself fails. */
+async function deferPrediction(
+  wait: NonNullable<ReturnType<typeof findFundingWait>>,
+  job: Extract<
+    BackgroundJobMessage,
+    { kind: "field_fill" | "record_analysis" }
+  >,
+  enqueue = enqueueBackgroundJob,
+) {
+  const queued = await enqueue(job, {
+    delaySeconds: Math.max(
+      1,
+      Math.ceil((wait.until.getTime() - Date.now()) / 1000),
+    ),
+  });
+  if (!queued) throw wait;
 }
 
 /** The field question's Answer: the stored one for this input, or a new one. */
@@ -334,76 +288,94 @@ async function fieldQuestionAnswer(
   | { kind: "skipped"; reason: string }
 > {
   const feature = FIELD_SUGGESTION_FEATURE;
-  const inputHash = await fieldAnswerHash(
-    feature.feature,
-    feature.promptVersion,
-    input.entity === "product" ? { ...input, basisVersion: 1 } : input,
-  );
-  const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
-  if (stored.success)
-    return { kind: "answered", inputHash, output: stored.data };
-  // A Member session's research over this basis answers before the model.
-  const researchHash = await fieldResearchHash(input);
-  const researched = fieldAnswer.safeParse(
-    await storedAnswer(db, researchHash),
-  );
-  if (researched.success)
-    return {
-      kind: "answered",
-      inputHash: researchHash,
-      output: researched.data,
-    };
-  if (ports.produce) {
-    const output = fieldAnswer.parse(await ports.produce(input));
-    await repositoryQueries(db)
+  const inputHash = await fieldPredictionHash(db, input);
+  const stored = await readFieldAnswer(db, input, inputHash);
+  if (stored) return stored;
+  for (const includedModel of fieldPredictionModels) {
+    const question = { ...input, includedModel };
+    const produced = await runProduce(async () => {
+      if (ports.produce)
+        return {
+          output: await ports.produce(question),
+          model: includedModel,
+          tier: feature.tier,
+        };
+      const [prepared] = await prepareFieldQuestions(db, [question]);
+      if (!prepared || prepared.incomplete || !prepared.questions.length)
+        return null;
+      return produceFieldAnswer(
+        db,
+        { ...question, questions: prepared.questions },
+        runId,
+      );
+    });
+    if (produced.status === "failed") {
+      const wait = findFundingWait(produced.error);
+      if (wait) {
+        if (includedModel !== fieldPredictionModels.at(-1)) continue;
+        await deferPrediction(
+          wait,
+          {
+            version: 4,
+            kind: "field_fill",
+            entity: input.entity,
+            recordId: input.recordId,
+            fields: [input.field],
+            ...(runId ? { runId } : {}),
+          },
+          ports.enqueue,
+        );
+        return {
+          kind: "skipped",
+          reason: "Queued until included prediction capacity returns",
+        };
+      }
+      const configuration = findErrorCause(
+        produced.error,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError &&
+          cause.kind === "configuration",
+      );
+      if (configuration) {
+        log.error("prediction_provider_configuration", {
+          entity: input.entity,
+          field: input.field,
+          status: configuration.status,
+          model: includedModel,
+        });
+        return { kind: "skipped", reason: configuration.message };
+      }
+      throw produced.error;
+    }
+    if (!produced.value)
+      return { kind: "skipped", reason: "The field question is not ready" };
+    const output = fieldAnswer.parse(produced.value.output);
+    const [saved] = await repositoryQueries(db)
       .insert(answer)
       .values({
         inputHash,
         feature: feature.feature,
         producer: "model",
         promptVersion: feature.promptVersion,
-        output: { ...output, basisHash: researchHash },
+        output,
+        model: produced.value.model ?? null,
+        tier: produced.value.tier ?? null,
+        costMicros: produced.costMicros,
         runId,
         field: input.field,
         recordKey: recordScopeKey(input.entity, input.recordId),
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ inputHash: answer.inputHash });
+    // A concurrent job can win the insert. Apply only the value its receipt names.
+    if (!saved) {
+      const winner = await readFieldAnswer(db, input, inputHash);
+      if (winner) return winner;
+      throw new Error("The concurrent field answer disappeared");
+    }
     return { kind: "answered", inputHash, output };
   }
-  const [prepared] = await prepareFieldQuestions(db, [input], {
-    readQueryEmbedding: (_input, text) => readQueryEmbedding(db, text),
-  });
-  if (!prepared || prepared.incomplete || !prepared.questions.length)
-    return { kind: "skipped", reason: "The field question is not ready" };
-  const produced = await runProduce(() =>
-    produceFieldAnswer(db, { ...input, questions: prepared.questions }, runId),
-  );
-  if (produced.status === "failed")
-    return {
-      kind: "skipped",
-      reason:
-        produced.error instanceof Error
-          ? produced.error.message
-          : "Cubby could not answer this field",
-    };
-  const output = fieldAnswer.parse(produced.value.output);
-  await repositoryQueries(db)
-    .insert(answer)
-    .values({
-      inputHash,
-      feature: feature.feature,
-      producer: "model",
-      promptVersion: feature.promptVersion,
-      output: { ...output, basisHash: researchHash },
-      model: produced.value.model ?? null,
-      tier: produced.value.tier ?? null,
-      costMicros: produced.costMicros,
-      runId,
-      field: input.field,
-      recordKey: recordScopeKey(input.entity, input.recordId),
-    })
-    .onConflictDoNothing();
-  return { kind: "answered", inputHash, output };
+  throw new Error("A field question requires a model");
 }
 
 /** Each referenced id that still names a live record of its entity. */
@@ -455,7 +427,12 @@ async function writeFieldValue(
         kind: "skipped",
         reason: "The value changed since Cubby read it",
       };
-    if (heldByPerson(await readFieldDecisions(tx, subject), field.key))
+    if (
+      heldByPerson(
+        await readFieldDecisions(tx, plan.entity, subject),
+        field.key,
+      )
+    )
       return { kind: "skipped", reason: "A person holds this value" };
     if (
       plan.entity === "product" &&
@@ -575,11 +552,9 @@ async function writeFieldValue(
 }
 
 /**
- * Ask and apply one record's field questions. A field is asked when no person
- * holds it, it has a usable basis, and it is open, ruled out, or a value Cubby
- * may still revise; `offer` fields only answer in the picker, so they are not
- * asked here, and a fill field another record decides by inheritance is
- * answered but never written.
+ * Ask and apply one record's field questions. Offers stay in the picker.
+ * Inherited fields and independent answers under overrides never write
+ * through to the direct column.
  */
 export async function runFieldFillJob(
   db: Database,
@@ -594,16 +569,26 @@ export async function runFieldFillJob(
   if (!row) return [];
   const subject = recordScopeKey(plan.entity, recordId);
   const [decisions, inheritedByRecord, replaced] = await Promise.all([
-    readFieldDecisions(db, subject),
+    readFieldDecisions(db, plan.entity, subject),
     loadInheritedFields(db, plan, [recordId]),
     readReplaced(db, plan, recordId),
   ]);
   const inherited = inheritedByRecord.get(recordId) ?? new Set<string>();
   const wanted = input.fields ? new Set(input.fields) : null;
   const outcomes: FieldFillOutcome[] = [];
-  for (const field of plan.fields) {
-    if (wanted && !wanted.has(field.key)) continue;
-    if (field.mode !== "fill" || field.apply === "offer") continue;
+  const targets = plan.fields.filter(
+    (field) =>
+      (!wanted || wanted.has(field.key)) &&
+      field.mode === "fill" &&
+      field.apply !== "offer",
+  );
+  const context = await savedSuggestionContext(
+    db,
+    plan.entity,
+    String(row.shortcode),
+    targets.map((field) => field.key),
+  );
+  for (const field of targets) {
     const current = fieldJson(row[field.key]);
     const currentUndecided = undecidedFieldValue(
       plan.entity,
@@ -612,26 +597,32 @@ export async function runFieldFillJob(
     );
     const vetoed = decisions.vetoes.get(field.key) ?? [];
     const ruledOut = !currentUndecided && vetoed.includes(valueKey(current));
+    const independent = independentCategory(plan.entity, field.key);
+    const held =
+      heldByPerson(decisions, field.key) || (independent && !currentUndecided);
     if (
-      heldByPerson(decisions, field.key) ||
-      !(currentUndecided || !field.fillOnly || ruledOut) ||
-      !field.basis.some((key) => !blank(row[key]))
+      !independent &&
+      (held || (field.fillOnly && !currentUndecided && !ruledOut))
     )
       continue;
-    const askInput: FieldAskInput = {
-      entity: plan.entity,
-      field: field.key,
+    if (
+      !field.basis.some((key) => !blank(row[key])) &&
+      !(context && financeReviewContext(plan.entity, field.key)) &&
+      !(
+        isProductSavedContext(context) &&
+        field.key === "categoryId" &&
+        context.basis.classificationEvidence !== null
+      )
+    )
+      continue;
+    const askInput = await fieldQuestionInput(
+      db,
+      plan,
+      field,
       recordId,
-      row: Object.fromEntries(
-        [...new Set([...field.basis, field.key])].map((key) => [
-          key,
-          fieldJson(row[key]),
-        ]),
-      ),
-      precedents: field.parents.length
-        ? await readPrecedents(db, plan, field, row)
-        : [],
-    };
+      row,
+      context,
+    );
     const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
     if (answered.kind === "skipped") {
       outcomes.push({
@@ -639,6 +630,15 @@ export async function runFieldFillJob(
         inputHash: null,
         result: "skipped",
         reason: answered.reason,
+      });
+      continue;
+    }
+    if (held) {
+      outcomes.push({
+        field: field.key,
+        inputHash: answered.inputHash,
+        result: "kept",
+        reason: "A person holds this value",
       });
       continue;
     }
@@ -817,6 +817,7 @@ export async function runRecordAnalysisJob(
         ...aiRunOwner(null),
         db,
         operation: feature.feature,
+        funding: "included",
         entity: { entityKind: input.entity, entityId: recordId },
         applicationCache: false,
         onAnswered: (answered) => {
@@ -825,7 +826,17 @@ export async function runRecordAnalysisJob(
       },
     ),
   );
-  if (produced.status === "failed") throw produced.error;
+  if (produced.status === "failed") {
+    const wait = findFundingWait(produced.error);
+    if (!wait) throw produced.error;
+    await deferPrediction(wait, {
+      version: 4,
+      kind: "record_analysis",
+      entity: input.entity,
+      recordId,
+    });
+    return { inputHash, produced: false };
+  }
   await repositoryQueries(db)
     .insert(answer)
     .values({

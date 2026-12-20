@@ -266,6 +266,10 @@ export async function investigateFixture(
   const creditFunding = credit ? creditFundingFor(route) : undefined;
   if (credit && !creditFunding)
     throw new Error(`Replay requires an included credit route for ${route}`);
+  if (credit && process.env.CUBBY_BROWSER_REPLAY_CREDIT !== "1")
+    throw new Error(
+      "Replay requires the selected provider’s included credit route",
+    );
   checkReplayScope(scope);
   const replay = credit ? undefined : await startSubscriptionReplay(scope);
   const gatewayTurns: { status: number; funding: string }[] = [];
@@ -306,13 +310,38 @@ export async function investigateFixture(
         fetch: async (request) => {
           const path = new URL(request.url).pathname;
           if (!replay) {
-            const { sendCreditReplay } = await import("./credit-replay");
-            return sendCreditReplay(
-              request,
-              route,
-              gatewayTurns,
-              scope.maxTurns,
-            );
+            const [
+              { CF_ACCOUNT_ID, testAiGatewayEnvironment },
+              { localSecret },
+              { default: gateway, isEvaluationFundingRefused },
+            ] = await Promise.all([
+              import("~/server/ai/gateway-metadata"),
+              import("tooling/local-providers/local-secret"),
+              import("./live-gateway"),
+            ]);
+            const token = localSecret(["AI_GATEWAY_API_KEY"]);
+            if (!token) throw new Error("Missing local gateway credential");
+            // Reserve synchronously after imports so concurrent calls share the limit.
+            if (gatewayTurns.length >= scope.maxTurns || !creditFunding)
+              throw new Error(
+                "Replay requires the selected provider’s included credit route",
+              );
+            const turn = { status: 0, funding: creditFunding };
+            gatewayTurns.push(turn);
+            const response = await gateway.fetch(request, {
+              ACCOUNT_ID: CF_ACCOUNT_ID,
+              GATEWAY_TOKEN: token,
+              GATEWAY_ENVIRONMENT: testAiGatewayEnvironment(process.env.CI),
+              CREDIT_ONLY_ROUTE: route,
+            });
+            if (await isEvaluationFundingRefused(response)) {
+              gatewayTurns.splice(gatewayTurns.indexOf(turn), 1);
+              throw new Error(
+                "Replay requires the selected provider’s included credit route",
+              );
+            }
+            turn.status = response.status;
+            return response;
           }
           if (
             path !== "/openai/responses" ||

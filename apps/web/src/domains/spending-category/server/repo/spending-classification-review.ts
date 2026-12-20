@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { entitySchema } from "@cubby/schemas/entity-core";
 import {
   parseShortcodeFor,
   type ExpenseId,
@@ -7,6 +8,7 @@ import {
   spendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import { impliedProductFeature } from "@cubby/schemas/product";
+import { purchaseSpendingCategoryOrigin } from "@cubby/schemas/purchase-fields";
 import {
   spendingClassificationReviewApplyInput,
   spendingClassificationReviewInput,
@@ -55,6 +57,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  expense,
   product,
   productCategory,
   entityExternalId,
@@ -69,10 +72,25 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { assertClassificationPolicies } from "./classification-field-policy";
 import { lockLiveSpendingCategories } from "./spending-category";
 
 const digest = (serialized: string) =>
   createHash("sha256").update(serialized).digest("hex");
+
+type ExpenseReview = Extract<
+  SpendingClassificationReviewInput,
+  { action: "expenses" | "expenseAssignments" }
+>;
+
+function assignmentsFor(request: ExpenseReview) {
+  return request.action === "expenses"
+    ? request.expenseIds.map((expenseId) => ({
+        expenseId,
+        spendingCategoryId: request.spendingCategoryId,
+      }))
+    : request.assignments;
+}
 
 async function draftFor(
   db: Database,
@@ -263,24 +281,71 @@ async function draftFor(
     const categoryRedirects = loserIds.map((id) => ({ id, keepId }));
     return { categoryRedirects };
   }
+  if (
+    request.action === "expenses" ||
+    request.action === "expenseAssignments"
+  ) {
+    const assignments = assignmentsFor(request);
+    const ids = await resolveAllOrThrow(
+      db,
+      "expense",
+      assignments.map((row) => row.expenseId),
+    );
+    const rows = await unwrapDb(db)
+      .select({ id: expense.id, lineKind: expense.lineKind })
+      .from(expense)
+      .where(
+        and(
+          sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
+          notDeleted(expense),
+        ),
+      );
+    const lineKinds = new Map(rows.map((row) => [row.id, row.lineKind]));
+    for (const [index, { spendingCategoryId }] of assignments.entries()) {
+      const id = ids[index]!;
+      const lineKind = lineKinds.get(id);
+      if (!lineKind) return constraintViolation("Expense is no longer live.");
+      assertClassificationPolicies("expense", {
+        lineKind,
+        spendingCategoryId,
+      });
+    }
+    const codes = [
+      ...new Set(
+        assignments.flatMap((row) =>
+          row.spendingCategoryId ? [row.spendingCategoryId] : [],
+        ),
+      ),
+    ];
+    const categoryIds = await resolveAllOrThrow(db, "spendingCategory", codes);
+    for (const id of categoryIds)
+      await assertAssignableSpendingCategory(db, id);
+    const categories = new Map(
+      codes.map((code, index) => [code, categoryIds[index]!]),
+    );
+    return {
+      expenses: assignments.map(({ spendingCategoryId }, index) => ({
+        id: ids[index]!,
+        spendingCategoryId: spendingCategoryId
+          ? categories.get(spendingCategoryId)!
+          : null,
+      })),
+    };
+  }
   const spendingCategoryId = request.spendingCategoryId
     ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)
     : null;
   await assertAssignableSpendingCategory(db, spendingCategoryId);
-  if (request.action === "purchase") {
-    const id = await resolveOrThrow(db, "purchase", request.purchaseId);
-    const [row] = await unwrapDb(db).execute(
-      sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
-      "objects",
+  const id = await resolveOrThrow(db, "purchase", request.purchaseId);
+  const [row] = await unwrapDb(db).execute(
+    sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
+    "objects",
+  );
+  if (row?.origin !== "manual" && row?.origin !== "legacy")
+    return constraintViolation(
+      "The purchase default comes from its source. Edit the expense instead.",
     );
-    if (row?.origin !== "manual" && row?.origin !== "legacy")
-      return constraintViolation(
-        "The purchase default comes from its source. Edit the expense instead.",
-      );
-    return { purchase: { id, spendingCategoryId } };
-  }
-  const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
-  return { expenses: ids.map((id) => ({ id, spendingCategoryId })) };
+  return { purchases: [{ id, spendingCategoryId }] };
 }
 
 function allocationSnapshot(rows: ExpenseJointAllocationRow[]) {
@@ -365,9 +430,9 @@ async function affectedExpenseIds(
 ): Promise<ExpenseId[]> {
   const ids = (rows: readonly { id: string }[] = []) =>
     rows.map((row) => row.id);
-  if (draft.purchase) {
+  if (draft.purchases?.length) {
     const result = await unwrapDb(db).execute<{ id: ExpenseId }>(
-      sql`SELECT e.id FROM "Expense" e WHERE e."purchaseId"=${draft.purchase.id}::uuid AND ${notDeleted("e")} ORDER BY e.id`,
+      sql`SELECT e.id FROM "Expense" e WHERE e."purchaseId" = ANY(${uuidArrayParam(ids(draft.purchases))}) AND ${notDeleted("e")} ORDER BY e.id`,
     );
     if (!result.rows.length)
       return constraintViolation(
@@ -515,8 +580,37 @@ async function recordImpact(
   return { records, recordCounts };
 }
 
-// A single inverse is exact only for a common stored assignment. Never
-// restore an inherited value by turning it into an explicit override.
+// A legacy undo is bound to the exact audited transition as well as the
+// current allocation preview. A fresh preview always means a manual edit.
+async function legacyUndoFingerprint(
+  db: Database,
+  request: Extract<SpendingClassificationReviewInput, { action: "purchase" }>,
+  fingerprint: string,
+) {
+  const [row] = await unwrapDb(db).execute(
+    sql`
+    SELECT l.id FROM "Purchase" p
+    JOIN LATERAL (
+      SELECT a.id,a.changes FROM "AuditLog" a
+      WHERE a."entityKind"=${entitySchema.enum.purchase} AND a."entityId"=p.id
+        AND (a.changes ? 'spendingCategoryId' OR a.changes ? 'spendingCategoryOrigin')
+      ORDER BY a."createdAt" DESC,a.id DESC LIMIT 1
+    ) l ON true
+    LEFT JOIN "SpendingCategory" c ON c.id::text=l.changes #>> '{spendingCategoryId,from}'
+    WHERE p.shortcode=${request.purchaseId} AND p."spendingCategoryOrigin"=${purchaseSpendingCategoryOrigin.enum.manual}
+      AND l.changes #>> '{spendingCategoryOrigin,from}'=${purchaseSpendingCategoryOrigin.enum.legacy}
+      AND l.changes #>> '{spendingCategoryOrigin,to}'=${purchaseSpendingCategoryOrigin.enum.manual}
+      AND l.changes ? 'spendingCategoryId'
+      AND (l.changes #>> '{spendingCategoryId,to}') IS NOT DISTINCT FROM p."spendingCategoryId"::text
+      AND c.shortcode IS NOT DISTINCT FROM ${request.spendingCategoryId}::text
+      AND (c.id IS NOT NULL OR l.changes #> '{spendingCategoryId,from}'='null'::jsonb)
+  `,
+    "objects",
+  );
+  return row ? digest(JSON.stringify([fingerprint, "legacy", row.id])) : null;
+}
+
+// Restore only stored assignments. An inherited value must stay dynamic.
 async function classificationInverse(
   db: Database,
   request: SpendingClassificationReviewInput,
@@ -529,7 +623,7 @@ async function classificationInverse(
       "objects",
     );
     if (
-      previous?.origin !== "manual" ||
+      (previous?.origin !== "manual" && previous?.origin !== "legacy") ||
       (previous.id !== null && !previous.shortcode)
     )
       return null;
@@ -538,7 +632,7 @@ async function classificationInverse(
       .parse(previous.shortcode);
     return spendingCategoryId === request.spendingCategoryId
       ? null
-      : { ...request, spendingCategoryId };
+      : { ...request, spendingCategoryId, previousOrigin: previous.origin };
   }
   if (request.action === "vendor" || request.action === "productCategory") {
     // A hierarchy move can change more than the mapping. Only offer undo
@@ -567,26 +661,43 @@ async function classificationInverse(
       ? previous.data
       : null;
   }
-  if (request.action !== "expenses") return null;
-  const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
-  const result = await unwrapDb(db).execute(
+  if (request.action !== "expenses" && request.action !== "expenseAssignments")
+    return null;
+  const assignments = assignmentsFor(request);
+  const ids = await resolveAllOrThrow(
+    db,
+    "expense",
+    assignments.map((row) => row.expenseId),
+  );
+  const rows = await unwrapDb(db).execute(
     sql`
-    SELECT DISTINCT e."spendingCategoryId" AS id,c.shortcode FROM "Expense" e
+    SELECT e.shortcode AS expense,e."spendingCategoryId" AS id,c.shortcode FROM "Expense" e
     LEFT JOIN "SpendingCategory" c ON c.id=e."spendingCategoryId" AND ${notDeleted("c")}
-    WHERE e.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")}`,
+    WHERE e.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")} ORDER BY e.shortcode`,
     "objects",
   );
-  const old = result[0];
   if (
-    result.length !== 1 ||
-    !old ||
-    (old.id !== null && old.shortcode === null)
+    rows.length !== assignments.length ||
+    rows.some((row) => row.id !== null && row.shortcode === null)
   )
     return null;
-  const previous = spendingCategoryShortcode.nullable().parse(old.shortcode);
-  return previous === request.spendingCategoryId
-    ? null
-    : { ...request, spendingCategoryId: previous };
+  const next = new Map(
+    assignments.map((row) => [row.expenseId, row.spendingCategoryId]),
+  );
+  const previous = rows.map((row) => ({
+    expenseId: expenseShortcode.parse(row.expense),
+    spendingCategoryId: spendingCategoryShortcode
+      .nullable()
+      .parse(row.shortcode),
+  }));
+  if (
+    previous.every((row) => row.spendingCategoryId === next.get(row.expenseId))
+  )
+    return null;
+  return spendingClassificationReviewInput.parse({
+    action: "expenseAssignments",
+    assignments: previous,
+  });
 }
 
 const scopedFactsRow = z.object({
@@ -827,12 +938,12 @@ export async function applyReviewedSpendingClassificationPolicy(
       data: { keepId: request.keepId, mergeIds: request.mergeIds },
     });
   } else {
-    for (const id of request.expenseIds)
+    for (const { expenseId: id, spendingCategoryId } of assignmentsFor(request))
       await executeEntity(ctx, {
         action: "update",
         entity: "expense",
         id,
-        data: { spendingCategoryId: request.spendingCategoryId },
+        data: { spendingCategoryId },
       });
   }
 }
@@ -855,14 +966,23 @@ export async function applySpendingClassificationReview(
       await lockLiveSpendingCategories(db, mergedCategories);
     const impact = await buildPreview(db, input.request);
     const inverse = await classificationInverse(db, input.request);
-    if (impact.fingerprint !== input.fingerprint)
+    const restoreLegacy =
+      input.request.action === "purchase" &&
+      impact.fingerprint !== input.fingerprint &&
+      (await legacyUndoFingerprint(db, input.request, impact.fingerprint)) ===
+        input.fingerprint;
+    if (impact.fingerprint !== input.fingerprint && !restoreLegacy)
       constraintViolation(
         "Spending classification or history changed after preview; review a fresh preview before applying.",
       );
     const context = { ...ctx, db };
     const request = input.request;
-    await withReviewedSpendingClassification(db, () =>
-      applyReviewedSpendingClassificationPolicy(context, request),
+    await withReviewedSpendingClassification(
+      db,
+      () => applyReviewedSpendingClassificationPolicy(context, request),
+      restoreLegacy && request.action === "purchase"
+        ? request.purchaseId
+        : undefined,
     );
     // A new Vendor, mapping, or Expense category can put a Product where
     // its effective spending category forbids one.
@@ -903,20 +1023,42 @@ export async function applySpendingClassificationReview(
       });
     else
       await validateProductPolicy(db, {
-        expenseIds: await resolveAllOrThrow(db, "expense", request.expenseIds),
+        expenseIds: await resolveAllOrThrow(
+          db,
+          "expense",
+          assignmentsFor(request).map((row) => row.expenseId),
+        ),
       });
-    const undo = inverse
-      ? {
-          request: inverse,
-          fingerprint: (await reviewBasis(db, inverse, false)).fingerprint,
-        }
-      : undefined;
+    let undo: SpendingClassificationReviewApplyInput | undefined;
+    if (inverse) {
+      const restore =
+        inverse.action === "purchase"
+          ? {
+              action: inverse.action,
+              purchaseId: inverse.purchaseId,
+              spendingCategoryId: inverse.spendingCategoryId,
+            }
+          : inverse;
+      const { fingerprint } = await reviewBasis(db, restore, false);
+      if (
+        restore.action === "purchase" &&
+        "previousOrigin" in inverse &&
+        inverse.previousOrigin === "legacy"
+      ) {
+        const receipt = await legacyUndoFingerprint(db, restore, fingerprint);
+        if (!receipt)
+          return constraintViolation(
+            "Could not verify the purchase history required for undo.",
+          );
+        undo = { request: restore, fingerprint: receipt };
+      } else undo = { request: restore, fingerprint };
+    }
     return {
       applied: true as const,
       undo,
       updatedRecords:
-        request.action === "expenses"
-          ? request.expenseIds.length
+        request.action === "expenses" || request.action === "expenseAssignments"
+          ? assignmentsFor(request).length
           : request.action === "products"
             ? request.productIds.length
             : request.action === "spendingCategoryMerge"

@@ -11,6 +11,7 @@ import {
   type PlotSourceId,
 } from "@cubby/schemas/plot";
 
+import { readUnmatchedSpending } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { archiveMember } from "~/domains/health/server/repo/archive";
 import { householdLocalDate } from "~/lib/household-date";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
@@ -386,7 +387,19 @@ export async function executePlotQuery(
   }
 
   const today = householdLocalDate();
+  let unmatchedSpending: PlotQueryOutput["unmatchedSpending"];
+  if (
+    input.includeUnmatchedSpending &&
+    input.series.some((s) => s.metric === "expense.spending_net" && !s.filters)
+  ) {
+    unmatchedSpending = await readUnmatchedSpending(
+      context.db,
+      trimmed.dateFrom,
+      effectiveDateTo,
+    );
+  }
   return {
+    ...(unmatchedSpending && { unmatchedSpending }),
     dateFrom: trimmed.dateFrom,
     dateTo: effectiveDateTo,
     granularity: input.granularity,

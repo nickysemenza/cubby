@@ -148,12 +148,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
     const row = await insertWithShortcode(tx, entity, held.values, generator);
     if (!row.id) throw new Error("Synthetic seed has no identity");
     await held.settle(tx, systemActor(), row.id);
-    return {
-      ...row,
-      ...Object.fromEntries(
-        Object.entries(values).filter(([key]) => held.held.includes(key)),
-      ),
-    };
+    return row;
   });
 }
 

@@ -9,11 +9,12 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 
-import { useRedundantOverrideBulkAction } from "./field-resolution";
+import { useRedundantOverrideBulkActions } from "./field-resolution";
 
-it.each([true, false])(
-  "loads a current preview before bulk reset (matching=%s)",
-  async (matches) => {
+it.each(["different", "conflict", "cancel", "apply"])(
+  "checks the entire category reset before writing (%s)",
+  async (scenario) => {
+    const matches = scenario !== "different";
     const harness = createEditorBrowserTestHarness();
     const value = testShortcode("spendingCategory", "synthetic-bulk-project");
     const envelope: ReadableFieldEnvelope = {
@@ -38,20 +39,43 @@ it.each([true, false])(
       id: testShortcode("expense", "synthetic-bulk-expense"),
       fields: { spendingCategoryId: envelope },
     };
+    const ids = [
+      record.id,
+      testShortcode("expense", "synthetic-second-expense"),
+    ];
+    const request = {
+      action: "expenses",
+      expenseIds: ids,
+      spendingCategoryId: null,
+    };
+    const impact = {
+      request,
+      fingerprint: "a".repeat(64),
+      policyRevision: "synthetic",
+      expenseCount: 2,
+      changedExpenseCount: scenario === "conflict" ? 1 : 0,
+      unpricedExpenseCount: 0,
+      beforeUncategorizedExpenseCount: 0,
+      afterUncategorizedExpenseCount: 0,
+      categoryDeltas: [],
+    };
     const dispatch = vi.fn<Parameters<typeof overrideOperationDispatch>[0]>(
-      async () => ({
-        ok: true,
-        data: {
-          action: "update",
-          entity: "expense",
-          item: { id: record.id },
-          appliedFields: ["spendingCategoryId"],
-          sideEffects: {},
-        },
-      }),
+      async (operation) => {
+        if (operation === "spendingClassification.preview")
+          return { ok: true, data: impact };
+        if (operation === "spendingClassification.apply")
+          return {
+            ok: true,
+            data: { applied: true, updatedRecords: 2, impact },
+          };
+        throw new Error(operation);
+      },
     );
+    const confirm = vi.fn(async () => scenario === "apply");
     const restoreDispatch = overrideOperationDispatch(dispatch);
-    const row = fromPartial<CubbyRow<typeof record>>({ original: record });
+    const rows = ids.map((id) =>
+      fromPartial<CubbyRow<typeof record>>({ original: { ...record, id } }),
+    );
     const preview = fromPartial<FieldExplanationOutput>({
       envelope: {
         ...envelope,
@@ -91,24 +115,34 @@ it.each([true, false])(
       .mockResolvedValue(preview);
     try {
       const { result } = renderHook(
-        () => useRedundantOverrideBulkAction<typeof record>("expense"),
+        () =>
+          useRedundantOverrideBulkActions<typeof record>("expense", confirm),
         { wrapper: harness.wrapper },
       );
-      const action = result.current;
-      if (!action) throw new Error("Missing inherited-values action");
-      expect(action.availability?.([row])).toEqual({ status: "available" });
-      expect(fetch).not.toHaveBeenCalled();
-      expect(await action.onExecute([row])).toEqual({ success: matches });
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(dispatch).toHaveBeenCalledTimes(matches ? 1 : 0);
-      const accepted = expect.objectContaining({
-        action: "update",
-        id: record.id,
-        data: { spendingCategoryId: null },
-      });
-      expect(dispatch.mock.calls.map((call) => call[1])).toEqual(
-        matches ? [accepted] : [],
+      const action = result.current.find(
+        (item) => item.id === "use-inherited-categories",
       );
+      if (!action) throw new Error("Missing inherited-values action");
+      expect(action.availability?.(rows)).toEqual({ status: "available" });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await action.onExecute(rows)).toEqual({
+        success: scenario === "apply",
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenCalledTimes(
+        scenario === "apply" || scenario === "cancel" ? 1 : 0,
+      );
+      expect(dispatch.mock.calls.map(([op, input]) => [op, input])).toEqual([
+        ...(matches ? [["spendingClassification.preview", { request }]] : []),
+        ...(scenario === "apply"
+          ? [
+              [
+                "spendingClassification.apply",
+                { request, fingerprint: impact.fingerprint },
+              ],
+            ]
+          : []),
+      ]);
     } finally {
       fetch.mockRestore();
       restoreDispatch();

@@ -1,6 +1,7 @@
 import type { FieldSuggestion } from "@cubby/schemas/ai";
 import { fieldGuessInput } from "@cubby/schemas/field-authority";
 import type { FieldGuess } from "@cubby/schemas/field-authority";
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
@@ -61,9 +62,13 @@ export function useFieldGuess(
   // Only a saved record's shortcode has a stored guess; drafts and fixtures
   // without one read nothing.
   const candidate =
-    // Product reviews belong in the field explanation. A generic picker edit
-    // cannot bind acceptance to the variant that produced the suggestion.
-    hydrated && source && source.entity !== "product" && id && field
+    // A generic picker edit cannot check a product variant or linked finance evidence.
+    hydrated &&
+    source &&
+    source.entity !== "product" &&
+    id &&
+    field &&
+    !financeReviewContext(source.entity, field)
       ? { entity: source.entity, id, field }
       : null;
   const input =

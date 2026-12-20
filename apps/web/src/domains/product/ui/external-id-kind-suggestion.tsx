@@ -6,9 +6,6 @@ import { FieldSuggestionHint } from "~/entity/suggestions/field-suggestion-hint"
 import { useRowEnumSuggestion } from "~/entity/suggestions/use-row-enum-suggestion";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 
-/** A blank select — `ProductExternalIdsField`'s `emptyValue` — means "no kind
- * picked yet", so this fires on a freshly-added row, not just an edited one. */
-const UNSET_KIND_VALUES = [""];
 /** A source/identifier shorter than this carries no shape signal —
  * `externalIdKindSuggestionInput.identifier` itself requires 2. */
 const MIN_IDENTIFIER_LENGTH = 2;
@@ -70,7 +67,6 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
     enabled,
     form,
     path: kindPath,
-    unsetValues: UNSET_KIND_VALUES,
   });
 
   return (

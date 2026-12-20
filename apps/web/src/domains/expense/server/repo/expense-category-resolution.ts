@@ -114,7 +114,10 @@ export type ExpenseSpendingCategoryResolutionDraft = {
     spendingProfile?: VendorSpendingProfile;
     defaultSpendingCategoryId?: SpendingCategoryId | null;
   }[];
-  purchase?: { id: PurchaseId; spendingCategoryId: SpendingCategoryId | null };
+  purchases?: readonly {
+    id: PurchaseId;
+    spendingCategoryId: SpendingCategoryId | null;
+  }[];
   expenses?: readonly {
     id: ExpenseId;
     spendingCategoryId: SpendingCategoryId | null;
@@ -200,6 +203,69 @@ const storedExpenseSpendingCategorySql = (
     draft,
   );
 
+// Fold punctuation between words while retaining numeric distinctions
+// such as 1.5 vs 15, 1/2 vs 1-2 and the dimensions in 2 x 4.
+const matchDescription = (text: SQL) =>
+  sql`trim(regexp_replace(lower(${text}), '(?<![0-9])[[:punct:]]|[[:punct:]](?![0-9])|[[:space:]]+', ' ', 'g'))`;
+
+/** A read-only projection of exact correction reuse. Group overrides before
+ * joining targets, so a common item never builds a pair per prior purchase.
+ * Two distinct source IDs per category suffice to exclude the target itself.
+ * A product identity always takes precedence over a potentially ambiguous name.
+ * A booking label can identify a payee instead of an item. Returns and offsets
+ * need the original item, never another credit with the same description. */
+export function expenseCategoryRepeatsSql(
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+  subject?: SQL,
+): SQL {
+  const direct = storedExpenseSpendingCategorySql("line", draft);
+  // Only the inspected line needs a match. Other lines without an
+  // override cannot contribute, so skip them before normalizing names.
+  const scope = subject
+    ? sql`JOIN "Expense" subject ON subject.id=${subject}
+    AND (line.id=${subject} OR ${direct} IS NOT NULL)
+    JOIN "Purchase" origin ON origin.id=subject."purchaseId"
+    AND (line."productId"=subject."productId" OR
+      (subject."productId" IS NULL AND line."productId" IS NULL AND p."vendorId"=origin."vendorId"))`
+    : sql``;
+  const normalized = (value: SQL) =>
+    sql`regexp_replace(${matchDescription(value)}, '[[:space:]]+', ' ', 'g')`;
+  return sql`WITH items AS (
+    SELECT line.id, line.shortcode, line."productId", p."vendorId",
+      CASE WHEN line."productId" IS NULL THEN ${normalized(sql`line.name`)} END AS description,
+      CASE WHEN line."productId" IS NULL THEN ${normalized(sql`v.name`)} END AS vendor,
+      ${direct} AS category
+    FROM "Expense" line
+    JOIN "Purchase" p ON p.id=line."purchaseId" AND ${notDeleted("p")}
+    JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
+    ${scope}
+    LEFT JOIN "Product" product ON product.id=line."productId" AND ${notDeleted("product")}
+    WHERE ${notDeleted("line")} AND line."lineKind"=${principalLine}
+      AND (product.id IS NOT NULL OR (line."productId" IS NULL
+        AND line."bookingTransactionCode" IS NULL AND line."offsetsExpenseId" IS NULL
+        AND line."costMinor" > 0))
+  ), keyed AS (
+    SELECT id,shortcode,category,CASE
+      WHEN "productId" IS NOT NULL THEN "productId"::text
+      WHEN regexp_replace(replace(' ' || description || ' ', ' ' || vendor || ' ', ' '),
+        '\\m(purchase|payment|order|transaction|charge|debit|credit|refund|transfer|sale|pos|card|online|pending|store|misc|other|unknown|item|total|merchandise|visa|mastercard|paypal|ach|check|deposit|withdrawal|recurring|service|fee|bill|goods|general|retail|shopping|invoice|authorization)\\M', ' ', 'g')
+        ~ '[[:alpha:]]{3}'
+      THEN "vendorId"::text || ':' || description END AS key
+    FROM items
+  ), examples AS (
+    SELECT k.key,c.id AS category,min(k.shortcode) AS first,max(k.shortcode) AS last
+    FROM keyed k JOIN ${spendingCategoryCatalogSql(draft)} c ON c.id=k.category AND ${notDeleted("c")}
+    WHERE k.key IS NOT NULL GROUP BY k.key,c.id
+  )
+  SELECT target.id AS "expenseId", count(*) AS "categoryCount",
+    CASE WHEN count(*)=1 THEN min(ex.category::text)::uuid END AS "spendingCategoryId",
+    CASE WHEN count(*)=1 THEN min(CASE WHEN ex.first=target.shortcode THEN ex.last ELSE ex.first END) END AS "sourceCode"
+  FROM keyed target JOIN examples ex ON target.key=ex.key
+    AND (ex.first<>target.shortcode OR ex.last<>target.shortcode)
+  ${subject ? sql`WHERE target.id=${subject}` : sql``}
+  GROUP BY target.id`;
+}
+
 /**
  * Joins a Purchase's own category as an input: live, merge-redirected, and
  * never a statement-sourced category.
@@ -209,15 +275,11 @@ const purchaseCategoryInputSql = (
   category: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL => {
-  const stored = redirectedCategory(
-    column(purchase, "spendingCategoryId"),
+  const value = redirectedCategory(
+    projectedValue(purchase, "spendingCategoryId", draft?.purchases),
     draft,
   );
   const eligible = sql`${column(purchase, "spendingCategoryOrigin")} <> ${sourceOrigin}`;
-  const proposed = draft?.purchase;
-  const value = proposed
-    ? sql`CASE WHEN ${column(purchase, "id")}=${proposed.id}::uuid THEN ${proposed.spendingCategoryId}::uuid ELSE ${stored} END`
-    : stored;
   return sql`${column(category, "id")}=${value} AND ${eligible} AND ${column(category, "deletedAt")} IS NULL`;
 };
 
@@ -421,6 +483,13 @@ const categoryEvidenceKind = z.enum([
 ]);
 
 const categoryEvidenceSchema = z.object({
+  repeat: z
+    .object({
+      source: fieldResolutionSchema.shape.sourceEntity,
+      category: z.string().nullable(),
+      count: z.number(),
+    })
+    .nullable(),
   steps: z.array(
     z.object({
       kind: categoryEvidenceKind,
@@ -445,6 +514,14 @@ export async function loadExpenseSpendingCategoryEvidence(
     SELECT (${expenseSpendingCategoryChoiceSql("e", undefined, true)}
       SELECT jsonb_build_object(
         'fallbackSource',${expenseCategorySourceSql()},
+        'repeat',(SELECT jsonb_build_object(
+          'source',CASE WHEN example.id IS NOT NULL THEN jsonb_build_object(
+            'entityKind',${sqlEnumConstant(fieldResolutionSourceSchema.shape.entityKind, fieldResolutionSourceSchema.shape.entityKind.enum.expense)},
+            'entityId',example.shortcode,${"name"}::text,example.name) END,
+          'category',matched.shortcode,'count',r."categoryCount")
+          FROM (${expenseCategoryRepeatsSql(undefined, sql`e.id`)}) r
+          LEFT JOIN "Expense" example ON example.shortcode=r."sourceCode"
+          LEFT JOIN "SpendingCategory" matched ON matched.id=r."spendingCategoryId"),
         'steps',(SELECT COALESCE(jsonb_agg(jsonb_build_object(
           ${"kind"}::text,step.kind,'ref',jsonb_build_object('entityKind',step.entity,'entityId',step.code,${"name"}::text,step.name),
           'value',step.value,${"assigned"}::text,step.assigned,'applicable',step.applicable

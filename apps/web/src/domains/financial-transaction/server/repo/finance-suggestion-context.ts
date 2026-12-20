@@ -14,12 +14,14 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  type ExpenseSpendingCategoryResolutionDraft,
   expenseSpendingCategoryResolutionSql,
   parseExpenseCategoryResolution,
   spendingClassificationRevision,
 } from "~/domains/expense/server/repo/expense-category-resolution";
 import { loadExpenseSpendingAllocations } from "~/domains/expense/server/repo/expense-spending-allocation";
 import { withReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
+import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db";
@@ -92,10 +94,9 @@ function savedFinanceBasis(
   lines: z.infer<typeof rowsSchema>,
 ) {
   const basis = Object.fromEntries(
-    Object.entries(root).map(([key, value]) => [
-      key,
-      value === null ? null : String(value),
-    ]),
+    Object.entries(root)
+      .filter(([key]) => key !== "spendingCategoryId")
+      .map(([key, value]) => [key, value === null ? null : String(value)]),
   );
   if (entity === "purchase")
     basis.vendorId = z
@@ -135,7 +136,7 @@ const evidenceIds = {
     "spendingCategoryId",
     "classification",
   ],
-  allocation: [],
+  allocation: ["transaction"],
   categoryAllocation: ["spendingCategoryId", "spendingCategoryShortcode"],
 } as const;
 
@@ -152,33 +153,6 @@ function promptRow(
         value !== undefined &&
         !(Array.isArray(value) && value.length === 0),
     ),
-  );
-}
-
-/** `Parent > Child` for each live SpendingCategory shortcode. */
-function spendingCategoryPaths(
-  categories: z.infer<typeof rowsSchema>,
-): Map<string, string> {
-  const row = z.object({
-    id: z.string(),
-    shortcode: z.string(),
-    name: z.string(),
-    parentId: z.string().nullable(),
-  });
-  const rows = categories.map((category) => row.parse(category));
-  const byId = new Map(rows.map((category) => [category.id, category]));
-  return new Map(
-    rows.map((category) => {
-      const names = [category.name];
-      const seen = new Set([category.id]);
-      let parent = category.parentId ? byId.get(category.parentId) : undefined;
-      while (parent && !seen.has(parent.id)) {
-        seen.add(parent.id);
-        names.unshift(parent.name);
-        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
-      }
-      return [category.shortcode, names.join(" > ")] as const;
-    }),
   );
 }
 
@@ -231,6 +205,22 @@ export async function loadFinanceSuggestionContext(
       "objects",
     ),
   );
+  // Resolve dependent facts as they would appear after Reset. Keep the raw
+  // stored fields in evidence so an edit still invalidates a pending review.
+  const draft: ExpenseSpendingCategoryResolutionDraft | undefined =
+    entity === "purchase"
+      ? {
+          purchases: [
+            { id: parseEntityId("purchase", id), spendingCategoryId: null },
+          ],
+        }
+      : entity === "expense"
+        ? {
+            expenses: [
+              { id: parseEntityId("expense", id), spendingCategoryId: null },
+            ],
+          }
+        : undefined;
   const lines = rowsSchema.parse(
     await database.execute(
       sql`
@@ -238,7 +228,7 @@ export async function loadFinanceSuggestionContext(
       p.shortcode AS purchase, g.shortcode AS product, g.name AS "productName", (SELECT b.name FROM "Vendor" b WHERE b.id=g."brandId" AND ${notDeleted("b")}) AS "brandName", g.model, g.notes AS "productNotes",
       pc.shortcode AS "productCategoryId", pc.name AS "productCategory",
       e."spendingCategoryId" AS "storedSpendingCategoryId", c.shortcode AS "spendingCategoryId", c.name AS "spendingCategory",
-      ${expenseSpendingCategoryResolutionSql("e")} AS "classification"
+      ${expenseSpendingCategoryResolutionSql("e", draft)} AS "classification"
     FROM "Expense" e LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "Product" g ON g.id = e."productId" AND ${notDeleted("g")}
     LEFT JOIN "ProductCategory" pc ON pc.id = g."categoryId" AND ${notDeleted("pc")}
@@ -249,34 +239,35 @@ export async function loadFinanceSuggestionContext(
       "objects",
     ),
   );
-  const allocations =
-    entity === "financialTransaction"
-      ? rowsSchema.parse(
-          await database.execute(
-            sql`
-    SELECT p.shortcode AS purchase, (${minorToDollarsSql(sql`a."amountMinor"`, "float8")}) AS amount FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id = a."purchaseId"
-    WHERE a."transactionId" = ${id} AND ${notDeleted("a")} AND ${notDeleted("p")}
-    ORDER BY p.shortcode LIMIT 101
-  `,
-            "objects",
-          ),
-        )
-      : [];
-  const categories = rowsSchema.parse(
+  // A split charge contributes only this order's signed share. Keep bank
+  // facts independent of any category inferred from the order itself.
+  const allocations = rowsSchema.parse(
     await database.execute(
       sql`
-    SELECT id, shortcode, name, "parentId" FROM "SpendingCategory" WHERE ${notDeleted("SpendingCategory")} ORDER BY shortcode
+    SELECT p.shortcode AS purchase, t.shortcode AS transaction,
+      ${minorToDollarsSql(sql`a."amountMinor"`, "float8")} AS amount,
+      t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status,
+      coalesce(t."postedDate", t."transactionDate") AS date
+    FROM "FinancialTransactionAllocation" a
+    JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
+    JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
+    WHERE ${notDeleted("a")} AND t.status <> ${"void"}
+      AND ${entity === "financialTransaction" ? sql`t.id = ${id}` : sql`p.id IN (${links})`}
+    ORDER BY p.shortcode, t.shortcode LIMIT 101
   `,
       "objects",
     ),
   );
+  const categories = await spendingSuggestionOptions(db);
   const classificationRevision = await spendingClassificationRevision(db);
   const categoryAllocations =
     entity === "expense"
       ? ((
-          await loadExpenseSpendingAllocations(db, [
-            parseEntityId("expense", id),
-          ])
+          await loadExpenseSpendingAllocations(
+            db,
+            [parseEntityId("expense", id)],
+            draft,
+          )
         ).get(parseEntityId("expense", id)) ?? [])
       : [];
   const truncated =
@@ -289,7 +280,9 @@ export async function loadFinanceSuggestionContext(
     lines: lines.slice(0, 200),
     truncated,
   };
-  const categoryPath = spendingCategoryPaths(categories);
+  const categoryPath = new Map<string, string>(
+    categories.map((row) => [row.id, row.path]),
+  );
   // The revision fences apply on household classification policy; the
   // prompt shows its effect on these lines, never the hash itself.
   const subject = JSON.stringify({
@@ -300,7 +293,16 @@ export async function loadFinanceSuggestionContext(
         promptRow(allocation, evidenceIds.categoryAllocation),
       ),
     purchases: evidence.purchases.map((row) =>
-      promptRow(row, evidenceIds.purchase),
+      promptRow(
+        row,
+        entity === "purchase"
+          ? [
+              ...evidenceIds.purchase,
+              "spendingCategory",
+              "spendingCategoryOrigin",
+            ]
+          : evidenceIds.purchase,
+      ),
     ),
     allocations: evidence.allocations.map((row) =>
       promptRow(row, evidenceIds.allocation),
@@ -312,7 +314,12 @@ export async function loadFinanceSuggestionContext(
           ? (categoryPath.get(resolution.value) ?? null)
           : null;
       return {
-        ...promptRow(line, evidenceIds.line),
+        ...promptRow(
+          line,
+          entity === "expense"
+            ? [...evidenceIds.line, "spendingCategory"]
+            : evidenceIds.line,
+        ),
         classification: promptRow(
           {
             category: value,
@@ -363,11 +370,18 @@ export async function loadFinanceSuggestionContext(
     lineCategories.some((line) => line.value === value) &&
     lineCategories.every((line) => !line.takesFallback || line.value === value);
   return {
+    publicId: shortcode,
     subject,
+    categories,
     fingerprint,
     declinesSuggestion,
+    hasImportedCategory:
+      entity === "purchase" && row.spendingCategoryOrigin === "source",
     hasSignal:
       lines.length > 0 ||
+      allocations.some(
+        (payment) => payment.merchant || payment.rawDescription,
+      ) ||
       purchases.some((p) => p.vendor || p.displayLabel || p.notes),
     basis,
     truncated,
@@ -455,6 +469,11 @@ export async function applyFinanceCategorySuggestion(
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The saved finance record or linked evidence changed; review again before applying the category.",
+      );
+    if (current.hasImportedCategory)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This purchase has an imported category. Edit the expense instead.",
       );
     await resolveOrThrow(db, "spendingCategory", spendingCategoryId);
     const result = await executeEntityAs(

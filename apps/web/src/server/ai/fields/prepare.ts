@@ -22,6 +22,9 @@ import { readSelectedEntityRecords } from "~/server/entity-kernel/selected-read"
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 
+import { independentCategory } from "./repo/field-answer";
+import type { SavedSuggestionContext } from "./repo/saved-context";
+
 const systemContext = (db: Database): EntityKernelContext => ({
   ...buildCrudServices(db),
   db,
@@ -36,7 +39,11 @@ function fieldRequest(entity: string, field: string) {
     (row) => row.entity === parsed.data && row.field === field,
   );
   if (!policy) return null;
-  const policyKeys = [...policy.basis.map((row) => row.key), field];
+  // Exclude the override from both the projected values and assignment context.
+  const policyKeys = policy.basis
+    .map((row) => row.key)
+    .filter((key) => key !== field);
+  if (!independentCategory(entity, field)) policyKeys.push(field);
   return {
     entity: parsed.data,
     policyKeys,
@@ -56,7 +63,12 @@ export type PreparedField = {
  */
 export async function prepareSavedFields(
   db: Database,
-  inputs: readonly { entity: string; recordId: string; field: string }[],
+  inputs: readonly {
+    entity: string;
+    recordId: string;
+    field: string;
+    savedContext?: SavedSuggestionContext;
+  }[],
 ): Promise<(PreparedField | null)[]> {
   const result: (PreparedField | null)[] = inputs.map(() => null);
   const groups = new Map<
@@ -70,6 +82,13 @@ export async function prepareSavedFields(
   for (const [index, input] of inputs.entries()) {
     const request = fieldRequest(input.entity, input.field);
     if (!request) continue;
+    // Spending review already read the saved record and linked evidence.
+    // Project only its independent facts, without resolving the override again.
+    if (input.savedContext) {
+      const { basis, publicId } = input.savedContext;
+      result[index] = { entity: request.entity, publicId, basis };
+      continue;
+    }
     const group = groups.get(request.entity) ?? [];
     group.push({ index, id: input.recordId, request });
     groups.set(request.entity, group);

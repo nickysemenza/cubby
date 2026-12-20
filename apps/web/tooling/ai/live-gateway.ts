@@ -1,3 +1,4 @@
+import { AI_FUNDING_SOURCES } from "@cubby/schemas/values/ai/funding";
 import {
   getChatProvider,
   isChatGatewayProvider,
@@ -37,6 +38,8 @@ type Env = {
   PRICING_CATALOG?: string;
   RESPONSES_MODEL?: string;
   RESPONSES_EFFORT?: string;
+  /** Restrict forwarding to this provider's included credit route, with payload logging off. */
+  CREDIT_ONLY_ROUTE?: string;
   /** Explicitly authorized, budget-guarded OpenAI paid evaluation. */
   ALLOW_PAID?: string;
   /** Synthetic orchestration benchmark; supplied only to the agent peer. */
@@ -62,6 +65,123 @@ let usage: Record<string, RouteUsage> = {};
 const decisionBody = z.object({ questions: z.record(z.string(), z.unknown()) });
 const reservation = z.object({ id: z.string() });
 
+const EVALUATION_FUNDING_REFUSED = "evaluation_funding_refused";
+const fundingRefusalEnvelope = z.object({
+  error: z.object({ code: z.literal(EVALUATION_FUNDING_REFUSED) }),
+});
+
+/** Whether a response is a local credit or funding refusal from this peer. */
+export async function isEvaluationFundingRefused(
+  response: Response,
+): Promise<boolean> {
+  if (response.status !== 403) return false;
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => undefined);
+  return fundingRefusalEnvelope.safeParse(body).success;
+}
+
+function fundingRefusedResponse(message: string): Response {
+  return Response.json(
+    { error: { code: EVALUATION_FUNDING_REFUSED, message } },
+    { status: 403 },
+  );
+}
+
+function isAuthorizedPaidRequest(
+  env: Env,
+  route: string,
+  headers: Headers,
+): boolean {
+  return (
+    Boolean(env.EVAL_BUDGET_URL) &&
+    env.CREDIT_ONLY_ROUTE === undefined &&
+    env.ALLOW_PAID === "1" &&
+    route === "openai" &&
+    headers.get("x-cubby-inference-funding") === "paid"
+  );
+}
+
+function fundingRefusal(
+  env: Env,
+  request: Request,
+  url: URL,
+  route: string,
+): Response | undefined {
+  if (env.CREDIT_ONLY_ROUTE === undefined && !env.EVAL_BUDGET_URL)
+    return undefined;
+  const claimed = request.headers.get("x-cubby-inference-funding");
+  const source = subscriberCreditSource(route, request.headers);
+  const creditFunding = source && AI_FUNDING_SOURCES[source].funding;
+  if (env.CREDIT_ONLY_ROUTE !== undefined) {
+    if (
+      request.method !== "POST" ||
+      route !== env.CREDIT_ONLY_ROUTE ||
+      !url.pathname.startsWith(`/${env.CREDIT_ONLY_ROUTE}/`) ||
+      !creditFunding ||
+      claimed !== creditFunding
+    )
+      return fundingRefusedResponse(
+        "Replay requires the selected provider’s included credit route",
+      );
+    return undefined;
+  }
+  if (isAuthorizedPaidRequest(env, route, request.headers)) return undefined;
+  const frontier = isChatGatewayProvider(route);
+  if (
+    claimed === "paid" ||
+    (frontier &&
+      (!creditFunding || (claimed !== null && claimed !== creditFunding)))
+  )
+    return fundingRefusedResponse(
+      "Replay requires credit-only frontier routing",
+    );
+  return undefined;
+}
+
+function precheckFunding(
+  env: Env,
+  request: Request,
+  url: URL,
+  route: string,
+): Response | undefined {
+  if (env.CREDIT_ONLY_ROUTE !== undefined)
+    return fundingRefusal(env, request, url, route);
+  // This Worker has only a Unified Billing token, never a ChatGPT session.
+  // Preserve the funding ladder by letting its owner choose the paid stage.
+  if (request.headers.get("x-cubby-inference-funding") === "subscription")
+    return Response.json(
+      {
+        error: {
+          code: "subscription_unavailable",
+          message:
+            "ChatGPT subscription is unavailable in the live gateway peer",
+        },
+      },
+      { status: 429 },
+    );
+  // Let the funding ladder select its real paid stage, with accurate paid
+  // usage attribution, rather than buying a credit/subscription attempt.
+  if (
+    env.EVAL_BUDGET_URL &&
+    env.ALLOW_PAID === "1" &&
+    route === "openai" &&
+    request.headers.get("x-cubby-inference-funding") !== "paid"
+  )
+    return Response.json(
+      {
+        error: {
+          code: "insufficient_quota",
+          message:
+            "Credit routing is disabled for this authorized paid evaluation",
+        },
+      },
+      { status: 429 },
+    );
+  return fundingRefusal(env, request, url, route);
+}
+
 async function reserveEvaluation(
   env: Env,
   request: Request,
@@ -70,25 +190,6 @@ async function reserveEvaluation(
   model: string | undefined,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
-  const frontier = isChatGatewayProvider(route);
-  const paid =
-    env.ALLOW_PAID === "1" &&
-    route === "openai" &&
-    request.headers.get("x-cubby-inference-funding") === "paid";
-  if (
-    !paid &&
-    (request.headers.get("x-cubby-inference-funding") === "paid" ||
-      (frontier && !subscriberCreditSource(route, request.headers)))
-  )
-    return Response.json(
-      {
-        error: {
-          code: "evaluation_funding_refused",
-          message: "Replay requires credit-only frontier routing",
-        },
-      },
-      { status: 403 },
-    );
   const questions =
     route === "workers-ai" && body
       ? decisionBody.safeParse(JSON.parse(new TextDecoder().decode(body)))
@@ -198,14 +299,12 @@ function forward(
     return fetch(run.url, run.init);
   }
   const headers = strippedHeaders({ headers: request.headers });
-  if (
-    env.ALLOW_PAID === "1" &&
-    route === "openai" &&
-    request.headers.get("x-cubby-inference-funding") === "paid"
-  ) {
+  if (isAuthorizedPaidRequest(env, route, request.headers)) {
     headers.delete("cf-aig-byok-alias");
     headers.delete("cf-aig-no-wholesale");
   }
+  if (env.CREDIT_ONLY_ROUTE !== undefined)
+    headers.set("cf-aig-collect-log-payload", "false");
   headers.delete("x-cubby-inference-funding");
   // The placeholder host must not follow the request to the gateway.
   headers.delete("host");
@@ -229,6 +328,10 @@ function forward(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // `/openai/responses`, `/anthropic/v1/messages`, `/workers-ai/...`
+    const route = url.pathname.split("/")[1] ?? "unknown";
+    const refused = precheckFunding(env, request, url, route);
+    if (refused) return refused;
     // Pricing reads keep their official origin and never count as inference.
     if (isModelPricingRead(request))
       return env.PRICING_CATALOG
@@ -243,39 +346,7 @@ export default {
       usage = {};
       return new Response(null, { status: 204 });
     }
-    // This Worker has only a Unified Billing token, never a ChatGPT session.
-    // Preserve the funding ladder by letting its owner choose the paid stage.
-    if (request.headers.get("x-cubby-inference-funding") === "subscription")
-      return Response.json(
-        {
-          error: {
-            code: "subscription_unavailable",
-            message:
-              "ChatGPT subscription is unavailable in the live gateway peer",
-          },
-        },
-        { status: 429 },
-      );
-    // `/openai/responses`, `/anthropic/v1/messages`, `/workers-ai/...`
-    const route = url.pathname.split("/")[1] ?? "unknown";
-    // Let the funding ladder select its real paid stage, with accurate paid
-    // usage attribution, rather than buying a credit/subscription attempt.
-    if (
-      env.EVAL_BUDGET_URL &&
-      env.ALLOW_PAID === "1" &&
-      route === "openai" &&
-      request.headers.get("x-cubby-inference-funding") !== "paid"
-    )
-      return Response.json(
-        {
-          error: {
-            code: "insufficient_quota",
-            message:
-              "Credit routing is disabled for this authorized paid evaluation",
-          },
-        },
-        { status: 429 },
-      );
+
     let body =
       request.method === "GET" || request.method === "HEAD"
         ? undefined

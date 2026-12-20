@@ -13,6 +13,7 @@ import { type FieldResolution } from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
 
@@ -198,7 +199,14 @@ export function valueText(
     return option?.label ?? value;
   }
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return String(value);
+  if (typeof value === "number") {
+    const model = entityFieldModels[entity].fields.find(
+      (candidate) => candidate.key === field,
+    );
+    return model?.display.format === "currency"
+      ? formatCurrency(value)
+      : String(value);
+  }
   return JSON.stringify(value);
 }
 
@@ -224,7 +232,7 @@ export async function labelsForSteps(db: Database, steps: readonly Step[]) {
   return shortcodeLabels(db, [...codes]);
 }
 
-export async function chainBlock(
+async function chainBlock(
   db: Database,
   entity: Entity,
   field: string,
@@ -240,65 +248,62 @@ export async function chainBlock(
     | EntityFieldModel["fields"][number]["resolution"]
     | undefined = model?.resolution;
   const noneLabel = resolution?.labels?.none;
-  const rows: ReportRecordRow[] = steps
-    .slice(0, MAX_CHAIN_ROWS)
-    .map((step, index) => {
-      const effect = step.decision?.effect;
-      const state: NonNullable<ReportRecordRow["state"]> =
-        step.unavailableReason
-          ? { kind: "skipped", label: step.unavailableReason }
-          : effect === "used"
-            ? { kind: "done", label: "Used" }
-            : effect === "blocked"
-              ? { kind: "skipped", label: "Blocks fallback" }
-              : effect === "overridden"
-                ? { kind: "skipped", label: "Evaluated · overridden" }
-                : effect === "context"
-                  ? { kind: "done", label: "Context" }
-                  : effect === "fallback"
-                    ? { kind: "skipped", label: "Continue" }
-                    : index === winner
-                      ? { kind: "done", label: "Used" }
-                      : !step.assigned
-                        ? { kind: "skipped", label: "Not set" }
-                        : winner >= 0 && index > winner
-                          ? { kind: "skipped", label: "Evaluated · overridden" }
-                          : { kind: "skipped", label: "Not used" };
-      return {
-        entity: step.ref?.entityKind ?? null,
-        id: step.ref?.entityId ?? null,
-        title: step.title,
-        lines: step.decision
-          ? [
-              { text: DECISION_REASONS[step.decision.reason], tone: "muted" },
-              ...step.decision.observed.flatMap((observation) => {
-                const text = observationText(observation, labels);
-                return text ? [{ text, tone: "muted" as const }] : [];
-              }),
-            ]
-          : [
-              {
-                text: step.assigned
-                  ? DECISION_REASONS.assigned
-                  : DECISION_REASONS.not_set,
-                tone: "muted",
-              },
-            ],
-        trailing:
-          step.decision?.source === "acquisition"
-            ? null
-            : step.assigned
-              ? valueText(
-                  step.value,
-                  entity,
-                  field,
-                  labels,
-                  step.nullLabel ?? noneLabel,
-                )
-              : null,
-        state,
-      };
-    });
+  const rows: ReportRecordRow[] = steps.map((step, index) => {
+    const effect = step.decision?.effect;
+    const state: NonNullable<ReportRecordRow["state"]> = step.unavailableReason
+      ? { kind: "skipped", label: step.unavailableReason }
+      : effect === "used"
+        ? { kind: "done", label: "Used" }
+        : effect === "blocked"
+          ? { kind: "skipped", label: "Blocks fallback" }
+          : effect === "overridden"
+            ? { kind: "skipped", label: "Evaluated · overridden" }
+            : effect === "context"
+              ? { kind: "done", label: "Context" }
+              : effect === "fallback"
+                ? { kind: "skipped", label: "Continue" }
+                : index === winner
+                  ? { kind: "done", label: "Used" }
+                  : !step.assigned
+                    ? { kind: "skipped", label: "Not set" }
+                    : winner >= 0 && index > winner
+                      ? { kind: "skipped", label: "Evaluated · overridden" }
+                      : { kind: "skipped", label: "Not used" };
+    return {
+      entity: step.ref?.entityKind ?? null,
+      id: step.ref?.entityId ?? null,
+      title: step.title,
+      lines: step.decision
+        ? [
+            { text: DECISION_REASONS[step.decision.reason], tone: "muted" },
+            ...step.decision.observed.flatMap((observation) => {
+              const text = observationText(observation, labels);
+              return text ? [{ text, tone: "muted" as const }] : [];
+            }),
+          ]
+        : [
+            {
+              text: step.assigned
+                ? DECISION_REASONS.assigned
+                : DECISION_REASONS.not_set,
+              tone: "muted",
+            },
+          ],
+      trailing:
+        step.decision?.source === "acquisition"
+          ? null
+          : step.assigned
+            ? valueText(
+                step.value,
+                entity,
+                field,
+                labels,
+                step.nullLabel ?? noneLabel,
+              )
+            : null,
+      state,
+    };
+  });
   return {
     kind: "records",
     presentation: "timeline",
@@ -312,8 +317,6 @@ export const coverage = (total: number, shown: number) => ({
   shown,
   omitted: total - shown,
 });
-const MAX_CHAIN_ROWS = 50;
-const MAX_OBSERVATIONS = 50;
 
 function observationText(
   observation: FieldDecisionStep["observed"][number],
@@ -365,22 +368,13 @@ export async function evidenceBlock(
   db: Database,
   entity: Entity,
   field: string,
-  allSteps: Step[],
+  steps: Step[],
   winner: number,
   fallbackSource: Evidence["fallbackSource"],
   loadedLabels?: Map<string, string>,
 ): Promise<Evidence> {
-  const steps = allSteps.slice(0, MAX_CHAIN_ROWS).map((step) =>
-    step.decision
-      ? {
-          ...step,
-          decision: {
-            ...step.decision,
-            observed: step.decision.observed.slice(0, MAX_OBSERVATIONS),
-          },
-        }
-      : step,
-  );
+  // The producer owns evidence bounds. Never trim a resolved chain here:
+  // the winning row and its source facts must remain addressable by rowIndex.
   const chain = await chainBlock(
     db,
     entity,
@@ -389,20 +383,10 @@ export async function evidenceBlock(
     winner,
     loadedLabels,
   );
-  const omittedObservations = allSteps
-    .slice(0, steps.length)
-    .reduce(
-      (count, step) =>
-        count +
-        Math.max(0, (step.decision?.observed.length ?? 0) - MAX_OBSERVATIONS),
-      0,
-    );
-  if (allSteps.length > steps.length || omittedObservations > 0)
-    chain.footer = `${steps.length} of ${allSteps.length} decision steps shown; ${omittedObservations} observations omitted.`;
   return {
     chain,
     fallbackSource,
-    coverage: coverage(allSteps.length, steps.length),
+    coverage: coverage(steps.length, steps.length),
     steps: steps.map((step, rowIndex) => ({
       ...(step.decision ?? {
         source: step.ref?.entityKind ?? "self",
@@ -410,7 +394,7 @@ export async function evidenceBlock(
         effect:
           rowIndex === winner
             ? ("used" as const)
-            : !step.assigned
+            : !step.assigned || step.unavailableReason
               ? ("fallback" as const)
               : winner >= 0 && rowIndex > winner
                 ? ("overridden" as const)
@@ -430,7 +414,7 @@ export async function evidenceBlock(
       ...(step.decision
         ? {
             coverage: coverage(
-              allSteps[rowIndex]!.decision!.observed.length,
+              step.decision.observed.length,
               step.decision.observed.length,
             ),
           }

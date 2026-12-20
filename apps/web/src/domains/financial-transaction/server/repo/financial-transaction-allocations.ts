@@ -53,6 +53,8 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { refreshPaidPurchases } from "./spending-predictions";
+
 /**
  * How much of one settlement transaction settled one Purchase.
  *
@@ -225,8 +227,10 @@ export async function applyAllocationChanges(
       ...(after.get(id) ?? []).map((row) => row.purchaseId),
     ]),
   );
-  if (affectedPurchaseIds.length > 0)
+  if (affectedPurchaseIds.length > 0) {
     await touchUpdatedAt(tx, purchase, affectedPurchaseIds);
+    await refreshPaidPurchases(tx, affectedPurchaseIds);
+  }
 
   return { changedTransactionIds, affectedPurchaseIds };
 }

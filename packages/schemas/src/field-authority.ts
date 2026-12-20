@@ -32,12 +32,14 @@ export const fieldAuthorityActionInput = z.object({
 });
 export const fieldAuthorityActionOut = z.object({ holder: fieldHolder });
 
-/** Cubby's current answer for an empty or offered field, shown first in its picker. */
+/** An eligible answer, including an independent prediction under an override. */
 const fieldGuess = z.object({
   /** The Answer's `inputHash`: which question this guess answers. */
   suggestionId: z.string(),
   /** The same `inputHash`; choosing the guess is an ordinary field edit. */
   fingerprint: z.string(),
+  model: z.string().optional(),
+  predictedAt: z.iso.datetime().optional(),
   value: z.json(),
   confidence: z.number().min(0).max(1),
   runnerUp: z

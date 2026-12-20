@@ -38,8 +38,26 @@ struct SourceStackTests {
         #expect(
             levels.map(\.title) == ["This record", "Fixture order", "Synthetic vendor", "Default", "Later"])
         #expect(
-            levels.map(\.status) == [.skipped, .blocked, .deciding, .unsupported("future_effect"), .skipped])
-        #expect(SourceStack.levels(chain: block, steps: nil).allSatisfy { $0.status == .skipped })
+            levels.map(\.status) == [
+                .overridden, .blocked, .deciding, .unsupported("future_effect"), .context,
+            ])
+        #expect(SourceStack.levels(chain: block, steps: nil).allSatisfy { $0.status == .context })
+    }
+
+    @Test func longChainShowsEveryPriorityAndOnlyOneWinner() throws {
+        let blockJSON: JSONValue = [
+            "kind": "records", "empty": "No sources",
+            "rows": .array((0..<12).map { row("Priority \($0 + 1)") }),
+        ]
+        let effects = Array(repeating: "fallback", count: 10) + ["used", "context"]
+        let json = JSONValue.array(effects.enumerated().map { step($0.offset, effect: $0.element) })
+        let levels = SourceStack.levels(
+            chain: try blockJSON.decoded(ReportRecordsBlock.self),
+            steps: try json.decoded([FieldDecisionStep].self))
+        #expect(levels.map(\.index) == Array(0..<12))
+        #expect(levels.prefix(10).allSatisfy { $0.status == .fallback })
+        #expect(levels.filter { $0.status == .deciding }.map(\.index) == [10])
+        #expect(levels.last?.status == .context)
     }
 
     @Test func plainSourcesDecideOnlyFromACurrentResult() throws {
@@ -56,18 +74,18 @@ struct SourceStackTests {
         let sources = try sourcesJSON.decoded([FieldExplanationSource].self)
         let decision = F.decision("LPY-4K7M", provenance: F.inherited("productCategory", "CAT-4K7M"))
         let live = FieldEnvelope(F.envelope(result: F.live(decision)))
-        #expect(SourceStack.levels(sources: sources, envelope: live).map(\.status) == [.skipped, .deciding])
+        #expect(SourceStack.levels(sources: sources, envelope: live).map(\.status) == [.context, .deciding])
         #expect(SourceStack.levels(sources: sources, envelope: live).last?.target?.id == "CAT-4K7M")
         // A stale cache's recorded provenance is never attached to current sources.
         let stale = FieldEnvelope(F.envelope(result: F.cached(decision, freshness: "stale")))
-        #expect(SourceStack.levels(sources: sources, envelope: stale).map(\.status) == [.skipped, .skipped])
+        #expect(SourceStack.levels(sources: sources, envelope: stale).map(\.status) == [.context, .context])
         let fresh = FieldEnvelope(F.envelope(result: F.cached(decision, freshness: "fresh")))
-        #expect(SourceStack.levels(sources: sources, envelope: fresh).map(\.status) == [.skipped, .deciding])
+        #expect(SourceStack.levels(sources: sources, envelope: fresh).map(\.status) == [.context, .deciding])
         // Allocation contributors are contributors; none is invented as the deciding source.
         let allocated = FieldEnvelope(
             F.envelope(result: F.live(F.emptyDecision("mixed", provenance: ["kind": "allocated"]))))
         #expect(
-            SourceStack.levels(sources: sources, envelope: allocated).map(\.status) == [.skipped, .skipped])
+            SourceStack.levels(sources: sources, envelope: allocated).map(\.status) == [.context, .context])
     }
 
     @Test func imageLevelHoldingTheCoverDecides() throws {

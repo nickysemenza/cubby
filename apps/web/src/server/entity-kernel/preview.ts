@@ -91,10 +91,12 @@ type PreviewSuggestion = z.infer<typeof previewSuggestionSchema>;
 
 export interface PreviewEntityPorts extends DraftSuggestionResolvers {
   suggest: typeof suggestFields;
+  applyPolicy: typeof suggestApplyPolicy;
 }
 
 const productionPreviewPorts: PreviewEntityPorts = {
   suggest: suggestFields,
+  applyPolicy: suggestApplyPolicy,
   ...draftSuggestionResolvers,
 };
 
@@ -180,7 +182,7 @@ async function applyPreviewSuggestions(args: {
       const currentValue = args.proposed[field];
       const applied =
         basisMode === "suggested" &&
-        suggestApplyPolicy(args.entity, field) === "auto" &&
+        args.ports.applyPolicy(args.entity, field) === "auto" &&
         args.explicit[field] === undefined &&
         undecidedFieldValue(args.entity, field, currentValue) &&
         probability !== null &&

@@ -63,7 +63,11 @@ import { usePanelDrill } from "~/ui/surfaces/panel-drill";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FieldChain } from "./decision-chain";
+import {
+  FieldChain,
+  FieldDecisionSummary,
+  readyResetPreview,
+} from "./decision-chain";
 import {
   ExplanationEntityLink,
   ReadableExplanationValue,
@@ -112,12 +116,16 @@ function ownCheckFact(value: ExplanationValue, data: FieldExplanationOutput) {
   );
 }
 
-function visibleSources(data: FieldExplanationOutput) {
+function currentSource(data: FieldExplanationOutput) {
+  const { result } = data.envelope;
+  if (result.kind === "cached" && result.freshness === "stale") return null;
   const provenance = fieldDecisionOf(data.envelope)?.provenance;
-  const named =
-    provenance?.kind === "inherited" || provenance?.kind === "default"
-      ? provenance.source
-      : null;
+  return provenance?.kind === "inherited" || provenance?.kind === "default"
+    ? provenance.source
+    : null;
+}
+function visibleSources(data: FieldExplanationOutput) {
+  const named = currentSource(data);
   return data.sources.flatMap((source) => {
     if (
       named &&
@@ -141,18 +149,7 @@ const explanationRecord = z.record(z.string(), z.json());
 
 function EvidenceList({ data }: { data: FieldExplanationOutput }) {
   const sources = visibleSources(data);
-  const body = (
-    <>
-      <ExplanationSources data={data} sources={sources.slice(0, 6)} />
-      {sources.length > 6 && (
-        <Disclosure
-          summary={`Show ${sources.length - 6} more evidence entries`}
-        >
-          <ExplanationSources data={data} sources={sources.slice(6)} />
-        </Disclosure>
-      )}
-    </>
-  );
+  const body = <ExplanationSources data={data} sources={sources} />;
   return data.qualityBreakdown ? (
     <Disclosure summary="Published evidence" keepFolded>
       {body}
@@ -172,14 +169,7 @@ function ExplanationSources({
   data: FieldExplanationOutput;
   sources: readonly ExplanationSource[];
 }) {
-  const provenance =
-    data.envelope.result.kind === "live"
-      ? data.envelope.result.decision.provenance
-      : null;
-  const winner =
-    provenance?.kind === "inherited" || provenance?.kind === "default"
-      ? provenance.source
-      : null;
+  const winner = currentSource(data);
   return (
     <SourceStack
       label="Evidence sources"
@@ -197,7 +187,7 @@ function ExplanationSources({
               source.entity?.entityKind === winner.entityKind &&
               source.entity.entityId === winner.entityId
                 ? "deciding"
-                : "skipped",
+                : "context",
             title: (
               <>
                 {source.label !== name || !source.entity ? (
@@ -474,7 +464,7 @@ function LocalFieldInspector({
     <FloatingInspectorLayout
       title={target.label}
       pin={pin}
-      wide={target.field === "dataQuality"}
+      wide={target.field === "dataQuality" || target.resolution != null}
       container={pageContent}
       selection={() => opener()?.getBoundingClientRect() ?? null}
       onClose={onClose}
@@ -636,7 +626,7 @@ export function WhyValue({
         <PopoverContent
           className={cn(
             "max-h-[min(42rem,85dvh,var(--available-height))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay",
-            field === "dataQuality"
+            field === "dataQuality" || resolution != null
               ? "w-[min(38rem,calc(100vw-1rem))]"
               : "w-[min(25rem,calc(100vw-1rem))]",
           )}
@@ -804,7 +794,14 @@ export function WhyValueContents({
           (published) => published.check === check.check,
         ),
     ) ?? [];
+  const [previewingReset, setPreviewingReset] = useState(false);
   const scored = field === "dataQuality";
+  const hasResolutionLedger = Boolean(
+    !scored &&
+    result.data?.resolutionEvidence &&
+    result.data.publication?.kind !== "superseded",
+  );
+  const resetPreview = readyResetPreview(result.data?.envelope ?? null);
   const rowQuality =
     scored && resolution
       ? dataQuality.safeParse(fieldValueOf(resolution)).data
@@ -832,13 +829,27 @@ export function WhyValueContents({
         />
       )}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3.5">
-        {/* One chain at every load state: the row's envelope fills the deciding
-          level before the explanation arrives; suggestion review stays
-          available while it loads or fails. A score leads with its checks. */}
+        {/* Layered fields lead with their current summary and full priority
+          ledger; non-layered fields and pre-load states keep the 4-level
+          chain, and a quality score leads with its checks. */}
         {scored ? (
           result.data?.qualityBreakdown ? null : rowQuality ? (
             <QualityGlance entity={entity} quality={rowQuality} />
           ) : null
+        ) : hasResolutionLedger && result.data ? (
+          <FieldDecisionSummary
+            entity={entity}
+            id={id}
+            field={field}
+            envelope={result.data.envelope}
+            data={result.data}
+            pending={pendingSuggestion}
+            onSet={onSet}
+            previewingReset={previewingReset}
+            onToggleResetPreview={() =>
+              setPreviewingReset((current) => !current)
+            }
+          />
         ) : (
           chain
         )}
@@ -878,91 +889,130 @@ export function WhyValueContents({
             ) : null}
           </Stack>
         ) : (
-          <>
-            {result.isError ? (
-              <div className="grid gap-1">
-                <ErrorDisplay
-                  error={result.error}
-                  title="refreshing this explanation"
-                />
-                <Button
-                  size="xs"
-                  variant="link"
-                  onClick={() => void result.refetch()}
-                >
-                  Retry explanation
-                </Button>
-              </div>
-            ) : null}
-            <Interpretation data={result.data} />
-            {result.data.envelope.result.kind === "cached" &&
-            result.data.resolutionEvidence ? (
-              <p className="text-xs font-medium">Current resolution evidence</p>
-            ) : null}
-            {result.data.publication?.kind === "unavailable" ? (
-              <p className="text-xs leading-5 text-muted-foreground">
-                {result.data.publication.reason}
-              </p>
-            ) : null}
-            <ResolutionEvidence
-              evidence={result.data.resolutionEvidence}
-              renderFieldWhy={(props) => <WhyValue {...props} />}
-            />
-            {result.data.imageChain ? (
-              <ImageChain chain={result.data.imageChain} />
-            ) : null}
-            {result.data.qualityBreakdown ? (
-              <QualityCalculation
-                entity={entity}
-                anchorFor={anchorFor}
-                onClose={onClose}
-                focusCheck={focusCheck}
-                breakdown={result.data.qualityBreakdown}
-                entityId={id}
-                currentControls={result.data.currentQualityControls}
-                currentValues={result.data.currentQualityValues}
-                envelope={result.data.envelope}
-                evaluatedAt={result.data.evaluatedAt}
-                revision={result.data.rule.revision}
-                renderFieldWhy={(props) => <WhyValue {...props} />}
-              />
-            ) : null}
-            {currentQualityControls.length > 0 ? (
-              <section className="grid gap-2 border-t border-border pt-2">
-                <h3 className={sectionLabelClassName}>
-                  Current exception controls
-                </h3>
-                {currentQualityControls.map((check) => (
-                  <div key={check.check} className="grid gap-1 text-xs">
-                    <p>{check.label}</p>
-                    <ExceptionControls entityId={id} check={check} />
-                  </div>
-                ))}
-              </section>
-            ) : null}
-            {!result.data.qualityBreakdown && qualityChecks?.length ? (
-              <PropertyQualityChecks
-                entity={entity}
-                id={id}
-                checks={qualityChecks}
-              />
-            ) : null}
-            {visibleSources(result.data).length > 0 ? (
-              <EvidenceList data={result.data} />
-            ) : null}
-            {result.data.truncated ? (
-              <p className="text-xs leading-5 text-muted-foreground">
-                Evidence is bounded; the displayed sources are not an exhaustive
-                list.
-              </p>
-            ) : null}
-            <ExplanationTechnicalDetails data={result.data}>
-              {scored ? chain : null}
-            </ExplanationTechnicalDetails>
-          </>
+          <WhyValueLoadedBody
+            entity={entity}
+            id={id}
+            data={result.data}
+            error={result.isError ? result.error : null}
+            onRetry={() => void result.refetch()}
+            scored={scored}
+            chain={chain}
+            currentQualityControls={currentQualityControls}
+            qualityChecks={qualityChecks}
+            anchorFor={anchorFor}
+            focusCheck={focusCheck}
+            onClose={onClose}
+            resetPreviewSource={resetPreview?.source ?? null}
+            previewingReset={previewingReset && resetPreview !== null}
+          />
         )}
       </div>
     </div>
+  );
+}
+
+function WhyValueLoadedBody({
+  entity,
+  id,
+  data,
+  error,
+  onRetry,
+  scored,
+  chain,
+  currentQualityControls,
+  qualityChecks,
+  anchorFor,
+  focusCheck,
+  onClose,
+  resetPreviewSource,
+  previewingReset,
+}: {
+  entity: Entity;
+  id: string;
+  data: FieldExplanationOutput;
+  error: Error | null;
+  onRetry: () => void;
+  scored: boolean;
+  chain: ReactNode;
+  currentQualityControls: NonNullable<
+    FieldExplanationOutput["currentQualityControls"]
+  >;
+  qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
+  anchorFor?: WhyValueProps["anchorFor"];
+  focusCheck?: WhyValueProps["focusCheck"];
+  onClose?: () => void;
+  resetPreviewSource: NonNullable<
+    ReturnType<typeof readyResetPreview>
+  >["source"];
+  previewingReset: boolean;
+}) {
+  const truncatedMentionedInCaveats =
+    data.interpretation?.caveats.some((caveat) =>
+      caveat.includes("not an exhaustive list"),
+    ) ?? false;
+  return (
+    <>
+      {error ? (
+        <div className="grid gap-1">
+          <ErrorDisplay error={error} title="refreshing this explanation" />
+          <Button size="xs" variant="link" onClick={onRetry}>
+            Retry explanation
+          </Button>
+        </div>
+      ) : null}
+      <Interpretation data={data} />
+      {data.publication?.kind === "unavailable" ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          {data.publication.reason}
+        </p>
+      ) : null}
+      <ResolutionEvidence
+        evidence={data.resolutionEvidence}
+        renderFieldWhy={(props) => <WhyValue {...props} />}
+        resetPreviewSource={resetPreviewSource}
+        previewingReset={previewingReset}
+      />
+      {data.imageChain ? <ImageChain chain={data.imageChain} /> : null}
+      {data.qualityBreakdown ? (
+        <QualityCalculation
+          entity={entity}
+          anchorFor={anchorFor}
+          onClose={onClose}
+          focusCheck={focusCheck}
+          breakdown={data.qualityBreakdown}
+          entityId={id}
+          currentControls={data.currentQualityControls}
+          currentValues={data.currentQualityValues}
+          envelope={data.envelope}
+          evaluatedAt={data.evaluatedAt}
+          revision={data.rule.revision}
+          renderFieldWhy={(props) => <WhyValue {...props} />}
+        />
+      ) : null}
+      {currentQualityControls.length > 0 ? (
+        <section className="grid gap-2 border-t border-border pt-2">
+          <h3 className={sectionLabelClassName}>Current exception controls</h3>
+          {currentQualityControls.map((check) => (
+            <div key={check.check} className="grid gap-1 text-xs">
+              <p>{check.label}</p>
+              <ExceptionControls entityId={id} check={check} />
+            </div>
+          ))}
+        </section>
+      ) : null}
+      {!data.qualityBreakdown && qualityChecks?.length ? (
+        <PropertyQualityChecks entity={entity} id={id} checks={qualityChecks} />
+      ) : null}
+      {visibleSources(data).length > 0 ? <EvidenceList data={data} /> : null}
+      {data.truncated && !truncatedMentionedInCaveats ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          Evidence is bounded; the displayed sources are not an exhaustive list.
+        </p>
+      ) : null}
+      <ExplanationTechnicalDetails data={data}>
+        {scored ? chain : null}
+      </ExplanationTechnicalDetails>
+    </>
   );
 }
 

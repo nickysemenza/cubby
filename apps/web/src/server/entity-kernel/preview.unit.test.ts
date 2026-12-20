@@ -1,5 +1,6 @@
 import type { FieldSuggestionsOut } from "@cubby/schemas/ai";
 import { buildActorContext } from "@cubby/schemas/context";
+import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,6 +20,7 @@ const mocks = {
 };
 const ports: PreviewEntityPorts = {
   suggest: mocks.suggestFields,
+  applyPolicy: suggestApplyPolicy,
   resolveExpense: mocks.resolveExpense,
   resolveTask: mocks.resolveTask,
 };
@@ -26,6 +28,71 @@ const ports: PreviewEntityPorts = {
 describe("previewEntity field suggestions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps default-review and undeclared fields out of the proposed create body", async () => {
+    mocks.resolveTask.mockResolvedValue({
+      trade: {
+        mode: "inherit",
+        storedValue: null,
+        value: null,
+        fallbackValue: null,
+        source: "No trade source",
+        sourceEntity: null,
+        matchesFallback: true,
+        canReset: false,
+      },
+    });
+    mocks.suggestFields.mockResolvedValue({
+      suggestions: {
+        trade: {
+          value: "electrical",
+          label: "Electrical",
+          detail: null,
+          confidence: "high",
+          probability: 0.99,
+          reasoning: "Synthetic panel work",
+          alternatives: [],
+          operation: "set",
+          removals: [],
+        },
+        emoji: {
+          value: "🔧",
+          label: "🔧",
+          detail: null,
+          confidence: "high",
+          probability: 0.99,
+          reasoning: "Synthetic tool identity",
+          alternatives: [],
+          operation: "set",
+          removals: [],
+        },
+      },
+    });
+
+    const taskPreview = await previewEntity(
+      kernelContext,
+      {
+        entity: "task",
+        data: { name: "Synthetic panel repair" },
+        context: { targets: ["trade"] },
+      },
+      ports,
+    );
+    expect(taskPreview.suggestions.trade?.applied).toBe(false);
+    expect(taskPreview.proposed.trade).not.toBe("electrical");
+
+    const productPreview = await previewEntity(
+      kernelContext,
+      {
+        entity: "product",
+        data: { name: "Synthetic wrench" },
+        context: { targets: ["emoji"] },
+      },
+      ports,
+    );
+    expect(productPreview.suggestions.emoji?.applied).toBe(false);
+    expect(productPreview.proposed.emoji).not.toBe("🔧");
   });
 
   // Preview and persisted automatic fill must agree with the public high-confidence boundary.
@@ -54,7 +121,7 @@ describe("previewEntity field suggestions", () => {
           data: { name: "Synthetic wrench" },
           context: { targets: ["emoji"] },
         },
-        ports,
+        { ...ports, applyPolicy: () => "auto" },
       );
       expect(result.suggestions.emoji?.applied).toBe(probability >= 0.85);
     },
@@ -244,7 +311,7 @@ describe("previewEntity field suggestions", () => {
         },
         context: { targets: ["projectId", "trade"] },
       },
-      ports,
+      { ...ports, applyPolicy: () => "auto" },
     );
 
     expect(mocks.suggestFields).toHaveBeenCalledTimes(2);

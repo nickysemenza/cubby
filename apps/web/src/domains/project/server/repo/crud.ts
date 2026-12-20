@@ -332,7 +332,6 @@ export const updateProject = defineMutationWriter({
         portfolioUrl: data.portfolioUrl,
       });
       const beforeWithUrls = { ...before, ...(await projectUrls(tx, id)) };
-      await fields.lock(tx, id);
       const updatedRow = await updateLiveAndReturn(
         tx,
         project,

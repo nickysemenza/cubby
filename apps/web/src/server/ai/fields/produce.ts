@@ -3,32 +3,28 @@
  * field, asked only while the record's stored columns equal the Ask's input.
  * A stale input is refused before any model call, so its Ask re-queues.
  */
-import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { parseEntityRef, runEntityId } from "@cubby/schemas/identifiers";
+import { runEntityId } from "@cubby/schemas/identifiers";
 
 import { prepareSuggestionClassification } from "~/domains/spending-category/server/repo/classification-field-policy";
-import {
-  withAiInputs,
-  type QueryEmbeddingReader,
-} from "~/server/ai/evaluation-inputs";
+import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import {
   prepareSavedFields,
   type PreparedField,
 } from "~/server/ai/fields/prepare";
 import { fieldPlan } from "~/server/ai/fields/repo/plan";
-import { precedentLines } from "~/server/ai/fields/repo/precedents";
+import { renderFieldPrecedents } from "~/server/ai/fields/repo/precedents";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db";
 import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
-import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import type { FieldAskInput, Produced } from "./field-question";
 import { createProductCategoryOptionsReader } from "./registry";
 import type { FieldAnswer } from "./repo/field-answer";
+import { isProductSavedContext } from "./repo/saved-context";
 import { readStoredRows, storedReferenceId } from "./repo/stored-field";
 import {
   suggestFields,
@@ -38,7 +34,6 @@ import {
 
 export type PreparedFieldQuestions = {
   questions: NonNullable<FieldAskInput["questions"]>;
-  queryEmbeddings: readonly string[];
   incomplete: boolean;
 };
 
@@ -113,12 +108,6 @@ export async function produceFieldAnswer(
 export async function prepareFieldQuestions(
   db: Database,
   inputs: readonly FieldAskInput[],
-  options: {
-    readQueryEmbedding?: (
-      input: FieldAskInput,
-      query: string,
-    ) => Promise<number[] | null>;
-  } = {},
 ): Promise<PreparedFieldQuestions[]> {
   const unchanged = await unchangedFieldInputs(db, inputs);
   const current = inputs.filter((input) => unchanged.has(input));
@@ -157,20 +146,20 @@ export async function prepareFieldQuestions(
   return Promise.all(
     inputs.map(async (input) => {
       const basis = byInput.get(input);
-      if (!basis)
-        return { questions: [], queryEmbeddings: [], incomplete: false };
+      if (!basis) return { questions: [], incomplete: false };
+      const productContext = isProductSavedContext(input.savedContext)
+        ? input.savedContext
+        : null;
       const result = await evaluateField(db, input, null, basis, {
         prepareOnly: true,
         resolveLabels,
-        readQueryEmbedding: options.readQueryEmbedding
-          ? (query) => options.readQueryEmbedding!(input, query)
-          : undefined,
         classification,
-        categoryOptions,
+        categoryOptions: productContext
+          ? async () => productContext.productCategories
+          : categoryOptions,
       });
       return {
         questions: result.output.questions ?? [],
-        queryEmbeddings: result.output.queryEmbeddings ?? [],
         incomplete: result.output.incomplete ?? false,
       };
     }),
@@ -185,13 +174,11 @@ async function evaluateField(
   {
     prepareOnly,
     resolveLabels,
-    readQueryEmbedding,
     classification,
     categoryOptions,
   }: {
     prepareOnly: boolean;
     resolveLabels?: SuggestFieldsPorts["resolveLabels"];
-    readQueryEmbedding?: QueryEmbeddingReader;
     classification?: SuggestFieldsPorts["classification"];
     categoryOptions?: SuggestFieldsPorts["categoryOptions"];
   },
@@ -200,22 +187,11 @@ async function evaluateField(
   if (!plan)
     throw new Error(`${input.entity}.${input.field} is not a fields column`);
   const references = plan.field.reference;
-  const labelById = new Map<string, string>();
-  if (references) {
-    const ids = input.precedents.flatMap((precedent) =>
-      typeof precedent.value === "string" ? [precedent.value] : [],
-    );
-    const labels = ids.length
-      ? await lookupEntityLabels(
-          db,
-          ids.map((id) => parseEntityRef(references, id)),
-        )
-      : new Map<string, string>();
-    for (const id of ids) {
-      const label = labels.get(entityRefKey(references, id));
-      if (label) labelById.set(id, label);
-    }
-  }
+  const precedentText = await renderFieldPrecedents(
+    db,
+    references,
+    input.precedents,
+  );
   const operation = `suggestFields.${prepared.entity}.${input.field}`;
   const captured = await withAiInputs(
     prepareOnly,
@@ -231,10 +207,12 @@ async function evaluateField(
           basis: prepared.basis,
         },
         {
+          savedContext: input.savedContext,
           applicationCache: false,
-          decisionModel: FIELD_SUGGESTION_FEATURE.model,
+          decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
+          funding: "included",
           recordId: input.recordId,
-          precedentText: precedentLines(input.precedents, labelById),
+          precedentText,
           resolveLabels,
           classification,
           categoryOptions,
@@ -243,7 +221,6 @@ async function evaluateField(
     {
       providerFree: true,
       expected: prepareOnly ? undefined : input.questions,
-      readQueryEmbedding,
     },
   );
   const { result: evaluated, inputs } = captured;
@@ -253,7 +230,6 @@ async function evaluateField(
         proposal: null,
         outcome: "prepared",
         questions: captured.questions,
-        queryEmbeddings: captured.queryEmbeddings,
         incomplete: captured.incomplete,
       },
       model: null,

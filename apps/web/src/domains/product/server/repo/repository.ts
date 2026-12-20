@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/product-raw-read";
 import { z } from "zod";
 
+import { refreshProductEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import {
   createProductWithReadSideEffects,
   updateProductWithReadSideEffects,
@@ -60,6 +61,8 @@ export const productRepository = defineRepository("product", {
   afterColumnUpdates: async (ctx, edits) => {
     const tx = boundTransaction(ctx.db);
     if (!tx) throw new Error("Product column updates require a transaction");
+    for (const { id, changedFields } of edits)
+      await refreshProductEvidence(tx, id, changedFields);
     await followUpProductUpdates(
       tx,
       ctx.actorContext,

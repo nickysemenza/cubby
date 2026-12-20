@@ -172,17 +172,8 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
     kind: "reference",
     entity: "productCategory",
     rules:
-      "You are a household-product classifier. Choose the ONE most specific existing classification supported by the product evidence. Compare the complete hierarchy, names, aliases, and descriptions. Choose none when the evidence does not support a classification; never invent a category.",
-    // Categories are a taxonomy rather than a household-sized roster. Show
-    // every live node; `runAiSelection` uses its overflow path above the decision model's
-    // choice limit instead of silently dropping broad roots or their leaves.
-    //
-    // The picker's pinned "Suggested" section (`use-auto-field-suggestion.ts`
-    // `seedItems`) reads the decision model's `alternatives`, which only the decision-tier
-    // path produces — the overflow chat-tier pick (`selection.ts`) always
-    // returns `alternatives: []`. Past `DECISION_MAX_CANDIDATES` (254) live nodes
-    // this roster crosses into overflow and "Suggested" quietly degrades to
-    // the single winner. 29 nodes today; revisit if the taxonomy grows.
+      "You are a household-product classifier. Choose the ONE most specific existing classification supported by the product evidence. Compare the complete category paths. Choose none when the evidence does not support a classification; never invent a category.",
+    // Preserve every selectable path. Oversized rosters use selection overflow.
     maxCandidates: Number.MAX_SAFE_INTEGER,
     subject: (basis) => renderSubject("product", basis),
   } satisfies ReferenceSuggestDecision,

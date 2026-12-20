@@ -1,7 +1,27 @@
 /** The saved Answer shape shared by field producers and review readers. */
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
+import { inArray } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadProductSuggestionContextById } from "~/domains/product/server/repo/product-suggestion-context";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import { fieldJson } from "~/server/ai/policy/field-rules";
+import type { Database } from "~/server/db/database";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { answer } from "~/server/db/tables/field-provenance";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+
+import type { FieldAskInput } from "../field-question";
+import type { EntityFieldsPlan, FieldPlan, FieldsRow } from "./plan";
+import { readFieldPrecedents } from "./precedents";
+import { recordScopeKey } from "./provenance-keys";
+import {
+  isProductSavedContext,
+  savedSuggestionContext,
+  type SavedSuggestionContext,
+} from "./saved-context";
 
 /** A Member session's researched field Answer (ADR 0031). */
 export const FIELD_RESEARCH_FEATURE = "field-research";
@@ -19,11 +39,20 @@ export const fieldResearchHash = (input: {
   field: string;
   recordId: string;
   row: Record<string, unknown>;
+  savedContext?: SavedSuggestionContext;
 }) =>
   fieldAnswerHash(FIELD_RESEARCH_FEATURE, FIELD_RESEARCH_PROMPT_VERSION, {
     entity: input.entity,
     field: input.field,
     recordId: input.recordId,
+    ...(isProductSavedContext(input.savedContext)
+      ? {
+          classificationEvidence:
+            input.savedContext.basis.classificationEvidence,
+          taxonomy: input.savedContext.taxonomy,
+          brandName: input.savedContext.brandName,
+        }
+      : {}),
     row: Object.fromEntries(
       Object.entries(input.row).filter(([key]) => key !== input.field),
     ),
@@ -44,3 +73,158 @@ export const fieldAnswer = z.object({
   outcome: z.string(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
+
+export function independentCategory(entity: string, field: string) {
+  return (
+    (entity === "product" && field === "categoryId") ||
+    !!financeReviewContext(entity, field)
+  );
+}
+
+/** The same basis selects an answer during work and when inspecting a saved field. */
+export async function fieldQuestionInput(
+  db: Database,
+  plan: EntityFieldsPlan,
+  field: FieldPlan,
+  recordId: string,
+  row: FieldsRow,
+  context?: SavedSuggestionContext,
+): Promise<FieldAskInput> {
+  const independent = independentCategory(plan.entity, field.key);
+  const savedContext = independent
+    ? (context ??
+      (await savedSuggestionContext(db, plan.entity, String(row.shortcode), [
+        field.key,
+      ])))
+    : null;
+
+  const keys = independent
+    ? field.basis.filter((key) => key !== field.key)
+    : [...new Set([...field.basis, field.key])];
+  return {
+    entity: plan.entity,
+    field: field.key,
+    recordId,
+    ...(savedContext && { savedContext }),
+    row: Object.fromEntries(keys.map((key) => [key, fieldJson(row[key])])),
+    precedents: field.parents.some((key) => row[key] != null && row[key] !== "")
+      ? await readFieldPrecedents(db, plan.entity, field.key, recordId)
+      : [],
+  };
+}
+
+// Included background predictions. Only a funding refusal may advance
+// to the other provider. Neither route grants permission to edit a field.
+export const fieldPredictionModels = [
+  "gemini-decision-2",
+  "classifier:gpt-6-luna",
+] as const satisfies readonly SupportedDecisionModel[];
+
+export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
+  const feature = FIELD_SUGGESTION_FEATURE;
+  // The review fingerprint includes the current assignment. Predictions
+  // depend only on what the model sees, including selectable category paths.
+  let basis: unknown;
+  if (input.entity === "product" && input.field === "categoryId") {
+    const productContext = isProductSavedContext(input.savedContext)
+      ? input.savedContext
+      : await loadProductSuggestionContextById(
+          db,
+          parseEntityId("product", input.recordId),
+        );
+    basis = {
+      entity: input.entity,
+      field: input.field,
+      recordId: input.recordId,
+      models: fieldPredictionModels,
+      basis: {
+        ...productContext.basis,
+        brandId: productContext.brandName,
+      },
+      precedents: input.precedents,
+      categories: productContext.taxonomy,
+    };
+  } else if (input.savedContext && !isProductSavedContext(input.savedContext)) {
+    basis = {
+      entity: input.entity,
+      field: input.field,
+      recordId: input.recordId,
+      models: fieldPredictionModels,
+      subject: input.savedContext.subject,
+      categories: input.savedContext.categories,
+    };
+  } else {
+    basis = { ...input, models: fieldPredictionModels };
+  }
+  return fieldAnswerHash(feature.feature, feature.promptVersion, basis);
+}
+
+/** A matching key alone does not authorize reuse. A foreign prediction
+ * occupies the unique key, so avoid paying for a result we cannot save. */
+export async function readFieldAnswer(
+  db: Database,
+  input: FieldAskInput,
+  predictionHash: string,
+) {
+  const researchHash = financeReviewContext(input.entity, input.field)
+    ? null
+    : await fieldResearchHash(input);
+  const rows = await repositoryQueries(db)
+    .select({
+      inputHash: answer.inputHash,
+      askId: answer.askId,
+      at: answer.createdAt,
+      model: answer.model,
+      output: answer.output,
+      feature: answer.feature,
+      promptVersion: answer.promptVersion,
+      producer: answer.producer,
+      recordKey: answer.recordKey,
+      field: answer.field,
+    })
+    .from(answer)
+    .where(
+      inArray(
+        answer.inputHash,
+        researchHash ? [predictionHash, researchHash] : [predictionHash],
+      ),
+    );
+  for (const hash of [predictionHash, researchHash]) {
+    const row = rows.find((r) => r.inputHash === hash);
+    if (
+      !row ||
+      row.producer !== "model" ||
+      row.recordKey !== recordScopeKey(input.entity, input.recordId) ||
+      row.field !== input.field
+    )
+      continue;
+    const prediction = hash === predictionHash;
+    if (
+      row.feature !==
+        (prediction
+          ? FIELD_SUGGESTION_FEATURE.feature
+          : FIELD_RESEARCH_FEATURE) ||
+      row.promptVersion !==
+        (prediction
+          ? FIELD_SUGGESTION_FEATURE.promptVersion
+          : FIELD_RESEARCH_PROMPT_VERSION)
+    )
+      continue;
+    const output = fieldAnswer.safeParse(row.output);
+    if (output.success)
+      return {
+        kind: "answered" as const,
+        id: row.askId ?? row.inputHash,
+        inputHash: row.inputHash,
+        at: row.at,
+        model: row.model,
+        output: output.data,
+      };
+  }
+  return rows.some((r) => r.inputHash === predictionHash)
+    ? {
+        kind: "skipped" as const,
+        reason: "The stored answer does not match this field question",
+      }
+    : null;
+}

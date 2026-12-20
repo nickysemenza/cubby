@@ -9,12 +9,13 @@ import {
   vendorMergePreviewOut,
   type VendorMergePreviewOut,
 } from "@cubby/schemas/vendor";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import {
@@ -40,6 +41,8 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import * as fieldDecisions from "~/server/ai/fields/repo/field-decisions";
+import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -1669,5 +1672,77 @@ describe("vendor repository — mergeVendors", () => {
       { slug: "synthetic-keeper-active", vendorId: keeper, issuer: true },
       { slug: "synthetic-loser-empty", vendorId: keeper, issuer: false },
     ]);
+  });
+
+  it("settles carried basis fields against the pre-update keeper and queues field_fill", async () => {
+    const keeper = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic settle keeper",
+      website: null,
+      notes: null,
+    });
+    const donor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic settle donor",
+      website: "https://synthetic-carried.example",
+      notes: "Synthetic carried note",
+    });
+    const realHoldFieldsValues = fieldDecisions.holdFieldsValues;
+    const settledBefores: Array<Readonly<Record<string, unknown>> | undefined> =
+      [];
+    const spy = vi
+      .spyOn(fieldDecisions, "holdFieldsValues")
+      .mockImplementation((entity, written, mode) => {
+        const handle = realHoldFieldsValues(entity, written, mode);
+        if (entity !== "vendor") return handle;
+        return {
+          ...handle,
+          async settle(db, actor, row, before, changes) {
+            settledBefores.push(before);
+            return handle.settle(db, actor, row, before, changes);
+          },
+        };
+      });
+    const messages: Array<{
+      kind: string;
+      entity?: string;
+      recordId?: string;
+    }> = [];
+    try {
+      await withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (
+              batch: Iterable<{
+                body: { kind: string; entity?: string; recordId?: string };
+              }>,
+            ) => {
+              for (const { body } of batch) messages.push(body);
+            },
+          },
+        }),
+        () =>
+          mergeVendors(
+            ctx.db,
+            { keepId: keeper.output.id, mergeIds: [donor.output.id] },
+            ctx.actor,
+          ),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(settledBefores).toHaveLength(1);
+    expect(settledBefores[0]).toMatchObject({
+      website: null,
+      notes: null,
+    });
+    expect(messages).toContainEqual({
+      version: 4,
+      kind: "field_fill",
+      entity: "vendor",
+      recordId: keeper.entityId,
+    });
+    expect(await readVendorById(ctx.db, keeper.entityId)).toMatchObject({
+      website: "https://synthetic-carried.example",
+      notes: "Synthetic carried note",
+    });
   });
 });

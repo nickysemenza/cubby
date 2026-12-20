@@ -27,10 +27,7 @@ import type {
 } from "drizzle-orm/pg-core";
 
 import { scopedChangeIds } from "~/lib/doorbell";
-import {
-  settleFieldEdits,
-  splitFieldsValues,
-} from "~/server/ai/fields/repo/field-decisions";
+import { settleFieldEdits } from "~/server/ai/fields/repo/field-decisions";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -83,10 +80,7 @@ export async function patchEntityRows<T extends PatchTable>(
 
   // `fields` columns are decisions the kernel applies per record.
   const fieldsPlan = fieldsPlanOf(definition.entity);
-  const { authored: values, owned } = splitFieldsValues(
-    fieldsPlan,
-    buildPartialUpdateValues(patch),
-  );
+  const values = buildPartialUpdateValues(patch);
   const writesColumns = Object.keys(values).length > 0;
   return withTransactionOn(db, async (tx) => {
     const { table } = definition;
@@ -105,10 +99,7 @@ export async function patchEntityRows<T extends PatchTable>(
       const audit = computeChanges(row, { ...row, ...values }, [
         ...definition.fields,
       ]);
-      const held = Object.entries(owned).some(
-        ([key, value]) => String(row[key] ?? "") !== String(value ?? ""),
-      );
-      return audit || held ? [{ row, audit }] : [];
+      return audit ? [{ row, audit }] : [];
     });
     if (changes.length === 0) return [];
 
@@ -170,7 +161,7 @@ export async function patchEntityRows<T extends PatchTable>(
     }
     // SAFETY: RETURNING projects the same table columns and non-null id as
     // the pre-update query.
-    let rows = updated as (InferSelectModel<T> & { id: string })[];
+    const rows = updated as (InferSelectModel<T> & { id: string })[];
     if (writesColumns && definition.entity === "purchase" && rows.length > 0) {
       const {
         deferPurchaseVendorOrderIdentity,
@@ -205,22 +196,8 @@ export async function patchEntityRows<T extends PatchTable>(
     if (fieldsPlan) {
       const database = databaseForTransaction(tx);
       for (const { row, audit } of changes)
-        await settleFieldEdits(
-          database,
-          actor,
-          fieldsPlan,
-          row.id,
-          row,
-          owned,
-          audit ?? undefined,
-        );
-      if (Object.keys(owned).length) {
-        // SAFETY: as above; the kernel applied the held columns in this transaction.
-        const after = (await select()) as (InferSelectModel<T> & {
-          id: string;
-        })[];
-        rows = after.filter((row) => written.has(row.id));
-      }
+        if (written.has(row.id))
+          await settleFieldEdits(database, actor, fieldsPlan, row.id, audit);
     }
     return rows;
   });
@@ -285,10 +262,9 @@ export async function bulkPatchEntities<
     const ids = await resolveAllOrThrow(tx, spec.entity, shortcodes);
     // `fields` columns are decisions the kernel applies per record.
     const fieldsPlan = fieldsPlanOf(spec.entity);
-    const { authored, owned } = splitFieldsValues(fieldsPlan, values);
     const database = databaseForTransaction(tx);
     // Money writes serialize before the row locks below.
-    if (Object.keys(authored).length && isMoneyEntity(spec.entity))
+    if (Object.keys(values).length && isMoneyEntity(spec.entity))
       await acquireMoneyLock(tx);
     const queryTable: PgTable = table;
     // SAFETY: the explicit projection of the same generic table, whose id and
@@ -306,17 +282,17 @@ export async function bulkPatchEntities<
     }
     await spec.validate?.(tx, before, values);
     // SAFETY: `values` is a partial row of `table`, defined values only.
-    const set = authored as PgUpdateSetSource<T>;
-    if (Object.keys(authored).length) {
+    const set = values as PgUpdateSetSource<T>;
+    if (Object.keys(values).length) {
       const bulkWhere = and(inArray(table.id, ids), notDeleted(table));
       const shipmentGuard =
         spec.entity === "shipment" ? await loadShipmentIdentityGuard() : null;
       const preparedShipment =
-        shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(authored)
+        shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(values)
           ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
               op: "update",
               where: bulkWhere,
-              patch: authored,
+              patch: values,
             })
           : null;
       const effectiveBulkWhere = preparedShipment?.guarded
@@ -356,7 +332,7 @@ export async function bulkPatchEntities<
           deferPurchaseVendorOrderIdentity,
           purchasePatchTouchesOrderIdentity,
         } = await loadPurchaseOrderIdentityGuard();
-        if (purchasePatchTouchesOrderIdentity(authored)) {
+        if (purchasePatchTouchesOrderIdentity(values)) {
           const beforeById = new Map(
             before.map((row) => [row.id, row as Record<string, unknown>]),
           );
@@ -393,7 +369,7 @@ export async function bulkPatchEntities<
     }
     const fields = Object.keys(getTableColumns(table)).filter(
       (key): key is Extract<keyof BulkRow<T>, string> =>
-        Object.hasOwn(authored, key),
+        Object.hasOwn(values, key),
     );
     for (const row of before)
       await settleFieldEdits(
@@ -401,13 +377,11 @@ export async function bulkPatchEntities<
         actor,
         fieldsPlan,
         row.id,
-        row,
-        owned,
-        computeChanges(row, { ...row, ...authored }, [...fields]) ?? undefined,
+        computeChanges(row, { ...row, ...values }, [...fields]) ?? undefined,
       );
     await spec.afterWrite?.(tx);
     const auditEntries = before.flatMap((row) => {
-      const changes = computeChanges(row, { ...row, ...authored }, [...fields]);
+      const changes = computeChanges(row, { ...row, ...values }, [...fields]);
       return changes
         ? [
             {

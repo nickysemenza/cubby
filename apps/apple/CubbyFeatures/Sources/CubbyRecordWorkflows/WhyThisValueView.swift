@@ -197,6 +197,8 @@ package struct FieldInspectorColumn: View {
 /// staged; Save remains the only write, and the editor re-reads the record first. Everything the
 /// reader has selected or drafted lives in the trail, so moving it between hosts keeps it.
 package struct WhyThisValueView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     let trail: InspectionTrail
     var docked = false
     var onPin: (() -> Void)? = nil
@@ -328,8 +330,8 @@ package struct WhyThisValueView: View {
     /// Hands a suggested field over through `fieldAuthority.apply`: Keep or "Wrong, clear it" on
     /// Cubby's value, Let Cubby decide on a person's (web `FieldOriginLine`).
     @ViewBuilder
-    private func authorityActions(_ origin: FieldOrigin) -> some View {
-        let actions = FieldAuthorityChoice.offered(by: origin)
+    private func authorityActions(_ origin: FieldOrigin, envelope: FieldEnvelope) -> some View {
+        let actions = Self.authorityChoices(for: origin, entity: subject.entity, envelope: envelope)
         if allowsActions, !actions.isEmpty, inspection.authorityNotice == nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions, id: \.self) { action in
@@ -353,7 +355,25 @@ package struct WhyThisValueView: View {
 
     // MARK: Content
 
-    /// One line naming who set a suggested field's value, or Cubby's guess for an empty one.
+    /// Guards `fieldAuthority.apply` against review-only fields, unknown policies, unsaved values,
+    /// and Product rows (which require an Activity audit cursor).
+    static func authorityChoices(
+        for origin: FieldOrigin, entity: EntityKey, envelope: FieldEnvelope? = nil
+    ) -> [FieldAuthorityChoice] {
+        if let envelope {
+            guard case .value = envelope.assignment else { return [] }
+        }
+        switch origin.apply {
+        case .review, .offer, .unrecognized:
+            return []
+        case .auto:
+            if origin.holder == .cubby, entity == .product { return [] }
+            return FieldAuthorityChoice.offered(by: origin)
+        }
+    }
+
+    /// One line naming who set a suggested field's value, or the policy for an unset one.
+    /// Predictions themselves render separately in `ReviewPredictionCard`.
     static func originLine(_ origin: FieldOrigin) -> String? {
         let when = origin.at.map { " · \(DatePresentation.format($0, as: .monthDay))" } ?? ""
         if origin.released { return "You let Cubby decide\(when)" }
@@ -372,12 +392,73 @@ package struct WhyThisValueView: View {
             default: return "Set here"
             }
         case .open:
-            guard let guess = origin.guess else { return "Not set." }
-            let sure = Int((guess.confidence * 100).rounded())
-            return "Not set. Cubby's guess is \(sure)% sure; it saves on its own at 85%."
+            guard origin.guess != nil else { return "Not set." }
+            switch origin.apply {
+            case .auto:
+                return "Not set. Saves automatically at 85% confidence."
+            case .review:
+                return "Not set. Predictions wait for review."
+            case .offer:
+                return "Not set. Predictions are offered in the picker."
+            case .unrecognized:
+                return "Not set."
+            }
         case .unrecognized:
             return nil
         }
+    }
+
+    struct ReviewPrediction: Equatable {
+        enum DisplayValue: Equatable {
+            case reference(entity: EntityKey, id: String, label: String?)
+            case text(String)
+        }
+
+        let heading: String
+        let displayValue: DisplayValue
+        let metadata: [String]
+    }
+
+    /// Extracts Cubby's separate review prediction from `origin.guess` (including under direct
+    /// saved overrides) without exposing raw IDs or hashes.
+    static func reviewPrediction(
+        _ origin: FieldOrigin,
+        field: FieldDescriptor,
+        surface: String = "detail",
+        sources: [FieldExplanationSource] = [],
+        referenceName: (EntityKey, String) -> String? = { _, _ in nil }
+    ) -> ReviewPrediction? {
+        guard let guess = origin.guess else { return nil }
+        guard let value = guess.value.stringValue, !value.isEmpty else { return nil }
+        let displayValue: ReviewPrediction.DisplayValue
+        if let reference = field.reference {
+            if EntityCatalog.descriptor(forShortcode: value)?.key == reference.entity {
+                let name = resolvedSourceName(value, in: sources) ?? referenceName(reference.entity, value)
+                displayValue = .reference(entity: reference.entity, id: value, label: name)
+            } else {
+                displayValue = .text(EntityCatalog[reference.entity].linkedRecordLabel)
+            }
+        } else {
+            guard UUID(uuidString: value) == nil else { return nil }
+            let formatted =
+                EntityFieldValue.text(in: .object([field.key: guess.value]), field: field, surface: surface)
+                ?? EntityFieldValue.text(guess.value, field: field)
+            displayValue = .text(formatted ?? value)
+        }
+        var metadata: [String] = []
+        if let date = guess.predictedAt {
+            metadata.append(DatePresentation.format(date, as: .monthDay))
+        }
+        if let model = guess.model {
+            metadata.append(model)
+        }
+        if guess.confidence.isFinite, (0...1).contains(guess.confidence) {
+            metadata.append("\(Int((guess.confidence * 100).rounded()))% sure")
+        }
+        return ReviewPrediction(
+            heading: "Review prediction",
+            displayValue: displayValue,
+            metadata: metadata)
     }
 
     @ViewBuilder
@@ -466,41 +547,26 @@ package struct WhyThisValueView: View {
             coverage(evidence.branches, noun: "inventory entries")
             chain(evidence.chain, steps: evidence.steps)
                 .accessibilityIdentifier("field.explanation.chain")
-            inputs(evidence.steps)
             if let contributors = evidence.contributors, !contributors.isEmpty {
                 if !evidence.chain.rows.isEmpty || !evidence.chain.empty.isEmpty {
                     sectionLabel("Contributing records")
                 }
-                ForEach(Array(contributors.prefix(6).enumerated()), id: \.offset) { _, contributor in
+                ForEach(Array(contributors.enumerated()), id: \.offset) { index, contributor in
                     contributorView(
-                        contributor.chain, steps: contributor.steps, coverage: contributor.coverage)
+                        contributor.chain, steps: contributor.steps, coverage: contributor.coverage,
+                        index: index)
                 }
-                if contributors.count > 6 {
-                    DisclosureGroup("Show \(contributors.count - 6) more contributors") {
-                        ForEach(Array(contributors.dropFirst(6).enumerated()), id: \.offset) {
-                            _, contributor in
-                            contributorView(
-                                contributor.chain, steps: contributor.steps, coverage: contributor.coverage)
-                        }
-                    }
-                }
+
             }
         }
         if !explanation.sources.isEmpty {
             Divider()
             sectionLabel("Sources")
             let levels = SourceStack.levels(sources: explanation.sources, envelope: envelope)
-            SourceStackView(label: "Value sources", levels: Array(levels.prefix(6))) { level in
+            SourceStackView(label: "Value sources", levels: levels) { level in
                 sourceContent(explanation.sources[level.index])
             }
-            if levels.count > 6 {
-                DisclosureGroup("Show \(levels.count - 6) more sources") {
-                    SourceStackView(label: "More value sources", levels: Array(levels.dropFirst(6))) {
-                        level in
-                        sourceContent(explanation.sources[level.index])
-                    }
-                }
-            }
+
         }
         if let imageChain = explanation.imageChain {
             Divider()
@@ -534,7 +600,17 @@ package struct WhyThisValueView: View {
             Text(line).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("field.explanation.origin")
         }
-        if let origin { authorityActions(origin) }
+        if let origin,
+            let prediction = Self.reviewPrediction(
+                origin, field: field, surface: surface,
+                sources: resolved?.sources ?? [],
+                referenceName: { [appModel] entity, id in
+                    appModel.referenceTitles.name(for: entity, id: id)
+                })
+        {
+            ReviewPredictionCard(prediction: prediction)
+        }
+        if let origin { authorityActions(origin, envelope: envelope) }
     }
 
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {
@@ -682,9 +758,12 @@ package struct WhyThisValueView: View {
     /// A reference id's name only when the explanation names that same record.
     private func resolvedSourceName(_ id: String) -> String? {
         guard let resolved else { return nil }
-        for source in resolved.sources where source.entity?.entityId == id {
-            if let name = (try? JSONValue(encoding: source.value))?["name"]?.stringValue { return name }
-            return source.label
+        return Self.resolvedSourceName(id, in: resolved.sources)
+    }
+
+    private static func resolvedSourceName(_ id: String, in sources: [FieldExplanationSource]) -> String? {
+        for source in sources where source.entity?.entityId == id {
+            if let name = source.value["name"]?.stringValue, !name.isEmpty, name != id { return name }
         }
         return nil
     }
@@ -727,17 +806,32 @@ package struct WhyThisValueView: View {
     }
 
     @ViewBuilder
-    private func chain(_ block: ReportRecordsBlock, steps: [FieldDecisionStep]?) -> some View {
-        if block.rows.isEmpty {
-            RecordsBlockView(records: ReportPresentation.records(untitled(block)), host: nil)
+    private func chain(
+        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, header: Bool = true, offset: Int = 0
+    )
+        -> some View
+    {
+        let rows = ReportPresentation.records(block).rows
+        if rows.isEmpty {
+            Text(block.empty).font(.caption).foregroundStyle(.secondary)
         } else {
-            SourceStackView(
-                label: block.title ?? "Resolution order",
-                levels: SourceStack.levels(chain: block, steps: steps),
-                showsTitles: false
-            ) { level in
-                RecordsBlockView(
-                    records: ReportPresentation.records(untitled(block, row: level.index)), host: nil)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if header { FieldLedgerRow() }
+                ForEach(SourceStack.levels(chain: block, steps: steps)) { level in
+                    let row = rows[level.index]
+                    let step = steps?.first { $0.rowIndex == level.index }
+                    Divider()
+                    FieldLedgerRow(
+                        rank: offset + level.index + 1, title: row.title,
+                        reference: row.entity.flatMap { entity in
+                            row.recordID.map { RecordReference(entity: entity, id: $0, title: row.title) }
+                        },
+                        status: level.status == .overridden
+                            ? level.status.label : block.rows[level.index].state?.label ?? level.status.label,
+                        value: row.trailing ?? "—", used: level.status == .deciding)
+                    ledgerFacts(row, step: step)
+                        .padding(.leading, typeSize.isAccessibilitySize ? 0 : FieldLedgerRow.indent)
+                }
             }
         }
         if let footer = block.footer {
@@ -745,58 +839,65 @@ package struct WhyThisValueView: View {
         }
     }
 
-    /// The report row owns its linked title; the chain owns the block footer.
-    private func untitled(_ block: ReportRecordsBlock, row: Int? = nil) -> ReportRecordsBlock {
-        var result = block
-        result.title = nil
-        result.footer = nil
-        if let row { result.rows = [block.rows[row]] }
-        return result
+    private func ledgerFacts(_ row: ReportPresentation.RecordRow, step: FieldDecisionStep?) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if case .date(let day) = row.time {
+                Text(DatePresentation.format(day: day, as: .dateShort) ?? day)
+            } else if let date = row.at {
+                Text(DatePresentation.format(date, as: .dateShort))
+            }
+            ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
+                if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
+                    RecordReferenceLink(ref: RecordReference(entity: entity, id: ref.id, title: line.text))
+                } else if let url = line.url {
+                    Link(line.text, destination: url)
+                } else if row.lines.count > 1 || (step?.reason != .assigned && step?.reason != .notSet) {
+                    Text(line.text)
+                }
+            }
+            if let step { inputs(step, row: row) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
-    private func inputs(_ steps: [FieldDecisionStep]?) -> some View {
-        if let steps, steps.contains(where: { !$0.observed.isEmpty }) {
-            DisclosureGroup("Inputs and source settings") {
-                ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Text(step.source).font(.caption.weight(.semibold))
-                        ForEach(Array(step.observed.enumerated()), id: \.offset) { _, observation in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: CubbyTokens.Space.xs) {
-                                    Text(observation.label).font(.caption).foregroundStyle(.secondary)
-                                    if let reference = observation.entity {
-                                        RecordReferenceLink(
-                                            ref: RecordReference(
-                                                entity: reference.entityKind, id: reference.entityId)
-                                        )
-                                        .font(.caption)
-                                    }
-                                }
-                                sourceContent(observation)
-                            }
-                        }
-                        coverage(step.coverage, noun: "inputs")
+    private func inputs(_ step: FieldDecisionStep, row: ReportPresentation.RecordRow) -> some View {
+        let facts = step.observed.filter { observation in
+            // The generic assignment observation repeats the row's title, source and scalar.
+            observation.label != row.title || observation.entity?.entityId != row.recordID
+                || observation.fields?.isEmpty == false || observation.value.objectValue != nil
+                || (step.reason != .assigned && step.reason != .notSet)
+        }
+        ForEach(Array(facts.enumerated()), id: \.offset) { _, observation in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Text(observation.label).font(.caption).foregroundStyle(.secondary)
+                    if let reference = observation.entity {
+                        RecordReferenceLink(
+                            ref: RecordReference(
+                                entity: reference.entityKind, id: reference.entityId)
+                        )
+                        .font(.caption)
                     }
                 }
+                sourceContent(observation)
             }
         }
+        coverage(step.coverage, noun: "inputs")
     }
 
     private func contributorView(
-        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, coverage evidence: FieldEvidenceCoverage?
+        _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, coverage evidence: FieldEvidenceCoverage?,
+        index: Int
     ) -> some View {
-        DisclosureGroup {
-            chain(block, steps: steps)
-            coverage(evidence, noun: "evaluation rows")
-            inputs(steps)
-        } label: {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(block.title ?? "Contributor").font(.callout.weight(.medium))
-                if let trailing = block.rows.first?.trailing {
-                    Text(trailing).font(.caption).foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let title = block.title, title != block.rows.first?.title {
+                Text(title).font(.callout.weight(.medium))
             }
+            chain(block, steps: steps, header: index == 0, offset: block.rows.count == 1 ? index : 0)
+            coverage(evidence, noun: "evaluation rows")
         }
     }
 
@@ -905,6 +1006,43 @@ package struct WhyThisValueView: View {
     }
 
     private func sectionLabel(_ text: String) -> some View { InspectorSectionLabel(text) }
+}
+
+/// Separate card for `origin.guess` so an unapplied review prediction stays distinct from the
+/// effective result and the record's own saved choice.
+struct ReviewPredictionCard: View {
+    let prediction: WhyThisValueView.ReviewPrediction
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            InspectorSectionLabel(prediction.heading)
+            Group {
+                switch prediction.displayValue {
+                case .reference(let entity, let id, let label):
+                    RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: label))
+                case .text(let text):
+                    Text(text).textSelection(.enabled)
+                }
+            }
+            .font(.callout)
+            .accessibilityIdentifier("field.explanation.review-prediction.value")
+            if !prediction.metadata.isEmpty {
+                Text(prediction.metadata.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("field.explanation.review-prediction.meta")
+            }
+        }
+        .padding(CubbyTokens.Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                .fill(CubbyTokens.well)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("field.explanation.review-prediction")
+    }
 }
 
 // MARK: - Display image chain

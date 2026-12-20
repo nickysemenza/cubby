@@ -141,7 +141,7 @@ export function ReadableExplanationValue({
   return <ReadableExplanationRecord value={value} depth={depth} />;
 }
 
-function humanizeSnakeOrCamel(value: string): string {
+export function humanizeExplanationToken(value: string): string {
   const spaced = value
     .replaceAll("_", " ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -165,7 +165,7 @@ function readableExplanationText(value: string, property?: string) {
   if (z.iso.date().safeParse(value).success)
     return <DateDisplay start={value} />;
   if (property === "basis" || SNAKE_ENUM_PATTERN.test(value))
-    return <span>{humanizeSnakeOrCamel(value)}</span>;
+    return <span>{humanizeExplanationToken(value)}</span>;
   return null;
 }
 
@@ -249,7 +249,7 @@ function ReadableExplanationRecord({
           </div>
           {basis ? (
             <span className="text-[11px] text-muted-foreground">
-              {humanizeSnakeOrCamel(basis)}
+              {humanizeExplanationToken(basis)}
             </span>
           ) : null}
         </div>
@@ -299,7 +299,7 @@ function ReadableExplanationRecord({
               }
             >
               <dt className="[overflow-wrap:anywhere] text-muted-foreground">
-                {explanationFactLabel(key) ?? humanizeSnakeOrCamel(key)}
+                {explanationFactLabel(key) ?? humanizeExplanationToken(key)}
               </dt>
               <dd className="min-w-0 [overflow-wrap:anywhere]">
                 <ReadableExplanationValue

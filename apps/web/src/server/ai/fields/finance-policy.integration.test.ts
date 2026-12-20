@@ -13,6 +13,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { runFieldFillJob } from "./fill-job";
 import { suggestFields } from "./suggest";
 
 // Failure modes: invented or deleted categories; lost parent context; policy
@@ -173,6 +174,43 @@ describe("reviewed finance suggestions", () => {
       reason: "no_candidates",
     });
     expect(decisionPort).not.toHaveBeenCalled();
+  });
+
+  it("keeps high confidence vendor predictions out of itemization policy", async () => {
+    const row = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+      itemizationExpectation: null,
+    });
+    const result = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "vendor",
+        recordId: row.id,
+        fields: ["itemizationExpectation"],
+      },
+      {
+        produce: async (input) => {
+          expect(input.includedModel).toBe("gemini-decision-2");
+          return {
+            proposal: {
+              value: "required",
+              label: null,
+              confidence: 1,
+              runnerUp: null,
+            },
+            outcome: "synthetic",
+          };
+        },
+      },
+    );
+    expect(result).toMatchObject([
+      { field: "itemizationExpectation", result: "review" },
+    ]);
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(vendor)
+      .where(eq(vendor.id, row.id));
+    expect(stored?.itemizationExpectation).toBe(null);
   });
 
   it.each([

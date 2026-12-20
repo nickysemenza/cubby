@@ -1,6 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { suggestFieldKeys } from "@cubby/schemas/entity-fields";
-import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   sweepRunInput,
@@ -33,10 +32,7 @@ import { ensureRun } from "../repo/ensure-run";
 import { runFieldAnswerCount } from "../repo/run-field-answers";
 import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
-import {
-  rosterSuggestionTargetsPage,
-  suggestionSweepInput,
-} from "./suggestion-sweep";
+import { rosterSuggestionTargetsPage } from "./suggestion-sweep";
 
 /**
  * Starts a Sweep: the declared steps of each family in scope, run by the
@@ -194,16 +190,11 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
         runId: run.id,
       }),
     };
-    const input = await suggestionSweepInput(db, {
-      entity: z.enum(shortcodeEntities).parse(target.entity),
-      fields: target.fields,
-      filters: z.record(z.string(), z.json()).parse(target.filters),
-    });
     const page = await rosterSuggestionTargetsPage(
       db,
       run.id,
-      input,
-      { context },
+      target,
+      context,
       pageIndex,
     );
     const nextCursor = page.hasMore

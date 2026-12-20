@@ -3,12 +3,14 @@ import type {
   FieldSuggestionsInput,
   FieldSuggestionsOut,
 } from "@cubby/schemas/ai";
-import { runEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
+import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
+import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
 import type { RawBasis } from "~/server/ai/policy/field-suggest";
 import type { Database } from "~/server/db";
 
@@ -454,6 +456,96 @@ describe("suggestFields", () => {
     expect(labels.mock.calls.flat()).not.toContain("PRJ-AAAA");
   });
 
+  it("ranks locally by alias but fits a large taxonomy using complete paths", async () => {
+    const spec = FIELD_SUGGEST_REGISTRY["product.categoryId"];
+    const parent = {
+      id: testShortcode("productCategory", "CAT-2ABC"),
+      name: "Workshop",
+    };
+    const id = testShortcode("productCategory", "CAT-3ABC");
+    const options = Array.from({ length: 240 }, (_, index) => {
+      const name = "Supply " + index;
+      return {
+        id,
+        name,
+        path: [parent, { id, name }],
+        ancestorIds: [parent.id],
+        aliases: index === 239 ? ["Spanner"] : [],
+        description: "Extended vocabulary. ".repeat(10),
+        feature: null,
+        groupOnly: false,
+      };
+    });
+    const roster = await spec.roster(
+      fakeDb,
+      { name: "Spanner" },
+      {},
+      async () => options,
+    );
+    const choices = roster.map(spec.renderLine);
+    expect(choices).toHaveLength(options.length);
+    expect(choices[0]).toBe("Workshop > Supply 239");
+    expect(
+      decisionInputFitsContext(
+        buildChoiceInput({ subject: "Spanner", choices, rules: spec.rules }),
+      ),
+    ).toBe(true);
+  });
+
+  it("requires a signal and includes retained image evidence in product prompts", async () => {
+    const decisionPort = decisionPortPicking("Synthetic Apparel");
+    const spec: ReferenceSuggestSpec<{ id: string; name: string }> = {
+      kind: "reference",
+      entity: "productCategory",
+      rules: "Pick the one classification.",
+      maxCandidates: 10,
+      roster: async () => [{ id: "CAT-AAAA", name: "Synthetic Apparel" }],
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => c.name,
+      subject: FIELD_SUGGEST_REGISTRY["product.categoryId"].subject,
+    };
+
+    const noImages = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        targets: ["categoryId"],
+        basisMode: "provided",
+        basis: {
+          classificationEvidence: "",
+        },
+      },
+      { decisionPort, registry: { "product.categoryId": spec } },
+    );
+    expect(noImages.suggestions.categoryId).toBeNull();
+    expect(noImages.outcomes?.categoryId).toEqual({
+      kind: "skipped",
+      reason: "no_signal",
+    });
+    expect(decisionPort).not.toHaveBeenCalled();
+
+    const withImage = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        targets: ["categoryId"],
+        basisMode: "provided",
+        basis: {
+          name: "Synthetic shell",
+          classificationEvidence: "item: Synthetic waterproof jacket",
+        },
+      },
+      { decisionPort, registry: { "product.categoryId": spec } },
+    );
+    expect(withImage.suggestions.categoryId?.value).toBe("CAT-AAAA");
+    const state = vi.mocked(decisionPort).mock.calls[0]?.[0].state ?? "";
+    expect(state).not.toContain("Taxonomy basis:");
+    expect(state).toContain("item: Synthetic waterproof jacket");
+  });
+
   it("never suggests a child category's feature", async () => {
     // Regression: every new child category showed a "Suggested food"
     // sparkle. It already inherits its root's binding, and applying the
@@ -676,6 +768,167 @@ describe("suggestFields", () => {
 
     const refinement = await run("CAT-AAAA", 1);
     expect(refinement.suggestions.categoryId?.value).toBe("CAT-BBBB");
+  });
+
+  it("does not let a saved independent category override suppress an ancestor pick", async () => {
+    interface Node {
+      id: string;
+      name: string;
+      parent: string | null;
+    }
+    const productTree: Node[] = [
+      { id: "CAT-AAAA", name: "Food", parent: null },
+      { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
+      { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
+    ];
+    const productSpec: ReferenceSuggestSpec<Node> = {
+      kind: "reference",
+      entity: "productCategory",
+      rules: "Pick the one classification.",
+      maxCandidates: 10,
+      roster: async () => productTree,
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => `${c.id} | ${c.name}`,
+      subject: (basis) => String(basis.name),
+      parentIdOf: (c) => c.parent,
+    };
+    const pickParent = vi.fn<DecisionPort>(async () => ({
+      answers: {
+        selection: {
+          type: "choice" as const,
+          choice: "c0",
+          confidence: 0.9,
+          probabilities: { c0: 0.9, c1: 0.04, c2: 0.04, none: 0.02 },
+        },
+      },
+    }));
+    const pickSibling = vi.fn<DecisionPort>(async () => ({
+      answers: {
+        selection: {
+          type: "choice" as const,
+          choice: "c2",
+          confidence: 0.85,
+          probabilities: { c0: 0.1, c1: 0.03, c2: 0.85, none: 0.02 },
+        },
+      },
+    }));
+
+    const productCode = testShortcode("product", "synthetic-dumplings");
+    const savedProductContext = {
+      kind: "product" as const,
+      recordId: parseEntityId(
+        "product",
+        "00000000-0000-4000-8000-000000000010",
+      ),
+      publicId: productCode,
+      basis: {
+        name: "Synthetic dumplings",
+        brandId: null,
+        model: null,
+        notes: null,
+        classificationEvidence: null,
+      },
+      brandName: null,
+      productCategories: [],
+      taxonomy: [],
+    };
+    const productOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        entityId: productCode,
+        targets: ["categoryId"],
+        basis: { name: "Synthetic dumplings", categoryId: "CAT-BBBB" },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickParent,
+        savedContext: savedProductContext,
+        precedents: false,
+        registry: { "product.categoryId": productSpec },
+      },
+    );
+    expect(productOut.suggestions.categoryId).toMatchObject({
+      value: "CAT-AAAA",
+      label: "Food",
+    });
+
+    const siblingOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        entityId: productCode,
+        targets: ["categoryId"],
+        basis: { name: "Synthetic dumplings", categoryId: "CAT-BBBB" },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickSibling,
+        savedContext: savedProductContext,
+        precedents: false,
+        registry: { "product.categoryId": productSpec },
+      },
+    );
+    expect(
+      siblingOut.suggestions.categoryId?.alternatives.map((a) => a.value),
+    ).toContain("CAT-AAAA");
+
+    const spendingTree: Node[] = [
+      { id: "SPC-AAAA", name: "Dining", parent: null },
+      { id: "SPC-BBBB", name: "Cafes", parent: "SPC-AAAA" },
+      { id: "SPC-CCCC", name: "Groceries", parent: null },
+    ];
+    const spendingSpec: ReferenceSuggestSpec<Node> = {
+      kind: "reference",
+      entity: "spendingCategory",
+      rules: "Pick the one spending category.",
+      maxCandidates: 10,
+      roster: async () => spendingTree,
+      idOf: (c) => c.id,
+      labelOf: (c) => c.name,
+      renderLine: (c) => `${c.id} | ${c.name}`,
+      subject: (basis) => String(basis.name),
+      parentIdOf: (c) => c.parent,
+    };
+    const expenseCode = testShortcode("expense", "synthetic-bowl");
+    const expenseOut = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "expense",
+        entityId: expenseCode,
+        targets: ["spendingCategoryId"],
+        basis: {
+          name: "Synthetic noodle bowl",
+          lineKind: "principal",
+          spendingCategoryId: "SPC-BBBB",
+        },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: pickParent,
+        savedContext: {
+          publicId: expenseCode,
+          subject: '{"savedRecord":{"name":"Synthetic noodle bowl"}}',
+          categories: [],
+          fingerprint: "a".repeat(64),
+          declinesSuggestion: () => false,
+          hasImportedCategory: false,
+          hasSignal: true,
+          basis: { name: "Synthetic noodle bowl", lineKind: "principal" },
+          truncated: false,
+        },
+        precedents: false,
+        registry: { "expense.spendingCategoryId": spendingSpec },
+      },
+    );
+    expect(expenseOut.suggestions.spendingCategoryId).toMatchObject({
+      value: "SPC-AAAA",
+      label: "Dining",
+    });
   });
 
   describe("gap-prone Ingredient vocabulary", () => {
@@ -1077,7 +1330,7 @@ describe("suggestFields", () => {
     expect(tradeCall?.[0].state).not.toContain("Kitchen Remodel");
   });
 
-  it("chains an untouched unresolved suggested project into an unresolved trade", async () => {
+  it("keeps a proposed project out of an unresolved trade decision", async () => {
     const decisionPort = decisionPortPicking("Kitchen Remodel", "electrical:");
     const unresolved = {
       mode: "inherit" as const,
@@ -1117,10 +1370,11 @@ describe("suggestFields", () => {
         label.startsWith("electrical:"),
       ),
     );
-    expect(tradeCall?.[0].state).toContain("Kitchen Remodel");
+    expect(tradeCall).toBeDefined();
+    expect(tradeCall?.[0].state).not.toContain("Kitchen Remodel");
   });
 
-  it("chains a resolved target's value into a sibling target's basis, uses a client value when sent, and carries the resolved display name into the sibling's subject", async () => {
+  it("uses only the supplied project label as evidence for an expense trade", async () => {
     const decisionPort = decisionPortPicking("Kitchen Remodel", "electrical:");
     const resolveLabels = vi.fn(
       async (_db: Database, codes: readonly string[]) => {
@@ -1135,10 +1389,7 @@ describe("suggestFields", () => {
       },
     );
 
-    // `projectId: null` — the request's own `projectId` target hasn't been
-    // given a client value, so `trade` (whose basis includes `projectId`)
-    // must chain the value `projectId` itself just resolved.
-    const chained = await suggestFields(
+    const independent = await suggestFields(
       fakeDb,
       { runId: fixtureRunId },
       {
@@ -1157,12 +1408,16 @@ describe("suggestFields", () => {
         registry: { "expense.projectId": fakeProjectSpec() },
       },
     );
-    expect(chained.suggestions.projectId?.value).toBe("PRJ-AAAA");
-    expect(chained.suggestions.trade?.value).toBe("electrical");
-    // The reference basis key resolved to its display name before being
-    // rendered into the sibling target's subject.
-    const tradeCall = decisionPort.mock.calls.at(-1)?.[0];
-    expect(tradeCall?.state).toContain('Project: "Kitchen Remodel"');
+    expect(independent.suggestions.projectId?.value).toBe("PRJ-AAAA");
+    expect(independent.suggestions.trade?.value).toBe("electrical");
+    const tradeRequest = (port: typeof decisionPort) =>
+      port.mock.calls.find(([call]) =>
+        Object.values(call.questions.selection.criteria).some((label) =>
+          label.startsWith("electrical:"),
+        ),
+      )?.[0];
+    expect(tradeRequest(decisionPort)).toBeDefined();
+    expect(tradeRequest(decisionPort)?.state).not.toContain("Kitchen Remodel");
 
     // A client-supplied `projectId` wins over the sibling target's own
     // resolution, even though `projectId` is requested in the same call.
@@ -1190,7 +1445,7 @@ describe("suggestFields", () => {
       },
     );
     expect(explicit.suggestions.trade?.value).toBe("electrical");
-    const explicitTradeCall = explicitDecisionPort.mock.calls.at(-1)?.[0];
+    const explicitTradeCall = tradeRequest(explicitDecisionPort);
     expect(explicitTradeCall?.state).toContain('Project: "Explicit Project"');
   });
 });

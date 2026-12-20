@@ -32,9 +32,10 @@ package struct SourceStackView<Content: View>: View {
                 // The text owns the row height; the rail is a background sized to that measured row
                 // so its flexible connector can never stretch the row (it once filled the viewport).
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    if showsTitles {
-                        title(level)
-                    } else {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        Text(String(level.index + 1))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if showsTitles { title(level) }
                         statusCaption(level.status)
                     }
                     content(level)
@@ -67,13 +68,7 @@ package struct SourceStackView<Content: View>: View {
                 Text(level.title).font(emphasis)
                     .foregroundStyle(level.status == .deciding ? .primary : .secondary)
             }
-            switch level.status {
-            case .deciding, .skipped:
-                // The filled node alone does not say which source won.
-                Text(level.status.label).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
-            case .blocked, .unsupported:
-                statusCaption(level.status)
-            }
+
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -86,8 +81,10 @@ package struct SourceStackView<Content: View>: View {
             Text(status.label).font(.caption).foregroundStyle(CubbyTokens.destructive)
         case .unsupported:
             Text(status.label).font(.caption).foregroundStyle(CubbyTokens.warning)
-        case .deciding, .skipped:
-            EmptyView()
+        case .deciding:
+            Text(status.label).font(.caption.weight(.semibold)).foregroundStyle(CubbyTokens.positive)
+        case .skipped, .fallback, .context, .overridden:
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 

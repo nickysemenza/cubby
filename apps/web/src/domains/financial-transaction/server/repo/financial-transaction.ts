@@ -78,6 +78,7 @@ import { transactionDollars } from "~/domains/financial-transaction/server/repo/
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import {
   financialTransactionCoverageSql,
+  financialTransactionRequiresBookingSql,
   financialTransactionEvidenceFieldResolutionsSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { evidenceAuditEntries } from "~/domains/transaction-import/server/repo/intake-audit";
@@ -135,6 +136,7 @@ import {
   moneyPatchSql,
   rethrowMoneyRefusal,
 } from "./money-patches";
+import { refreshPaidPurchases } from "./spending-predictions";
 
 const accountName = sql<string | null>`(
   SELECT fa.name FROM "FinancialAccount" fa
@@ -153,6 +155,38 @@ const descriptorProcessorSql = sql`CASE ${sql.join(
 // Partial bindings retain field validators; full reads retain settlement refinements.
 const transactionFields = z.object(rawFinancialTransactionOut.shape);
 
+const effectiveDate = sql`coalesce(${financialTransaction.postedDate}, ${financialTransaction.transactionDate})`;
+
+// A split settlement has no single purchaseId. Use the list's live-allocation
+// predicate so it disappears from unmatched spending on the first link.
+export async function readUnmatchedSpending(
+  db: Database,
+  from: string,
+  to: string,
+) {
+  const [summary] = await getDb(db)
+    .select({
+      count: sql<number>`count(*)::int`,
+      netCents:
+        sql<number>`coalesce(sum(${financialTransaction.amount}), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        financialTransactionScaffold.where({
+          status: ["posted"],
+          purchasePresenceFilter: "none",
+        }),
+        financialTransactionRequiresBookingSql("FinancialTransaction"),
+        sql`${effectiveDate} BETWEEN ${from} AND ${to}`,
+      ),
+    );
+  return summary;
+}
+
 export const financialTransactionScaffold = listScaffold(
   "financialTransaction",
   financialTransaction,
@@ -165,7 +199,7 @@ export const financialTransactionScaffold = listScaffold(
     derived: {
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
-      effectiveDate: sql`coalesce(${financialTransaction.postedDate}, ${financialTransaction.transactionDate})`,
+      effectiveDate,
       itemization: sql`${financialTransactionItemizationSql('"FinancialTransaction"."id"')}`,
       // Live: an integrity defect must surface without waiting for a quality refresh.
       allocationIntegrity: sql`CASE WHEN ${allocationIntegrityDefectSql(quotedTable(financialTransaction))} THEN ${financialTransactionAllocationIntegrity.enum.defect}::text END`,
@@ -864,10 +898,9 @@ export async function allocateFreshFinancialBookings(
     return { transactionId: row.id, next };
   });
   await writeAllocationSets(layer.tx, sets, new Map(), actor);
-  await snapForeignPurchasesFxAfterCommit(
-    layer.tx,
-    bookings.map(({ purchase }) => purchase.id),
-  );
+  const purchaseIds = bookings.map(({ purchase }) => purchase.id);
+  await refreshPaidPurchases(layer.tx, purchaseIds);
+  await snapForeignPurchasesFxAfterCommit(layer.tx, purchaseIds);
   layer.audit(
     actor,
     allocationChangeAudits(
@@ -1299,11 +1332,9 @@ export const touchAllocatedPurchases = async (
     .select({ purchaseId: financialTransactionAllocation.purchaseId })
     .from(financialTransactionAllocation)
     .where(inArray(financialTransactionAllocation.transactionId, ids));
-  await touchUpdatedAt(
-    tx,
-    purchase,
-    allocations.map((row) => row.purchaseId),
-  );
+  const purchaseIds = allocations.map((row) => row.purchaseId);
+  await touchUpdatedAt(tx, purchase, purchaseIds);
+  await refreshPaidPurchases(tx, purchaseIds);
 };
 
 /**

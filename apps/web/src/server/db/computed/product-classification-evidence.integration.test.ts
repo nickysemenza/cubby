@@ -107,7 +107,7 @@ describe("retained classification evidence", () => {
     expect(repeatedSharedJobs.jobIds).toEqual(sharedJobs.jobIds);
   });
 
-  it("uses original descriptions and confirmed label corrections, refreshes taxonomy evidence, and never schedules vision on read", async () => {
+  it("uses original descriptions and confirmed label corrections, ignores taxonomy edits, and never schedules vision on read", async () => {
     const product = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic jacket",
       brandId: await findOrCreateVendor(ctx.db, "Example"),
@@ -211,7 +211,7 @@ describe("retained classification evidence", () => {
       .update(productCategory)
       .set({ name: "Wearables", updatedAt: new Date(Date.now() + 1000) })
       .where(eq(productCategory.id, taxonomyId("apparel")));
-    expect(await getProductClassificationEvidence(ctx.db, product.id)).not.toBe(
+    expect(await getProductClassificationEvidence(ctx.db, product.id)).toBe(
       before,
     );
     expect(await getDb(ctx.db).select().from(imageProcessingJob)).toEqual([]);

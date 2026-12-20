@@ -86,11 +86,13 @@ function Probe({
   target,
   valueKind = "id",
   disabled,
+  autoField,
 }: {
   form: UseFormReturn<FieldValues>;
   target: string;
   valueKind?: "id" | "item";
   disabled?: boolean;
+  autoField?: string;
 }) {
   // Subscribed so this fiber re-renders on any write to `target` — mirrors
   // `AutoSuggestSlot` always being mounted inside the primitive's Controller,
@@ -107,6 +109,7 @@ function Probe({
     form,
     name: target,
     field: target,
+    applyPolicy: target === autoField ? () => "auto" : undefined,
     valueKind,
     disabled,
   });
@@ -128,6 +131,7 @@ function Probe({
 }
 
 function Harness({
+  autoField,
   entity,
   mode,
   fieldKeys,
@@ -138,6 +142,7 @@ function Harness({
   scopeKey,
   onReady,
 }: {
+  autoField?: string;
   entity: "task" | "inventory" | "expense";
   mode: "create" | "edit";
   /** One `Probe` (and one `AutoSuggestSlot`-equivalent hook instance) per
@@ -170,7 +175,13 @@ function Harness({
           <input key={field} aria-label={field} {...form.register(field)} />
         ))}
         {fieldKeys.map((key) => (
-          <Probe key={key} form={form} target={key} valueKind={valueKind} />
+          <Probe
+            autoField={autoField}
+            key={key}
+            form={form}
+            target={key}
+            valueKind={valueKind}
+          />
         ))}
       </FieldSuggestionProvider>
     </FormProvider>
@@ -191,6 +202,65 @@ const tradeSuggestion: FieldSuggestion = {
 };
 
 describe("useAutoFieldSuggestion", () => {
+  it("holds default-review create suggestions for explicit apply without dirtying or flipping mode", async () => {
+    let form!: UseFormReturn<FieldValues>;
+    const operations = operationsReturning(() => ({
+      suggestions: {
+        projectId: {
+          ...tradeSuggestion,
+          value: "PRJ-KITCHEN",
+          label: "Kitchen",
+          probability: 0.99,
+        },
+        trade: {
+          ...tradeSuggestion,
+          probability: 0.99,
+        },
+      },
+    }));
+    render(
+      <Harness
+        entity="task"
+        mode="create"
+        fieldKeys={["projectId", "trade"]}
+        textFields={["name"]}
+        operations={operations}
+        onReady={(ready) => {
+          form = ready;
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.change(screen.getByLabelText("name"), {
+      target: { value: "paint kitchen" },
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("seed-items-projectId").textContent).toContain(
+        '"id":"PRJ-KITCHEN"',
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("seed-items-trade").textContent).toContain(
+        '"id":"cabinetry"',
+      ),
+    );
+    await sleep(50);
+
+    expect(form.getValues("projectId")).toBe("");
+    expect(form.getValues("projectMode")).toBeUndefined();
+    expect(form.getValues("trade")).toBe("");
+    expect(isDirtyText("projectId")).toBe("false");
+    expect(isDirtyText("trade")).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply projectId" }));
+    await waitFor(() =>
+      expect(form.getValues("projectId")).toBe("PRJ-KITCHEN"),
+    );
+    expect(form.getValues("projectMode")).toBe("explicit");
+    expect(isDirtyText("projectId")).toBe("true");
+  });
+
   it("keeps auto-filled Task intent out of decision basis and resets its mode on retraction", async () => {
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning((input) => ({
@@ -206,6 +276,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="projectId"
         entity="task"
         mode="create"
         fieldKeys={["projectId"]}
@@ -600,6 +671,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -654,6 +726,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -702,6 +775,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -733,6 +807,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -765,6 +840,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -799,6 +875,7 @@ describe("useAutoFieldSuggestion", () => {
     }));
     render(
       <Harness
+        autoField="trade"
         entity="task"
         mode="create"
         fieldKeys={["trade"]}
@@ -1116,6 +1193,7 @@ describe("useAutoFieldSuggestion", () => {
     let form!: UseFormReturn<FieldValues>;
     render(
       <Harness
+        autoField="projectId"
         entity="task"
         mode="create"
         fieldKeys={["projectId", "trade"]}

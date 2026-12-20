@@ -706,16 +706,190 @@ describe("reviewed spending classification", () => {
         fingerprint: review.fingerprint,
       });
       expect((await read())[0]?.category).toBe(category.id);
-      expect(Boolean(saved.undo)).toBe(origin === "manual");
-      if (origin === "legacy") {
-        // Clearing this assignment would leave a manual origin behind.
-        return;
-      }
       if (!saved.undo) throw new Error("Missing purchase inverse");
       await applySpendingClassificationReview(context(), saved.undo);
       expect((await read())[0]?.category).toBeNull();
+      const [restored] = await unwrapDb(ctx.db).execute(
+        sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${purchase.id}::uuid`,
+        "objects",
+      );
+      expect(restored?.origin).toBe(origin);
+      await expect(
+        applySpendingClassificationReview(context(), saved.undo),
+      ).rejects.toThrow(/changed after preview/);
     },
   );
+
+  it("restores a nonempty legacy purchase default after reset without granting that origin to a fresh edit", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: await findOrCreateVendor(ctx.db, "Synthetic store"),
+      spendingCategoryId: category.id,
+      spendingCategoryOrigin: "legacy",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      name: "Synthetic supply",
+      date: "2026-09-01",
+      lineKind: "principal",
+      cost: 1000n,
+      costType: "materials",
+      trade: "other",
+    });
+    const request = {
+      action: "purchase" as const,
+      purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+      spendingCategoryId: null,
+    };
+    const { fingerprint } = await previewSpendingClassificationReview(
+      ctx.db,
+      request,
+    );
+    const { undo } = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint,
+    });
+    if (!undo) throw new Error("Missing legacy undo");
+    const fresh = await previewSpendingClassificationReview(
+      ctx.db,
+      undo.request,
+    );
+    expect(fresh.fingerprint).not.toBe(undo.fingerprint);
+    await applySpendingClassificationReview(context(), undo);
+    const [row] = await unwrapDb(ctx.db).execute(
+      sql`SELECT "spendingCategoryOrigin" AS origin,"spendingCategoryId" AS category FROM "Purchase" WHERE id=${purchase.id}::uuid`,
+      "objects",
+    );
+    expect(row).toMatchObject({ origin: "legacy", category: category.id });
+  });
+
+  it("refuses assigning a category to non-principal lines during preview while keeping mixed reset undo intact", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-09-01",
+      vendorId: await findOrCreateVendor(ctx.db, "Synthetic store"),
+    });
+    const principal = await insertWithShortcode(ctx.db, "expense", {
+      name: "Fixture item",
+      purchaseId: purchase.id,
+      lineKind: "principal",
+      cost: 1000n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      spendingCategoryId: category.id,
+    });
+    const tax = await insertWithShortcode(ctx.db, "expense", {
+      name: "Fixture tax",
+      purchaseId: purchase.id,
+      lineKind: "tax",
+      cost: 100n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+    });
+    await expect(
+      previewSpendingClassificationReview(ctx.db, {
+        action: "expenses",
+        expenseIds: [
+          parseShortcodeFor("expense", principal.shortcode),
+          parseShortcodeFor("expense", tax.shortcode),
+        ],
+        spendingCategoryId: parseShortcodeFor(
+          "spendingCategory",
+          category.shortcode,
+        ),
+      }),
+    ).rejects.toThrow(/Only a principal item or service line/);
+
+    const resetRequest = {
+      action: "expenses" as const,
+      expenseIds: [
+        parseShortcodeFor("expense", principal.shortcode),
+        parseShortcodeFor("expense", tax.shortcode),
+      ],
+      spendingCategoryId: null,
+    };
+    const resetPreview = await previewSpendingClassificationReview(
+      ctx.db,
+      resetRequest,
+    );
+    const resetApplied = await applySpendingClassificationReview(context(), {
+      request: resetRequest,
+      fingerprint: resetPreview.fingerprint,
+    });
+    if (!resetApplied.undo)
+      throw new Error("Expected undo for mixed principal and null tax reset");
+    await applySpendingClassificationReview(context(), resetApplied.undo);
+    const restored = await unwrapDb(ctx.db).execute(
+      sql`SELECT id, "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${principal.id},${tax.id})`,
+      "objects",
+    );
+    expect(restored).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: principal.id, category: category.id }),
+        expect.objectContaining({ id: tax.id, category: null }),
+      ]),
+    );
+  });
+
+  it("undoes a mixed reset without pinning inherited categories", async () => {
+    const first = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture apparel",
+    });
+    const second = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture supplies",
+    });
+    const makeLine = (
+      name: string,
+      spendingCategoryId: typeof first.id | null,
+    ) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        lineKind: "principal",
+        cost: 1200n,
+        date: "2026-09-01",
+        costType: "materials",
+        trade: "other",
+        spendingCategoryId,
+      });
+    const a = await makeLine("Shirt", first.id);
+    const b = await makeLine("Gloves", second.id);
+    const c = await makeLine("Other", null);
+    const expenseIds = [b, c, a].map((row) =>
+      parseShortcodeFor("expense", row.shortcode),
+    );
+    const request = {
+      action: "expenses" as const,
+      expenseIds,
+      spendingCategoryId: null,
+    };
+    const preview = await previewSpendingClassificationReview(ctx.db, request);
+    const applied = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: preview.fingerprint,
+    });
+    const read = async () =>
+      (
+        await unwrapDb(ctx.db).execute(
+          sql`
+      SELECT "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${a.id},${b.id},${c.id}) ORDER BY name`,
+          "objects",
+        )
+      ).map((row) => row.category);
+    expect(await read()).toEqual([null, null, null]);
+    if (!applied.undo) throw new Error("Missing mixed assignment inverse");
+    await applySpendingClassificationReview(context(), applied.undo);
+    expect(await read()).toEqual([second.id, null, first.id]);
+    await expect(
+      applySpendingClassificationReview(context(), applied.undo),
+    ).rejects.toThrow(/changed/i);
+  });
 
   it("restores inheritance and refuses stale undo after an affected edit", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {

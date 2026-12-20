@@ -8,6 +8,7 @@ import {
   fieldAuthorityActionInput,
   type fieldAuthorityActionOut,
 } from "@cubby/schemas/field-authority";
+import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -128,6 +129,8 @@ export async function applyDirectFieldAuthorityAction(
 ): Promise<z.output<typeof fieldAuthorityActionOut>> {
   const input = fieldAuthorityActionInput.parse(raw);
   const plan = fieldPlan(input.entity, input.field);
+  if (financeReviewContext(input.entity, input.field))
+    throw new Error("Use spending review to change this field");
   if (!plan)
     throw new Error(`${input.entity}.${input.field} is not a suggested field`);
   const recordId = await resolveLiveShortcode(db, input.id, input.entity);
