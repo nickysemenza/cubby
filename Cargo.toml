@@ -96,8 +96,9 @@ opt-level = 0
 # Do NOT set `panic = "abort"` here or in `dist`: UniFFI's generated
 # scaffolding wraps every export in `catch_unwind`, which needs unwinding to
 # turn a Rust panic into a thrown Swift error instead of a hard abort.
-# Incremental is off for release by cargo default; on, an edit to a path crate
-# is a partial recompile per target instead of a full one.
+# Keep Cargo's default `incremental = false` for release: ephemeral worktrees
+# share one `CARGO_TARGET_DIR`, so release incremental hashes each checkout
+# path into unpruned per-target caches (~1 GiB+ per Apple slice).
 #
 # The wasm build overrides this through CARGO_PROFILE_RELEASE_* in the root
 # builder (`tools/wasm.ts`; wasm-pack only takes --release, and member
@@ -105,15 +106,12 @@ opt-level = 0
 # no incremental. Local preparation and CI use that same builder.
 [profile.release]
 strip = "debuginfo"
-incremental = true
 
 # Shipped-binary tuning (`build-rust.sh --profile dist`): LTO + one codegen
 # unit let the linker drop cross-crate dead code, `opt-level = "s"` favors
-# binary size over compile speed. `incremental` would be inherited and cargo
-# does not turn it off under LTO on its own.
+# binary size over compile speed.
 [profile.dist]
 inherits = "release"
 opt-level = "s"
 lto = true
 codegen-units = 1
-incremental = false

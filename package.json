@@ -29,7 +29,7 @@
     "lint:fix": "vp lint --fix .",
     "format:check": "vp fmt --check --threads=2 .",
     "format": "vp fmt .",
-    "rust:check": "cargo fmt --all --check && cargo clippy --locked --profile ci --workspace --all-targets && cargo clippy --locked --profile ci --all-targets -p recipebridge -p cubby-media -p cubby-html -p cubby-capture --features recipebridge/wasm,cubby-media/wasm,cubby-html/wasm,cubby-capture/wasm && cargo clippy --locked --profile ci --all-targets -p cubby-media --no-default-features && cargo test --locked --profile ci --workspace",
+    "rust:check": "export CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}\" && { [ -n \"${CI:-}\" ] || export CARGO_BUILD_JOBS=\"${CARGO_BUILD_JOBS:-3}\"; } && cargo fmt --all --check && cargo clippy --locked --profile ci --workspace --all-targets && cargo clippy --locked --profile ci --all-targets -p recipebridge -p cubby-media -p cubby-html -p cubby-capture --features recipebridge/wasm,cubby-media/wasm,cubby-html/wasm,cubby-capture/wasm && cargo clippy --locked --profile ci --all-targets -p cubby-media --no-default-features && cargo test --locked --profile ci --workspace",
     "verify:tasks": "pnpm check && pnpm --dir apps/web exec node tooling/dev-services/test-services.ts -- pnpm run test --project workers --project capability --project integration && pnpm --dir apps/web db:check && vp run e2e && pnpm rust:check && pnpm apple check",
     "verify:local": "pnpm check:clean && pnpm run verify:tasks && pnpm check:clean",
     "verify:local:full": "CUBBY_FRESH=1 pnpm verify:local",
