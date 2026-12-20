@@ -22,6 +22,8 @@ import { readSelectedEntityRecords } from "~/server/entity-kernel/selected-read"
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 
+import { independentCategory } from "./repo/field-answer";
+
 const systemContext = (db: Database): EntityKernelContext => ({
   ...buildCrudServices(db),
   db,
@@ -36,7 +38,11 @@ function fieldRequest(entity: string, field: string) {
     (row) => row.entity === parsed.data && row.field === field,
   );
   if (!policy) return null;
-  const policyKeys = [...policy.basis.map((row) => row.key), field];
+  // Exclude the override from both the projected values and assignment context.
+  const policyKeys = policy.basis
+    .map((row) => row.key)
+    .filter((key) => key !== field);
+  if (!independentCategory(entity, field)) policyKeys.push(field);
   return {
     entity: parsed.data,
     policyKeys,

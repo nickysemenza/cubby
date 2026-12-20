@@ -13,8 +13,9 @@ import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { insertFieldsFixture } from "./fields.fixtures";
+import { insertFieldsFixture, setFieldsFixture } from "./fields.fixtures";
 import { runFieldFillJob } from "./fill-job";
+import { prepareSavedFields } from "./prepare";
 import { assignmentsInForce, settleFieldEdits } from "./repo/field-decisions";
 import { describeFieldOrigin, readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf } from "./repo/plan";
@@ -199,6 +200,75 @@ describe("Product field review and correction", () => {
       },
     );
     expect(calls).toBe(1);
+  });
+
+  it("keeps a category prediction independent of edits and retires it when the taxonomy changes", async () => {
+    const current = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic clothing",
+    });
+    const predicted = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic jackets",
+    });
+    const subject = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic rain jacket",
+      categoryId: current.id,
+    });
+    const job = {
+      entity: "product",
+      recordId: subject.id,
+      fields: ["categoryId"],
+    };
+    let calls = 0;
+    const run = () =>
+      runFieldFillJob(ctx.db, job, {
+        produce: async (input) => {
+          calls++;
+          expect(input.row).not.toHaveProperty("categoryId");
+          return {
+            proposal: {
+              value: predicted.id,
+              label: null,
+              confidence: 1,
+              runnerUp: null,
+            },
+            outcome: "synthetic",
+          };
+        },
+      });
+    const [prepared] = await prepareSavedFields(ctx.db, [
+      { entity: "product", recordId: subject.id, field: "categoryId" },
+    ]);
+    expect(prepared?.basis).toBeDefined();
+    expect(prepared?.basis).not.toHaveProperty("categoryId");
+    expect(JSON.stringify(prepared?.basis)).not.toContain(current.shortcode);
+    const [first] = await run();
+    expect(first?.result).toBe("kept");
+    const origin = () =>
+      describeFieldOrigin(ctx.db, "product", subject.id, "categoryId");
+    expect(await origin()).toMatchObject({
+      holder: "person",
+      guess: { value: predicted.shortcode },
+    });
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, subject.id));
+    expect(stored?.categoryId).toBe(current.id);
+    await setFieldsFixture(ctx.db, "product", subject.id, {
+      categoryId: predicted.id,
+    });
+    expect((await run())[0]?.inputHash).toBe(first?.inputHash);
+    expect(calls).toBe(1);
+    expect(await origin()).toMatchObject({
+      holder: "person",
+      guess: { value: predicted.shortcode },
+    });
+    await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic rainwear",
+    });
+    expect(await origin()).toMatchObject({ holder: "person", guess: null });
+    expect((await run())[0]?.inputHash).not.toBe(first?.inputHash);
+    expect(calls).toBe(2);
   });
 
   it("offers even a maximally confident field answer for explicit review", async () => {

@@ -21,7 +21,10 @@ import {
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  repositoryQueries,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -85,7 +88,7 @@ function precedentLines(
 
 /** One sibling query supplies both interactive and background questions. */
 export async function readFieldPrecedents(
-  db: Database,
+  db: RepositoryQueryInput,
   entity: ShortcodeEntity,
   field: string,
   recordId: string,
@@ -113,7 +116,7 @@ export async function readFieldPrecedents(
   const corrected = correctedSql(entity, field, sql`t.id`);
   const rows = z.array(precedentSchema).parse(
     (
-      await getDb(db).execute<Precedent>(sql`
+      await repositoryQueries(db).execute<Precedent>(sql`
         SELECT COALESCE(to_jsonb(t)->>${NAME}, to_jsonb(t)->>${"displayLabel"}) AS label,
           to_jsonb(t)->${field} AS value,
           ${corrected} AS corrected

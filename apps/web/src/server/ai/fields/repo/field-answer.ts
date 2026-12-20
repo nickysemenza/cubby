@@ -1,7 +1,16 @@
 /** The saved Answer shape shared by field producers and review readers. */
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import { fieldJson } from "~/server/ai/policy/field-rules";
+import { getProductClassificationEvidence } from "~/server/db/computed/product-classification-evidence";
+import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+
+import type { FieldAskInput } from "../field-question";
+import type { EntityFieldsPlan, FieldPlan, FieldsRow } from "./plan";
+import { readFieldPrecedents } from "./precedents";
 
 /** A Member session's researched field Answer (ADR 0031). */
 export const FIELD_RESEARCH_FEATURE = "field-research";
@@ -44,3 +53,49 @@ export const fieldAnswer = z.object({
   outcome: z.string(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
+
+export function independentCategory(entity: string, field: string) {
+  return entity === "product" && field === "categoryId";
+}
+
+/** The same basis selects an answer during work and when inspecting a saved field. */
+export async function fieldQuestionInput(
+  db: RepositoryQueryInput,
+  plan: EntityFieldsPlan,
+  field: FieldPlan,
+  recordId: string,
+  row: FieldsRow,
+): Promise<FieldAskInput> {
+  const keys = independentCategory(plan.entity, field.key)
+    ? field.basis.filter((key) => key !== field.key)
+    : [...new Set([...field.basis, field.key])];
+  return {
+    entity: plan.entity,
+    field: field.key,
+    recordId,
+    row: Object.fromEntries(keys.map((key) => [key, fieldJson(row[key])])),
+    precedents: field.parents.some((key) => row[key] != null && row[key] !== "")
+      ? await readFieldPrecedents(db, plan.entity, field.key, recordId)
+      : [],
+  };
+}
+
+export async function fieldPredictionHash(
+  db: RepositoryQueryInput,
+  input: FieldAskInput,
+) {
+  const feature = FIELD_SUGGESTION_FEATURE;
+  const basis = independentCategory(input.entity, input.field)
+    ? {
+        ...input,
+        model: feature.model,
+        classificationEvidence: await getProductClassificationEvidence(
+          db,
+          parseEntityId("product", input.recordId),
+        ),
+      }
+    : input.entity === "product"
+      ? { ...input, basisVersion: 1 }
+      : input;
+  return fieldAnswerHash(feature.feature, feature.promptVersion, basis);
+}

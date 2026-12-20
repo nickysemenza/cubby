@@ -91,6 +91,9 @@ import {
   fieldAnswer,
   fieldAnswerHash,
   fieldResearchHash,
+  fieldPredictionHash,
+  fieldQuestionInput,
+  independentCategory,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -101,7 +104,6 @@ import {
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
-import { readFieldPrecedents } from "./repo/precedents";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 8;
@@ -264,16 +266,13 @@ async function fieldQuestionAnswer(
   input: FieldAskInput,
   runId: string | null,
   ports: FieldFillPorts,
+  cacheOnly: boolean,
 ): Promise<
   | { kind: "answered"; inputHash: string; output: FieldAnswer }
   | { kind: "skipped"; reason: string }
 > {
   const feature = FIELD_SUGGESTION_FEATURE;
-  const inputHash = await fieldAnswerHash(
-    feature.feature,
-    feature.promptVersion,
-    input.entity === "product" ? { ...input, basisVersion: 1 } : input,
-  );
+  const inputHash = await fieldPredictionHash(db, input);
   const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
   if (stored.success)
     return { kind: "answered", inputHash, output: stored.data };
@@ -288,56 +287,61 @@ async function fieldQuestionAnswer(
       inputHash: researchHash,
       output: researched.data,
     };
-  if (ports.produce) {
-    const output = fieldAnswer.parse(await ports.produce(input));
-    await repositoryQueries(db)
-      .insert(answer)
-      .values({
-        inputHash,
-        feature: feature.feature,
-        producer: "model",
-        promptVersion: feature.promptVersion,
-        output: { ...output, basisHash: researchHash },
-        runId,
-        field: input.field,
-        recordKey: recordScopeKey(input.entity, input.recordId),
-      })
-      .onConflictDoNothing();
-    return { kind: "answered", inputHash, output };
-  }
-  const [prepared] = await prepareFieldQuestions(db, [input], {
-    readQueryEmbedding: (_input, text) => readQueryEmbedding(db, text),
-  });
-  if (!prepared || prepared.incomplete || !prepared.questions.length)
-    return { kind: "skipped", reason: "The field question is not ready" };
-  const produced = await runProduce(() =>
-    produceFieldAnswer(db, { ...input, questions: prepared.questions }, runId),
-  );
-  if (produced.status === "failed")
+  if (cacheOnly && !ports.produce)
     return {
       kind: "skipped",
-      reason:
-        produced.error instanceof Error
-          ? produced.error.message
-          : "Cubby could not answer this field",
+      reason: "Waiting for included prediction capacity",
     };
-  const output = fieldAnswer.parse(produced.value.output);
-  await repositoryQueries(db)
+  let output: FieldAnswer;
+  const usage: Pick<
+    typeof answer.$inferInsert,
+    "model" | "tier" | "costMicros"
+  > = {};
+  if (ports.produce) {
+    output = fieldAnswer.parse(await ports.produce(input));
+  } else {
+    const [prepared] = await prepareFieldQuestions(db, [input], {
+      readQueryEmbedding: (_input, text) => readQueryEmbedding(db, text),
+    });
+    if (!prepared || prepared.incomplete || !prepared.questions.length)
+      return { kind: "skipped", reason: "The field question is not ready" };
+    const produced = await runProduce(() =>
+      produceFieldAnswer(
+        db,
+        { ...input, questions: prepared.questions },
+        runId,
+      ),
+    );
+    if (produced.status === "failed")
+      return {
+        kind: "skipped",
+        reason:
+          produced.error instanceof Error
+            ? produced.error.message
+            : "Cubby could not answer this field",
+      };
+    output = fieldAnswer.parse(produced.value.output);
+    usage.model = produced.value.model ?? null;
+    usage.tier = produced.value.tier ?? null;
+    usage.costMicros = produced.costMicros;
+  }
+  const [saved] = await repositoryQueries(db)
     .insert(answer)
     .values({
       inputHash,
       feature: feature.feature,
       producer: "model",
       promptVersion: feature.promptVersion,
-      output: { ...output, basisHash: researchHash },
-      model: produced.value.model ?? null,
-      tier: produced.value.tier ?? null,
-      costMicros: produced.costMicros,
+      output,
+      ...usage,
       runId,
       field: input.field,
       recordKey: recordScopeKey(input.entity, input.recordId),
     })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ inputHash: answer.inputHash });
+  // A concurrent job can win the insert. Apply only the value its receipt names.
+  if (!saved) output = fieldAnswer.parse(await storedAnswer(db, inputHash));
   return { kind: "answered", inputHash, output };
 }
 
@@ -515,11 +519,9 @@ async function writeFieldValue(
 }
 
 /**
- * Ask and apply one record's field questions. A field is asked when no person
- * holds it, it has a usable basis, and it is open, ruled out, or a value Cubby
- * may still revise; `offer` fields only answer in the picker, so they are not
- * asked here, and a fill field another record decides by inheritance is
- * answered but never written.
+ * Ask and apply one record's field questions. Offers stay in the picker.
+ * Inherited fields and independent answers under overrides never write
+ * through to the direct column.
  */
 export async function runFieldFillJob(
   db: Database,
@@ -552,33 +554,38 @@ export async function runFieldFillJob(
     );
     const vetoed = decisions.vetoes.get(field.key) ?? [];
     const ruledOut = !currentUndecided && vetoed.includes(valueKey(current));
-    if (
+    const held =
       heldByPerson(decisions, field.key) ||
+      (independentCategory(plan.entity, field.key) && !currentUndecided);
+    if (
+      (held && !independentCategory(plan.entity, field.key)) ||
       !(currentUndecided || !field.fillOnly || ruledOut) ||
       !field.basis.some((key) => !blank(row[key]))
     )
       continue;
-    const askInput: FieldAskInput = {
-      entity: plan.entity,
-      field: field.key,
-      recordId,
-      row: Object.fromEntries(
-        [...new Set([...field.basis, field.key])].map((key) => [
-          key,
-          fieldJson(row[key]),
-        ]),
-      ),
-      precedents: field.parents.some((key) => !blank(row[key]))
-        ? await readFieldPrecedents(db, plan.entity, field.key, recordId)
-        : [],
-    };
-    const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
+    const askInput = await fieldQuestionInput(db, plan, field, recordId, row);
+    const answered = await fieldQuestionAnswer(
+      db,
+      askInput,
+      runId,
+      ports,
+      held,
+    );
     if (answered.kind === "skipped") {
       outcomes.push({
         field: field.key,
         inputHash: null,
         result: "skipped",
         reason: answered.reason,
+      });
+      continue;
+    }
+    if (held) {
+      outcomes.push({
+        field: field.key,
+        inputHash: answered.inputHash,
+        result: "kept",
+        reason: "A person holds this value",
       });
       continue;
     }

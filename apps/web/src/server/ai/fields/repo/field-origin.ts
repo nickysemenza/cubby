@@ -1,11 +1,6 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-/**
- * Why this value for a `fields` column (ADR 0029 sections 1 and 10): who
- * holds it comes from provenance. An assignment decision in force is a
- * person's; otherwise the value is Cubby's, set by the write whose AuditLog
- * provenance names the field's Answer. The record's newest field Answer is
- * the picker's guess when it differs from the stored value.
- */
+/** Field assignments and automatic writes retain separate provenance.
+ * The inspector shows the answer matching the current question. */
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { FieldGuess, FieldOrigin } from "@cubby/schemas/field-authority";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
@@ -19,18 +14,18 @@ import {
   decisionKind,
   recordScopeKey,
 } from "~/server/ai/fields/repo/provenance-keys";
-import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import {
-  emptyFieldProposal,
-  fieldJson,
-  valueKey,
-} from "~/server/ai/policy/field-rules";
+import { emptyFieldProposal, valueKey } from "~/server/ai/policy/field-rules";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { fieldResearchHash } from "./field-answer";
+import {
+  fieldResearchHash,
+  fieldPredictionHash,
+  fieldQuestionInput,
+  independentCategory,
+} from "./field-answer";
 import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
 
@@ -57,26 +52,50 @@ const usedAnswer = z.object({
  */
 const answerId = sql`coalesce(a."askId"::text, a."inputHash")`;
 
-/** The newest field-suggestion Answer for the record's `field`, or null. */
-async function readUsedAnswer(
+/** The same exact answer keys and precedence as the fill job. Never
+ * infer eligibility from creation time or another run for the same field. */
+async function readFieldState(
   db: RepositoryQueryInput,
   entity: ShortcodeEntity,
   recordId: string,
   field: string,
-  researchHash?: string,
 ) {
+  const plan = fieldPlan(entity, field);
+  if (!plan) return null;
+  const [assignment, storedRows] = await Promise.all([
+    readAssignment(db, entity, recordId, field),
+    readStoredRows(db, plan.entity, [recordId], [...plan.field.basis, field]),
+  ]);
+  const stored = storedRows.get(recordId);
+  if (!stored) return null;
+  const input = await fieldQuestionInput(
+    db,
+    plan.entity,
+    plan.field,
+    recordId,
+    stored,
+  );
+  const [predictionHash, researchHash] = await Promise.all([
+    fieldPredictionHash(db, input),
+    fieldResearchHash(input),
+  ]);
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.output
     FROM "Answer" a
-    WHERE a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
-      AND (
-        (a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
-          AND ${entity !== "product" ? sql`TRUE` : sql`a.output->>'basisHash' = ${researchHash ?? null}`})
-        OR a."inputHash" = ${researchHash ?? null}
-      )
-    ORDER BY a."createdAt" DESC
+    WHERE a."inputHash" IN (${predictionHash}, ${researchHash})
+      AND a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
+    ORDER BY (a."inputHash" = ${predictionHash}) DESC
     LIMIT 1`);
-  return usedAnswer.safeParse(result.rows[0]).data ?? null;
+  const answer = usedAnswer.safeParse(result.rows[0]).data ?? null;
+  return {
+    entity,
+    recordId,
+    field,
+    plan,
+    assignment,
+    answer,
+    value: stored[field] ?? null,
+  };
 }
 
 /** The newest Cubby write of `field`, with the field's Answer among its inputs. */
@@ -135,44 +154,29 @@ async function publicValue(
   return codes.get(entityRefKey(reference, value)) ?? value;
 }
 
-/** Cubby's answer for a field nobody holds, when it differs from the stored value. */
+/** Independent category answers remain inspectable under an override. */
 export async function readFieldGuess(
   db: RepositoryQueryInput,
   entity: ShortcodeEntity,
   recordId: string,
   field: string,
 ): Promise<FieldGuess | null> {
-  const plan = fieldPlan(entity, field);
-  if (!plan) return null;
-  const [assignment, storedRows] = await Promise.all([
-    readAssignment(db, entity, recordId, field),
-    readStoredRows(db, plan.entity, [recordId], [...plan.field.basis, field]),
-  ]);
-  const stored = storedRows.get(recordId);
-  if (!stored || (assignment && assignment.kind !== "release")) return null;
-  const researchHash =
-    entity === "product"
-      ? await fieldResearchHash({
-          entity,
-          field,
-          recordId,
-          row: Object.fromEntries(
-            plan.field.basis.map((key) => [key, fieldJson(stored[key])]),
-          ),
-        })
-      : undefined;
-  const answer = await readUsedAnswer(
-    db,
-    entity,
-    recordId,
-    field,
-    researchHash,
-  );
+  const state = await readFieldState(db, entity, recordId, field);
+  return state ? visibleGuess(db, state) : null;
+}
+
+async function visibleGuess(
+  db: RepositoryQueryInput,
+  state: NonNullable<Awaited<ReturnType<typeof readFieldState>>>,
+): Promise<FieldGuess | null> {
+  const { entity, recordId, field, assignment, answer, value, plan } = state;
+  const independent = independentCategory(entity, field);
+  if (!independent && assignment && assignment.kind !== "release") return null;
   const guess = answer?.output.proposal;
   if (
     !guess ||
     emptyFieldProposal(guess.value) ||
-    String(stored[field] ?? "") === guess.value
+    (!independent && String(value ?? "") === guess.value)
   )
     return null;
   const vetoes = await repositoryQueries(db).execute<{ value: unknown }>(sql`
@@ -208,18 +212,13 @@ export async function describeFieldOrigin(
   recordId: string,
   field: string,
 ): Promise<FieldOrigin | null> {
-  const plan = fieldPlan(entity, field);
-  if (!plan) return null;
-  const [assignment, answer, storedRows] = await Promise.all([
-    readAssignment(db, entity, recordId, field),
-    readUsedAnswer(db, entity, recordId, field),
-    readStoredRows(db, plan.entity, [recordId], [field]),
-  ]);
-  const stored = storedRows.get(recordId);
-  const value = stored?.[field] ?? null;
+  const state = await readFieldState(db, entity, recordId, field);
+  if (!state) return null;
+  const { assignment, answer, value, plan } = state;
   const base = {
     apply: plan.field.apply,
     fillOnly: plan.field.fillOnly,
+    guess: await visibleGuess(db, state),
   };
   if (assignment && assignment.kind !== "release")
     return {
@@ -243,9 +242,18 @@ export async function describeFieldOrigin(
         name: assignment.actorKind === "member" ? assignment.name : null,
       },
       released: false,
-      guess: null,
     };
   const open = undecidedFieldValue(entity, field, value);
+  if (!open && independentCategory(entity, field))
+    return {
+      ...base,
+      holder: "person",
+      at: null,
+      confidence: null,
+      keptAt: null,
+      writer: null,
+      released: false,
+    };
   const written = open
     ? null
     : await readCubbyWrite(db, entity, recordId, field);
@@ -262,6 +270,5 @@ export async function describeFieldOrigin(
     keptAt: null,
     writer: open ? null : { kind: "cubby", name: null },
     released: assignment?.kind === "release",
-    guess: await readFieldGuess(db, entity, recordId, field),
   };
 }
