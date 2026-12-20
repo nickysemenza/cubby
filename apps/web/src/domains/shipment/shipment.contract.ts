@@ -44,7 +44,7 @@ export const shipmentContract = defineContract(
     }),
     associate: mutation({
       description:
-        "Explicitly attach, detach or correct a Shipment's Purchase association. Interactive members can supply parcelItem with expenseId, productId and quantity (default one) for a single complete Purchase line on an empty parcel. Require parcel-specific proof of the full quantity. Use action remove with the same identifiers and quantity, keeping purchaseId to retain the association or passing null to detach it. To undo a whole Shop import, send undoShopItems with its audit entryKey and unchanged purchaseId. A changed parcel blocks undo and a repeated sync respects removal. No financial or inventory effects.",
+        "Explicitly attach, detach or correct a Shipment's Purchase association. Interactive members can set parcelItems on an empty parcel already linked to this Purchase. Supply all proven lines together with distinct expenseId, productId and exact quantity. Undo this batch with undoParcelItems using the parcelItems audit entryKey and unchanged purchaseId. To review the association as well, supply parcelItem with expenseId, productId and quantity (default one) for a single complete Purchase line on an empty parcel. Require parcel-specific proof of the full quantity. Use action remove with the same identifiers and quantity, keeping purchaseId to retain the association or passing null to detach it. To undo a whole Shop import, send undoShopItems with its audit entryKey and unchanged purchaseId. A changed parcel blocks undo and a repeated sync respects removal. No financial or inventory effects.",
       input: associateShipmentInput,
       output: shipmentReferenceOut,
       invalidates: ["shipment", "purchase", "image"],

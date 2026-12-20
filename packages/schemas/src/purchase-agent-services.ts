@@ -631,6 +631,7 @@ export const repairReceiptResult = z
     emailShortcode,
     checksum: z.hash("sha256"),
     text: z.string(),
+    imageLabels: z.array(z.string()).optional(),
     truncated: z.boolean(),
     continuation: repairReceiptRequest.shape.continuation,
   })

@@ -115,7 +115,11 @@ import {
   type PacketState,
   type ShipmentWriterInput,
 } from "./evidence-intake";
-import { parcelRevision, undoShopParcelItems } from "./parcel-receipt";
+import {
+  parcelRevision,
+  undoParcelItems,
+  recordParcelReceipt,
+} from "./parcel-receipt";
 import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 import {
   type TrackingPageBinding,
@@ -814,6 +818,88 @@ function claimedByAnotherParcel(target: ShipmentId | typeof shipment.id) {
   )`;
 }
 
+function savedParcelItems(db: Database, id: ShipmentId) {
+  return getDb(db)
+    .select({
+      expenseCode: expense.shortcode,
+      productCode: product.shortcode,
+      quantity: shipmentItem.quantity,
+    })
+    .from(shipmentItem)
+    .leftJoin(expense, eq(expense.id, shipmentItem.expenseId))
+    .leftJoin(product, eq(product.id, shipmentItem.productId))
+    .where(eq(shipmentItem.shipmentId, id));
+}
+
+async function attachParcelBatch(
+  db: Database,
+  actor: ActorContext,
+  row: typeof shipment.$inferSelect,
+  items: NonNullable<z.infer<typeof associateShipmentInput>["parcelItems"]>,
+) {
+  const codes = items.map((i) => i.expenseId);
+  if (
+    !row.purchaseId ||
+    row.purpose === "outgoing" ||
+    row.purpose === "return" ||
+    new Set(codes).size !== items.length ||
+    new Set(items.map((i) => i.productId)).size !== items.length
+  )
+    return constraintViolation(
+      "Select distinct whole lines on the linked parcel for this order.",
+    );
+  const q = getDb(db);
+  const lines = await q
+    .select({
+      expenseCode: expense.shortcode,
+      productCode: product.shortcode,
+      quantity: expense.productQuantity,
+    })
+    .from(expense)
+    .innerJoin(product, eq(product.id, expense.productId))
+    .where(
+      and(
+        inArray(expense.shortcode, codes),
+        eq(expense.purchaseId, row.purchaseId),
+        eq(expense.lineKind, "principal"),
+        notDeleted(expense),
+        notDeleted(product),
+        sql`not ${claimedByAnotherParcel(row.id)}`,
+      ),
+    )
+    .for("share");
+  const matches = (
+    rows: {
+      expenseCode: string | null;
+      productCode: string | null;
+      quantity: number | null;
+    }[],
+  ) =>
+    rows.length === items.length &&
+    items.every((item) =>
+      rows.some(
+        (line) =>
+          line.expenseCode === item.expenseId &&
+          line.productCode === item.productId &&
+          line.quantity === item.quantity,
+      ),
+    );
+  if (!matches(lines))
+    return constraintViolation(
+      "Each parcel item must match an unclaimed complete Purchase line.",
+    );
+  const saved = await savedParcelItems(db, row.id).limit(items.length + 1);
+  if (saved.length) {
+    if (matches(saved)) return;
+    return constraintViolation("The parcel already has contents.");
+  }
+  await setShipmentItemMemberships(db, {
+    shipmentId: parseShortcodeFor("shipment", row.shortcode),
+    items,
+  });
+  await recordParcelReceipt(db, actor, row, items, items.length);
+}
+
 async function associateParcelItem(
   db: Database,
   row: typeof shipment.$inferSelect,
@@ -824,17 +910,7 @@ async function associateParcelItem(
   const q = getDb(db);
   // Read the saved codes even after a soft deletion. Removal only undoes
   // this exact membership, without restoring or editing the linked records.
-  const [first, second] = await q
-    .select({
-      expenseCode: expense.shortcode,
-      productCode: product.shortcode,
-      quantity: shipmentItem.quantity,
-    })
-    .from(shipmentItem)
-    .leftJoin(expense, eq(expense.id, shipmentItem.expenseId))
-    .leftJoin(product, eq(product.id, shipmentItem.productId))
-    .where(eq(shipmentItem.shipmentId, row.id))
-    .limit(2);
+  const [first, second] = await savedParcelItems(db, row.id).limit(2);
   const quantity = item.quantity ?? 1;
   const exact =
     !second &&
@@ -1087,8 +1163,16 @@ export async function associateShipment(
   if (actor.agentId?.startsWith("pi:") && !check)
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
+  const operations = [
+    input.parcelItem,
+    input.parcelItems,
+    input.undoShopItems,
+    input.undoParcelItems,
+  ].filter(Boolean);
+  if (operations.length > 1)
+    return constraintViolation("Choose one parcel operation.");
   if (
-    (input.parcelItem || input.undoShopItems) &&
+    operations.length &&
     (actor.runId ||
       actor.channel === "system" ||
       actor.agentId?.startsWith("pi:"))
@@ -1157,16 +1241,22 @@ export async function associateShipment(
     if (actor.runId || actor.channel === "system")
       await assertShipmentAssociation(tdb, row.id, purchaseId);
     else await assertMemberShipmentAssociation(tdb, row, purchaseId);
-    if (input.undoShopItems) {
-      if (
-        input.parcelItem ||
-        purchaseId !== row.purchaseId ||
-        row.shortcode !== input.shipmentId
-      )
+    const entryKey = input.undoShopItems ?? input.undoParcelItems;
+    if (entryKey || input.parcelItems) {
+      if (purchaseId !== row.purchaseId || row.shortcode !== input.shipmentId)
         return constraintViolation(
-          "Undo Shop items by itself on the original Shipment and unchanged Purchase.",
+          "Use the original Shipment and unchanged Purchase.",
         );
-      await undoShopParcelItems(tdb, actor, row, input.undoShopItems);
+      if (input.parcelItems)
+        await attachParcelBatch(tdb, actor, row, input.parcelItems);
+      else if (entryKey)
+        await undoParcelItems(
+          tdb,
+          actor,
+          row,
+          entryKey,
+          input.undoShopItems ? "undoShopItems" : "undoParcelItems",
+        );
       return { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
     }
     if (input.parcelItem) {

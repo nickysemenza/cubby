@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, notExists, sql, isNull } from "drizzle-orm";
 
-import { recordShopParcelReceipt } from "~/domains/shipment/server/repo/parcel-receipt";
+import { recordParcelReceipt } from "~/domains/shipment/server/repo/parcel-receipt";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -52,7 +52,7 @@ export function attachShopParcelItems(
       .insert(shipmentItem)
       .values(rows)
       .returning({ id: shipmentItem.id });
-    await recordShopParcelReceipt(tx, actor, target, source, inserted.length);
+    await recordParcelReceipt(tx, actor, target, source, inserted.length);
     return inserted.length;
   });
 }
@@ -104,7 +104,7 @@ async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
                   SELECT ${shipment.id} UNION ALL
                   SELECT prior.id FROM "Entity" prior WHERE prior."mergedIntoId" = ${shipment.id}
                 )`,
-                sql`(${auditLog.changes}->'parcelItem'->'to' = 'null'::jsonb OR ${auditLog.changes} ? 'undoShopItems')`,
+                sql`(${auditLog.changes}->'parcelItem'->'to' = 'null'::jsonb OR ${auditLog.changes} ? 'undoShopItems' OR ${auditLog.changes} ? 'undoParcelItems')`,
               ),
             ),
         ),

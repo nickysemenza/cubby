@@ -42,11 +42,11 @@ export async function parcelRevision(db: Database, parcel: Parcel) {
   };
 }
 
-export async function recordShopParcelReceipt(
+export async function recordParcelReceipt(
   db: Database,
   actor: ActorContext,
   parcel: Parcel,
-  source: string,
+  source: string | { expenseId: string; productId: string; quantity: number }[],
   count: number,
 ) {
   const receipt = await parcelRevision(db, parcel);
@@ -57,23 +57,27 @@ export async function recordShopParcelReceipt(
     entityId: parcel.id,
     action: "update",
     changes: {
-      shopParcelItems: { from: null, to: { ...receipt, source } },
+      [typeof source === "string" ? "shopParcelItems" : "parcelItems"]: {
+        from: null,
+        to: { ...receipt, source },
+      },
     },
   });
 }
 
 const stale = () =>
   constraintViolation(
-    "The Shop parcel receipt no longer matches this shipment. Read its current items before correcting them.",
+    "The parcel receipt no longer matches this shipment. Read its current items before correcting them.",
   );
 
 // The caller holds the money and shipment locks. Only the empty-to-seeded
 // transition has an inverse. Preserve the order, source captures and timeline.
-export async function undoShopParcelItems(
+export async function undoParcelItems(
   db: Database,
   actor: ActorContext,
   parcel: Parcel,
   entryKey: string,
+  field: "undoShopItems" | "undoParcelItems",
 ) {
   let id: string;
   try {
@@ -94,7 +98,7 @@ export async function undoShopParcelItems(
         eq(auditLog.entityKind, "shipment"),
         eq(auditLog.entityId, parcel.id),
         eq(auditLog.action, "update"),
-        sql`(${auditLog.id}=${id} OR ${auditLog.changes}->'undoShopItems'->>'to'=${entryKey})`,
+        sql`(${auditLog.id}=${id} OR ${auditLog.changes}->${field}::text->>'to'=${entryKey})`,
       ),
     )
     .limit(2);
@@ -102,7 +106,11 @@ export async function undoShopParcelItems(
   if (!original || encodeAuditCursor(original) !== entryKey) return stale();
   const receipt = z
     .object({ revision: z.hash("sha256"), count: z.int().positive() })
-    .safeParse(original.changes?.shopParcelItems?.to);
+    .safeParse(
+      original.changes?.[
+        field === "undoShopItems" ? "shopParcelItems" : "parcelItems"
+      ]?.to,
+    );
   if (!receipt.success) return stale();
   if (entries.length > 1) return;
   const current = await parcelRevision(db, parcel);
@@ -112,7 +120,7 @@ export async function undoShopParcelItems(
     entityKind: "shipment",
     entityId: parcel.id,
     action: "update",
-    changes: { undoShopItems: { from: null, to: entryKey } },
+    changes: { [field]: { from: null, to: entryKey } },
   });
   await recordChange(db, {
     kind: "source",

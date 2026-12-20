@@ -378,7 +378,14 @@ export const recordShipmentEvidenceOut = z.object({
     )
     .optional(),
 });
+const parcelLine = z.strictObject({
+  expenseId: shortcodeSchema("expense"),
+  productId: shortcodeSchema("product"),
+  quantity: z.int().positive().max(2147483647),
+});
 export const associateShipmentInput = z.strictObject({
+  parcelItems: z.array(parcelLine).min(1).max(200).optional(),
+  undoParcelItems: z.string().min(1).max(256).optional(),
   undoShopItems: z
     .string()
     .min(1)
@@ -389,15 +396,9 @@ export const associateShipmentInput = z.strictObject({
     ),
   shipmentId: shortcodeSchema("shipment"),
   purchaseId: shortcodeSchema("purchase").nullable(),
-  parcelItem: z
-    .strictObject({
-      expenseId: shortcodeSchema("expense"),
-      productId: shortcodeSchema("product"),
-      quantity: z
-        .number()
-        .int()
-        .positive()
-        .max(2147483647)
+  parcelItem: parcelLine
+    .extend({
+      quantity: parcelLine.shape.quantity
         .optional()
         .describe(
           "Exact whole-line unit count, including on removal. Defaults to one.",

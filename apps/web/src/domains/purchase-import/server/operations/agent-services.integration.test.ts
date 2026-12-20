@@ -4136,7 +4136,7 @@ describe("non-agent host service authority", () => {
     },
   );
 
-  it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
+  async function memberParcelFixture() {
     const { party } = await services();
     const db = getDb(ctx.db);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -4152,11 +4152,12 @@ describe("non-agent host service authority", () => {
       date: "2026-01-02",
     });
     const items: { title: string; quantity: number; variantId: null }[] = [];
+    const lines = [];
     for (const title of ["Mug", "Cup", "Plate"]) {
       const item = await insertWithShortcode(ctx.db, "product", {
         name: title,
       });
-      await insertWithShortcode(ctx.db, "expense", {
+      const line = await insertWithShortcode(ctx.db, "expense", {
         name: title,
         purchaseId: order.id,
         productId: item.id,
@@ -4166,6 +4167,11 @@ describe("non-agent host service authority", () => {
         date: "2026-01-02",
         costType: "materials",
         trade: "other",
+      });
+      lines.push({
+        expenseId: line.shortcode,
+        productId: item.shortcode,
+        quantity: 1,
       });
       items.push({ title, quantity: 1, variantId: null });
     }
@@ -4177,6 +4183,123 @@ describe("non-agent host service authority", () => {
       });
     const first = await box("Box A"),
       second = await box("Box B");
+    return { db, order, box, first, second, lines, items };
+  }
+
+  it("applies a complete parcel batch with a drift-checked inverse through member MCP", async () => {
+    const { db, order, first, second, lines } = await memberParcelFixture();
+    const invoke = memberClient();
+    const change = (
+      extra: Record<string, unknown>,
+      shipmentId = first.shortcode,
+    ) =>
+      invoke("shipments", {
+        action: "associate",
+        input: { purchaseId: order.shortcode, shipmentId, ...extra },
+      });
+    const read = () =>
+      db
+        .select()
+        .from(shipmentItem)
+        .where(eq(shipmentItem.shipmentId, first.id))
+        .orderBy(shipmentItem.id);
+    const parcelItems = lines.slice(0, 2);
+    for (const bad of [
+      [lines[0], lines[0]],
+      [lines[0], { ...lines[1], quantity: 2 }],
+    ]) {
+      expect((await change({ parcelItems: bad })).isError).toBe(true);
+      expect(await read()).toEqual([]);
+    }
+    expect((await change({ parcelItems })).isError).not.toBe(true);
+    const saved = await read();
+    expect(saved).toHaveLength(2);
+    expect((await change({ parcelItems, parcelItem: lines[0] })).isError).toBe(
+      true,
+    );
+    expect(
+      (await change({ parcelItems: [...parcelItems].reverse() })).isError,
+    ).not.toBe(true);
+    expect(await read()).toEqual(saved);
+    expect((await change({ parcelItems: lines })).isError).toBe(true);
+    expect((await change({ parcelItems }, second.shortcode)).isError).toBe(
+      true,
+    );
+    const entries = (
+      await memberAudit(invoke, "shipment", first.shortcode)
+    ).filter((e) => e.changes?.parcelItems);
+    expect(entries).toHaveLength(1);
+    const undoParcelItems = entries[0]!.entryKey;
+    expect((await change({ undoShopItems: undoParcelItems })).isError).toBe(
+      true,
+    );
+    expect((await change({ undoParcelItems }, second.shortcode)).isError).toBe(
+      true,
+    );
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 2 })
+      .where(eq(shipmentItem.id, saved[0]!.id));
+    expect((await change({ undoParcelItems })).isError).toBe(true);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.id, saved[0]!.id));
+    expect((await change({ undoParcelItems })).isError).not.toBe(true);
+    expect(await read()).toEqual([]);
+    expect((await change({ parcelItems })).isError).not.toBe(true);
+    expect((await change({ undoParcelItems })).isError).not.toBe(true);
+    expect(await read()).toHaveLength(2);
+    // A parcel without a classified direction can still have a packing
+    // slip. Assign its one remaining line without changing direction.
+    await db
+      .update(shipment)
+      .set({ purpose: "unknown" })
+      .where(eq(shipment.id, second.id));
+    const last = { parcelItems: [lines[2]] };
+    expect((await change(last, second.shortcode)).isError).not.toBe(true);
+    const singleKey = (
+      await memberAudit(invoke, "shipment", second.shortcode)
+    ).find((e) => e.changes?.parcelItems)?.entryKey;
+    expect(singleKey).toBeTruthy();
+    expect(
+      (await change({ undoParcelItems: singleKey }, second.shortcode)).isError,
+    ).not.toBe(true);
+    expect(
+      await db
+        .select()
+        .from(shipmentItem)
+        .where(eq(shipmentItem.shipmentId, second.id)),
+    ).toEqual([]);
+    expect(
+      await attachShopParcelItems(
+        ctx.db,
+        {
+          shipmentCode: second.shortcode,
+          purchaseId: order.id,
+          items: [{ title: "Plate", variantId: null, quantity: 1 }],
+        },
+        ctx.actor,
+        "SHP-TEST1",
+      ),
+    ).toBe(0);
+    await db
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.id, second.id));
+    expect((await change(last, second.shortcode)).isError).toBe(true);
+    const [current] = await db
+      .select()
+      .from(shipment)
+      .where(eq(shipment.id, first.id));
+    expect(current?.purchaseAssociationReviewed).toBe(
+      first.purchaseAssociationReviewed,
+    );
+  });
+
+  it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
+    const { db, order, first, second, items, box } =
+      await memberParcelFixture();
     const seed = (shipmentCode: string, lines: typeof items) =>
       attachShopParcelItems(
         ctx.db,
@@ -6083,9 +6206,10 @@ describe("non-agent host service authority", () => {
     const lines = "Sample paper · quantity 1 · included\n".repeat(320);
     const body =
       lines + "Subtotal USD 17.95\nPayment received USD 17.25\n" + lines;
-    const { owned, generation, invoke, input } = await receiptFixture(
+    const { owned, generation, invoke, input, direct } = await receiptFixture(
       "SYN-495",
       body,
+      '<img src="https://img.example.test/paper.jpg" alt="Two sheets, marine blue">',
     );
     const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
     try {
@@ -6096,10 +6220,18 @@ describe("non-agent host service authority", () => {
         invoke,
         `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
          text(receipt.emailShortcode);
+         text(receipt.imageLabels);
          text(receipt.text);`,
       );
       expect(result).toContain(input.emailShortcode);
       expect(result).toContain("Payment received USD 17.25");
+      expect(result).toContain("Two sheets, marine blue");
+      const member = (await direct()).structuredContent;
+      expect(member).toMatchObject({
+        imageLabels: ["Two sheets, marine blue"],
+        text: body,
+      });
+      expect(JSON.stringify(member)).not.toContain("paper.jpg");
       expect(result).not.toContain("Warning: truncated output");
     } finally {
       await rm(dir, { recursive: true, force: true });
