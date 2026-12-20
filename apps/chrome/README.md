@@ -169,6 +169,12 @@ the number printed on the link or in a heading on the same card or table
 row. If the row gives conflicting numbers or competing detail links,
 Capture leaves that match unresolved. It does not open the detail link.
 
+A history can point to order details on another host under the same store
+domain. Capture can confirm an order when the only link in a section is
+a detail link and its order ID matches the number printed beside the order
+label. That match proves presence only. Capture leaves the link unopened
+and sends no receipt from it.
+
 On an enrolled page, a store can also identify its main list with Schema.org
 `ItemList` and `Order` markup. Capture can verify an order without an English
 list heading when its printed `orderNumber` appears inside the only link

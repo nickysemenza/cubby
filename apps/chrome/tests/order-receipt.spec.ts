@@ -915,3 +915,78 @@ test("microdata keeps the previous store namespace digest", async ({
     });
   }
 });
+
+test("printed order references on sibling hosts prove only a hit in a single nested history", async ({
+  page,
+}) => {
+  const origin = "https://shop.example",
+    url = origin + "/orders";
+  const identity = await sha256Hex(
+    JSON.stringify([origin, "/people/buyer-82"]),
+  );
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: identity,
+    orderNumber,
+    page: 1,
+    history: { origin, key: await sha256Hex(url) },
+    vendorAccount: "VACCT-2ABC",
+  };
+  await page.route("**/*", (route) =>
+    route.request().url() === url
+      ? route.fulfill({
+          contentType: "text/html",
+          body: '<nav aria-label="My account" data-account-id="buyer-82"><a rel="me" href="/people/buyer-82">Profile</a></nav><main></main>',
+        })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const href =
+    "https://details.shop.example/show?orderId=" +
+    orderNumber +
+    "&purchaseOrderId=756743";
+  const field =
+    "<div><span>Order number:</span><span>" + orderNumber + "</span></div>";
+  const link =
+    '<a aria-label="Fixture Kettle" href="' + href + '">View order details</a>';
+  const block = '<section role="region">' + field + link + "</section>";
+  const history =
+    "<h1>Purchases</h1><section><h2>Orders</h2>" + block + "</section>";
+  const readBlock = async (
+    html: string,
+    domain: string | null = "shop.example",
+  ) => {
+    await page.locator("main").evaluate((main, body) => {
+      main.innerHTML = body;
+    }, html);
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},true,false,undefined,false,null,${JSON.stringify(domain)})`,
+    );
+  };
+  expect(await readBlock(history)).toEqual({
+    kind: "order",
+    identity,
+    orderFound: true,
+    nextPageUrl: null,
+  });
+  expect(await readBlock(history, null)).toMatchObject({ kind: "refused" });
+  for (const invalid of [
+    history.replace(block, block + block.replace("756743", "123456")),
+    history.replace(field, field + field),
+    history.replace(field, field.replace(orderNumber, "PO-9876")),
+    history.replace(field, ""),
+    history.replace(link, link + link),
+    history.replace("details.shop.example", "details.shop.example.invalid"),
+    history.replace("https:", "http:"),
+    history.replace("show?", "cancel?"),
+    history.replace("756743", "756743&redirect=x"),
+    history.replace("Fixture Kettle", "Buy again"),
+    history.replace("<span>", "<span hidden>"),
+    history.replace("<a ", "<a onclick='return false' "),
+    history + "<section><h2>Orders</h2></section>",
+    history.replace(block, "") + block,
+  ])
+    expect(await readBlock(invalid), invalid).toMatchObject({
+      kind: "refused",
+    });
+});

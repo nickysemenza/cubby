@@ -79,6 +79,7 @@ import {
   displayDomain,
   hostOf,
   isSharedCommercePage,
+  orderLinkDomain,
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
@@ -3138,6 +3139,9 @@ async function executeEvidenceClaim(
               legacyPaging,
               profile && isSharedCommercePage(profile.historyUrl)
                 ? profile.historyUrl
+                : null,
+              claim.target.kind === "missing_order"
+                ? (orderLinkDomain(url) ?? null)
                 : null,
             ],
           })

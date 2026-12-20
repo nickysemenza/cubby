@@ -159,55 +159,56 @@ test("a same-address reload invalidates a background order observation", async (
   }
 });
 
-test("bound retailer evidence observes only the exact requested order", async () => {
-  const target = {
-    kind: "missing_order",
-    accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-    orderNumber,
-    page: 9,
-  } as const;
-  const fixture = await setup(
-    target,
-    `
+for (const reference of ["legacy", "paired"] as const)
+  test(`bound retailer evidence observes only the exact requested order · ${reference}`, async () => {
+    const target = {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: 9,
+    } as const;
+    const fixture = await setup(
+      target,
+      `
     <title>Purchase history</title>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main>
       <h1>Purchase history</h1>
-      <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
+      ${reference === "legacy" ? `<a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://details.ebay.com/orders/show?orderId=${orderNumber}&purchaseOrderId=123456">View order details</a></section></section>`}
       <button>Buy this item again</button>
       <p>Synthetic private detail that should never be uploaded</p>
     </main>`,
-  );
-  try {
-    await fixture.start();
-    await expect
-      .poll(() => fixture.results)
-      .toEqual([
-        {
-          kind: "missing_order",
-          orderFound: true,
-          accountIdentityDigest: target.accountIdentityDigest,
-          finalUrl: browserEvidenceDestination(target)!.href,
-          hasNextPage: false,
-        },
-      ]);
-    expect(
-      fixture.requests
-        .map((request) => request.action)
-        .filter((action) => action !== "claim"),
-    ).toEqual(["check", "check", "report"]);
-    await expect
-      .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
-      .toBeGreaterThan(1);
-    expect(
-      fixture.requests.filter((r) => r.action === "claim")[1],
-    ).toMatchObject({ pendingOnly: true });
-    expect(fixture.harness.mock.clips).toEqual([]);
-    expect(fixture.harness.mock.uploads.size).toBe(0);
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([
+          {
+            kind: "missing_order",
+            orderFound: true,
+            accountIdentityDigest: target.accountIdentityDigest,
+            finalUrl: browserEvidenceDestination(target)!.href,
+            hasNextPage: false,
+          },
+        ]);
+      expect(
+        fixture.requests
+          .map((request) => request.action)
+          .filter((action) => action !== "claim"),
+      ).toEqual(["check", "check", "report"]);
+      await expect
+        .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
+        .toBeGreaterThan(1);
+      expect(
+        fixture.requests.filter((r) => r.action === "claim")[1],
+      ).toMatchObject({ pendingOnly: true });
+      expect(fixture.harness.mock.clips).toEqual([]);
+      expect(fixture.harness.mock.uploads.size).toBe(0);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
 
 test("history scan limit leaves the missing order unresolved", async () => {
   const fixture = await setup(
