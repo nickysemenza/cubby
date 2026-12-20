@@ -16,6 +16,8 @@ import {
   purchaseRepairContextMcpResult,
   repairContextRequest,
   repairReceiptResult,
+  repairImageResult,
+  repairImageText,
 } from "@cubby/schemas/purchase-agent-services";
 import {
   commitPurchaseImportInput,
@@ -136,6 +138,21 @@ const imageBlock = z.object({
 const attachmentResult = z.looseObject({
   originalAttachment: mailAttachmentOriginal,
 });
+function attachmentMedia(value: unknown) {
+  const photos = repairImageResult.safeParse(value);
+  if (photos.success)
+    return {
+      attachments: photos.data.stagedPhotos,
+      text: repairImageText(photos.data),
+    };
+  const mail = attachmentResult.safeParse(value);
+  if (mail.success)
+    return {
+      attachments: [mail.data.originalAttachment],
+      text: mailReadAgentText(mail.data),
+    };
+}
+
 const callResult = z.object({
   content: z.array(z.unknown()).default([]),
   structuredContent: z.unknown().optional(),
@@ -404,19 +421,19 @@ export function cubbyToolResult(
   }
   // Mail and private repair reads return an attachment’s bytes. The model receives
   // them as media rather than as base64 text.
-  const original = attachmentResult.safeParse(parsed.structuredContent);
-  if (original.success) {
-    const { dataBase64, mimeType } = original.data.originalAttachment;
-    const text = mailReadAgentText(original.data);
+  const payload = attachmentMedia(parsed.structuredContent);
+  if (payload) {
+    const { attachments, text } = payload;
+    const output: NonNullable<ToolExecutionResult["output"]> = [
+      { type: "text", text },
+    ];
+    if (media)
+      for (const { dataBase64, mimeType } of attachments) {
+        const image = { type: "image" as const, data: dataBase64, mimeType };
+        output.push(media === true ? image : media.hold(image));
+      }
     const result: ToolExecutionResult = {
-      output: [
-        { type: "text", text },
-        ...(media === true
-          ? [{ type: "image" as const, data: dataBase64, mimeType }]
-          : media
-            ? [media.hold({ data: dataBase64, mimeType })]
-            : []),
-      ],
+      output,
       isError: parsed.isError === true,
       diagnostics,
     };

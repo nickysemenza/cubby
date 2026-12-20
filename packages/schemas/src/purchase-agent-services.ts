@@ -577,15 +577,32 @@ const oneReceiptTarget = (value: {
   purchaseShortcode?: string;
   orderId?: string;
 }) => (value.purchaseShortcode !== undefined) !== (value.orderId !== undefined);
+const stagedPhoto = mailAttachmentOriginal.safeExtend({
+  attachmentId: imageShortcode,
+  mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
+});
+// One read fits the coordinator's four held attachment slots.
+const photoLimit = 4;
 export const repairImageRequest = z.strictObject({
-  stagedMediaKey: imageShortcode,
+  stagedMediaKeys: z
+    .array(imageShortcode)
+    .min(1)
+    .max(photoLimit)
+    .refine(
+      (keys) => new Set(keys).size === keys.length,
+      "Use each staged photo once.",
+    ),
 });
 export const repairImageResult = z.strictObject({
-  originalAttachment: mailAttachmentOriginal.safeExtend({
-    attachmentId: imageShortcode,
-    mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
-  }),
+  stagedPhotos: z.array(stagedPhoto).min(1).max(photoLimit),
 });
+export function repairImageText(result: z.infer<typeof repairImageResult>) {
+  return JSON.stringify({
+    stagedPhotos: result.stagedPhotos.map(
+      ({ dataBase64: _bytes, ...metadata }) => metadata,
+    ),
+  });
+}
 
 export const repairShopRequest = z.strictObject({});
 export const repairShopResult = z.object({

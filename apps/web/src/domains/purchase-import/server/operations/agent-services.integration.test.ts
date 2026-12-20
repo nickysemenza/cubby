@@ -6169,7 +6169,7 @@ describe("non-agent host service authority", () => {
     };
   }
 
-  it("reads a staged photo only from this active private dispatch and rechecks after storage", async () => {
+  it("reads staged photos in order and rechecks the entire private dispatch after storage", async () => {
     const { db, owned, party, invoke, member, generation, target } =
       await receiptFixture();
     const home = "https://paper.example/";
@@ -6195,30 +6195,41 @@ describe("non-agent host service authority", () => {
     );
     if (instance.kind !== "active") throw Error("Missing browser");
     const grantId = instance.grant.id;
-    const key = crypto.randomUUID();
-    const image = await createPendingImageRecord(ctx.db, {
-      key,
-      filename: "photo.webp",
-      size: 3,
-      contentType: "image/webp",
-    });
+    const stage = async () => {
+      const key = crypto.randomUUID();
+      const image = await createPendingImageRecord(ctx.db, {
+        key,
+        filename: "photo.webp",
+        size: 3,
+        contentType: "image/webp",
+      });
+
+      await db.insert(browserMediaReservation).values({
+        imageId: image.id,
+        grantId,
+        userId: ctx.actor.userId,
+        ledgerPartyId: party.id,
+        contentType: "image/webp",
+        byteLength: 3,
+      });
+      return image;
+    };
+    const image = await stage();
+    const second = await stage();
     const stagedMediaKey = image.shortcode;
-    await db.insert(browserMediaReservation).values({
-      imageId: image.id,
-      grantId,
-      userId: ctx.actor.userId,
-      ledgerPartyId: party.id,
-      contentType: "image/webp",
-      byteLength: 3,
-    });
     const storage = vi
       .spyOn(mediaStore, "getS3ObjectRange")
-      .mockImplementation(async () => new Response("ABC"));
+      .mockImplementation(
+        async (id) => new Response(id === image.key ? "ABC" : "DEF"),
+      );
     const action = "repair_image";
-    const read = (operationId: string) =>
+    const read = (
+      operationId: string,
+      stagedMediaKeys = [second.shortcode, stagedMediaKey],
+    ) =>
       invoke("run_read", {
         action,
-        input: { stagedMediaKey },
+        input: { stagedMediaKeys },
         _runExecution: { runId: owned.id, generation, operationId },
       });
     expect((await read("read:unobserved")).isError).toBe(true);
@@ -6256,6 +6267,14 @@ describe("non-agent host service authority", () => {
             height: 24,
             stagedMediaKey,
           },
+          {
+            ref: "i2",
+            alt: "Other",
+            src: home + "other.webp",
+            width: 24,
+            height: 24,
+            stagedMediaKey: second.shortcode,
+          },
         ],
         challenge: { detected: false },
         truncated: false,
@@ -6274,19 +6293,34 @@ describe("non-agent host service authority", () => {
     expect((await read("read:no-grant")).isError).toBe(true);
     expect(storage).not.toHaveBeenCalled();
     await setTarget(grantId);
+    expect(
+      (await read("read:duplicate", [stagedMediaKey, stagedMediaKey])).isError,
+    ).toBe(true);
+    const changeSize = async (byteLength: number) =>
+      db
+        .update(browserMediaReservation)
+        .set({ byteLength })
+        .where(eq(browserMediaReservation.imageId, second.id));
+    await changeSize(3 * 1024 * 1024);
+    expect((await read("read:limit")).isError).toBe(true);
+    expect(storage).not.toHaveBeenCalled();
+    await changeSize(3);
     const result = await read("read:photo");
     expect(result.structuredContent).toMatchObject({
-      originalAttachment: {
-        attachmentId: stagedMediaKey,
-        mimeType: "image/webp",
-        dataBase64: "QUJD",
-      },
+      stagedPhotos: [
+        { attachmentId: second.shortcode, dataBase64: "REVG" },
+        {
+          attachmentId: stagedMediaKey,
+          mimeType: "image/webp",
+          dataBase64: "QUJD",
+        },
+      ],
     });
     expect(JSON.stringify(result.content)).not.toContain("QUJD");
-    expect(storage).toHaveBeenCalledExactlyOnceWith(key, 3);
+    expect(storage).toHaveBeenCalledTimes(2);
     const direct = await member("run_read", {
       action,
-      input: { runId: owned.shortcode, stagedMediaKey },
+      input: { runId: owned.shortcode, stagedMediaKeys: [stagedMediaKey] },
     });
     expect(direct.content).toContainEqual({
       type: "image",
@@ -6305,7 +6339,7 @@ describe("non-agent host service authority", () => {
     const stale = await read("read:consumed");
     expect(stale.isError).toBe(true);
     expect(stale.structuredContent).toBeUndefined();
-    expect(storage).toHaveBeenCalledTimes(4);
+    expect(storage).toHaveBeenCalledTimes(7);
   });
 
   it("returns matching Shop evidence only while the repair dispatch stays current", async () => {

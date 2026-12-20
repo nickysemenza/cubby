@@ -2163,10 +2163,10 @@ async function classifyStagedImageCached(args: {
   );
 }
 
-async function observedImageReservation(
+async function observedImageReservations(
   db: Database,
   runId: RunId,
-  key: string,
+  keys: readonly ImageShortcode[],
 ) {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (
@@ -2176,32 +2176,25 @@ async function observedImageReservation(
   ) {
     throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
   }
-  const parsedKey = imageShortcode.safeParse(key);
-  if (!parsedKey.success) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Invalid stagedMediaKey.",
-    );
-  }
   const generation = loaded.run.dispatchEventId;
   const pages = await completedRunPages(db, runId, generation);
   const stagedEvidence = await stagedImageEvidence(pages);
-  if (!stagedEvidence.has(parsedKey.data)) {
+  for (const key of keys) {
+    if (!stagedEvidence.has(key))
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Staged media ${key} was not observed in this Run.`,
+      );
+  }
+  const ids = await resolveLiveShortcodes(db, keys, "image");
+  if (ids.size !== keys.length)
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} was not observed in this Run.`,
+      "Some staged media is no longer available.",
     );
-  }
-  const resolvedUuid = await resolveLiveShortcode(db, parsedKey.data, "image");
-  if (!resolvedUuid) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} is no longer available.`,
-    );
-  }
-  const imageId = parseEntityId("image", resolvedUuid);
-  const [row] = await repositoryQueries(db)
+  const reservations = await repositoryQueries(db)
     .select({
+      imageId: browserMediaReservation.imageId,
       grantId: browserMediaReservation.grantId,
       key: imageTable.key,
       contentType: browserMediaReservation.contentType,
@@ -2215,68 +2208,73 @@ async function observedImageReservation(
     )
     .where(
       and(
-        eq(browserMediaReservation.imageId, imageId),
+        inArray(browserMediaReservation.imageId, [...ids.values()]),
         eq(browserMediaReservation.userId, loaded.member.userId),
         eq(browserMediaReservation.ledgerPartyId, loaded.member.ledgerPartyId),
         isNull(browserMediaReservation.consumedAt),
         isNull(browserCompanionGrant.revokedAt),
         notDeleted(imageTable),
       ),
-    )
-    .limit(1);
-  if (!row) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} has no live member reservation.`,
     );
-  }
-
-  return { row, loaded, pages, generation, parsedKey };
+  const rows = keys.map((key) => {
+    const row = reservations.find((r) => r.imageId === ids.get(key));
+    if (!row)
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        `Staged media ${key} has no live member reservation.`,
+      );
+    return { ...row, attachmentId: key };
+  });
+  return { rows, loaded, pages, generation };
 }
 
-export async function repairImageSource(
+export async function repairImageSources(
   db: Database,
   runId: RunId,
   dispatch: string | null,
-  key: ImageShortcode,
+  keys: readonly ImageShortcode[],
 ) {
-  const { row, loaded, pages, generation } = await observedImageReservation(
+  const { rows, loaded, pages, generation } = await observedImageReservations(
     db,
     runId,
-    key,
+    keys,
   );
-  const page = pages.find((p) =>
-    p.observation?.images.some((image) => image.stagedMediaKey === key),
-  );
-  if (
-    !dispatch ||
-    generation !== dispatch ||
-    page?.targetGrantId !== row.grantId ||
-    (loaded.input.targetGrantId &&
-      loaded.input.targetGrantId !== row.grantId) ||
-    page.observation?.challenge.detected ||
-    !(await deliverableObservation(db, page, loaded))
-  )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The photo is outside the current browser scope.",
+  const checked = new Set<string>();
+  const sources = [];
+  for (const row of rows) {
+    const page = pages.find((p) =>
+      p.observation?.images.some(
+        (image) => image.stagedMediaKey === row.attachmentId,
+      ),
     );
-  return { ...row, generation, pageId: page.id };
+    if (
+      !dispatch ||
+      generation !== dispatch ||
+      page?.targetGrantId !== row.grantId ||
+      (loaded.input.targetGrantId &&
+        loaded.input.targetGrantId !== row.grantId) ||
+      page.observation?.challenge.detected ||
+      (!checked.has(page.id) &&
+        !(await deliverableObservation(db, page, loaded)))
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The photo is outside the current browser scope.",
+      );
+    checked.add(page.id);
+    sources.push({ ...row, generation, pageId: page.id });
+  }
+  return sources;
 }
 
-// Fetch outside the transaction. The grant, target and reservation must
-// still authorize this exact page when the bytes return.
-export async function readRepairImage(
-  key: ImageShortcode,
-  source: () => ReturnType<typeof repairImageSource>,
-): Promise<z.infer<typeof repairImageResult>> {
-  const row = await source();
+async function fetchRepairPhoto(
+  row: Awaited<ReturnType<typeof repairImageSources>>[number],
+): Promise<z.infer<typeof repairImageResult>["stagedPhotos"][number]> {
   const mimeType = row.contentType;
   if (
-    (mimeType !== "image/png" &&
-      mimeType !== "image/jpeg" &&
-      mimeType !== "image/webp") ||
-    row.byteLength > MAIL_ATTACHMENT_MAX_BYTES
+    mimeType !== "image/png" &&
+    mimeType !== "image/jpeg" &&
+    mimeType !== "image/webp"
   )
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
@@ -2289,23 +2287,42 @@ export async function readRepairImage(
       "The staged photo is unavailable.",
     );
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (
-    bytes.length !== row.byteLength ||
-    canonicalJson(await source()) !== canonicalJson(row)
-  )
+  if (bytes.length !== row.byteLength)
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "The staged photo changed during the read.",
     );
   return {
-    originalAttachment: {
-      attachmentId: key,
-      filename: key + "." + mimeType.slice(6),
-      mimeType,
-      checksum: await sha256Hex(bytes),
-      dataBase64: bytesToBase64(bytes),
-    },
+    attachmentId: row.attachmentId,
+    filename: row.attachmentId + "." + mimeType.slice(6),
+    mimeType,
+    checksum: await sha256Hex(bytes),
+    dataBase64: bytesToBase64(bytes),
   };
+}
+
+// Validate the entire selection before storage I/O and again after the slowest
+// object returns. A changed reservation invalidates the comparison as a whole.
+export async function readRepairImages(
+  source: () => ReturnType<typeof repairImageSources>,
+) {
+  const rows = await source();
+  if (
+    rows.some((row) => row.byteLength <= 0) ||
+    rows.reduce((sum, row) => sum + row.byteLength, 0) >
+      MAIL_ATTACHMENT_MAX_BYTES
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Select fewer photos to fit the combined size limit.",
+    );
+  const stagedPhotos = await Promise.all(rows.map(fetchRepairPhoto));
+  if (canonicalJson(await source()) !== canonicalJson(rows))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The staged photos changed during the read.",
+    );
+  return { stagedPhotos };
 }
 
 /**
@@ -2319,11 +2336,15 @@ export async function verifyStagedImageForRun(
   rawInput: z.input<typeof verifyStagedImageInput>,
 ): Promise<z.infer<typeof verifyStagedImageResult>> {
   const input = verifyStagedImageInput.parse(rawInput);
-  const { row, parsedKey } = await observedImageReservation(
-    db,
-    runId,
-    input.stagedMediaKey,
-  );
+  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
+  if (!parsedKey.success) {
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Invalid stagedMediaKey.",
+    );
+  }
+  const { rows } = await observedImageReservations(db, runId, [parsedKey.data]);
+  const row = rows[0]!;
   if (row.byteLength > CLEF_MAX_BYTES) {
     return {
       stagedMediaKey: parsedKey.data,

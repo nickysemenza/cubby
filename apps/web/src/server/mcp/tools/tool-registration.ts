@@ -5,7 +5,10 @@ import {
   PURCHASE_REPAIR_SHOP_ACTION,
   scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
-import { repairImageResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  repairImageResult,
+  repairImageText,
+} from "@cubby/schemas/purchase-agent-services";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import {
   ProtocolError,
@@ -1470,16 +1473,16 @@ function actionSuccess(
     shortName(action) === PURCHASE_REPAIR_IMAGE_ACTION
   ) {
     const parsed = repairImageResult.parse(value);
-    const { dataBase64, mimeType, ...metadata } = parsed.originalAttachment;
     return {
       structuredContent: parsed,
       content: [
-        {
-          type: "text",
-          text: JSON.stringify({ ...metadata, mimeType }),
-        },
+        { type: "text", text: repairImageText(parsed) },
         ...(!delegated
-          ? [{ type: "image" as const, data: dataBase64, mimeType }]
+          ? parsed.stagedPhotos.map(({ dataBase64, mimeType }) => ({
+              type: "image" as const,
+              data: dataBase64,
+              mimeType,
+            }))
           : []),
       ],
     };

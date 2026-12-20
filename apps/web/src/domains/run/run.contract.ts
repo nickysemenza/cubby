@@ -373,7 +373,7 @@ export const runContract = defineContract(
     }),
     repairImage: query({
       description:
-        "Inspect one staged photo from a completed page of this active private repair. Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.",
+        "Inspect one to four distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.",
       readPolicy: "strong",
       cache: { tags: [] },
       input: repairImageRequest.extend({ runId: runShortcode.optional() }),
