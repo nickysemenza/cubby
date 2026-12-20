@@ -279,6 +279,39 @@ describe("mailReadContent compact evidence", () => {
     expect(read.structuredData.join("")).toContain("SYN-1001");
   });
 
+  it("keeps line images when promotional tiles would exhaust the image budget", () => {
+    const tiles = Array.from(
+      { length: 25 },
+      (_, i) =>
+        `<img src="https://img.example/product/${i}?${"p".repeat(200)}" alt="${i % 2 ? "Recommendation tile" : "Sponsored product"}">`,
+    ).join("");
+    const sources = ["blue", "green", "red"].map(
+      (color) => `https://img.example/${color}.jpg?${"x".repeat(145)}`,
+    );
+    const rows = sources
+      .map((src) => `<img src="${src}" alt="Product image">`)
+      .join("");
+    const result = mailReadContent(mail(tiles + rows), {});
+    expect(result.images.slice(0, 3).map(({ src }) => src)).toEqual(sources);
+    expect(result.imagesOmitted).toBeGreaterThan(0);
+    expect(result.images.length + result.imagesOmitted).toBe(28);
+    expect(serialized(result.images)).toBeLessThanOrEqual(4_000);
+  });
+
+  it("counts brackets and separators when fitting a nearly full image array", () => {
+    const src = "https://img.example/";
+    const alt = "Product";
+    const padding = 400 - serialized({ src: src + "0", alt });
+    const rows = Array.from(
+      { length: 10 },
+      (_, i) => `<img src="${src}${i}${"x".repeat(padding)}" alt="${alt}">`,
+    ).join("");
+    const result = mailReadContent(mail(rows), {});
+    expect(result.images).toHaveLength(9);
+    expect(result.imagesOmitted).toBe(1);
+    expect(serialized(result.images)).toBe(3610);
+  });
+
   it("pages a long compact body by offset without losing characters", () => {
     const text = "Synthetic line item €1.00 🧾\n".repeat(8_000);
     const parts: string[] = [];
