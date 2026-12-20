@@ -212,8 +212,8 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "embedding_sync",
   "photo_embedding_sync",
   "product_cover_lookup",
-  "field_fill",
-  "record_analysis",
+  // Field fills and record analyses are write-triggered. Acknowledging them
+  // here would discard member edits and retries waiting for included usage.
   // A daytime poll; the account object re-arms it for the morning.
   "parcel_burst_sync",
 ]);

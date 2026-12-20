@@ -221,7 +221,7 @@ async function evaluateField(
           savedContext: input.savedContext,
           applicationCache: false,
           decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
-          funding: input.includedModel ? "included" : undefined,
+          funding: "included",
           recordId: input.recordId,
           precedentText,
           resolveLabels,

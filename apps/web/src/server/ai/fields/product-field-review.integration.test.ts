@@ -204,6 +204,25 @@ describe("Product field review and correction", () => {
     expect(calls).toBe(1);
   });
 
+  it("returns transient failures to the queue without caching an empty answer", async () => {
+    const { show } = await fixture();
+    const job = {
+      entity: "product",
+      recordId: show.id,
+      fields: ["categoryId"],
+    };
+    await expect(
+      runFieldFillJob(ctx.db, job, {
+        produce: async () => {
+          throw new Error("Synthetic timeout");
+        },
+      }),
+    ).rejects.toThrow("Synthetic timeout");
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
+    ).toBeNull();
+  });
+
   it("queues only an unfunded category, retries the other credit route and reuses its answer", async () => {
     const { show } = await fixture();
     const category = await insertFieldsFixture(ctx.db, "productCategory", {

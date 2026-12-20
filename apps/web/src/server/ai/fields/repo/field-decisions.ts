@@ -6,6 +6,7 @@ import {
   type DecisionKind,
 } from "@cubby/schemas/field-provenance";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -22,6 +23,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 import {
@@ -32,6 +34,8 @@ import {
   type FieldsRow,
 } from "./plan";
 import { recordScopeKey } from "./provenance-keys";
+
+const log = createLogger("field-decisions");
 
 type FieldEdit = {
   field: string;
@@ -57,8 +61,11 @@ async function enqueueFieldFillAfterCommit(
           kind: "field_fill",
           entity,
           recordId,
-        }).catch(() => {
-          // SILENT: daily upkeep backstops missed fills.
+        }).catch((error) => {
+          log.error("field_fill_enqueue_failed", {
+            entity,
+            error: getErrorMessage(error),
+          });
         });
       }),
   });

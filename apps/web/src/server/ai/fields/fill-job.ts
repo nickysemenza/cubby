@@ -44,6 +44,7 @@ import {
   type DecisionKind,
   type FieldAuditProvenance,
 } from "~/server/ai/fields/repo/provenance-keys";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
@@ -84,7 +85,11 @@ import {
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import { createLogger } from "~/server/observability/log";
+import {
+  enqueueBackgroundJob,
+  type BackgroundJobMessage,
+} from "~/server/worker/background-jobs";
 
 import {
   locationDescriptionInput,
@@ -268,6 +273,27 @@ async function storedAnswer(db: Database, inputHash: string) {
   return row?.output;
 }
 
+const log = createLogger("field-fill");
+
+/** A funding window may outlast ordinary queue retries. Preserve the
+ * question and let the delivery retry if scheduling itself fails. */
+async function deferPrediction(
+  wait: NonNullable<ReturnType<typeof findFundingWait>>,
+  job: Extract<
+    BackgroundJobMessage,
+    { kind: "field_fill" | "record_analysis" }
+  >,
+  enqueue = enqueueBackgroundJob,
+) {
+  const queued = await enqueue(job, {
+    delaySeconds: Math.max(
+      1,
+      Math.ceil((wait.until.getTime() - Date.now()) / 1000),
+    ),
+  });
+  if (!queued) throw wait;
+}
+
 /** The field question's Answer: the stored one for this input, or a new one. */
 async function fieldQuestionAnswer(
   db: Database,
@@ -320,10 +346,11 @@ async function fieldQuestionAnswer(
       );
     });
     if (produced.status === "failed") {
-      const wait = includedModel && findFundingWait(produced.error);
+      const wait = findFundingWait(produced.error);
       if (wait) {
         if (includedModel !== models.at(-1)) continue;
-        const queued = await (ports.enqueue ?? enqueueBackgroundJob)(
+        await deferPrediction(
+          wait,
           {
             version: 4,
             kind: "field_fill",
@@ -332,26 +359,26 @@ async function fieldQuestionAnswer(
             fields: [input.field],
             ...(runId ? { runId } : {}),
           },
-          {
-            delaySeconds: Math.max(
-              1,
-              Math.ceil((wait.until.getTime() - Date.now()) / 1000),
-            ),
-          },
+          ports.enqueue,
         );
-        if (!queued) throw wait;
         return {
           kind: "skipped",
           reason: "Queued until included prediction capacity returns",
         };
       }
-      return {
-        kind: "skipped",
-        reason:
-          produced.error instanceof Error
-            ? produced.error.message
-            : "Cubby could not answer this field",
-      };
+      if (
+        produced.error instanceof GatewayProviderStopError &&
+        produced.error.kind === "configuration"
+      ) {
+        log.error("prediction_provider_configuration", {
+          entity: input.entity,
+          field: input.field,
+          status: produced.error.status,
+          model: includedModel,
+        });
+        return { kind: "skipped", reason: produced.error.message };
+      }
+      throw produced.error;
     }
     if (!produced.value)
       return { kind: "skipped", reason: "The field question is not ready" };
@@ -814,6 +841,7 @@ export async function runRecordAnalysisJob(
         ...aiRunOwner(null),
         db,
         operation: feature.feature,
+        funding: "included",
         entity: { entityKind: input.entity, entityId: recordId },
         applicationCache: false,
         onAnswered: (answered) => {
@@ -822,7 +850,17 @@ export async function runRecordAnalysisJob(
       },
     ),
   );
-  if (produced.status === "failed") throw produced.error;
+  if (produced.status === "failed") {
+    const wait = findFundingWait(produced.error);
+    if (!wait) throw produced.error;
+    await deferPrediction(wait, {
+      version: 4,
+      kind: "record_analysis",
+      entity: input.entity,
+      recordId,
+    });
+    return { inputHash, produced: false };
+  }
   await repositoryQueries(db)
     .insert(answer)
     .values({

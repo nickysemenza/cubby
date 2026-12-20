@@ -449,7 +449,7 @@ describe("Worker event composition", () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
-  it("forwards manual rebuilds, drains and target sweeps during quiet hours", async () => {
+  it("forwards write-triggered jobs and manual rebuilds during quiet hours", async () => {
     // 08:00 UTC is midnight Pacific (quiet hours).
     vi.useFakeTimers({
       toFake: ["Date"],
@@ -506,6 +506,25 @@ describe("Worker event composition", () => {
           cursor: { pages: 1 },
         },
       ],
+      [
+        "fill",
+        {
+          version: 4,
+          kind: "field_fill",
+          entity: "expense",
+          recordId: "line",
+          fields: ["spendingCategoryId"],
+        },
+      ],
+      [
+        "analysis",
+        {
+          version: 4,
+          kind: "record_analysis",
+          entity: "location",
+          recordId: "location",
+        },
+      ],
       ["routine", { version: 4, kind: "derived_snapshot" }],
     ] as const) {
       const queued = message(id, body);
@@ -526,6 +545,8 @@ describe("Worker event composition", () => {
       "derived_drain",
       "derived_snapshot",
       "derived_snapshot",
+      "field_fill",
+      "record_analysis",
     ]);
   });
 
