@@ -401,6 +401,11 @@ describe("derived field explanations against canonical records", () => {
       decision: { provenance: { kind: "allocated" } },
     });
     expect(explanation.resolutionEvidence?.outcome).toBe("mixed");
+    for (const block of explanation.resolutionEvidence?.contributors ?? []) {
+      const used = block.steps?.find((step) => step.effect === "used");
+      expect(used?.rowIndex).toBeGreaterThan(0);
+      expect(block.chain.rows[used!.rowIndex]?.state?.kind).toBe("done");
+    }
     expect(
       explanation.resolutionEvidence?.contributors
         ?.map((block) => block.chain.rows[0]?.id)

@@ -39,7 +39,6 @@ import {
   isTruncated,
   collectCodes,
   labelsForSteps,
-  chainBlock,
 } from "./evidence-presentation";
 const OWNERSHIP_STEP_TITLES = {
   acquisition: "Acquisition context",
@@ -579,8 +578,9 @@ async function allocatedExpenseEvidence(
   const codes = new Set<string>();
   for (const row of rows) collectCodes(row.value, codes);
   const labels = await shortcodeLabels(db, [...codes]);
-  let truncated = rows.length > CONTRIBUTOR_LIMIT;
+  const truncated = rows.length > CONTRIBUTOR_LIMIT;
   for (const row of rows.slice(0, CONTRIBUTOR_LIMIT)) {
+    let detail: Evidence | undefined;
     let chain: Evidence["chain"] = {
       kind: "records",
       presentation: "timeline",
@@ -601,14 +601,15 @@ async function allocatedExpenseEvidence(
           field,
           canonical,
         );
-        chain = await chainBlock(
+        detail = await evidenceBlock(
           db,
           "expense",
           field,
           ladder.steps,
           winnerIndex(ladder.steps, canonical),
+          null,
         );
-        truncated ||= ladder.steps.length > 50;
+        chain = detail.chain;
       }
     }
     if (!row.shortcode) {
@@ -629,6 +630,7 @@ async function allocatedExpenseEvidence(
       });
     }
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: row.name ?? row.purchaseName ?? "Purchase default share",
@@ -673,6 +675,17 @@ async function allocatedExpenseEvidence(
             : "unset",
     },
     truncated,
+  };
+}
+
+/** Contributor chains prepend a record summary before their first decision. */
+function contributorSteps(detail: Evidence | undefined) {
+  return {
+    steps: detail?.steps?.map((step) => ({
+      ...step,
+      rowIndex: step.rowIndex + 1,
+    })),
+    coverage: detail?.coverage,
   };
 }
 
@@ -770,20 +783,22 @@ async function productPriceEvidence(
         ],
       },
     }));
+  const detail = await evidenceBlock(
+    db,
+    "product",
+    "price",
+    steps,
+    winnerIndex(steps, resolution),
+    null,
+  );
   return {
     evidence: {
+      ...detail,
       chain: {
-        ...(await chainBlock(
-          db,
-          "product",
-          "price",
-          steps,
-          winnerIndex(steps, resolution),
-        )),
+        ...detail.chain,
         footer: `${rows[0]?.total ?? 0} acquisition contributions`,
       },
       contributors,
-      fallbackSource: null,
       outcome: resolutionOutcome(steps, resolution),
     },
     truncated: rows.length > CONTRIBUTOR_LIMIT,
@@ -890,14 +905,17 @@ async function transactionPolicyEvidence(
       "itemizationExpectation",
       row.resolution,
     );
-    const chain = await chainBlock(
+    const detail = await evidenceBlock(
       db,
       "purchase",
       "itemizationExpectation",
       ladder.steps,
       winnerIndex(ladder.steps, row.resolution),
+      null,
     );
+    const chain = detail.chain;
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: row.name,
@@ -922,15 +940,15 @@ async function transactionPolicyEvidence(
   const fallback = steps.find((step) => !step.self && step.assigned);
   return {
     evidence: {
-      chain: await chainBlock(
+      ...(await evidenceBlock(
         db,
         "financialTransaction",
         "itemizationExpectation",
         steps,
         winnerIndex(steps, resolution),
-      ),
+        fallback?.ref ? { ...fallback.ref, name: null } : null,
+      )),
       contributors,
-      fallbackSource: fallback?.ref ? { ...fallback.ref, name: null } : null,
       // Different Purchase policies are inputs to an ordered aggregate (required,
       // unknown, not_expected), rather than a mixed scalar resolution.
       outcome: "resolved",
@@ -1088,16 +1106,12 @@ async function productOwnersEvidence(
         : { kind: "done", label: "Direct" },
     };
     contributors.push({
+      ...contributorSteps(detail),
       chain: {
         ...chain,
         title: entry.locationName,
         rows: [summary, ...chain.rows],
       },
-      steps: detail.steps?.map((step) => ({
-        ...step,
-        rowIndex: step.rowIndex + 1,
-      })),
-      coverage: detail.coverage,
     });
   }
 

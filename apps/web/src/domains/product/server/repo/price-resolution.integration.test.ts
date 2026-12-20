@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -179,6 +180,16 @@ describe("Product valuation price resolution on canonical reads", () => {
     };
     const override = await read();
     expect(override.price).toBe(8);
+    const explanation = await explainField(context, {
+      entityKind: "product",
+      entityId: product.id,
+      field: "price",
+      surface: "list",
+    });
+    expect(explanation.resolutionEvidence?.steps).toMatchObject([
+      { rowIndex: 0, effect: "used" },
+      { rowIndex: 1, effect: "overridden" },
+    ]);
     expect(override.fieldResolutions.price).toEqual({
       mode: "explicit",
       storedValue: 8,

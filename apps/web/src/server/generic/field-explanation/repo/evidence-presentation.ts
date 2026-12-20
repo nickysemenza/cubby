@@ -224,7 +224,7 @@ export async function labelsForSteps(db: Database, steps: readonly Step[]) {
   return shortcodeLabels(db, [...codes]);
 }
 
-export async function chainBlock(
+async function chainBlock(
   db: Database,
   entity: Entity,
   field: string,
