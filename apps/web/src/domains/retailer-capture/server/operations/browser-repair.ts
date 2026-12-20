@@ -3381,6 +3381,7 @@ function validateProposalActionReferences(
     runInput.targetKind !== "product"
       ? runInput.purchaseShortcode
       : "";
+  const locatorTargets = new Set<string>();
   for (const action of actions) {
     if (action.kind === "link_expense_product") {
       const targetCode = action.purchaseShortcode ?? defaultPurchaseCode;
@@ -3428,9 +3429,16 @@ function validateProposalActionReferences(
           `Action ${action.id} references staged media not observed in this Run.`,
         );
       }
-    } else if (action.kind === "update_purchase_metadata") {
-      if (action.orderLocatorUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.orderLocatorUrl);
+    } else if (
+      action.kind === "update_purchase_metadata" ||
+      action.kind === "record_browser_evidence"
+    ) {
+      const destination =
+        action.kind === "update_purchase_metadata"
+          ? action.orderLocatorUrl
+          : action.detailUrl;
+      if (destination) {
+        const parsed = parseVerifiedBrowserUrl(destination);
         if (
           !parsed ||
           !isOriginAllowedForRun(
@@ -3442,28 +3450,19 @@ function validateProposalActionReferences(
         ) {
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references an orderLocatorUrl that was not observed on an approved origin in this Run.`,
+            `Action ${action.id} references an order URL that was not observed on an approved origin in this Run.`,
           );
         }
-      }
-    } else if (action.kind === "record_browser_evidence") {
-      if (action.detailUrl) {
-        const parsed = parseVerifiedBrowserUrl(action.detailUrl);
-        if (
-          !parsed ||
-          !isOriginAllowedForRun(
-            parsed.hostname,
-            runInput.allowedOrigins,
-            settings,
-          ) ||
-          !observedUrls.has(parsed.toString())
-        ) {
+        // Both actions write the same locator and need a single undo record.
+        const target = action.purchaseShortcode ?? defaultPurchaseCode;
+        if (locatorTargets.has(target))
           throw createAppError(
             "OPERATION_KIND_UNSUPPORTED",
-            `Action ${action.id} references a detailUrl that was not observed on an approved origin in this Run.`,
+            "Propose only one order URL per Purchase. Keep product listing evidence separate.",
           );
-        }
+        locatorTargets.add(target);
       }
+      if (action.kind !== "record_browser_evidence") continue;
       for (const ev of action.productEvidence ?? []) {
         const parsed = parseVerifiedBrowserUrl(ev.url);
         if (

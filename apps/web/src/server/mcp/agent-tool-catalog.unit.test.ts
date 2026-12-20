@@ -102,6 +102,10 @@ describe("agent tool catalog", () => {
       );
       expect(instructions).toContain("Never infer who paid");
       expect(instructions).toContain("Report unmatched orders separately");
+      expect(instructions).toContain(
+        "Never claim a proposed change was saved or applied",
+      );
+      expect(instructions).not.toContain("apply automatically");
     }
   });
 

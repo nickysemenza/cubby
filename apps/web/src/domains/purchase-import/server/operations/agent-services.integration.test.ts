@@ -3347,6 +3347,49 @@ describe("non-agent host service authority", () => {
     },
   );
 
+  it("rejects duplicate order URL writes before saving either action", async () => {
+    const { owned, order, generation, url } =
+      await reviewedParcelFixture("primary");
+    const action = {
+      id: "locator",
+      label: "Order",
+      rationale: "Order details",
+      purchaseShortcode: order.shortcode,
+      kind: "update_purchase_metadata" as const,
+      orderLocatorUrl: url,
+    };
+    const proposalId = crypto.randomUUID();
+    const save = (extra: boolean) =>
+      saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "order",
+        proposal: {
+          summary: "Check order URL",
+          findings: [],
+          actions: extra
+            ? [
+                action,
+                {
+                  id: "evidence",
+                  label: "Detail",
+                  rationale: "Same order",
+                  kind: "record_browser_evidence",
+                  detailUrl: url.replace("store.example", "STORE.example"),
+                },
+              ]
+            : [action],
+        },
+      });
+    await expect(save(true)).rejects.toThrow("one order URL per Purchase");
+    // A corrected submission can still use the same task and proposal ID.
+    const accepted = await save(false);
+    expect([
+      ...(accepted.autoApprovedActionIds ?? []),
+      ...(accepted.pendingReviewActionIds ?? []),
+    ]).toEqual(["locator"]);
+  });
+
   it.each([
     ["unsupported", "number", "review"],
     ["different", "number", "review"],

@@ -176,7 +176,8 @@ ${
      - Use listing URLs, images and identifiers only for the exact purchased variant.
        If the listing defaults to another size or package, omit its URL and image.
        Preserve the receipt's printed SKU separately with its source for review.
-     - Verified order detail or product listing URL → \`record_browser_evidence\`.
+     - Use \`record_browser_evidence\` for verified product listings. Propose each order URL
+       once, even when the page also supplies listing evidence.
      - Financial/total/split-payment discrepancy → cite verbatim \`evidenceQuote\`
        in \`findings\` and optionally propose \`note_financial_discrepancy\` (never
        silently alter financial spend).
@@ -229,10 +230,10 @@ ${
    typed \`actions\`.
    - Copy each \`evidenceQuote\` exactly from one continuous passage on its
      \`sourceUrl\`. Put comparisons and summaries of separate rows in \`detail\`.
-   - Safe reversible Tier 1–2 actions (verified order URLs, additive metadata,
-     and exact Product links/creates after catalog lookup) apply automatically with instant Undo.
-   - Parcel contents, ambiguous matches, overwrites, renames and financial notes
-     require member approval. Cubby applies only the selected actions on approval.
+   - Summarize verified facts and remaining gaps. Describe actions as proposals.
+     Never claim a proposed change was saved or applied. In investigate mode
+     all actions are suggestions. In repair mode Cubby checks each action
+     before applying it or requesting review.
 `;
 
 /** The run carries identity and tools; the workflow is shared Markdown. */
