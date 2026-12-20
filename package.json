@@ -65,8 +65,8 @@
     "@tanstack/router-generator": "1.169.1",
     "@types/node": "^26.6.5",
     "@types/proper-lockfile": "^4.1.4",
-    "agent-device": "0.21.29",
-    "cf": "1.0.0",
+    "agent-device": "0.22.4",
+    "cf": "1.1.0",
     "drizzle-orm": "1.0.0-rc.6",
     "knip": "^6.41.0",
     "oxc-parser": "0.162.0",
@@ -74,5 +74,5 @@
     "vite-plus": "catalog:",
     "zod": "^4.6.7"
   },
-  "packageManager": "pnpm@12.27.0"
+  "packageManager": "pnpm@12.29.0"
 }
