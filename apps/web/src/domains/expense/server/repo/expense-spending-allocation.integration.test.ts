@@ -1,4 +1,5 @@
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { expenseFiltersSchema } from "@cubby/schemas/project";
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
@@ -207,16 +208,18 @@ describe("joint expense spending allocation", () => {
     });
   });
 
-  it("keeps unknown refund adjustments uncategorized while ordinary discounts conserve signed cents", async () => {
+  it("routes negative adjustments to returned principals or unambiguous single-category orders while keeping ambiguous refunds uncategorized", async () => {
     const { projects, categories, purchase, vendor } = await fixture();
-    const identity = await productFixture("refund");
+    const retainedProduct = await productFixture("retained");
+    const returnedProduct = await productFixture("returned");
     await line("Synthetic retained item", 10, "principal", {
-      productId: identity.product.entityId,
+      productId: retainedProduct.product.entityId,
       purchaseId: purchase.id,
       projectId: projects[0]!.id,
       spendingCategoryId: categories[0]!.id,
     });
     await line("Synthetic refund item", -5, "principal", {
+      productId: returnedProduct.product.entityId,
       purchaseId: purchase.id,
       projectId: projects[1]!.id,
       spendingCategoryId: categories[1]!.id,
@@ -224,6 +227,12 @@ describe("joint expense spending allocation", () => {
     const tax = await line("Synthetic refund tax", -0.03, "tax", {
       purchaseId: purchase.id,
     });
+    const otherAdj = await line(
+      "Synthetic negative other adjustment",
+      -0.02,
+      "other_adjustment",
+      { purchaseId: purchase.id },
+    );
     const discount = await line(
       "Synthetic basket discount",
       -0.01,
@@ -232,37 +241,311 @@ describe("joint expense spending allocation", () => {
     );
     const map = await loadExpenseSpendingAllocations(ctx.db, [
       tax.id,
+      otherAdj.id,
       discount.id,
     ]);
+    // On a mixed order with returned principals, negative non-discount tax & other_adjustment follow the return.
     expect(map.get(tax.id)).toEqual([
       expect.objectContaining({
-        spendingCategoryId: null,
+        spendingCategoryId: categories[1]!.id,
         amount: -0.03,
-        basis: "positive",
-        incomplete: true,
+        basis: "refund",
+        incomplete: false,
       }),
     ]);
+    expect(map.get(otherAdj.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[1]!.id,
+        amount: -0.02,
+        basis: "refund",
+        incomplete: false,
+      }),
+    ]);
+    // Ordinary discounts still follow the positive principals.
     expect(map.get(discount.id)).toEqual([
       expect.objectContaining({
         spendingCategoryId: categories[0]!.id,
         amount: -0.01,
+        basis: "positive",
         incomplete: false,
       }),
     ]);
     const joint = await loadExpenseJointAllocations(ctx.db, [
       tax.id,
+      otherAdj.id,
       discount.id,
     ]);
     expect(joint.find((row) => row.expenseId === tax.id)).toMatchObject({
-      productCategoryId: null,
-      productCategoryRemainder: "unknown_refund",
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+      productCategoryId: returnedProduct.category.entityId,
+      productCategoryRemainder: null,
+      basis: "refund",
       attributedCents: -3n,
     });
-    expect(joint.find((row) => row.expenseId === discount.id)).toMatchObject({
-      productCategoryId: identity.category.entityId,
+    expect(joint.find((row) => row.expenseId === otherAdj.id)).toMatchObject({
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+      productCategoryId: returnedProduct.category.entityId,
       productCategoryRemainder: null,
+      basis: "refund",
+      attributedCents: -2n,
+    });
+    expect(joint.find((row) => row.expenseId === discount.id)).toMatchObject({
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+      productCategoryId: retainedProduct.category.entityId,
+      productCategoryRemainder: null,
+      basis: "positive",
       attributedCents: -1n,
     });
+
+    // Positive-only order where every principal shares one spending category AND one product category:
+    // both spendingCategory and productCategory survive the negative tax refund.
+    const unanimousPurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: vendor.id, date: "2026-09-20" },
+    );
+    const vatProductA = await productFixture("vat-a");
+    await line("Synthetic kept item A1", 20, "principal", {
+      productId: vatProductA.product.entityId,
+      purchaseId: unanimousPurchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    await line("Synthetic kept item A2", 10, "principal", {
+      productId: vatProductA.product.entityId,
+      purchaseId: unanimousPurchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    const unanimousVat = await line(
+      "Synthetic unanimous VAT refund",
+      -3,
+      "tax",
+      {
+        purchaseId: unanimousPurchase.id,
+      },
+    );
+    const unanimousJoint = await loadExpenseJointAllocations(ctx.db, [
+      unanimousVat.id,
+    ]);
+    expect(unanimousJoint).toHaveLength(2);
+    expect(
+      unanimousJoint.every(
+        (row) =>
+          row.spendingCategoryId === categories[0]!.id &&
+          row.productCategoryId === vatProductA.category.entityId &&
+          row.productCategoryRemainder === null &&
+          row.basis === "positive" &&
+          !row.categoryIncomplete,
+      ),
+    ).toBe(true);
+
+    // Positive-only order where every principal shares one spending category across TWO product categories:
+    // spendingCategory resolves cleanly while productCategory stays unknown_refund.
+    const vatPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-20",
+    });
+    const vatProductB = await productFixture("vat-b");
+    await line("Synthetic kept item A", 20, "principal", {
+      productId: vatProductA.product.entityId,
+      purchaseId: vatPurchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    await line("Synthetic kept item B", 10, "principal", {
+      productId: vatProductB.product.entityId,
+      purchaseId: vatPurchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    const vatRefund = await line("Synthetic VAT refund", -3, "tax", {
+      purchaseId: vatPurchase.id,
+    });
+    const vatMap = await loadExpenseSpendingAllocations(ctx.db, [vatRefund.id]);
+    expect(vatMap.get(vatRefund.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: -3,
+        basis: "positive",
+        incomplete: false,
+      }),
+    ]);
+    const vatJoint = await loadExpenseJointAllocations(ctx.db, [vatRefund.id]);
+    expect(vatJoint).toHaveLength(2);
+    expect(
+      vatJoint.every(
+        (row) =>
+          row.spendingCategoryId === categories[0]!.id &&
+          row.productCategoryId === null &&
+          row.productCategoryRemainder === "unknown_refund",
+      ),
+    ).toBe(true);
+
+    // Inverse: two distinct spending categories sharing ONE product category keeps spendingCategory null
+    // while productCategory survives cleanly.
+    const splitSpendingSameProduct = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: vendor.id, date: "2026-09-20" },
+    );
+    await line("Synthetic split-spend A", 10, "principal", {
+      productId: vatProductA.product.entityId,
+      purchaseId: splitSpendingSameProduct.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    await line("Synthetic split-spend B", 10, "principal", {
+      productId: vatProductA.product.entityId,
+      purchaseId: splitSpendingSameProduct.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[1]!.id,
+    });
+    const splitSpendTax = await line(
+      "Synthetic split-spend tax",
+      -0.04,
+      "tax",
+      {
+        purchaseId: splitSpendingSameProduct.id,
+      },
+    );
+    const splitSpendJoint = await loadExpenseJointAllocations(ctx.db, [
+      splitSpendTax.id,
+    ]);
+    expect(splitSpendJoint).toHaveLength(2);
+    expect(
+      splitSpendJoint.every(
+        (row) =>
+          row.spendingCategoryId === null &&
+          row.categoryIncomplete &&
+          row.productCategoryId === vatProductA.category.entityId &&
+          row.productCategoryRemainder === null,
+      ),
+    ).toBe(true);
+
+    // Positive-only multi-spending-category order with no negative principals stays uncategorized (unknown_refund).
+    const ambiguousPurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: vendor.id, date: "2026-09-20" },
+    );
+    await line("Synthetic multi-cat item A", 10, "principal", {
+      productId: retainedProduct.product.entityId,
+      purchaseId: ambiguousPurchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    await line("Synthetic multi-cat item B", 10, "principal", {
+      productId: returnedProduct.product.entityId,
+      purchaseId: ambiguousPurchase.id,
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+    });
+    const ambiguousTax = await line(
+      "Synthetic ambiguous tax refund",
+      -0.04,
+      "tax",
+      {
+        purchaseId: ambiguousPurchase.id,
+      },
+    );
+    const ambiguousMap = await loadExpenseSpendingAllocations(ctx.db, [
+      ambiguousTax.id,
+    ]);
+    expect(ambiguousMap.get(ambiguousTax.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: null,
+        amount: -0.04,
+        basis: "positive",
+        incomplete: true,
+      }),
+    ]);
+    const ambiguousJoint = await loadExpenseJointAllocations(ctx.db, [
+      ambiguousTax.id,
+    ]);
+    expect(ambiguousJoint).toHaveLength(2);
+    expect(
+      ambiguousJoint.every(
+        (row) =>
+          row.spendingCategoryId === null &&
+          row.productCategoryId === null &&
+          row.productCategoryRemainder === "unknown_refund",
+      ),
+    ).toBe(true);
+
+    // Veto cases on positive-only refunds: null category, zero-cent different-category sibling,
+    // unpriced principal, and unclassified sibling all prevent single-category promotion.
+    const vetoCases: {
+      label: string;
+      addVetoLine: (purchaseId: PurchaseId) => Promise<unknown>;
+    }[] = [
+      {
+        label: "null spending category",
+        addVetoLine: (purchaseId) =>
+          line("Synthetic uncategorized sibling", 5, "principal", {
+            purchaseId,
+            projectId: projects[0]!.id,
+            spendingCategoryId: null,
+          }),
+      },
+      {
+        label: "zero-cent different-category sibling",
+        addVetoLine: (purchaseId) =>
+          line("Synthetic zero-cent sibling", 0, "principal", {
+            purchaseId,
+            projectId: projects[0]!.id,
+            spendingCategoryId: categories[1]!.id,
+          }),
+      },
+      {
+        label: "unpriced principal",
+        addVetoLine: (purchaseId) =>
+          line("Synthetic unpriced sibling", null, "principal", {
+            purchaseId,
+            projectId: projects[0]!.id,
+            spendingCategoryId: categories[0]!.id,
+          }),
+      },
+      {
+        label: "unclassified sibling",
+        addVetoLine: (purchaseId) =>
+          line("Synthetic unclassified sibling", 5, "unclassified", {
+            purchaseId,
+          }),
+      },
+    ];
+    for (const veto of vetoCases) {
+      const vetoPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date: "2026-09-20",
+      });
+      await line(`Synthetic kept (${veto.label})`, 10, "principal", {
+        productId: vatProductA.product.entityId,
+        purchaseId: vetoPurchase.id,
+        projectId: projects[0]!.id,
+        spendingCategoryId: categories[0]!.id,
+      });
+      await veto.addVetoLine(vetoPurchase.id);
+      const vetoTax = await line(
+        `Synthetic veto tax (${veto.label})`,
+        -0.05,
+        "tax",
+        { purchaseId: vetoPurchase.id },
+      );
+      const vetoRows = (
+        await loadExpenseSpendingAllocations(ctx.db, [vetoTax.id])
+      ).get(vetoTax.id)!;
+      expect(vetoRows.length).toBeGreaterThan(0);
+      expect(
+        vetoRows.every(
+          (row) => row.spendingCategoryId === null && row.incomplete,
+        ),
+      ).toBe(true);
+    }
+
     const refundPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-20",

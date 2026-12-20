@@ -24,6 +24,7 @@ import {
   expenseSelectionConditionSql,
   expenseSelectionIdsSql,
   parseExpenseJointAllocationRows,
+  refundAdjustmentUsesNegativePrincipalsSql,
   type ExpenseIdSelection,
   type ExpenseIdRelation,
   type ExpenseAllocationProjectScope,
@@ -268,18 +269,22 @@ export function expenseProjectMembershipSql({
       bool_or(cost_cents IS NULL) AS has_unpriced_principal
     FROM principal WHERE live_purchase GROUP BY "purchaseId"
   ), weight_project AS (
-    SELECT DISTINCT f."purchaseId", f."projectId"
+    SELECT DISTINCT f."purchaseId", false AS for_refund, f."projectId"
     FROM principal f JOIN purchase_direction d USING ("purchaseId")
     WHERE ${eligiblePrincipalWeightSql}
-  ), purchase_project AS (
-    SELECT "purchaseId", "projectId" FROM weight_project
     UNION ALL
-    SELECT p."id", default_project."id" FROM "Purchase" p
+    SELECT DISTINCT f."purchaseId", true AS for_refund, f."projectId"
+    FROM principal f JOIN purchase_direction d USING ("purchaseId")
+    WHERE d.has_positive AND d.has_negative AND f.cost_cents < 0
+  ), purchase_project AS (
+    SELECT "purchaseId", for_refund, "projectId" FROM weight_project
+    UNION ALL
+    SELECT p."id", false AS for_refund, default_project."id" FROM "Purchase" p
     LEFT JOIN "Project" default_project
       ON default_project."id" = p."defaultProjectId" AND ${notDeleted("default_project")}
     WHERE ${notDeleted("p")}
       ${selected ? sql`AND p.id IN (SELECT "purchaseId" FROM selected_expense)` : sql``}
-      AND NOT EXISTS (SELECT 1 FROM weight_project w WHERE w."purchaseId" = p."id")
+      AND NOT EXISTS (SELECT 1 FROM weight_project w WHERE w."purchaseId" = p."id" AND NOT w.for_refund)
   )
   SELECT "id" AS "expenseId", "projectId" FROM principal
   ${selected ? sql`WHERE id IN (SELECT id FROM selected_expense)` : sql``}
@@ -287,7 +292,9 @@ export function expenseProjectMembershipSql({
   SELECT e."id", CASE WHEN p."id" IS NULL THEN standalone_project."id" ELSE w."projectId" END
   FROM ${outputRows} e
   LEFT JOIN "Purchase" p ON p."id" = e."purchaseId" AND ${notDeleted("p")}
+  LEFT JOIN purchase_direction d ON d."purchaseId" = p."id"
   LEFT JOIN purchase_project w ON w."purchaseId" = p."id"
+    AND w.for_refund = (${refundAdjustmentUsesNegativePrincipalsSql("e", "d")})
   LEFT JOIN "Project" standalone_project
     ON standalone_project."id" = e."projectId" AND ${notDeleted("standalone_project")}
   WHERE ${notDeleted("e")} AND e."lineKind" NOT IN (${kind.principal}, ${kind.unclassified})

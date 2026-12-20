@@ -33,6 +33,7 @@ import {
   principalExpenseInheritanceSql,
 } from "./expense-inheritance";
 import { expenseJointAllocationSql } from "./expense-project-allocation";
+import { refreshExpenseShares } from "./expense-share-store";
 import { expenseScaffold, prepareExpenseDerivedRead } from "./lookup";
 
 const allocationPlanNode = z.object({
@@ -898,6 +899,22 @@ describe("expense project allocation", () => {
     await line(refund.id, "principal", -1, { projectId: second.id });
     await line(refund.id, "principal", -2, { projectId: second.id });
     await line(refund.id, "tax", -0.03);
+    const mixedReturn = await order();
+    await line(mixedReturn.id, "principal", 10, {
+      projectId: first.id,
+      spendingCategoryId: pantry.id,
+    });
+    await line(mixedReturn.id, "principal", -1, {
+      projectId: second.id,
+      spendingCategoryId: hardware.id,
+    });
+    await line(mixedReturn.id, "principal", -2, {
+      projectId: second.id,
+      spendingCategoryId: pantry.id,
+    });
+    const mixedReturnTax = await line(mixedReturn.id, "tax", -0.05);
+    const mixedReturnDiscount = await line(mixedReturn.id, "discount", -0.02);
+    const unpricedAdj = await line(mixedReturn.id, "fee", null);
 
     const rows = async (statement: ReturnType<typeof sql>) =>
       (await unwrapDb(ctx.db).execute(statement, "objects"))
@@ -931,44 +948,102 @@ describe("expense project allocation", () => {
       undefined,
       {
         select: sql`SELECT id FROM "Expense"
-          WHERE "purchaseId" IN (${uniform.id}, ${mixed.id}, ${trades.id}) AND "deletedAt" IS NULL`,
+          WHERE "purchaseId" IN (${uniform.id}, ${mixed.id}, ${trades.id}, ${mixedReturn.id}) AND "deletedAt" IS NULL`,
       },
+      [mixedReturnTax.id, mixedReturnDiscount.id, unpricedAdj.id],
     ];
-    for (const expenseIds of selections)
-      for (const [read, dimensions, scope] of reads) {
-        const perPrincipal = expenseJointAllocationSql(expenseIds, undefined, {
-          ...dimensions,
-          principals: true,
-        });
-        expect(
-          await rows(expenseDerivedReadSql(read, { scope, expenseIds })),
-        ).toEqual(
-          await rows(
-            expenseDerivedReadSql(read, {
-              scope,
-              expenseIds,
-              source: perPrincipal,
-            }),
-          ),
-        );
-      }
-    const members = (source?: ReturnType<typeof sql>) =>
+    const assertDerivedParity = async () => {
+      for (const expenseIds of selections)
+        for (const [read, dimensions, scope] of reads) {
+          const perPrincipal = expenseJointAllocationSql(
+            expenseIds,
+            undefined,
+            {
+              ...dimensions,
+              principals: true,
+            },
+          );
+          expect(
+            await rows(expenseDerivedReadSql(read, { scope, expenseIds })),
+          ).toEqual(
+            await rows(
+              expenseDerivedReadSql(read, {
+                scope,
+                expenseIds,
+                source: perPrincipal,
+              }),
+            ),
+          );
+        }
+    };
+
+    // 1. Live grouped allocation parity (principals: false vs principals: true).
+    await assertDerivedParity();
+
+    // 2. Stored ExpenseShare fast-path parity (all fixture rows materialized, dirty markers cleared).
+    const allFixtureIds = (
+      await unwrapDb(ctx.db).execute<{ id: string }>(
+        sql`SELECT id::text AS id FROM "Expense" WHERE "deletedAt" IS NULL`,
+      )
+    ).rows.map((row) => row.id);
+    await refreshExpenseShares(ctx.db, allFixtureIds);
+    await unwrapDb(ctx.db).execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+    const persistedMixedReturnTax = await unwrapDb(ctx.db).execute<{
+      projectId: string | null;
+      spendingCategoryId: string | null;
+      basis: string;
+      attributedCents: string;
+    }>(
+      sql`SELECT "projectId"::text AS "projectId", "spendingCategoryId"::text AS "spendingCategoryId", basis, "attributedCents"::text AS "attributedCents"
+        FROM "ExpenseShare"
+        WHERE "expenseId" = ${mixedReturnTax.id}
+        ORDER BY "attributedCents"::bigint`,
+    );
+    expect(persistedMixedReturnTax.rows).toEqual([
+      {
+        projectId: second.id,
+        spendingCategoryId: pantry.id,
+        basis: "refund",
+        attributedCents: "-3",
+      },
+      {
+        projectId: second.id,
+        spendingCategoryId: hardware.id,
+        basis: "refund",
+        attributedCents: "-2",
+      },
+    ]);
+    await assertDerivedParity();
+    const members = (
+      projectId: typeof first.id,
+      source?: ReturnType<typeof sql>,
+    ) =>
       rows(
         sql`SELECT DISTINCT "expenseId" FROM (${expenseDerivedReadSql(
           "membership",
-          { scope: { projectIds: [first.id] }, source },
+          { scope: { projectIds: [projectId] }, source },
         )}) member`,
       );
-    expect(await members()).toEqual(
-      await members(
-        expenseJointAllocationSql(undefined, undefined, {
-          categories: false,
-          trades: false,
-          projects: true,
-          principals: true,
-        }),
-      ),
-    );
+    for (const projectId of [first.id, second.id]) {
+      expect(await members(projectId)).toEqual(
+        await members(
+          projectId,
+          expenseJointAllocationSql(undefined, undefined, {
+            categories: false,
+            trades: false,
+            projects: true,
+            principals: true,
+          }),
+        ),
+      );
+    }
+    expect(
+      (await members(second.id)).some((row) => row.includes(mixedReturnTax.id)),
+    ).toBe(true);
+    expect(
+      (await members(first.id)).some((row) => row.includes(mixedReturnTax.id)),
+    ).toBe(false);
 
     // The uniform tax still splits by principal where a read exposes it.
     const tax = await unwrapDb(ctx.db).execute<{ attributedCents: string }>(

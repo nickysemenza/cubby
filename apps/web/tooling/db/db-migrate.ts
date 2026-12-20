@@ -12,6 +12,7 @@ import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import { spendingCategoryAllocationSchema } from "@cubby/schemas/spending-classification";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -734,6 +735,101 @@ export async function refreshExpenseNotChargedContributions(
       op = EXCLUDED.op, version = DEFAULT, "dirtyAt" = EXCLUDED."dirtyAt"`);
 }
 
+// Migrations run while the previous Worker can still consume dirty targets.
+// Request this refresh only after the updated negative-adjustment allocation
+// rules are deployed. Repeated deployments become no-ops once stale rows catch up.
+export async function refreshNegativeAdjustmentShares(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  const basis = spendingCategoryAllocationSchema.shape.basis.enum;
+  const kind = expenseLineKindSchema.enum;
+  await db.execute(sql`
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, "dirtyAt")
+    SELECT
+      'table:Expense',
+      e.id,
+      ${derivedWriteOpSchema.enum.update},
+      ARRAY[${"costMinor"}, ${"lineKind"}]::text[],
+      clock_timestamp() - interval '15 minutes'
+    FROM "Expense" e
+    JOIN "Purchase" p ON p.id = e."purchaseId" AND p."deletedAt" IS NULL
+    WHERE e."deletedAt" IS NULL
+      AND e."costMinor" < 0
+      AND e."lineKind" NOT IN (${kind.principal}, ${kind.discount}, ${kind.unclassified})
+      AND EXISTS (
+        SELECT 1 FROM "Expense" pos
+        WHERE pos."purchaseId" = p.id
+          AND pos."deletedAt" IS NULL
+          AND pos."lineKind" = ${kind.principal}
+          AND pos."costMinor" > 0
+      )
+      AND (
+        (
+          EXISTS (
+            SELECT 1 FROM "Expense" neg
+            WHERE neg."purchaseId" = p.id
+              AND neg."deletedAt" IS NULL
+              AND neg."lineKind" = ${kind.principal}
+              AND neg."costMinor" < 0
+          )
+          AND EXISTS (
+            SELECT 1 FROM "ExpenseShare" s
+            WHERE s."expenseId" = e.id
+              AND s.basis <> ${basis.refund}
+          )
+        )
+        OR (
+          NOT EXISTS (
+            SELECT 1 FROM "Expense" neg
+            WHERE neg."purchaseId" = p.id
+              AND neg."deletedAt" IS NULL
+              AND neg."lineKind" = ${kind.principal}
+              AND neg."costMinor" < 0
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Expense" unp
+            WHERE unp."purchaseId" = p.id
+              AND unp."deletedAt" IS NULL
+              AND (
+                (unp."lineKind" = ${kind.principal} AND unp."costMinor" IS NULL)
+                OR unp."lineKind" = ${kind.unclassified}
+              )
+          )
+          AND EXISTS (
+            SELECT 1
+            FROM "ExpenseShare" ps
+            WHERE ps."purchaseId" = p.id
+              AND ps.basis = ${basis.principal}
+            HAVING (
+              count(DISTINCT ps."spendingCategoryId") = 1
+              AND NOT coalesce(bool_or(ps."spendingCategoryId" IS NULL), false)
+              AND EXISTS (
+                SELECT 1 FROM "ExpenseShare" s
+                WHERE s."expenseId" = e.id AND s."spendingCategoryId" IS NULL
+              )
+            ) OR (
+              count(DISTINCT ps."productCategoryId") = 1
+              AND NOT coalesce(bool_or(ps."productCategoryId" IS NULL), false)
+              AND EXISTS (
+                SELECT 1 FROM "ExpenseShare" s
+                WHERE s."expenseId" = e.id AND s."productCategoryId" IS NULL
+              )
+            )
+          )
+        )
+      )
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      version = DEFAULT,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
+        ELSE ARRAY(
+          SELECT DISTINCT c
+          FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) AS c
+        )
+      END,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -757,6 +853,7 @@ async function main(): Promise<void> {
       const db = drizzle({ client: pool, paramsInErrors: true });
       await refreshShipmentActivity(db);
       await refreshExpenseNotChargedContributions(db);
+      await refreshNegativeAdjustmentShares(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {

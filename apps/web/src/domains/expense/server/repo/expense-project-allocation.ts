@@ -59,6 +59,16 @@ export const eligiblePrincipalWeightSql = sql`(d.has_positive AND f.cost_cents >
   OR (NOT d.has_positive AND NOT d.has_negative
     AND NOT coalesce(d.has_unpriced_principal, false) AND f.cost_cents = 0)`;
 
+/** Negative non-discount adjustments (refunded tax, shipping, fees) follow
+ * negative (returned/cancelled) principals on mixed purchases when present, so
+ * refund adjustments attribute to the returned item(s) rather than retained
+ * positive items. */
+export const refundAdjustmentUsesNegativePrincipalsSql = (
+  expenseAlias: string,
+  directionAlias = "d",
+): SQL =>
+  sql`coalesce(${sql.identifier(expenseAlias)}."costMinor" < 0, false) AND ${sql.identifier(expenseAlias)}."lineKind" <> ${expenseLineKindSchema.enum.discount} AND coalesce(${sql.identifier(directionAlias)}.has_positive, false) AND coalesce(${sql.identifier(directionAlias)}.has_negative, false)`;
+
 export type ExpenseProjectAllocationRow = {
   expenseId: ExpenseId;
   purchaseId: PurchaseId | null;
@@ -125,6 +135,9 @@ export const expenseJointAllocationSql = (
   } = {},
 ): SQL => {
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
+  const positiveOnlyNegativeAdjustment = sql`e."costMinor" < 0 AND e."lineKind" <> ${expenseLineKindSchema.enum.discount} AND coalesce(d.has_positive, false) AND NOT coalesce(d.has_negative, false)`;
+  const singleSpendingCategory = sql`NOT coalesce(d.has_unpriced_principal, false) AND NOT coalesce(d.has_unclassified, false) AND NOT coalesce(d.has_null_spending_category, false) AND coalesce(d.distinct_spending_categories, 0) = 1`;
+  const singleProductCategory = sql`NOT coalesce(d.has_unpriced_principal, false) AND NOT coalesce(d.has_unclassified, false) AND NOT coalesce(d.has_null_product_category, false) AND coalesce(d.distinct_product_categories, 0) = 1`;
   return sql`
   WITH ${
     expenseIds
@@ -203,27 +216,51 @@ export const expenseJointAllocationSql = (
     SELECT "purchaseId", coalesce(bool_or(cost_cents > 0), false) AS has_positive,
       coalesce(bool_or(cost_cents < 0), false) AS has_negative,
       bool_or(cost_cents IS NULL) AS has_unpriced_principal,
-      coalesce(bool_or(has_unclassified), false) AS has_unclassified
+      coalesce(bool_or(has_unclassified), false) AS has_unclassified,
+      ${
+        categories
+          ? sql`count(DISTINCT "spendingCategoryId") AS distinct_spending_categories,
+      coalesce(bool_or("spendingCategoryId" IS NULL), false) AS has_null_spending_category`
+          : sql`0::bigint AS distinct_spending_categories,
+      true AS has_null_spending_category`
+      },
+      ${
+        productCategories
+          ? sql`count(DISTINCT "productCategoryId") AS distinct_product_categories,
+      coalesce(bool_or("productCategoryId" IS NULL), false) AS has_null_product_category`
+          : sql`0::bigint AS distinct_product_categories,
+      true AS has_null_product_category`
+      }
     FROM principal_fact WHERE live_purchase GROUP BY "purchaseId"
   ), principal_weight AS (
-    SELECT f."purchaseId", f."expenseId" AS "principalExpenseId",
+    SELECT f."purchaseId", false AS for_refund,
+      f."expenseId" AS "principalExpenseId",
       f."projectId", f."spendingCategoryId", f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
       CASE WHEN d.has_negative AND NOT d.has_positive THEN ${allocationBasis.refund} ELSE ${allocationBasis.positive} END::text AS basis,
       greatest(abs(f.cost_cents), 1)::bigint AS weight
     FROM principal_fact f JOIN purchase_direction d USING ("purchaseId")
     WHERE ${eligiblePrincipalWeightSql}
+    UNION ALL
+    SELECT f."purchaseId", true AS for_refund,
+      f."expenseId" AS "principalExpenseId",
+      f."projectId", f."spendingCategoryId", f."productCategoryId", f."productCategoryRemainder", f.trade, f."costType",
+      ${allocationBasis.refund}::text AS basis,
+      greatest(abs(f.cost_cents), 1)::bigint AS weight
+    FROM principal_fact f JOIN purchase_direction d USING ("purchaseId")
+    WHERE d.has_positive AND d.has_negative AND f.cost_cents < 0
   ), ${
     principals
       ? sql``
       : sql`principal_group AS (
-    SELECT "purchaseId", "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis,
+    SELECT "purchaseId", for_refund, "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis,
       -- numeric like the window denominator: summed cents can exceed bigint.
-      sum(weight) AS weight, count(*) OVER (PARTITION BY "purchaseId") AS groups
+      sum(weight) AS weight, count(*) OVER (PARTITION BY "purchaseId", for_refund) AS groups
     FROM principal_weight
-    GROUP BY "purchaseId", "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis
+    GROUP BY "purchaseId", for_refund, "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis
   ),`
   } fallback_weight AS (
-    SELECT p."id" AS "purchaseId", NULL::uuid AS "principalExpenseId",
+    SELECT p."id" AS "purchaseId", false AS for_refund,
+      NULL::uuid AS "principalExpenseId",
       ${projects ? sql`default_project."id"` : sql`NULL::uuid`} AS "projectId",
       -- With no item line to follow, adjustments read the order's own category
       -- under the same rules item lines use, as they read its default project.
@@ -239,15 +276,15 @@ export const expenseJointAllocationSql = (
     }
     WHERE ${notDeleted("p")}
       ${expenseIds ? sql`AND p."id" IN (SELECT "purchaseId" FROM selected_expense)` : sql``}
-      AND NOT EXISTS (SELECT 1 FROM principal_weight w WHERE w."purchaseId" = p."id")
+      AND NOT EXISTS (SELECT 1 FROM principal_weight w WHERE w."purchaseId" = p."id" AND NOT w.for_refund)
   ), weights AS (
     ${
       principals
         ? sql`SELECT * FROM principal_weight`
         : sql`SELECT * FROM principal_weight
-      WHERE "purchaseId" IN (SELECT "purchaseId" FROM principal_group WHERE groups > 1)
+      WHERE ("purchaseId", for_refund) IN (SELECT "purchaseId", for_refund FROM principal_group WHERE groups > 1)
     UNION ALL
-    SELECT "purchaseId", NULL::uuid AS "principalExpenseId", "projectId",
+    SELECT "purchaseId", for_refund, NULL::uuid AS "principalExpenseId", "projectId",
       "spendingCategoryId", "productCategoryId", "productCategoryRemainder", trade, "costType", basis, weight
     FROM principal_group WHERE groups = 1`
     }
@@ -256,16 +293,16 @@ export const expenseJointAllocationSql = (
     SELECT e."id" AS "expenseId", e."purchaseId", w."principalExpenseId",
       ${projects ? sql`CASE WHEN p."id" IS NULL THEN standalone_project."id" ELSE w."projectId" END` : sql`NULL::uuid`} AS "projectId",
       CASE
-        WHEN e."costMinor" < 0 AND e."lineKind" <> ${expenseLineKindSchema.enum.discount} AND coalesce(d.has_positive, false) THEN NULL
+        WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleSpendingCategory}) THEN NULL
         ELSE w."spendingCategoryId"
       END AS "spendingCategoryId",
       -- Incomplete item evidence leaves ancillary Product identity unknown;
       -- existing weights still conserve the same cents across the other axes.
-      CASE WHEN e."costMinor" < 0 AND e."lineKind" <> ${expenseLineKindSchema.enum.discount} AND coalesce(d.has_positive, false)
+      CASE WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleProductCategory})
         THEN NULL
         WHEN d.has_unpriced_principal OR d.has_unclassified THEN NULL
         ELSE w."productCategoryId" END AS "productCategoryId",
-      CASE WHEN e."costMinor" < 0 AND e."lineKind" <> ${expenseLineKindSchema.enum.discount} AND coalesce(d.has_positive, false)
+      CASE WHEN ${positiveOnlyNegativeAdjustment} AND NOT (${singleProductCategory})
         THEN ${expenseProductCategoryRemainderSchema.enum.unknown_refund}
         WHEN d.has_unpriced_principal OR d.has_unclassified THEN ${expenseProductCategoryRemainderSchema.enum.unknown_allocation}
         ELSE coalesce(w."productCategoryRemainder",
@@ -285,8 +322,9 @@ export const expenseJointAllocationSql = (
       coalesce(d.has_unclassified, false) AS has_unclassified
     FROM "Expense" e LEFT JOIN "Purchase" p
       ON p."id" = e."purchaseId" AND ${notDeleted("p")}
-    LEFT JOIN weights w ON w."purchaseId" = p."id"
     LEFT JOIN purchase_direction d ON d."purchaseId" = p."id"
+    LEFT JOIN weights w ON w."purchaseId" = p."id"
+      AND w.for_refund = (${refundAdjustmentUsesNegativePrincipalsSql("e", "d")})
     ${
       projects
         ? sql`LEFT JOIN "Project" standalone_project
