@@ -146,6 +146,10 @@ describe("derived field explanations against canonical records", () => {
     async ({ profile, contextWins }) => {
       const f = await categoryContextFixture(profile);
       const explanation = await explainExpenseCategory(f.line);
+      expect(explanation.resolutionEvidence?.chain.rows.at(-1)).toMatchObject({
+        title: "Matching expense overrides",
+        state: { kind: "skipped", label: "No eligible matching override" },
+      });
       expect(fieldValueOf(explanation.envelope)).toBe(
         contextWins ? f.contextual.shortcode : f.mapped.shortcode,
       );
