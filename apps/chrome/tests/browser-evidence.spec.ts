@@ -159,7 +159,7 @@ test("a same-address reload invalidates a background order observation", async (
   }
 });
 
-for (const reference of ["legacy", "paired"] as const)
+for (const reference of ["same-origin", "paired"] as const)
   test(`bound retailer evidence observes only the exact requested order · ${reference}`, async () => {
     const target = {
       kind: "missing_order",
@@ -174,7 +174,7 @@ for (const reference of ["legacy", "paired"] as const)
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main>
       <h1>Purchase history</h1>
-      ${reference === "legacy" ? `<a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://details.ebay.com/orders/show?orderId=${orderNumber}&purchaseOrderId=123456">View order details</a></section></section>`}
+      ${reference === "same-origin" ? `<a href="/mye/myebay/orderdetails?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a></section></section>`}
       <button>Buy this item again</button>
       <p>Synthetic private detail that should never be uploaded</p>
     </main>`,
@@ -635,7 +635,7 @@ test("refuses an account switch even when the exact order appears", async () => 
     <title>Purchase history</title>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/someone-else">Profile</a></nav>
     <main><h1>Purchase history</h1>
-    <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a></main>`,
+    <a href="/mye/myebay/orderdetails?orderId=${orderNumber}">View order details</a></main>`,
   );
   try {
     await fixture.start();
@@ -968,6 +968,7 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
 
 for (const variant of [
   "legacy",
+  "bare sibling",
   "plain",
   "rollback",
   "balanced",
@@ -978,7 +979,7 @@ for (const variant of [
   "duplicate",
 ] as const) {
   const receiptPreview = variant !== "legacy";
-  const adjusted = !["legacy", "plain"].includes(variant);
+  const adjusted = !["legacy", "plain", "bare sibling"].includes(variant);
   const valid = variant === "balanced" || variant === "plain";
   test("structured charge receipt · " + variant, async () => {
     const target = {
@@ -1025,13 +1026,20 @@ for (const variant of [
     <title>Purchase history</title><script type="application/ld+json">${JSON.stringify(order)}</script>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main><h1>Purchase history</h1>
-      <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
+      <a href="${variant === "bare sibling" ? "https://vod.ebay.com/vod/FetchOrderDetails" : "/mye/myebay/orderdetails"}?orderId=${orderNumber}">View order details</a>
       <p>Private note</p>
     </main>`,
       { receiptPreview, legacy: variant === "rollback" },
     );
     try {
       await fixture.start();
+      if (variant === "bare sibling") {
+        await expect
+          .poll(() => fixture.results)
+          .toEqual([{ kind: "refused", reason: "unavailable" }]);
+        expect(fixture.harness.mock.clips).toEqual([]);
+        return;
+      }
       if (!valid) {
         await expect
           .poll(() => fixture.results)

@@ -39,6 +39,8 @@ async function read(
     checkpoint?: boolean;
     enrolledNext?: boolean;
     period?: string;
+    orderDomain?: string | null;
+    mainHtml?: string;
   } = {},
 ) {
   const amazon = options.retailer === "amazon";
@@ -49,7 +51,7 @@ async function read(
   const url = `${origin}${amazon ? "/your-orders/orders" : "/mye/myebay/purchase"}`;
   const detail = amazon
     ? `/your-orders/order-details?orderID=${number}`
-    : `https://vod.ebay.com/vod/FetchOrderDetails?orderId=${number}`;
+    : `/mye/myebay/orderdetails?orderId=${number}`;
   const profile = amazon ? "/gp/profile/" : "/usr/";
   const body = `<!doctype html><title>Orders</title>
     ${options.checkpoint ? '<form action="/checkpoint/continue"></form>' : ""}
@@ -59,7 +61,10 @@ async function read(
     </nav>
     <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
       ${options.period ? `<select><option selected>${options.period}</option></select>` : ""}
-      <a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>
+      ${
+        options.mainHtml ??
+        `<a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>`
+      }
       ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
       ${options.enrolledNext ? '<a rel="next" href="?page=2">Next</a>' : ""}
       <p>Fixture private notes</p>
@@ -82,7 +87,7 @@ async function read(
         orderNumber: number,
         page: 1,
       },
-    )}${options.allowReceipt === undefined ? "" : `, ${options.allowReceipt}`})`,
+    )}, ${options.allowReceipt}, false, undefined, false, null, ${JSON.stringify(options.orderDomain)})`,
   );
   return {
     result,
@@ -197,6 +202,27 @@ test("refuses order proof for duplicated order ID query parameters", async ({
     linkQuery: "&orderId=00-00000-00000",
   });
   expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});
+
+test("cross-origin eBay VOD links require a paired sibling reference and never project receipts", async ({
+  page,
+}) => {
+  const vodHref = `https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}`;
+  const paired = (number: string, href = vodHref) =>
+    `<section role="region"><div><span>Order number:</span><span>${number}</span></div><a href="${href}">View order details</a></section>`;
+  const inspect = (mainHtml: string, orderDomain: string | null = "ebay.com") =>
+    read(page, order, { allowReceipt: true, mainHtml, orderDomain });
+  const hit = await inspect(paired(orderNumber));
+  expect(hit.result).toEqual(hit.found);
+  const refusal = { kind: "refused", reason: "unavailable" };
+  expect((await inspect(paired(orderNumber), null)).result).toEqual(refusal);
+  for (const html of [
+    `<a href="${vodHref}">View order details</a>`,
+    paired("00-00000-00000"),
+    paired(orderNumber, vodHref + "&orderId=00-00000-00000"),
+    paired(orderNumber, vodHref + "&orderId=" + orderNumber),
+  ])
+    expect((await inspect(html)).result, html).toEqual(refusal);
 });
 
 const unsupported = {
@@ -936,7 +962,7 @@ test("printed order references on sibling hosts prove only a hit in a single nes
     route.request().url() === url
       ? route.fulfill({
           contentType: "text/html",
-          body: '<nav aria-label="My account" data-account-id="buyer-82"><a rel="me" href="/people/buyer-82">Profile</a></nav><main></main>',
+          body: `<script type="application/ld+json">${JSON.stringify(order).replaceAll("<", "\\u003c")}</script><nav aria-label="My account" data-account-id="buyer-82"><a rel="me" href="/people/buyer-82">Profile</a></nav><main></main>`,
         })
       : route.abort(),
   );
@@ -945,6 +971,8 @@ test("printed order references on sibling hosts prove only a hit in a single nes
     "https://details.shop.example/show?orderId=" +
     orderNumber +
     "&purchaseOrderId=756743";
+  const vodHref =
+    "https://vod.shop.example/vod/FetchOrderDetails?orderId=" + orderNumber;
   const field =
     "<div><span>Order number:</span><span>" + orderNumber + "</span></div>";
   const link =
@@ -952,6 +980,7 @@ test("printed order references on sibling hosts prove only a hit in a single nes
   const block = '<section role="region">' + field + link + "</section>";
   const history =
     "<h1>Purchases</h1><section><h2>Orders</h2>" + block + "</section>";
+  const vodHistory = history.replace(href, vodHref);
   const readBlock = async (
     html: string,
     domain: string | null = "shop.example",
@@ -964,6 +993,12 @@ test("printed order references on sibling hosts prove only a hit in a single nes
     );
   };
   expect(await readBlock(history)).toEqual({
+    kind: "order",
+    identity,
+    orderFound: true,
+    nextPageUrl: null,
+  });
+  expect(await readBlock(vodHistory)).toEqual({
     kind: "order",
     identity,
     orderFound: true,
@@ -985,6 +1020,10 @@ test("printed order references on sibling hosts prove only a hit in a single nes
     history.replace("<a ", "<a onclick='return false' "),
     history + "<section><h2>Orders</h2></section>",
     history.replace(block, "") + block,
+    vodHistory.replace(field, ""),
+    vodHistory.replace(field, field.replace(orderNumber, "PO-9876")),
+    vodHistory.replace(vodHref, `${vodHref}&orderId=00-00000-00000`),
+    vodHistory.replace(vodHref, `${vodHref}&orderId=${orderNumber}`),
   ])
     expect(await readBlock(invalid), invalid).toMatchObject({
       kind: "refused",

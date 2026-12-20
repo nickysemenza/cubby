@@ -878,6 +878,11 @@ export async function readEvidenceDocument(
       );
     };
     const detailDestination = (url: URL) =>
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      !url.port &&
       inHistory(url) &&
       !/(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
         url.pathname,
@@ -892,12 +897,7 @@ export async function readEvidenceDocument(
         !url ||
         expected.hostname.replace(/^www\./u, "") !== orderDomain ||
         url.origin === expected.origin ||
-        url.protocol !== "https:" ||
         !url.hostname.endsWith("." + orderDomain) ||
-        url.username ||
-        url.password ||
-        url.hash ||
-        url.port ||
         !detailDestination(url) ||
         !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||
         !detailLabel.test(link.innerText.trim()) ||
@@ -939,17 +939,10 @@ export async function readEvidenceDocument(
     };
     const detailReference = (link: HTMLAnchorElement) => {
       const url = URL.parse(link.href);
-      if (!url || url.username || url.password || url.hash || url.port) return;
-      // Previously enrolled histories can display a detail reference on
-      // a separate origin. This exception conveys no navigation authority.
-      const legacyReference =
-        expected.origin === "https://www.ebay.com" &&
-        url.origin === "https://vod.ebay.com" &&
-        url.pathname === "/vod/FetchOrderDetails";
-      if (!legacyReference && url.origin !== expected.origin) return;
+      if (!url || url.origin !== expected.origin || !detailDestination(url))
+        return;
       const visible = link.innerText.trim();
       const label = (link.getAttribute("aria-label") || visible).trim();
-      if (!detailDestination(url)) return;
       const card = link.closest(cardSelector);
       const heading = card ? headings.get(card) : undefined;
       if (heading === null) return;
@@ -972,20 +965,14 @@ export async function readEvidenceDocument(
           detailPath,
         );
       if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
-        if (
-          url.search ||
-          url.origin !== expected.origin ||
-          !proof ||
-          proof[2] !== pathKey[2]
-        )
-          return;
+        if (url.search || !proof || proof[2] !== pathKey[2]) return;
         for (const kind of [proof[1], heading?.[1]])
           if (kind && kind.toLowerCase() + "s" !== pathKey[1]?.toLowerCase())
             return;
         return proof[2];
       }
       if (
-        (!detailLabel.test(label) && (!printed || legacyReference)) ||
+        (!detailLabel.test(label) && !printed) ||
         !/^\/[a-z0-9/_-]+$/iu.test(url.pathname)
       )
         return;
@@ -1039,9 +1026,6 @@ export async function readEvidenceDocument(
           !link.matches('[itemprop~="url"]') ||
           !address ||
           address.origin !== expected.origin ||
-          address.username ||
-          address.password ||
-          address.hash ||
           address.search ||
           address.pathname.includes("%") ||
           address.pathname.split("/").at(-1) !== orderNumber ||
