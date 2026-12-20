@@ -1,4 +1,4 @@
-import { Panel, useStore } from "@xyflow/react";
+import { Panel, useViewportStore } from "@xyflow/react";
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
@@ -142,7 +142,9 @@ function ZoomPresetMenu({
   onFitFocus: () => void;
   onCenterSelection: () => void;
 }) {
-  const storeZoom = useStore((state) => Math.round(state.transform[2] * 100));
+  const storeZoom = useViewportStore((state) =>
+    Math.round(state.transform[2] * 100),
+  );
   const displayZoom = zoomPercent ?? storeZoom;
 
   return (

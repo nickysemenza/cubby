@@ -9,15 +9,15 @@ import {
   MarkerType,
   MiniMap,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeProps,
   Panel,
   Position,
   ReactFlow,
   type ReactFlowInstance,
-  type ReactFlowState,
   SelectionMode,
-  useStore,
+  type ViewportStore,
+  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -153,17 +153,17 @@ const DependencyCanvasContext = createContext<DependencyCanvasContextValue>({
   onToggleGroupCollapse: noop,
 });
 
-const selectZoomTier = (state: ReactFlowState): ZoomTier =>
+const selectZoomTier = (state: ViewportStore): ZoomTier =>
   state.transform[2] < 0.45
     ? "macro"
     : state.transform[2] < 0.85
       ? "standard"
       : "detail";
 
-const selectShowEdgeLabels = (state: ReactFlowState): boolean =>
+const selectShowEdgeLabels = (state: ViewportStore): boolean =>
   state.transform[2] >= 0.72;
 
-const selectZoomPercent = (state: ReactFlowState): number =>
+const selectZoomPercent = (state: ViewportStore): number =>
   Math.round(state.transform[2] * 100);
 
 function resolveEdgeHandles(
@@ -528,7 +528,7 @@ const DependencyEdgeComponent = memo(function DependencyEdgeComponent({
   style,
 }: EdgeProps<DependencyFlowEdge>) {
   const ctx = useContext(DependencyCanvasContext);
-  const showEdgeLabels = useStore(selectShowEdgeLabels);
+  const showEdgeLabels = useViewportStore(selectShowEdgeLabels);
 
   const edge = data?.edge;
   const isCycle = Boolean(data?.isCycle);
@@ -654,7 +654,7 @@ const DEPENDENCY_EDGE_TYPES = {
 };
 
 function useZoomTier(): ZoomTier {
-  return useStore(selectZoomTier);
+  return useViewportStore(selectZoomTier);
 }
 
 const LAYOUT_MODES: ReadonlyArray<{
@@ -677,7 +677,7 @@ function LayoutModeIcon({ mode }: { mode: LayoutMode }) {
 }
 
 function ZoomPercentButton({ onResetZoom }: { onResetZoom: () => void }) {
-  const zoomPercent = useStore(selectZoomPercent);
+  const zoomPercent = useViewportStore(selectZoomPercent);
   return (
     <LazyTooltip content="Reset zoom to 100%">
       <Button
@@ -1187,7 +1187,7 @@ export function DependencyGraphCanvas({
 
   const fitAll = useCallback(() => {
     void flowRef.current?.fitView({
-      padding: 0.14,
+      padding: "6.14%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.1,
       duration: 240,
@@ -1200,7 +1200,7 @@ export function DependencyGraphCanvas({
       triggerAnimation();
       requestAnimationFrame(() => {
         void flowRef.current?.fitView({
-          padding: 0.14,
+          padding: "6.14%",
           minZoom: MIN_ZOOM,
           maxZoom: 1.1,
           duration: 240,
@@ -1215,7 +1215,7 @@ export function DependencyGraphCanvas({
     triggerAnimation();
     requestAnimationFrame(() => {
       void flowRef.current?.fitView({
-        padding: 0.14,
+        padding: "6.14%",
         minZoom: MIN_ZOOM,
         maxZoom: 1.1,
         duration: 240,
@@ -1224,7 +1224,7 @@ export function DependencyGraphCanvas({
   }, [layoutKey, triggerAnimation]);
 
   const handleNodesChange = useCallback(
-    (changes: NodeChange<DependencyFlowNode>[]) => {
+    (changes: NodeChangeset<DependencyFlowNode>) => {
       let changed = false;
       const nextOverrides = { ...activeOverrides };
       for (const change of changes) {
@@ -1265,7 +1265,7 @@ export function DependencyGraphCanvas({
     >
       <DependencyCanvasContext.Provider value={contextValue}>
         <ReactFlow<DependencyFlowNode, DependencyFlowEdge>
-          colorMode={colorScheme}
+          forceColorMode={colorScheme}
           nodes={flowNodes}
           edges={flowEdges}
           nodeTypes={DEPENDENCY_NODE_TYPES}
@@ -1282,7 +1282,7 @@ export function DependencyGraphCanvas({
                 );
               } else {
                 void instance.fitView({
-                  padding: 0.14,
+                  padding: "6.14%",
                   minZoom: INITIAL_FIT_MIN_ZOOM,
                   maxZoom: 1.1,
                   duration: 0,
@@ -1316,7 +1316,7 @@ export function DependencyGraphCanvas({
           zoomOnPinch
           fitView
           fitViewOptions={{
-            padding: 0.14,
+            padding: "6.14%",
             minZoom: INITIAL_FIT_MIN_ZOOM,
             maxZoom: 1.1,
           }}

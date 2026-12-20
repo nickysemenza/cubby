@@ -729,13 +729,13 @@ export default function SystemMap() {
             nodes={nodes}
             edges={edgesFor(active)}
             nodeTypes={nodeTypes}
-            colorMode={colorScheme}
+            forceColorMode={colorScheme}
             onInit={(instance) => {
               flow.current = instance;
             }}
             fitView
             fitViewOptions={{
-              padding: 0.045,
+              padding: "2.15%",
               maxZoom: narrow ? 1 : 1.15,
               nodes: narrow ? [{ id: "pi" }] : undefined,
             }}

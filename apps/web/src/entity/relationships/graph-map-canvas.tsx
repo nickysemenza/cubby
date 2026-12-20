@@ -8,7 +8,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import {
   type Connection,
   MarkerType,
-  type NodeChange,
+  type NodeChangeset,
   type OnSelectionChangeParams,
   type ReactFlowInstance,
   type Viewport,
@@ -1061,7 +1061,7 @@ export function GraphMapCanvas({
 
   const fitFocus = useCallback(() => {
     void flowRef.current?.fitView({
-      padding: 0.14,
+      padding: "6.14%",
       minZoom: MIN_FOCUS_ZOOM,
       maxZoom: 1.05,
       duration: 240,
@@ -1078,7 +1078,7 @@ export function GraphMapCanvas({
 
   const fitAll = useCallback(() => {
     void flowRef.current?.fitView({
-      padding: 0.12,
+      padding: "5.36%",
       minZoom: MIN_ZOOM,
       maxZoom: 1.1,
       duration: 260,
@@ -1213,7 +1213,7 @@ export function GraphMapCanvas({
 
   // Apply drag position updates smoothly and pin dragged nodes on drag stop.
   const handleNodesChange = useCallback(
-    (changes: NodeChange<GraphCanvasFlowNode>[]) => {
+    (changes: NodeChangeset<GraphCanvasFlowNode>) => {
       let positionsChanged = false;
       const updated = { ...positionsRef.current };
       for (const change of changes) {
@@ -1390,10 +1390,10 @@ export function GraphMapCanvas({
             if (!edge.id.startsWith("stem:")) onSelectEdge(edge.id);
           }}
           onEdgesChange={(changes) => {
-            const selection = changes.find(
-              (change) => change.type === "select" && change.selected,
-            );
-            if (selection?.type === "select") onSelectEdge(selection.id);
+            const selection = changes
+              .getByType("select")
+              .find((change) => change.selected);
+            if (selection) onSelectEdge(selection.id);
           }}
           onConnect={handleConnect}
           onSelectionChange={handleSelectionChange}

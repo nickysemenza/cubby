@@ -9,7 +9,7 @@ import {
   Position,
   ReactFlow,
   type ReactFlowInstance,
-  useStore,
+  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -126,7 +126,9 @@ const NetworkFlowNodeCard = memo(function NetworkFlowNodeCard({
 const NODE_TYPES = { network: NetworkFlowNodeCard };
 
 function ZoomReadout() {
-  const zoom = useStore((state) => Math.round(state.transform[2] * 100));
+  const zoom = useViewportStore((state) =>
+    Math.round(state.transform[2] * 100),
+  );
   return (
     <span className="min-w-10 text-center text-2xs font-medium text-muted-foreground tabular-nums">
       {zoom}%
@@ -384,7 +386,7 @@ export function NetworkFlowCanvas({
 
   const fitAll = useCallback(() => {
     void flowRef.current?.fitView({
-      padding: 0.16,
+      padding: "6.9%",
       duration: reducedMotion ? 0 : 200,
     });
   }, [reducedMotion]);
@@ -403,8 +405,8 @@ export function NetworkFlowCanvas({
         <ReactFlow<NetworkFlowNode, Edge>
           key={layoutKey}
           fitView
-          fitViewOptions={{ padding: 0.16 }}
-          colorMode={colorScheme}
+          fitViewOptions={{ padding: "6.9%" }}
+          forceColorMode={colorScheme}
           nodes={flowNodes}
           edges={flowEdges}
           nodeTypes={NODE_TYPES}
