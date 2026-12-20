@@ -65,19 +65,19 @@ function categoryDisabledReason(
     : undefined;
 }
 
-function spendingCategoryPathLabel(
+function spendingCategoryAncestors(
   category: SpendingCategoryRow,
   byId: ReadonlyMap<string, SpendingCategoryRow>,
-): string {
+): string[] {
   const parts: string[] = [];
-  const seen = new Set<string>();
-  let cursor: SpendingCategoryRow | undefined = category;
+  const seen = new Set<string>([category.id]);
+  let cursor = category.parentId ? byId.get(category.parentId) : undefined;
   while (cursor && !seen.has(cursor.id)) {
     seen.add(cursor.id);
     parts.unshift(cursor.name);
     cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
   }
-  return parts.join(" / ");
+  return parts;
 }
 
 /**
@@ -163,8 +163,10 @@ export function spendingCategorySearchItems(
   const byId = new Map(categories.map((category) => [category.id, category]));
   const needle = query.toLowerCase();
   return categories.flatMap((category) => {
-    const pathLabel = spendingCategoryPathLabel(category, byId);
-    const matches = [category.name, ...category.aliases, pathLabel]
+    const ancestors = spendingCategoryAncestors(category, byId);
+    const ancestorPath = ancestors.join(" / ");
+    const fullPath = [...ancestors, category.name].join(" / ");
+    const matches = [category.name, ...category.aliases, fullPath]
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
@@ -176,7 +178,8 @@ export function spendingCategorySearchItems(
     return [
       {
         id: parsedId.data,
-        name: pathLabel,
+        name: category.name,
+        ...(ancestorPath ? { detail: ancestorPath } : {}),
         ...(disabledReason !== undefined
           ? { presentation: { disabledReason } }
           : {}),

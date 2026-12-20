@@ -223,7 +223,8 @@ describe("spendingCategorySearchItems", () => {
     expect(byAlias).toEqual([
       expect.objectContaining({
         id: spcLeafId,
-        name: "Home / Utilities / Electricity",
+        name: "Electricity",
+        detail: "Home / Utilities",
       }),
     ]);
     expect(byAlias[0]?.presentation).toBeUndefined();
@@ -236,7 +237,9 @@ describe("spendingCategorySearchItems", () => {
     expect(byId.get(spcGroupId)?.presentation?.disabledReason).toBe(
       "Group only",
     );
+    expect(byId.get(spcGroupId)?.detail).toBe("Home");
     expect(byId.get(spcLeafId)?.presentation?.disabledReason).toBeUndefined();
+    expect(byId.get(spcLeafId)?.detail).toBe("Home / Utilities");
   });
 
   it("allows selecting groupOnly rows when allowGroupOnly is true", () => {
@@ -285,10 +288,11 @@ describe("spendingCategorySearchItems", () => {
       spendingCategorySearchItems(cyclic, "alpha").map((item) => ({
         id: item.id,
         name: item.name,
+        detail: item.detail,
       })),
     ).toEqual([
-      { id: spcCycleAId, name: "Beta / Alpha" },
-      { id: spcCycleBId, name: "Alpha / Beta" },
+      { id: spcCycleAId, name: "Alpha", detail: "Beta" },
+      { id: spcCycleBId, name: "Beta", detail: "Alpha" },
     ]);
   });
 });
