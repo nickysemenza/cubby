@@ -213,6 +213,11 @@ test distinguishes these searches from a paid fallback attempt. The separate sum
 job skips these Runs. Verify the funding source and final saved-order count
 on a live restricted account investigation before closing the case.
 
+PostgreSQL tests also cover an image description with every funding source on
+hold and a stale coordinator reporting a funding stop. The image job defers to
+the next funding window, and the stale report leaves the current Run deadline
+intact.
+
 ### Selected order history
 
 J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)

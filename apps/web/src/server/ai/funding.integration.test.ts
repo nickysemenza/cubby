@@ -21,9 +21,14 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
+import * as budgetModule from "./budget";
 import { readAiBudget } from "./budget";
 import * as fundingSources from "./funding-sources";
-import { readFundingWaits, resumeFundingPausedRuns } from "./funding-wait";
+import {
+  readFundingWaits,
+  resumeFundingPausedRuns,
+  stopForFunding,
+} from "./funding-wait";
 
 describe("AI window spend", () => {
   const ctx = withTestDb();
@@ -399,6 +404,66 @@ describe("AI funding availability", () => {
       }
     } finally {
       doorbellSpy.mockRestore();
+    }
+  });
+
+  it("stops for funding without reading window spend and preserves mail_reclassify exclusion", async () => {
+    const budgetSpy = vi.spyOn(budgetModule, "readAiBudget");
+    try {
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic stop member",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const recoverable = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_import",
+        trigger: "scheduled",
+        status: "running",
+      });
+      const reclassify = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_reclassify",
+        trigger: "manual",
+        status: "running",
+      });
+      const reason =
+        'OpenAI API error (403): {"message":"Insufficient balance; add money to your gateway"}';
+
+      const stop = await stopForFunding(ctx.db, recoverable, reason);
+      await stopForFunding(ctx.db, reclassify, reason);
+
+      expect(budgetSpy).not.toHaveBeenCalled();
+
+      const [pausedImport] = await getDb(ctx.db)
+        .select({
+          status: run.status,
+          failureCode: run.failureCode,
+          progress: run.progress,
+        })
+        .from(run)
+        .where(eq(run.id, recoverable));
+      expect(pausedImport).toMatchObject({
+        status: "paused_auth",
+        failureCode: "execution_limit",
+        progress: { fundingWaitUntil: stop.until.toISOString() },
+      });
+
+      const [pausedReclassify] = await getDb(ctx.db)
+        .select({
+          status: run.status,
+          failureCode: run.failureCode,
+          progress: run.progress,
+        })
+        .from(run)
+        .where(eq(run.id, reclassify));
+      expect(pausedReclassify).toMatchObject({
+        status: "paused_auth",
+        failureCode: "execution_limit",
+      });
+      expect(pausedReclassify?.progress).not.toMatchObject({
+        fundingWaitUntil: expect.any(String),
+      });
+    } finally {
+      budgetSpy.mockRestore();
     }
   });
 });

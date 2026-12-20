@@ -10,7 +10,6 @@ import type { Database } from "~/server/db";
 
 import { runDecisionChoice } from "./decision-model";
 import {
-  admitModel,
   modelAskFunding,
   modelAskDeclarations,
   modelAskFeatureName,
@@ -135,8 +134,6 @@ export function modelAskFor(
   return {
     ...found,
     promptVersion: feature.promptVersion,
-    admit: (db: Database) =>
-      admitModel(db, feature.tier, modelAskFunding(feature)),
     policy: {
       ...found.policy,
       tier: feature.tier,

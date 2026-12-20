@@ -1,7 +1,5 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { FUNDING_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
-import { sql } from "drizzle-orm";
 
 import {
   countFundingWaitingImageJobs,
@@ -13,17 +11,15 @@ import * as imports from "~/domains/run/server/repo/run-control";
 import {
   AiBudgetExhaustedError,
   paidFundingStopMessage,
-  readAiBudget,
 } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   clearCronProviderGate,
   getCronGateStub,
   recordCronProviderOutcome,
 } from "~/server/machinery/cron-gate/client";
 
+import { aiBudgetWindow } from "./budget-window";
 import { readAiFundingSources } from "./funding-sources";
 
 /** Preserve the raw refusal and fence a stale Run report when given its generation. */
@@ -33,23 +29,13 @@ export async function stopForFunding(
   raw: string,
   generation?: string | null,
 ) {
-  const status = await readAiBudget(db);
+  const { end } = aiBudgetWindow();
   const stop = new AiBudgetExhaustedError(
-    status,
-    paidFundingStopMessage(raw, status),
+    end,
+    paidFundingStopMessage(raw, end),
   );
   if (runId) {
     await pauseForFunding(db, runId, stop, generation);
-    // Exclude `mail_reclassify` because `mailReclassificationCheckpoint` is a strict Zod object.
-    await repositoryQueries(db).execute(sql`
-      UPDATE "Run" r
-      SET progress = coalesce(r.progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${stop.until.toISOString()}::text)
-      WHERE r.id = ${runId}::uuid
-        AND r.purpose <> ${runPurpose.enum.mail_reclassify}
-        AND r.status = ${runStatus.enum.paused_auth}
-        AND r."failureCode" = ${"execution_limit"}
-        AND ${notDeleted("r")}
-        AND r."retiredAt" IS NULL`);
   }
   await recordCronProviderOutcome(getCronGateStub(), "ai:gateway", {
     kind: "funding",
