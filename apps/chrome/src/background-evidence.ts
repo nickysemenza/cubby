@@ -691,8 +691,12 @@ export async function readEvidenceDocument(
     };
     const detailLabel =
       /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
-    const printedNumber =
-      /^(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?([a-z0-9][a-z0-9_.-]{0,63})$/iu;
+    const printedNumber = (text: string) =>
+      /[#0-9]/u.test(text)
+        ? /^(?:(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?|#)([a-z0-9][a-z0-9_.-]{0,63})$/iu.exec(
+            text,
+          )
+        : null;
     const cardSelector =
       '[itemscope][itemtype="https://schema.org/Order"],article,li,tr,[role="row"],[role="article"],[role="listitem"]';
     const mentionsTarget = (value: string) =>
@@ -769,13 +773,8 @@ export async function readEvidenceDocument(
           continue;
         const text = heading.innerText.trim();
         if (mentionsTarget(text)) unresolvedTarget = true;
-        const printed = printedNumber.exec(text);
-        if (
-          !printed ||
-          (!text.includes("#") && !/[0-9]/u.test(printed[2] ?? "")) ||
-          !printedTextVisible(heading)
-        )
-          continue;
+        const printed = printedNumber(text);
+        if (!printed?.[1] || !printedTextVisible(heading)) continue;
         const card = heading.closest(cardSelector);
         if (!card || !history.contains(card)) continue;
         headings.set(card, headings.has(card) ? null : printed);
@@ -815,7 +814,7 @@ export async function readEvidenceDocument(
           !detailLabel.test(visible) &&
           !detailLabel.test(label) &&
           !detailLabel.test(link.title.trim()) &&
-          !printedNumber.test(visible)
+          !printedNumber(visible)
         )
           continue;
         const previous = destinations.get(card);
@@ -890,6 +889,13 @@ export async function readEvidenceDocument(
       const card = link.closest(cardSelector);
       const heading = card ? headings.get(card) : undefined;
       if (heading === null) return;
+      // The visible identifier and the card must agree with the URL.
+      // An accessible action label cannot override a different printed ID.
+      const printed = printedNumber(visible);
+      if (visible !== label && !detailLabel.test(label)) return;
+      if (printed && heading && printed[2] !== heading[2]) return;
+      const proof =
+        printed ?? (detailLabel.test(visible) ? heading : undefined);
       // A path key needs independent, visible confirmation. A bare detail
       // label counts only within the same uniquely labelled order card.
       // inHistory checked the storefront, so drop its prefix before matching.
@@ -902,26 +908,22 @@ export async function readEvidenceDocument(
           detailPath,
         );
       if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
-        if (url.search || url.origin !== expected.origin || visible !== label)
-          return;
-        const printed = printedNumber.exec(visible);
-        const proof =
-          printed ?? (detailLabel.test(label) ? heading : undefined);
         if (
+          url.search ||
+          url.origin !== expected.origin ||
           !proof ||
-          proof[1]?.toLowerCase() + "s" !== pathKey[1]?.toLowerCase() ||
           proof[2] !== pathKey[2]
         )
           return;
-        if (
-          heading &&
-          (heading[2] !== proof[2] ||
-            heading[1]?.toLowerCase() !== proof[1]?.toLowerCase())
-        )
-          return;
+        for (const kind of [proof[1], heading?.[1]])
+          if (kind && kind.toLowerCase() + "s" !== pathKey[1]?.toLowerCase())
+            return;
         return proof[2];
       }
-      if (!detailLabel.test(label) || !/^\/[a-z0-9/_-]+$/iu.test(url.pathname))
+      if (
+        (!detailLabel.test(label) && (!printed || legacyReference)) ||
+        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname)
+      )
         return;
       let reference: string | undefined;
       for (const [key, value] of url.searchParams) {
@@ -934,7 +936,8 @@ export async function readEvidenceDocument(
           return;
         reference = value;
       }
-      return heading && heading[2] !== reference ? undefined : reference;
+      const number = (printed ?? heading)?.[2];
+      return number && number !== reference ? undefined : reference;
     };
     // Require two independent representations in the same Order. The
     // reference is never followed, uploaded or used to grant navigation.

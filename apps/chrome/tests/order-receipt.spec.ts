@@ -460,6 +460,23 @@ test("reads an order path only with an independently printed matching number", a
     orderFound: false,
     nextPageUrl: url + "?page=2",
   });
+  for (const href of ["/account/orders/PO-8321", "/details?orderId=PO-8321"]) {
+    for (const caption of ["#PO-8321", "Order #PO-8321"]) {
+      expect
+        .soft(await observe(`<a href="${href}">${caption}</a>`), href + caption)
+        .toMatchObject({ kind: "order", orderFound: true });
+    }
+    for (const caption of ["#PO-9999", "Order #PO-9999"]) {
+      expect
+        .soft(
+          await observe(
+            `<a href="${href}" aria-label="View details">${caption}</a>`,
+          ),
+          href + caption,
+        )
+        .toMatchObject({ kind: "refused" });
+    }
+  }
   for (const invalid of [
     '<a href="/orders/PO-8321">Order #PO-83210</a>',
     '<a href="/orders/PO-8321?orderId=PO-8321">Order #PO-8321</a>',
