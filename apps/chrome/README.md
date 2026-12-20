@@ -109,10 +109,14 @@ automatic order checks.
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
 permission, deny policy and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
-`/api/capture/commands/:id/result`. Cubby allows up to eight command records
-per Run, including any observation attached at launch.
-Each can include up to 24,000 characters of text, 40 links and 12 images,
-along with parsed tables. An incomplete page can yield incomplete evidence.
+`/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
+or 64 for account reconciliation, including a page attached at launch.
+Each observation can include 24,000 characters of text, 40 navigation links,
+40 image references and parsed tables. On crowded pages Capture can include
+up to 40 extra visible links that share a destination with a labeled photo.
+The usual navigation checks still apply. Capture stages at most four image files per
+page. Pi can inspect the remaining labels and dimensions in the full
+observation. A reference alone doesn't establish a Product match.
 When a page is crowded, Pi can reread from an exact visible heading to
 bring later text and links into view. A missing or repeated heading keeps
 the original view. Capture reserves room for menus and pagination. Pi
@@ -407,6 +411,10 @@ For offline testing with loaded resources, run
 with a new path outside the checkout. Chrome saves the rendered page after
 a bounded wait for lazy images. In the temporary tab, Capture scrolls to
 offscreen rows with tiny placeholder images, then restores the scroll position.
+On a temporary archive or background investigation page, Capture can load
+a labelled placeholder's declared photo anonymously without a referrer.
+The URL must pass the browser deny policy and match a visible photo on the
+same CDN except for one path segment. Background investigations don't scroll.
 Check `images.placeholders` for large visible slots still showing tiny or missing
 images. The `loaded` count excludes spacers, including hidden tracking pixels.
 Content behind interactions or outside a virtualized list can still be absent.

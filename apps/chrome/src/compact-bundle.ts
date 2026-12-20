@@ -37,6 +37,7 @@ type BundleLink = {
   href: string;
   text?: string;
   product?: true;
+  photo?: true;
   textOffset?: number;
 };
 
@@ -217,6 +218,7 @@ export type PageBundle = {
 
 export function compactPageBundle(limits: {
   diagnostics?: boolean;
+  imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
   sharedHistory?: string;
@@ -1178,6 +1180,26 @@ export function compactPageBundle(limits: {
     }
     return clean(parts.join(" "));
   };
+  const linkedPhotoDestinations = () => {
+    // A thumbnail can share its destination with a visible title. Reserve
+    // room for that title only if it passes normal navigation checks.
+    const photoHrefs = new Set<string>();
+    for (const image of document.images) {
+      if (photoHrefs.size >= 40) break;
+      const anchor = image.closest<HTMLAnchorElement>("a[href]");
+      if (
+        !anchor ||
+        !image.alt.trim() ||
+        image.naturalWidth < 100 ||
+        image.naturalHeight < 100 ||
+        anchor.closest(AD_OR_CHROME_IMAGE) ||
+        !readableImage(image)
+      )
+        continue;
+      photoHrefs.add(anchor.href);
+    }
+    return photoHrefs;
+  };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -1187,6 +1209,25 @@ export function compactPageBundle(limits: {
     const pages = new Map<string, BundleLink>();
     const details = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
+    const photoHrefs = linkedPhotoDestinations();
+    const photos = new Map<string, BundleLink>();
+    const rememberPhotoLink = (
+      anchor: HTMLAnchorElement,
+      link: BundleLink,
+      parsed: URL,
+    ) => {
+      const { text, href } = link;
+      if (
+        text &&
+        photoHrefs.has(anchor.href) &&
+        parsed.origin === location.origin &&
+        !pairedDetails.has(href) &&
+        !anchor.closest(AD_OR_CHROME_IMAGE)
+      ) {
+        link.photo = true;
+        if (!photos.has(href)) photos.set(href, link);
+      }
+    };
     const here = safeUrl(location.href);
     const atCapacity = (
       anchor: HTMLAnchorElement,
@@ -1194,6 +1235,7 @@ export function compactPageBundle(limits: {
       next: boolean,
     ) =>
       links.size >= 50 &&
+      !photoHrefs.has(anchor.href) &&
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
       !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
@@ -1312,6 +1354,7 @@ export function compactPageBundle(limits: {
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
+      rememberPhotoLink(anchor, link, parsed);
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
@@ -1354,8 +1397,8 @@ export function compactPageBundle(limits: {
           if (menuLinks.length === 10) break;
         }
       }
-      // The command sends only the first 40 links. Keep a path out of
-      // each landmark and a page continuation before the order rows.
+      // Keep one path out of each landmark and a page continuation before
+      // the order rows.
       // Additional menu entries and page numbers can follow those rows.
       const pagination = [...pages.values()];
       const navigationLinks = [...menuLinks, ...pagination];
@@ -1365,7 +1408,7 @@ export function compactPageBundle(limits: {
         ) ?? pagination[0];
       const priority = new Set(menuLinks.slice(0, menus.size));
       if (continuation) priority.add(continuation);
-      return [
+      const ranked = [
         ...(details.size
           ? [
               ...priority,
@@ -1375,6 +1418,10 @@ export function compactPageBundle(limits: {
           : navigationLinks),
         ...links.values(),
       ].slice(0, 50);
+      const selected = new Set(ranked.map((link) => link.href));
+      for (const [href, link] of photos)
+        if (!selected.has(href)) ranked.push(link);
+      return ranked;
     };
     const ranked = rankNavigation();
     for (const link of ranked) {
@@ -1464,7 +1511,7 @@ export function compactPageBundle(limits: {
         return;
       }
       const prior = images.get(url);
-      if (!prior && images.size >= 8) return;
+      if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;
@@ -2083,6 +2130,7 @@ export function compactPageBundle(limits: {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
         readableImage(candidate, allowCollapsed) &&
+        Boolean(candidate.currentSrc || candidate.src) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );

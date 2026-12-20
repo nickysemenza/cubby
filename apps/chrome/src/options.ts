@@ -1617,7 +1617,7 @@ async function render() {
       primaryOrigin,
     ).href;
   pauseRow.hidden = !usable || !config;
-  pause.checked = state.paused;
+  if (!pause.disabled) pause.checked = state.paused;
   const liveReady = usable && !state.paused && !!config && !configSyncFailed;
   connectionStatus.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("on", liveReady);
@@ -6300,9 +6300,20 @@ searchInput.addEventListener("keydown", (event) => {
 
 pause.addEventListener("change", () => {
   const paused = pause.checked;
-  void setPaused(paused).then(() => {
-    if (!paused) void start();
-  });
+  // A render begun before the click can still be reading the old setting.
+  pause.disabled = true;
+  void setPaused(paused).then(
+    () => {
+      pause.disabled = false;
+      if (!paused) void start();
+      else void render();
+    },
+    () => {
+      pause.disabled = false;
+      showError("Could not save the browser pause setting.");
+      void render();
+    },
+  );
 });
 
 retrySyncBtn.addEventListener("click", () => {

@@ -1017,6 +1017,11 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
     await harness.serve(
+      "https://" + host + "/photo.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
       url,
       `<title>Order history</title>
       <nav aria-label="Departments">${menuHrefs
@@ -1029,10 +1034,15 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
         <h1>Order history</h1>
         <p>Orders placed</p>
         <section aria-label="Featured">${unrelatedLinks}</section>
+        <a href="/items/hidden" aria-hidden="true" tabindex="-1"><img alt="Hidden" width="120" height="120" src="/photo.svg"></a>
+        <a href="/items/hidden" hidden>Hidden</a>
+        <a href="/items/action" onclick="return false"><img alt="Action" width="120" height="120" src="/photo.svg">Action</a>
         ${orders
           .map(
-            ({ orderId, href }) =>
-              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a></article>`,
+            ({ orderId, href }, index) =>
+              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a>
+              <a href="/items/${index}" aria-hidden="true" tabindex="-1"><img alt="Kettle ${index}" width="120" height="120" src="/photo.svg"></a>
+              <a href="/items/${index}">Kettle ${index}</a></article>`,
           )
           .join("")}
       </main>
@@ -1061,7 +1071,10 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
     const hrefs = links.map((link) => link.href);
     const refByHref = new Map(links.map((link) => [link.href, link.ref]));
 
-    expect(links.length).toBeLessThanOrEqual(40);
+    expect(hrefs.filter((href) => href.includes("/items/"))).toEqual(
+      orders.map((_, i) => "https://" + host + "/items/" + i),
+    );
+    expect(links.length).toBeLessThanOrEqual(40 + orders.length);
     expect(hrefs).toEqual(
       expect.arrayContaining(orders.map((order) => order.href)),
     );
@@ -2133,6 +2146,75 @@ test("product reads keep the visible label with its exact image variant", async 
     expect(
       result.observation.images.every((image) => !image.src.includes("?")),
     ).toBe(true);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("repair keeps linked gallery labels past the preview without staging the whole page", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/history";
+    await harness.context.route(
+      "https://cdn.shop.example/photos/**",
+      async (route) => {
+        const { PNG } = await import("./mock-cubby.ts");
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
+    await harness.serve(
+      url,
+      `<title>Orders</title><main><h1>Orders</h1>${Array.from({ length: 40 }, (_, i) => '<img hidden data-src="https://cdn.shop.example/photos/hide' + i + '.png">').join("")}${names
+        .map((name, i) => {
+          const src = "https://cdn.shop.example/photos/" + i + ".png";
+          return (
+            "<article><h2>Order #" +
+            (71000 + i) +
+            '</h2><a style="display:block;width:240px;height:240px" href="/listing/' +
+            i +
+            '"><img width="240" height="240" alt="' +
+            name +
+            '" ' +
+            (i === 0 ? 'src="' : 'src="/pixel.svg" data-src="') +
+            src +
+            '"></a></article>'
+          );
+        })
+        .join("")}</main>`,
+    );
+    await harness.serve(
+      "https://store.example/pixel.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
+      "image/svg+xml",
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const { images } = result.observation;
+    expect(images.map((image) => image.alt).sort()).toEqual(names.sort());
+    expect(
+      images.filter((image) => image.stagedMediaKey).length,
+    ).toBeLessThanOrEqual(4);
   } finally {
     await harness.cleanup();
   }

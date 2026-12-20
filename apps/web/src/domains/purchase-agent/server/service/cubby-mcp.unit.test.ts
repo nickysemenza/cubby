@@ -1537,7 +1537,7 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
 
-it("retains verified links and disambiguating context in compact browser previews", async () => {
+it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
   const url = "https://shop.example/orders";
   const viewOrderUrl = "https://shop.example/orders/syn-1001";
   const firstDetailsUrl = "https://shop.example/orders/syn-1002";
@@ -1549,6 +1549,15 @@ it("retains verified links and disambiguating context in compact browser preview
   const beforeSecondDetails = `${beforeFirstDetails}Details\n---\nOrder SYN-1003 `;
   const secondDetailsOffset = beforeSecondDetails.length;
   const text = `${beforeSecondDetails}Details\n${"Synthetic order row filler. ".repeat(320)}`;
+  const alt = extra
+    ? "Synthetic kettle ".repeat(17).trim()
+    : "Synthetic kettle";
+  const galleryLinks = Array.from({ length: extra ? 37 : 0 }, (_, i) => ({
+    ref: "l" + (i + 4),
+    kind: "product" as const,
+    label: "x".repeat(121),
+    href: url + "/" + i,
+  }));
   const observation = {
     url,
     finalUrl: url,
@@ -1561,7 +1570,7 @@ it("retains verified links and disambiguating context in compact browser preview
       {
         ref: "i1",
         src: "https://shop.example/images/syn-kettle.jpg",
-        alt: "Synthetic kettle",
+        alt,
         width: 600,
         height: 600,
         stagedMediaKey: "IMG-AAAA",
@@ -1573,6 +1582,13 @@ it("retains verified links and disambiguating context in compact browser preview
         width: 320,
         height: 240,
       },
+      ...Array.from({ length: extra }, (_, i) => ({
+        ref: "i" + (i + 3),
+        src: "https://shop.example/gallery/" + i,
+        alt: "x".repeat(300),
+        width: 320,
+        height: 240,
+      })),
     ],
     links: [
       {
@@ -1596,6 +1612,7 @@ it("retains verified links and disambiguating context in compact browser preview
         textOffset: secondDetailsOffset,
         href: secondDetailsUrl,
       },
+      ...galleryLinks,
     ],
     visibleOrders: [
       { orderId: "SYN-1001", linkRef: "l1" },
@@ -1671,17 +1688,23 @@ it("retains verified links and disambiguating context in compact browser preview
     images: Array<{ ref: string; stagedMediaKey?: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
   };
-  expect(preview.images).toHaveLength(2);
+  expect(preview.images).toHaveLength(extra ? 1 : 2);
+  expect(preview.images[0]).toHaveProperty("alt", alt);
+  expect(preview.links.slice(3).map((l) => l.ref)).toEqual(
+    galleryLinks.map((l) => l.ref),
+  );
   expect(preview.visibleOrders).toEqual([
     { orderId: "SYN-1001", linkRef: "l1" },
     { orderId: "SYN-1003", linkRef: "l3" },
   ]);
-  expect(preview).toMatchObject({
+  expect({ ...preview, links: preview.links.slice(0, 3) }).toMatchObject({
     pageRef: "p1",
     truncated: true,
     images: [
-      { ref: "i1", stagedMediaKey: "IMG-AAAA", alt: "Synthetic kettle" },
-      { ref: "i2", alt: "Synthetic cup", width: 320, height: 240 },
+      { ref: "i1", stagedMediaKey: "IMG-AAAA", alt },
+      ...(extra
+        ? []
+        : [{ ref: "i2", alt: "Synthetic cup", width: 320, height: 240 }]),
     ],
     links: [
       expect.objectContaining({ ref: "l1", label: "View order" }),
@@ -1697,7 +1720,7 @@ it("retains verified links and disambiguating context in compact browser preview
       }),
     ],
   });
-  expect(preview.images[1]).not.toHaveProperty("src");
+  for (const image of preview.images) expect(image).not.toHaveProperty("src");
   expect(preview.links[0]).not.toHaveProperty("precedingText");
 
   const viewOrderLink = preview.links.find(
