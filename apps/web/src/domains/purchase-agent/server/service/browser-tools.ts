@@ -577,7 +577,9 @@ function summarizeObservationForModel(
     // Keep the existing evidence first. A follow only needs the reference.
     // Reserve the largest possible omission count and never clip a label.
     const links: JsonValue[] = [];
-    const visibleOrders: JsonValue[] = [];
+    const visibleOrders: NonNullable<
+      BrowserCommandObservation["visibleOrders"]
+    > = [];
     let remaining =
       PAGE_PREVIEW_BYTES -
       bytes({ ...candidate, links, omittedLinks: full.links.length });
@@ -605,12 +607,27 @@ function summarizeObservationForModel(
       remaining -= size;
     }
     const omittedLinks = full.links.length - links.length;
-    return withImages({
+    const result = withImages({
       ...candidate,
       links,
       ...(visibleOrders.length ? { visibleOrders } : {}),
       ...(omittedLinks ? { omittedLinks } : {}),
     });
+    // Keep photo pointers local to this preview without mutating the saved page.
+    const shown = new Set(result.images.map((image) => image.ref));
+    if (
+      !visibleOrders.some((row) =>
+        row.imageRefs?.some((ref) => !shown.has(ref)),
+      )
+    )
+      return result;
+    return {
+      ...result,
+      visibleOrders: visibleOrders.map(({ imageRefs, ...row }) => {
+        const refs = imageRefs?.filter((ref) => shown.has(ref));
+        return refs?.length ? { ...row, imageRefs: refs } : row;
+      }),
+    };
   }
   return {
     pageRef,

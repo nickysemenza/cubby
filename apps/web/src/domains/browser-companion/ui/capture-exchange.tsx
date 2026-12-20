@@ -1,8 +1,45 @@
+import { browserCommandObservation } from "@cubby/schemas/browser-repair";
 import { useQuery } from "@tanstack/react-query";
 
 import { captureExchange } from "~/domains/system/corpus";
 import { authClient } from "~/lib/auth-client";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+
+const photoContext = browserCommandObservation.pick({
+  visibleOrders: true,
+  images: true,
+});
+
+function OrderPhotos({ observation }: { observation: unknown }) {
+  const result = photoContext.safeParse(observation);
+  if (!result.success) return null;
+  const { visibleOrders, images } = result.data;
+  const photos = new Map(images.map((image) => [image.ref, image.alt]));
+  const rows = visibleOrders?.filter((row) => row.imageRefs?.length);
+  if (!rows?.length) return null;
+  return (
+    <Disclosure trace summary="Photos by order">
+      <p className="text-xs text-muted-foreground">
+        Grouped by page layout. Product matches require separate evidence.
+      </p>
+      <dl className="divide-y">
+        {rows.map((row) => (
+          <div key={row.linkRef} className="py-2">
+            <dt className="font-medium">Order {row.orderId}</dt>
+            {row.imageRefs?.map((ref) => (
+              <dd key={ref} className="break-words">
+                <code className="text-xs text-muted-foreground">{ref}</code>{" "}
+                {photos.has(ref)
+                  ? photos.get(ref) || "Unlabelled photo"
+                  : "Photo unavailable"}
+              </dd>
+            ))}
+          </div>
+        ))}
+      </dl>
+    </Disclosure>
+  );
+}
 
 export function CaptureExchange({
   data,
@@ -31,6 +68,7 @@ export function CaptureExchange({
             : "Request unavailable in this recording."}
         </p>
       )}
+      <OrderPhotos observation={data.response?.observation} />
       {data.response ? (
         <Disclosure trace summary="From Chrome · saved report">
           <pre className="max-h-96 overflow-auto bg-well p-3 text-xs break-all whitespace-pre-wrap">

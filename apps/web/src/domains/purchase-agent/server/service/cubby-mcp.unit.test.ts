@@ -1615,7 +1615,7 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
       ...galleryLinks,
     ],
     visibleOrders: [
-      { orderId: "SYN-1001", linkRef: "l1" },
+      { orderId: "SYN-1001", linkRef: "l1", imageRefs: ["i1", "i2"] },
       { orderId: "SYN-1003", linkRef: "l3" },
     ],
     tables: [],
@@ -1694,7 +1694,11 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
     galleryLinks.map((l) => l.ref),
   );
   expect(preview.visibleOrders).toEqual([
-    { orderId: "SYN-1001", linkRef: "l1" },
+    {
+      orderId: "SYN-1001",
+      linkRef: "l1",
+      imageRefs: extra ? ["i1"] : ["i1", "i2"],
+    },
     { orderId: "SYN-1003", linkRef: "l3" },
   ]);
   expect({ ...preview, links: preview.links.slice(0, 3) }).toMatchObject({
