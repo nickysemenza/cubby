@@ -42,6 +42,9 @@ pub struct WEmailLink {
 pub struct WEmailImage {
     pub src: String,
     pub alt: String,
+    /// Local layout context, never an assertion that the pictured item was bought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_text: Option<String>,
     /// The source or alt text names a purchase, or the alt text carries an amount.
     pub cue: bool,
     /// Purchase tokens in the image source that must survive caller clipping.
@@ -962,6 +965,39 @@ fn is_tracking_pixel(image: &ElementRef) -> bool {
         || (width.is_some_and(|w| w <= 1) && height.is_some_and(|h| h <= 1))
 }
 
+/// Walk out of empty image-only layout cells. Never cross another image
+/// or spend unbounded work scanning a wrapping table for each thumbnail.
+fn image_row_text(image: ElementRef) -> Option<String> {
+    let parents = image.ancestors().filter_map(ElementRef::wrap);
+    if is_email_hidden(&image) || parents.clone().any(|element| is_email_hidden(&element)) {
+        return None;
+    }
+    for ancestor in parents.take(12) {
+        if !matches!(ancestor.value().name(), "tr" | "li") {
+            continue;
+        }
+        let mut bytes = 0;
+        for (index, node) in ancestor.descendants().enumerate() {
+            if index >= 256 {
+                return None;
+            }
+            match node.value() {
+                Node::Element(e) if e.name() == "img" && node.id() != image.id() => return None,
+                Node::Text(t) => bytes += t.len(),
+                _ => {}
+            }
+            if bytes > 4096 {
+                return None;
+            }
+        }
+        let text = clean(&visible_text_with_visibility(ancestor, is_email_hidden));
+        if !text.is_empty() {
+            return (text.len() <= 320).then_some(text);
+        }
+    }
+    None
+}
+
 fn microdata(document: &Html) -> Vec<String> {
     let Ok(property) = Selector::parse("[itemprop]") else {
         return Vec::new();
@@ -1122,6 +1158,7 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
 
     let mut unresolved_images = 0u32;
     let mut unresolved_image_sources = Vec::new();
+    let mut retained_images = 0;
     let images: Vec<WEmailImage> = select(&document, "img")
         .into_iter()
         .filter(|image| !is_tracking_pixel(image) && !has_noncontent_ancestor(image))
@@ -1140,7 +1177,14 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
             let url_cues = url_purchase_cues(&src);
             let cue =
                 cue_hits(&alt) > 0 || !url_cues.is_empty() || !purchase_cues(&alt).cues.is_empty();
+            retained_images += 1;
+            let row_text = if retained_images <= MAX_IMAGES {
+                image_row_text(image)
+            } else {
+                None
+            };
             Some(WEmailImage {
+                row_text,
                 src,
                 alt,
                 cue,
@@ -1194,6 +1238,23 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bounded_single_image_rows_supply_context() {
+        let html = format!(
+            r#"<ul>
+          <li><img src="https://img.test/1">Blue <span hidden>red</span> mug</li>
+          <li><img src="https://img.test/2">A<img src="https://img.test/3">B</li>
+          <li><img src="https://img.test/4">{}</li>
+          <li hidden><table><tr><td><img src="https://img.test/5">Secret</td></tr></table></li>
+        </ul>"#,
+            "x".repeat(321)
+        );
+        let read = compact_email_html(&html);
+        assert_eq!(read.images.len(), 5);
+        assert_eq!(read.images[0].row_text.as_deref(), Some("Blue mug"));
+        assert!(read.images[1..].iter().all(|i| i.row_text.is_none()));
+    }
 
     #[test]
     fn retains_responsive_hidden_image_evidence() {

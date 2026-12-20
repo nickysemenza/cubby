@@ -279,6 +279,39 @@ describe("mailReadContent compact evidence", () => {
     expect(read.structuredData.join("")).toContain("SYN-1001");
   });
 
+  it("pairs images with visible text in their own receipt row, even in nested layouts", () => {
+    const row = (item: string) =>
+      `<tr><td><table><tr><td><img src="https://img.example/${item}" alt="Product image"></td></tr></table></td>
+       <td><table><tr><td>SKU ${item}</td></tr><tr><td>Qty 2</td></tr></table></td></tr>`;
+    for (const items of [
+      ["blue", "green"],
+      ["green", "blue"],
+    ]) {
+      const result = mailReadContent(
+        mail(`<table>${items.map(row).join("")}</table>`),
+        {},
+      );
+      expect(result.images).toEqual(
+        items.map((item) => ({
+          src: `https://img.example/${item}`,
+          alt: "Product image",
+          rowText: `SKU ${item} Qty 2`,
+        })),
+      );
+    }
+  });
+
+  it("does not attach one line's context to a shared image", () => {
+    const img = '<img src="https://img.example/shared" alt="Product">';
+    const result = mailReadContent(
+      mail(`<ul><li>${img}Blue</li><li>${img}Red</li></ul>`),
+      {},
+    );
+    expect(result.images).toEqual([
+      { src: "https://img.example/shared", alt: "Product" },
+    ]);
+  });
+
   it("keeps line images when promotional tiles would exhaust the image budget", () => {
     const tiles = Array.from(
       { length: 25 },

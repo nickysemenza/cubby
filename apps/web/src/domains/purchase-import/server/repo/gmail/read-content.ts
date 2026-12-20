@@ -143,25 +143,39 @@ function imagePriority({ alt, cue }: { alt: string; cue: boolean }) {
  * exception flow.
  */
 function boundedImages(
-  images: readonly { src: string; alt: string; cue: boolean }[],
+  images: readonly {
+    src: string;
+    alt: string;
+    cue: boolean;
+    row_text?: string | null;
+  }[],
 ) {
-  const seen = new Set<string>();
+  // Repeated sources can be placeholders for several different lines.
+  const remaining = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { src } of images) {
+    if (remaining.has(src)) repeated.add(src);
+    remaining.add(src);
+  }
   const candidates = [...images]
     .sort((a, b) => imagePriority(b) - imagePriority(a))
     .filter(({ src, alt }) => {
       if (
         DECORATIVE_IMAGE.test(alt) ||
         TRACKING_IMAGE_SRC.test(src) ||
-        seen.has(src)
+        !remaining.delete(src)
       )
         return false;
-      seen.add(src);
       return !(
         alt.trim() === "" &&
         encoder.encode(src).length > MAIL_READ_LINK_HREF_MAX_BYTES
       );
     })
-    .map(({ src, alt }) => ({ src, alt }));
+    .map(({ src, alt, row_text }) => ({
+      src,
+      alt,
+      ...(row_text && !repeated.has(src) ? { rowText: row_text } : {}),
+    }));
   const { kept, omitted } = withinBytes(candidates, MAIL_READ_IMAGES_MAX_BYTES);
   return { images: kept, imagesOmitted: omitted };
 }

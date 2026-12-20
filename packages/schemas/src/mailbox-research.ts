@@ -621,7 +621,16 @@ const mailReadContent = z.object({
   /** Links left out to keep the read under MAIL_READ_RESPONSE_MAX_BYTES. */
   linksOmitted: z.number().int().min(0).default(0),
   /** Content images (purchase-cue images first) with their exact `src`. */
-  images: z.array(z.object({ src: z.string(), alt: z.string() })).default([]),
+  images: z
+    .array(
+      z.object({
+        src: z.string(),
+        alt: z.string(),
+        /** Visible text from a single-image row. Check against the order before using the image. */
+        rowText: z.string().max(320).optional(),
+      }),
+    )
+    .default([]),
   imagesOmitted: z.number().int().min(0).default(0),
   /** Whole JSON-LD or microdata blocks the HTML declares. */
   structuredData: z.array(z.string()).default([]),
