@@ -2270,7 +2270,11 @@ test("repair keeps linked gallery labels past the preview without staging the wh
         (ref) => images.find((image) => image.ref === ref)?.alt,
       );
       expect(paired?.sort()).toEqual(
-        row.orderId === "71001" ? ["Saucer", item.alt] : [item.alt],
+        row.orderId === "71001"
+          ? ["Saucer", item.alt]
+          : ["71002", "71003"].includes(row.orderId)
+            ? ["Refill", item.alt]
+            : [item.alt],
       );
     }
     expect(images.find((image) => image.alt === names[0])?.width).toBe(120);

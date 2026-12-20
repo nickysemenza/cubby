@@ -1919,44 +1919,50 @@ function pairVisibleOrderLinks(
     candidates.push({ orderId, cleanHref });
   }
 
-  const photos = new Map<string, string[]>();
-  if (rawImages) {
-    for (const row of bundle.orderRows ?? []) {
-      if (row.conflictingDetail || !row.imageSrcs?.length) continue;
-      const refs = row.imageSrcs.flatMap((src) => {
-        const index = rawImages.indexOf(src);
-        return index >= 0 && bareUrl(src) ? [`i${index + 1}`] : [];
-      });
-      if (refs.length) photos.set(orderKey(row.orderId), refs);
-    }
-  }
-
   const refByHref = new Map<string, string>();
   for (const l of links) refByHref.set(l.href, l.ref);
-  const seenOrders = new Set<string>();
-  const visibleOrders: {
-    orderId: string;
-    linkRef: string;
-    imageRefs?: string[];
-  }[] = [];
+  const byId = new Map<
+    string,
+    {
+      orderId: string;
+      linkRef: string;
+      imageRefs?: string[];
+    }
+  >();
   for (const { orderId, cleanHref } of candidates) {
-    if (visibleOrders.length >= 60) break;
+    if (byId.size >= 60) break;
     if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
     const normKey = orderKey(orderId);
-    if (orderId.length > 64 || seenOrders.has(normKey)) continue;
+    if (orderId.length > 64 || byId.has(normKey)) continue;
     // A printed row may corroborate a visible reference, never create
     // one outside this read's section, visibility or interaction checks.
     const ref = refByHref.get(cleanHref);
     if (!ref) continue;
-    seenOrders.add(normKey);
-    const imageRefs = photos.get(normKey);
-    visibleOrders.push({
-      orderId,
-      linkRef: ref,
-      ...(imageRefs ? { imageRefs } : {}),
-    });
+    byId.set(normKey, { orderId, linkRef: ref });
   }
-  return visibleOrders;
+  if (rawImages) {
+    // Do not turn a shared reference into a unique one by filtering a card.
+    const rows = bundle.orderRows ?? [];
+    const omitted = new Set(
+      rows.flatMap((row) =>
+        row.conflictingDetail || !byId.has(orderKey(row.orderId))
+          ? (row.imageSrcs ?? [])
+          : [],
+      ),
+    );
+    for (const row of rows) {
+      const card = byId.get(orderKey(row.orderId));
+      if (!card || !row.imageSrcs?.length) continue;
+      const refs = row.imageSrcs.flatMap((src) => {
+        const index = rawImages.indexOf(src);
+        return index >= 0 && !omitted.has(src) && bareUrl(src)
+          ? [`i${index + 1}`]
+          : [];
+      });
+      if (refs.length) card.imageRefs = refs;
+    }
+  }
+  return [...byId.values()];
 }
 
 function observationImages(bundle: PageBundle) {

@@ -650,6 +650,11 @@ function summarizeObservationForModel(
     });
     // Keep photo pointers local to this preview without mutating the saved page.
     const shown = new Set(result.images.map((image) => image.ref));
+    const included = new Set(visibleOrders);
+    for (const row of obs.visibleOrders ?? []) {
+      if (!included.has(row))
+        for (const ref of row.imageRefs ?? []) shown.delete(ref);
+    }
     if (
       !visibleOrders.some((row) =>
         row.imageRefs?.some((ref) => !shown.has(ref)),

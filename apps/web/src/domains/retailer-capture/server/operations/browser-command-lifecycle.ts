@@ -181,34 +181,26 @@ export function scopeObservationLinks(
     );
     owner.set(href, owner.has(href) && owner.get(href) !== key ? null : key);
   }
-  // Card layout is context only. A duplicate image reference or a competing
-  // card (including one outside the allowed scope) makes that hint ambiguous.
-  const photos = new Map<string, string | null>();
-  for (const { ref } of observation.images)
-    photos.set(ref, photos.has(ref) ? null : "");
-  for (const row of observation.visibleOrders ?? []) {
+  // A photo can be displayed on several valid cards. If one disappears
+  // from scope, drop the hint everywhere rather than imply a unique match.
+  const photos = new Map<string, boolean>();
+  for (const { ref } of observation.images) photos.set(ref, !photos.has(ref));
+  const cards = observation.visibleOrders?.filter((row) => {
     const key = browserOrderKey(row.orderId);
-    for (const ref of row.imageRefs ?? []) {
-      const prior = photos.get(ref);
-      photos.set(ref, key && (prior === "" || prior === key) ? key : null);
-    }
-  }
-  const sanitizedVisibleOrders = observation.visibleOrders
-    ?.filter((row) => {
-      const key = browserOrderKey(row.orderId);
-      const href = allowed.get(row.linkRef);
-      return (
-        href !== undefined &&
-        destination.get(key) === href &&
-        owner.get(href) === key
-      );
-    })
-    .map(({ imageRefs, ...row }) => {
-      const refs = [...new Set(imageRefs)].filter(
-        (ref) => photos.get(ref) === browserOrderKey(row.orderId),
-      );
-      return refs.length ? { ...row, imageRefs: refs } : row;
-    });
+    const href = allowed.get(row.linkRef);
+    if (
+      href !== undefined &&
+      destination.get(key) === href &&
+      owner.get(href) === key
+    )
+      return true;
+    for (const ref of row.imageRefs ?? []) photos.set(ref, false);
+    return false;
+  });
+  const sanitizedVisibleOrders = cards?.map(({ imageRefs, ...row }) => {
+    const refs = [...new Set(imageRefs)].filter((ref) => photos.get(ref));
+    return refs.length ? { ...row, imageRefs: refs } : row;
+  });
   return {
     ...observation,
     links: sanitizedLinks,

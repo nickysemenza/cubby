@@ -414,8 +414,9 @@ without displaying its photo. Capture the product page separately in that case.
 
 In Run detail and the corpus viewer, open **Photos by order** to see the
 labels and references Capture grouped with each order on the page. A card
-can contain several photos. Capture leaves a photo unassigned if it appears
-under different orders. Pi can use `visibleOrders[].imageRefs` to read the
+can contain several photos. When several cards show one photo, Capture repeats
+its reference on each card. If a card is out of scope, Capture omits the
+shared reference from the remaining cards. Pi can use `visibleOrders[].imageRefs` to read the
 layout. Linking a Product still requires separate evidence.
 
 For offline testing with loaded resources, run

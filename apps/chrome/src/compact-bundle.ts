@@ -3403,7 +3403,7 @@ export function compactPageBundle(limits: {
   };
 
   // Preserve rendered grouping without making a photo proof of an order.
-  // A repeated source must have the same unique owner everywhere it appears.
+  // Each occurrence needs a unique row. Several rows can show the same photo.
   const attachOrderRowImages = (
     rows: BundleOrderRow[],
     photos: readonly { image: HTMLImageElement }[],
@@ -3437,18 +3437,18 @@ export function compactPageBundle(limits: {
       }
       return undefined;
     };
-    const owners = new Map<string, BundleOrderRow | undefined>();
+    const cards = new Map<string, Set<BundleOrderRow> | null>();
     for (const { image } of photos) {
       const url = safeUrl(image.currentSrc || image.src, true);
       if (!url || !urls.includes(url)) continue;
-      const owner = ownerOf(image);
-      owners.set(
-        url,
-        owners.has(url) && owners.get(url) !== owner ? undefined : owner,
-      );
+      const row = ownerOf(image);
+      const group = cards.get(url);
+      if (!row) cards.set(url, null);
+      else if (group === undefined) cards.set(url, new Set([row]));
+      else group?.add(row);
     }
-    for (const [url, row] of owners) {
-      if (row) (row.imageSrcs ??= []).push(url);
+    for (const [url, group] of cards) {
+      for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
     }
   };
 
