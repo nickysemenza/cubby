@@ -678,7 +678,7 @@ describe("entity graph repository", () => {
     ).toBe("Graph label tomato");
   });
 
-  it("labels a gardenEntry root as '<Kind> · <date> · <location>'", async () => {
+  it("labels a gardenEntry root as '<Kind> · <day> · <location>'", async () => {
     const bed = await createLocation(
       ctx.db,
       makeLocationInput({ name: "Graph label garden entry bed" }),
@@ -716,9 +716,9 @@ describe("entity graph repository", () => {
     });
     expect(
       graph.nodes.find((node) => node.entityId === observation.id)?.label,
-    ).toBe("Note · 2026-10-06 · Graph label garden entry bed");
+    ).toBe("Note · Oct 6, 2026 · Graph label garden entry bed");
     expect(
       graph.nodes.find((node) => node.entityId === harvest.id)?.label,
-    ).toBe("Harvest · 2026-10-07 · Graph label garden entry bed");
+    ).toBe("Harvest · Oct 7, 2026 · Graph label garden entry bed");
   });
 });

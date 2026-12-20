@@ -26,7 +26,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
-import { capitalize, sortBy, uniq } from "es-toolkit";
+import { sortBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -172,14 +172,17 @@ export const financialTransactionScaffold = listScaffold(
       descriptorProcessor: descriptorProcessorSql,
     },
     read: {
-      title: sql`COALESCE(
-        NULLIF(${trimTextSql(outer(financialTransaction.merchant))}, ''),
-        NULLIF(${trimTextSql(outer(financialTransaction.rawDescription))}, ''),
-        upper(left(${outer(financialTransaction.kind)}::text, 1)) || replace(substr(${outer(financialTransaction.kind)}::text, 2), '_', ' ')
-      )`,
       search: financialTransactionSearch,
       // Keys outside the read schema are helper columns the bindings read.
       columns: {
+        // `merchant`/`rawDescription` are both nullable statement fields;
+        // `kind` is the last resort so an imported row with neither still
+        // gets a non-blank identity.
+        displayName: sql<string>`COALESCE(
+          NULLIF(${trimTextSql(outer(financialTransaction.merchant))}, ''),
+          NULLIF(${trimTextSql(outer(financialTransaction.rawDescription))}, ''),
+          upper(left(${outer(financialTransaction.kind)}::text, 1)) || replace(substr(${outer(financialTransaction.kind)}::text, 2), '_', ' ')
+        )`,
         spendingCategoryName: sql<
           string | null
         >`(SELECT name FROM "SpendingCategory" WHERE id = "FinancialTransaction"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
@@ -273,15 +276,6 @@ export const financialTransactionScaffold = listScaffold(
           );
         });
         return [
-          bind(transactionFields.pick({ displayName: true }), (row) => ({
-            // `merchant`/`rawDescription` are both nullable statement fields;
-            // `kind` is the last resort so an imported row with neither still
-            // gets a non-blank identity.
-            displayName:
-              row.merchant?.trim() ||
-              row.rawDescription?.trim() ||
-              capitalize(row.kind.replaceAll("_", " ")),
-          })),
           bind(
             transactionFields.pick({
               coverage: true,

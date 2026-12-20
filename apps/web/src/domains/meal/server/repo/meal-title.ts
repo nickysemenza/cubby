@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/meal-classification";
 import { type AnyColumn, sql, type SQL } from "drizzle-orm";
 
+import { calendarDaySql } from "~/server/db/computed/calendar-day";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { outer, related } from "~/server/db/helpers/related";
 import { meal, mealRecipe, recipe } from "~/server/db/schema";
@@ -36,6 +37,6 @@ export const mealTitleSql = (
     NULLIF(${trimTextSql(outer(source.name))}, ''),
     (${recipeNames}),
     CASE ${outer(source.mealType)}::text ${slotLabels} END,
-    ${outer(source.date)}::text
+    ${calendarDaySql(outer(source.date))}
   )`;
 };

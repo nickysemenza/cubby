@@ -1,17 +1,32 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseEntityRef, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { eq } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertShipmentWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { shipmentItem } from "~/server/db/schema";
+import { product, shipmentItem } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 
 import { lookupEntityLabels, resolveLiveShortcode } from "./shortcode-resolver";
 
-type TitledEntity = "meal" | "purchase" | "plant" | "planting" | "shipment";
+type TitledEntity =
+  | "meal"
+  | "purchase"
+  | "plant"
+  | "planting"
+  | "gardenEntry"
+  | "financialTransaction"
+  | "shipment"
+  | "deviceInstall"
+  | "email"
+  | "inventory"
+  | "wishlistItem"
+  | "imageJob";
 
 // A record's own `displayName` and the label every link to it shows are written
 // separately (TypeScript and SQL), so they can drift apart.
@@ -32,9 +47,19 @@ describe("entity titles", () => {
     const labels = await lookupEntityLabels(ctx.db, [
       parseEntityRef(entity, id),
     ]);
+    const item = result.item;
+    const envelopedDisplayName =
+      "fields" in item &&
+      item.fields &&
+      typeof item.fields === "object" &&
+      "displayName" in item.fields
+        ? fieldValueOf(
+            item.fields.displayName as Parameters<typeof fieldValueOf>[0],
+          )
+        : null;
     return {
       displayName:
-        "displayName" in result.item ? result.item.displayName : null,
+        "displayName" in item ? item.displayName : envelopedDisplayName,
       label: [...labels.values()][0],
     };
   };
@@ -74,7 +99,7 @@ describe("entity titles", () => {
     ).toEqual(both("Lunch"));
     expect(
       await titles("meal", await make({ name: null, mealType: null })),
-    ).toEqual(both(date));
+    ).toEqual(both("Jan 2, 2026"));
   });
 
   it("names purchases by vendor and label, date or order", async () => {
@@ -181,6 +206,226 @@ describe("entity titles", () => {
     const named = await make("SHIP-TTAC", { purchaseId, name: "Lighting" });
     expect(await titles("shipment", named)).toEqual(
       both("Test Store · Lighting"),
+    );
+  });
+
+  it("names financial transactions by merchant, raw description, then kind", async () => {
+    const account = await createEntity(context(), "financialAccount", {
+      name: "Test Checking",
+    });
+    const accountId = parseShortcodeFor("financialAccount", account.id);
+    const make = (
+      overrides: Parameters<typeof createEntity<"financialTransaction">>[2],
+    ) =>
+      createEntity(context(), "financialTransaction", {
+        accountId,
+        ...overrides,
+      });
+
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: "Test Market",
+            rawDescription: "POS TEST MARKET",
+            kind: "purchase",
+          })
+        ).id,
+      ),
+    ).toEqual(both("Test Market"));
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: "   ",
+            rawDescription: "  POS TEST MARKET  ",
+            kind: "purchase",
+          })
+        ).id,
+      ),
+    ).toEqual(both("POS TEST MARKET"));
+    expect(
+      await titles(
+        "financialTransaction",
+        (
+          await make({
+            merchant: null,
+            rawDescription: null,
+            kind: "credit_card_payment",
+          })
+        ).id,
+      ),
+    ).toEqual(both("Credit card payment"));
+  });
+
+  it("names garden entries by kind, date, and location", async () => {
+    const bed = await createEntity(context(), "location", {
+      name: "North Bed",
+    });
+    const locationId = parseShortcodeFor("location", bed.id);
+    const make = (
+      overrides: Parameters<typeof createEntity<"gardenEntry">>[2],
+    ) =>
+      createEntity(context(), "gardenEntry", {
+        locationId,
+        observedOn: "2026-01-02",
+        ...overrides,
+      });
+
+    expect(
+      await titles("gardenEntry", (await make({ kind: "note" })).id),
+    ).toEqual(both("Note · Jan 2, 2026 · North Bed"));
+    expect(
+      await titles("gardenEntry", (await make({ kind: "harvest" })).id),
+    ).toEqual(both("Harvest · Jan 2, 2026 · North Bed"));
+  });
+
+  it("names device installs by bundle label, version, then shortcode", async () => {
+    const device = await createEntity(context(), "device", {
+      name: "Test Phone",
+    });
+    const deviceId = parseShortcodeFor("device", device.id);
+    const make = (
+      installationId: string,
+      overrides: Parameters<typeof createEntity<"deviceInstall">>[2],
+    ) =>
+      createEntity(context(), "deviceInstall", {
+        deviceId,
+        installationId,
+        ...overrides,
+      });
+
+    expect(
+      await titles(
+        "deviceInstall",
+        (await make("inst-release", { bundle: "release", appVersion: "1.2.3" }))
+          .id,
+      ),
+    ).toEqual(both("App 1.2.3"));
+    expect(
+      await titles(
+        "deviceInstall",
+        (await make("inst-dev-empty", { bundle: "dev", appVersion: "" })).id,
+      ),
+    ).toEqual(both("Dev"));
+    expect(
+      await titles(
+        "deviceInstall",
+        (await make("inst-version", { bundle: null, appVersion: "2.0.0" })).id,
+      ),
+    ).toEqual(both("App 2.0.0"));
+    const bare = await make("inst-bare", { bundle: null, appVersion: "" });
+    expect(await titles("deviceInstall", bare.id)).toEqual(both(bare.id));
+  });
+
+  it("names emails by trimmed subject, trimmed sender, then shortcode", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Test Owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const make = (
+      messageId: string,
+      overrides: { subject?: string | null; sender?: string | null },
+    ) =>
+      insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic-title-mailbox",
+        messageId,
+        checksum: `checksum-${messageId}`,
+        status: "completed",
+        ...overrides,
+      });
+
+    expect(
+      await titles(
+        "email",
+        (await make("m1", { subject: "  Order update  ", sender: "a@b.test" }))
+          .shortcode,
+      ),
+    ).toEqual(both("Order update"));
+    expect(
+      await titles(
+        "email",
+        (await make("m2", { subject: "   ", sender: "  shop@example.test  " }))
+          .shortcode,
+      ),
+    ).toEqual(both("shop@example.test"));
+    const bare = await make("m3", { subject: "", sender: "  " });
+    expect(await titles("email", bare.shortcode)).toEqual(both(bare.shortcode));
+  });
+
+  it("names inventory entries by product and non-empty location", async () => {
+    const item = await createEntity(context(), "product", {
+      name: "Test Wrench",
+    });
+    const place = await createEntity(context(), "location", {
+      name: "Test Shelf",
+    });
+    const entry = await createEntity(context(), "inventory", {
+      productId: parseShortcodeFor("product", item.id),
+      locationId: parseShortcodeFor("location", place.id),
+      amount: { value: 1, unit: "each" },
+    });
+    expect(await titles("inventory", entry.id)).toEqual(
+      both("Test Wrench · Test Shelf"),
+    );
+  });
+
+  it("names wishlist items by live product name, then shortcode", async () => {
+    const item = await createEntity(context(), "product", {
+      name: "Test Kettle",
+    });
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Test Shopper",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const wishlist = await createEntity(context(), "wishlistItem", {
+      productId: parseShortcodeFor("product", item.id),
+      ledgerPartyId: parseShortcodeFor("ledgerParty", party.shortcode),
+    });
+    expect(await titles("wishlistItem", wishlist.id)).toEqual(
+      both("Test Kettle"),
+    );
+
+    const productId = await resolveLiveShortcode(ctx.db, item.id, "product");
+    if (!productId) throw new Error("unresolved");
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, productId));
+    const wishlistId = await resolveLiveShortcode(
+      ctx.db,
+      wishlist.id,
+      "wishlistItem",
+    );
+    if (!wishlistId) throw new Error("unresolved");
+    const labels = await lookupEntityLabels(ctx.db, [
+      parseEntityRef("wishlistItem", wishlistId),
+    ]);
+    expect([...labels.values()][0]).toBe(wishlist.id);
+  });
+
+  it("names image jobs by kind label and image filename", async () => {
+    const photo = await insertWithShortcode(ctx.db, "image", {
+      key: "tests/entity-titles/sample.jpg",
+      filename: "sample.jpg",
+      contentType: "image/jpeg",
+      size: 123,
+    });
+    const job = await insertWithShortcode(ctx.db, "imageJob", {
+      lane: "cloud",
+      imageId: photo.id,
+      kind: "describe_image",
+      state: "pending",
+      sourceContentHash: "entity-titles-hash",
+      processorRevision: 1,
+    });
+    expect(await titles("imageJob", job.shortcode)).toEqual(
+      both("Image description · sample.jpg"),
     );
   });
 });

@@ -285,17 +285,13 @@ const imageJobRead = {
             leaseExpiresAt: null,
           },
       ),
-      images.fields(
-        rawImageJobOut.pick({ imageId: true, displayName: true }),
-        (row, loaded) => {
-          const image = loaded.get(row.imageId);
-          if (!image) throw new Error("Image job's Image reference is missing");
-          return {
-            imageId: image.id,
-            displayName: `${ACTIVITY_KIND_LABEL[imageProcessingJobKind.parse(row.kind)]} · ${image.name ?? image.id}`,
-          };
-        },
-      ),
+      images.fields(rawImageJobOut.pick({ imageId: true }), (row, loaded) => {
+        const image = loaded.get(row.imageId);
+        if (!image) throw new Error("Image job's Image reference is missing");
+        return {
+          imageId: image.id,
+        };
+      }),
       bind(rawImageJobOut.pick({ durationMs: true }), (row) => ({
         durationMs:
           row.completedAt && row.dispatchedAt
@@ -333,13 +329,15 @@ const imageJobScaffold = listScaffold("imageJob", imageProcessingJob, {
   derived: { state: listReadValue(() => imageJobDisplayStateSql()) },
   read: {
     ...imageJobRead,
-    title: sql`COALESCE(${JSON.stringify(ACTIVITY_KIND_LABEL)}::jsonb ->> ${outer(imageProcessingJob.kind)}, ${outer(imageProcessingJob.kind)}) || ' · ' || COALESCE((${related(
-      image,
-      (i) => eq(i.id, outer(imageProcessingJob.imageId)),
-      { includeDeleted: true },
-    ).value<string>(
-      (i) => sql`COALESCE(${i.filename}, ${i.shortcode})`,
-    )}), '')`,
+    columns: {
+      displayName: sql<string>`COALESCE(${JSON.stringify(ACTIVITY_KIND_LABEL)}::jsonb ->> ${outer(imageProcessingJob.kind)}, ${outer(imageProcessingJob.kind)}) || ' · ' || COALESCE((${related(
+        image,
+        (i) => eq(i.id, outer(imageProcessingJob.imageId)),
+        { includeDeleted: true },
+      ).value<string>(
+        (i) => sql`COALESCE(${i.filename}, ${i.shortcode})`,
+      )}), '')`,
+    },
   },
 });
 

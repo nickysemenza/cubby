@@ -227,9 +227,9 @@ import {
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
-import { purchaseLabel } from "~/lib/purchase-label";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { calendarDaySql } from "~/server/db/computed/calendar-day";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import {
@@ -394,12 +394,12 @@ const purchaseOrderIdText = sql`NULLIF(${trimTextSql(outer(purchase.orderId))}, 
 const purchaseDisplayLabelText = sql`NULLIF(${trimTextSql(outer(purchase.displayLabel))}, '')`;
 
 /** `purchaseLabel` for labels composed in the database. */
-const purchaseTitleSql = sql`(SELECT CASE
+const purchaseTitleSql = sql<string>`(SELECT CASE
   WHEN t."label" IS NOT NULL THEN
     CASE WHEN t."vendor" IS NOT NULL AND NOT starts_with(lower(t."label"), lower(t."vendor"))
       THEN t."vendor" || ' · ' || t."label" ELSE t."label" END
   WHEN t."vendor" IS NOT NULL THEN
-    t."vendor" || COALESCE(' · ' || COALESCE(to_char(t."date", 'FMMon FMDD, YYYY'), t."orderId"), '')
+    t."vendor" || COALESCE(' · ' || COALESCE(${calendarDaySql(sql`t."date"`)}, t."orderId"), '')
   ELSE COALESCE(t."orderId", 'Purchase')
 END FROM (SELECT
   NULLIF(${trimTextSql(sql`(${purchaseVendorName})`)}, '') AS "vendor",
@@ -1351,7 +1351,6 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     },
   },
   read: {
-    title: purchaseTitleSql,
     search: purchaseSearch,
     graphMetadata: (column) => ({
       date: sql`${column(purchase.date.name)}::text`,
@@ -1373,6 +1372,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     },
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
+      displayName: purchaseTitleSql,
       // Keep the physical vendorId column so assignment-fact reads skip a
       // redundant re-query of "Purchase"; `derived.vendorId` still owns sort.
       vendorId: purchase.vendorId,
@@ -1424,21 +1424,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         return row;
       };
       return [
-        bind(
-          rawPurchaseOut.pick({ vendorName: true, displayName: true }),
-          (row) => {
-            const vendorName = helperText.parse(row.liveVendorName ?? null);
-            return {
-              vendorName,
-              displayName: purchaseLabel({
-                orderId: row.orderId,
-                displayLabel: row.displayLabel,
-                vendorName,
-                date: row.date,
-              }),
-            };
-          },
-        ),
+        bind(rawPurchaseOut.pick({ vendorName: true }), (row) => ({
+          vendorName: helperText.parse(row.liveVendorName ?? null),
+        })),
         bind(rawPurchaseOut.pick({ spendingCategoryId: true }), (row) => ({
           spendingCategoryId: row.spendingCategoryShortcode
             ? parseShortcodeFor(

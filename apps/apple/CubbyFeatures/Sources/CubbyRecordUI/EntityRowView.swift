@@ -142,7 +142,8 @@ package struct EntityRowView: View {
             descriptor: descriptor, row: row, excluding: lineExcluded)
         // Line 2 never repeats the title (an Expense named after its Product).
         func addsToTitle(_ fact: EntityRowPresentation.Fact) -> Bool {
-            fact.id != descriptor.titleField && EntityRowPresentation.isVisibleListFactValue(fact.value)
+            fact.flag != false && fact.id != descriptor.titleField
+                && EntityRowPresentation.isVisibleListFactValue(fact.value)
                 && fact.value.caseInsensitiveCompare(row.title) != .orderedSame
         }
         // A two-line row with a declared state reads its subtitle fields together (Why · Outcome).

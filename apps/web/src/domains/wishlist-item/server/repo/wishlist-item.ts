@@ -7,7 +7,6 @@ import {
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 
 import {
   wishlistItemRepositoryReadSchema,
@@ -16,6 +15,7 @@ import {
 import type { Database } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import {
   expense,
@@ -40,16 +40,18 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-const wishlistProductAlias = alias(product, "p");
-const wishlistItemTitleSql = sql`COALESCE(
-  (SELECT p."name" FROM "Product" p WHERE p."id" = ${wishlistItem.productId} AND ${notDeleted(wishlistProductAlias)}),
-  ${wishlistItem.shortcode}
+const wishlistProduct = related(product, (p) =>
+  eq(p.id, outer(wishlistItem.productId)),
+);
+const wishlistItemTitleSql = sql<string>`COALESCE(
+  ${wishlistProduct.value<string>((p) => p.name)},
+  ${outer(wishlistItem.shortcode)}
 )`;
 
 export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
   readSchema: wishlistItemRepositoryReadSchema,
   read: {
-    title: wishlistItemTitleSql,
+    columns: { displayName: wishlistItemTitleSql },
     bindings: (bind) => {
       const details = bind.batch(async ({ db, rows }) => {
         const client = unwrapDb(db);
@@ -129,7 +131,6 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
       return [
         details.fields(
           rawWishlistItemOut.pick({
-            displayName: true,
             productName: true,
             ledgerPartyName: true,
             brandName: true,
@@ -143,7 +144,6 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
               latestPurchaseByProduct.get(row.productId) ?? null;
             const productName = prod?.name ?? null;
             return {
-              displayName: productName ?? row.shortcode,
               productName,
               ledgerPartyName: byParty.get(row.ledgerPartyId) ?? null,
               brandName: prod?.brandName ?? null,

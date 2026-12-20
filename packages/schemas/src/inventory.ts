@@ -72,21 +72,6 @@ export const inventoryPlacement = cycleSafeInventoryPlacement;
 
 export { inventoryFiltersSchema } from "@cubby/schemas/entities/inventory";
 
-/**
- * `"<product name> · <location name>"`, or just the product name when the
- * entry carries no location. Inventory has no name column of its own, so this
- * is the canonical non-null title wherever a row's product/location join is
- * loaded (list and detail reads); the bare entity output has neither join and
- * is not given a display name.
- */
-export const inventoryDisplayName = ({
-  productName,
-  locationName,
-}: {
-  productName: string;
-  locationName?: string | null;
-}): string => (locationName ? `${productName} · ${locationName}` : productName);
-
 const inventoryDetailProductOut =
   inventoryWithLocationAndProductOut.shape.product;
 z.globalRegistry.add(inventoryDetailProductOut, {

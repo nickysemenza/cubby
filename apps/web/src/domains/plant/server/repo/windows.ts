@@ -60,9 +60,9 @@ const cropLabelsJson = JSON.stringify(
 );
 
 /** `plantDisplayName` for labels composed in the database. */
-export const plantTitleSql = (name: SQL, gardenGuideKey: SQL): SQL => {
+export const plantTitleSql = (name: SQL, gardenGuideKey: SQL): SQL<string> => {
   const label = sql`(${cropLabelsJson}::jsonb ->> ${gardenGuideKey})`;
-  return sql`${name} || CASE WHEN lower(${label}) <> lower(${name}) THEN ' · ' || ${label} ELSE '' END`;
+  return sql<string>`${name} || CASE WHEN lower(${label}) <> lower(${name}) THEN ' · ' || ${label} ELSE '' END`;
 };
 
 /** The planting's Plant display name — the canonical planting identity, shared
