@@ -19,9 +19,9 @@
   "devDependencies": {
     "@cubby/recipebridge": "workspace:*",
     "@cubby/schemas": "workspace:*",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.66.0",
     "@types/node": "^26.6.5",
-    "@types/ws": "8.5.10",
+    "@types/ws": "8.18.2",
     "esbuild": "^0.28.2",
     "ws": "8.23.1"
   }

@@ -16,7 +16,7 @@ import {
 
 type ToolPart = Extract<AgentConversationPart, { type: "tool" }>;
 
-export type ToolTimelineBucket = "read_script" | "browser" | "write" | "error";
+type ToolTimelineBucket = "read_script" | "browser" | "write" | "error";
 
 export interface ToolTimelineSpan {
   toolCallId: string;
@@ -38,14 +38,14 @@ export interface ToolTimelineSpan {
   failed: boolean;
 }
 
-export interface ToolTimelineTick {
+interface ToolTimelineTick {
   offsetMs: number;
   label: string;
   /** Intermediate quarter ticks hide on narrow containers to prevent collisions. */
   minor: boolean;
 }
 
-export interface ToolTimelineModel {
+interface ToolTimelineModel {
   originMs: number;
   endMs: number;
   totalSpanMs: number;

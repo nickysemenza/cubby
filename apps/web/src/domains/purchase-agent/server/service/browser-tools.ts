@@ -449,6 +449,9 @@ function registerPage(
 }
 
 const PAGE_PREVIEW_BYTES = 8000;
+const pageOutputLimits = {
+  maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
+};
 function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
@@ -545,7 +548,27 @@ function summarizeObservationForModel(
   // navigation evidence already selected for the compact read.
   const withImages = <T extends typeof preview>(value: T) => {
     const detailed = { ...value, images: full.images };
-    return bytes(detailed) <= PAGE_PREVIEW_BYTES ? detailed : value;
+    if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
+    const staged = {
+      ...value,
+      images: full.images.filter((image) => image.stagedMediaKey),
+    };
+    if (bytes(staged) <= PAGE_PREVIEW_BYTES) return staged;
+    // Keep the selected links and staged labels together. Shorten only
+    // the prose excerpt, leaving the saved observation intact.
+    if (
+      staged.images.length &&
+      "text" in value &&
+      typeof value.text === "string"
+    ) {
+      const prose = Array.from(value.text);
+      while (prose.length) {
+        prose.length = Math.floor(prose.length / 2);
+        const shorter = { ...staged, text: prose.join("") };
+        if (bytes(shorter) <= PAGE_PREVIEW_BYTES) return shorter;
+      }
+    }
+    return value;
   };
   for (const candidate of [listing, preview]) {
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
@@ -1438,9 +1461,7 @@ export function browserRepairExtension(input: {
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
-        outputLimits: {
-          maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
-        },
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = readInput.parse(rawArgs);
@@ -1569,6 +1590,7 @@ export function browserRepairExtension(input: {
         description:
           "Follow one locally verified safe link (`linkRef`) discovered on an earlier observed page (`pageRef`) — such as a 'View Receipt' link or an item's product detail link.",
         parameters: followSchema,
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = z
@@ -1611,6 +1633,7 @@ export function browserRepairExtension(input: {
         description:
           "Re-read an already visited page (`pageRef`), for example after the member completes sign-in or CAPTCHA via ask_member, or after an SPA needed more time to render.",
         parameters: rereadSchema,
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = z

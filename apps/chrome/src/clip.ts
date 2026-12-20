@@ -12,6 +12,7 @@
  * sent when the page shows another.
  */
 import {
+  BROWSER_COMMAND_MAX_IMAGES,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
   isErrorPageTitle,
 } from "@cubby/schemas/values/browser-capture";
@@ -203,6 +204,7 @@ export async function readBundle(
             ...((modeOrLight === "investigation" ||
               modeOrLight === "diagnostics") && {
               text: BROWSER_COMMAND_MAX_TEXT_CHARS,
+              imageLimit: BROWSER_COMMAND_MAX_IMAGES,
             }),
             ...(orderLinkDomain && { orderLinkDomain }),
             ...(sharedHistory && { sharedHistory }),

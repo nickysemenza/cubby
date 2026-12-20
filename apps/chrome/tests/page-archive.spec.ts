@@ -1,5 +1,56 @@
 import { expect, test } from "@playwright/test";
-import { connect, launch } from "./harness.ts";
+import { connect, launch, type Harness } from "./harness.ts";
+
+type NativeReply = {
+  ok: boolean;
+  error?: string;
+  data: {
+    snapshot: { html: string };
+    archive: {
+      id: string;
+      size: number;
+      images: { total: number; loaded: number; placeholders: number };
+    };
+    chunk: string;
+    next: number;
+  };
+};
+
+const PIXEL_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>';
+
+function nativeCommand(
+  harness: Harness,
+  command: string,
+  payload: Record<string, unknown>,
+) {
+  return harness.worker.evaluate(
+    ({ command, payload }) =>
+      (
+        globalThis as unknown as {
+          nativeCommand: (c: string, p: unknown) => Promise<NativeReply>;
+        }
+      ).nativeCommand(command, payload),
+    { command, payload },
+  );
+}
+
+async function readArchiveMhtml(harness: Harness, id: string, size: number) {
+  let offset = 0;
+  const chunks: Buffer[] = [];
+  while (offset < size) {
+    const part = await nativeCommand(harness, "archiveChunk", { id, offset });
+    expect(part, part.error).toMatchObject({ ok: true });
+    const { data } = part;
+    const bytes = Buffer.from(data.chunk, "base64");
+    expect(bytes.length).toBeGreaterThan(0);
+    expect(data.next).toBe(offset + bytes.length);
+    chunks.push(bytes);
+    offset = data.next;
+  }
+  expect(offset).toBe(size);
+  return Buffer.concat(chunks).toString("latin1").replaceAll("=\r\n", "");
+}
 
 test("native archive keeps client-rendered rows, images and CSS offline", async () => {
   const harness = await launch("consented", { nativeProbe: true });
@@ -48,34 +99,9 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
       route.fulfill({ contentType: "text/css", body: "table{color:red}" }),
     );
     await harness.context.route("https://shop.example/pixel.svg", (route) =>
-      route.fulfill({
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
-      }),
+      route.fulfill({ contentType: "image/svg+xml", body: PIXEL_SVG }),
     );
     await connect(harness);
-    const command = (command: string, payload: Record<string, unknown>) =>
-      harness.worker.evaluate(
-        ({ command, payload }) =>
-          (
-            globalThis as unknown as {
-              nativeCommand: (
-                c: string,
-                p: unknown,
-              ) => Promise<{
-                ok: boolean;
-                error?: string;
-                data: {
-                  snapshot: { html: string };
-                  archive: { id: string; size: number };
-                  chunk: string;
-                  next: number;
-                };
-              }>;
-            }
-          ).nativeCommand(command, payload),
-        { command, payload },
-      );
     // Lose the first temporary file before its bytes are copied. A retry
     // must still serialize the real rendered page in this same tab.
     await harness.worker.evaluate(() => {
@@ -89,7 +115,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
         callback(missing);
       };
     });
-    const reply = await command("inspectUrl", {
+    const reply = await nativeCommand(harness, "inspectUrl", {
       url,
       corpus: true,
       archive: true,
@@ -119,22 +145,7 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
     expect(linked[15]).not.toContain("src=");
     expect(reply.data.snapshot.html).not.toContain("pixel.svg");
     const { id, size } = reply.data.archive;
-    let offset = 0;
-    const chunks: Buffer[] = [];
-    while (offset < size) {
-      const part = await command("archiveChunk", { id, offset });
-      expect(part, part.error).toMatchObject({ ok: true });
-      const { data } = part;
-      const bytes = Buffer.from(data.chunk, "base64");
-      expect(bytes.length).toBeGreaterThan(0);
-      expect(data.next).toBe(offset + bytes.length);
-      chunks.push(bytes);
-      offset = data.next;
-    }
-    expect(offset).toBe(size);
-    const raw = Buffer.concat(chunks)
-      .toString("latin1")
-      .replaceAll("=\r\n", "");
+    const raw = await readArchiveMhtml(harness, id, size);
     expect(raw).toContain("ORDER-LIVE-104");
     expect(raw).toContain(
       "Content-Location: https://cdn.shop.example/mounted.png",
@@ -144,7 +155,107 @@ test("native archive keeps client-rendered rows, images and CSS offline", async 
     );
     expect(raw).toContain("Content-Type: image/png");
     expect(raw).toContain("Content-Type: text/css");
-    expect((await command("archiveChunk", { id, offset: 0 })).ok).toBe(false);
+    expect(
+      (await nativeCommand(harness, "archiveChunk", { id, offset: 0 })).ok,
+    ).toBe(false);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("native archive reveals placeholders swapped by a throttled window scroll handler", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    const url = "https://shop.example/account/throttled-history";
+    const count = 15;
+    await harness.serve(
+      url,
+      `<!doctype html><style>body{margin:0}</style><header style="height:120px">Order history</header><main></main><script>
+ const main = document.querySelector("main");
+ for (let i = 0; i < ${count}; i++) {
+   const link = document.createElement("a");
+   link.href = "/items/" + i;
+   link.dataset.src = "https://cdn.shop.example/throttled-" + i + ".png";
+   link.style.cssText = "display:block;width:180px;height:210px;margin-bottom:90px";
+   link.innerHTML = '<div><img src="/pixel.svg" alt="Throttled item ' + i + '"></div>';
+   main.append(link);
+ }
+ function revealVisible() {
+   for (const link of main.querySelectorAll("a[data-src]")) {
+     const rect = link.getBoundingClientRect();
+     if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+     const img = link.querySelector("img");
+     if (!img || !link.dataset.src) continue;
+     img.src = link.dataset.src;
+     delete link.dataset.src;
+   }
+ }
+ window.scrollTo(0, 120);
+ revealVisible();
+ let timer;
+ window.addEventListener("scroll", () => {
+   if (timer) return;
+   timer = setTimeout(() => { timer = null; revealVisible(); }, 100);
+ });
+ </script>`,
+    );
+    await harness.context.route("https://shop.example/pixel.svg", (route) =>
+      route.fulfill({ contentType: "image/svg+xml", body: PIXEL_SVG }),
+    );
+    await connect(harness);
+    // Inspect scroll position at the instant Chrome takes the snapshot.
+    await harness.worker.evaluate(() => {
+      const capture = chrome.pageCapture.saveAsMHTML;
+      chrome.pageCapture.saveAsMHTML = (details, callback) => {
+        chrome.pageCapture.saveAsMHTML = capture;
+        void chrome.scripting
+          .executeScript({
+            target: { tabId: details.tabId },
+            func: () => {
+              document.documentElement.dataset.savedScroll = String(scrollY);
+            },
+          })
+          .finally(() => capture.call(chrome.pageCapture, details, callback));
+      };
+    });
+    const reply = await nativeCommand(harness, "inspectUrl", {
+      url,
+      corpus: true,
+      archive: true,
+    });
+    expect(reply, reply.error).toMatchObject({
+      ok: true,
+      data: {
+        archive: {
+          size: expect.any(Number),
+          images: { total: count, loaded: count, placeholders: 0 },
+        },
+      },
+    });
+    const images =
+      reply.data.snapshot.html.match(/<img alt="Throttled item \d+"[^>]*>/gu) ??
+      [];
+    expect(images).toHaveLength(count);
+    for (let i = 0; i < count; i++) {
+      expect(images[i]).toContain(
+        `src="https://cdn.shop.example/throttled-${i}.png"`,
+      );
+      expect(images[i]).not.toContain('width="1"');
+    }
+    expect(reply.data.snapshot.html).not.toContain("pixel.svg");
+
+    const raw = await readArchiveMhtml(
+      harness,
+      reply.data.archive.id,
+      reply.data.archive.size,
+    );
+    expect(raw).toMatch(/data-saved-scroll=(?:3D)?"120"/u);
+    expect(raw).toContain("Content-Type: image/png");
+    for (let i = 0; i < count; i++) {
+      expect(raw).toContain(
+        `Content-Location: https://cdn.shop.example/throttled-${i}.png`,
+      );
+    }
   } finally {
     await harness.cleanup();
   }

@@ -100,7 +100,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor("label", {
       id: "label",
       header: "Entity",
-      size: 180,
+      size: 155,
       meta: attachCubbyColumnMeta<ScoreRow>({
         entityColumnRole: "identity",
       }),
@@ -111,48 +111,45 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor("totalRecords", {
       id: "totalRecords",
       header: "Records",
-      size: 90,
+      size: 82,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
-      cell: ({ row }) => (
-        <div>
-          <Count value={row.original.totalRecords} />
-          <div className="text-xs text-muted-foreground">
-            {formatCount(row.original.completeRecords)} complete
-          </div>
-          {row.original.unavailableRecords > 0 && (
-            <div className="text-xs text-warning-ink">
-              {formatCount(row.original.unavailableRecords)} unavailable
-            </div>
-          )}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const item = row.original;
+        const details = [
+          `${formatCount(item.completeRecords)} complete`,
+          item.unavailableRecords > 0
+            ? `${formatCount(item.unavailableRecords)} unavailable`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          <span title={details}>
+            <Count value={item.totalRecords} />
+          </span>
+        );
+      },
     }),
   );
   add(
     scoreHelper.accessor((row) => row.completenessPct ?? -1, {
       id: "checks",
       header: "Checks",
-      size: 270,
-      minSize: 240,
+      size: 160,
+      minSize: 130,
       enableSorting: false,
       meta: attachCubbyColumnMeta<ScoreRow>({ widthKind: "progress" }),
       cell: ({ row }) => {
         const item = row.original;
+        const summary = `${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt, ${formatCount(item.unassessed)} unassessed, ${formatCount(item.notApplicable)} not applicable`;
         return (
-          <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+          <div className="flex w-full min-w-0 items-center" title={summary}>
             <SegmentedScoreBar
               segments={checkSegments(item)}
-              label={`${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt, ${formatCount(item.unassessed)} unassessed`}
+              label={summary}
+              className="w-full"
             />
-            <span className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
-              {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
-              {formatCount(item.excepted)} exempt
-            </span>
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-              {formatCount(item.notApplicable)} not applicable ·{" "}
-              {formatCount(item.unassessed)} unassessed
-            </span>
           </div>
         );
       },
@@ -161,19 +158,19 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
   add(
     scoreHelper.accessor((row) => row.completenessPct ?? -1, {
       id: "completenessPct",
-      header: "Checks passed",
-      size: 95,
+      header: "Passed",
+      size: 92,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row: { original: item } }) => (
-        <>
+        <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
           <Pct value={item.completenessPct} />
           {item.unassessed > 0 && (
-            <div className="text-xs text-muted-foreground">
+            <span className="font-sans text-2xs text-muted-foreground">
               {item.completenessPct === null ? "Unassessed" : "Partial"}
-            </div>
+            </span>
           )}
-        </>
+        </span>
       ),
     }),
   );
@@ -181,7 +178,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor("open", {
       id: "open",
       header: "Scored gaps",
-      size: 164,
+      size: 152,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row: { original: item } }) => (
@@ -207,7 +204,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor((row) => row.blockers.diagnosticGaps, {
       id: "diagnosticGaps",
       header: "Diagnostics",
-      size: 110,
+      size: 96,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) =>
@@ -222,7 +219,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor((row) => row.blockers.researchGaps, {
       id: "researchGaps",
       header: "Research",
-      size: 80,
+      size: 76,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) => <Count value={row.original.blockers.researchGaps} />,
@@ -232,7 +229,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor((row) => row.blockers.needsYou, {
       id: "needsYou",
       header: "Questions",
-      size: 95,
+      size: 84,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) => (
@@ -244,7 +241,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor((row) => row.blockers.waitingEvidence, {
       id: "waitingEvidence",
       header: "Waiting",
-      size: 85,
+      size: 76,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) => (
@@ -256,7 +253,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor((row) => row.blockers.terminalExempt, {
       id: "terminalExempt",
       header: "Exempt",
-      size: 85,
+      size: 74,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) => <Count value={row.original.blockers.terminalExempt} />,
