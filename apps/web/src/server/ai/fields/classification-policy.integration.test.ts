@@ -19,6 +19,7 @@ import {
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   prepareSuggestionClassification,
@@ -577,7 +578,7 @@ describe("reviewed linked finance category suggestions", () => {
     }
   });
 
-  it.each(["payment", "line"])(
+  it.each(["payment", "line", "product"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {
       const f = await fixture();
@@ -590,7 +591,7 @@ describe("reviewed linked finance category suggestions", () => {
         trade: "other",
         purchaseId: f.purchase.id,
       });
-      const messages: { kind: string }[] = [];
+      const messages: { kind: string; entity?: string }[] = [];
       const write = (rollback: boolean) =>
         withCfEnv(
           fromPartial<Env>({
@@ -605,6 +606,15 @@ describe("reviewed linked finance category suggestions", () => {
           () =>
             withTransactionDatabase(ctx.db, async (tx) => {
               for (const name of ["First pass", "Finished line"]) {
+                if (edit === "product") {
+                  await updateProduct(
+                    tx,
+                    f.good.entityId,
+                    { notes: name },
+                    ctx.actor,
+                  );
+                  continue;
+                }
                 if (edit === "payment") {
                   await updateFinancialTransaction(
                     tx,
@@ -629,7 +639,10 @@ describe("reviewed linked finance category suggestions", () => {
       expect(messages).toEqual([]);
       await write(false);
       expect(
-        messages.filter((message) => message.kind === "field_fill"),
+        messages.filter(
+          (message) =>
+            message.kind === "field_fill" && message.entity !== "product",
+        ),
       ).toHaveLength(edit === "payment" ? 4 : 3);
       expect(messages).toContainEqual({
         version: 4,

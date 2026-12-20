@@ -73,6 +73,7 @@ import { z } from "zod";
 
 import { emailProductLinesRows } from "~/domains/email/server/repo/email-purchase-lines";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
+import { refreshProductEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { loadImageAnalysisSummaries } from "~/domains/image/server/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
@@ -2294,6 +2295,7 @@ export async function updateProduct<TOutput>(
         { ...updated, externalIds: currentExternalIdRows },
         [...productAuditFields],
       );
+      await refreshProductEvidence(tx, id, Object.keys(scalarChanges ?? {}));
       const gallery = galleryRequested
         ? productGalleryIntent(beforeGallery, productImages)
         : null;

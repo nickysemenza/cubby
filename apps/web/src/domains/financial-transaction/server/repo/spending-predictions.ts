@@ -15,7 +15,7 @@ import type { PurchaseEventTable } from "./purchase-event-records";
 
 const log = createLogger("spending-predictions");
 type Change = {
-  entity: PurchaseEventTable | "financialTransaction";
+  entity: PurchaseEventTable | "financialTransaction" | "product";
   id: string;
   purchaseId?: string | null;
   vendorId?: string | null;
@@ -29,8 +29,13 @@ async function publish(db: Database, changes: Change[]) {
   const lines = new Set<string>();
   const vendors = new Set<string>();
   const includeLines = new Set<string>();
+  const products = new Set<string>();
   const payments = new Set<string>();
   for (const change of changes) {
+    if (change.entity === "product") {
+      products.add(change.id);
+      continue;
+    }
     if (change.entity === "financialTransaction") {
       payments.add(change.id);
       continue;
@@ -69,6 +74,24 @@ async function publish(db: Database, changes: Change[]) {
     `);
     for (const row of related.rows) {
       if (row.expenseId) lines.add(row.expenseId);
+      if (row.vendorId) vendors.add(row.vendorId);
+    }
+  }
+  // Product facts feed the linked line, its order and the seller's profile.
+  // Sibling lines use only their own product evidence.
+  if (products.size) {
+    const related = await repositoryQueries(db).execute<{
+      expenseId: string;
+      purchaseId: string;
+      vendorId: string | null;
+    }>(sql`
+      SELECT e.id AS "expenseId", p.id AS "purchaseId", p."vendorId"
+      FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
+      WHERE e."productId" = ANY(${uuidArrayParam([...products])}) AND ${notDeleted("e")}
+    `);
+    for (const row of related.rows) {
+      lines.add(row.expenseId);
+      orders.add(row.purchaseId);
       if (row.vendorId) vendors.add(row.vendorId);
     }
   }
@@ -140,4 +163,17 @@ export async function refreshPaidPurchases(
     tx,
     ids.map((id) => ({ entity: "purchase", id })),
   );
+}
+
+export async function refreshProductEvidence(
+  tx: DrizzleTransaction,
+  id: string,
+  changedFields: readonly string[],
+) {
+  if (
+    ["name", "brandId", "model", "notes", "categoryId"].some((key) =>
+      changedFields.includes(key),
+    )
+  )
+    await schedule(tx, [{ entity: "product", id }]);
 }
