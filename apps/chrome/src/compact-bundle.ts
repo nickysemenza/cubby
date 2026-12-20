@@ -764,7 +764,7 @@ export function compactPageBundle(limits: {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
     const hint = clean(limits.sectionHint).toLowerCase();
-    if (hint && mode === "evidence") {
+    if (hint && fullRead) {
       const matches = [
         ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
       ].filter(
@@ -828,7 +828,7 @@ export function compactPageBundle(limits: {
       );
       const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
-      if (anchor && mode === "evidence" && !navigationVisible(parent)) continue;
+      if (anchor && fullRead && !navigationVisible(parent)) continue;
       if (block !== lastParent || section !== lastSection) {
         flush();
         if (
@@ -1628,6 +1628,14 @@ export function compactPageBundle(limits: {
       return r.width > 0 && r.height > 0;
     });
 
+    const galleryImage = (image: HTMLImageElement) =>
+      readableImage(image) &&
+      !image.closest(AD_OR_CHROME_IMAGE) &&
+      !insideRecommendationSection(image, false, {
+        stopAtMain: true,
+        h1Resets: true,
+      }) &&
+      !isInSupportLinkCluster(image);
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
@@ -1636,16 +1644,7 @@ export function compactPageBundle(limits: {
       const minimum =
         limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
       const shortSide = Math.min(image.naturalWidth, image.naturalHeight);
-      if (shortSide < 80 || !readableImage(image)) continue;
-      if (
-        image.closest(AD_OR_CHROME_IMAGE) ||
-        insideRecommendationSection(image, false, {
-          stopAtMain: true,
-          h1Resets: true,
-        }) ||
-        isInSupportLinkCluster(image)
-      )
-        continue;
+      if (shortSide < 80 || !galleryImage(image)) continue;
 
       const natRatio =
         Math.max(image.naturalWidth, image.naturalHeight) /
@@ -1728,6 +1727,19 @@ export function compactPageBundle(limits: {
         alt: image.alt,
         source: "dom",
       });
+    // A metadata image may have a labelled thumbnail too small to rank.
+    // Fill only missing labels for the exact URL without changing rank.
+    const fillLabels = () => {
+      if (![...images.values()].some((meta) => !meta.alt)) return;
+      for (const image of domImages) {
+        if (!image.alt) continue;
+        const url = safeUrl(image.currentSrc || image.src, true);
+        const meta = url && images.get(url);
+        if (meta && !meta.alt && galleryImage(image))
+          meta.alt = sliceSafe(clean(image.alt), 300);
+      }
+    };
+    if (investigation) fillLabels();
     return {
       urls: [...images.keys()],
       metadata: [...images.values()],
@@ -2220,6 +2232,9 @@ export function compactPageBundle(limits: {
     const title = found.title.replace(MONEY, "").trim().slice(0, 500);
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
+    // The classifier only needs a nonempty item title to disambiguate
+    // product-labelled receipts. Pi reads quantities and prices from the page.
+    if (investigation) return { title };
     const details = lineDetails(row, text, title);
     const lastMatch = amountMatches.at(-1)!;
     const parsedPrice = parseMoney(lastMatch[0]);
@@ -2607,9 +2622,7 @@ export function compactPageBundle(limits: {
   };
 
   const readOrderLines = (candidates: OrderCandidates | null): BundleLine[] => {
-    // Pi uses printed evidence. Only product pages need priced lines to
-    // distinguish a receipt from a listing in the shared Rust classifier.
-    if (!candidates || (investigation && pageKind !== "product")) return [];
+    if (!candidates) return [];
     const rows = new Map<Element, BundleLine>();
     for (const element of candidates.visibleCandidates) {
       if (
@@ -3175,7 +3188,7 @@ export function compactPageBundle(limits: {
     // Use the same destination as readLinks when only tracking tags
     // disappear. Never turn a discarded routing parameter into a match.
     if (
-      mode === "evidence" &&
+      fullRead &&
       !sibling &&
       url.search &&
       [...url.searchParams.keys()].some((key) => TRACKING_PARAM.test(key))
@@ -3500,7 +3513,10 @@ export function compactPageBundle(limits: {
     );
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
   const title = sliceSafe(clean(openGraph["og:title"] ?? document.title), 300);
-  const recipeHtml = readRecipe();
+  const mode = limits.mode ?? "evidence";
+  const investigation = mode === "investigation";
+  const fullRead = investigation || mode === "evidence";
+  const recipeHtml = mode === "evidence" ? readRecipe() : undefined;
   const canonicalUrl =
     safeUrl(
       document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href,
@@ -3648,12 +3664,16 @@ export function compactPageBundle(limits: {
               looksLikeProductListing()
             ? "product"
             : "page";
-  const investigation = limits.mode === "investigation";
-  const mode = investigation ? "evidence" : (limits.mode ?? "evidence");
   const pageKind = kind();
   const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
+  // Pi uses the rendered text, tables and assets directly. The manual
+  // clipper's separate citation document never enters an investigation.
   const orderCandidates =
-    ordersPossible && mode !== "context" ? discoverOrderCandidates() : null;
+    ordersPossible &&
+    mode !== "context" &&
+    (!investigation || pageKind === "product")
+      ? discoverOrderCandidates()
+      : null;
   const evidence =
     mode === "evidence" && orderCandidates
       ? readEvidenceDocument(orderCandidates)
@@ -3977,11 +3997,11 @@ export function compactPageBundle(limits: {
   const readiness = computeReadiness();
   const sectionStart = focusedHeading();
   const wantText =
-    mode === "evidence" ||
+    fullRead ||
     (mode === "context" &&
       (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
 
-  const links = mode === "evidence" ? readLinks() : [];
+  const links = fullRead ? readLinks() : [];
   const compactText = wantText ? readText() : "";
   if (counts) countOrderReferences(compactText);
   for (const link of links) {
@@ -3997,12 +4017,12 @@ export function compactPageBundle(limits: {
     title,
     kind: pageKind,
     compactText,
-    tables: mode === "evidence" ? readTables() : [],
+    tables: fullRead ? readTables() : [],
     ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,
     labelEvidenceComplete,
     openGraph,
-    ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
+    ...(recipeHtml ? { recipeHtml } : {}),
     headings,
     links,
     ...(counts && { navigationDiagnostics: counts }),

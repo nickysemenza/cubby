@@ -2020,9 +2020,6 @@ function buildObservedImages(
         alt:
           bundle.tableAssets?.find((asset) => asset.imageSrc === rawSrc)?.alt ||
           dims?.alt ||
-          bundle.evidenceDoc?.images.find(
-            (image) => bundle.evidenceImageSources?.[image.id] === rawSrc,
-          )?.alt ||
           "",
         width: dims?.width ?? 0,
         height: dims?.height ?? 0,
