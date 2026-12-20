@@ -1027,7 +1027,7 @@ visit. Check the initial tool names and repeat the scan after a SQLite restart
 to catch regressions in tool availability.
 
 The long batch places the order number and payment between item lists.
-The combined receipts exceed the script output limit. Verify each paid
+The batch exceeded the original 2,000-token limit. Verify each paid
 amount, order number and source, with one successful read per Email.
 On local Astra, the original prompt read one receipt twice and took 20.2
 seconds. Asking for short excerpts inside the script took 13.4 and 13.6
@@ -1041,6 +1041,16 @@ local Astra trial, Pi ran three scripts and read each receipt three times
 in 31.9 seconds. With guidance to search across line breaks and retain
 adjacent values, two trials passed in 15.3 and 15.6 seconds. Each used
 one script and read each receipt once.
+
+In a local Terra subscription comparison, three synthetic confirmations
+and three delivery emails placed payment, variant and tracking far apart.
+With 2,000 output tokens, Pi read six sources 15 times in each of two
+layouts (39.4 and 35.2 seconds). At Pi’s 10,000-token default, both layouts
+took one script and six reads (18.4 and 17.0 seconds). Both limits yielded
+the correct payments after retries. Larger responses can still lose evidence
+if the script selects only the beginning of a receipt. Check the actual
+model input for the payment in the middle of a long result. Mail import
+and photo inventory retain the smaller limit.
 
 A plain text receipt can repeat the HTML stylesheet before the first item.
 A script that prints the start of each receipt can exhaust its output

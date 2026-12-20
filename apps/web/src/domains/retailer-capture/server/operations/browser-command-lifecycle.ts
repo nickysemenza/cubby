@@ -325,23 +325,38 @@ export async function accountStartPage(
 export async function commandStillAllowed(
   db: Database,
   target: BrowserTarget,
-  command: Pick<
-    typeof browserAgentCommand.$inferSelect,
-    "runId" | "generation" | "kind" | "url"
-  >,
-  visited = new Set<string>(),
+  command: BrowserVisit,
 ): Promise<boolean> {
+  return (await authorizedVisitKind(db, target, command)) !== null;
+}
+
+type BrowserVisit = Pick<
+  typeof browserAgentCommand.$inferSelect,
+  "runId" | "generation" | "kind" | "url"
+>;
+
+// A copied link can be a standalone start or need an observed parent.
+// Resolve both routes against one binding. Every subsequent visit, claim
+// and delivery still checks the current binding independently.
+async function authorizedVisitKind(
+  db: Database,
+  target: BrowserTarget,
+  command: BrowserVisit & { preferStart?: boolean },
+  visited = new Set<string>(),
+): Promise<BrowserVisit["kind"] | null> {
   const { runId, generation, kind, url } = command;
+  const preferStart = kind === "follow" && command.preferStart;
   // Completed rereads can cite themselves and pages can link to each other.
   // Each kind and URL needs just one live path back to an authorized start.
   const key = kind + ":" + url;
-  if (visited.has(key)) return false;
+  if (visited.has(key)) return null;
   visited.add(key);
   const bound = await orderBinding(db, target, url);
-  if (bound === false) return false;
-  if (kind !== "follow") {
+  if (bound === false) return null;
+  if (kind !== "follow" || preferStart) {
+    const start = preferStart ? "read" : kind;
     if (bound || (await collectAuthorizedStartUrls(db, target, url)).has(url))
-      return true;
+      return start;
     const input = target.input;
     if (input.targetKind !== "product") {
       const scope =
@@ -356,9 +371,9 @@ export async function commandStillAllowed(
               purchaseWindow(input.reconciliation),
             )!;
       if ((await orderListings(db, target.member, scope, url)).size)
-        return true;
+        return start;
     }
-    if (kind === "read") return false;
+    if (kind === "read") return null;
   }
   const observation = browserAgentCommand.observation;
   const parents = await repositoryQueries(db)
@@ -389,16 +404,16 @@ export async function commandStillAllowed(
     )
       continue;
     if (
-      await commandStillAllowed(
+      await authorizedVisitKind(
         db,
         target,
         { runId, generation, kind: parent.kind, url: parent.url },
         visited,
       )
     )
-      return true;
+      return kind;
   }
-  return false;
+  return null;
 }
 
 async function collectAuthorizedStartUrls(
@@ -416,6 +431,7 @@ async function collectAuthorizedStartUrls(
     !(loaded.input.reconciliation?.from || loaded.input.reconciliation?.to)
   )
     add(loaded.input.initialUrl);
+  if (urls.has(requestedUrl)) return urls;
 
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
@@ -695,18 +711,14 @@ export async function enqueueBrowserCommand(
       reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins or is denied.`,
     };
   }
-  // A copied href can also be a standalone start. Keep that authority
-  // and join a pending read when possible. Explicit follows still need a parent.
-  const allowed = (kind: typeof input.kind) =>
-    commandStillAllowed(db, loaded, {
-      runId,
-      generation: input.generation,
-      kind,
-      url: parsedUrl.href,
-    });
-  if (input.preferStart && input.kind === "follow" && (await allowed("read"))) {
-    input.kind = "read";
-  } else if (!(await allowed(input.kind))) {
+  const kind = await authorizedVisitKind(db, loaded, {
+    runId,
+    generation: input.generation,
+    kind: input.kind,
+    preferStart: input.preferStart,
+    url: parsedUrl.href,
+  });
+  if (!kind) {
     const reasons = {
       read: "browser_read requires an authorized starting URL in the current selection. Use browser_follow for observed links.",
       follow:
@@ -717,6 +729,7 @@ export async function enqueueBrowserCommand(
     return { status: "refused" as const, reason: reasons[input.kind] };
   }
 
+  input.kind = kind;
   const memberRequest = input.piTaskId.startsWith("member:");
   const operationId = "browser-join:" + input.commandId;
   return withTransaction(db, async (tx) => {

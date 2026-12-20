@@ -103,6 +103,9 @@ function boundedReadCodeTool(
   purpose: AgentImportRunPurpose,
   save: SaveCallDetail,
 ): ToolRegistration {
+  // A mixed six-email refresh used 8,190 tokens and repeated nine reads
+  // when the script lost the middle of the batch. Keep other Runs unchanged.
+  const outputTokens = purpose === "purchase_repair" ? 10_000 : 2_000;
   return {
     ...tool,
     // A private repair has one read tool. Searching for it and Code Mode
@@ -114,7 +117,7 @@ function boundedReadCodeTool(
         ? " For repair_receipt batches, read each Email once per page. Labels and values often span lines. Search result.text with whitespace collapsed, then return the Email shortcode and overlapping context around each requested label, including adjacent values and conflicting evidence. Merge nearby excerpts. Keep every source within the shared output limit. Do not print whole receipts or settled results." +
           ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.'
         : "") +
-      ` Limits: ${callLimits[purpose]} calls, ${scriptWallMs / 1000} seconds and 2,000 output tokens.`,
+      ` Limits: ${callLimits[purpose]} calls, ${scriptWallMs / 1000} seconds and ${outputTokens} output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,
@@ -153,8 +156,8 @@ function boundedReadCodeTool(
           scriptWallMs,
         ),
         max_output_tokens: Math.min(
-          source.options.maxOutputTokens ?? 2000,
-          2000,
+          source.options.maxOutputTokens ?? outputTokens,
+          outputTokens,
         ),
       };
       // Pi's store is conversation-scoped. Reset it before every invocation,

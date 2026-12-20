@@ -6073,6 +6073,33 @@ describe("non-agent host service authority", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("keeps payment evidence in the middle of a long Code Mode result", async () => {
+    const lines = "Sample paper · quantity 1 · included\n".repeat(320);
+    const body =
+      lines + "Subtotal USD 17.95\nPayment received USD 17.25\n" + lines;
+    const { owned, generation, invoke, input } = await receiptFixture(
+      "SYN-495",
+      body,
+    );
+    const dir = await mkdtemp(join(tmpdir(), "pi-receipt-"));
+    try {
+      const result = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
+         text(receipt.emailShortcode);
+         text(receipt.text);`,
+      );
+      expect(result).toContain(input.emailShortcode);
+      expect(result).toContain("Payment received USD 17.25");
+      expect(result).not.toContain("Warning: truncated output");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     { count: 1, codeMode: true, long: false, split: false },
     { count: 3, codeMode: true, long: false, split: false },
@@ -7597,12 +7624,14 @@ describe("non-agent host service authority", () => {
       url = "https://shop.example.com/orders",
       kind: "read" | "reread" | "follow" = "read",
       commandId = crypto.randomUUID(),
+      preferStart = false,
     ) =>
       enqueueBrowserCommand(ctx.db, repair.id, {
         commandId,
         generation: repair.dispatchEventId!,
         piTaskId: commandId,
         kind,
+        ...(preferStart ? { preferStart: true } : {}),
         url,
       });
     const ticket = crypto.randomUUID();
@@ -7668,10 +7697,13 @@ describe("non-agent host service authority", () => {
     expect(await enqueue(historyUrl, "reread")).toMatchObject({
       status: "refused",
     });
+    const copiedLink = () =>
+      enqueue(nextPage, "follow", crypto.randomUUID(), true);
+    expect(await copiedLink()).toMatchObject({ status: "refused" });
     await bookmark(historyUrl);
-    expect(await enqueue(nextPage, "follow")).toMatchObject({
-      status: "queued",
-    });
+    const copied = await copiedLink();
+    expect(copied.status).toBe("queued");
+    expect(await enqueue(nextPage, "follow")).toEqual(copied);
     expect(await enqueue(historyUrl, "reread")).toMatchObject({
       status: "queued",
     });
