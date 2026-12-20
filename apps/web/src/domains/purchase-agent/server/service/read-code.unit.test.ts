@@ -23,6 +23,32 @@ it.each(["purchase_repair", "mail_import", "photo_inventory"] as const)(
   },
 );
 
+it.each([
+  ["purchase_repair", 500, 500],
+  ["purchase_repair", 20_000, 10_000],
+  ["mail_import", 20_000, 2_000],
+  ["photo_inventory", 20_000, 2_000],
+] as const)(
+  "caps %s scripts requesting %i output tokens at %i",
+  async (purpose, requested, limit) => {
+    const tool = readCodeExtension(fromPartial({}), purpose, () => "saved")
+      .tools?.[0];
+    if (!tool) throw new Error("Missing script tool");
+    vm.mockResolvedValueOnce({ output: [] });
+    await tool.execute(
+      { code: `// @options: {"max_output_tokens":${requested}}\ntext(1)` },
+      fromPartial({
+        commit: vi.fn(),
+        snapshot: vi.fn(),
+      }),
+      fromPartial({}),
+    );
+    expect(vm.mock.calls.at(-1)?.[0].code).toContain(
+      `"max_output_tokens":${limit}}`,
+    );
+  },
+);
+
 it("recovers private call references and storage limits when Pi replays a journal without executing reads", async () => {
   const state = {
     deadline: 0,
