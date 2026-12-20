@@ -40,7 +40,6 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
-import { productImageClassificationEvidence } from "~/domains/product/server/repo/product-suggestion-context";
 import { classificationAllowsField } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   prepareSuggestionClassification,
@@ -1235,13 +1234,9 @@ export async function suggestFields(
   );
   const clientBasis = new Map<string, string | null>();
   for (const [key, value] of Object.entries(input.basis)) {
-    const normalized =
-      input.entity === "product" && key === "classificationEvidence"
-        ? productImageClassificationEvidence(value)
-        : value;
     clientBasis.set(
       key,
-      normalizeBasisValue(normalized, basisValueLimitFor(input.entity, key)),
+      normalizeBasisValue(value, basisValueLimitFor(input.entity, key)),
     );
   }
   for (const [key, resolution] of Object.entries(fieldResolutions)) {

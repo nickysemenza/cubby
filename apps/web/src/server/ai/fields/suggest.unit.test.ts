@@ -492,7 +492,7 @@ describe("suggestFields", () => {
     ).toBe(true);
   });
 
-  it("strips the taxonomy-hash prefix from product classificationEvidence before prompting or checking signal", async () => {
+  it("requires a signal and includes retained image evidence in product prompts", async () => {
     const decisionPort = decisionPortPicking("Synthetic Apparel");
     const spec: ReferenceSuggestSpec<{ id: string; name: string }> = {
       kind: "reference",
@@ -514,8 +514,7 @@ describe("suggestFields", () => {
         targets: ["categoryId"],
         basisMode: "provided",
         basis: {
-          classificationEvidence:
-            "Taxonomy basis: d41d8cd98f00b204e9800998ecf8427e\n",
+          classificationEvidence: "",
         },
       },
       { decisionPort, registry: { "product.categoryId": spec } },
@@ -536,8 +535,7 @@ describe("suggestFields", () => {
         basisMode: "provided",
         basis: {
           name: "Synthetic shell",
-          classificationEvidence:
-            "Taxonomy basis: d41d8cd98f00b204e9800998ecf8427e\nitem: Synthetic waterproof jacket",
+          classificationEvidence: "item: Synthetic waterproof jacket",
         },
       },
       { decisionPort, registry: { "product.categoryId": spec } },
@@ -545,7 +543,6 @@ describe("suggestFields", () => {
     expect(withImage.suggestions.categoryId?.value).toBe("CAT-AAAA");
     const state = vi.mocked(decisionPort).mock.calls[0]?.[0].state ?? "";
     expect(state).not.toContain("Taxonomy basis:");
-    expect(state).not.toContain("d41d8cd98f00b204e9800998ecf8427e");
     expect(state).toContain("item: Synthetic waterproof jacket");
   });
 

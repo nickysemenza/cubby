@@ -14,20 +14,6 @@ type ProductCategorySuggestionOption = Awaited<
   ReturnType<typeof listProductCategoryTreeOptions>
 >[number];
 
-const TAXONOMY_BASIS_PREFIX = /^Taxonomy basis: [0-9a-f]+\r?\n?/iu;
-
-/**
- * Strip the synthetic taxonomy-hash prefix from `classificationEvidence` so
- * model prompts and lexical candidate ranking see only retained image evidence.
- */
-export function productImageClassificationEvidence(
-  raw: string | null | undefined,
-): string | null {
-  if (!raw) return null;
-  const trimmed = raw.replace(TAXONOMY_BASIS_PREFIX, "").trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 /**
  * Selectable taxonomy facts that affect `product.categoryId` prompts, choices
  * and candidate ranking. Non-taxonomy metadata (`emoji`, `feature`, stock and
@@ -78,9 +64,7 @@ export async function loadProductSuggestionContextById(
     brandId: basisValueOf(row.brandShortcode),
     model: basisValueOf(row.model),
     notes: basisValueOf(row.notes),
-    classificationEvidence: productImageClassificationEvidence(
-      row.classificationEvidence,
-    ),
+    classificationEvidence: basisValueOf(row.classificationEvidence),
   };
   return {
     kind: "product" as const,

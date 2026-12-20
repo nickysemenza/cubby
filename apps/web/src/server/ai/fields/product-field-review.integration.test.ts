@@ -719,12 +719,12 @@ describe("Product field review and correction", () => {
     expect(interactiveWithoutEvidence).toEqual(savedChoiceInput);
 
     // Interactive caller forwarding raw record.classificationEvidence with
-    // Taxonomy basis prefix and current categoryId still sends the same model input.
+    // current categoryId still sends the same model input.
     const rawEvidence = await getProductClassificationEvidence(
       ctx.db,
       subject.id,
     );
-    expect(rawEvidence).toContain("Taxonomy basis:");
+    expect(rawEvidence).not.toContain("Taxonomy basis:");
     const interactiveWithRawEvidence = await captureInteractive({
       ...recordBasis,
       categoryId: current.shortcode,

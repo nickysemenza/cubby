@@ -15,7 +15,6 @@ import {
 } from "@cubby/schemas/field-suggestion";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
 
-import { productImageClassificationEvidence } from "~/domains/product/server/repo/product-suggestion-context";
 import { decisionCatalogRows } from "~/server/ai/decision-catalog";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -126,15 +125,7 @@ export async function prepareSavedFields(
       };
       // Effective values drive the question; the envelope keeps assignment intent.
       const basis: Record<string, string | null> = Object.fromEntries(
-        request.keys.map((key) => {
-          const raw = basisValueOf(valueOf(key));
-          return [
-            key,
-            entity === "product" && key === "classificationEvidence"
-              ? productImageClassificationEvidence(raw)
-              : raw,
-          ];
-        }),
+        request.keys.map((key) => [key, basisValueOf(valueOf(key))]),
       );
       basis.__resolutionContext = fieldSuggestionResolutionContext(
         record.fields,
