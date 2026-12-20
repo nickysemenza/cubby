@@ -1,3 +1,9 @@
+import type { AuditFieldChange } from "@cubby/schemas/audit";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import {
+  shortcodeEntities,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 /**
  * Which columns the `fields` scope reads and writes, from the manifest's
  * `control.suggest` declarations (ADR 0029 section 2, ADR 0028 item 1).
@@ -15,12 +21,7 @@
  * always supplies it, and only the kernel may write a column it owns. A
  * reference column is repointed only through the kernel during merge/removal.
  */
-import type { AuditFieldChange } from "@cubby/schemas/audit";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import {
-  shortcodeEntities,
-  type ShortcodeEntity,
-} from "@cubby/schemas/entity-manifest";
+import type { DecisionKind } from "@cubby/schemas/field-provenance";
 import {
   financeReviewContext,
   suggestApplyPolicy,
@@ -240,4 +241,18 @@ export function fieldReviewPlan(
     },
     field: descriptor,
   };
+}
+
+// Category clears, including legacy held blanks, mean Reset. Other fields
+// can still distinguish an intentionally empty value from inheritance.
+export function assignmentKind(
+  entity: ShortcodeEntity,
+  field: string,
+  kind: DecisionKind,
+): DecisionKind {
+  return kind === "none" &&
+    (financeReviewContext(entity, field) ||
+      (entity === "product" && field === "categoryId"))
+    ? "release"
+    : kind;
 }

@@ -31,7 +31,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { fieldResearchHash } from "./field-answer";
-import { fieldPlan, type FieldsRow } from "./plan";
+import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
@@ -120,7 +120,8 @@ async function readAssignment(
       AND d.slot = ${field}
     ORDER BY d.at DESC, d.id DESC
     LIMIT 1`);
-  return decisionRow.safeParse(result.rows[0]).data ?? null;
+  const row = decisionRow.safeParse(result.rows[0]).data;
+  return row ? { ...row, kind: assignmentKind(entity, field, row.kind) } : null;
 }
 
 /** A reference value as the picker names it: its public shortcode. */

@@ -517,9 +517,7 @@ const actorKindOf = (
 /**
  * The `Decision` rows and `field_fill` targets `settleFieldEdits` records for
  * one filled Product: an assignment per filled `fields` column, and a fill
- * when a basis column changed. A fill over a value Cubby held would also
- * record a veto and recheck siblings; backfill fills only empty columns, so
- * that case is refused rather than reimplemented.
+ * when a basis column changed. Backfill fills only empty columns.
  */
 export function fieldSettlement(
   plan: ProductFieldsPlan | null | undefined,

@@ -56,15 +56,10 @@ export async function writeRecordEmoji(
     sql`UPDATE ${table} SET ${sql.identifier(field)} = ${value} WHERE ${table.id} = ${id} AND ${notDeleted(table)}`,
   );
   const plan = fieldsPlanOf(entity);
-  if (plan?.writes.includes(field))
-    await settleFieldEdits(
-      db,
-      actor,
-      plan,
-      id,
-      { [field]: previous },
-      { [field]: value },
-    );
+  if (previous !== value && plan?.writes.includes(field))
+    await settleFieldEdits(db, actor, plan, id, {
+      [field]: { from: previous, to: value },
+    });
 }
 
 /**

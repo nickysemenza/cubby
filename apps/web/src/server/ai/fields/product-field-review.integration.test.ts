@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, product } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
@@ -14,7 +15,9 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { insertFieldsFixture } from "./fields.fixtures";
 import { runFieldFillJob } from "./fill-job";
-import { readFieldGuess } from "./repo/field-origin";
+import { assignmentsInForce, settleFieldEdits } from "./repo/field-decisions";
+import { describeFieldOrigin, readFieldGuess } from "./repo/field-origin";
+import { fieldsPlanOf } from "./repo/plan";
 import { FIELDS_SCOPE, recordScopeKey } from "./repo/provenance-keys";
 
 describe("Product field review and correction", () => {
@@ -90,6 +93,65 @@ describe("Product field review and correction", () => {
       action: "clear",
       suggestionId,
     });
+
+  it("treats category clears, including old held blanks, as resets without releasing other blanks", async () => {
+    const { show, original } = await fixture();
+    const subject = recordScopeKey("product", show.id);
+    const db = getDb(ctx.db);
+    await db.insert(decision).values(
+      ["categoryId", "brandId"].map((field) => ({
+        channel: "assignment" as const,
+        kind: "none" as const,
+        subject,
+        field,
+        slot: field,
+        actorKind: "member" as const,
+        actorId: ctx.actor.userId,
+      })),
+    );
+    const held = await assignmentsInForce(ctx.db, "product", show.id, [
+      "categoryId",
+      "brandId",
+    ]);
+    expect([...held.keys()]).toEqual(["brandId"]);
+    expect(
+      await describeFieldOrigin(ctx.db, "product", show.id, "categoryId"),
+    ).toMatchObject({ holder: "open", released: true });
+    await settleFieldEdits(
+      ctx.db,
+      ctx.actor,
+      fieldsPlanOf("product"),
+      show.id,
+      { categoryId: { from: original.id, to: null } },
+    );
+    const rows = await db
+      .select()
+      .from(decision)
+      .where(eq(decision.subject, subject));
+    expect(
+      rows.filter((row) => row.kind === "release").map((row) => row.field),
+    ).toEqual(["categoryId"]);
+  });
+
+  it("records a correction as an assignment without vetoing the previous value", async () => {
+    const row = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic trail gear",
+    });
+    await settleFieldEdits(
+      ctx.db,
+      ctx.actor,
+      fieldsPlanOf("productCategory"),
+      row.id,
+      { emoji: { from: "🥾", to: "🎒" } },
+    );
+    const rows = await getDb(ctx.db)
+      .select()
+      .from(decision)
+      .where(eq(decision.subject, recordScopeKey("productCategory", row.id)));
+    expect(rows.map((row) => [row.channel, row.kind, row.value])).toEqual([
+      ["assignment", "set", "🎒"],
+    ]);
+  });
 
   it("offers even a maximally confident field answer for explicit review", async () => {
     const { show, guessed } = await fixture();

@@ -95,6 +95,7 @@ import {
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
+  assignmentKind,
   fieldsPlanOf,
   type EntityFieldsPlan,
   type FieldPlan,
@@ -157,6 +158,7 @@ type FieldDecisions = {
 /** The record's assignment and veto decisions in force, newest per slot. */
 async function readFieldDecisions(
   db: Database,
+  entity: EntityFieldsPlan["entity"],
   subject: string,
 ): Promise<FieldDecisions> {
   const result = await repositoryQueries(db).execute<
@@ -171,7 +173,8 @@ async function readFieldDecisions(
   for (const raw of result.rows) {
     const row = decisionRow.parse(raw);
     if (!row.field) continue;
-    if (row.channel === "assignment") assignments.set(row.field, row.kind);
+    if (row.channel === "assignment")
+      assignments.set(row.field, assignmentKind(entity, row.field, row.kind));
     else if (row.channel === "veto" && row.kind === "veto")
       vetoes.set(row.field, [
         ...(vetoes.get(row.field) ?? []),
@@ -455,7 +458,12 @@ async function writeFieldValue(
         kind: "skipped",
         reason: "The value changed since Cubby read it",
       };
-    if (heldByPerson(await readFieldDecisions(tx, subject), field.key))
+    if (
+      heldByPerson(
+        await readFieldDecisions(tx, plan.entity, subject),
+        field.key,
+      )
+    )
       return { kind: "skipped", reason: "A person holds this value" };
     if (
       plan.entity === "product" &&
@@ -594,7 +602,7 @@ export async function runFieldFillJob(
   if (!row) return [];
   const subject = recordScopeKey(plan.entity, recordId);
   const [decisions, inheritedByRecord, replaced] = await Promise.all([
-    readFieldDecisions(db, subject),
+    readFieldDecisions(db, plan.entity, subject),
     loadInheritedFields(db, plan, [recordId]),
     readReplaced(db, plan, recordId),
   ]);

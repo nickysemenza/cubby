@@ -773,27 +773,7 @@ export async function seedPerformanceCorpus(
     );
     await tx.insert(location).values(shelf);
     await batches(extraVendors, (rows) => tx.insert(vendor).values(rows));
-    const { splitFieldsValues } =
-      await import("~/server/ai/fields/repo/field-decisions");
-    const { fieldsPlanOf } = await import("~/server/ai/fields/repo/plan");
-    const { appendDecisions } =
-      await import("~/server/ai/fields/repo/append-decisions");
     await batches(products, (rows) => tx.insert(product).values(rows));
-    await appendDecisions(
-      databaseForTransaction(tx),
-      context.actorContext,
-      products.flatMap((row) =>
-        Object.entries(
-          splitFieldsValues(fieldsPlanOf("product"), row).owned,
-        ).map(([field, value]) => ({
-          channel: "assignment" as const,
-          kind: value == null ? ("none" as const) : ("set" as const),
-          subject: `product:${row.id}`,
-          field,
-          value: z.json().parse(value),
-        })),
-      ),
-    );
     await batches(links, (rows) => tx.insert(entityLink).values(rows));
     await batches(inventory, (rows) => tx.insert(inventoryEntry).values(rows));
     // Run-routed Purchases reference their Run.

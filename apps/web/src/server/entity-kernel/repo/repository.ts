@@ -63,7 +63,6 @@ import { type output as ZodOutput, type ZodSchema, type ZodType, z } from "zod";
 import {
   holdFieldsValues,
   settleFieldEdits,
-  splitFieldsValues,
 } from "~/server/ai/fields/repo/field-decisions";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -496,12 +495,8 @@ export function createEntityCrud<
       const relationsBefore: RelationSnapshot<TRelKey> =
         (await config.relations?.read(tx, id, data)) ?? {};
       await config.relations?.write?.(tx, id, data);
-      // `fields` columns are decisions the kernel applies; the rest is written here.
       const fieldsPlan = fieldsPlanOf(config.entity);
-      const { authored: values, owned } = splitFieldsValues(
-        fieldsPlan,
-        config.toUpdate(data, before),
-      );
+      const values = config.toUpdate(data, before);
       const written = Object.entries(values)
         .filter(([, value]) => value !== undefined)
         .map(([column]) => column);
@@ -550,19 +545,9 @@ export function createEntityCrud<
           actor,
           fieldsPlan,
           id,
-          before,
-          owned,
           changes,
         );
-      } else
-        await settleFieldEdits(
-          databaseForTransaction(tx),
-          actor,
-          fieldsPlan,
-          id,
-          before,
-          owned,
-        );
+      }
       // Re-read on `tx`: the new state is uncommitted, so another pool
       // connection would neither see it nor be free to.
       return readOutput
