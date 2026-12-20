@@ -494,10 +494,17 @@ function CategoryEditSliceTab({
           />
         )}
         {productDetailQuery.data && (
-          <ProductCategoryClassification
-            record={productDetailQuery.data}
-            suggestedCategory={suggestedMappingCategory}
-          />
+          <>
+            <EntityRecordFields
+              entity="productCategory"
+              record={productDetailQuery.data}
+              fields={["groupOnly"]}
+            />
+            <ProductCategoryClassification
+              record={productDetailQuery.data}
+              suggestedCategory={suggestedMappingCategory}
+            />
+          </>
         )}
       </Stack>
     );
@@ -525,6 +532,7 @@ function CategoryEditSliceTab({
               "itemizationExpectation",
               "productExpectation",
               "stockTracked",
+              "groupOnly",
             ]}
           />
         )}

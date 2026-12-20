@@ -975,6 +975,9 @@ export function editableFieldOverrides<TRecord extends { id: string }, TResult>(
         isReferencePickerEntity(field.reference.entity)
       ) {
         const target = field.reference.entity;
+        const allowGroupOnly =
+          (entity === "productCategory" || entity === "spendingCategory") &&
+          key === "parentId";
         const item = readReferenceField(record, field)?.items[0];
         const value = item ? { id: item.id, name: item.name ?? item.id } : null;
         return [
@@ -986,7 +989,10 @@ export function editableFieldOverrides<TRecord extends { id: string }, TResult>(
                 onSave={async (id) => {
                   await mutate({ id: record.id, data: { [key]: id } });
                 }}
-                SearchProvider={referenceEntitySearch(target)}
+                SearchProvider={referenceEntitySearch(
+                  target,
+                  allowGroupOnly ? { allowGroupOnly: true } : undefined,
+                )}
                 scope={referenceScopeFor(field.reference, record)}
                 label={target}
                 clearable={field.nullable}
@@ -1368,6 +1374,9 @@ export function createEntityDisplayColumns<TRecord extends object>(
         isReferencePickerEntity(field.reference.entity)
       ) {
         const referenceEntity = field.reference.entity;
+        const allowGroupOnly =
+          (entity === "productCategory" || entity === "spendingCategory") &&
+          field.key === "parentId";
         const getItem = (row: TRecord) => {
           const [item] = readReferenceField(row, field)?.items ?? [];
           return item ? { id: item.id, name: item.name ?? item.id } : null;
@@ -1386,7 +1395,10 @@ export function createEntityDisplayColumns<TRecord extends object>(
               <EditableEntityCell
                 value={getItem(row.original)}
                 onSave={(id) => save(row.original, id)}
-                SearchProvider={referenceEntitySearch(referenceEntity)}
+                SearchProvider={referenceEntitySearch(
+                  referenceEntity,
+                  allowGroupOnly ? { allowGroupOnly: true } : undefined,
+                )}
                 scope={referenceScopeFor(field.reference, row.original)}
                 label={referenceEntity}
                 clearable={field.nullable}

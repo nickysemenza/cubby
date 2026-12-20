@@ -32,11 +32,16 @@ import {
 } from "~/domains/expense/server/repo/expense-project-allocation";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import {
+  assertAssignableProductCategory,
   assertValidParent,
   getCategoryFeature,
   updateProductCategory,
 } from "~/domains/product-category/server/repo/product-category";
 import { externalIdsContainIsbn } from "~/domains/product/server/repo/update-helpers";
+import {
+  assertAssignableSpendingCategory,
+  countDirectSpendingCategoryAssignments,
+} from "~/domains/spending-category/server/repo/assignable";
 import {
   assertReviewedSpendingClassification,
   withReviewedSpendingClassification,
@@ -49,7 +54,12 @@ import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { product, productCategory, entityExternalId } from "~/server/db/schema";
+import {
+  product,
+  productCategory,
+  entityExternalId,
+  spendingCategory,
+} from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
@@ -74,6 +84,7 @@ async function draftFor(
       "productCategory",
       request.productCategoryId,
     );
+    await assertAssignableProductCategory(db, categoryId);
     const targetFeature = await getCategoryFeature(db, categoryId);
     const ids = await resolveAllOrThrow(db, "product", request.productIds);
     const currentRows = await unwrapDb(db)
@@ -186,49 +197,76 @@ async function draftFor(
           );
       }
     }
+    const spendingCategoryId = request.spendingCategoryId
+      ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)
+      : null;
+    await assertAssignableSpendingCategory(db, spendingCategoryId);
     return {
       productCategories: [
         {
           id,
           ...(parentId === undefined ? {} : { parentId }),
           spendingCategoryMode: request.spendingCategoryMode,
-          spendingCategoryId: request.spendingCategoryId
-            ? await resolveOrThrow(
-                db,
-                "spendingCategory",
-                request.spendingCategoryId,
-              )
-            : null,
+          spendingCategoryId,
         },
       ],
     };
   }
-  if (request.action === "vendor")
+  if (request.action === "vendor") {
+    const defaultSpendingCategoryId = request.defaultSpendingCategoryId
+      ? await resolveOrThrow(
+          db,
+          "spendingCategory",
+          request.defaultSpendingCategoryId,
+        )
+      : null;
+    await assertAssignableSpendingCategory(db, defaultSpendingCategoryId);
     return {
       vendors: [
         {
           id: await resolveOrThrow(db, "vendor", request.vendorId),
           spendingProfile: request.spendingProfile,
-          defaultSpendingCategoryId: request.defaultSpendingCategoryId
-            ? await resolveOrThrow(
-                db,
-                "spendingCategory",
-                request.defaultSpendingCategoryId,
-              )
-            : null,
+          defaultSpendingCategoryId,
         },
       ],
     };
+  }
   if (request.action === "spendingCategoryMerge") {
     const keepId = await resolveOrThrow(db, "spendingCategory", request.keepId);
-    const categoryRedirects = (
-      await resolveAllOrThrow(db, "spendingCategory", request.mergeIds)
-    ).map((id) => ({ id, keepId }));
+    const loserIds = await resolveAllOrThrow(
+      db,
+      "spendingCategory",
+      request.mergeIds,
+    );
+    const [keeper] = await unwrapDb(db)
+      .select({
+        name: spendingCategory.name,
+        shortcode: spendingCategory.shortcode,
+        groupOnly: spendingCategory.groupOnly,
+      })
+      .from(spendingCategory)
+      .where(and(eq(spendingCategory.id, keepId), notDeleted(spendingCategory)))
+      .limit(1);
+    if (keeper?.groupOnly) {
+      const counts = await countDirectSpendingCategoryAssignments(db, loserIds);
+      if (
+        counts.expenses > 0 ||
+        counts.purchases > 0 ||
+        counts.vendors > 0 ||
+        counts.productCategories > 0
+      ) {
+        constraintViolation(
+          `Cannot merge direct assignments into group-only spending category ${keeper.name} (${keeper.shortcode}). Reassign them to a child category first.`,
+        );
+      }
+    }
+    const categoryRedirects = loserIds.map((id) => ({ id, keepId }));
     return { categoryRedirects };
   }
   const spendingCategoryId = request.spendingCategoryId
     ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)
     : null;
+  await assertAssignableSpendingCategory(db, spendingCategoryId);
   if (request.action === "purchase") {
     const id = await resolveOrThrow(db, "purchase", request.purchaseId);
     const [row] = await unwrapDb(db).execute(

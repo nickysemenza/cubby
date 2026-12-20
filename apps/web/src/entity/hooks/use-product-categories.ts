@@ -24,6 +24,7 @@ const input = {
     "feature",
     "emoji",
     "effectiveFeature",
+    "groupOnly",
   ],
 } satisfies EntityListParams<"productCategory">;
 
@@ -31,7 +32,7 @@ type ProductCategoryOut = DetailRecordOf<"productCategory">;
 /** A vocabulary row: exactly the requested label, hierarchy and mark fields. */
 export type ProductCategoryVocabularyRow = Pick<
   ProductCategoryOut,
-  "id" | "name" | "parentId" | "aliases" | "description"
+  "id" | "name" | "parentId" | "aliases" | "description" | "groupOnly"
 > & {
   fields: Pick<
     ProductCategoryOut["fields"],

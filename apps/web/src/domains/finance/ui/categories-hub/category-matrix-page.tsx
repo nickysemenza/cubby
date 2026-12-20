@@ -45,6 +45,7 @@ interface SpendingColumnData {
   name: string;
   emoji: string | null;
   isUncategorized: boolean;
+  groupOnly?: boolean;
   rootName?: string;
 }
 
@@ -290,6 +291,7 @@ function CategoryMatrixWorkspace() {
             name: root.name,
             emoji: fieldValueOf(root.fields.emoji) ?? null,
             isUncategorized: false,
+            groupOnly: root.groupOnly,
           },
         });
       }
@@ -326,6 +328,7 @@ function CategoryMatrixWorkspace() {
             name: spc.name,
             emoji: fieldValueOf(spc.fields.emoji) ?? null,
             isUncategorized: false,
+            groupOnly: spc.groupOnly,
             rootName,
           },
         });
@@ -521,10 +524,16 @@ function CategoryMatrixWorkspace() {
           ]}
           renderRowHeader={(row) => {
             const emoji = fieldValueOf(row.data.fields.emoji);
+            const isGroupOnly = row.data.groupOnly;
             return (
               <span className="flex min-w-0 items-center gap-1.5">
                 {emoji && <span aria-hidden="true">{emoji}</span>}
                 <span className="truncate">{row.data.name}</span>
+                {isGroupOnly && (
+                  <Badge variant="outline" size="xs" className="shrink-0">
+                    Group
+                  </Badge>
+                )}
               </span>
             );
           }}
@@ -550,6 +559,11 @@ function CategoryMatrixWorkspace() {
                 <span aria-hidden="true">{col.data.emoji}</span>
               )}
               <span className="truncate">{col.data.name}</span>
+              {col.data.groupOnly && (
+                <Badge variant="outline" size="xs" className="shrink-0">
+                  Group
+                </Badge>
+              )}
             </span>
           )}
           getCell={(row, col) => {

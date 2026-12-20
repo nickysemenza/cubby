@@ -95,6 +95,7 @@ import {
   commitPhotoGroup,
   photoGroupBusinessFingerprint,
 } from "~/domains/photo-import/server/repo/run/writer";
+import { assertAssignableProductCategory } from "~/domains/product-category/server/repo/category-feature-read";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";
@@ -1050,6 +1051,7 @@ async function resolveGroup(
   const categoryId = categoryCode
     ? await resolveOrThrow(db, "productCategory", categoryCode)
     : null;
+  await assertAssignableProductCategory(db, categoryId);
   assertPhotoGroupReviewIntent(group, "draft");
   const locationId = group.inventory
     ? await resolveOrThrow(db, "location", group.inventory.locationId)

@@ -48,7 +48,9 @@ const MAPPING_MODE_OPTIONS: readonly PickerOption[] = [
   { value: "blocked", label: "Keep unresolved" },
 ];
 
-const CategorySearch = referenceEntitySearch("productCategory");
+const CategorySearch = referenceEntitySearch("productCategory", {
+  allowGroupOnly: true,
+});
 
 /** The Vendor declaration owns the profile choices and their labels. */
 function SpendingProfilePicker({

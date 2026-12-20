@@ -348,11 +348,13 @@ export function useCategoryWorkspaceData() {
     };
 
     const hasProductGap = (cat: ProductCategoryRow): boolean => {
+      if (cat.groupOnly) return false;
       const state = cat.spendingCategoryMapping?.state;
       return !state || state === "unmapped" || state === "blocked";
     };
 
     const hasSpendingGap = (spc: SpendingCategoryRow): boolean => {
+      if (spc.groupOnly) return false;
       const itemize = fieldValueOf(spc.fields.itemizationExpectation);
       const prod = fieldValueOf(spc.fields.productExpectation);
       return itemize === "unknown" || prod === "unknown";

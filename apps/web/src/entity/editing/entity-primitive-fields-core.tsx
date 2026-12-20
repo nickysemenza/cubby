@@ -827,6 +827,9 @@ function renderSingularReference({
   }
   const referenceEntity = reference.entity;
   const scope = referenceScopeFor(reference, scopedValueRecord);
+  const allowGroupOnly =
+    (entity === "productCategory" || entity === "spendingCategory") &&
+    field.key === "parentId";
   const SingularReferenceField = extensions.SingularReferenceField;
   const Provenance = extensions.FieldProvenance;
   return (
@@ -842,6 +845,7 @@ function renderSingularReference({
         }
         scope={scope}
         assignment={assignment}
+        allowGroupOnly={allowGroupOnly}
       />
       <IntentFieldResolution
         entity={entity}

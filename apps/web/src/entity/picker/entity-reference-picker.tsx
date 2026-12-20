@@ -1,10 +1,14 @@
-import type { ShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  ShortcodeFor,
+  SpendingCategoryShortcode,
+} from "@cubby/schemas/identifiers";
 
 import { Picker, type RecordPickerProps } from "~/entity/picker/picker";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
 import type { ProductPickerIntent } from "./combobox-builders";
 import type { EntitySearchScope } from "./entity-search-hooks";
+import { referenceEntitySearch } from "./reference-entity-search";
 import {
   type EntitySearchEntity,
   useEntityListSource,
@@ -14,6 +18,8 @@ type EntityReferencePickerProps<E extends EntitySearchEntity> = {
   entity: E;
   intent?: ProductPickerIntent;
   scope?: EntitySearchScope | null;
+  /** Allow selecting `groupOnly` category rows (for `parentId` pickers only). */
+  allowGroupOnly?: boolean;
   /** Offer the entity's create-from-picker affordance (ingredient, location,
    * product) when the typed name matches nothing. */
   creatable?: boolean;
@@ -32,7 +38,9 @@ type EntityReferencePickerProps<E extends EntitySearchEntity> = {
 >;
 
 /**
- * A searchable single-entity picker wired to `useEntityListSource`.
+ * A searchable single-entity picker wired to `useEntityListSource` (or the
+ * full-vocabulary `spendingCategory` search provider so hierarchy and
+ * `groupOnly` guards apply on both blank tree and typed search modes).
  *
  * Keyed internally by `entity` because `useEntityListSource` dispatches to
  * entity-specific list/create hooks with different hook counts.
@@ -40,13 +48,56 @@ type EntityReferencePickerProps<E extends EntitySearchEntity> = {
 export function EntityReferencePicker<E extends EntitySearchEntity>(
   props: EntityReferencePickerProps<E>,
 ) {
+  if (props.entity === "spendingCategory") {
+    return (
+      <SpendingCategoryReferencePickerContent
+        {...(props as unknown as EntityReferencePickerProps<"spendingCategory">)}
+      />
+    );
+  }
   return <EntityReferencePickerContent key={props.entity} {...props} />;
+}
+
+const SpendingCategorySearch = referenceEntitySearch("spendingCategory", {
+  allowGroupOnly: false,
+});
+const SpendingCategoryParentSearch = referenceEntitySearch("spendingCategory", {
+  allowGroupOnly: true,
+});
+
+function SpendingCategoryReferencePickerContent({
+  allowGroupOnly = false,
+  creatable: _creatable,
+  intent: _intent,
+  scope: _scope,
+  mapItems,
+  ...picker
+}: EntityReferencePickerProps<"spendingCategory">) {
+  const Search = allowGroupOnly
+    ? SpendingCategoryParentSearch
+    : SpendingCategorySearch;
+  return (
+    <Search>
+      {({ items, onCreateNew: _onCreateNew, ...search }) => {
+        const typedItems = items as ComboboxItem<SpendingCategoryShortcode>[];
+        return (
+          <Picker
+            {...picker}
+            {...search}
+            entity="spendingCategory"
+            items={mapItems ? mapItems(typedItems) : typedItems}
+          />
+        );
+      }}
+    </Search>
+  );
 }
 
 function EntityReferencePickerContent<E extends EntitySearchEntity>({
   entity,
   intent,
   scope,
+  allowGroupOnly: _allowGroupOnly,
   creatable = false,
   mapItems,
   ...picker
