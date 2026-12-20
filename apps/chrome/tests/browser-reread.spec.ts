@@ -2184,7 +2184,11 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       `<a href="/listing/${id}"><img width="240" height="240" alt="${id}" src="https://cdn.shop.example/photos/${id}.png"></a>`;
     await harness.serve(
       url,
-      `<title>Orders</title><main><h1>Orders</h1>
+      `<title>Orders</title><style>
+      article:nth-of-type(even) img {width:88px;height:88px}
+      .tiny {width:18px;height:18px}
+      </style><main><h1>Orders</h1>
+      <a href="/listing/badge"><img class="tiny" alt="Badge" src="https://cdn.shop.example/photos/badge.png"></a>
       <img alt="Unlinked" srcset="https://cdn.shop.example/photos/unlinked.png 2x">
       <a href="/small"><img alt="Icon" srcset="https://cdn.shop.example/photos/icon.png 4x"></a>
       <a href="/action"><img alt="Cancel order" width="120" height="120" src="/pixel.svg"></a>

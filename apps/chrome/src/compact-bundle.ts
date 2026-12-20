@@ -1182,6 +1182,16 @@ export function compactPageBundle(limits: {
     }
     return clean(parts.join(" "));
   };
+  // Dense order grids shrink real photos with CSS. Require decoded pixels
+  // independently of the space the grid gives a labeled thumbnail.
+  const minimumDisplaySide = (image: HTMLImageElement) =>
+    limits.imageLimit &&
+    orderRows.length > 0 &&
+    image.alt.trim() &&
+    image.closest("a[href]") &&
+    Math.min(image.naturalWidth, image.naturalHeight) >= 100
+      ? 32
+      : 100;
   const linkedPhotoDestinations = () => {
     // A thumbnail can share its destination with a visible title. Reserve
     // room for that title only if it passes normal navigation checks.
@@ -1212,7 +1222,7 @@ export function compactPageBundle(limits: {
         limits.imageLimit &&
         navigationVisible(image) &&
         (image.naturalWidth <= 2 ||
-          Math.min(image.width, image.height) >= 100) &&
+          Math.min(image.width, image.height) >= minimumDisplaySide(image)) &&
         !LINK_ACTION.test(image.alt) &&
         anchor.querySelectorAll("img").length === 1
       )
@@ -1632,7 +1642,9 @@ export function compactPageBundle(limits: {
 
       const rect = image.getBoundingClientRect();
       if (hasLayout) {
-        if (rect.width < 100 || rect.height < 100) continue;
+        const minimumDisplay = minimumDisplaySide(image);
+        if (rect.width < minimumDisplay || rect.height < minimumDisplay)
+          continue;
         const renRatio =
           Math.max(rect.width, rect.height) / Math.min(rect.width, rect.height);
         if (renRatio > 4.5) continue;
@@ -3721,12 +3733,12 @@ export function compactPageBundle(limits: {
       ? readEvidenceDocument(orderCandidates)
       : null;
 
+  const orderRows = ordersPossible ? readOrderRows() : [];
   const imageResult =
     mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
   const headings = readHeadings();
   const lines = ordersPossible ? readLines() : [];
   const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
-  const orderRows = ordersPossible ? readOrderRows() : [];
   attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows

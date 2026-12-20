@@ -1537,6 +1537,75 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
 
+async function readHistoryPreview(
+  observation: { url: string } & Record<string, unknown>,
+  viewOrderUrl?: string,
+) {
+  const { url } = observation;
+  const readCommandId = crypto.randomUUID();
+  const followCommandId = crypto.randomUUID();
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValueOnce({
+      status: "already_completed",
+      commandId: readCommandId,
+      observation,
+    })
+    .mockResolvedValueOnce({
+      status: "queued",
+      commandId: followCommandId,
+      url: viewOrderUrl,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    });
+  const tools = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools;
+  const browserRead = tools?.find((t) => t.name === "browser_read");
+  const browserFollow = tools?.find((t) => t.name === "browser_follow");
+  if (!browserRead || !browserFollow) throw Error("Missing browser tools");
+
+  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
+  const makeApi = (taskId: string) => {
+    const values = new Map<string, unknown>();
+    return fromPartial<ToolExecutionApi>({
+      taskId,
+      memo: vi.fn(async (name: string, ...args: unknown[]) => {
+        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+        return values.get(name);
+      }),
+      commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+        write({ doc: async () => doc }),
+      ),
+      snapshot: vi.fn(async () => doc),
+      details: vi.fn(),
+      now: () => Date.now(),
+    });
+  };
+
+  const readResult = await browserRead.execute(
+    { url, compact: true, reason: "Inspect order history" },
+    makeApi("read-orders"),
+    BACKGROUND_CONTEXT,
+  );
+  if (!("output" in readResult)) throw Error("Expected completed browser_read");
+  const block = readResult.output?.[0];
+  if (block?.type !== "text") throw Error("Expected text preview");
+  expect(new TextEncoder().encode(block.text).byteLength).toBeLessThanOrEqual(
+    8000,
+  );
+  const preview = JSON.parse(block.text) as {
+    visibleOrders?: Array<{ orderId: string; linkRef: string }>;
+    omittedLinks?: number;
+    pageRef: string;
+    truncated: boolean;
+    images: Array<{ ref: string; stagedMediaKey?: string | null }>;
+    links: Array<{ ref: string; label: string; precedingText?: string }>;
+  };
+  return { preview, browserFollow, enqueueBrowserCommand, makeApi };
+}
+
 it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
   const url = "https://shop.example/orders";
   const viewOrderUrl = "https://shop.example/orders/syn-1001";
@@ -1628,66 +1697,8 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
     new TextEncoder().encode(JSON.stringify(observation)).byteLength,
   ).toBeGreaterThan(8000);
 
-  const readCommandId = crypto.randomUUID();
-  const followCommandId = crypto.randomUUID();
-  const enqueueBrowserCommand = vi
-    .fn()
-    .mockResolvedValueOnce({
-      status: "already_completed",
-      commandId: readCommandId,
-      observation,
-    })
-    .mockResolvedValueOnce({
-      status: "queued",
-      commandId: followCommandId,
-      url: viewOrderUrl,
-      expiresAt: new Date(Date.now() + 30_000).toISOString(),
-    });
-  const tools = browserRepairExtension({
-    services: () => fromPartial({ enqueueBrowserCommand }),
-    generationFor: async () => "synthetic-generation",
-    loadContext: vi.fn(),
-  }).tools;
-  const browserRead = tools?.find((t) => t.name === "browser_read");
-  const browserFollow = tools?.find((t) => t.name === "browser_follow");
-  if (!browserRead || !browserFollow) throw Error("Missing browser tools");
-
-  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
-  const makeApi = (taskId: string) => {
-    const values = new Map<string, unknown>();
-    return fromPartial<ToolExecutionApi>({
-      taskId,
-      memo: vi.fn(async (name: string, ...args: unknown[]) => {
-        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
-        return values.get(name);
-      }),
-      commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
-        write({ doc: async () => doc }),
-      ),
-      snapshot: vi.fn(async () => doc),
-      details: vi.fn(),
-      now: () => Date.now(),
-    });
-  };
-
-  const readResult = await browserRead.execute(
-    { url, compact: true, reason: "Inspect order history" },
-    makeApi("read-orders"),
-    BACKGROUND_CONTEXT,
-  );
-  if (!("output" in readResult)) throw Error("Expected completed browser_read");
-  const block = readResult.output?.[0];
-  if (block?.type !== "text") throw Error("Expected text preview");
-  expect(new TextEncoder().encode(block.text).byteLength).toBeLessThanOrEqual(
-    8000,
-  );
-  const preview = JSON.parse(block.text) as {
-    visibleOrders?: Array<{ orderId: string; linkRef: string }>;
-    pageRef: string;
-    truncated: boolean;
-    images: Array<{ ref: string; stagedMediaKey?: string | null }>;
-    links: Array<{ ref: string; label: string; precedingText?: string }>;
-  };
+  const { preview, browserFollow, enqueueBrowserCommand, makeApi } =
+    await readHistoryPreview(observation, viewOrderUrl);
   expect(preview.images).toHaveLength(extra ? 1 : 2);
   expect(preview.images[0]).toHaveProperty("alt", alt);
   expect(preview.links.slice(3).map((l) => l.ref)).toEqual(
@@ -1748,6 +1759,68 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
       generation: "synthetic-generation",
     }),
   );
+});
+
+it("keeps verified order links and unstaged photos ahead of gallery links", async () => {
+  const url = "https://shop.example/orders";
+  const visibleOrders = Array.from({ length: 8 }, (_, i) => ({
+    orderId: "SYN-" + (2001 + i),
+    linkRef: "l" + i,
+    imageRefs: ["i" + 2 * i, "i" + (2 * i + 1)],
+  }));
+  const links = visibleOrders.flatMap(({ linkRef, orderId }) => [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      ref: linkRef + "g" + i,
+      label: "Gallery 🧶".repeat(14),
+      kind: "product",
+      href: url + "/gallery/" + linkRef + i,
+    })),
+    {
+      ref: linkRef,
+      kind: "order",
+      label: "View order",
+      href: url + "/" + orderId,
+    },
+  ]);
+  const images = visibleOrders.flatMap(({ imageRefs }) =>
+    imageRefs.map((ref) => ({
+      ref,
+      alt: "Photo " + ref,
+      width: 320,
+      height: 240,
+      src: url + "/" + ref + ".jpg",
+    })),
+  );
+  const { preview } = await readHistoryPreview({
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "History",
+    kind: "order_list",
+    headings: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    text: visibleOrders.map((row) => row.orderId).join("\n"),
+    truncated: false,
+    links,
+    images,
+    visibleOrders,
+    observedAt: new Date().toISOString(),
+  });
+  expect(preview.visibleOrders).toEqual(visibleOrders);
+  expect(preview.images).toEqual(
+    images.map(({ src: _src, ...image }) => image),
+  );
+  expect(preview.omittedLinks).toBeGreaterThan(0);
+  expect(preview.omittedLinks).toBe(links.length - preview.links.length);
+  for (const { linkRef } of visibleOrders) {
+    expect(preview.links).toContainEqual({
+      ref: linkRef,
+      kind: "order",
+      label: "View order",
+    });
+  }
 });
 
 it("advances across saved cover listings only between distinct browser tasks", async () => {
