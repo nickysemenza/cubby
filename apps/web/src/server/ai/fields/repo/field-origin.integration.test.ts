@@ -279,6 +279,31 @@ describe("field-origin provenance and guess isolation", () => {
       model: "synthetic-benchmark-model",
     });
     expect(await collisionCategory.guess()).toBeNull();
+    expect(
+      await collisionCategory.runFill(pick(predicted, 0.91)),
+    ).toMatchObject({
+      result: "skipped",
+      inputHash: null,
+      reason: "The stored answer does not match this field question",
+    });
+
+    const racingProduct = await seedProduct("Synthetic concurrent jacket");
+    const racing = fieldTarget("product", racingProduct.id, "categoryId");
+    const [outcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: racingProduct.id, fields: ["categoryId"] },
+      {
+        produce: async () => {
+          await racing.answer({
+            ...pick(benchmarkPick, 0.99),
+            feature: "benchmark:field-suggestion",
+          });
+          return proposalOutput(pick(predicted, 0.91));
+        },
+      },
+    );
+    expect(outcome).toMatchObject({ result: "skipped", inputHash: null });
+    expect(await racing.guess()).toBeNull();
 
     // A valid current prediction wins over newer benchmark and stale rows.
     await category.answer(pick(predicted, 0.91));

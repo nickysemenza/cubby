@@ -2,11 +2,7 @@
  * The inspector shows the answer matching the current question. */
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { FieldGuess, FieldOrigin } from "@cubby/schemas/field-authority";
-import { answerProducer } from "@cubby/schemas/field-provenance";
-import {
-  financeReviewContext,
-  undecidedFieldValue,
-} from "@cubby/schemas/field-suggestion-policy";
+import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { entityIdSchema, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -18,7 +14,6 @@ import {
   FIELDS_SCOPE,
   recordScopeKey,
 } from "~/server/ai/fields/repo/provenance-keys";
-import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { emptyFieldProposal, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -29,10 +24,8 @@ import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import type { ShortcodeTable } from "~/server/generic/shortcode/repo/shortcode-tables";
 
 import {
-  FIELD_RESEARCH_FEATURE,
-  FIELD_RESEARCH_PROMPT_VERSION,
-  fieldResearchHash,
   fieldPredictionHash,
+  readFieldAnswer,
   fieldQuestionInput,
   independentCategory,
 } from "./field-answer";
@@ -41,7 +34,6 @@ import { readStoredRows } from "./stored-field";
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const VETO = sqlEnumConstant(decisionChannel, "veto");
-const MODEL_PRODUCER = sqlEnumConstant(answerProducer, "model");
 
 const proposal = z.object({
   value: z.string(),
@@ -97,32 +89,12 @@ async function readFieldState(
     recordId,
     stored,
   );
-  const allowResearch = !financeReviewContext(entity, field);
-  const [predictionHash, researchHash] = await Promise.all([
-    fieldPredictionHash(db, input),
-    allowResearch ? fieldResearchHash(input) : Promise.resolve(null),
-  ]);
-  const matchPrediction = sql`(
-    a."inputHash" = ${predictionHash}
-    AND a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
-    AND a."promptVersion" = ${FIELD_SUGGESTION_FEATURE.promptVersion}
-  )`;
-  const matchAnswer = researchHash
-    ? sql`(${matchPrediction} OR (
-        a."inputHash" = ${researchHash}
-        AND a.feature = ${FIELD_RESEARCH_FEATURE}
-        AND a."promptVersion" = ${FIELD_RESEARCH_PROMPT_VERSION}
-      ))`
-    : matchPrediction;
-  const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.model, a.output
-    FROM "Answer" a
-    WHERE ${matchAnswer}
-      AND a.producer = ${MODEL_PRODUCER}
-      AND a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
-    ORDER BY (a."inputHash" = ${predictionHash}) DESC
-    LIMIT 1`);
-  const answer = usedAnswer.safeParse(result.rows[0]).data ?? null;
+  const storedAnswer = await readFieldAnswer(
+    db,
+    input,
+    await fieldPredictionHash(db, input),
+  );
+  const answer = usedAnswer.safeParse(storedAnswer).data ?? null;
   return {
     entity,
     recordId,
