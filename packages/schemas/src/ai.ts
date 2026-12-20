@@ -7,6 +7,7 @@ import type {
   FinanceReviewField,
 } from "./field-suggestion-policy";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
+import { enumIconSchema, enumRoles } from "@cubby/schemas/values/enum-palette";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
@@ -622,12 +623,21 @@ const decisionCatalogRowSchema = z.object({
   promptVersion: z.string(),
   mode: z.enum(["fill", "prune", "choice"]),
   choiceKind: z.enum(["enum", "reference", "text", "prune", "choice"]),
-  basis: z.array(z.object({ key: z.string(), label: z.string() })),
+  basis: z.array(
+    z.object({
+      key: z.string(),
+      label: z.string(),
+      icon: enumIconSchema.optional(),
+    }),
+  ),
   options: z.array(
     z.object({
       value: z.string(),
       label: z.string(),
       description: z.string().nullable(),
+      glyph: enumIconSchema.optional(),
+      color: z.string().optional(),
+      role: z.enum(enumRoles).optional(),
     }),
   ),
   /** Reference and text targets choose from a live household roster. */

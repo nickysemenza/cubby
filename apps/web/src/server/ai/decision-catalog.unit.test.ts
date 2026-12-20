@@ -1,0 +1,66 @@
+import { entityFieldByKey } from "@cubby/schemas/entity-fields";
+import { describe, expect, it } from "vite-plus/test";
+
+import { decisionCatalogRows } from "./decision-catalog";
+import { PURCHASE_LINE_DECISIONS } from "./policy/features";
+import { fieldDecisionRows } from "./policy/field-decisions";
+
+describe("decisionCatalogRows", () => {
+  it("attaches distinct canonical option icons to expense.lineKind, expense.trade, and purchase-line-role", () => {
+    const rows = decisionCatalogRows();
+
+    const lineKind = rows.find((row) => row.key === "expense.lineKind");
+    expect(lineKind).toBeDefined();
+    const lineKindGlyphs = lineKind?.options.map((option) => option.glyph);
+    expect(lineKindGlyphs?.every(Boolean)).toBe(true);
+    expect(new Set(lineKindGlyphs).size).toBe(lineKind?.options.length);
+
+    const trade = rows.find((row) => row.key === "expense.trade");
+    expect(trade).toBeDefined();
+    expect(trade?.options.every((option) => Boolean(option.glyph))).toBe(true);
+    expect(
+      trade?.options.find((option) => option.value === "electrical")?.glyph,
+    ).toBe("electrical");
+
+    const purchaseLineRole = rows.find(
+      (row) => row.key === PURCHASE_LINE_DECISIONS.role.feature,
+    );
+    expect(purchaseLineRole).toBeDefined();
+    expect(
+      purchaseLineRole?.options.map((option) => ({
+        value: option.value,
+        glyph: option.glyph,
+      })),
+    ).toEqual(
+      lineKind?.options
+        .filter((option) => option.value !== "unclassified")
+        .map((option) => ({ value: option.value, glyph: option.glyph })),
+    );
+  });
+
+  it("attaches canonical field metadata icons to every basis field", () => {
+    const rows = decisionCatalogRows().filter(
+      (row) => row.entity !== null && row.basis.length > 0,
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      if (!row.entity) continue;
+      for (const item of row.basis) {
+        expect(item.icon).toBe(entityFieldByKey(row.entity, item.key)?.icon);
+      }
+    }
+  });
+
+  it("keeps fieldDecisionRows free of UI icon fields so policy fingerprints stay stable", () => {
+    for (const row of fieldDecisionRows()) {
+      for (const item of row.basis) {
+        expect("icon" in item).toBe(false);
+      }
+      for (const option of row.options) {
+        expect("glyph" in option).toBe(false);
+        expect("color" in option).toBe(false);
+        expect("role" in option).toBe(false);
+      }
+    }
+  });
+});

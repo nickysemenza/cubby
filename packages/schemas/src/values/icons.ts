@@ -530,6 +530,21 @@ export const ICONS = {
     sameGlyphAs: "expense",
   },
   interest: { phosphor: "Percent", sfSymbol: "percent" },
+  tax: {
+    phosphor: "Percent",
+    sfSymbol: "percent",
+    sameGlyphAs: "interest",
+  },
+  discount: {
+    phosphor: "Tag",
+    sfSymbol: "tag",
+    sameGlyphAs: "productCategory",
+  },
+  tip: {
+    phosphor: "Heart",
+    sfSymbol: "heart",
+    sameGlyphAs: "wishlistItem",
+  },
   refund: {
     phosphor: "ArrowUUpLeft",
     sfSymbol: "arrow.uturn.left",
