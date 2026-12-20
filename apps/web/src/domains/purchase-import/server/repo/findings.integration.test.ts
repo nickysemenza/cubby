@@ -1,9 +1,11 @@
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { updateSeedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
   updatePurchaseEventWhere,
@@ -15,6 +17,8 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   auditLog,
+  financialTransactionAllocation,
+  financialTransaction,
   expense as expenseTable,
   product as productTable,
   orderMailEvent,
@@ -668,8 +672,9 @@ describe("replace_aggregate_line findings", () => {
   const apply = (id: string) =>
     reviewImportEvidence(ctx.db, { id, action: "apply" }, ctx.actor);
 
-  it("rejects stale reviewed replacement evidence even when the price still matches", async () => {
-    const fixture = await seed();
+  async function reviewedReplacement(
+    fixture: Awaited<ReturnType<typeof seed>>,
+  ) {
     const { snapshot } = await withTransaction(ctx.db, (tx) =>
       loadAggregateReplacementSnapshot(
         tx,
@@ -682,6 +687,12 @@ describe("replace_aggregate_line findings", () => {
       [{ productId: fixture.lookalike.id }],
       snapshot,
     );
+    return { snapshot, id };
+  }
+
+  it("rejects stale reviewed replacement evidence even when the price still matches", async () => {
+    const fixture = await seed();
+    const { snapshot, id } = await reviewedReplacement(fixture);
     const commit = (reviewedFingerprint?: string) =>
       reviewImportEvidence(
         ctx.db,
@@ -703,24 +714,104 @@ describe("replace_aggregate_line findings", () => {
     expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([5000]);
   });
 
-  it("applies a replacement against its unchanged reviewed expense", async () => {
+  async function postedCharge(fixture: Awaited<ReturnType<typeof seed>>) {
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Receipt fixture card",
+      identity: { kind: "credit_card", network: "visa" },
+      cardNumbers: [],
+      sourceAliases: [],
+      notes: null,
+    });
+    return insertSettlementTransaction(ctx.db, {
+      accountId: account.id,
+      purchaseId: fixture.purchase.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 50,
+      transactionDate: "2026-01-01",
+      postedDate: "2026-01-02",
+      merchant: "Aggregate Test Vendor",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+  }
+
+  it.each(["new charge", "corrected merchant"] as const)(
+    "holds a reviewed replacement after a payment change (%s)",
+    async (change) => {
+      const fixture = await seed();
+      const prior =
+        change === "corrected merchant" ? await postedCharge(fixture) : null;
+      const { snapshot, id } = await reviewedReplacement(fixture);
+      if (prior)
+        await updateSeedBankTransaction(ctx.db, prior.shortcode, {
+          merchant: "Different receipt merchant",
+        });
+      else await postedCharge(fixture);
+      await expect(
+        reviewImportEvidence(
+          ctx.db,
+          { id, action: "apply", reviewedFingerprint: snapshot.fingerprint },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/review.*changed/i);
+      expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([
+        5000,
+      ]);
+    },
+  );
+
+  it("itemizes an allocation without altering its posted charge", async () => {
     const fixture = await seed();
-    const { snapshot } = await withTransaction(ctx.db, (tx) =>
-      loadAggregateReplacementSnapshot(
-        tx,
-        fixture.purchase.id,
-        fixture.aggregate.id,
-      ),
+    const payment = await postedCharge(fixture);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { lineBasis: "allocation", bookingTransactionCode: payment.shortcode },
+      eq(expenseTable.id, fixture.aggregate.id),
+      ctx.actor,
     );
-    const id = await fileFinding(
-      fixture,
-      [{ productId: fixture.lookalike.id }],
-      snapshot,
-    );
+    const settlement = () =>
+      getDb(ctx.db)
+        .select()
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          financialTransaction,
+          eq(
+            financialTransaction.id,
+            financialTransactionAllocation.transactionId,
+          ),
+        )
+        .where(
+          eq(financialTransactionAllocation.purchaseId, fixture.purchase.id),
+        );
+    const before = await settlement();
+    expect(before).toHaveLength(1);
+    const { snapshot, id } = await reviewedReplacement(fixture);
     await reviewImportEvidence(
       ctx.db,
       { id, action: "apply", reviewedFingerprint: snapshot.fingerprint },
       ctx.actor,
+    );
+    expect(await settlement()).toEqual(before);
+    const lines = await getDb(ctx.db)
+      .select({
+        basis: expenseTable.lineBasis,
+        code: expenseTable.bookingTransactionCode,
+      })
+      .from(expenseTable)
+      .where(
+        and(
+          eq(expenseTable.purchaseId, fixture.purchase.id),
+          isNull(expenseTable.deletedAt),
+        ),
+      );
+    expect(lines).toEqual(
+      Array.from({ length: 2 }, () => ({
+        basis: "item_line",
+        code: payment.shortcode,
+      })),
     );
     expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([
       2000, 3000,

@@ -28,6 +28,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
   expenseAttribution,
+  financialTransaction as payment,
+  financialTransactionAllocation as allocation,
   ledgerSourceClaim,
   purchase,
 } from "~/server/db/schema";
@@ -226,9 +228,36 @@ export async function loadAggregateReplacementSnapshot(
     expenseIds: [id],
     includeFuture: true,
   });
+  // Party margins can survive a different bank match or a corrected merchant.
+  // Bind the review to the payment evidence without exposing it in the preview.
+  const settlements = await tx
+    .select({
+      allocation: allocation.id,
+      applied: sql<string>`${allocation.amountMinor}::text`,
+      transaction: payment.id,
+      account: payment.accountId,
+      merchant: payment.merchant,
+      date: payment.transactionDate,
+      posted: payment.postedDate,
+      kind: payment.kind,
+      status: payment.status,
+      amount: sql<string>`${payment.amount}::text`,
+    })
+    .from(allocation)
+    .innerJoin(payment, eq(payment.id, allocation.transactionId))
+    .where(
+      and(
+        eq(allocation.purchaseId, parent.id),
+        notDeleted(allocation),
+        notDeleted(payment),
+      ),
+    )
+    .orderBy(allocation.id)
+    .for("share");
   const fingerprint = await sha256Hex(
     JSON.stringify({
       parent,
+      ...(settlements.length ? { settlements } : {}),
       row,
       attributions,
       allocations: allocations.map((allocation) => ({
