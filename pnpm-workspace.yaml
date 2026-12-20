@@ -32,7 +32,7 @@ minimumReleaseAge: 0
 
 overrides:
   # Keep ordinary native QA and simulator journeys on the upstream runner fixes.
-  agent-device: 0.21.29
+  agent-device: 0.22.4
   # Native Cloudflare configuration and Build Output are a single cutover.
   "@cloudflare/vite-plugin": 2.0.1
   # GHSA-6qxp-vccf-f47h: bind MCP OAuth credentials to their issuer.
@@ -60,7 +60,7 @@ overrides:
   sharp: 0.35.5
   # GHSA-2883-xcg3-v3hh. The dependency graph resolves 4.3.1 through
   # xmlbuilder2 and cosmiconfig; force the maintained major.
-  js-yaml@4.3.1: 5.5.0
+  js-yaml@4.3.1: 5.6.0
   zod: 4.6.7
   # GHSA-4cwx-7wf7-3272 and related Undici 7 advisories. Miniflare pins 7.28;
   # force the maintained major.
@@ -69,7 +69,7 @@ overrides:
   # pi/Agents SDK tree) pins 7.29.0; keep it on the patched 7.x line.
   undici@7.29.0: 7.30.0
   webpack: ^5.111.1
-  wrangler: 4.172.1
+  wrangler: 4.173.1
   vite@*: "catalog:"
   vitest@*: "catalog:"
 
