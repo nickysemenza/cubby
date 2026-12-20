@@ -158,6 +158,9 @@ describe("Picker records", () => {
   });
 
   it("closes the picker before starting creation and selects the created item", async () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
     let popupWasOpenWhenCreateStarted = true;
     const setValue = vi.fn();
     const create = vi.fn(async (name: string) => {
@@ -183,14 +186,14 @@ describe("Picker records", () => {
       screen.getByRole("option", { name: "Create product: New Drill" }),
     );
 
-    await waitFor(() => expect(create).toHaveBeenCalledWith("New Drill"));
+    expect(create).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersToNextFrame());
+    expect(create).toHaveBeenCalledWith("New Drill");
     expect(popupWasOpenWhenCreateStarted).toBe(false);
-    await waitFor(() =>
-      expect(setValue).toHaveBeenCalledWith({
-        id: "created-product",
-        name: "New Drill",
-      }),
-    );
+    expect(setValue).toHaveBeenCalledWith({
+      id: "created-product",
+      name: "New Drill",
+    });
   });
 
   it("shows wrong-prefix shortcodes as not found and never offers creation", () => {
@@ -380,14 +383,10 @@ describe("Picker options", () => {
     // Keyboard, as with a native select: open, letter typeahead, Enter.
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    await screen.findByRole("option", { name: "Food" });
+    const food = await screen.findByRole("option", { name: "Food" });
     fireEvent.keyDown(document.activeElement ?? trigger, { key: "f" });
-    await waitFor(() =>
-      expect(screen.getByRole("option", { name: "Food" })).toHaveAttribute(
-        "data-highlighted",
-      ),
-    );
-    fireEvent.keyDown(document.activeElement ?? trigger, { key: "Enter" });
+    await waitFor(() => expect(food).toHaveFocus());
+    fireEvent.keyDown(food, { key: "Enter" });
     await waitFor(() => expect(trigger).toHaveTextContent("Food"));
     expect(trigger.querySelector("[data-testid=food-icon]")).not.toBeNull();
   });
