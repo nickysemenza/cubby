@@ -35,11 +35,20 @@ export const fieldResearchHash = (input: {
   field: string;
   recordId: string;
   row: Record<string, unknown>;
+  savedContext?: SavedSuggestionContext;
 }) =>
   fieldAnswerHash(FIELD_RESEARCH_FEATURE, FIELD_RESEARCH_PROMPT_VERSION, {
     entity: input.entity,
     field: input.field,
     recordId: input.recordId,
+    ...(isProductSavedContext(input.savedContext)
+      ? {
+          classificationEvidence:
+            input.savedContext.basis.classificationEvidence,
+          taxonomy: input.savedContext.taxonomy,
+          brandName: input.savedContext.brandName,
+        }
+      : {}),
     row: Object.fromEntries(
       Object.entries(input.row).filter(([key]) => key !== input.field),
     ),

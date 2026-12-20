@@ -36,6 +36,7 @@ import { describeFieldOrigin, readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf } from "./repo/plan";
 import { fieldPrecedents, renderFieldPrecedents } from "./repo/precedents";
 import { FIELDS_SCOPE, recordScopeKey } from "./repo/provenance-keys";
+import { readResearchBasis } from "./research-record";
 import { suggestFields } from "./suggest";
 
 describe("Product field review and correction", () => {
@@ -338,6 +339,15 @@ describe("Product field review and correction", () => {
       name: "Synthetic rain jacket",
       categoryId: current.id,
     });
+    const researchBasis = async () =>
+      (
+        await readResearchBasis(ctx.db, {
+          entity: "product",
+          id: subject.shortcode,
+          field: "categoryId",
+        })
+      ).basis;
+    const initialResearch = await researchBasis();
     const job = {
       entity: "product",
       recordId: subject.id,
@@ -383,6 +393,7 @@ describe("Product field review and correction", () => {
       categoryId: predicted.id,
     });
     expect((await run())[0]?.inputHash).toBe(first?.inputHash);
+    expect(await researchBasis()).toBe(initialResearch);
     expect(calls).toBe(1);
     expect(await origin()).toMatchObject({
       holder: "person",
@@ -391,6 +402,7 @@ describe("Product field review and correction", () => {
     await insertFieldsFixture(ctx.db, "productCategory", {
       name: "Synthetic rainwear",
     });
+    expect(await researchBasis()).not.toBe(initialResearch);
     expect(await origin()).toMatchObject({ holder: "person", guess: null });
     expect((await run())[0]?.inputHash).not.toBe(first?.inputHash);
     expect(calls).toBe(2);
@@ -535,7 +547,13 @@ describe("Product field review and correction", () => {
       .where(eq(vendor.id, brand.id));
     await expectInvalidated();
 
-    // Retained image description changes invalidate the prediction.
+    // Retained image evidence also retires earlier research.
+    const target = {
+      entity: "product" as const,
+      id: subject.shortcode,
+      field: "categoryId",
+    };
+    const beforePhoto = await readResearchBasis(ctx.db, target);
     const photo = await createUploadedImageRecord(ctx.db, {
       key: "tests/invalidation-shell.jpg",
       filename: "shell.jpg",
@@ -566,6 +584,9 @@ describe("Product field review and correction", () => {
       result: { description: "Synthetic storm parka" },
     });
     await expectInvalidated();
+    expect((await readResearchBasis(ctx.db, target)).basis).not.toBe(
+      beforePhoto.basis,
+    );
   });
 
   it("builds identical model inputs for saved and interactive product category suggestions without leaking taxonomy hashes", async () => {

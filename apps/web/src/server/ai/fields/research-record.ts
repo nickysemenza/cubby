@@ -43,6 +43,7 @@ import {
   FIELD_RESEARCH_FEATURE,
   FIELD_RESEARCH_PROMPT_VERSION,
   fieldAnswer,
+  fieldQuestionInput,
   fieldResearchHash,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -57,23 +58,6 @@ const fieldResearchAnswer = fieldAnswer.extend({
   sources: z.array(fieldResearchSource).min(1).max(10),
 });
 type FieldResearchAnswer = z.infer<typeof fieldResearchAnswer>;
-
-/** The research question for a field over the record's current basis. */
-const fieldResearchQuestion = (
-  entity: string,
-  recordId: string,
-  field: FieldPlan,
-  row: FieldsRow,
-) => ({
-  entity,
-  field: field.key,
-  recordId,
-  row: Object.fromEntries(
-    field.basis
-      .filter((key) => key !== field.key)
-      .map((key) => [key, fieldJson(row[key])]),
-  ),
-});
 
 type FieldTarget = z.output<typeof fieldResearchBasisInput>;
 type FieldResearch = z.output<typeof fieldResearchInput>;
@@ -140,12 +124,13 @@ function decodeToken(basis: string) {
 }
 
 const basisOf = async (
+  db: Database,
   plan: EntityFieldsPlan,
   field: FieldPlan,
   recordId: string,
   row: FieldsRow,
 ) =>
-  fieldResearchHash(fieldResearchQuestion(plan.entity, recordId, field, row));
+  fieldResearchHash(await fieldQuestionInput(db, plan, field, recordId, row));
 
 export async function readResearchBasis(
   db: Database,
@@ -155,7 +140,7 @@ export async function readResearchBasis(
   const row = await readRow(db, plan, recordId);
   if (!row) throw refused(`${target.id} was not found.`);
   return {
-    basis: encodeToken({ b: await basisOf(plan, field, recordId, row) }),
+    basis: encodeToken({ b: await basisOf(db, plan, field, recordId, row) }),
     value: fieldJson(row[field.key]),
     inherited: await inheritsValue(db, plan, field, recordId),
   };
@@ -238,10 +223,10 @@ export async function recordFieldResearch(
         : current;
     const appended =
       before !== null &&
-      (await basisOf(plan, field, recordId, seenRow)) === token.b;
+      (await basisOf(tx, plan, field, recordId, seenRow)) === token.b;
     if (
       !appended &&
-      (await basisOf(plan, field, recordId, current)) !== token.b
+      (await basisOf(tx, plan, field, recordId, current)) !== token.b
     )
       throw refused(
         `${research.id} changed since its research basis was read; read field_authority_read.research_basis again, check the research still holds, and retry.`,
@@ -256,7 +241,10 @@ export async function recordFieldResearch(
       );
       row = (await readRow(tx, plan, recordId)) ?? current;
     }
-    const inputHash = await basisOf(plan, field, recordId, row);
+    const inputHash =
+      row === current && !appended
+        ? token.b
+        : await basisOf(tx, plan, field, recordId, row);
     const output: FieldResearchAnswer = {
       proposal: {
         ...proposal,
