@@ -647,54 +647,60 @@ test("refuses an account switch even when the exact order appears", async () => 
   }
 });
 
-test("negotiates the exact saved tracking destination and binds checks and reports", async () => {
-  const trackingNumber = "1Z0000000000000000";
-  const sourceUrl = "https://www.ups.com/tracking?number=" + trackingNumber;
-  const target = {
-    kind: "carrier_tracking",
-    carrier: "ups",
-    trackingNumber,
-    sourceUrl,
-  } as const;
-  for (const invalid of [
-    sourceUrl + "&session=secret",
-    sourceUrl + "1",
-    sourceUrl + "#",
-    sourceUrl.replace("www.", "other."),
-    sourceUrl.replace("www.", "user@www."),
-    sourceUrl.replace("/tracking", "/cancel"),
-    sourceUrl.replace("number=", "redirect="),
-  ])
-    expect(
-      browserEvidenceDestination({ ...target, sourceUrl: invalid }),
-    ).toBeNull();
-  const fixture = await setup(
-    target,
-    '<main><div data-testid="tracking-number">' +
-      trackingNumber +
-      '</div><div data-testid="tracking-status">Delivered</div></main>',
-  );
-  try {
-    await fixture.start();
-    await expect.poll(() => fixture.results.length).toBe(1);
-    expect(fixture.results[0]).toMatchObject({
-      kind: "parcel_page",
-      finalUrl: new URL(sourceUrl).origin,
-    });
-    expect(fixture.visited[0]).toBe(sourceUrl);
-    expect(fixture.requests[0]).toMatchObject({
-      action: "claim",
-      parcelLinks: true,
-    });
-
-    for (const action of ["check", "report"])
-      expect(fixture.requests.find((r) => r.action === action)).toMatchObject({
-        lease: "00000000-0000-4000-8000-000000000024",
+for (const route of ["?number=", "/"])
+  test(`negotiates the exact saved tracking destination and binds checks and reports (${route})`, async () => {
+    const trackingNumber = "1Z0000000000000000";
+    const sourceUrl = "https://www.ups.com/tracking" + route + trackingNumber;
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "ups",
+      trackingNumber,
+      sourceUrl,
+    } as const;
+    for (const invalid of [
+      sourceUrl + "&session=secret",
+      sourceUrl + "1",
+      sourceUrl + "#",
+      sourceUrl.replace("www.", "other."),
+      sourceUrl.replace("www.", "user@www."),
+      sourceUrl.replace("/tracking", "/cancel"),
+      sourceUrl.replace(
+        route === "/" ? "/tracking/" : "number=",
+        route === "/" ? "/redirect/" : "redirect=",
+      ),
+    ])
+      expect(
+        browserEvidenceDestination({ ...target, sourceUrl: invalid }),
+      ).toBeNull();
+    const fixture = await setup(
+      target,
+      '<main><div data-testid="tracking-number">' +
+        trackingNumber +
+        '</div><div data-testid="tracking-status">Delivered</div></main>',
+    );
+    try {
+      await fixture.start();
+      await expect.poll(() => fixture.results.length).toBe(1);
+      expect(fixture.results[0]).toMatchObject({
+        kind: "parcel_page",
+        finalUrl: new URL(sourceUrl).origin,
       });
-  } finally {
-    await fixture.harness.cleanup();
-  }
-});
+      expect(fixture.visited[0]).toBe(sourceUrl);
+      expect(fixture.requests[0]).toMatchObject({
+        action: "claim",
+        parcelLinks: "paths",
+      });
+
+      for (const action of ["check", "report"])
+        expect(fixture.requests.find((r) => r.action === action)).toMatchObject(
+          {
+            lease: "00000000-0000-4000-8000-000000000024",
+          },
+        );
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
 
 for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
@@ -1260,7 +1266,7 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     expect(
       requests.filter((r) => r.action === "claim" && r.carriers?.length),
     ).toEqual([
-      { action: "claim", version: 1, parcelLinks: true, carriers: ["usps"] },
+      { action: "claim", version: 1, parcelLinks: "paths", carriers: ["usps"] },
     ]);
   } finally {
     await harness.cleanup();
@@ -1350,7 +1356,7 @@ for (const activity of [
           {
             action: "claim",
             version: 1,
-            parcelLinks: true,
+            parcelLinks: "paths",
             carriers: ["ups"],
             resumeParcel: "RUN-AAAA",
           },

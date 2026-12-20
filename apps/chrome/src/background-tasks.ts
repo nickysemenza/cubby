@@ -3381,6 +3381,7 @@ function evidencePoll(
     discover,
     body: {
       parcelLinks: true,
+      parcelPaths: true,
       parcelReview: true,
       receiptCharges: true,
       profilePause: true,

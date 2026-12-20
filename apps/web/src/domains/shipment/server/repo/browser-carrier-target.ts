@@ -107,6 +107,7 @@ export async function savedCarrierLink(
   code: string,
   carrier: BrowserEvidenceCarrier,
   number: string,
+  allowPath: boolean,
 ) {
   const rows = await repositoryQueries(db).execute<{ url: string }>(sql`
     SELECT DISTINCT ev->>'tracking_url' AS url
@@ -122,7 +123,7 @@ export async function savedCarrierLink(
     LIMIT 2`);
   const [one] = rows.rows;
   if (rows.rows.length !== 1 || !one) return;
-  return parcelSourceDestination(carrier, number, one.url)?.href;
+  return parcelSourceDestination(carrier, number, one.url, allowPath)?.href;
 }
 
 /** Find recent open parcels. Continuing reviews check the current binding and cooldown at approval. */

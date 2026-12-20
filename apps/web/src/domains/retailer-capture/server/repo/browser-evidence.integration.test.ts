@@ -1244,7 +1244,9 @@ describe("browser evidence acquisition", () => {
       const number = "1Z0000000000000000";
       const recordParcels = parcelFixture(db, buy, carrier);
       await recordParcels([number], false);
-      const url = "https://www.ups.com/tracking?number=" + number;
+      const paths = reason === "redirect";
+      const url =
+        "https://www.ups.com/tracking" + (paths ? "/" : "?number=") + number;
       const payload = (tracking_url: string) => ({
         fulfillment: { events: [{ tracking_number: number, tracking_url }] },
       });
@@ -1272,7 +1274,7 @@ describe("browser evidence acquisition", () => {
         action: "claim",
         version,
         carriers: ["ups"],
-        parcelLinks: true,
+        parcelLinks: paths ? "paths" : true,
       });
       if (got.action !== "claim" || !got.claim)
         throw new Error("Expected carrier claim");
@@ -1326,7 +1328,7 @@ describe("browser evidence acquisition", () => {
           version,
           carriers: ["ups"],
           pendingOnly: true,
-          parcelLinks: true,
+          parcelLinks: paths ? "paths" : true,
         },
         new Date(now.getTime() + 301000),
       );
@@ -1369,7 +1371,7 @@ describe("browser evidence acquisition", () => {
             action: "claim",
             version,
             carriers: ["ups"],
-            parcelLinks: true,
+            parcelLinks: paths ? "paths" : true,
             resumeParcel: check.run,
           },
           time,
@@ -1489,7 +1491,7 @@ describe("browser evidence acquisition", () => {
     // cannot discover the next eligible one, even on the same carrier.
     const nextNumber = "BB123456789CA";
     await parcelFixture(db, buy, carrier, "USPS")([nextNumber], false);
-    const poll = (pendingOnly: boolean) =>
+    const poll = (pendingOnly: boolean, paths = true) =>
       handleBrowserEvidence(
         db,
         primary,
@@ -1497,11 +1499,13 @@ describe("browser evidence acquisition", () => {
           action: "claim",
           version,
           carriers: ["usps"],
+          parcelLinks: paths ? "paths" : true,
           ...(pendingOnly && { pendingOnly: true as const }),
         },
         now,
         true,
       );
+    expect(await poll(false, false)).toMatchObject({ claim: null });
     expect(await poll(true)).toMatchObject({ claim: null });
     expect(await poll(false)).toMatchObject({
       claim: { target: { trackingNumber: nextNumber } },

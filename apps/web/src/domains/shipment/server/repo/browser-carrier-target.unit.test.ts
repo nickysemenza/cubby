@@ -27,6 +27,33 @@ describe("fixed browser evidence URLs", () => {
       ).toBeNull();
   });
 
+  it("accepts a single literal tracking path within the selected origin", () => {
+    const trackingNumber = "AB123456789CA";
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "usps",
+      trackingNumber,
+    } as const;
+    const url = "https://tools.usps.com/tracking/" + trackingNumber;
+    const read = (sourceUrl: string) =>
+      browserEvidenceDestination({ ...target, sourceUrl })?.href;
+    expect(read(url)).toBe(url);
+    for (const bad of [
+      url + "#",
+      url + "?",
+      url + "?id=" + trackingNumber,
+      url + "/cancel",
+      url + "A",
+      url.replace("tracking/", "cancel/"),
+      url.replace("tracking/", "other/../tracking/"),
+      url.replace("tracking/", "tracking/%2F"),
+      url.replace("tools.", "other."),
+      url.replace("https:", "http:"),
+      url.replace("tools.", "user@tools."),
+    ])
+      expect(read(bad)).toBeUndefined();
+  });
+
   it.each([
     [
       "ups",
