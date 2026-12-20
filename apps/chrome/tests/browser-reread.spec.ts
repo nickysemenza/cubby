@@ -2066,6 +2066,37 @@ test("local diagnostics match the shared history boundary without hiding challen
   }
 });
 
+test("Pi reads printed rows without building a second receipt", async ({
+  page,
+}) => {
+  await page.route("https://store.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>Order #1042</title><main><h1>Order #1042</h1>
+      <div class="order-item"><table><tr><td><a href="/products/cup">Cup</a></td><td>Qty: 2</td><td>$10.00</td></tr></table></div>
+      <p>Order total $10.00</p></main>`,
+    }),
+  );
+  await page.goto("https://store.example/orders/1042");
+  const read = (mode: "investigation" | "evidence") =>
+    page.evaluate(compactPageBundle, {
+      text: 24000,
+      recipeHtml: 0,
+      mode,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const saved = await read("evidence");
+  expect(saved.orderLines).toMatchObject([
+    { title: "Cup", quantity: 2, amount: 10 },
+  ]);
+  const pi = await read("investigation");
+  expect(pi.orderLines).toEqual([]);
+  expect(pi.tables).toEqual([{ rows: [["Cup", "Qty: 2", "$10.00"]] }]);
+  expect(pi.tableAssets).toEqual(saved.tableAssets);
+  expect(pi.compactText).toEqual(saved.compactText);
+  expect(pi.evidenceDoc).toEqual(saved.evidenceDoc);
+});
+
 test("repair keeps visible columns, blank cells and same-row product and image references", async () => {
   const harness = await launch("consented");
   const { mock } = harness;

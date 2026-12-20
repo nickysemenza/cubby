@@ -117,7 +117,7 @@ type BundleReadiness = {
   busy: boolean;
 };
 
-export type BundleReadMode = "probe" | "context" | "evidence";
+export type BundleReadMode = "probe" | "context" | "evidence" | "investigation";
 
 /** Local inspection only. Never retain discarded URLs or labels. */
 type OrderReferenceCounts = {
@@ -913,24 +913,15 @@ export function compactPageBundle(limits: {
             hrefs.add(href);
           if (hrefs.size === 8) break;
         }
-        const imageSrc = row.querySelector("table")
+        const thumbnail = row.querySelector("table")
           ? undefined
           : lineImage(row);
-        if (hrefs.size || imageSrc) {
-          const image = imageSrc
-            ? [...row.querySelectorAll("img")].find(
-                (img) =>
-                  readableImage(img) &&
-                  (img.currentSrc || img.src) === imageSrc,
-              )
-            : undefined;
+        if (hrefs.size || thumbnail) {
           tableAssets.push({
             table: tables.length,
             row: rows.length,
             hrefs: [...hrefs],
-            ...(imageSrc
-              ? { imageSrc, alt: sliceSafe(clean(image?.alt), 300) }
-              : {}),
+            ...thumbnail,
           });
         }
         rows.push(cells);
@@ -2183,28 +2174,26 @@ export function compactPageBundle(limits: {
     };
   };
 
-  /** The row's thumbnail as the worker may fetch it (HTTPS, no fragment). */
-  const lineImage = (
-    row: Element,
-    allowCollapsed = false,
-  ): string | undefined => {
+  const thumbnailSize = (img: HTMLImageElement) =>
+    !(img.naturalWidth > 0 && img.naturalWidth < 16) &&
+    !(img.naturalHeight > 0 && img.naturalHeight < 16);
+
+  const thumbnailUrl = (img: HTMLImageElement) => {
+    const url = safeUrl(img.currentSrc || img.src, true);
+    return url && url.length <= 4_000 ? url : undefined;
+  };
+
+  // Keep the label on the same DOM image, even when several share a URL.
+  const lineImage = (row: Element, allowCollapsed = false) => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
         readableImage(candidate, allowCollapsed) &&
         Boolean(candidate.currentSrc || candidate.src) &&
-        !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
-        !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
+        thumbnailSize(candidate),
     );
-    if (!image) return undefined;
-    try {
-      const url = new URL(image.currentSrc || image.src, location.href);
-      if (url.protocol !== "https:" || url.username || url.password)
-        return undefined;
-      url.hash = "";
-      return url.href.length <= 4_000 ? url.href : undefined;
-    } catch {
-      return undefined;
-    }
+    if (!image) return;
+    const imageSrc = thumbnailUrl(image);
+    if (imageSrc) return { imageSrc, alt: sliceSafe(clean(image.alt), 300) };
   };
 
   const UNIT_PRICE_BEFORE = /\b(?:unit price|price each|each)\s*:?\s*$/iu;
@@ -2253,7 +2242,7 @@ export function compactPageBundle(limits: {
       isExplicitUnitPrice && parsedPrice !== undefined && parsedPrice >= 0
         ? parsedPrice
         : undefined;
-    const imageSrc = lineImage(row, allowCollapsed);
+    const imageSrc = lineImage(row, allowCollapsed)?.imageSrc;
     return {
       title,
       ...details,
@@ -2643,8 +2632,26 @@ export function compactPageBundle(limits: {
     };
   };
 
-  const readOrderLines = (candidates: OrderCandidates): BundleLine[] => {
-    const rows: { element: Element; line: BundleLine }[] = [];
+  // A card enclosing a row is not another item. Walk each shared ancestor
+  // once instead of comparing every pair of rows.
+  const innermost = (elements: Element[]) => {
+    const parents = new Set<Element>();
+    for (const element of elements) {
+      for (
+        let node = element.parentElement;
+        node && !parents.has(node);
+        node = node.parentElement
+      )
+        parents.add(node);
+    }
+    return elements.filter((element) => !parents.has(element));
+  };
+
+  const readOrderLines = (candidates: OrderCandidates | null): BundleLine[] => {
+    // Pi uses printed evidence. Only product pages need priced lines to
+    // distinguish a receipt from a listing in the shared Rust classifier.
+    if (!candidates || (investigation && pageKind !== "product")) return [];
+    const rows = new Map<Element, BundleLine>();
     for (const element of candidates.visibleCandidates) {
       if (
         !visible(element) ||
@@ -2655,36 +2662,19 @@ export function compactPageBundle(limits: {
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);
-      if (line) rows.push({ element, line });
+      if (line) rows.set(element, line);
     }
-    // Collapsed shipment accordions (e.g. a visible order card whose item list
-    // starts folded): always merge with visible rows so mixed expanded and
-    // collapsed shipments on the same page are both captured, checking hidden
-    // recommendation headings too so collapsed promos never leak in.
-    const collapsed = candidates.collapsedEntries.filter(
-      ({ element }) =>
+    for (const { element, line } of candidates.collapsedEntries) {
+      if (
+        !rows.has(element) &&
         !insideRecommendationSection(element, true) &&
-        !containsRecommendationHeading(element, true),
-    );
-    const seenElements = new Set(rows.map(({ element }) => element));
-    for (const entry of collapsed) {
-      if (!seenElements.has(entry.element)) {
-        seenElements.add(entry.element);
-        rows.push(entry);
-      }
-    }
-    // The innermost row wins: a card holding a priced table row is not a
-    // second item.
-    return rows
-      .filter(
-        ({ element }) =>
-          !rows.some(
-            (other) =>
-              other.element !== element && element.contains(other.element),
-          ),
+        !containsRecommendationHeading(element, true)
       )
+        rows.set(element, line);
+    }
+    return innermost([...rows.keys()])
       .slice(0, 100)
-      .map(({ line }) => line);
+      .map((element) => rows.get(element)!);
   };
 
   const collectEvidenceContainers = (
@@ -2720,12 +2710,7 @@ export function compactPageBundle(limits: {
         !isRecommendationRow(element, text)
       );
     });
-    return validContainers.filter(
-      (element) =>
-        !validContainers.some(
-          (other) => other !== element && element.contains(other),
-        ),
-    );
+    return innermost(validContainers);
   };
 
   const PRIVATE_NON_BUTTON =
@@ -2843,25 +2828,9 @@ export function compactPageBundle(limits: {
       img: HTMLImageElement,
       groupId: string | undefined,
     ): string | null => {
-      if (images.length >= MAX_IMAGES) return null;
-      if (
-        (img.naturalWidth > 0 && img.naturalWidth < 16) ||
-        (img.naturalHeight > 0 && img.naturalHeight < 16)
-      )
-        return null;
-      const rawSrc = img.currentSrc || img.src;
-      if (!rawSrc) return null;
-      let fullUrl: string;
-      try {
-        const parsed = new URL(rawSrc, location.href);
-        if (parsed.protocol !== "https:" || parsed.username || parsed.password)
-          return null;
-        parsed.hash = "";
-        if (parsed.href.length > 4_000) return null;
-        fullUrl = parsed.href;
-      } catch {
-        return null;
-      }
+      if (images.length >= MAX_IMAGES || !thumbnailSize(img)) return null;
+      const fullUrl = thumbnailUrl(img);
+      if (!fullUrl) return null;
       const stripped = bareUrl(fullUrl);
       if (!stripped || stripped.length > 2_000) return null;
       const dedupeKey = `${groupId ?? ""}\0${stripped}`;
@@ -3742,7 +3711,8 @@ export function compactPageBundle(limits: {
               looksLikeProductListing()
             ? "product"
             : "page";
-  const mode: BundleReadMode = limits.mode ?? "evidence";
+  const investigation = limits.mode === "investigation";
+  const mode = investigation ? "evidence" : (limits.mode ?? "evidence");
   const pageKind = kind();
   const ordersPossible = pageKind !== "pdf" && pageKind !== "recipe";
   const orderCandidates =
@@ -3758,7 +3728,7 @@ export function compactPageBundle(limits: {
     mode === "probe" ? { urls: [], metadata: [], domImages: [] } : readImages();
   const headings = readHeadings();
   const lines = ordersPossible ? readLines() : [];
-  const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
+  const orderLines = readOrderLines(orderCandidates);
   attachOrderRowImages(orderRows, imageResult.domImages, imageResult.urls);
   const pairedDetails = new Set(
     orderRows
@@ -3769,6 +3739,12 @@ export function compactPageBundle(limits: {
 
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
+    if (
+      investigation ||
+      (pageKind !== "product" &&
+        !/\/(?:dp|gp\/product|product|products|item|p)\//iu.test(path))
+    )
+      return {};
     const parseNum = (raw: unknown): number | undefined => {
       if (typeof raw === "number" && Number.isFinite(raw) && raw > 0)
         return raw;
@@ -3871,10 +3847,7 @@ export function compactPageBundle(limits: {
     }
     return {};
   };
-  const looksLikeProductPath =
-    /\/(?:dp|gp\/product|product|products|item|p)\//iu.test(path);
-  const offer =
-    pageKind === "product" || looksLikeProductPath ? extractPagePrice() : {};
+  const offer = extractPagePrice();
 
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
   const computePassiveContext = (): BundlePassiveContext => {
@@ -4048,7 +4021,7 @@ export function compactPageBundle(limits: {
     };
   };
 
-  const passiveContext = computePassiveContext();
+  const passiveContext = investigation ? undefined : computePassiveContext();
   const readiness = computeReadiness();
   const sectionStart = focusedHeading();
   const wantText =
