@@ -21,3 +21,13 @@ export async function searchRepairShop(
       }
     : null;
 }
+
+export async function readLinkedShopOrder(
+  partyId: string,
+  id: string,
+): Promise<ShopOrders | null> {
+  const account = externalAccountStub("shop", partyId);
+  if (!account || !(await account.status()).connected) return null;
+  const result = await account.getOrder(id);
+  return result.ok ? scrubRecord(result.data) : null;
+}

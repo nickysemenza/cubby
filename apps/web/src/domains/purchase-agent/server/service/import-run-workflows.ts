@@ -80,7 +80,10 @@ citations. Cubby applies the member’s policy.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the order’s shortcode and emails[].shortcode. Keep both on continuation.
    Cite each Email shortcode and matching facts in the rationale or finding detail.
-   After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers. Treat partial results as incomplete. Delivery never proves who paid.
+   After reading order details, call run_read with action "repair_shop" and input {} once to compare live Shop items, totals and tracking events. Cite matching order and tracking numbers.
+   Check linkedOrders too. These email reports give ordered quantities and
+   order-level delivery status. They cannot prove parcel contents or payment.
+   Treat partial results as incomplete. Delivery never proves who paid.
    After reading missing order details, refresh the first unfiltered repair_context.
    Report each vendorAccount.unassignedOrders match by order number and Purchase shortcode for review. Never import, assign, merge or target it with an action.
    Compare vendorAccount.unassignedBookings through all evidence continuations.

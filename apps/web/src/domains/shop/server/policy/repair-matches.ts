@@ -80,8 +80,7 @@ function orderNumberKey(value: string) {
   return value.replace(/^#/u, "").toUpperCase();
 }
 
-function projectOrder(orderId: string, evidence: OrderEvidence) {
-  const { raw, events } = evidence;
+function consistentNumber(raw: ShopRecord, orderId: string) {
   for (const field of ["order_number", "order_name", "name", "label"]) {
     const value = raw[field];
     if (value === undefined) continue;
@@ -94,9 +93,40 @@ function projectOrder(orderId: string, evidence: OrderEvidence) {
           ).data
         : undefined);
     if (printed && orderNumberKey(printed) !== orderNumberKey(orderId))
-      return null;
+      return false;
   }
+  return true;
+}
 
+const linkedEmail = orderFields
+  .pick({ placed_at: true, line_items: true })
+  .extend({
+    id: z.string(),
+    source: z.literal("email"),
+    delivery_status: eventCode,
+  });
+
+export function linkedShopEvidence(
+  raw: ShopRecord,
+  link: { id: string; orderId: string },
+) {
+  const order = linkedEmail.safeParse(raw).data;
+  if (!order || order.id !== link.id || !consistentNumber(raw, link.orderId))
+    return null;
+  return {
+    orderId: link.orderId,
+    source: order.source,
+    deliveryStatus: order.delivery_status,
+    items: order.line_items.map(({ item, quantity }) => ({
+      title: item.title,
+      quantity: quantity.total,
+    })),
+  };
+}
+
+function projectOrder(orderId: string, evidence: OrderEvidence) {
+  const { raw, events } = evidence;
+  if (!consistentNumber(raw, orderId)) return null;
   const order = orderFields.safeParse(raw).data;
   if (!order || events.length > 500) return null;
   const totals = new Set(

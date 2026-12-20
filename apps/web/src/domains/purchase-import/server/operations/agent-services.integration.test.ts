@@ -128,6 +128,7 @@ import {
   runOperation,
   shipment,
   shipmentItem,
+  shopOrder as shopOrderTable,
   vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
@@ -5866,6 +5867,130 @@ describe("non-agent host service authority", () => {
     expect(search).toHaveBeenCalledTimes(2);
     expect(refused.isError).toBe(true);
     expect(refused.structuredContent).toBeUndefined();
+  });
+
+  it("returns linked email Shop evidence only for the bound same-member order", async () => {
+    const { account, host, owned, party, vendor } = await paperAccount();
+    const db = getDb(ctx.db);
+    const orderId = "1043";
+    const id = "opaque_email_1043";
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId,
+    });
+    const linked = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      linkedPurchaseId: order.id,
+      shopOrderId: id,
+      source: "email",
+      displayName: `#${orderId}`,
+      rawPayload: { id },
+    });
+    const generation = crypto.randomUUID();
+    const target: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "purchase",
+      mode: "repair",
+      purchaseId: order.id,
+      purchaseShortcode: order.shortcode,
+      initialUrl: null,
+      allowedOrigins: [],
+    };
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: target,
+      })
+      .where(eq(run.id, owned.id));
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+      "purchase_repair",
+    );
+    const readShop = (operationId: string) =>
+      invoke("run_read", {
+        action: "repair_shop",
+        input: {},
+        _runExecution: { runId: owned.id, generation, operationId },
+      });
+    const rawOrder = {
+      id,
+      source: "email",
+      placed_at: "2026-10-01T18:00:00Z",
+      delivery_status: "delivered",
+      line_items: [
+        { item: { title: "Test mug" }, quantity: { total: 1, fulfilled: 1 } },
+      ],
+    };
+    using search = vi.spyOn(repairShop, "searchRepairShop");
+    using readLinked = vi
+      .spyOn(repairShop, "readLinkedShopOrder")
+      .mockResolvedValueOnce(rawOrder)
+      .mockImplementationOnce(async () => {
+        const reboundId = "opaque_email_1044";
+        await db
+          .update(shopOrderTable)
+          .set({ shopOrderId: reboundId, rawPayload: { id: reboundId } })
+          .where(eq(shopOrderTable.id, linked.id));
+        return rawOrder;
+      });
+
+    const matched = await readShop("read:shop-linked");
+    expect(matched.structuredContent).toEqual({
+      status: "matched",
+      orders: [],
+      linkedOrders: [
+        {
+          orderId,
+          source: "email",
+          deliveryStatus: "delivered",
+          items: [{ title: "Test mug", quantity: 1 }],
+        },
+      ],
+    });
+    expect(readLinked).toHaveBeenCalledExactlyOnceWith(party.id, id);
+    expect(search).not.toHaveBeenCalled();
+
+    const refused = await readShop("read:shop-linked-changed");
+    expect(readLinked).toHaveBeenCalledTimes(2);
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toBeUndefined();
+
+    await db
+      .update(shopOrderTable)
+      .set({ linkedPurchaseId: null })
+      .where(eq(shopOrderTable.id, linked.id));
+    const unlinked = await readShop("read:shop-unlinked");
+    expect(unlinked.structuredContent).toEqual({
+      status: "no_scope",
+      orders: [],
+    });
+    expect(readLinked).toHaveBeenCalledTimes(2);
+
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    await db
+      .update(shopOrderTable)
+      .set({
+        linkedPurchaseId: order.id,
+        ledgerPartyId: otherParty.id,
+        shopOrderId: id,
+        rawPayload: { id },
+      })
+      .where(eq(shopOrderTable.id, linked.id));
+    const wrongMember = await readShop("read:shop-other-member");
+    expect(wrongMember.structuredContent).toEqual({
+      status: "no_scope",
+      orders: [],
+    });
+    expect(readLinked).toHaveBeenCalledTimes(2);
+    expect(search).not.toHaveBeenCalled();
   });
 
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
