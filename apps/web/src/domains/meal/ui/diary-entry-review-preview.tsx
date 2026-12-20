@@ -17,14 +17,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { formatFoodAmount } from "./food-amount-editor";
@@ -142,41 +135,42 @@ function DayTotals({ label, totals }: { label: string; totals: Totals }) {
       {totals.before === null && totals.after === null ? (
         <p className="m-0 text-xs text-muted-foreground">No counted intake</p>
       ) : (
-        <Table
-          layout="fixed"
-          className="text-left tabular-nums"
+        <StaticTable
+          rows={measures}
+          rowKey={(key) => key}
           aria-label={label}
-        >
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-1/3 px-1">Nutrient</TableHead>
-              <TableHead className="px-1">Before</TableHead>
-              <TableHead className="px-1">After</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {measures.map((key) => (
-              <TableRow key={key}>
-                <TableHead
-                  scope="row"
-                  className="p-1 align-top break-words whitespace-normal"
-                >
-                  {TIER1_NUTRIENTS[key].displayName}
-                </TableHead>
-                <TableCell className="p-1 align-top break-words whitespace-normal">
-                  {totals.before === null
-                    ? "No intake"
-                    : reviewNutrient(totals.before[key], key)}
-                </TableCell>
-                <TableCell className="p-1 align-top break-words whitespace-normal">
-                  {totals.after === null
-                    ? "No intake"
-                    : reviewNutrient(totals.after[key], key)}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+          className="text-left tabular-nums"
+          columns={[
+            {
+              id: "nutrient",
+              header: "Nutrient",
+              rowHeader: true,
+              headClassName: "w-1/3 px-1",
+              cellClassName: "p-1 align-top break-words whitespace-normal",
+              cell: (key) => TIER1_NUTRIENTS[key].displayName,
+            },
+            {
+              id: "before",
+              header: "Before",
+              headClassName: "px-1",
+              cellClassName: "p-1 align-top break-words whitespace-normal",
+              cell: (key) =>
+                totals.before === null
+                  ? "No intake"
+                  : reviewNutrient(totals.before[key], key),
+            },
+            {
+              id: "after",
+              header: "After",
+              headClassName: "px-1",
+              cellClassName: "p-1 align-top break-words whitespace-normal",
+              cell: (key) =>
+                totals.after === null
+                  ? "No intake"
+                  : reviewNutrient(totals.after[key], key),
+            },
+          ]}
+        />
       )}
     </div>
   );

@@ -21,6 +21,7 @@ import { DiaryMealEntry } from "./diary-meal-entry";
 const proxy = testShortcode("product", "PRD-2AAA");
 const meal: MealNutritionFood["meal"] = {
   id: testShortcode("meal", "MEL-2AAA"),
+  displayName: "Stew night",
   name: "Stew night",
   date: "2026-01-01",
   fields: {

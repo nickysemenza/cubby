@@ -35,7 +35,7 @@
     "verify:local:full": "CUBBY_FRESH=1 pnpm verify:local",
     "test": "pnpm --filter @cubby/web test && pnpm --filter @cubby/chrome test",
     "test:postgres": "pnpm --filter @cubby/web test:postgres",
-    "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache",
+    "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
     "test:e2e": "pnpm --filter @cubby/web test:e2e",
     "test:e2e:affected": "pnpm --filter @cubby/web test:e2e:affected",
     "test:e2e:household": "pnpm --filter @cubby/web test:e2e:household",
@@ -50,12 +50,12 @@
     "db:check": "pnpm --filter @cubby/web db:check",
     "typecheck:all": "pnpm -r --workspace-concurrency=4 typecheck && node tools/tsc.ts --noEmit -p tsconfig.json",
     "lint:all": "vp lint --threads=2 .",
-    "knip:all": "knip --no-gitignore --treat-config-hints-as-errors --cache && pnpm knip:production",
+    "knip:all": "knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
     "safari-extension": "CUBBY_CAPTURE_ORIGINS=https://cubby.nickysemenza.com node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist"
   },
   "dependencies": {
     "@neon/config": "^1.9.2",
-    "@neon/env": "^1.6.3"
+    "@neon/env": "^2.0.0"
   },
   "devDependencies": {
     "@cubby/schemas": "workspace:*",
@@ -65,8 +65,8 @@
     "@tanstack/router-generator": "1.169.1",
     "@types/node": "^26.6.5",
     "@types/proper-lockfile": "^4.1.4",
-    "agent-device": "0.21.29",
-    "cf": "1.0.0",
+    "agent-device": "0.22.4",
+    "cf": "1.1.0",
     "drizzle-orm": "1.0.0-rc.6",
     "knip": "^6.41.0",
     "oxc-parser": "0.162.0",
@@ -74,5 +74,5 @@
     "vite-plus": "catalog:",
     "zod": "^4.6.7"
   },
-  "packageManager": "pnpm@12.27.0"
+  "packageManager": "pnpm@12.29.0"
 }

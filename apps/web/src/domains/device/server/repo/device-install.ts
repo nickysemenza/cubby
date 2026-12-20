@@ -1,8 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  deviceInstallBundle,
-  type DeviceInstallBundle,
-} from "@cubby/schemas/device-fields";
+import { deviceInstallBundle } from "@cubby/schemas/device-fields";
 import type { DeviceInstallCreateInput } from "@cubby/schemas/entities/deviceInstall";
 import { deviceInstallRawOut as rawDeviceInstallOut } from "@cubby/schemas/entity-contracts/deviceInstall";
 import { parseEntityId } from "@cubby/schemas/identifiers";
@@ -15,6 +12,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.deviceInstall.gen";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { outer } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { deviceInstall } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -41,26 +39,6 @@ export const deviceInactive = (lastSeenAt: Date | null, now = new Date()) =>
   !lastSeenAt ||
   now.getTime() - lastSeenAt.getTime() > DEVICE_INACTIVE_AFTER_MS;
 
-const BUNDLE_LABELS: Record<DeviceInstallBundle, string> = {
-  release: "App",
-  dev: "Dev",
-  cli: "CLI",
-  simulator: "Simulator",
-  e2e: "E2E",
-};
-
-export const deviceInstallDisplayName = (
-  bundle: DeviceInstallBundle | null,
-  appVersion: string | null,
-  shortcode: string,
-): string => {
-  const label = bundle ? BUNDLE_LABELS[bundle] : null;
-  if (label && appVersion) return `${label} ${appVersion}`;
-  if (label) return label;
-  if (appVersion) return `App ${appVersion}`;
-  return shortcode;
-};
-
 const bundleRelease = sqlEnumConstant(
   deviceInstallBundle,
   deviceInstallBundle.enum.release,
@@ -82,23 +60,24 @@ const bundleE2e = sqlEnumConstant(
   deviceInstallBundle.enum.e2e,
 );
 
+const deviceInstallAppVersion = sql`NULLIF(${outer(deviceInstall.appVersion)}, '')`;
 const deviceInstallTitleSql = sql<string>`COALESCE(
   NULLIF(
     CONCAT_WS(
       ' ',
-      CASE ${deviceInstall.bundle}
+      CASE ${outer(deviceInstall.bundle)}
         WHEN ${bundleRelease} THEN 'App'
         WHEN ${bundleDev} THEN 'Dev'
         WHEN ${bundleCli} THEN 'CLI'
         WHEN ${bundleSimulator} THEN 'Simulator'
         WHEN ${bundleE2e} THEN 'E2E'
-        ELSE CASE WHEN ${deviceInstall.appVersion} IS NOT NULL THEN 'App' ELSE NULL END
+        ELSE CASE WHEN ${deviceInstallAppVersion} IS NOT NULL THEN 'App' ELSE NULL END
       END,
-      ${deviceInstall.appVersion}
+      ${deviceInstallAppVersion}
     ),
     ''
   ),
-  ${deviceInstall.shortcode}
+  ${outer(deviceInstall.shortcode)}
 )`;
 
 export const deviceInstallScaffold = listScaffold(
@@ -107,7 +86,7 @@ export const deviceInstallScaffold = listScaffold(
   {
     readSchema: deviceInstallRepositoryReadSchema,
     read: {
-      title: deviceInstallTitleSql,
+      columns: { displayName: deviceInstallTitleSql },
       references: {
         deviceId: { kind: "lookup", missing: "error", includeDeleted: true },
       },
@@ -116,17 +95,11 @@ export const deviceInstallScaffold = listScaffold(
         return [
           clock.fields(
             rawDeviceInstallOut.pick({
-              displayName: true,
               updateRequired: true,
               inactive: true,
               pushRegistered: true,
             }),
             (row, { now }) => ({
-              displayName: deviceInstallDisplayName(
-                row.bundle,
-                row.appVersion,
-                row.shortcode,
-              ),
               pushRegistered: row.pushRegistration !== null,
               updateRequired: appleAppVersionTooOld(row.appVersion),
               inactive: deviceInactive(row.lastSeenAt, now),

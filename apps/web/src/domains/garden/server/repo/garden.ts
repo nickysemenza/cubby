@@ -31,6 +31,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { gardenEntrySearch } from "~/domains/garden/server/repo/search-read-garden-entry";
 import { plantingSearch } from "~/domains/garden/server/repo/search-read-planting";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
@@ -38,6 +39,7 @@ import {
   expectedHarvestFor,
   guideWindowsFor,
   plantingDisplayName,
+  plantTitleSql,
   resolveGardenGuideKey,
 } from "~/domains/plant/server/repo/windows";
 import { getCategoryFeature } from "~/domains/product-category/server/repo/product-category";
@@ -53,6 +55,7 @@ import {
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
+import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   buildPartialUpdateValues,
@@ -256,30 +259,6 @@ type GardenEntryWithReferences = typeof gardenEntry.$inferSelect & {
 };
 
 export { plantingDisplayName } from "~/domains/plant/server/repo/windows";
-
-const GARDEN_ENTRY_KIND_LABELS = {
-  note: "Note",
-  harvest: "Harvest",
-} satisfies Record<string, string>;
-
-function isGardenEntryKindLabel(
-  kind: string,
-): kind is keyof typeof GARDEN_ENTRY_KIND_LABELS {
-  return kind in GARDEN_ENTRY_KIND_LABELS;
-}
-
-/** `"<Kind> · <YYYY-MM-DD> · <location name>"` — gardenEntry has no name
- * column, so this is the canonical non-null identity for every surface. */
-const gardenEntryDisplayName = (row: {
-  kind: GardenEntryWithReferences["kind"];
-  observedOn: string;
-  locationName: string;
-}) => {
-  const kindLabel = isGardenEntryKindLabel(row.kind)
-    ? GARDEN_ENTRY_KIND_LABELS[row.kind]
-    : row.kind;
-  return `${kindLabel} · ${row.observedOn} · ${row.locationName}`;
-};
 
 const entryPlantingFields = (links: GardenEntryWithReferences["plantings"]) => {
   const plantings = links
@@ -835,7 +814,16 @@ export const plantingScaffold = listScaffold("planting", planting, {
     ],
   },
   read: {
-    title: sql`(SELECT p."name" FROM "Plant" p WHERE p."id" = "Planting"."plantId")`,
+    columns: {
+      // includes-deleted: a planting's displayName retains its plant's name after soft-delete.
+      displayName: sql<string>`COALESCE(${related(
+        plant,
+        (p) => eq(p.id, outer(planting.plantId)),
+        { includeDeleted: true },
+      ).value((p) =>
+        plantTitleSql(p.name, p.gardenGuideKey),
+      )}, 'Unknown plant')`,
+    },
     search: plantingSearch,
     media: true,
     bindings: (bind) => {
@@ -852,12 +840,6 @@ export const plantingScaffold = listScaffold("planting", planting, {
         return { ...row, ...related };
       };
       return [
-        references.fields(
-          rawPlantingListItemOut.pick({ displayName: true }),
-          (row, loaded) => ({
-            displayName: plantingDisplayName(withReferences(row, loaded).plant),
-          }),
-        ),
         references.fields(
           rawPlantingListItemOut.pick({
             plantId: true,
@@ -928,7 +910,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
       )`,
   },
   read: {
-    title: sql`initcap("GardenEntry"."kind"::text) || ' · ' || to_char("GardenEntry"."observedOn", 'YYYY-MM-DD') || ' · ' || (SELECT l."name" FROM "Location" l WHERE l."id" = "GardenEntry"."locationId")`,
+    columns: { displayName: gardenEntryTitleSql() },
     search: gardenEntrySearch,
     // `createdAt desc` is a deliberate stable tiebreak — a `tieBreaker`, not
     // a `resolve` special-case, so it can't swallow a second user-requested
@@ -980,16 +962,6 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
         return location;
       };
       return [
-        locations.fields(
-          rawGardenEntryListItemOut.pick({ displayName: true }),
-          (row, loaded) => ({
-            displayName: gardenEntryDisplayName({
-              kind: row.kind,
-              observedOn: row.observedOn,
-              locationName: locationOf(row, loaded).name,
-            }),
-          }),
-        ),
         locations.fields(
           rawGardenEntryListItemOut.pick({
             locationId: true,

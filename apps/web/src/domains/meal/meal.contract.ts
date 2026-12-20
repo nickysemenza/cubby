@@ -89,7 +89,7 @@ const dailyIntakeOut = z.object({
   meals: z.array(
     z.object({
       mealId: mealShortcode,
-      name: z.string().nullable(),
+      name: z.string(),
       hasEstimates: z.boolean(),
       projectedHasEstimates: z.boolean(),
       nextTransitionAt: dateTime.nullable(),

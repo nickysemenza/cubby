@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordLists
+import CubbyRecordUI
 import SwiftUI
 
 /// The Search tab: search-as-you-type across every intent-exposed entity, scoped by kind, with a
@@ -198,12 +199,10 @@ struct SearchContent: View {
                         Button {
                             openEntity(recent.key, id: recent.row.id)
                         } label: {
-                            CompactEntityRow(
-                                title: recent.row.title, imageURL: recent.row.imageURL,
-                                symbol: entitySymbol(for: recent.key)
-                            ) {
-                                Text(EntityCatalog[recent.key].singular)
-                            }
+                            EntityRowView(
+                                key: recent.key, row: recent.row,
+                                note: .init(EntityCatalog[recent.key].singular)
+                            )
                             .frame(
                                 maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading
                             )
@@ -348,8 +347,10 @@ struct SearchContent: View {
 }
 
 /// A `search.find` hit rendered like a Browse row: same thumb, same two-line title/subtitle.
-private struct SearchHitRow: View {
+struct SearchHitRow: View {
     let hit: SearchHit
+    /// What line 2 says when the hit carries no context, for a list that mixes kinds.
+    var fallbackContext: String? = nil
 
     var body: some View {
         CompactEntityRow(
@@ -357,7 +358,7 @@ private struct SearchHitRow: View {
             symbol: hit.key.map(entitySymbol(for:)) ?? .unknown,
             emoji: hit.emoji.valueIfPresent.flatMap { $0 }
         ) {
-            if let context = hit.context { Text(context) }
+            if let context = hit.context ?? fallbackContext { Text(context) }
         }
     }
 }

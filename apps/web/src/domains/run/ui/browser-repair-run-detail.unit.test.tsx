@@ -65,7 +65,21 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
           startedAt: "2026-01-02T00:00:00Z",
         })}
         browserState={fromPartial({
-          visitedPages: [],
+          visitedPages: [
+            {
+              pageRef: "previous",
+              url: "https://store.example/orders/123",
+              title: "Previous visit",
+              kind: "order",
+            },
+            {
+              pageRef: "p1",
+              inspectedDetail: true,
+              url: "https://store.example/orders/123",
+              title: "Order detail",
+              kind: "order",
+            },
+          ],
           latestProposal: {
             status: "proposed",
             proposal: {
@@ -73,6 +87,8 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
               findings: [
                 {
                   id: "other",
+                  sourceUrl: "https://store.example/orders/123",
+                  evidenceQuote: "Order number\nSYN-123456",
                   severity: "gap",
                   title: "Conflicting confirmation",
                   detail: "Check EML-23456 before accepting.",
@@ -119,6 +135,17 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
   fireEvent.click(screen.getByText(/Evidence · .*1 finding/));
+  expect(
+    screen
+      .getByRole("link", { name: "Source p1 · Order detail" })
+      .getAttribute("href"),
+  ).toBe("https://store.example/orders/123");
+  expect(
+    screen.getByRole("link", { name: "Visit previous · Previous visit" }),
+  ).toBeTruthy();
+  expect(screen.getByText("Order number SYN-123456").textContent).toBe(
+    "Order number\nSYN-123456",
+  );
   expect(screen.getByText("email EML-23456")).toBeTruthy();
   expect(
     screen.getByText(/prints the number beside the matching total/),
@@ -686,4 +713,70 @@ describe("bound order import via Chrome", () => {
       expect(result.purchaseInvalidated).toBe(false);
     },
   );
+});
+
+it("separates a saved order from an unlinked store page even when their numbers match", () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          status: "completed",
+          startedAt: "2026-01-02T00:00:00Z",
+          endedAt: "2026-01-02T00:00:30Z",
+        })}
+        browserState={fromPartial({
+          stage: "completed",
+          vendorAccountShortcode: "VACCT-23456",
+          visitedPages: [
+            {
+              pageRef: "p1",
+              inspectedDetail: true,
+              title: "Order AB-42",
+              kind: "order",
+              url: "https://shop.example/order/unique",
+            },
+            {
+              pageRef: "p2",
+              title: "Order AB-42",
+              kind: "order",
+              url: "https://shop.example/order/different",
+            },
+          ],
+          inspectedOrders: [
+            {
+              shortcode: "PUR-23456",
+              orderId: "AB-42",
+              statedTotal: 12.75,
+              settlementStatus: "unknown",
+              locatorDetailUrl: null,
+              orderUrl: null,
+            },
+          ],
+          latestProposal: {
+            status: "findings_only",
+            proposal: {
+              summary: "Check one order",
+              findings: [],
+              actions: [
+                {
+                  kind: "update_purchase_metadata",
+                  id: "url",
+                  purchaseShortcode: "PUR-23456",
+                  label: "Add URL",
+                  orderLocatorUrl: "https://shop.example/order/unique",
+                  rationale: "Matched receipt.",
+                },
+              ],
+            },
+          },
+        })}
+      />
+    </QueryClientProvider>,
+  );
+  const row = screen.getByRole("row", { name: /12\.75/ });
+  expect(row.textContent).toContain("Unknown");
+  expect(row.textContent).toContain("p1");
+  expect(row.textContent).not.toContain("p2");
+  expect(screen.getByText(/No explicit purchase link/)).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
 });

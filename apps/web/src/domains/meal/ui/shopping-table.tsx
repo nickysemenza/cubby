@@ -17,7 +17,7 @@ import {
   computeDualCost,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
-import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   PackageBuyDisplay,
   QuantityDisplay,
@@ -105,7 +105,7 @@ const search = {
     if (row.kind === "stock") {
       return `${row.parent.item.name} ${row.stock.name ?? ""}`;
     }
-    return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName ?? ""}`;
+    return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName}`;
   },
   placeholder: "Search ingredients",
 };
@@ -322,31 +322,33 @@ export function ShoppingTable({
                           : undefined
                       }
                     >
-                      <div className="flex min-w-0 items-baseline gap-1.5">
-                        {row.item.ingredientId ? (
-                          <EntityRefLink
-                            entity="ingredient"
-                            id={row.item.ingredientId}
-                            name={needRowLabel(row.item)}
-                            bare
-                            className={cn(
-                              "min-w-0 truncate",
-                              row.isChecked && "line-through",
-                            )}
-                          />
-                        ) : (
-                          <span
-                            title={needRowLabel(row.item)}
-                            className={cn(
-                              "min-w-0 truncate",
-                              row.isChecked && "line-through",
-                            )}
-                          >
-                            {needRowLabel(row.item)}
-                          </span>
-                        )}
+                      <div className="flex min-w-0 flex-col">
+                        <div className="flex min-w-0 items-baseline gap-1.5">
+                          {row.item.ingredientId ? (
+                            <EntityRefLink
+                              entity="ingredient"
+                              id={row.item.ingredientId}
+                              name={needRowLabel(row.item)}
+                              bare
+                              className={cn(
+                                "min-w-0 truncate",
+                                row.isChecked && "line-through",
+                              )}
+                            />
+                          ) : (
+                            <span
+                              title={needRowLabel(row.item)}
+                              className={cn(
+                                "min-w-0 truncate",
+                                row.isChecked && "line-through",
+                              )}
+                            >
+                              {needRowLabel(row.item)}
+                            </span>
+                          )}
+                        </div>
                         {!groupByCategory && row.item.categoryName ? (
-                          <span className="hidden shrink-0 text-2xs text-muted-foreground lg:inline">
+                          <span className="truncate text-2xs text-muted-foreground">
                             {row.item.categoryName}
                           </span>
                         ) : null}
@@ -421,7 +423,7 @@ export function ShoppingTable({
                       <EntityRefLink
                         entity="meal"
                         id={c.mealId}
-                        name={c.mealName || "Meal"}
+                        name={c.mealName}
                         qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
                         bare
                         className="min-w-0 truncate text-muted-foreground"
@@ -741,7 +743,62 @@ export function ShoppingTable({
           add(
             helper.accessor(
               (item) => {
-                // Sorts by consumption cost: the one figure every priced row has.
+                if (item.kind === "category") {
+                  const summary = computeDualCost(
+                    shoppingCostInputs(item.rows),
+                  );
+                  return summary.checkoutUnknownCount === 0
+                    ? summary.checkoutTotal
+                    : null;
+                }
+                return item.kind === "ingredient"
+                  ? item.row.item.checkoutCost
+                  : null;
+              },
+              {
+                id: "packCost",
+                header: "Pack est.",
+                size: 112,
+                minSize: 96,
+                meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                  numeric: true,
+                  widthKind: "money",
+                }),
+                cell: ({ row: { original: item } }) => {
+                  if (item.kind === "category") {
+                    const summary = computeDualCost(
+                      shoppingCostInputs(item.rows),
+                    );
+                    if (
+                      summary.pricedCount === 0 ||
+                      summary.checkoutUnknownCount > 0 ||
+                      summary.checkoutTotal == null
+                    ) {
+                      return <NoneValue />;
+                    }
+                    return (
+                      <CurrencyValue
+                        value={summary.checkoutTotal}
+                        className="text-xs font-medium"
+                      />
+                    );
+                  }
+                  if (item.kind !== "ingredient") return null;
+                  const { checkoutCost } = item.row.item;
+                  if (checkoutCost == null) return <NoneValue />;
+                  return (
+                    <CurrencyValue
+                      value={checkoutCost}
+                      className="text-xs font-medium"
+                    />
+                  );
+                },
+              },
+            ),
+          );
+          add(
+            helper.accessor(
+              (item) => {
                 if (item.kind === "category") {
                   return computeDualCost(shoppingCostInputs(item.rows))
                     .usedTotal;
@@ -751,10 +808,10 @@ export function ShoppingTable({
                   : null;
               },
               {
-                id: "cost",
-                header: "Est. cost",
-                size: 184,
-                minSize: 176,
+                id: "usedCost",
+                header: "Used est.",
+                size: 112,
+                minSize: 96,
                 meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
                   numeric: true,
                   widthKind: "money",
@@ -766,29 +823,19 @@ export function ShoppingTable({
                     );
                     if (summary.pricedCount === 0) return <NoneValue />;
                     return (
-                      <DualCostCell
-                        usedCost={summary.usedTotal}
-                        checkoutCost={
-                          summary.checkoutUnknownCount === 0
-                            ? summary.checkoutTotal
-                            : null
-                        }
-                        emphasize="checkout"
-                        className="text-xs font-medium"
+                      <CurrencyValue
+                        value={summary.usedTotal}
+                        className="text-xs text-muted-foreground"
                       />
                     );
                   }
                   if (item.kind !== "ingredient") return null;
-                  const { estimatedCost, checkoutCost } = item.row.item;
-                  if (estimatedCost == null && checkoutCost == null) {
-                    return <NoneValue />;
-                  }
+                  const { estimatedCost } = item.row.item;
+                  if (estimatedCost == null) return <NoneValue />;
                   return (
-                    <DualCostCell
-                      usedCost={estimatedCost}
-                      checkoutCost={checkoutCost}
-                      emphasize="checkout"
-                      className="text-xs"
+                    <CurrencyValue
+                      value={estimatedCost}
+                      className="text-xs text-muted-foreground"
                     />
                   );
                 },

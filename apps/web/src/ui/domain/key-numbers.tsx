@@ -150,8 +150,8 @@ export function KeyNumbers({
           glance
             ? "grid-cols-2 @min-[26rem]/numbers:grid-cols-3 @min-[52rem]/numbers:grid-cols-(--glance-columns)"
             : hasMoney
-              ? "grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))]"
-              : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
+              ? "grid-cols-[repeat(auto-fit,minmax(min(100%,10.5rem),1fr))]"
+              : "grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))]",
         )}
         style={glance ? glanceColumns : undefined}
       >
@@ -204,7 +204,6 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
       className={cn(
         "@container/cell",
         glance ? GLANCE_CELL_CLASS : CELL_CLASS,
-        item.money && !glance && "px-2 py-1.5",
         (item.onSelect || item.interactive) && "relative hover:bg-well",
         item.onSelect && "group/number cursor-pointer",
       )}
@@ -228,10 +227,10 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           // size, not boldness, carries the hierarchy. Fluid cqi sizing keeps
           // 6-7 figure currency amounts on one line inside dense strips.
           "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
-          item.money ? "whitespace-nowrap" : "break-words",
+          item.money ? "whitespace-nowrap" : "wrap-anywhere",
           glance
             ? item.money
-              ? "text-lg/6"
+              ? "text-[clamp(0.9375rem,9.5cqi,1.125rem)]/6"
               : "text-base/5.5"
             : item.money
               ? "text-[clamp(1rem,9.5cqi,1.375rem)]/7"
@@ -252,7 +251,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
         )}
       </dd>
       {item.context != null && (
-        <dd className="min-w-0 text-xs/4.5 break-words text-muted-foreground">
+        <dd className="min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
           {item.context}
         </dd>
       )}
@@ -272,7 +271,7 @@ function TallyNumber({ item }: { item: KeyNumber }) {
     >
       <span
         className={cn(
-          "flex items-center gap-1.5 font-mono text-sm/5.5 font-medium text-foreground-strong tabular-nums",
+          "flex items-center gap-1.5 font-mono text-sm/5.5 font-normal text-foreground-strong tabular-nums",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}
@@ -322,8 +321,7 @@ function InlineNumber({
       ) : null}
       <span
         className={cn(
-          "font-semibold text-foreground tabular-nums [&_.money]:font-mono",
-          item.money && "font-mono",
+          "font-mono font-normal text-foreground tabular-nums [&_.money]:font-mono",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}

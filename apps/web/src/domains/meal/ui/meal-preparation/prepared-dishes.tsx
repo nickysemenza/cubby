@@ -59,15 +59,10 @@ export function PreparedDishes({
                   <EntityRefLink
                     entity="meal"
                     id={sourceMeal.id}
-                    name={
-                      sourceMeal.name ??
-                      formatCalendarDay(sourceMeal.date, "weekdayMonthDay")
-                    }
+                    name={sourceMeal.displayName}
                     bare
                   />
-                  {sourceMeal.name
-                    ? `, ${formatCalendarDay(sourceMeal.date, "monthDay")}`
-                    : ""}
+                  {`, ${formatCalendarDay(sourceMeal.date, "monthDay")}`}
                 </p>
               )}
               <ServingYieldWarnings warnings={preparation.warnings} />

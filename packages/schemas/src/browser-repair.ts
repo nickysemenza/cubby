@@ -1,3 +1,9 @@
+import { financialReconciliationSummary } from "./financial-reconciliation";
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+} from "./values/browser-capture";
 import { browserCaptureMs } from "./browser-evidence";
 import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
@@ -33,9 +39,6 @@ export const browserPageLimit = (scope: {
   scope.targetKind === "vendor_account" && scope.reconciliation
     ? ACCOUNT_RECONCILIATION_PAGE_LIMIT
     : BROWSER_READ_BATCH_SIZE;
-const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
-const BROWSER_COMMAND_MAX_LINKS = 40;
-const BROWSER_COMMAND_MAX_IMAGES = 12;
 export const BROWSER_COMMAND_LEASE_MS = 90_000;
 export const BROWSER_COMMAND_TTL_MS = 3 * 60_000;
 
@@ -638,6 +641,16 @@ export const browserInterventionKind = z.enum([
   "clarification",
 ]);
 
+/** Only the comparison fields of a saved purchase, at inspection time. */
+export const inspectedOrder = z.object({
+  shortcode: purchaseShortcode,
+  orderId: z.string().nullable(),
+  statedTotal: z.number().nullable(),
+  settlementStatus: financialReconciliationSummary.shape.status.optional(),
+  locatorDetailUrl: z.string().nullable(),
+  orderUrl: z.string().nullable(),
+});
+
 // Keep account cursors, revisions and partial evidence inside Pi.
 export const savedOrderProgress = z
   .object({
@@ -690,12 +703,15 @@ export const browserLiveStateSchema = z.object({
     .optional(),
   stageLabel: z.string().optional(),
   savedOrders: savedOrderProgress.optional(),
+  inspectedOrders: z.array(inspectedOrder).optional(),
   activeUrl: z.string().optional(),
   observationsUsed: z.number().int().nonnegative(),
   maxObservations: z.number().int().positive(),
   visitedPages: z.array(
     z.object({
       pageRef: z.string(),
+      orderHeading: z.string().optional(),
+      inspectedDetail: z.literal(true).optional(),
       url: z.string(),
       title: z.string(),
       kind: z.string(),

@@ -32,7 +32,13 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, textArrayParam } from "~/server/db/helpers/query";
-import { device, deviceInstall, imageProcessingJob } from "~/server/db/schema";
+import { outer, related } from "~/server/db/helpers/related";
+import {
+  device,
+  deviceInstall,
+  image,
+  imageProcessingJob,
+} from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { listReadValue } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -279,17 +285,13 @@ const imageJobRead = {
             leaseExpiresAt: null,
           },
       ),
-      images.fields(
-        rawImageJobOut.pick({ imageId: true, displayName: true }),
-        (row, loaded) => {
-          const image = loaded.get(row.imageId);
-          if (!image) throw new Error("Image job's Image reference is missing");
-          return {
-            imageId: image.id,
-            displayName: `${ACTIVITY_KIND_LABEL[imageProcessingJobKind.parse(row.kind)]} · ${image.name ?? image.id}`,
-          };
-        },
-      ),
+      images.fields(rawImageJobOut.pick({ imageId: true }), (row, loaded) => {
+        const image = loaded.get(row.imageId);
+        if (!image) throw new Error("Image job's Image reference is missing");
+        return {
+          imageId: image.id,
+        };
+      }),
       bind(rawImageJobOut.pick({ durationMs: true }), (row) => ({
         durationMs:
           row.completedAt && row.dispatchedAt
@@ -327,7 +329,15 @@ const imageJobScaffold = listScaffold("imageJob", imageProcessingJob, {
   derived: { state: listReadValue(() => imageJobDisplayStateSql()) },
   read: {
     ...imageJobRead,
-    title: sql`${imageProcessingJob.kind}`,
+    columns: {
+      displayName: sql<string>`COALESCE(${JSON.stringify(ACTIVITY_KIND_LABEL)}::jsonb ->> ${outer(imageProcessingJob.kind)}, ${outer(imageProcessingJob.kind)}) || ' · ' || COALESCE((${related(
+        image,
+        (i) => eq(i.id, outer(imageProcessingJob.imageId)),
+        { includeDeleted: true },
+      ).value<string>(
+        (i) => sql`COALESCE(${i.filename}, ${i.shortcode})`,
+      )}), '')`,
+    },
   },
 });
 

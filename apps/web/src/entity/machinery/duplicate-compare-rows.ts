@@ -175,6 +175,7 @@ function currencyCell(
   if (amount == null || Number.isNaN(amount)) return emptyCell();
   return {
     cell: { kind: "currency", amount, note },
+    // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
     canonical: amount.toFixed(2),
   };
 }
@@ -382,6 +383,7 @@ export function buildPurchaseCompareRows(
             : undefined;
         return {
           cell: { kind: "currency", amount: total, note },
+          // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
           canonical: `${total.toFixed(2)}:${count ?? ""}`,
         };
       }),
@@ -474,6 +476,7 @@ export function buildPurchaseCompareRows(
               (allocation) => allocation.purchaseId === record.id,
             );
             const allocated = slice ? slice.amount : tx.amount;
+            // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
             return `${tx.id}:${allocated.toFixed(2)}:${tx.amount.toFixed(2)}`;
           })
           .sort()
@@ -787,6 +790,7 @@ export function buildVendorCompareRows(
         if (spend != null) parts.push(formatCurrency(spend));
         return {
           cell: { kind: "text", text: parts.join(" · "), mono: true },
+          // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
           canonical: `${count ?? ""}:${spend?.toFixed(2) ?? ""}`,
         };
       }),

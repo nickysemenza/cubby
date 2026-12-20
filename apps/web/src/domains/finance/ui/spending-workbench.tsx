@@ -56,7 +56,12 @@ import {
 } from "~/domains/plot/ui/use-analytics-window";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
-import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
+import {
+  resolvePartyColorVar,
+  resolvePlotSeriesStyle,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import {
   formatCount,
@@ -87,9 +92,11 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- clickable category rows with stopPropagation drill/inspect controls
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -312,7 +319,14 @@ function buildSpendingKpis({
             values={totalSeries.values}
             periods={buckets.map((b) => b.key)}
             partialLast={buckets.at(-1)?.isPartial}
-            polarity="expense"
+            polarity={netDelta ? undefined : "expense"}
+            color={
+              netDelta?.direction === "down"
+                ? "var(--positive)"
+                : netDelta?.direction === "up"
+                  ? "var(--destructive)"
+                  : "var(--chart-1)"
+            }
             width={64}
             height={20}
             label="Net spend by period"
@@ -354,9 +368,10 @@ function buildSpendingKpis({
         <button
           type="button"
           onClick={onInspectGross}
-          className="text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="text-left focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
-          Positive charges · Open ›
+          <span className="text-muted-foreground">Positive charges · </span>
+          <span className="text-link hover:underline">Open ›</span>
         </button>
       ) : (
         "Positive charges before credits"
@@ -375,11 +390,21 @@ function buildSpendingKpis({
         <button
           type="button"
           onClick={onInspectCredits}
-          className="text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="text-left focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
-          {refundRate !== null
-            ? `${formatPercent(refundRate, { maximumFractionDigits: 1 })} of gross · Credits ›`
-            : "Credit contributions ›"}
+          {refundRate !== null ? (
+            <>
+              <span className="text-muted-foreground">
+                {formatPercent(refundRate, { maximumFractionDigits: 1 })} of
+                gross ·{" "}
+              </span>
+              <span className="text-link hover:underline">Credits ›</span>
+            </>
+          ) : (
+            <span className="text-link hover:underline">
+              Credit contributions ›
+            </span>
+          )}
         </button>
       ) : (
         "Returns, rebates, adjustments"
@@ -444,7 +469,7 @@ function SpendingSummaryHeader({
       <p className="my-0 text-xs text-muted-foreground">
         Expense posting date ·{" "}
         {importedThrough
-          ? `Bank imports through ${importedThrough}`
+          ? `Bank imports through ${formatCalendarDay(importedThrough, "dateShort")}`
           : "Import coverage unknown"}
         {hasPartialBucket ? " · latest period is partial" : ""}
         {unpricedCount > 0
@@ -471,7 +496,7 @@ function SpendingSummaryHeader({
           <dd>
             Grouped by settled expense posting date in household USD.{" "}
             {importedThrough
-              ? `Latest recorded import horizon: ${importedThrough}.`
+              ? `Latest recorded import horizon: ${formatCalendarDay(importedThrough, "dateShort")}.`
               : "Import completeness is unknown; missing days are not inferred as $0."}
           </dd>
           <dt className="font-medium text-foreground">Exclusions</dt>
@@ -1945,6 +1970,116 @@ function SpendingYtdTab({
   );
 }
 
+function ShareBreakdownCard({
+  data,
+  title,
+  subtitle,
+  emptyLabel,
+  usePartyColors = false,
+  onInspect,
+}: {
+  data: PlotQueryOutput;
+  title: string;
+  subtitle: string;
+  emptyLabel: string;
+  usePartyColors?: boolean;
+  onInspect: (target: PlotInspectTarget) => void;
+}) {
+  const tokens = useChartTokens();
+  const formatCentsFixed = (cents: number) =>
+    formatCurrency(cents / 100, 2, { fixedCents: true });
+  const { plotted } = splitRollupSeries(data.series);
+  const positive = plotted
+    .filter((s) => (s.total ?? 0) > 0)
+    .toSorted((a, b) => (b.total ?? 0) - (a.total ?? 0));
+  const grandTotal = positive.reduce((sum, s) => sum + (s.total ?? 0), 0);
+  const memberRankById = new Map<string, number>();
+  if (usePartyColors) {
+    const members = positive
+      .filter(
+        (s) =>
+          s.role !== "unresolved" &&
+          s.breakdownKey !== "household" &&
+          !/^household$/i.test(seriesDisplayLabel(s)),
+      )
+      .toSorted((a, b) =>
+        seriesDisplayLabel(a).localeCompare(seriesDisplayLabel(b)),
+      );
+    for (const [idx, member] of members.entries()) {
+      memberRankById.set(member.id, idx);
+    }
+  }
+  const rows: ChartRowsDatum[] = [];
+  for (const s of positive) {
+    const value = s.total ?? 0;
+    const style = resolvePlotSeriesStyle(s, tokens);
+    let color = style.color;
+    if (usePartyColors) {
+      if (s.role === "unresolved") {
+        color = resolvePartyColorVar("unattributed", 0);
+      } else if (
+        s.breakdownKey === "household" ||
+        /^household$/i.test(seriesDisplayLabel(s))
+      ) {
+        color = resolvePartyColorVar("household", 0);
+      } else {
+        color = resolvePartyColorVar("member", memberRankById.get(s.id) ?? 0);
+      }
+    }
+    const shareText = grandTotal > 0 ? formatPercent(value / grandTotal) : null;
+    const sampleText =
+      s.count !== null ? formatSeriesSampleCount(s, s.count) : null;
+    rows.push({
+      key: s.id,
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <span>{seriesDisplayLabel(s)}</span>
+          <PlotSeriesRoleBadge series={s} />
+        </span>
+      ),
+      value,
+      color,
+      pattern: style.pattern ?? undefined,
+      detail: [shareText, sampleText].filter(Boolean).join(" · ") || undefined,
+      onSelect: s.drill
+        ? () =>
+            onInspect({
+              series: s,
+              bucketIndex: null,
+              bucket: null,
+              value,
+              buckets: data.buckets,
+            })
+        : undefined,
+    });
+  }
+  return (
+    <ChartCard
+      eyebrow={title}
+      hero={formatCentsFixed(grandTotal)}
+      meta={subtitle}
+      rows={rows}
+      rowsLabel={title}
+      formatValue={formatCentsFixed}
+      total={null}
+      hideRowsToggle
+    >
+      {rows.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          {emptyLabel}
+        </p>
+      ) : (
+        <ChartRows
+          label={title}
+          rows={rows}
+          formatValue={formatCentsFixed}
+          total={null}
+        />
+      )}
+    </ChartCard>
+  );
+}
+
 function SpendingDistributionTab({
   role,
   effectiveHouseholdSplit,
@@ -1991,9 +2126,8 @@ function SpendingDistributionTab({
             error={partyError}
           />
         ) : partyData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={partyData}
-            layout="donut"
             title={
               role === "funder"
                 ? "Funder share"
@@ -2001,9 +2135,9 @@ function SpendingDistributionTab({
                   ? "Effective personal share"
                   : "Attribution share"
             }
-            subtitle="Share of positive net spend · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Share of positive net spend · click a row to inspect"
+            emptyLabel="No positive attributed spend in this window."
+            usePartyColors
             onInspect={onInspectParty}
           />
         ) : (
@@ -2012,13 +2146,11 @@ function SpendingDistributionTab({
         {heroError ? (
           <QueryErrorSheet label="category distribution" error={heroError} />
         ) : heroData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={heroData}
-            layout="donut"
             title="Category share"
-            subtitle="Share of positive net spend · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Share of positive net spend · click a row to inspect"
+            emptyLabel="No positive category spend in this window."
             onInspect={onInspectHero}
           />
         ) : (
@@ -2030,13 +2162,11 @@ function SpendingDistributionTab({
             error={costTypeError}
           />
         ) : costTypeData ? (
-          <PlotCanvas
+          <ShareBreakdownCard
             data={costTypeData}
-            layout="donut"
             title="Cost type share"
-            subtitle="Materials, tools, and services · click a segment to inspect"
-            donutCenterLabel="Positive spend"
-            height={320}
+            subtitle="Materials, tools, and services · click a row to inspect"
+            emptyLabel="No positive cost type spend in this window."
             onInspect={onInspectCostType}
           />
         ) : (
@@ -2054,28 +2184,51 @@ function SpendingDistributionTab({
   );
 }
 
-/** Two-column Vendors tab: ranked Top-12 bars on the left + Top-7 over time on the right. */
-function SpendingVendorsTab({
+const formatCentsFixed = (cents: number | null | undefined) =>
+  cents == null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
+
+/** Shared two-column ranked drivers + over-time chart for Vendors and Projects. */
+function EntityDriversPanel({
   error,
+  errorLabel,
   isLoading,
   data,
   partyData,
   headerControls,
   csvFilename,
+  eyebrow,
+  meta,
+  rowsLabel,
+  listLabel,
+  partyTitle,
+  seriesTitle,
+  plotSubtitle,
+  otherCountLabel,
+  showOmittedFootnote = false,
   onInspect,
   onInspectSeries,
 }: {
   error: unknown;
+  errorLabel: string;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
   partyData?: PlotQueryOutput;
   headerControls?: ReactNode;
   csvFilename: string;
+  eyebrow: string;
+  meta: string;
+  rowsLabel: string;
+  listLabel: string;
+  partyTitle: string;
+  seriesTitle: (count: number) => string;
+  plotSubtitle: string;
+  otherCountLabel?: (other: PlotSeriesOut, count: number) => string;
+  showOmittedFootnote?: boolean;
   onInspect: (target: PlotInspectTarget) => void;
   onInspectSeries: (series: PlotSeriesOut) => void;
 }) {
   const tokens = useChartTokens();
-  const vendorView = useMemo(() => {
+  const view = useMemo(() => {
     if (!data) return null;
     const { plotted } = splitRollupSeries(data.series);
     const named = plotted.filter((s) => s.role === "named");
@@ -2091,10 +2244,10 @@ function SpendingVendorsTab({
       (other?.total ?? 0);
     const otherCountMatch = other?.label.match(/\((\d+)\)/);
     const otherCount = otherCountMatch ? Number(otherCountMatch[1]) : 0;
-    const remainingVendorCount =
+    const remainingCount =
       extraNamed.length + (other ? Math.max(1, otherCount) : 0);
 
-    // The Top-7 stack leaves out the rollup: its totals cover every vendor.
+    // The Top-7 stack leaves out the rollup: its totals cover every entity.
     const timePlotData: PlotQueryOutput = {
       ...data,
       series: [...topSevenNamed, ...gaps],
@@ -2114,16 +2267,16 @@ function SpendingVendorsTab({
       topSevenCount: topSevenNamed.length,
       topSevenIds,
       listedTotal,
-      remainingVendorCount,
+      remainingCount,
       remainingTotal,
       timePlotData,
     };
   }, [data]);
 
   if (error) {
-    return <QueryErrorSheet label="vendor spending" error={error} />;
+    return <QueryErrorSheet label={errorLabel} error={error} />;
   }
-  if (isLoading && !vendorView) {
+  if (isLoading && !view) {
     return (
       <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
         <Skeleton className="h-[420px] w-full rounded-sheet" />
@@ -2131,86 +2284,82 @@ function SpendingVendorsTab({
       </div>
     );
   }
-  if (!vendorView) return null;
+  if (!view) return null;
 
   return (
     <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
       <ChartCard
-        eyebrow="Top vendors"
-        hero={formatPlotValue(vendorView.listedTotal, "currency_cents")}
-        meta="Ranked by net spend · click a vendor to inspect"
+        eyebrow={eyebrow}
+        hero={formatCentsFixed(view.listedTotal)}
+        meta={meta}
         rows={[]}
-        rowsLabel="Top vendors"
+        rowsLabel={rowsLabel}
         total={null}
         hideRowsToggle
         footer={
-          vendorView.other ? (
+          view.other ? (
             <p className="text-2xs text-muted-foreground">
               +{" "}
-              {vendorView.otherCount > 0
-                ? `${formatCount(vendorView.otherCount)} other vendors`
-                : vendorView.other.label}{" "}
+              {otherCountLabel
+                ? otherCountLabel(view.other, view.otherCount)
+                : view.other.label}{" "}
               ·{" "}
               <span className="font-mono tabular-nums">
-                {formatPlotValue(vendorView.other.total, "currency_cents")}
+                {formatCentsFixed(view.other.total)}
               </span>
             </p>
           ) : null
         }
       >
         <ChartRows
-          label="Top vendors by net spend"
-          formatValue={(val) => formatPlotValue(val, "currency_cents")}
+          label={listLabel}
+          formatValue={(val) => formatCentsFixed(val)}
           total={null}
-          rows={[...vendorView.named, ...vendorView.gaps].map(
-            (s): ChartRowsDatum => {
-              const style = resolvePlotSeriesStyle(s, tokens);
-              return {
-                key: s.id,
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{s.label}</span>
-                    <PlotSeriesRoleBadge series={s} />
-                  </span>
-                ),
-                value: s.total,
-                // Top-7 vendors share their Rich Orchard series hue with the adjacent
-                // stacked bar chart; vendors ranked 8+ stay quiet in remainder tone.
-                color:
-                  s.role === "named"
-                    ? vendorView.topSevenIds.has(s.id)
-                      ? style.color
-                      : tokens.resolveColor("var(--chart-remainder)")
-                    : style.color,
-                pattern: style.pattern ?? undefined,
-                detail:
-                  s.count !== null
-                    ? formatSeriesSampleCount(s, s.count)
-                    : undefined,
-                onSelect: s.drill ? () => onInspectSeries(s) : undefined,
-              };
-            },
-          )}
+          rows={[...view.named, ...view.gaps].map((s): ChartRowsDatum => {
+            const style = resolvePlotSeriesStyle(s, tokens);
+            return {
+              key: s.id,
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{seriesDisplayLabel(s)}</span>
+                  <PlotSeriesRoleBadge series={s} />
+                </span>
+              ),
+              value: s.total,
+              // Top-7 entities share their Rich Orchard series hue with the adjacent
+              // stacked bar chart; entities ranked 8+ stay quiet in remainder tone.
+              color:
+                s.role === "named"
+                  ? view.topSevenIds.has(s.id)
+                    ? style.color
+                    : tokens.resolveColor("var(--chart-remainder)")
+                  : style.color,
+              pattern: style.pattern ?? undefined,
+              detail:
+                s.count !== null
+                  ? formatSeriesSampleCount(s, s.count)
+                  : undefined,
+              onSelect: s.drill ? () => onInspectSeries(s) : undefined,
+            };
+          })}
         />
       </ChartCard>
 
       <PlotCanvas
-        data={partyData ?? vendorView.timePlotData}
+        data={partyData ?? view.timePlotData}
         layout="breakdown"
         title={
-          partyData
-            ? "Vendor spend over time by person & household"
-            : `Top ${Math.max(1, vendorView.topSevenCount)} vendors over time`
+          partyData ? partyTitle : seriesTitle(Math.max(1, view.topSevenCount))
         }
-        subtitle="Click any bar to inspect matching expenses"
+        subtitle={plotSubtitle}
         height={360}
         headerControls={headerControls}
         hideRemainder={!partyData}
         showNetLine
         deltaPolarity="up-bad"
         footnote={
-          !partyData && vendorView.remainingVendorCount > 0
-            ? `Top ${vendorView.topSevenCount} named vendors shown; ${formatCount(vendorView.remainingVendorCount)} other vendors (${formatPlotValue(vendorView.remainingTotal, "currency_cents", true)}) omitted from stacked bars`
+          showOmittedFootnote && !partyData && view.remainingCount > 0
+            ? `Top ${view.topSevenCount} named vendors shown; ${formatCount(view.remainingCount)} other vendors (${formatCentsFixed(view.remainingTotal)}) omitted from stacked bars`
             : undefined
         }
         onInspect={onInspect}
@@ -2220,17 +2369,8 @@ function SpendingVendorsTab({
   );
 }
 
-/** Two-column Projects tab: ranked project spend drivers + over-time trend. */
-function SpendingProjectsTab({
-  error,
-  isLoading,
-  data,
-  partyData,
-  headerControls,
-  csvFilename,
-  onInspect,
-  onInspectSeries,
-}: {
+/** Two-column Vendors tab: ranked Top-12 bars on the left + Top-7 over time on the right. */
+function SpendingVendorsTab(props: {
   error: unknown;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
@@ -2240,122 +2380,48 @@ function SpendingProjectsTab({
   onInspect: (target: PlotInspectTarget) => void;
   onInspectSeries: (series: PlotSeriesOut) => void;
 }) {
-  const tokens = useChartTokens();
-  const projectView = useMemo(() => {
-    if (!data) return null;
-    const { plotted } = splitRollupSeries(data.series);
-    const named = plotted.filter((s) => s.role === "named");
-    const gaps = plotted.filter(
-      (s) => s.role === "unresolved" && hasCurrentGapData(s),
-    );
-    const other = plotted.find((s) => s.role === "other") ?? null;
-    const topSevenNamed = named.slice(0, 7);
-    const topSevenIds = new Set(topSevenNamed.map((s) => s.id));
-    const listedTotal = [...named, ...gaps].reduce(
-      (sum, s) => sum + (s.total ?? 0),
-      0,
-    );
-    const timePlotData: PlotQueryOutput = {
-      ...data,
-      series: [...topSevenNamed, ...gaps],
-    };
-    return {
-      named,
-      gaps,
-      other,
-      topSevenCount: topSevenNamed.length,
-      topSevenIds,
-      listedTotal,
-      timePlotData,
-    };
-  }, [data]);
-
-  if (error) {
-    return <QueryErrorSheet label="project spending" error={error} />;
-  }
-  if (isLoading && !projectView) {
-    return (
-      <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
-        <Skeleton className="h-[420px] w-full rounded-sheet" />
-        <Skeleton className="h-[420px] w-full rounded-sheet" />
-      </div>
-    );
-  }
-  if (!projectView) return null;
-
   return (
-    <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
-      <ChartCard
-        eyebrow="Project spend drivers"
-        hero={formatPlotValue(projectView.listedTotal, "currency_cents")}
-        meta="Allocated net spend by project · non-project spend stays separate"
-        rows={[]}
-        rowsLabel="Projects by net spend"
-        total={null}
-        hideRowsToggle
-        footer={
-          projectView.other ? (
-            <p className="text-2xs text-muted-foreground">
-              + {projectView.other.label} ·{" "}
-              <span className="font-mono tabular-nums">
-                {formatPlotValue(projectView.other.total, "currency_cents")}
-              </span>
-            </p>
-          ) : null
-        }
-      >
-        <ChartRows
-          label="Projects by net spend"
-          formatValue={(val) => formatPlotValue(val, "currency_cents")}
-          total={null}
-          rows={[...projectView.named, ...projectView.gaps].map(
-            (s): ChartRowsDatum => {
-              const style = resolvePlotSeriesStyle(s, tokens);
-              return {
-                key: s.id,
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{seriesDisplayLabel(s)}</span>
-                    <PlotSeriesRoleBadge series={s} />
-                  </span>
-                ),
-                value: s.total,
-                color:
-                  s.role === "named"
-                    ? projectView.topSevenIds.has(s.id)
-                      ? style.color
-                      : tokens.resolveColor("var(--chart-remainder)")
-                    : style.color,
-                pattern: style.pattern ?? undefined,
-                detail:
-                  s.count !== null
-                    ? formatSeriesSampleCount(s, s.count)
-                    : undefined,
-                onSelect: s.drill ? () => onInspectSeries(s) : undefined,
-              };
-            },
-          )}
-        />
-      </ChartCard>
+    <EntityDriversPanel
+      {...props}
+      errorLabel="vendor spending"
+      eyebrow="Top vendors"
+      meta="Ranked by net spend · click a vendor to inspect"
+      rowsLabel="Top vendors"
+      listLabel="Top vendors by net spend"
+      partyTitle="Vendor spend over time by person & household"
+      seriesTitle={(count) => `Top ${count} vendors over time`}
+      plotSubtitle="Click any bar to inspect matching expenses"
+      otherCountLabel={(other, count) =>
+        count > 0 ? `${formatCount(count)} other vendors` : other.label
+      }
+      showOmittedFootnote
+    />
+  );
+}
 
-      <PlotCanvas
-        data={partyData ?? projectView.timePlotData}
-        layout="breakdown"
-        title={
-          partyData
-            ? "Project spend over time by person & household"
-            : `Top ${Math.max(1, projectView.topSevenCount)} projects over time`
-        }
-        subtitle="Click any bar to inspect allocated project expenses"
-        height={360}
-        headerControls={headerControls}
-        hideRemainder={!partyData}
-        showNetLine
-        deltaPolarity="up-bad"
-        onInspect={onInspect}
-        csvFilename={csvFilename}
-      />
-    </div>
+/** Two-column Projects tab: ranked project spend drivers + over-time trend. */
+function SpendingProjectsTab(props: {
+  error: unknown;
+  isLoading: boolean;
+  data: PlotQueryOutput | undefined;
+  partyData?: PlotQueryOutput;
+  headerControls?: ReactNode;
+  csvFilename: string;
+  onInspect: (target: PlotInspectTarget) => void;
+  onInspectSeries: (series: PlotSeriesOut) => void;
+}) {
+  return (
+    <EntityDriversPanel
+      {...props}
+      errorLabel="project spending"
+      eyebrow="Project spend drivers"
+      meta="Allocated net spend by project · non-project spend stays separate"
+      rowsLabel="Projects by net spend"
+      listLabel="Projects by net spend"
+      partyTitle="Project spend over time by person & household"
+      seriesTitle={(count) => `Top ${count} projects over time`}
+      plotSubtitle="Click any bar to inspect allocated project expenses"
+    />
   );
 }
 
@@ -2444,7 +2510,7 @@ function DailySpendCalendar({
         rowsLabel="Net spend by day"
         formatCount={(dollars) => formatCurrency(dollars)}
         describeDay={(day) =>
-          `${day.date} · ${formatCurrency(day.count)} net` +
+          `${formatCalendarDay(day.date, "dateShort")} · ${formatCurrency(day.count)} net` +
           (partial && day.date === data.dateTo ? " · so far" : "")
         }
         onSelectDay={onSelectDay}
@@ -2553,6 +2619,39 @@ function SpendingCategoryTable({
         : "text-muted-foreground";
   const formatAlignedCents = (cents: number | null) =>
     cents === null ? "—" : formatCurrency(cents / 100, 2, { fixedCents: true });
+  const totals = useMemo(() => {
+    let windowCents = 0;
+    let hasWindow = false;
+    let periodCents = 0;
+    let hasPeriod = false;
+    let compareCents = 0;
+    let hasCompare = false;
+    for (const s of series) {
+      if (s.total !== null) {
+        windowCents += s.total;
+        hasWindow = true;
+      }
+      const periodVal = bucket ? (s.values[at] ?? null) : null;
+      if (periodVal !== null) {
+        periodCents += periodVal;
+        hasPeriod = true;
+      }
+      if (s.compareTotal !== null) {
+        compareCents += s.compareTotal;
+        hasCompare = true;
+      }
+    }
+    return {
+      window: hasWindow ? windowCents : null,
+      period: hasPeriod ? periodCents : null,
+      compare: hasCompare ? compareCents : null,
+    };
+  }, [series, bucket, at]);
+  const totalDelta = formatPlotDelta(
+    totals.window,
+    totals.compare,
+    "currency_cents",
+  );
   return (
     <Panel tone="default" flush className="overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline px-4 py-3">
@@ -2732,6 +2831,38 @@ function SpendingCategoryTable({
               );
             })}
           </TableBody>
+          {series.length > 0 ? (
+            <TableFooter>
+              <TableRow>
+                <TableCell className="sticky left-0 z-10 bg-well font-semibold text-foreground-strong">
+                  Total
+                </TableCell>
+                <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+                  {formatAlignedCents(totals.window)}
+                </TableCell>
+                <TableCell className="text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+                  {formatAlignedCents(totals.period)}
+                </TableCell>
+                {compare !== "none" ? (
+                  <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
+                    {totalDelta ? (
+                      <span className={deltaClass(totalDelta.direction)}>
+                        {totalDelta.text}
+                        {totalDelta.pctText ? ` (${totalDelta.pctText})` : ""}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
+                ) : null}
+                <TableCell className="text-right font-mono text-xs font-semibold text-muted-foreground tabular-nums">
+                  {positiveDenominator > 0 ? "100%" : "—"}
+                </TableCell>
+                <TableCell />
+                <TableCell />
+              </TableRow>
+            </TableFooter>
+          ) : null}
         </Table>
       </div>
     </Panel>

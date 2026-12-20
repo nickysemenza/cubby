@@ -18,6 +18,7 @@ import {
 
 import "react-activity-calendar/tooltips.css";
 
+import { formatCalendarDay } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
@@ -25,6 +26,14 @@ import { activityLevels, type ActivityDay } from "./activity-levels";
 import { ChartCard, type ChartRowsDatum } from "./chart-card";
 
 export type { ActivityDay } from "./activity-levels";
+
+interface ActivityCalendarLegendItem {
+  key: string;
+  label: string;
+  fill: string;
+  stroke?: string;
+  dashed?: boolean;
+}
 
 export type ActivityDayState =
   | "observed"
@@ -68,6 +77,10 @@ export interface ActivityCalendarCardProps {
   treatUnlistedAsMissing?: boolean;
   /** Label used for missing days in descriptions, legend, and rows (default "No data"). */
   missingLabel?: string;
+  /** Use each day's integer count directly as its color level (0..5) instead of quantiles. */
+  fixedLevels?: boolean;
+  /** Replace the default Less..More ramp legend with exact categorical swatches. */
+  legendItems?: readonly ActivityCalendarLegendItem[];
   /** Consistent start of week (0 = Sunday, 1 = Monday, ...; defaults to 0). */
   weekStart?: DayIndex;
   /** Show weekday labels beside the calendar grid. */
@@ -128,6 +141,48 @@ function enumerateIsoRange(startIso: string, endIso: string): string[] {
   return dates;
 }
 
+function computeAlignedMonthLabels(
+  allDates: readonly string[],
+  weekStart: DayIndex,
+): Array<{ column: number; label: string }> {
+  if (allDates.length === 0) return [];
+  const firstDow = new Date(`${allDates[0]}T00:00:00Z`).getUTCDay();
+  const leadingOffset = (firstDow - weekStart + 7) % 7;
+  const totalWeeks = Math.ceil((allDates.length + leadingOffset) / 7);
+  const labels: Array<{ column: number; label: string }> = [];
+  let prevMonth = "";
+
+  for (let col = 0; col < totalWeeks; col++) {
+    const startIdx = Math.max(0, col * 7 - leadingOffset);
+    const endIdx = Math.min(allDates.length - 1, col * 7 + 6 - leadingOffset);
+    if (startIdx > endIdx) continue;
+    // Prefer the month of the first day of a month inside this week, else the week's first day.
+    let anchorDate = allDates[startIdx]!;
+    for (let i = startIdx; i <= endIdx; i++) {
+      const d = allDates[i]!;
+      if (d.endsWith("-01")) {
+        anchorDate = d;
+        break;
+      }
+    }
+    const monthKey = anchorDate.slice(0, 7);
+    if (monthKey !== prevMonth) {
+      labels.push({
+        column: col,
+        label: formatCalendarDay(anchorDate, "monthShort"),
+      });
+      prevMonth = monthKey;
+    }
+  }
+
+  // Drop only a crowded leading label (when the next month begins 1 week later),
+  // while always keeping a trailing month with >= 1 week so Dec is never dropped.
+  if (labels.length > 1 && labels[1]!.column - labels[0]!.column < 2) {
+    labels.shift();
+  }
+  return labels;
+}
+
 /**
  * GitHub-style calendar heatmap in the Orchard sheet (daily spend, meal
  * logging coverage, Runs per day). Levels use `--secondary` for observed zero
@@ -150,6 +205,8 @@ export function ActivityCalendarCard({
   dayStates,
   treatUnlistedAsMissing = false,
   missingLabel = "No data",
+  fixedLevels = false,
+  legendItems,
   weekStart = 0,
   showWeekdayLabels = false,
   blockSize = 11,
@@ -162,10 +219,14 @@ export function ActivityCalendarCard({
   const summaryId = useId();
   const gridRef = useRef<HTMLElement>(null);
 
-  const data = useMemo(
-    () => activityLevels(days, { from, to, maxLevel: MAX_LEVEL }),
-    [days, from, to],
-  );
+  const data = useMemo(() => {
+    const leveled = activityLevels(days, { from, to, maxLevel: MAX_LEVEL });
+    if (!fixedLevels) return leveled;
+    return leveled.map((item) => ({
+      ...item,
+      level: Math.max(0, Math.min(MAX_LEVEL, Math.round(item.count))),
+    }));
+  }, [days, from, to, fixedLevels]);
 
   const providedDates = useMemo(
     () => new Set(days.map((day) => day.date)),
@@ -215,11 +276,12 @@ export function ActivityCalendarCard({
   const describeWithState = useCallback(
     (day: ActivityDay, state: ActivityDayState) => {
       if (describeDay) return describeDay(day);
-      if (state === "missing") return `${day.date} · ${missingLabel}`;
+      const formattedDate = formatCalendarDay(day.date, "dateShort");
+      if (state === "missing") return `${formattedDate} · ${missingLabel}`;
       if (state !== "observed") {
-        return `${day.date} · ${formatCount(day.count)} · ${state}`;
+        return `${formattedDate} · ${formatCount(day.count)} · ${state}`;
       }
-      return `${day.date} · ${formatCount(day.count)}`;
+      return `${formattedDate} · ${formatCount(day.count)}`;
     },
     [describeDay, formatCount, missingLabel],
   );
@@ -255,7 +317,7 @@ export function ActivityCalendarCard({
     const activeDays = data.filter(
       (day) => day.count !== 0 && stateOf(day.date) !== "missing",
     ).length;
-    const range = `${allDates[0]} to ${allDates[allDates.length - 1]}`;
+    const range = `${formatCalendarDay(allDates[0]!, "dateShort")} to ${formatCalendarDay(allDates[allDates.length - 1]!, "dateShort")}`;
     const missingPart =
       missingCount > 0
         ? `, ${missingCount} days with ${missingLabel.toLowerCase()}`
@@ -281,7 +343,7 @@ export function ActivityCalendarCard({
         .filter((day) => day.count !== 0)
         .map((day) => ({
           key: day.date,
-          label: day.date,
+          label: formatCalendarDay(day.date, "dateShort"),
           value: day.count,
           formatValue: (value) => (value === null ? "—" : formatCount(value)),
           onSelect: onSelectDay ? () => onSelectDay(day.date) : undefined,
@@ -291,10 +353,11 @@ export function ActivityCalendarCard({
     for (const date of allDates) {
       const state = stateOf(date);
       const entry = dataByDate.get(date);
+      const formattedDate = formatCalendarDay(date, "dateShort");
       if (state === "missing") {
         result.push({
           key: date,
-          label: date,
+          label: formattedDate,
           value: null,
           detail: missingLabel,
           formatValue: (value) => (value === null ? "—" : formatCount(value)),
@@ -303,7 +366,7 @@ export function ActivityCalendarCard({
       } else if (entry && entry.count !== 0) {
         result.push({
           key: date,
-          label: date,
+          label: formattedDate,
           value: entry.count,
           detail: state !== "observed" ? state : undefined,
           formatValue: (value) => (value === null ? "—" : formatCount(value)),
@@ -379,8 +442,13 @@ export function ActivityCalendarCard({
     }
   };
 
+  const monthLabels = useMemo(
+    () => computeAlignedMonthLabels(allDates, weekStart),
+    [allDates, weekStart],
+  );
+  const weekStep = blockSize + blockMargin;
   // Header row, seven day rows, legend row.
-  const height = 7 * (blockSize + blockMargin) + 44;
+  const height = 7 * weekStep + 44;
   return (
     <ChartCard
       title={title}
@@ -411,11 +479,33 @@ export function ActivityCalendarCard({
         </span>
         {data.length > 0 ? (
           <>
+            {monthLabels.length > 0 ? (
+              <div
+                aria-hidden="true"
+                data-slot="activity-calendar-months"
+                className={cn(
+                  "relative mb-1 h-4 text-2xs text-muted-foreground",
+                  showWeekdayLabels && "ml-8",
+                )}
+              >
+                {monthLabels.map((item) => (
+                  <span
+                    key={`${item.column}-${item.label}`}
+                    style={{ left: item.column * weekStep }}
+                    className="absolute top-0 whitespace-nowrap"
+                  >
+                    {item.label}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             <ActivityCalendar
               data={data}
               maxLevel={MAX_LEVEL}
               weekStart={weekStart}
+              showMonthLabels={false}
               showWeekdayLabels={showWeekdayLabels}
+              showColorLegend={!legendItems}
               colorScheme={scheme}
               theme={{ light: colors, dark: colors }}
               blockSize={blockSize}
@@ -476,7 +566,31 @@ export function ActivityCalendarCard({
                 });
               }}
             />
-            {missingCount > 0 ? (
+            {legendItems && legendItems.length > 0 ? (
+              <div
+                data-slot="activity-calendar-legend"
+                className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground"
+              >
+                {legendItems.map((item) => (
+                  <span
+                    key={item.key}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        backgroundColor: item.fill,
+                        borderColor: item.stroke ?? "transparent",
+                        borderStyle: item.dashed ? "dashed" : "solid",
+                        borderWidth: item.stroke ? 1 : 0,
+                      }}
+                      className="inline-block size-2.5 shrink-0 rounded-[2px]"
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                ))}
+              </div>
+            ) : missingCount > 0 ? (
               <div
                 data-slot="activity-calendar-missing-legend"
                 className="mt-1.5 flex items-center gap-1.5 text-2xs text-muted-foreground"

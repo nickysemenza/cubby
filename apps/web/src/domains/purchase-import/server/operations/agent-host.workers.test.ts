@@ -17,6 +17,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
+import { PurchaseImportRunAgent } from "~/domains/purchase-agent/server/service/run-agent";
 import { RunSettlement } from "~/domains/purchase-agent/server/service/run-settlement";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 
@@ -24,6 +25,7 @@ import {
   readStoredAgentConversation,
   readStoredBrowserProgress,
 } from "../service/agent-transcript";
+import { repairSignalKey } from "./repair-signal";
 
 describe("purchase agent host observation", () => {
   it("settles an idle submission immediately and keeps recovery through pending work and outages", async () => {
@@ -485,5 +487,779 @@ it("releases a finished page when the queue caller never returns", async () => {
     expect(await gate.releaseSlot("coordinator", runId, "first")).toBe(false);
     expect((await acquire("third")).acquired).toBe(false);
     await gate.releaseSlot("coordinator", runId, "next");
+  });
+});
+
+describe("mail_import immediate idle settlement", () => {
+  const GENERATION = "synthetic-generation";
+
+  const claim = (token: string) => ({
+    mode: "run_actor" as const,
+    token,
+    generation: GENERATION,
+    sendBefore: Date.now() + 60_000,
+  });
+
+  type HostInternals = {
+    agent?: Promise<PurchaseImportRunAgent>;
+    agentServices?: Promise<unknown>;
+    turns: { page?: AbortController };
+    activeIdleSettlement?: Promise<void>;
+    admitBufferedInput: <T>(work: () => Promise<T>) => Promise<T>;
+  };
+
+  type WakeOutcome = "woken" | "deferred" | "terminal";
+
+  function observeIdleSettlementGate(host: HostInternals): Promise<void> {
+    const settlement = host.activeIdleSettlement;
+    if (!settlement)
+      throw new Error("Expected activeIdleSettlement to be in flight");
+    const reached = Promise.withResolvers<void>();
+    const originalCatch = settlement.catch.bind(settlement);
+    settlement.catch = ((onRejected) => {
+      reached.resolve();
+      return originalCatch(onRejected);
+    }) as typeof settlement.catch;
+    return reached.promise;
+  }
+
+  function observeNextInputAdmission(host: HostInternals): {
+    queued: Promise<void>;
+    workStarted: () => boolean;
+  } {
+    const queued = Promise.withResolvers<void>();
+    let started = false;
+    const original = host.admitBufferedInput.bind(host);
+    host.admitBufferedInput = (work) => {
+      host.admitBufferedInput = original;
+      const result = original(() => {
+        started = true;
+        return work();
+      });
+      queued.resolve();
+      return result;
+    };
+    return { queued: queued.promise, workStarted: () => started };
+  }
+
+  type AgentInternals = {
+    settlement: RunSettlement & {
+      lifecycle: { jobs: { get: (id: string) => unknown } };
+    };
+  };
+
+  async function mountMailSettlementHost(
+    state: ConstructorParameters<typeof PurchaseImportRunAgent>[0],
+    instance: unknown,
+    options: {
+      runId: string;
+      operationId: string;
+      reconcileSettledRun: ReturnType<typeof vi.fn>;
+      pending: () => boolean;
+      onWaitUntilParked?: () => Promise<void>;
+      wakeWaitingDispatch?: () => Promise<WakeOutcome>;
+      onAgentFetch?: (request: Request) => Promise<Response>;
+    },
+  ) {
+    const agent = new PurchaseImportRunAgent(
+      state,
+      fromPartial({
+        services: {
+          reconcileSettledRun: options.reconcileSettledRun,
+          updateAgentProgress: vi.fn().mockResolvedValue(undefined),
+        },
+        settlementPollMs: 10_000,
+      }),
+    );
+    await agent.__unsafe_ensureInitialized();
+    // Clear PiHarness's startup wake job so only RunSettlement's job owns the DO alarm.
+    state.storage.sql.exec("DELETE FROM cf_agents_jobs WHERE id = 'pi-wake'");
+    await state.storage.deleteAlarm();
+    const sql = state.storage.sql;
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "identity",
+      JSON.stringify({ runId: options.runId, purpose: "mail_import" }),
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "latest_submission",
+      options.operationId,
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      `submission-generation:${options.operationId}`,
+      GENERATION,
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO cubby_state (key, value) VALUES (?, ?)",
+      "received_events",
+      JSON.stringify([GENERATION]),
+    );
+
+    agent.harness.pending = async () =>
+      options.pending()
+        ? [fromPartial({ operationId: options.operationId })]
+        : [];
+    agent.harness.wait = async () =>
+      fromPartial({ operationId: options.operationId, status: "done" });
+    agent.alarm = async () => {};
+    agent.waitUntilParked = async () => {
+      await options.onWaitUntilParked?.();
+      return { active: false };
+    };
+    if (options.onAgentFetch) {
+      agent.fetch = options.onAgentFetch;
+    }
+
+    const internals = agent as unknown as AgentInternals;
+    await internals.settlement.watch({ operationId: options.operationId });
+
+    const host = instance as HostInternals;
+    host.agent = Promise.resolve(agent);
+    host.agentServices = Promise.resolve(
+      fromPartial({
+        checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+        fenceDispatch: async () => {},
+        runServicesFor: () =>
+          fromPartial({
+            coordinatorRetired: async () => false,
+          }),
+        wakeWaitingDispatch:
+          options.wakeWaitingDispatch ?? vi.fn().mockResolvedValue("woken"),
+      }),
+    );
+
+    return {
+      host,
+      hasSettlementJob: () =>
+        Boolean(
+          internals.settlement.lifecycle.jobs.get(
+            `settle:${options.operationId}`,
+          ),
+        ),
+    };
+  }
+
+  it("settles immediately on idle before releasing the coordinator claim and cancels its settlement alarm job", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-immediate";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const admittedDuringSettle: Array<string | undefined> = [];
+      const reconcile = vi.fn(async () => {
+        admittedDuringSettle.push(
+          await state.storage.get<string>("cubby_admitted"),
+        );
+        return { reconciled: true, status: "completed" as const };
+      });
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+        },
+      );
+
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      const page = await instance.work(claim("claim-1"));
+
+      expect(page).toEqual({ state: "idle" });
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(reconcile).toHaveBeenCalledWith({
+        generation: GENERATION,
+        sequence: 1,
+        operationId: `submission-settled:${operationId}`,
+        receivedEventIds: [GENERATION],
+      });
+      expect(admittedDuringSettle).toEqual(["claim-1"]);
+      expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+      expect(hasSettlementJob()).toBe(false);
+      expect(
+        state.storage.sql
+          .exec("SELECT id, capability, fn, time FROM cf_agents_jobs")
+          .toArray(),
+      ).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it.each([
+    [
+      "buffered prompt",
+      {
+        "cubby_pending_prompt:prompt:synthetic": "Synthetic follow-up",
+      },
+    ],
+    ["buffered abort", { cubby_abort_pending: true }],
+  ])(
+    "preserves the recovery alarm when %s arrives before idle settlement",
+    async (_label, bufferedEntries) => {
+      const runId = crypto.randomUUID();
+      const operationId = "mail-op-buffered";
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const reconcile = vi.fn().mockResolvedValue({
+          reconciled: true,
+          status: "completed",
+        });
+        const { hasSettlementJob } = await mountMailSettlementHost(
+          state,
+          instance,
+          {
+            runId,
+            operationId,
+            reconcileSettledRun: reconcile,
+            pending: () => false,
+            onWaitUntilParked: async () => {
+              await state.storage.put(bufferedEntries);
+            },
+          },
+        );
+
+        const page = await instance.work(claim("claim-buffered"));
+
+        expect(page).toEqual({ state: "idle" });
+        expect(reconcile).not.toHaveBeenCalled();
+        expect(hasSettlementJob()).toBe(true);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+        await state.storage.deleteAlarm();
+      });
+    },
+  );
+
+  it("preserves the recovery alarm when a buffered signal remains after the callback drain loop", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-buffered-signal";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const reconcile = vi.fn().mockResolvedValue({
+        reconciled: true,
+        status: "completed",
+      });
+      let parkCount = 0;
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+          onAgentFetch: async () => Response.json({ result: "delivered" }),
+          onWaitUntilParked: async () => {
+            parkCount += 1;
+            await state.storage.put(
+              `cubby_pending_signal:member_approval:synthetic-${parkCount}:${parkCount}`,
+              JSON.stringify({
+                signalKind: "member_approval",
+                taskId: String(parkCount),
+                key: `synthetic-${parkCount}`,
+                value: { approved: true },
+              }),
+            );
+          },
+        },
+      );
+
+      const page = await instance.work(claim("claim-buffered-signal"));
+
+      expect(page).toEqual({ state: "idle" });
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(
+        (await state.storage.list({ prefix: "cubby_pending_signal:" })).size,
+      ).toBe(1);
+      expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it("preserves the recovery alarm when the page signal aborts before idle settlement", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-page-aborted";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const reconcile = vi.fn().mockResolvedValue({
+        reconciled: true,
+        status: "completed",
+      });
+      const host = instance as HostInternals;
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+          onWaitUntilParked: async () => {
+            host.turns.page?.abort();
+          },
+        },
+      );
+
+      const page = await instance.work(claim("claim-aborted-page"));
+
+      expect(page).toEqual({ state: "idle" });
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(await state.storage.get("cubby_admitted")).toBeUndefined();
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it("preserves the recovery alarm through pending work and transient failure and reuses the same idempotent report", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-recovery";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      let pending = true;
+      const reconcile = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValue({ reconciled: true, status: "completed" });
+      const { hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => pending,
+        },
+      );
+
+      // 1. Submission still pending: reportSettlement returns retry and keeps alarm.
+      expect(await instance.work(claim("claim-pending"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      // 2. Transient settlement failure: keeps recovery job and alarm intact.
+      pending = false;
+      expect(await instance.work(claim("claim-retry"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(reconcile).toHaveBeenCalledWith({
+        generation: GENERATION,
+        sequence: 1,
+        operationId: `submission-settled:${operationId}`,
+        receivedEventIds: [GENERATION],
+      });
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+
+      // 3. Recovery reuses the exact same idempotent report and cancels the job.
+      expect(await instance.work(claim("claim-recover"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+      expect(reconcile.mock.calls[0]).toEqual(reconcile.mock.calls[1]);
+      expect(hasSettlementJob()).toBe(false);
+      expect(await state.storage.getAlarm()).toBeNull();
+
+      // 4. Subsequent idle work does not re-report after cancellation.
+      expect(await instance.work(claim("claim-done"))).toEqual({
+        state: "idle",
+      });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("serializes a concurrent follow-up prompt against terminal idle settlement and rejects with 409 without stranding", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-race-terminal";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      let runStatus: "running" | "completed" = "running";
+      const enteredReconcile = Promise.withResolvers<void>();
+      const releaseReconcile = Promise.withResolvers<void>();
+      const reconcile = vi.fn(async () => {
+        enteredReconcile.resolve();
+        await releaseReconcile.promise;
+        runStatus = "completed";
+        return { reconciled: true, status: "completed" as const };
+      });
+      const wake = vi.fn(async (): Promise<WakeOutcome> =>
+        runStatus === "running" ? "woken" : "terminal",
+      );
+
+      const { host, hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+          wakeWaitingDispatch: wake,
+        },
+      );
+
+      const workPromise = instance.work(claim("claim-race-terminal"));
+      await enteredReconcile.promise;
+      const reachedGate = observeIdleSettlementGate(host);
+
+      let promptResolved = false;
+      const promptPromise = (async () => {
+        const response = await instance.fetch(
+          new Request("https://purchase-agent.internal/", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ kind: "user", body: "Synthetic follow-up" }),
+          }),
+        );
+        promptResolved = true;
+        return response;
+      })();
+
+      await reachedGate;
+      expect(promptResolved).toBe(false);
+      expect(wake).not.toHaveBeenCalled();
+      expect(
+        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+      ).toBe(0);
+
+      releaseReconcile.resolve();
+      const [page, response] = await Promise.all([workPromise, promptPromise]);
+
+      expect(page).toEqual({ state: "idle" });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error: "Terminal import runs are view-only",
+      });
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(hasSettlementJob()).toBe(false);
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(
+        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+      ).toBe(0);
+    });
+  });
+
+  it("admits and delivers a concurrent follow-up prompt when in-flight idle settlement does not terminate the Run", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-race-retry";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const enteredReconcile = Promise.withResolvers<void>();
+      const releaseReconcile = Promise.withResolvers<void>();
+      const deliveredPrompts: Array<{
+        operationId: string | null;
+        body: unknown;
+      }> = [];
+      const reconcile = vi.fn(
+        async (): Promise<{ reconciled: boolean; status: string }> => {
+          enteredReconcile.resolve();
+          await releaseReconcile.promise;
+          throw new Error("transient outage");
+        },
+      );
+      const wake = vi.fn(async (): Promise<WakeOutcome> => "woken");
+
+      const { host, hasSettlementJob } = await mountMailSettlementHost(
+        state,
+        instance,
+        {
+          runId,
+          operationId,
+          reconcileSettledRun: reconcile,
+          pending: () => false,
+          wakeWaitingDispatch: wake,
+          onAgentFetch: async (request) => {
+            deliveredPrompts.push({
+              operationId: request.headers.get("x-cubby-operation"),
+              body: await request.json(),
+            });
+            return Response.json({ accepted: true });
+          },
+        },
+      );
+
+      const workPromise = instance.work(claim("claim-race-retry"));
+      await enteredReconcile.promise;
+      const reachedGate = observeIdleSettlementGate(host);
+
+      let promptResolved = false;
+      const promptPromise = (async () => {
+        const response = await instance.fetch(
+          new Request("https://purchase-agent.internal/", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ kind: "user", body: "Synthetic follow-up" }),
+          }),
+        );
+        promptResolved = true;
+        return response;
+      })();
+
+      await reachedGate;
+      expect(promptResolved).toBe(false);
+      expect(wake).not.toHaveBeenCalled();
+
+      releaseReconcile.resolve();
+      const [page, response] = await Promise.all([workPromise, promptPromise]);
+
+      expect(page).toEqual({ state: "idle" });
+      expect(response.status).toBe(202);
+      const accepted = (await response.json()) as { operationId: string };
+      expect(accepted.operationId).toMatch(/^prompt:/);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(hasSettlementJob()).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(
+        await state.storage.get<string>(
+          `cubby_pending_prompt:${accepted.operationId}`,
+        ),
+      ).toBe("Synthetic follow-up");
+
+      // Next work page drains and delivers the buffered prompt instead of stranding it.
+      reconcile.mockResolvedValue({ reconciled: true, status: "completed" });
+      const deliveryPage = await instance.work(claim("claim-deliver"));
+      expect(deliveryPage).toEqual({ state: "idle" });
+      expect(deliveredPrompts).toEqual([
+        {
+          operationId: accepted.operationId,
+          body: { kind: "user", body: "Synthetic follow-up" },
+        },
+      ]);
+      expect(
+        (await state.storage.list({ prefix: "cubby_pending_prompt:" })).size,
+      ).toBe(0);
+    });
+  });
+
+  it("serializes concurrent same-key signal admissions so a failed wake cannot delete an accepted signal", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-signal-race";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const enteredWakeA = Promise.withResolvers<void>();
+      const releaseWakeA = Promise.withResolvers<void>();
+      let wakeCalls = 0;
+      const wake = vi.fn(async (): Promise<WakeOutcome> => {
+        wakeCalls += 1;
+        if (wakeCalls === 1) {
+          enteredWakeA.resolve();
+          await releaseWakeA.promise;
+          throw new Error("transient wake failure");
+        }
+        return "woken";
+      });
+
+      const { host } = await mountMailSettlementHost(state, instance, {
+        runId,
+        operationId,
+        reconcileSettledRun: vi.fn(),
+        pending: () => false,
+        wakeWaitingDispatch: wake,
+      });
+
+      const signalPayload = {
+        signalKind: "member_approval",
+        taskId: "7",
+        key: "synthetic-same-key",
+        value: { approved: true },
+      };
+      const postSignal = (payload: typeof signalPayload = signalPayload) =>
+        instance.fetch(
+          new Request("https://purchase-agent.internal/signal", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          }),
+        );
+
+      const firstPromise = postSignal();
+      await enteredWakeA.promise;
+      const admissionB = observeNextInputAdmission(host);
+      const secondPromise = postSignal();
+
+      // Confirm Admission B has entered admitBufferedInput and its work callback stays parked behind A.
+      await admissionB.queued;
+      await Promise.resolve();
+      expect(admissionB.workStarted()).toBe(false);
+      expect(wake).toHaveBeenCalledTimes(1);
+
+      releaseWakeA.resolve();
+      const [firstOutcome, secondResponse] = await Promise.all([
+        firstPromise.then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        ),
+        secondPromise,
+      ]);
+
+      expect(admissionB.workStarted()).toBe(true);
+
+      expect(firstOutcome.ok).toBe(false);
+      expect(secondResponse.status).toBe(202);
+      expect(await secondResponse.json()).toEqual({ queued: true });
+      expect(wake).toHaveBeenCalledTimes(2);
+      const signalKey = `cubby_pending_signal:${repairSignalKey(
+        signalPayload.signalKind,
+        signalPayload.key,
+        signalPayload.taskId,
+      )}`;
+      expect(await state.storage.get<string>(signalKey)).toBe(
+        JSON.stringify(signalPayload),
+      );
+
+      // A subsequent failed wake with a different payload restores the prior accepted signal.
+      wake.mockRejectedValueOnce(new Error("transient overwrite failure"));
+      await expect(
+        postSignal({ ...signalPayload, value: { approved: false } }),
+      ).rejects.toThrow("transient overwrite failure");
+      expect(await state.storage.get<string>(signalKey)).toBe(
+        JSON.stringify(signalPayload),
+      );
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it("rolls back a newly written cold abort flag on wake failure while preserving a pre-existing one", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-cold-abort";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const wake = vi
+        .fn<() => Promise<WakeOutcome>>()
+        .mockRejectedValue(new Error("wake unavailable"));
+      const { host } = await mountMailSettlementHost(state, instance, {
+        runId,
+        operationId,
+        reconcileSettledRun: vi.fn(),
+        pending: () => false,
+        wakeWaitingDispatch: wake,
+      });
+      host.agent = undefined;
+
+      await expect(
+        instance.fetch(
+          new Request("https://purchase-agent.internal/abort", {
+            method: "POST",
+          }),
+        ),
+      ).rejects.toThrow("wake unavailable");
+      expect(await state.storage.get("cubby_abort_pending")).toBeUndefined();
+
+      await state.storage.put("cubby_abort_pending", true);
+      await expect(
+        instance.fetch(
+          new Request("https://purchase-agent.internal/abort", {
+            method: "POST",
+          }),
+        ),
+      ).rejects.toThrow("wake unavailable");
+      expect(await state.storage.get("cubby_abort_pending")).toBe(true);
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it("preserves buffered prompt, signal, and abort on a paused Run and returns 202 instead of 409", async () => {
+    const runId = crypto.randomUUID();
+    const operationId = "mail-op-paused";
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const wake = vi.fn(async (): Promise<WakeOutcome> => "deferred");
+      const { host } = await mountMailSettlementHost(state, instance, {
+        runId,
+        operationId,
+        reconcileSettledRun: vi.fn(),
+        pending: () => false,
+        wakeWaitingDispatch: wake,
+      });
+      host.agent = undefined;
+
+      const promptResponse = await instance.fetch(
+        new Request("https://purchase-agent.internal/", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "user", body: "Paused follow-up" }),
+        }),
+      );
+      expect(promptResponse.status).toBe(202);
+      const { operationId: promptOpId } = (await promptResponse.json()) as {
+        operationId: string;
+      };
+      expect(
+        await state.storage.get<string>(`cubby_pending_prompt:${promptOpId}`),
+      ).toBe("Paused follow-up");
+
+      const signalPayload = {
+        signalKind: "member_approval",
+        taskId: "9",
+        key: "synthetic-paused",
+        value: { approved: true },
+      };
+      const signalResponse = await instance.fetch(
+        new Request("https://purchase-agent.internal/signal", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(signalPayload),
+        }),
+      );
+      expect(signalResponse.status).toBe(202);
+      expect(
+        await state.storage.get<string>(
+          `cubby_pending_signal:${repairSignalKey(
+            signalPayload.signalKind,
+            signalPayload.key,
+            signalPayload.taskId,
+          )}`,
+        ),
+      ).toBe(JSON.stringify(signalPayload));
+
+      const abortResponse = await instance.fetch(
+        new Request("https://purchase-agent.internal/abort", {
+          method: "POST",
+        }),
+      );
+      expect(abortResponse.status).toBe(200);
+      expect(await state.storage.get("cubby_abort_pending")).toBe(true);
+      await state.storage.deleteAlarm();
+    });
   });
 });

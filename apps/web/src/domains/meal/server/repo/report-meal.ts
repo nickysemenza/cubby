@@ -17,6 +17,7 @@ import { operationCommandRequest } from "~/contracts/define";
 import { mealContract } from "~/domains/meal/meal.contract";
 import { readMealById } from "~/domains/meal/server/repo/crud";
 import { getMealPreparations } from "~/domains/meal/server/repo/portions";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import type { Database } from "~/server/db";
@@ -43,8 +44,8 @@ const amountText = (amount: { value: number; unit: string }) =>
     ? countLabel(amount.value, "serving")
     : `${amount.value} ${amount.unit}`;
 
-const targetLabel = (target: { name: string | null; date: string }) =>
-  target.name ?? target.date;
+const targetLabel = (target: { displayName: string; date: string }) =>
+  `${target.displayName}, ${formatCalendarDay(target.date, "monthDay")}`;
 
 type Preparation = MealRecipePreparationOut;
 type Portion = Preparation["portions"][number];

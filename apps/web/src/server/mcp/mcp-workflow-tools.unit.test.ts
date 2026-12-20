@@ -192,7 +192,7 @@ describe("MCP workflow tools", () => {
       meals: [
         {
           mealId: meal.id,
-          name: meal.name,
+          name: meal.displayName,
           hasEstimates: false,
           projectedHasEstimates: false,
           nextTransitionAt: null,

@@ -893,7 +893,7 @@ describe("shipment-timing-model", () => {
       breakdown: "trends",
       layout: "overlay",
       compare: "previous_period",
-      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
+      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 5 }],
     });
     expect(parsedNamed.filters).toEqual([
       {
@@ -942,12 +942,12 @@ describe("shipment-timing-model", () => {
       expect.objectContaining({
         metric: "shipment.order_to_delivery_p50_days",
         groupBy: "carrier",
-        topN: 7,
+        topN: 5,
       }),
       expect.objectContaining({
         metric: "shipment.order_to_delivery_p90_days",
         groupBy: "carrier",
-        topN: 7,
+        topN: 5,
       }),
     ]);
     expect(parsedUnknown.panels[1]?.layout).toBe("breakdown");

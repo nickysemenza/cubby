@@ -384,7 +384,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           kind: "fields",
           id: "overview",
-          title: "Record",
+          title: "Message",
           fields: [
             "sender",
             "subject",
@@ -396,6 +396,17 @@ const { definition, readSchemas } = defineEntityModel({
             "reviewConflict",
             "reviewedClassificationReason",
             "status",
+            "linked",
+            "importOutcome",
+            "runId",
+          ],
+        },
+        { kind: "slot", id: "review", title: "Review and import" },
+        {
+          kind: "fields",
+          id: "message-metadata",
+          title: "Message details",
+          fields: [
             "mailboxId",
             "ledgerPartyId",
             "provider",
@@ -404,14 +415,10 @@ const { definition, readSchemas } = defineEntityModel({
             "historyId",
             "checksum",
             "classificationVersion",
-            "runId",
-            "linked",
-            "importOutcome",
             "createdAt",
             "updatedAt",
           ],
         },
-        { kind: "slot", id: "review", title: "Review and import" },
         {
           kind: "relation",
           id: "expenses",

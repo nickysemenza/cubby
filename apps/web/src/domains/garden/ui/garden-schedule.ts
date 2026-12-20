@@ -38,6 +38,24 @@ const methodLabels = {
   unspecified: "Method unspecified",
 } satisfies Record<GardenGuideWindow["method"], string>;
 
+const GUIDE_SOURCE_SHORT_NAMES: Readonly<Record<string, string>> = {
+  "uc-sunny": "UC MG (Sunny)",
+  "uc-foggy": "UC MG (Foggy)",
+  "sf-bay-gardening": "SF Bay Gardening",
+  sloat: "Sloat Garden Ctr",
+};
+
+export function shortGuideSourceName(
+  sourceId: string,
+  fullName: string,
+): string {
+  const mapped = GUIDE_SOURCE_SHORT_NAMES[sourceId];
+  if (mapped) return mapped;
+  const colonIdx = fullName.indexOf(":");
+  if (colonIdx > 0 && colonIdx <= 24) return fullName.slice(0, colonIdx).trim();
+  return fullName;
+}
+
 /** Keep each source's precision and disjoint month runs; never average sources. */
 export function guideWindowSegments(
   window: GardenGuideWindow,
@@ -74,6 +92,7 @@ export function guideWindowSegments(
     startDate: run.start,
     endDate: run.end,
     variant: "reference",
+    color: "var(--brand-domain-garden)",
   }));
 }
 
@@ -106,11 +125,12 @@ export function guideScheduleRows(
         (candidate) => candidate.id === window.sourceId,
       );
       const id = `guide:${guide.key}:${window.sourceId}:${index}`;
+      const fullName = source?.name ?? window.sourceId;
       rows.push({
         id,
-        name: source?.name ?? window.sourceId,
+        name: shortGuideSourceName(window.sourceId, fullName),
         depth: 1,
-        meta: `${methodLabels[window.method]} · ${window.microclimate}${window.monthPart ? " · half-month precision" : " · month precision"}`,
+        meta: `${fullName} · ${methodLabels[window.method]} · ${window.microclimate}${window.monthPart ? " · half-month precision" : " · month precision"}`,
         metaShort: methodLabels[window.method],
         segments: guideWindowSegments(window, year, id),
       });

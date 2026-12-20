@@ -9,7 +9,7 @@ import { RunPhaseWaterfall } from "~/domains/run/ui/run-phase-waterfall";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { SparkBars } from "~/ui/data-ink/spark-echarts";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { ResetIcon } from "~/ui/icons/reset.gen";

@@ -13,6 +13,7 @@ import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCompactCount } from "~/lib/number-format";
+import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
@@ -86,7 +87,7 @@ export function AnnunciatorStrip({
             onClick={() => onSelectTile?.(tile.id)}
             title={tile.detail ?? `${tile.label}: ${tile.value}`}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-chip border px-2 py-0.5 text-2xs font-medium tabular-nums transition-colors",
+              "inline-flex min-w-0 flex-wrap items-center gap-1.5 rounded-chip border px-2 py-0.5 text-left text-2xs font-medium wrap-anywhere tabular-nums transition-colors",
               TILE_TONE[tile.severity],
               onSelectTile && "cursor-pointer hover:brightness-95",
             )}
@@ -101,9 +102,7 @@ export function AnnunciatorStrip({
             </span>
             <span className="font-mono font-semibold">{tile.value}</span>
             {tile.detail ? (
-              <span className="hidden truncate opacity-85 sm:inline">
-                · {tile.detail}
-              </span>
+              <span className="min-w-0 opacity-85">· {tile.detail}</span>
             ) : null}
           </button>
         ))}
@@ -274,14 +273,62 @@ export function RunDeck({
     }
   };
 
+  const figures: KeyNumber[] = [
+    { label: "Wall", value: formatDuration(wallMs) },
+  ];
+  if (run.agentModelMs > 0)
+    figures.push({
+      label: "Model time",
+      value: formatDuration(run.agentModelMs),
+    });
+  if (
+    health.cost.micros > 0 ||
+    health.cost.tokensIn > 0 ||
+    health.cost.tokensOut > 0
+  ) {
+    figures.push(
+      { label: "AI cost", value: machineryCostLabel(health.cost.micros) },
+      {
+        label: "Tokens",
+        value: `${formatCompactCount(health.cost.tokensIn, 1)} in · ${formatCompactCount(health.cost.tokensOut, 1)} out`,
+      },
+    );
+  }
+  if (context.cacheHitPercent !== null)
+    figures.push({ label: "Cache hit", value: `${context.cacheHitPercent}%` });
+  if (context.latestInputTokens > 0)
+    figures.push({
+      label: "Context",
+      value:
+        context.fillPercent === null ? (
+          formatCompactCount(context.latestInputTokens, 1)
+        ) : (
+          <span className="inline-flex items-center gap-2">
+            {context.fillPercent}%
+            <span
+              aria-hidden="true"
+              className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-well"
+            >
+              <span
+                className={cn(
+                  "block h-full rounded-full",
+                  context.fillPercent >= 85 ? "bg-warning" : "bg-link",
+                )}
+                style={{ width: `${context.fillPercent}%` }}
+              />
+            </span>
+          </span>
+        ),
+    });
+
   return (
     <section
       aria-label="Run control deck"
       data-testid="run-deck"
-      className="sticky top-0 z-20 -mx-3 border-b border-border bg-card/95 px-3 py-2.5 backdrop-blur-sm sm:-mx-4 sm:px-4"
+      className="min-w-0 border-b border-border bg-card py-2.5"
     >
       {/* Row 1: Verdict, first-out alerts, armed controls, timeline/deck toggles */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-card py-1">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <StateBadge
             option={{ label: badge.label, stage: badge.stage }}
@@ -421,132 +468,95 @@ export function RunDeck({
         </div>
       ) : null}
 
-      {/* Row 2: Unified gauge strip (each metric appears once) */}
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border/70 pt-2 text-xs text-muted-foreground tabular-nums">
-        <span className="inline-flex items-center gap-1.5">
-          <span>Wall</span>
-          <strong className="font-mono font-semibold text-foreground">
-            {formatDuration(wallMs)}
-          </strong>
-        </span>
-
-        {!ended && health.heartbeatAgeS !== null ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Heartbeat</span>
-            <strong
-              className={cn(
-                "font-mono font-semibold",
-                heartbeatTile?.severity === "fault"
-                  ? "text-destructive"
-                  : heartbeatTile?.severity === "warning"
-                    ? "text-warning-ink"
-                    : "text-foreground",
-              )}
-            >
-              {formatAge(health.heartbeatAgeS)} ago
-            </strong>
-            {heartbeatTile?.ratio !== undefined ? (
-              <span
-                aria-hidden="true"
-                className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-well"
-              >
-                <span
-                  className={cn(
-                    "block h-full rounded-full",
-                    heartbeatTile.severity === "fault"
-                      ? "bg-destructive"
-                      : heartbeatTile.severity === "warning"
-                        ? "bg-warning"
-                        : "bg-running",
-                  )}
-                  style={{ width: `${Math.round(heartbeatTile.ratio * 100)}%` }}
-                />
-              </span>
-            ) : null}
-          </span>
-        ) : null}
-
-        {!ended && health.lease ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Lease</span>
-            <strong
-              className={cn(
-                "font-mono font-semibold",
-                health.lease.expired ? "text-destructive" : "text-foreground",
-              )}
-            >
-              {health.lease.executor ?? "executor"}
-              {health.lease.deadline
-                ? health.lease.expired
-                  ? ` · expired ${clockTime(health.lease.deadline)}`
-                  : ` · ${clockTime(health.lease.deadline)}`
-                : ""}
-            </strong>
-          </span>
-        ) : null}
-
-        {!ended && health.nextWakeAt ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Wake</span>
-            <strong className="font-mono font-semibold text-foreground">
-              {formatCountdown(Date.parse(health.nextWakeAt), now)}
-            </strong>
-            {health.wakeSource ? (
-              <span className="text-2xs">({health.wakeSource})</span>
-            ) : null}
-          </span>
-        ) : null}
-
-        {health.cost.micros > 0 || health.cost.tokensIn > 0 ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>AI</span>
-            <strong className="font-mono font-semibold text-foreground">
-              {machineryCostLabel(health.cost.micros)}
-            </strong>
-            <span className="font-mono text-2xs">
-              {formatCompactCount(health.cost.tokensIn, 1)} in ·{" "}
-              {formatCompactCount(health.cost.tokensOut, 1)} out
-              {context.cacheHitPercent !== null
-                ? ` · ${context.cacheHitPercent}% cached`
-                : ""}
-            </span>
-          </span>
-        ) : null}
-
-        {context.latestInputTokens > 0 ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Context</span>
-            <strong className="font-mono font-semibold text-foreground">
-              {context.fillPercent !== null
-                ? `${context.fillPercent}%`
-                : formatCompactCount(context.latestInputTokens, 1)}
-            </strong>
-            {context.fillPercent !== null ? (
-              <span
-                aria-hidden="true"
-                className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-well"
-              >
-                <span
-                  className={cn(
-                    "block h-full rounded-full",
-                    context.fillPercent >= 85 ? "bg-warning" : "bg-link",
-                  )}
-                  style={{ width: `${context.fillPercent}%` }}
-                />
-              </span>
-            ) : null}
-          </span>
-        ) : null}
-
-        {activeWork ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Remaining</span>
-            <strong className="font-mono font-semibold text-foreground">
-              {activeWork}
-            </strong>
-          </span>
-        ) : null}
+      <div className="mt-2">
+        <KeyNumbers
+          items={figures}
+          label="Run measurements"
+          layout="strip"
+          glance
+        />
       </div>
+      {!ended ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground tabular-nums empty:hidden">
+          {health.heartbeatAgeS !== null ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span>Heartbeat</span>
+              <strong
+                className={cn(
+                  "font-mono font-semibold",
+                  heartbeatTile?.severity === "fault"
+                    ? "text-destructive"
+                    : heartbeatTile?.severity === "warning"
+                      ? "text-warning-ink"
+                      : "text-foreground",
+                )}
+              >
+                {formatAge(health.heartbeatAgeS)} ago
+              </strong>
+              {heartbeatTile?.ratio !== undefined ? (
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-well"
+                >
+                  <span
+                    className={cn(
+                      "block h-full rounded-full",
+                      heartbeatTile.severity === "fault"
+                        ? "bg-destructive"
+                        : heartbeatTile.severity === "warning"
+                          ? "bg-warning"
+                          : "bg-running",
+                    )}
+                    style={{
+                      width: `${Math.round(heartbeatTile.ratio * 100)}%`,
+                    }}
+                  />
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+
+          {health.lease ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span>Lease</span>
+              <strong
+                className={cn(
+                  "font-mono font-semibold",
+                  health.lease.expired ? "text-destructive" : "text-foreground",
+                )}
+              >
+                {health.lease.executor ?? "executor"}
+                {health.lease.deadline
+                  ? health.lease.expired
+                    ? ` · expired ${clockTime(health.lease.deadline)}`
+                    : ` · ${clockTime(health.lease.deadline)}`
+                  : ""}
+              </strong>
+            </span>
+          ) : null}
+
+          {!ended && health.nextWakeAt ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span>Wake</span>
+              <strong className="font-mono font-semibold text-foreground">
+                {formatCountdown(Date.parse(health.nextWakeAt), now)}
+              </strong>
+              {health.wakeSource ? (
+                <span className="text-2xs">({health.wakeSource})</span>
+              ) : null}
+            </span>
+          ) : null}
+
+          {activeWork ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span>Remaining</span>
+              <strong className="font-mono font-semibold text-foreground">
+                {activeWork}
+              </strong>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Expandable synchronized phase waterfall (`T`) */}
       {timelineOpen ? (

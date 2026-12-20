@@ -2,6 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ImageSightingOut } from "@cubby/schemas/image-sighting";
 
 import { householdLocalDate } from "~/lib/household-date";
+import { formatDecimal } from "~/lib/number-format";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { EntityDetailFieldRenderers } from "./index";
@@ -22,11 +23,13 @@ interface CaptureCoordinates {
 
 function renderCoordinates(location: CaptureCoordinates | null) {
   if (!location) return <NoneValue />;
-  const parts = [`${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}`];
+  const parts = [
+    `${formatDecimal(location.lat, 5)}, ${formatDecimal(location.lng, 5)}`,
+  ];
   if (location.altitude !== undefined)
-    parts.push(`${location.altitude.toFixed(0)} m elevation`);
+    parts.push(`${formatDecimal(location.altitude, 0)} m elevation`);
   if (location.horizontalAccuracy !== undefined)
-    parts.push(`±${location.horizontalAccuracy.toFixed(0)} m`);
+    parts.push(`±${formatDecimal(location.horizontalAccuracy, 0)} m`);
   return (
     <span className="font-mono text-xs">
       {parts.join(" · ")} ·{" "}

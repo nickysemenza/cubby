@@ -132,6 +132,33 @@ export function LoggingCoverageCalendar({
       dayStates={coverage.dayStates}
       treatUnlistedAsMissing
       missingLabel="Not logged"
+      fixedLevels
+      legendItems={[
+        {
+          key: "not-logged",
+          label: "Not logged",
+          fill: "transparent",
+          stroke: "var(--border)",
+          dashed: true,
+        },
+        {
+          key: "fasting",
+          label: "Explicit fasting",
+          fill: "var(--chart-seq-1)",
+        },
+        {
+          key: "partial",
+          label: "Partial / uncertain",
+          fill: "var(--chart-seq-2)",
+          stroke: "var(--muted-foreground)",
+          dashed: true,
+        },
+        {
+          key: "complete",
+          label: "Complete",
+          fill: "var(--chart-seq-3)",
+        },
+      ]}
       weekStart={0}
       from={coverage.from}
       to={coverage.to}

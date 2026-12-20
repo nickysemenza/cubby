@@ -47,6 +47,7 @@ import {
   email as emailTable,
   run,
   runOperation,
+  sourceTransactionRecord,
   vendor,
   vendorAccount,
   purchase,
@@ -1208,6 +1209,198 @@ describe("mail research admission", () => {
       .where(eq(run.id, successor));
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
+  });
+
+  // A payment Evidence wait requires a posted charge: a pending authorization
+  // must not wake it, and promoting that same transaction to posted in place
+  // must reopen the wait once (including when the wait was recorded after the
+  // pending row existed) without re-waking on later unrelated edits.
+  it("ignores a pending charge and reopens payment waits once on in-place posted promotion", async () => {
+    const { party, mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+
+    const waitForPayment = (
+      targetMail: typeof mail,
+      runId: NonNullable<typeof emailTable.$inferSelect.runId>,
+    ) =>
+      settleMail(ctx.db, {
+        mail: targetMail,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "Waiting for the posted card charge.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Waiting for the posted card charge.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "payment",
+            amountMinor: 5319,
+            currency: "USD",
+            on: "2026-09-01",
+            vendorId: null,
+            accountId: null,
+          },
+        },
+      });
+    const finishRun = (
+      runId: NonNullable<typeof emailTable.$inferSelect.runId>,
+    ) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, runId));
+    const ownerOf = async (orderMailId: typeof mail.id) =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, orderMailId))
+      )[0]?.runId;
+
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    await waitForPayment(mail, holder.row.id);
+    await finishRun(holder.row.id);
+    await reconcileEmail(ctx.db, mail.emailId);
+
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic pending promotion card",
+      identity: { kind: "cash" },
+    });
+    const { seedBankTransaction, updateSeedBankTransaction } =
+      await import("~/domains/financial-transaction/server/repo/bank.fixtures");
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      amount: 5319n,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-09-02",
+      postedDate: null,
+      merchant: "Synthetic pending merchant",
+    });
+    const { ensureExternalSources } =
+      await import("~/server/generic/entity-links/repo/entity-external-ids");
+    await ensureExternalSources(ctx.db, ["synthetic-statement"]);
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "synthetic-statement",
+      label: "Synthetic pending statement",
+      fingerprint: "synthetic-pending-wait-batch",
+      dateKind: "transaction",
+      observedAt: new Date("2026-09-02T00:00:00Z"),
+    });
+    const eventId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id: eventId,
+      eventId,
+      batchId: batch.id,
+      factFingerprint: "synthetic-pending-wait-fact",
+      source: "synthetic-statement",
+      accountDescriptor: "Synthetic pending card",
+      statementDate: "2026-09-02",
+      amount: 5319n,
+      providerAmount: -5319n,
+      rawDescription: "Synthetic pending merchant",
+      providerStatus: "pending",
+      identityKind: "legacy",
+      identityScope: "synthetic-pending-wait",
+      identityProof: {},
+      acceptedTransactionId: charge.id,
+    });
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ currentObservationId: eventId })
+      .where(eq(sourceTransactionRecord.id, eventId));
+
+    // A pending charge must not wake the existing payment wait.
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await ownerOf(mail.id)).toBe(holder.row.id);
+
+    // Record a second payment wait after the pending transaction and its
+    // observation already exist so promotion must wake via the status change.
+    const preexistingMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-preexisting-pending-payment",
+      sender: "receipts@shop.example",
+      subject: "Your payment notice",
+      receivedAt: new Date("2026-09-01T18:05:00Z"),
+      checksum: "c".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic payment notice: $53.19",
+        bodyHtml: null,
+      },
+    });
+    const [preexistingHolder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [preexistingMail.id],
+      automatic: true,
+    });
+    if (!preexistingHolder)
+      throw new Error("Synthetic preexisting holder missing");
+    await waitForPayment(preexistingMail, preexistingHolder.row.id);
+    await finishRun(preexistingHolder.row.id);
+    await reconcileEmail(ctx.db, preexistingMail.emailId);
+
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await ownerOf(mail.id)).toBe(holder.row.id);
+    expect(await ownerOf(preexistingMail.id)).toBe(preexistingHolder.row.id);
+
+    // Promote the same FinancialTransaction in place to posted without creating
+    // a new transaction or observation row.
+    await updateSeedBankTransaction(ctx.db, charge.id, {
+      status: "posted",
+      postedDate: "2026-09-04",
+    });
+
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await ownerOf(mail.id);
+    if (!successor || successor === holder.row.id)
+      throw new Error("In-place posted promotion must reopen the payment wait");
+    const preexistingSuccessor = await ownerOf(preexistingMail.id);
+    if (
+      !preexistingSuccessor ||
+      preexistingSuccessor === preexistingHolder.row.id
+    )
+      throw new Error(
+        "In-place posted promotion must reopen a wait recorded after pending creation",
+      );
+
+    await waitForPayment(mail, successor);
+    await finishRun(successor);
+    await waitForPayment(preexistingMail, preexistingSuccessor);
+    await finishRun(preexistingSuccessor);
+
+    // The same posted promotion must not re-admit either wait.
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await ownerOf(mail.id)).toBe(successor);
+    expect(await ownerOf(preexistingMail.id)).toBe(preexistingSuccessor);
+
+    // Unrelated edits on the posted transaction must not spuriously re-admit.
+    await updateSeedBankTransaction(ctx.db, charge.id, {
+      notes: "Synthetic unrelated note",
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await ownerOf(mail.id)).toBe(successor);
+    expect(await ownerOf(preexistingMail.id)).toBe(preexistingSuccessor);
   });
   // A newer importer may settle what an older one left to an agent, once per
   // revision; a gap only the member settles is never re-run.

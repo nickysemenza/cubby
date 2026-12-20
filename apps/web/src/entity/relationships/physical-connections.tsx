@@ -1,14 +1,8 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityConnectionGroup } from "@cubby/schemas/entity-connections";
 import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "@tanstack/react-router";
 
-import {
-  entities,
-  EntityIcon,
-  entityDetailParams,
-  isShortcodeRoutedEntity,
-} from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { RecordGroup, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -77,10 +71,9 @@ function ConnectionDirectionList({
             {group.items.map((item) => (
               <RecordRow
                 key={`${item.kind}:${item.id}`}
-                leading={<EntityIcon entity={item.kind} className="size-3.5" />}
                 primary={
-                  <ConnectionItemLink
-                    kind={item.kind}
+                  <EntityRefLink
+                    entity={item.kind}
                     id={item.id}
                     name={item.name}
                   />
@@ -91,37 +84,5 @@ function ConnectionDirectionList({
         ))}
       </RecordList>
     </Stack>
-  );
-}
-
-function ConnectionItemLink({
-  kind,
-  id,
-  name,
-}: {
-  kind: EntityConnectionGroup["items"][number]["kind"];
-  id: string;
-  name: string | null;
-}) {
-  const router = useRouter();
-  const label = name ?? id;
-  const href = isShortcodeRoutedEntity(kind)
-    ? router.buildLocation({
-        to: entities[kind].routes.detail,
-        params: entityDetailParams(id),
-      }).href
-    : undefined;
-  return href ? (
-    <a
-      href={href}
-      title={label}
-      className="min-w-0 flex-1 truncate text-sm text-primary hover:underline"
-    >
-      {label}
-    </a>
-  ) : (
-    <span title={label} className="min-w-0 flex-1 truncate text-sm">
-      {label}
-    </span>
   );
 }

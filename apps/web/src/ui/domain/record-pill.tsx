@@ -105,11 +105,10 @@ export function RecordPill({
   /** A short trailing tag after the fact ("default"). */
   badge?: string | null;
 }) {
-  // A pill that carries a type or a fact is a row of slots: it holds one line
-  // and its title truncates, or the fact would stretch beside wrapped text.
-  // The title is the only slot that gives way; squeezed past that, the pill
-  // clips its own slots rather than painting the fact over a neighbour.
-  const dense = useDenseCell() || Boolean(oneLine || type || fact);
+  // Dense table cells and explicit `oneLine` hosts keep one line and truncate
+  // the title. Default and mixed hosts wrap long names and qualifiers while
+  // keeping any trailing fact atomic.
+  const dense = useDenseCell() || Boolean(oneLine);
   return (
     <span
       data-entity-pill=""
@@ -117,7 +116,8 @@ export function RecordPill({
       className={cn(
         // Entity pill: recessed tonal fill on chip radius without noisy outer
         // chrome, led by the record's domain mark.
-        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+        dense ? "overflow-hidden" : "flex-wrap py-0.5",
         state === "deleted" &&
           "border-dashed border-border bg-transparent text-muted-foreground",
         state === "current" && "bg-fill-3 font-medium",
@@ -151,7 +151,7 @@ export function RecordPill({
             "min-w-0",
             dense
               ? "flex items-baseline gap-1"
-              : "leading-4 break-words whitespace-normal",
+              : "grow basis-16 leading-4 wrap-anywhere whitespace-normal",
           )}
         >
           <span
@@ -180,7 +180,9 @@ export function RecordPill({
           className={cn(
             "min-w-0",
             state === "deleted" && "line-through",
-            dense ? "truncate" : "leading-4 break-words whitespace-normal",
+            dense
+              ? "truncate"
+              : "grow basis-16 leading-4 wrap-anywhere whitespace-normal",
           )}
         >
           {name}
@@ -189,8 +191,9 @@ export function RecordPill({
       {fact ? (
         <span
           className={cn(
-            "shrink-0 self-stretch border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
-            "flex items-center",
+            "shrink-0 border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
+            dense && "self-stretch",
+            "flex items-center whitespace-nowrap",
             fact.negative && "text-destructive",
           )}
         >

@@ -67,7 +67,7 @@ export function TreeNodeCell({
           {Array.from({ length: safeDepth }, (_, index) => (
             <span
               key={index}
-              className="relative inline-block w-4 shrink-0 before:absolute before:-inset-y-2 before:left-3 before:w-px before:bg-hairline-soft before:content-['']"
+              className="relative inline-block w-4 shrink-0 before:absolute before:-inset-y-3 before:left-3 before:w-px before:bg-hairline-soft before:content-['']"
             />
           ))}
         </span>
@@ -108,7 +108,7 @@ export function TreeNodeCell({
         )}
       >
         {leading}
-        <div data-cell-value="" className="min-w-0 flex-1">
+        <div data-cell-value="" className="min-w-0 flex-1 overflow-hidden">
           {children}
         </div>
         {trailing}

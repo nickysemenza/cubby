@@ -83,8 +83,11 @@ fn round_half_away(abs: f64, max: usize) -> (String, String) {
     (int_digits, frac_digits)
 }
 
+/// Typographic minus sign (U+2212) for negative display figures.
+const MINUS: &str = "\u{2212}";
+
 /// USD text: grouping, `min..=max` fraction digits (half away from zero), a
-/// leading `-` for a negative value (`-$5.00`; the sign is never spelled `+`).
+/// leading `−` (U+2212) for a negative value (`−$5.00`; the sign is never spelled `+`).
 /// Nonzero amounts below display precision use a signed threshold; only exact
 /// zero prints as zero. Non-finite values print as `$NaN` / `$∞`. Callers pass
 /// `Intl`'s USD defaults (2 and 2) unless a surface needs other precision.
@@ -93,7 +96,7 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
         return "$NaN".to_string();
     }
     let sign = if value.is_sign_negative() && value != 0.0 {
-        "-"
+        MINUS
     } else {
         ""
     };
@@ -128,7 +131,7 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
 }
 
 /// Money as people read it: USD to the cent, except a whole-dollar amount
-/// drops its `.00` (`$2,270`, `-$5`, `$0`) while `$2,270.50` keeps its cents.
+/// drops its `.00` (`$2,270`, `−$5`, `$0`) while `$2,270.50` keeps its cents.
 /// Every standalone figure uses this; only columns aligned by digit ask
 /// [`format_currency`] for fixed cents.
 pub fn format_money(value: f64) -> String {
@@ -186,15 +189,22 @@ pub fn format_number(value: f64) -> String {
 
 /// A grouped count, rounded half away from zero, with no trailing zeroes.
 pub fn format_count(value: f64, max_fraction_digits: u32) -> String {
-    if !value.is_finite() {
-        return format_number(value).replace("Infinity", "∞");
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 {
+            format!("{MINUS}∞")
+        } else {
+            "∞".to_string()
+        };
     }
     let (int, mut frac) = round_half_away(value.abs(), max_fraction_digits as usize);
     while frac.ends_with('0') {
         frac.pop();
     }
     let sign = if value < 0.0 && int.bytes().chain(frac.bytes()).any(|digit| digit != b'0') {
-        "-"
+        MINUS
     } else {
         ""
     };
@@ -838,9 +848,9 @@ mod tests {
     #[test]
     fn nonzero_money_never_displays_as_zero() {
         assert_eq!(format_currency(0.004, 2, 2), "<$0.01");
-        assert_eq!(format_currency(-0.004, 2, 2), "-<$0.01");
+        assert_eq!(format_currency(-0.004, 2, 2), "−<$0.01");
         assert_eq!(format_currency(0.00000001, 4, 6), "<$0.000001");
-        assert_eq!(format_currency(-0.00000001, 4, 6), "-<$0.000001");
+        assert_eq!(format_currency(-0.00000001, 4, 6), "−<$0.000001");
         assert_eq!(format_currency(f64::MIN_POSITIVE, 2, 2), "<$0.01");
         assert_eq!(format_currency(0.25, 0, 0), "<$1");
         assert_eq!(format_currency(-0.0, 2, 2), "$0.00");

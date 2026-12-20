@@ -14,6 +14,10 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { ActiveEnergyIcon } from "~/ui/icons/active-energy.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { SleepIcon } from "~/ui/icons/sleep.gen";
@@ -21,14 +25,6 @@ import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -429,67 +425,75 @@ function SleepAfterConcertsView({
       ) : null}
 
       {analysis.byWeekday.length > 0 ? (
-        <Table aria-label="Sleep after concerts by weekday">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Show → Wake</TableHead>
-              <TableHead className="text-right">Concert nights</TableHead>
-              <TableHead className="text-right">After concert</TableHead>
-              <TableHead className="text-right">Non-event avg</TableHead>
-              <TableHead className="text-right">Delta</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {analysis.byWeekday.map((row) => (
-              <TableRow key={row.wakeWeekday}>
-                <TableCell className="font-medium text-foreground">
-                  {row.showWeekdayLabel} → {row.wakeWeekdayLabel}
-                </TableCell>
-                <TableCell className="text-right">
-                  {formatCount(row.concertNights)}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {row.concertMeanHours !== null
+        <StaticTable
+          aria-label="Sleep after concerts by weekday"
+          rows={analysis.byWeekday}
+          rowKey={(row) => String(row.wakeWeekday)}
+          columns={
+            [
+              {
+                id: "weekday",
+                header: "Show → Wake",
+                cellClassName: "font-medium text-foreground",
+                cell: (row) =>
+                  `${row.showWeekdayLabel} → ${row.wakeWeekdayLabel}`,
+              },
+              {
+                id: "nights",
+                header: "Concert nights",
+                numeric: true,
+                cell: (row) => formatCount(row.concertNights),
+              },
+              {
+                id: "afterConcert",
+                header: "After concert",
+                numeric: true,
+                cell: (row) =>
+                  row.concertMeanHours !== null
                     ? formatHoursMinutes(row.concertMeanHours)
-                    : "—"}
-                </TableCell>
-                <TableCell className="text-right font-mono text-muted-foreground">
-                  {row.baselineMeanHours !== null
+                    : "—",
+              },
+              {
+                id: "baseline",
+                header: "Non-event avg",
+                numeric: true,
+                cellClassName: "text-muted-foreground",
+                cell: (row) =>
+                  row.baselineMeanHours !== null
                     ? `${formatHoursMinutes(row.baselineMeanHours)} (n=${row.baselineNights})`
-                    : "—"}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatSignedHours(row.deltaHours)}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+                    : "—",
+              },
+              {
+                id: "delta",
+                header: "Delta",
+                numeric: true,
+                cell: (row) => formatSignedHours(row.deltaHours),
+              },
+            ] satisfies StaticTableColumn<
+              SleepAfterConcertsAnalysis["byWeekday"][number]
+            >[]
+          }
+        />
       ) : null}
 
       {analysis.nights.length > 0 ? (
-        <Table aria-label="Concert nights and following wake-date sleep">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Concert</TableHead>
-              <TableHead>Show date</TableHead>
-              <TableHead>Wake date</TableHead>
-              <TableHead className="text-right">Sleep</TableHead>
-              <TableHead className="text-right">Matched baseline</TableHead>
-              <TableHead className="text-right">Delta</TableHead>
-              <TableHead>Notes</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {analysis.nights.map((night) => (
-              <TableRow
-                key={night.showDate}
-                aria-selected={night.events.some((event) =>
-                  highlightedRowKeys?.has(event.outingId),
-                )}
-                className="aria-selected:bg-well"
-              >
-                <TableCell>
+        <StaticTable
+          aria-label="Concert nights and following wake-date sleep"
+          rows={analysis.nights}
+          rowKey={(night) => night.showDate}
+          rowClassName={(night) =>
+            night.events.some((event) =>
+              highlightedRowKeys?.has(event.outingId),
+            )
+              ? "bg-well"
+              : undefined
+          }
+          columns={
+            [
+              {
+                id: "concert",
+                header: "Concert",
+                cell: (night) => (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {night.events.map((event) => (
                       <EntityRefLink
@@ -500,35 +504,61 @@ function SleepAfterConcertsView({
                       />
                     ))}
                   </div>
-                </TableCell>
-                <TableCell className="font-mono text-muted-foreground">
-                  {formatCalendarDay(night.showDate, "weekdayMonthDay")}
-                </TableCell>
-                <TableCell className="font-mono text-muted-foreground">
-                  {formatCalendarDay(night.wakeDate, "weekdayMonthDay")}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {night.sleepHours !== null
+                ),
+              },
+              {
+                id: "showDate",
+                header: "Show date",
+                cellClassName: "font-mono text-muted-foreground",
+                cell: (night) =>
+                  formatCalendarDay(night.showDate, "weekdayMonthDay"),
+              },
+              {
+                id: "wakeDate",
+                header: "Wake date",
+                cellClassName: "font-mono text-muted-foreground",
+                cell: (night) =>
+                  formatCalendarDay(night.wakeDate, "weekdayMonthDay"),
+              },
+              {
+                id: "sleep",
+                header: "Sleep",
+                numeric: true,
+                cell: (night) =>
+                  night.sleepHours !== null
                     ? formatHoursMinutes(night.sleepHours)
-                    : "Missing"}
-                </TableCell>
-                <TableCell className="text-right font-mono text-muted-foreground">
-                  {night.baselineHours !== null
+                    : "Missing",
+              },
+              {
+                id: "baseline",
+                header: "Matched baseline",
+                numeric: true,
+                cellClassName: "text-muted-foreground",
+                cell: (night) =>
+                  night.baselineHours !== null
                     ? `${formatHoursMinutes(night.baselineHours)} (n=${night.baselineCount})`
-                    : "—"}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatSignedHours(night.deltaHours)}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {night.hasAdjacentEvent
+                    : "—",
+              },
+              {
+                id: "delta",
+                header: "Delta",
+                numeric: true,
+                cell: (night) => formatSignedHours(night.deltaHours),
+              },
+              {
+                id: "notes",
+                header: "Notes",
+                cellClassName: "text-muted-foreground",
+                cell: (night) =>
+                  night.hasAdjacentEvent
                     ? `Adjacent: ${night.adjacentEventNames.join(", ")}`
-                    : "—"}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+                    : "—",
+              },
+            ] satisfies StaticTableColumn<
+              SleepAfterConcertsAnalysis["nights"][number]
+            >[]
+          }
+        />
       ) : null}
 
       <Disclosure summary="How calculated">
@@ -681,138 +711,160 @@ function FestivalActivityView({
       ) : null}
 
       {analysis.includedFestivals > 0 ? (
-        <Table aria-label="Pre, festival, and post activity comparison">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Window</TableHead>
-              <TableHead>Days</TableHead>
-              <TableHead className="text-right">Steps / day</TableHead>
-              <TableHead className="text-right">Active energy / day</TableHead>
-              <TableHead className="text-right">Sleep (wake D+1)</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {(
-              [
-                ["Pre (−3 to −1d)", analysis.pre],
-                ["Festival days", analysis.during],
-                ["Post (+1 to +3d)", analysis.post],
-              ] as const
-            ).map(([label, phase]) => (
-              <TableRow key={label}>
-                <TableCell className="font-medium text-foreground">
-                  {label}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {phaseCoverageDetail(phase)}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+        <StaticTable
+          aria-label="Pre, festival, and post activity comparison"
+          rows={
+            [
+              ["Pre (−3 to −1d)", analysis.pre],
+              ["Festival days", analysis.during],
+              ["Post (+1 to +3d)", analysis.post],
+            ] as const
+          }
+          rowKey={([label]) => label}
+          columns={
+            [
+              {
+                id: "window",
+                header: "Window",
+                cellClassName: "font-medium text-foreground",
+                cell: ([label]) => label,
+              },
+              {
+                id: "days",
+                header: "Days",
+                cellClassName: "text-muted-foreground",
+                cell: ([, phase]) => phaseCoverageDetail(phase),
+              },
+              {
+                id: "steps",
+                header: "Steps / day",
+                numeric: true,
+                cell: ([, phase]) =>
+                  formatPhaseMetric(
                     phase.stepsAvg,
                     phase.stepsCount,
                     phase.expectedDays,
                     "steps",
-                  )}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+                  ),
+              },
+              {
+                id: "energy",
+                header: "Active energy / day",
+                numeric: true,
+                cell: ([, phase]) =>
+                  formatPhaseMetric(
                     phase.activeEnergyAvg,
                     phase.activeEnergyCount,
                     phase.expectedDays,
                     "kcal",
-                  )}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+                  ),
+              },
+              {
+                id: "sleep",
+                header: "Sleep (wake D+1)",
+                numeric: true,
+                cell: ([, phase]) =>
+                  formatPhaseMetric(
                     phase.sleepAvg,
                     phase.sleepCount,
                     phase.expectedDays,
                     "hours",
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+                  ),
+              },
+            ] satisfies StaticTableColumn<
+              readonly [string, FestivalPhaseMetrics]
+            >[]
+          }
+        />
       ) : null}
 
       {analysis.alignedSlots.length > 0 ? (
-        <Table aria-label="Aligned pre, festival, and post daily profile">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Relative day</TableHead>
-              <TableHead className="text-right">Steps</TableHead>
-              <TableHead className="text-right">Active energy</TableHead>
-              <TableHead className="text-right">Sleep (wake D+1)</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {analysis.alignedSlots.map((slot) => (
-              <TableRow key={slot.key}>
-                <TableCell className="font-medium text-foreground">
-                  {slot.label}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+        <StaticTable
+          aria-label="Aligned pre, festival, and post daily profile"
+          rows={analysis.alignedSlots}
+          rowKey={(slot) => slot.key}
+          columns={
+            [
+              {
+                id: "day",
+                header: "Relative day",
+                cellClassName: "font-medium text-foreground",
+                cell: (slot) => slot.label,
+              },
+              {
+                id: "steps",
+                header: "Steps",
+                numeric: true,
+                cell: (slot) =>
+                  formatPhaseMetric(
                     slot.stepsAvg,
                     slot.stepsCount,
                     slot.eligibleFestivals,
                     "steps",
-                  )}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+                  ),
+              },
+              {
+                id: "energy",
+                header: "Active energy",
+                numeric: true,
+                cell: (slot) =>
+                  formatPhaseMetric(
                     slot.activeEnergyAvg,
                     slot.activeEnergyCount,
                     slot.eligibleFestivals,
                     "kcal",
-                  )}
-                </TableCell>
-                <TableCell className="text-right font-mono">
-                  {formatPhaseMetric(
+                  ),
+              },
+              {
+                id: "sleep",
+                header: "Sleep (wake D+1)",
+                numeric: true,
+                cell: (slot) =>
+                  formatPhaseMetric(
                     slot.sleepAvg,
                     slot.sleepCount,
                     slot.eligibleFestivals,
                     "hours",
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+                  ),
+              },
+            ] satisfies StaticTableColumn<
+              FestivalActivityAnalysis["alignedSlots"][number]
+            >[]
+          }
+        />
       ) : null}
 
-      <Table aria-label="Per-festival activity breakdown">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Festival</TableHead>
-            <TableHead>Dates</TableHead>
-            <TableHead>Attendance</TableHead>
-            <TableHead>Coverage</TableHead>
-            <TableHead className="text-right">Steps</TableHead>
-            <TableHead className="text-right">Energy</TableHead>
-            <TableHead className="text-right">Sleep</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {analysis.festivals.map((row) => (
-            <TableRow
-              key={row.event.outingId}
-              aria-selected={highlightedRowKeys?.has(row.event.outingId)}
-              className="aria-selected:bg-well"
-            >
-              <TableCell>
+      <StaticTable
+        aria-label="Per-festival activity breakdown"
+        rows={analysis.festivals}
+        rowKey={(row) => row.event.outingId}
+        rowClassName={(row) =>
+          highlightedRowKeys?.has(row.event.outingId) ? "bg-well" : undefined
+        }
+        columns={
+          [
+            {
+              id: "festival",
+              header: "Festival",
+              cell: (row) => (
                 <EntityRefLink
                   entity="outing"
                   id={row.event.outingId}
                   name={row.event.name}
                 />
-              </TableCell>
-              <TableCell className="font-mono text-muted-foreground">
-                {formatEventDateSpan(row.start, row.end)}
-              </TableCell>
-              <TableCell>
-                {row.attendanceStatus === "full" ? (
+              ),
+            },
+            {
+              id: "dates",
+              header: "Dates",
+              cellClassName: "font-mono text-muted-foreground",
+              cell: (row) => formatEventDateSpan(row.start, row.end),
+            },
+            {
+              id: "attendance",
+              header: "Attendance",
+              cell: (row) =>
+                row.attendanceStatus === "full" ? (
                   <Badge variant="positive" size="sm">
                     {row.confirmedDays.length}/{row.calendarDayCount}d
                   </Badge>
@@ -824,9 +876,12 @@ function FestivalActivityView({
                   <Badge variant="warning" size="sm">
                     Unknown
                   </Badge>
-                )}
-              </TableCell>
-              <TableCell>
+                ),
+            },
+            {
+              id: "coverage",
+              header: "Coverage",
+              cell: (row) => (
                 <Badge
                   variant={
                     row.coverageStatus === "complete"
@@ -843,26 +898,40 @@ function FestivalActivityView({
                       ? "Partial"
                       : "Missing"}
                 </Badge>
-              </TableCell>
-              <TableCell className="text-right font-mono">
-                {row.during.stepsAvg !== null
+              ),
+            },
+            {
+              id: "steps",
+              header: "Steps",
+              numeric: true,
+              cell: (row) =>
+                row.during.stepsAvg !== null
                   ? formatPlotValue(row.during.stepsAvg, "steps")
-                  : "—"}
-              </TableCell>
-              <TableCell className="text-right font-mono">
-                {row.during.activeEnergyAvg !== null
+                  : "—",
+            },
+            {
+              id: "energy",
+              header: "Energy",
+              numeric: true,
+              cell: (row) =>
+                row.during.activeEnergyAvg !== null
                   ? formatPlotValue(row.during.activeEnergyAvg, "kcal")
-                  : "—"}
-              </TableCell>
-              <TableCell className="text-right font-mono">
-                {row.during.sleepAvg !== null
+                  : "—",
+            },
+            {
+              id: "sleep",
+              header: "Sleep",
+              numeric: true,
+              cell: (row) =>
+                row.during.sleepAvg !== null
                   ? formatHoursMinutes(row.during.sleepAvg)
-                  : "—"}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+                  : "—",
+            },
+          ] satisfies StaticTableColumn<
+            FestivalActivityAnalysis["festivals"][number]
+          >[]
+        }
+      />
 
       <Disclosure summary="How calculated">
         <p className="text-xs text-muted-foreground">

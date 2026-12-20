@@ -5,6 +5,7 @@ import { sentenceCase } from "@cubby/schemas/values/text-case";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatInstant } from "~/lib/date-format";
+import { formatDecimal } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -109,7 +110,7 @@ function CandidateList({
             secondary={candidateEvidence(candidate)}
             trailing={[
               candidate.assigned ? "Assigned" : null,
-              candidate.combined.toFixed(2),
+              formatDecimal(candidate.combined, 2),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -131,10 +132,12 @@ function candidateEvidence({
   return [
     reason ? sentenceCase(reason) : null,
     ...Object.entries(components).flatMap(([name, score]) =>
-      score > 0 ? [`${name} ${score.toFixed(2)}`] : [],
+      score > 0 ? [`${name} ${formatDecimal(score, 2)}`] : [],
     ),
     dayDistance ? `${countLabel(dayDistance, "day")} apart` : null,
-    batch ? `batch #${batch.rank} at ${batch.combined.toFixed(2)}` : null,
+    batch
+      ? `batch #${batch.rank} at ${formatDecimal(batch.combined, 2)}`
+      : null,
   ]
     .filter(Boolean)
     .join(" · ");

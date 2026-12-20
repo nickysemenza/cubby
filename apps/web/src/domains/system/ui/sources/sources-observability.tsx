@@ -6,8 +6,8 @@ import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnos
 import RTable from "~/entity/table/table";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCompactCurrency, formatCount } from "~/lib/number-format";
+import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -111,24 +111,24 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
     sourceHelper.display({
       id: "trend",
       header: "Last 7 days UTC",
-      size: 155,
+      size: 175,
+      meta: attachCubbyColumnMeta<SourceSummaryRow>({ numeric: true }),
       cell: ({ row }) => {
         const trend = row.original.trend;
-        return trend?.days.length ? (
-          <div className="grid gap-0.5 py-0.5">
-            <span className="text-2xs text-muted-foreground">
-              {trend.label}
-            </span>
-            <EChartSparkBars
+        if (!trend?.days.length)
+          return <span className="text-muted-foreground">—</span>;
+        const total = trend.days.reduce((sum, { value }) => sum + value, 0);
+        return (
+          <span className="block w-full min-w-0" title={trend.label}>
+            <InlineSparkCell
               values={trend.days.map(({ value }) => value)}
               periods={trend.days.map(({ day }) => day)}
               partialLast
               label={`${row.original.name} · ${trend.label}`}
               formatValue={formatCount}
+              value={formatCount(total)}
             />
-          </div>
-        ) : (
-          <span className="text-muted-foreground">—</span>
+          </span>
         );
       },
     }),
@@ -427,9 +427,26 @@ function SourcesOverviewTab({
 }) {
   const [selected, setSelected] = useState<SourceRowId | null>(null);
   const rows = useMemo(() => buildSourceRows(data), [data]);
+  const openGates = data.providerGates.filter(
+    (gate) => gate.status === "open",
+  ).length;
   const blockedGates = data.providerGates.filter((gate) =>
     isBlockedGate(gate),
   ).length;
+  const disconnectedGates = data.providerGates.filter(
+    (gate) => gate.status === "disconnected",
+  ).length;
+  const gateContext = [
+    blockedGates > 0 ? `${formatCount(openGates)} open` : null,
+    disconnectedGates > 0
+      ? `${formatCount(disconnectedGates)} disconnected`
+      : null,
+    blockedGates === 0 && disconnectedGates === 0
+      ? `${formatCount(data.providerGates.length)} total gates`
+      : `${formatCount(data.providerGates.length)} total`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const recoveryCents = data.orderRecoveryInbox.reduce(
     (sum, item) => sum + item.totalCents,
     0,
@@ -460,9 +477,14 @@ function SourcesOverviewTab({
               value:
                 blockedGates > 0
                   ? `${formatCount(blockedGates)} blocked`
-                  : `${formatCount(data.providerGates.length)} open`,
-              tone: blockedGates > 0 ? "warning" : "positive",
-              context: `${formatCount(data.providerGates.length)} total gates`,
+                  : `${formatCount(openGates)} open`,
+              tone:
+                blockedGates > 0
+                  ? "warning"
+                  : openGates > 0
+                    ? "positive"
+                    : "muted",
+              context: gateContext,
             },
             {
               id: "email-linked",

@@ -50,6 +50,14 @@
   cursor: grab;
 }
 
+.graph-canvas .react-flow__node-group {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+
 .graph-canvas .react-flow__node.dragging {
   cursor: grabbing;
 }

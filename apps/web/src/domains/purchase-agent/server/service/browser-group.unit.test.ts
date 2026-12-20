@@ -654,3 +654,50 @@ it("counts a continuous prefix of saved evidence across retries and lookups", ()
   doc.accountScan!.loaded = 4;
   expect(progress()).toBeUndefined();
 });
+
+it("projects only complete inspection rows and drops evidence on account drift", () => {
+  const doc = fromPartial<BrowserInvestigationDocState>({
+    pageOrder: [],
+    pages: {},
+    vendorAccountShortcode: "VACCT-23456",
+  });
+  const revision = "a".repeat(64);
+  const order = {
+    shortcode: "PUR-23456",
+    orderId: "AB-42",
+    statedTotal: 12.75,
+    orderUrl: null,
+    locatorDetailUrl: null,
+    settlementStatus: "unknown" as const,
+  };
+  const vendorAccount = {
+    shortcode: doc.vendorAccountShortcode,
+    accountRevision: revision,
+    purchaseOffset: 0,
+    totalPurchases: 1,
+    purchases: [{ ...order, notes: "private investigation notes" }],
+  };
+  const rows = () => projectBrowserLiveState(doc)?.inspectedOrders;
+  recordAccountPage(
+    doc,
+    fromPartial({
+      vendorAccount,
+      nextEvidence: { revision: "b".repeat(64), offset: 1 },
+    }),
+  );
+  expect(rows()).toEqual([]);
+  recordAccountPage(doc, fromPartial({ vendorAccount }), {
+    evidenceCursor: { revision: "b".repeat(64), offset: 1 },
+  });
+  expect(rows()).toEqual([order]);
+  // A historical account scan only has its original read.
+  if (!doc.accountScan) throw new Error("expected a completed scan");
+  delete doc.accountScan.orders;
+  doc.initialRead = {
+    generation: "first",
+    json: JSON.stringify({ vendorAccount }),
+  };
+  expect(rows()).toEqual([order]);
+  doc.accountScan.revision = "c".repeat(64);
+  expect(rows()).toBeUndefined();
+});

@@ -1,0 +1,51 @@
+import { Table } from "~/ui/primitives/table";
+import { EChart } from "~/ui/data-ink/echarts";
+import { formatCurrency } from "~/lib/number-format";
+
+export const badFixed = (n: number) => n.toFixed(2);
+// oxlint-disable-next-line cubby/no-raw-to-fixed -- synthetic wire format exception
+export const okFixed = (n: number) => n.toFixed(2);
+
+export const dualYAxisBad = {
+  yAxis: [{ type: "value" }, { type: "value", gridIndex: 0 }],
+};
+export const dualYAxisGood = {
+  yAxis: [
+    { type: "value", gridIndex: 0 },
+    { type: "value", gridIndex: 1 },
+  ],
+};
+
+export const pieBad = {
+  series: [{ type: "pie", data: [] }],
+};
+export const barGood = {
+  series: [{ type: "bar", data: [] }],
+};
+
+export function BadCharts() {
+  return (
+    <div>
+      <Table />
+      <EChart option={{}} ariaLabel="bad chart" />
+      <EChart option={{}} renderer="svg" ariaLabel="ok sparkline" />
+      <svg viewBox="0 0 200 100">
+        <rect x={0} y={0} width={100} height={50} />
+      </svg>
+      <svg aria-hidden viewBox="0 0 24 24" className="size-4">
+        <path d="M0 0h24v24H0z" />
+      </svg>
+      <svg viewBox="0 0 10 10" width="10" height="10">
+        <circle cx="5" cy="5" r="4" />
+      </svg>
+    </div>
+  );
+}
+
+export const matrixBad = {
+  getCell: (v: number) => formatCurrency(v),
+};
+export const matrixGood = {
+  getCell: (v: number) =>
+    formatCurrency(v, 2, { showSymbol: false } as Record<string, unknown>),
+};

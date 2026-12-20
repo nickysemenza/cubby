@@ -108,7 +108,7 @@ private struct StockIngredient: View {
                     if !stock.incomparable.isEmpty { Text("Some quantities use incompatible units.") }
                 }
                 ForEach(Array(item.perMeal.enumerated()), id: \.offset) { _, line in
-                    Text("\(line.date.rawValue) · \(line.mealName ?? line.recipeName)")
+                    Text("\(line.date.rawValue) · \(line.mealName)")
                         .fontWeight(line.mealId == mealID ? .bold : .regular)
                     if case .value(let allocation?) = line.allocation {
                         Text("Start \(amount(allocation.opening)) · Need \(amount(allocation.demand))")

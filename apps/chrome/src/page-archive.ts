@@ -48,24 +48,230 @@ export async function archiveChunk({ id, offset }: Record<string, unknown>) {
   return { chunk: btoa(binary), next };
 }
 
-// Runs only in the temporary inspection tab. Use the browser's own URL
+// Only the temporary inspection tab loads resources. Use the browser's own URL
 // selection (picture/srcset) and request policy, including for CDN images.
-async function settleImages(expectedUrl: string) {
+export async function settleImages(
+  expectedUrl: string,
+  mode: "reveal" | "retry" | "inspect" | "linked",
+  permitted: string[] = [],
+) {
   if (location.href !== expectedUrl) return null;
-  const images = Array.from(document.images);
-  for (const image of images)
-    if (image.loading === "lazy") image.loading = "eager";
-  await Promise.race([
-    Promise.allSettled(images.map((image) => image.decode())),
-    new Promise((resolve) => setTimeout(resolve, 4000)),
-  ]);
-  if (location.href !== expectedUrl) return null;
-  const all = Array.from(document.images);
-  return {
-    total: all.length,
-    loaded: all.filter((image) => image.complete && image.naturalWidth > 0)
-      .length,
+  // Some pages replace a tiny placeholder only when its row enters the
+  // viewport. Visit the original rows only. Never follow infinite scroll.
+  const placeholder = (image: HTMLImageElement) => {
+    if (!image.isConnected || image.naturalWidth > 2 || image.naturalHeight > 2)
+      return false;
+    if (
+      !image.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+    )
+      return false;
+    const rect = image.getBoundingClientRect();
+    if (rect.width >= 32 && rect.height >= 32) return true;
+    // Some links reserve the photo area while their labelled image stays
+    // pixel-sized until it intersects the viewport.
+    const link = image.alt.trim() && image.closest("a[href]");
+    if (!link) return false;
+    const slot = link.getBoundingClientRect();
+    return slot.width >= 32 && slot.height >= 32;
   };
+  const measure = () => {
+    let loaded = 0;
+    let placeholders = 0;
+    for (const image of document.images) {
+      if (placeholder(image)) placeholders++;
+      else if (
+        image.complete &&
+        (image.naturalWidth > 2 || image.naturalHeight > 2)
+      )
+        loaded++;
+    }
+    return { total: document.images.length, loaded, placeholders };
+  };
+  // Offline archives have no page scripts or timers to drive lazy loading.
+  if (mode === "inspect") return measure();
+  const images = Array.from(document.images);
+  // Reserve the last part of the budget for replacements mounted by the page.
+  const deadline = performance.now() + 3500;
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
+  // A throttled scroll callback or an unrelated image decode can outlast
+  // the deadline between iterations. Bound the waits themselves too.
+  let stopScrolling = false;
+  const revealUntil =
+    mode === "reveal" && permitted.length
+      ? new Promise<void>((resolve) =>
+          setTimeout(() => {
+            stopScrolling = true;
+            resolve();
+          }, 2400),
+        )
+      : timeout;
+  const decode = () =>
+    Promise.race([
+      Promise.allSettled(
+        Array.from(document.images, (image) => {
+          if (image.loading === "lazy") image.loading = "eager";
+          return image.decode();
+        }),
+      ),
+      revealUntil,
+    ]);
+  if (mode !== "linked") await decode();
+  const start = { left: scrollX, top: scrollY, behavior: "instant" as const };
+  let moved = false;
+  try {
+    for (const image of mode === "reveal" ? images : []) {
+      if (location.href !== expectedUrl) return null;
+      if (stopScrolling || performance.now() >= deadline) break;
+      if (!placeholder(image)) continue;
+      const rect = image.getBoundingClientRect();
+      if (rect.top < innerHeight && rect.bottom > 0) continue;
+      window.scrollBy({ top: rect.top - 16, behavior: "instant" });
+      moved = true;
+      // Entering the viewport can precede a throttled scroll handler. Move
+      // on when the site swaps the source or replaces the image itself.
+      const src = image.src;
+      let observer: MutationObserver | undefined;
+      const changed = new Promise<void>((resolve) => {
+        observer = new MutationObserver(() => {
+          if (!image.isConnected || image.src !== src || !placeholder(image))
+            resolve();
+        });
+        observer.observe(image.closest("a") ?? image.parentElement ?? image, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["src", "srcset"],
+        });
+      });
+      try {
+        await Promise.race([
+          changed,
+          revealUntil,
+          new Promise<void>((resolve) => setTimeout(resolve, 180)),
+        ]);
+      } finally {
+        observer?.disconnect();
+      }
+    }
+    if (moved && location.href === expectedUrl) await decode();
+    // A background document may never run its scroll handler. In the
+    // temporary tab only, resolve a labelled spacer from one unambiguous
+    // lazy source on a photo CDN already used by a decoded peer.
+    if (
+      permitted.length &&
+      mode !== "retry" &&
+      location.href === expectedUrl &&
+      performance.now() < deadline
+    ) {
+      const photo = (raw: string) => {
+        if (raw.length > 2000) return null;
+        const url = URL.parse(raw);
+        if (
+          !url ||
+          url.protocol !== "https:" ||
+          url.origin === location.origin ||
+          url.username ||
+          url.password ||
+          url.port ||
+          url.search ||
+          url.hash ||
+          !/^\/[\w~-]+\/[\w./~+-]+\.(?:webp|png|jpe?g|avif)$/iu.test(
+            url.pathname,
+          )
+        )
+          return null;
+        return url;
+      };
+      const peerPath = (url: URL) => url.href.split("/");
+      const matches = (url: URL, peer: string[]) => {
+        const parts = peerPath(url);
+        // Same HTTPS origin and directory prefix. Only a single image ID
+        // or filename may differ from the resource the page already used.
+        return (
+          parts.length === peer.length &&
+          parts[2] === peer[2] &&
+          parts[3] === peer[3] &&
+          parts.filter((part, i) => part !== peer[i]).length <= 1
+        );
+      };
+      const peers: string[][] = [];
+      for (const image of images) {
+        if (peers.length >= 40) break;
+        const url = photo(image.currentSrc);
+        if (
+          url &&
+          image.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          }) &&
+          image.naturalWidth >= 100 &&
+          image.naturalHeight >= 100 &&
+          image.alt.trim() &&
+          image.closest("a[href]")
+        )
+          peers.push(peerPath(url));
+      }
+      const pending: HTMLImageElement[] = [];
+      for (const image of images) {
+        if (pending.length >= 40 || performance.now() >= deadline) break;
+        if (
+          !placeholder(image) ||
+          !image.alt.trim() ||
+          !image.closest("a[href]") ||
+          image.srcset ||
+          image.closest("picture") ||
+          !image.complete ||
+          !image.naturalWidth ||
+          !image.naturalHeight
+        )
+          continue;
+        const sources = new Set(
+          [
+            image.dataset.src,
+            image.dataset.lazySrc,
+            image.dataset.imgurl,
+          ].filter(Boolean),
+        );
+        if (sources.size !== 1) continue;
+        const url = photo([...sources][0] ?? "");
+        if (
+          !url ||
+          !permitted.includes(url.href) ||
+          !peers.some((peer) => matches(url, peer))
+        )
+          continue;
+        // Changing crossorigin with a live src can request the spacer again.
+        image.removeAttribute("src");
+        image.referrerPolicy = "no-referrer";
+        image.crossOrigin = "anonymous";
+        image.src = url.href;
+        pending.push(image);
+      }
+      if (pending.length)
+        await Promise.race([
+          Promise.allSettled(
+            pending.map(async (img) => {
+              const src = img.src;
+              try {
+                await img.decode();
+              } catch {
+                // A refused anonymous load is not evidence of a product photo.
+                if (img.src === src && !img.naturalWidth)
+                  img.removeAttribute("src");
+              }
+            }),
+          ),
+          timeout,
+        ]);
+    }
+  } finally {
+    if (moved && location.href === expectedUrl) window.scrollTo(start);
+  }
+  if (location.href !== expectedUrl) return null;
+  return measure();
 }
 
 export async function savePageArchive(
@@ -73,6 +279,7 @@ export async function savePageArchive(
   documentId: string,
   href: string,
   allowed: Archive["allowed"],
+  permitted: string[],
 ) {
   // Only retry a missing temporary file. Pin every attempt to the same
   // document and grant without reloading the page.
@@ -81,7 +288,7 @@ export async function savePageArchive(
     const [status] = await chrome.scripting.executeScript({
       target: { tabId, documentIds: [documentId] },
       func: settleImages,
-      args: [href],
+      args: [href, attempt === 0 ? "reveal" : "retry", permitted],
     });
     if (status?.documentId !== documentId || !status.result) return null;
     try {

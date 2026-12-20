@@ -7,7 +7,12 @@ import {
   type ChartTokens,
 } from "~/lib/chart-theme";
 
-import type { ValuePolarity } from "./spark-bars";
+/**
+ * Which way a negative value reads. `expense` (spend series) treats a negative
+ * as a credit — good news, green. `cashflow` (net/income series) treats it as
+ * money leaving — crimson.
+ */
+export type ValuePolarity = "expense" | "cashflow";
 
 /** Frameless micro-chart chrome shared by every SVG spark. */
 const MICRO_GRID = {
@@ -221,6 +226,63 @@ export function sparkLineOption({
     xAxis: hiddenCategoryAxis(n, false),
     yAxis: hiddenValueAxis({ scale: true }),
     series,
+  };
+}
+
+export interface SparseSparkLineOptionInput {
+  points: readonly { date: string; x: number; value: number }[];
+  date: string;
+  cursorX?: number;
+  tokens: ChartTokens;
+  color?: string;
+}
+
+/**
+ * Sparse calendar-axis sparkline: dashed line connecting actual observations
+ * positioned at `[0..100]`, active dot highlighted, optional shared cursor line.
+ */
+export function sparseSparkLineOption({
+  points,
+  date,
+  cursorX,
+  tokens,
+  color,
+}: SparseSparkLineOptionInput): EChartsCoreOption {
+  const stroke = tokens.resolveColor(color ?? "var(--chart-1)");
+  return {
+    ...microBase(),
+    grid: { left: 4, right: 4, top: 4, bottom: 4 },
+    xAxis: { type: "value", min: 0, max: 100, show: false },
+    yAxis: hiddenValueAxis({ scale: true }),
+    series: [
+      {
+        id: "sparse",
+        type: "line",
+        silent: true,
+        symbol: "circle",
+        data: points.map((point) => ({
+          value: [point.x, point.value],
+          symbolSize: point.date === date ? 7 : 4,
+        })),
+        itemStyle: { color: stroke },
+        lineStyle: { color: stroke, type: "dashed", width: 1.5 },
+        markLine:
+          cursorX === undefined
+            ? undefined
+            : {
+                silent: true,
+                symbol: "none",
+                label: { show: false },
+                lineStyle: {
+                  color: tokens.foregroundStrong,
+                  opacity: 0.4,
+                  type: "solid",
+                  width: 1,
+                },
+                data: [{ xAxis: cursorX }],
+              },
+      },
+    ],
   };
 }
 

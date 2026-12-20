@@ -4,12 +4,12 @@ import { useMemo } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMakes, gramText } from "~/entity/presentation/recipe-utils";
 import { formatCurrencyRange } from "~/lib/number-format";
+import { EMPTY_MARK, totalCell } from "~/ui/data-ink/matrix-chrome";
 import {
   type CrossTabFooterRow,
-  CrossTabTable,
-} from "~/ui/data-ink/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
-import { EMPTY_MARK, totalCell } from "~/ui/data-ink/matrix-chrome";
+  RelationalMatrix,
+  type RelationalMatrixColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 
 import {
   buildIngredientMatrix,
@@ -27,8 +27,6 @@ import {
 // Shared by the print/export sheet (RecipeIngredientMatrixView) and the Prep
 // view's "grid" sub-mode. `showCost` adds a per-component batch-cost footer row
 // (the Prep view's cost atom); the export sheet leaves it off.
-
-const PINNED = [{ key: "total", label: "Total", className: totalCell }];
 
 export function IngredientComponentGrid({
   tree,
@@ -61,8 +59,9 @@ export function IngredientComponentGrid({
     return {
       // Column key is the component's recipe id — the same key `byComponent`
       // and `columnTotals` are keyed by, so cells look up without a mapping.
-      columns: cols.map((node): CrossTabColumn<RecipeTreeNode> => ({
+      columns: cols.map((node): RelationalMatrixColumn<RecipeTreeNode> => ({
         key: node.recipe.id,
+        exportLabel: node.recipe.name,
         data: node,
       })),
       rows: matrix,
@@ -112,12 +111,39 @@ export function IngredientComponentGrid({
   }
 
   return (
-    <CrossTabTable
+    <RelationalMatrix
       cornerLabel="Ingredient"
       columns={columns}
-      rows={rows.map((row) => ({ key: row.ingredientId, data: row }))}
-      pinned={PINNED}
+      rows={rows.map((row) => ({
+        id: row.ingredientId,
+        depth: 0,
+        hasChildren: false,
+        childCount: 0,
+        expanded: false,
+        matched: true,
+        data: row,
+      }))}
+      rowIndent={false}
+      columnHeaderLayout="horizontal"
+      hideToolbar
+      trailingColumns={[
+        {
+          key: "total",
+          header: "Total",
+          align: "right",
+          cellClassName: totalCell,
+          exportValue: ({ data: row }) =>
+            `${gramText(row.total)}${row.estimated ? " ~" : ""}`,
+          cell: ({ data: row }) => (
+            <>
+              {gramText(row.total)}
+              {row.estimated && <span className="text-warning"> ~</span>}
+            </>
+          ),
+        },
+      ]}
       footer={footer}
+      getRowExportLabel={({ data: row }) => row.name}
       renderColumnHeader={({ data: node }) => {
         const makes = formatMakes(
           node.recipe.yield,
@@ -148,16 +174,16 @@ export function IngredientComponentGrid({
           name={row.name}
         />
       )}
-      renderCell={({ data: row }, column) => {
+      getCell={({ data: row }, column) => {
         const grams = row.byComponent.get(column.key);
-        return grams != null ? gramText(grams) : null;
+        if (grams == null) return null;
+        const text = gramText(grams);
+        return {
+          numericValue: grams,
+          exportText: text,
+          content: text,
+        };
       }}
-      renderPinnedCell={({ data: row }) => (
-        <>
-          {gramText(row.total)}
-          {row.estimated && <span className="text-warning"> ~</span>}
-        </>
-      )}
     />
   );
 }

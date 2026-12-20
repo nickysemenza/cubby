@@ -1,4 +1,8 @@
-import { needRowLabel, type StockRange } from "@cubby/schemas/availability";
+import {
+  AVAILABILITY_STATUS_LABELS,
+  needRowLabel,
+  type StockRange,
+} from "@cubby/schemas/availability";
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
@@ -7,10 +11,13 @@ import { useMemo } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
-import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
-import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
+import { type HeatBucket, heatBucket } from "~/ui/data-ink/heat-scale";
 import { totalCell } from "~/ui/data-ink/matrix-chrome";
+import {
+  RelationalMatrix,
+  type RelationalMatrixColumn,
+  type RelationalMatrixTrailingColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import {
   PackageBuyDisplay,
   QuantityDisplay,
@@ -41,47 +48,24 @@ import {
 // that line's scaled contribution — the cross-meal sum the list view keeps
 // behind a disclosure triangle. Need/(Have)/Buy stay pinned right.
 //
-// Fixed layout: the pinned columns' `right-*` offsets are absolute, so they
-// only line up if every pinned column is exactly `pinned` wide. 128px = right-32,
-// so offsets are 0 / 32 / 64 (or 0 / 32 when Have is hidden because nothing has
-// recorded stock).
-const LAYOUT = { rowHeader: 224, column: 108, pinned: 128 };
+// Fixed layout: the trailing columns' `right-*` offsets are absolute, so they
+// only line up if every trailing column is exactly `trailing` wide. 128px =
+// right-32, so offsets are 0 / 32 / 64 (or 0 / 32 when Have is hidden because
+// nothing has recorded stock).
+const LAYOUT = { rowHeader: 224, column: 108, trailing: 128 };
 
-const PINNED_WITHOUT_HAVE = [
-  {
-    key: "need",
-    label: "Need",
-    stickyRight: "right-32",
-    className: cn("whitespace-nowrap", totalCell),
-  },
-  {
-    key: "short",
-    label: "Buy",
-    stickyRight: "right-0",
-    className: "whitespace-nowrap",
-  },
-];
-
-const PINNED_WITH_HAVE = [
-  {
-    key: "need",
-    label: "Need",
-    stickyRight: "right-64",
-    className: cn("whitespace-nowrap", totalCell),
-  },
-  {
-    key: "have",
-    label: "Have",
-    stickyRight: "right-32",
-    className: "whitespace-nowrap text-muted-foreground",
-  },
-  {
-    key: "short",
-    label: "Buy",
-    stickyRight: "right-0",
-    className: "whitespace-nowrap",
-  },
-];
+/**
+ * Softened cobalt heat ramp for split-ingredient rows so the largest source
+ * stays legible without jarring 100%-saturated blocks.
+ */
+const SOFT_HEAT_CLASSES: Record<HeatBucket, string> = {
+  0: "",
+  1: "bg-chart-seq-1",
+  2: "bg-chart-seq-1",
+  3: "bg-chart-seq-2",
+  4: "bg-chart-seq-2",
+  5: "bg-chart-seq-3/75 text-foreground-strong",
+};
 
 export function ShoppingMatrix({
   rows,
@@ -110,13 +94,11 @@ export function ShoppingMatrix({
     () => rows.some((r) => r.item.haveValue != null && r.item.haveValue > 0),
     [rows],
   );
-  const pinnedColumns = hasAnyRecordedStock
-    ? PINNED_WITH_HAVE
-    : PINNED_WITHOUT_HAVE;
-  const crossTabColumns = useMemo(
-    (): CrossTabColumn<ShoppingLineColumn>[] =>
+  const matrixColumns = useMemo(
+    (): RelationalMatrixColumn<ShoppingLineColumn>[] =>
       columns.map((column) => ({
         key: column.key,
+        exportLabel: column.recipeName,
         data: column,
         groupKey: column.mealId,
       })),
@@ -206,18 +188,103 @@ export function ShoppingMatrix({
   // counted here either.
   const shortCount = rows.filter((r) => (r.shortfall ?? 0) > 0).length;
 
+  const trailingColumns: RelationalMatrixTrailingColumn<ShoppingRow>[] = [
+    {
+      key: "need",
+      header: "Need",
+      align: "right",
+      stickyRight: hasAnyRecordedStock ? "right-64" : "right-32",
+      cellClassName: cn("whitespace-nowrap", totalCell),
+      exportValue: ({ data: row }) => needText(row, preference),
+      cell: ({ data: row }) => {
+        if (row.need != null && row.item.quantityIssues.length === 0) {
+          return (
+            <QuantityDisplay
+              value={row.need}
+              upperValue={row.item.needUpperValue}
+              basisUnit={row.item.basisUnit}
+              presentation={row.item.presentation}
+              preference={preference}
+              showSecondary={false}
+              className="text-xs"
+            />
+          );
+        }
+        return needText(row, preference);
+      },
+    },
+    ...(hasAnyRecordedStock
+      ? [
+          {
+            key: "have",
+            header: "Have",
+            align: "right" as const,
+            stickyRight: "right-32",
+            cellClassName: "whitespace-nowrap text-muted-foreground",
+            exportValue: ({ data: row }: { data: ShoppingRow }) =>
+              haveText(row, preference),
+            cell: ({ data: row }: { data: ShoppingRow }) =>
+              haveText(row, preference),
+          },
+        ]
+      : []),
+    {
+      key: "short",
+      header: "Buy",
+      align: "right",
+      stickyRight: "right-0",
+      cellClassName: "whitespace-nowrap",
+      exportValue: ({ data: row }) => shortText(row, preference),
+      cell: ({ data: row }) => {
+        if (
+          row.item.membership === "buy" &&
+          row.item.quantityIssues.length === 0 &&
+          row.shortfall != null &&
+          (row.item.shortfallUpper ?? row.shortfall) > 0
+        ) {
+          return (
+            <PackageBuyDisplay
+              shortfall={row.shortfall}
+              shortfallUpper={row.item.shortfallUpper}
+              optional={isOptionalPurchase(row.item)}
+              basisUnit={row.item.basisUnit}
+              presentation={row.item.presentation}
+              preference={preference}
+              className="text-xs"
+            />
+          );
+        }
+        return (
+          <span className={shortClass(row)}>{shortText(row, preference)}</span>
+        );
+      },
+    },
+  ];
+
   return (
-    <div className="hidden overflow-hidden border border-[var(--border)] sm:block print:block">
-      <CrossTabTable<ShoppingRow, ShoppingLineColumn>
+    <div className="hidden overflow-hidden border border-border sm:block print:block">
+      <RelationalMatrix<ShoppingRow, ShoppingLineColumn>
         cornerLabel="Ingredient"
         surface="background"
-        rowHover
-        layout={LAYOUT}
+        rowIndent={false}
+        columnHeaderLayout="horizontal"
+        hideToolbar
+        fixedLayout={LAYOUT}
+        className="rounded-none border-0"
         caption="Ingredients by planned recipe"
-        columns={crossTabColumns}
-        rows={rows.map((row) => ({ key: row.key, data: row }))}
-        pinned={pinnedColumns}
+        columns={matrixColumns}
+        rows={rows.map((row) => ({
+          id: row.key,
+          depth: 0,
+          hasChildren: false,
+          childCount: 0,
+          expanded: false,
+          matched: true,
+          data: row,
+        }))}
+        trailingColumns={trailingColumns}
         rowClassName={({ data: row }) => cn(row.isChecked && "opacity-60")}
+        getRowExportLabel={({ data: row }) => needRowLabel(row.item)}
         renderGroupHeader={(mealId, runColumns) => {
           const group = groupByMealId.get(mealId);
           const first = runColumns[0]?.data;
@@ -272,70 +339,78 @@ export function ShoppingMatrix({
             </>
           );
         }}
-        renderRowHeader={({ data: row }) => (
-          <Row align="center" gap="snug">
-            {row.item.membership === "buy" && (
-              <Checkbox
-                checked={row.isChecked}
-                onCheckedChange={() => onToggleCheck(row.key)}
-                className="shrink-0"
-                aria-label={`Check ${needRowLabel(row.item)}`}
-              />
-            )}
-            {row.item.ingredientId ? (
-              <EntityRefLink
-                entity="ingredient"
-                id={row.item.ingredientId}
-                name={needRowLabel(row.item)}
-                bare
-                className={cn("truncate", row.isChecked && "line-through")}
-              />
-            ) : (
-              <span
-                title={needRowLabel(row.item)}
-                className={cn("truncate", row.isChecked && "line-through")}
-              >
-                {needRowLabel(row.item)}
-              </span>
-            )}
-            <span
-              className={cn(
-                "shrink-0 text-2xs",
-                row.item.membership === "usuallyOnHand"
-                  ? "text-muted-foreground"
-                  : statusClass(row.status),
+        renderRowHeader={({ data: row }) => {
+          const statusLabel =
+            row.item.membership === "usuallyOnHand"
+              ? "Usually on hand"
+              : AVAILABILITY_STATUS_LABELS[row.status];
+          const showVisibleStatus =
+            row.item.membership !== "usuallyOnHand" &&
+            (row.status === "missing" || row.status === "short");
+          return (
+            <Row align="center" gap="snug">
+              {row.item.membership === "buy" && (
+                <Checkbox
+                  checked={row.isChecked}
+                  onCheckedChange={() => onToggleCheck(row.key)}
+                  className="shrink-0"
+                  aria-label={`Check ${needRowLabel(row.item)}`}
+                />
               )}
-              aria-hidden
-            >
-              ●
-            </span>
-          </Row>
-        )}
-        // Shading answers one question: when an ingredient is needed by several
-        // planned lines, which ones drive it? So it's scaled against the row's
-        // OWN max — every row is a different unit (500 g flour vs 2 eggs), and
-        // a grid-wide scale would just paint whichever unit has the bigger
-        // numbers, which is an artifact rather than information.
-        //
-        // Single-source rows get no fill at all. Against its own max a lone
-        // cell is always the darkest bucket, so shading it says nothing while
-        // drowning out the split rows that are the point.
-        cellClassName={({ key }, column) => {
-          const cell = cells.get(key);
-          const value = cell?.values.get(column.key);
-          if (value == null || !cell || cell.values.size < 2) return undefined;
-          return HEAT_CLASSES[heatBucket(value, cell.max)];
+              {row.item.ingredientId ? (
+                <EntityRefLink
+                  entity="ingredient"
+                  id={row.item.ingredientId}
+                  name={needRowLabel(row.item)}
+                  bare
+                  className={cn(
+                    "min-w-0 truncate",
+                    row.isChecked && "line-through",
+                  )}
+                />
+              ) : (
+                <span
+                  title={needRowLabel(row.item)}
+                  className={cn(
+                    "min-w-0 truncate",
+                    row.isChecked && "line-through",
+                  )}
+                >
+                  {needRowLabel(row.item)}
+                </span>
+              )}
+              <span
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-0.5 text-2xs",
+                  row.item.membership === "usuallyOnHand"
+                    ? "text-muted-foreground"
+                    : statusClass(row.status),
+                )}
+                title={statusLabel}
+              >
+                <span aria-hidden="true">●</span>
+                {showVisibleStatus ? (
+                  <span className="font-medium">{statusLabel}</span>
+                ) : (
+                  <span className="sr-only">{statusLabel}</span>
+                )}
+              </span>
+            </Row>
+          );
         }}
-        cellTitle={({ key }, column) => {
-          const chains = cells.get(key)?.via.get(column.key);
-          return chains?.length ? `via ${chains.join("; ")}` : undefined;
-        }}
-        renderCell={({ key, data: row }, column) => {
-          const cell = cells.get(key);
+        getCell={({ id, data: row }, column) => {
+          const cell = cells.get(id);
           const value = cell?.values.get(column.key);
-          if (value == null)
-            return cell?.values.has(column.key) ? "Quantity unresolved" : null;
+          if (value == null) {
+            if (!cell?.values.has(column.key)) return null;
+            return {
+              content: "Quantity unresolved",
+              exportText: "Quantity unresolved",
+              tone: "muted",
+            };
+          }
           const unmet = cell?.unmet.get(column.key);
+          const chains = cell?.via.get(column.key);
           const quantity = (
             <QuantityDisplay
               value={value}
@@ -357,60 +432,27 @@ export function ShoppingMatrix({
           ) : (
             quantity
           );
-          // Marked when the value arrived entirely through a sub-recipe — the
-          // chain itself is in the cell's title.
-          return cell?.via.has(column.key) ? (
-            <>
-              <span className="text-muted-foreground" aria-hidden>
-                ↳{" "}
-              </span>
-              {display}
-            </>
-          ) : (
-            display
-          );
-        }}
-        renderPinnedCell={({ data: row }, pinned) => {
-          if (pinned.key === "need") {
-            if (row.need != null && row.item.quantityIssues.length === 0) {
-              return (
-                <QuantityDisplay
-                  value={row.need}
-                  upperValue={row.item.needUpperValue}
-                  basisUnit={row.item.basisUnit}
-                  presentation={row.item.presentation}
-                  preference={preference}
-                  showSecondary={false}
-                  className="text-xs"
-                />
-              );
-            }
-            return needText(row, preference);
-          }
-          if (pinned.key === "have") return haveText(row, preference);
-          if (
-            row.item.membership === "buy" &&
-            row.item.quantityIssues.length === 0 &&
-            row.shortfall != null &&
-            (row.item.shortfallUpper ?? row.shortfall) > 0
-          ) {
-            return (
-              <PackageBuyDisplay
-                shortfall={row.shortfall}
-                shortfallUpper={row.item.shortfallUpper}
-                optional={isOptionalPurchase(row.item)}
-                basisUnit={row.item.basisUnit}
-                presentation={row.item.presentation}
-                preference={preference}
-                className="text-xs"
-              />
-            );
-          }
-          return (
-            <span className={shortClass(row)}>
-              {shortText(row, preference)}
-            </span>
-          );
+          // Shade multi-source rows against their own max; single-source rows
+          // get no fill so split ingredients stand out cleanly.
+          const heatClass =
+            cell && cell.values.size >= 2
+              ? SOFT_HEAT_CLASSES[heatBucket(value, cell.max)]
+              : "";
+          return {
+            numericValue: value,
+            className: heatClass,
+            title: chains?.length ? `via ${chains.join("; ")}` : undefined,
+            content: cell?.via.has(column.key) ? (
+              <>
+                <span className="text-muted-foreground" aria-hidden="true">
+                  ↳{" "}
+                </span>
+                {display}
+              </>
+            ) : (
+              display
+            ),
+          };
         }}
         // Counts, not sums: adding grams down a column across flour, water and
         // salt is dimensionally meaningless.

@@ -415,7 +415,6 @@ const expenseCostTypeAggregate = z.object({
   costType: costTypeSchema,
   ...expenseAggregateFields,
 });
-export type ExpenseCostTypeAggregate = z.infer<typeof expenseCostTypeAggregate>;
 
 const expenseTradeAggregate = z.object({
   trade: tradeSchema.nullable(),
@@ -476,7 +475,6 @@ const expenseVendorAggregate = z.object({
   vendorName: z.string(),
   ...expenseAggregateFields,
 });
-export type ExpenseVendorAggregate = z.infer<typeof expenseVendorAggregate>;
 
 export const expenseAnalyticsOut = z.object({
   summary: expenseAnalyticsSummary,

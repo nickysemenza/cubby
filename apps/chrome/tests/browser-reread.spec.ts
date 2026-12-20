@@ -366,6 +366,48 @@ test("a large menu cannot crowd out another landmark or a page continuation", as
   expect(links?.length).toBeLessThanOrEqual(20);
 });
 
+test("a long history retains printed orders beyond the clip preview limit", async () => {
+  const host = "books.example.com";
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://" + host + "/orders";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title><main>
+      <h1>Order history</h1><p>Orders placed</p>
+      <p>${"Shipping details ".repeat(760)}</p>
+      <article>Order #SYN-9001 <a href="/orders/SYN-9001">View order details</a></article>
+    </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.text.indexOf("SYN-9001")).toBeGreaterThan(12000);
+    expect(result.observation.truncated).toBe(false);
+    expect(
+      result.observation.links.find((link) => link.href === url + "/SYN-9001")
+        ?.textOffset,
+    ).toBe(result.observation.text.indexOf("View order details"));
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 for (const host of ["books.example.com", "www.shop.app"])
   test(
     "a printed order cannot restore a scripted link after navigation checks on " +
@@ -975,6 +1017,16 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
     await harness.serve(
+      "https://" + host + "/photo.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
+      "https://" + host + "/spacer.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+      "image/svg+xml",
+    );
+    await harness.serve(
       url,
       `<title>Order history</title>
       <nav aria-label="Departments">${menuHrefs
@@ -987,10 +1039,15 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
         <h1>Order history</h1>
         <p>Orders placed</p>
         <section aria-label="Featured">${unrelatedLinks}</section>
+        <a href="/items/hidden" aria-hidden="true" tabindex="-1"><img alt="Hidden" width="120" height="120" src="/photo.svg"></a>
+        <a href="/items/hidden" hidden>Hidden</a>
+        <a href="/items/action" onclick="return false"><img alt="Action" width="120" height="120" src="/photo.svg">Action</a>
         ${orders
           .map(
-            ({ orderId, href }) =>
-              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a></article>`,
+            ({ orderId, href }, index) =>
+              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a>
+              <a href="/items/${index}" aria-hidden="true" tabindex="-1"><img alt="Kettle ${index}" width="120" height="120" src="${index < 3 ? "/photo.svg" : index % 2 ? "/spacer.svg" : ""}"></a>
+              <a href="/items/${index}">Kettle ${index}</a></article>`,
           )
           .join("")}
       </main>
@@ -1019,7 +1076,14 @@ test("a crowded authorized history keeps all 25 paired sibling details alongside
     const hrefs = links.map((link) => link.href);
     const refByHref = new Map(links.map((link) => [link.href, link.ref]));
 
-    expect(links.length).toBeLessThanOrEqual(40);
+    // The visible listing title is still useful when its thumbnail fails.
+    expect(
+      result.observation.images.some((img) => img.src.endsWith("/spacer.svg")),
+    ).toBe(false);
+    expect(hrefs.filter((href) => href.includes("/items/"))).toEqual(
+      orders.map((_, i) => "https://" + host + "/items/" + i),
+    );
+    expect(links.length).toBeLessThanOrEqual(40 + orders.length);
     expect(hrefs).toEqual(
       expect.arrayContaining(orders.map((order) => order.href)),
     );
@@ -2014,7 +2078,7 @@ test("repair keeps visible columns, blank cells and same-row product and image r
       url,
       `<title>Order #1042</title><main><h1>Order #1042</h1><table>
  <tr><th>Item</th><th>SKU</th><th>Price</th><th>Qty</th><th>Total</th></tr>
- <tr><td style="display:none">copy</td><td><a href="/products/hand-painted-blue-coffee-cup-1"><img src="https://cdn.shop.example/cup.png" alt="Blue cup">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
+ <tr><td style="display:none">copy</td><td><a href="/private" aria-hidden="true" tabindex="-1"><img data-private src="https://cdn.shop.example/private.png" alt="Private"><img style="opacity:0" src="https://cdn.shop.example/hidden.png" alt="Hidden"><img src="https://cdn.shop.example/cup.png" alt="Blue cup" width="80" height="80"></a><a href="/products/hand-painted-blue-coffee-cup-1">Cup</a></td><td hidden>copy</td><td></td><td hidden>copy</td><td>$5.00</td><td hidden>copy</td><td>2</td><td hidden>copy</td><td>$10.00</td></tr>
  </table><a href="/products/abcdef0123456789abcdef0123456789">Private</a><p>Order total $10.00</p></main>`,
     );
     mock.commands.push({
@@ -2091,6 +2155,98 @@ test("product reads keep the visible label with its exact image variant", async 
     expect(
       result.observation.images.every((image) => !image.src.includes("?")),
     ).toBe(true);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("repair keeps linked gallery labels past the preview without staging the whole page", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/history";
+    await harness.context.route(
+      "https://cdn.shop.example/photos/**",
+      async (route) => {
+        const { PNG } = await import("./mock-cubby.ts");
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    const names = Array.from({ length: 25 }, (_, i) => "Stoneware mug " + i);
+    await harness.serve(
+      url,
+      `<title>Orders</title><main><h1>Orders</h1>
+      <img alt="Unlinked" srcset="https://cdn.shop.example/photos/unlinked.png 2x">
+      <a href="/small"><img alt="Icon" srcset="https://cdn.shop.example/photos/icon.png 4x"></a>
+      <a href="/action"><img alt="Cancel order" width="120" height="120" src="/pixel.svg"></a>
+      <a href="/unavailable" aria-hidden="true" tabindex="-1"><img alt="Duplicate" width="120" height="120" src="/pixel.svg"></a>
+      ${Array.from({ length: 40 }, (_, i) => '<img hidden data-src="https://cdn.shop.example/photos/hide' + i + '.png">').join("")}${names
+        .map((name, i) => {
+          const src = "https://cdn.shop.example/photos/" + i + ".png";
+          return (
+            "<article><h2>Order #" +
+            (71000 + i) +
+            "</h2>" +
+            (i
+              ? '<a href="/orders/' + (71000 + i) + '">View order details</a>'
+              : "") +
+            '<a style="display:block;width:240px;height:240px" href="/listing/' +
+            i +
+            '"><img width="240" height="240" alt="' +
+            name +
+            '" ' +
+            (i === 0
+              ? 'srcset="' + src + " 2x"
+              : 'src="/pixel.svg" data-src="' + src) +
+            '"></a></article>'
+          );
+        })
+        .join("")}</main>`,
+    );
+    await harness.serve(
+      "https://store.example/pixel.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2"/>',
+      "image/svg+xml",
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const { images } = result.observation;
+    expect(
+      result.observation.links
+        .filter((l) => !l.href.includes("/orders/"))
+        .map(({ href, label }) => [href, label]),
+    ).toEqual(
+      names.map((name, i) => ["https://store.example/listing/" + i, name]),
+    );
+    expect(
+      result.observation.visibleOrders
+        ?.filter((row) => row.linkRef)
+        .map((row) => row.orderId),
+    ).toEqual(names.slice(1).map((_, i) => String(71001 + i)));
+    expect(images.find((image) => image.alt === names[0])?.width).toBe(120);
+    expect(images.map((image) => image.alt).sort()).toEqual(names.sort());
+    expect(
+      images.filter((image) => image.stagedMediaKey).length,
+    ).toBeLessThanOrEqual(4);
   } finally {
     await harness.cleanup();
   }

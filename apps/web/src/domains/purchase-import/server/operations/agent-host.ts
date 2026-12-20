@@ -320,6 +320,16 @@ class PurchaseImportRunAgentHost
    * alarm a second time beside it.
    */
   private activeWork: Promise<CoordinatorPage> | undefined;
+  /**
+   * In-flight immediate idle settlement under a live Pass claim. Prompt, signal,
+   * and abort admissions wait for this to finish so a terminal settlement
+   * cannot strand a 202-accepted follow-up.
+   */
+  private activeIdleSettlement: Promise<void> | undefined;
+  /** Tail of the serialized buffered-input admission queue. */
+  private inputAdmissionQueue: Promise<void> = Promise.resolve();
+  /** Count of prompt/signal/abort admissions currently executing. */
+  private pendingInputAdmissions = 0;
 
   private loadAgentServices(): Promise<AgentServicesModule> {
     this.agentServices ??= import("./agent-services").catch((error) => {
@@ -563,13 +573,30 @@ class PurchaseImportRunAgentHost
     return this.admit(async () => {
       if (await this.fenced()) return retired();
       if (request.method === "POST" && pathname === "/abort") {
-        if (this.agent) return (await this.agent).fetch(request);
-        await this.ctx.storage.put(ABORT_PENDING, true);
-        const { wakeWaitingDispatch } = await this.loadAgentServices();
-        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
-          memberRequested: true,
+        return this.admitBufferedInput(async () => {
+          if (this.agent) return (await this.agent).fetch(request);
+          const alreadyAborted =
+            (await this.ctx.storage.get(ABORT_PENDING)) !== undefined;
+          await this.ctx.storage.put(ABORT_PENDING, true);
+          const { wakeWaitingDispatch } = await this.loadAgentServices();
+          let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
+          try {
+            wakeOutcome = await wakeWaitingDispatch(
+              this.env,
+              this.ctx,
+              this.runId(),
+              { memberRequested: true },
+            );
+          } catch (error) {
+            if (!alreadyAborted) await this.ctx.storage.delete(ABORT_PENDING);
+            throw error;
+          }
+          // Intentionally returns 200 for deferred/terminal aborts to preserve
+          // existing behavior when the proxy cancels the Run before forwarding.
+          if (wakeOutcome === "terminal")
+            await this.ctx.storage.delete(ABORT_PENDING);
+          return Response.json({ aborted: true });
         });
-        return Response.json({ aborted: true });
       }
       if (request.method === "POST" && pathname === "/signal") {
         const hasState =
@@ -642,15 +669,34 @@ class PurchaseImportRunAgentHost
             );
           }
         }
-        await this.ctx.storage.put(
-          `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`,
-          JSON.stringify(body),
-        );
-        const { wakeWaitingDispatch } = await this.loadAgentServices();
-        await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
-          memberRequested: true,
+        const signalKey = `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`;
+        return this.admitBufferedInput(async () => {
+          const previousSignal = await this.ctx.storage.get<string>(signalKey);
+          await this.ctx.storage.put(signalKey, JSON.stringify(body));
+          const { wakeWaitingDispatch } = await this.loadAgentServices();
+          let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
+          try {
+            wakeOutcome = await wakeWaitingDispatch(
+              this.env,
+              this.ctx,
+              this.runId(),
+              { memberRequested: true },
+            );
+          } catch (error) {
+            if (previousSignal === undefined)
+              await this.ctx.storage.delete(signalKey);
+            else await this.ctx.storage.put(signalKey, previousSignal);
+            throw error;
+          }
+          if (wakeOutcome === "terminal") {
+            await this.ctx.storage.delete(signalKey);
+            return Response.json(
+              { error: "Terminal import runs are view-only" },
+              { status: 409 },
+            );
+          }
+          return Response.json({ queued: true }, { status: 202 });
         });
-        return Response.json({ queued: true }, { status: 202 });
       }
       if (request.method !== "POST" || pathname !== "/")
         return new Response("Not found", { status: 404 });
@@ -676,15 +722,31 @@ class PurchaseImportRunAgentHost
       if (!parsed.success)
         return Response.json({ error: parsed.error.message }, { status: 400 });
       const operationId = `prompt:${crypto.randomUUID()}`;
-      await this.ctx.storage.put(
-        `${PROMPT_PREFIX}${operationId}`,
-        parsed.data.body,
-      );
-      const { wakeWaitingDispatch } = await this.loadAgentServices();
-      await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
-        memberRequested: true,
+      const promptKey = `${PROMPT_PREFIX}${operationId}`;
+      return this.admitBufferedInput(async () => {
+        await this.ctx.storage.put(promptKey, parsed.data.body);
+        const { wakeWaitingDispatch } = await this.loadAgentServices();
+        let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
+        try {
+          wakeOutcome = await wakeWaitingDispatch(
+            this.env,
+            this.ctx,
+            this.runId(),
+            { memberRequested: true },
+          );
+        } catch (error) {
+          await this.ctx.storage.delete(promptKey);
+          throw error;
+        }
+        if (wakeOutcome === "terminal") {
+          await this.ctx.storage.delete(promptKey);
+          return Response.json(
+            { error: "Terminal import runs are view-only" },
+            { status: 409 },
+          );
+        }
+        return Response.json({ operationId }, { status: 202 });
       });
-      return Response.json({ operationId }, { status: 202 });
     }, retired());
   }
 
@@ -769,10 +831,53 @@ class PurchaseImportRunAgentHost
 
   private async hasBufferedInput() {
     return Boolean(
+      this.pendingInputAdmissions > 0 ||
       (await this.ctx.storage.get(ABORT_PENDING)) ||
       (await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size ||
       (await this.ctx.storage.list({ prefix: SIGNAL_PREFIX, limit: 1 })).size,
     );
+  }
+
+  private async admitBufferedInput<T>(work: () => Promise<T>): Promise<T> {
+    const previous = this.inputAdmissionQueue;
+    const gate = Promise.withResolvers<void>();
+    this.inputAdmissionQueue = gate.promise;
+    try {
+      await previous;
+      while (this.activeIdleSettlement) {
+        await this.activeIdleSettlement.catch(() => undefined);
+      }
+      this.pendingInputAdmissions += 1;
+      try {
+        return await work();
+      } finally {
+        this.pendingInputAdmissions -= 1;
+      }
+    } finally {
+      gate.resolve();
+    }
+  }
+
+  private async settleIdleUnderClaim(
+    agent: RunAgent,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.pendingInputAdmissions > 0 || signal.aborted) return;
+    if (await this.hasBufferedInput()) return;
+    // Re-check synchronously after storage reads so no input admission can
+    // overlap with an active idle settlement.
+    if (this.pendingInputAdmissions > 0 || signal.aborted) return;
+    const settling = agent.settleIdleRun(
+      async () => !(await this.hasBufferedInput()) && !signal.aborted,
+    );
+    this.activeIdleSettlement = settling;
+    try {
+      await settling;
+    } finally {
+      if (this.activeIdleSettlement === settling) {
+        this.activeIdleSettlement = undefined;
+      }
+    }
   }
 
   async alarm(): Promise<void> {
@@ -1018,10 +1123,7 @@ class PurchaseImportRunAgentHost
             return paused;
           }
           if (wake && wake.at === undefined)
-            await agent.settleIdleRepair(
-              async () =>
-                !(await this.hasBufferedInput()) && !page.signal.aborted,
-            );
+            await this.settleIdleUnderClaim(agent, page.signal);
           await this.clearAdmission(claim.token, wake?.at);
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
           return { state: "idle" };

@@ -13,6 +13,7 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
+import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -181,15 +182,73 @@ function Treemap({
     };
   }, [tokens, pricedItems]);
 
+  const rows = useMemo<ChartRowsDatum[]>(
+    () =>
+      pricedItems.map((node) => ({
+        key: node.rowKey,
+        label: node.ingredientId ? (
+          <EntityRefLink
+            entity="ingredient"
+            id={node.ingredientId}
+            name={node.name}
+            bare
+          />
+        ) : (
+          node.name
+        ),
+        value: node.value,
+        color: "var(--chart-seq-5)",
+        detail: formatPercent(node.percentage / 100, {
+          maximumFractionDigits: 1,
+        }),
+      })),
+    [pricedItems],
+  );
+
   return (
-    <div>
-      <p className="pb-1.5 text-xs text-muted-foreground tabular-nums">
-        {formatCount(pricedItems.length)} of {formatCount(totalItems)}{" "}
-        ingredients priced · {formatCurrency(totalCost)} total
-        {unpricedCount > 0
-          ? ` · ${formatCount(unpricedCount)} unpriced excluded from tile areas`
-          : ""}
-      </p>
+    <ChartCard
+      rows={rows}
+      rowsLabel="Recipe cost by ingredient"
+      total={totalCost}
+      meta={
+        <>
+          {formatCount(pricedItems.length)} of {formatCount(totalItems)}{" "}
+          ingredients priced · {formatCurrency(totalCost)} total
+          {unpricedCount > 0
+            ? ` · ${formatCount(unpricedCount)} unpriced excluded from tile areas`
+            : ""}
+        </>
+      }
+      footer={
+        <Disclosure
+          summary="Ingredient costs and links"
+          className="border-t border-border p-2"
+        >
+          <ul className="max-h-64 overflow-auto py-2 text-xs">
+            {data.children?.map((node) => (
+              <li
+                key={node.rowKey}
+                className="flex min-h-11 items-center justify-between gap-2 sm:min-h-0"
+              >
+                {node.ingredientId ? (
+                  <EntityRefLink
+                    entity="ingredient"
+                    id={node.ingredientId}
+                    name={node.name}
+                    bare
+                  />
+                ) : (
+                  <span>{node.name}</span>
+                )}
+                <span className="font-mono">
+                  {node.hasPrice ? formatCurrency(node.value) : "Unpriced"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      }
+    >
       <div style={{ height: 300 }}>
         <EChart
           option={option}
@@ -213,33 +272,6 @@ function Treemap({
           }
         />
       </div>
-      <Disclosure
-        summary="Ingredient costs and links"
-        className="border-t border-border p-2"
-      >
-        <ul className="max-h-64 overflow-auto py-2 text-xs">
-          {data.children?.map((node) => (
-            <li
-              key={node.rowKey}
-              className="flex min-h-11 items-center justify-between gap-2 sm:min-h-0"
-            >
-              {node.ingredientId ? (
-                <EntityRefLink
-                  entity="ingredient"
-                  id={node.ingredientId}
-                  name={node.name}
-                  bare
-                />
-              ) : (
-                <span>{node.name}</span>
-              )}
-              <span className="font-mono">
-                {node.hasPrice ? formatCurrency(node.value) : "Unpriced"}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Disclosure>
-    </div>
+    </ChartCard>
   );
 }

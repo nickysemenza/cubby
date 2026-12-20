@@ -413,6 +413,15 @@ export default defineConfig({
           },
         },
         {
+          // This subscription suite runs Pi against in-memory tools and pages.
+          test: {
+            name: "browser-replay",
+            env: webTestEnv,
+            include: ["tooling/ai/browser-investigation.live-eval.test.ts"],
+            pool: "forks",
+          },
+        },
+        {
           // Opt-in, billed model evals (`*.live-eval.test.ts`) on the integration
           // database harness. Never part of test:postgres; select explicitly.
           test: {
@@ -434,8 +443,9 @@ export default defineConfig({
       if (name === "integration")
         return definesProject(name, process.env.CUBBY_TEST_INTEGRATION === "1");
       if (name === "preview") return definesPreview;
-      // Billed: only an exact `--project live-eval` defines it.
-      if (name === "live-eval") return definesProject(name, false);
+      // Model calls require an explicit project selection.
+      if (name === "live-eval" || name === "browser-replay")
+        return definesProject(name, false);
       return definesProject(name);
     }),
   },

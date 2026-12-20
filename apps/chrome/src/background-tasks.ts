@@ -13,6 +13,12 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
+  BROWSER_COMMAND_NAVIGATION_LINKS,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+} from "@cubby/schemas/values/browser-capture";
 import type { WorkerRequest } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -32,7 +38,7 @@ import {
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
-} from "@cubby/schemas/browser-repair";
+} from "@cubby/schemas/browser-evidence";
 
 import {
   readEvidenceDocument,
@@ -47,18 +53,13 @@ import {
   type RunStatusResponse,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
-import {
-  BUNDLE_TEXT_LIMIT,
-  clipTab,
-  readBundle,
-  type ClipTargets,
-} from "./clip.ts";
+import { clipTab, readBundle, type ClipTargets } from "./clip.ts";
 import {
   isChallengePage,
   waitForStableDom,
   type PageBundle,
 } from "./compact-bundle.ts";
-import { keepArchive, savePageArchive } from "./page-archive.ts";
+import { keepArchive, savePageArchive, settleImages } from "./page-archive.ts";
 import {
   CORPUS_HTML_BUDGET,
   CORPUS_PATH_PATTERN,
@@ -1056,7 +1057,7 @@ async function readReadyBundle(
   const startedAt = Date.now();
   let bundle = await readBundle(
     tabId,
-    "evidence",
+    "investigation",
     sectionHint,
     documentId,
     requestedPage,
@@ -1086,7 +1087,7 @@ async function readReadyBundle(
     if (!outcome) break;
     const next = await readBundle(
       tabId,
-      "evidence",
+      "investigation",
       sectionHint,
       documentId,
       requestedPage,
@@ -1299,6 +1300,7 @@ export async function inspectUrlInBackground<
               documentId,
               href,
               grantAllowsRead,
+              await permittedGallery(guarded.tabId, documentId, href),
             );
             if (!archiveFile)
               return {
@@ -1685,6 +1687,8 @@ function agentLinksFromBundle(
     kind: "product" | "other";
   }[] = [];
   for (const link of bundle.links ?? []) {
+    if (links.length >= BROWSER_COMMAND_NAVIGATION_LINKS && !link.photo)
+      continue;
     const cleanHref = canonicalAgentHref(
       link.href,
       bundle.pageUrl,
@@ -1707,7 +1711,7 @@ function agentLinksFromBundle(
       href: cleanHref,
       kind: link.product ? "product" : "other",
     });
-    if (links.length === 40) break;
+    if (links.length === BROWSER_COMMAND_MAX_LINKS) break;
   }
   return links;
 }
@@ -1828,7 +1832,7 @@ async function observationContent(
   return {
     kind,
     headings: (bundle.headings ?? []).slice(0, 30),
-    text: fullText.slice(0, 24_000),
+    text: fullText.slice(0, BROWSER_COMMAND_MAX_TEXT_CHARS),
     tables: (bundle.tables ?? []).slice(0, 12).map((table, index) => {
       const rowAssets = (bundle.tableAssets ?? []).flatMap((asset) => {
         if (asset.table !== index) return [];
@@ -1854,7 +1858,7 @@ async function observationContent(
       : {}),
     links,
     ...(visibleOrders.length ? { visibleOrders } : {}),
-    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+    truncated: fullText.length >= BROWSER_COMMAND_MAX_TEXT_CHARS,
   };
 }
 
@@ -1928,7 +1932,9 @@ function pairVisibleOrderLinks(
 }
 
 function observationImages(bundle: PageBundle) {
-  const urls = new Set(bundle.candidateImageUrls ?? []);
+  // Keep the existing staging order and reserve space for row references.
+  const ranked = bundle.candidateImageUrls ?? [];
+  const urls = new Set(ranked.slice(0, 4));
   for (const asset of bundle.tableAssets ?? []) {
     if (
       asset.imageSrc &&
@@ -1937,7 +1943,8 @@ function observationImages(bundle: PageBundle) {
     )
       urls.add(asset.imageSrc);
   }
-  return [...urls].slice(0, 12);
+  for (const url of ranked) urls.add(url);
+  return [...urls].slice(0, BROWSER_COMMAND_MAX_IMAGES);
 }
 
 function buildObservedImages(
@@ -2035,6 +2042,47 @@ async function executeClaimedAgentCommand(
   return observeAgentPage(connection, command, initiatingGrantId);
 }
 
+// Resolve only declared image candidates in the worker under the same
+// deny policy as media staging. The injected reader rechecks the live slot.
+async function permittedGallery(
+  tabId: number,
+  documentId: string,
+  href: string,
+) {
+  const [read] = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] },
+    func: (expected: string) => {
+      if (location.href !== expected) return [];
+      const urls = new Set<string>();
+      for (const image of document.images) {
+        if (urls.size >= 40) break;
+        if (
+          !image.alt.trim() ||
+          !image.closest("a[href]") ||
+          image.naturalWidth > 2 ||
+          image.naturalHeight > 2 ||
+          !image.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          })
+        )
+          continue;
+        const src =
+          image.dataset.src || image.dataset.lazySrc || image.dataset.imgurl;
+        const url = src && src.length <= 2000 ? URL.parse(src) : null;
+        if (url?.protocol === "https:") urls.add(url.href);
+      }
+      return [...urls];
+    },
+    args: [href],
+  });
+  if (!read?.result?.length || read.documentId !== documentId) return [];
+  const state = await readState();
+  return isDenied(href, state)
+    ? []
+    : read.result.filter((src) => !isDenied(src, state));
+}
+
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -2082,11 +2130,42 @@ async function observeAgentPage(
     const observed =
       BROWSER_TARGET === "safari" ? null : await currentDocument(guarded.tabId);
     const readStart = performance.now();
+    const documentId = guarded.documentId ?? observed?.documentId;
+    // Only an inactive, leased document may resolve linked gallery photos.
+    // Never scroll the member's page or broaden the upload budget.
+    if (
+      documentId &&
+      guarded.settledTab.url &&
+      !guarded.settledTab.active &&
+      !guarded.documentId
+    ) {
+      const permitted = await permittedGallery(
+        guarded.tabId,
+        documentId,
+        guarded.settledTab.url,
+      ).catch(() => []);
+      if (
+        permitted.length &&
+        agentTab === guarded.tabId &&
+        (await agentBindingStillValid(
+          connection,
+          command.url,
+          initiatingGrantId,
+        ))
+      )
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: guarded.tabId, documentIds: [documentId] },
+            func: settleImages,
+            args: [guarded.settledTab.url, "linked", permitted],
+          })
+          .catch(() => undefined);
+    }
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
       command.kind === "reread" ? command.sectionHint : null,
-      guarded.documentId ?? observed?.documentId,
+      documentId,
       command.url,
     );
     const readMs = Math.round(performance.now() - readStart);
@@ -2405,7 +2484,7 @@ export async function buildSeedObservationForTab(
     : undefined;
   const bundle = await readBundle(
     tabId,
-    "evidence",
+    "investigation",
     null,
     undefined,
     history,

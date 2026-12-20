@@ -8,20 +8,16 @@ import { useId, useMemo, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Label } from "~/ui/primitives/label";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -309,80 +305,88 @@ export function ForgottenFavoritesView({
               No forgotten favorites match these thresholds
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Rank</TableHead>
-                    <TableHead>Recipe</TableHead>
-                    <TableHead className="min-w-[160px]">
-                      Days since eaten
-                    </TableHead>
-                    <TableHead className="text-right">Last eaten</TableHead>
-                    <TableHead className="text-right">Total meals</TableHead>
-                    <TableHead className="text-right">Cost / serving</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {forgotten.map(({ item }) => {
-                    const days = item.daysSinceLastEaten ?? 0;
-                    const pct = Math.min(
-                      100,
-                      Math.round((days / maxDaysBar) * 100),
-                    );
-                    return (
-                      <TableRow
-                        key={item.target.id}
-                        className="aria-selected:bg-well"
-                        aria-selected={highlightedRowKeys?.has(item.target.id)}
-                      >
-                        <TableCell className="font-mono font-medium tabular-nums">
-                          #{item.rank}
-                        </TableCell>
-                        <TableCell>
-                          {item.target.entityRef ? (
-                            <EntityRefLink
-                              entity="recipe"
-                              id={item.target.entityRef}
-                              name={item.target.label}
-                            />
-                          ) : (
-                            <span>{item.target.label}</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
+            <StaticTable
+              rows={forgotten}
+              rowKey={({ item }) => item.target.id}
+              rowClassName={({ item }) =>
+                highlightedRowKeys?.has(item.target.id) ? "bg-well" : undefined
+              }
+              columns={
+                [
+                  {
+                    id: "rank",
+                    header: "Rank",
+                    cellClassName: "font-mono font-medium tabular-nums",
+                    cell: ({ item }) => `#${item.rank}`,
+                  },
+                  {
+                    id: "recipe",
+                    header: "Recipe",
+                    cell: ({ item }) =>
+                      item.target.entityRef ? (
+                        <EntityRefLink
+                          entity="recipe"
+                          id={item.target.entityRef}
+                          name={item.target.label}
+                        />
+                      ) : (
+                        <span>{item.target.label}</span>
+                      ),
+                  },
+                  {
+                    id: "days",
+                    header: "Days since eaten",
+                    headClassName: "min-w-[160px]",
+                    cell: ({ item }) => {
+                      const days = item.daysSinceLastEaten ?? 0;
+                      const pct = Math.min(
+                        100,
+                        Math.round((days / maxDaysBar) * 100),
+                      );
+                      return (
+                        <div className="flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="block h-2 flex-1 overflow-hidden rounded-full bg-well"
+                          >
                             <span
-                              aria-hidden="true"
-                              className="block h-2 flex-1 overflow-hidden rounded-full bg-well"
-                            >
-                              <span
-                                className="block h-full rounded-full bg-chart-2"
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </span>
-                            <span className="w-14 text-right font-mono text-xs font-medium tabular-nums">
-                              {formatCount(days)}d
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                          {item.lastEatenDate
-                            ? formatCalendarDay(item.lastEatenDate, "dateShort")
-                            : "—"}
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {formatCount(item.totalMealCount)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {formatCostCents(item.costPerServingCents)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+                              className="block h-full rounded-full bg-chart-2"
+                              style={{ width: `${Math.max(4, pct)}%` }}
+                            />
+                          </span>
+                          <span className="w-14 text-right font-mono text-xs font-medium tabular-nums">
+                            {formatCount(days)}d
+                          </span>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    id: "lastEaten",
+                    header: "Last eaten",
+                    numeric: true,
+                    cellClassName: "text-xs text-muted-foreground",
+                    cell: ({ item }) =>
+                      item.lastEatenDate
+                        ? formatCalendarDay(item.lastEatenDate, "dateShort")
+                        : "—",
+                  },
+                  {
+                    id: "meals",
+                    header: "Total meals",
+                    numeric: true,
+                    cell: ({ item }) => formatCount(item.totalMealCount),
+                  },
+                  {
+                    id: "cost",
+                    header: "Cost / serving",
+                    numeric: true,
+                    cell: ({ item }) =>
+                      formatCostCents(item.costPerServingCents),
+                  },
+                ] satisfies StaticTableColumn<ClassifiedFavorite>[]
+              }
+            />
           )}
         </Stack>
       </Panel>

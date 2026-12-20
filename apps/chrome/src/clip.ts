@@ -11,7 +11,11 @@
  * particular store or order (`expectedHost`, `expectedOrderId`) gets nothing
  * sent when the page shows another.
  */
-import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+  isErrorPageTitle,
+} from "@cubby/schemas/values/browser-capture";
 import {
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
@@ -66,9 +70,8 @@ const SHARED_PLATFORM_HOSTS = [
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
   ...MARKETPLACE_DOMAINS,
 ];
-export const BUNDLE_TEXT_LIMIT = 12_000;
 const BUNDLE_LIMITS = {
-  text: BUNDLE_TEXT_LIMIT,
+  text: 12_000,
   recipeHtml: 60_000,
   sharedPlatformHosts: SHARED_PLATFORM_HOSTS,
 };
@@ -160,7 +163,11 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
  */
 export async function readBundle(
   tabId: number,
-  modeOrLight: boolean | BundleReadMode | "diagnostics" = "evidence",
+  modeOrLight:
+    | boolean
+    | BundleReadMode
+    | "diagnostics"
+    | "investigation" = "evidence",
   sectionHint?: string | null,
   documentId?: string,
   requestedPage?: string,
@@ -170,7 +177,7 @@ export async function readBundle(
       ? modeOrLight
         ? "context"
         : "evidence"
-      : modeOrLight === "diagnostics"
+      : modeOrLight === "diagnostics" || modeOrLight === "investigation"
         ? "evidence"
         : modeOrLight;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -194,6 +201,11 @@ export async function readBundle(
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...((modeOrLight === "investigation" ||
+              modeOrLight === "diagnostics") && {
+              text: BROWSER_COMMAND_MAX_TEXT_CHARS,
+              imageLimit: BROWSER_COMMAND_MAX_IMAGES,
+            }),
             ...(orderLinkDomain && { orderLinkDomain }),
             ...(sharedHistory && { sharedHistory }),
             ...(modeOrLight === "diagnostics" && { diagnostics: true }),

@@ -24,7 +24,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
   return shoppingListOut.parse({
     from: "2026-06-15",
     to: "2026-06-15",
-    meals: [{ id: MEL_1, name: "Synthetic dinner", date: "2026-06-15" }],
+    meals: [{ id: MEL_1, displayName: "Synthetic dinner", date: "2026-06-15" }],
     items: [
       shoppingListItem.parse({
         ingredientId: ING_NOODLES,

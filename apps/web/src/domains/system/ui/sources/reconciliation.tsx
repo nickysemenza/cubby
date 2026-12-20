@@ -31,12 +31,21 @@ const SUMMARY = [
 ] as const satisfies readonly (readonly [keyof Convergence, string])[];
 
 /** Present or absent in words as well as marks, so the column never reads by colour. */
-function Evidence({ present, label }: { present: boolean; label?: string }) {
-  return present ? (
-    <span className="text-positive">✓ {label ?? "Yes"}</span>
-  ) : (
-    <span className="text-muted-foreground">— Missing</span>
-  );
+function Evidence({
+  present,
+  label,
+  independent = true,
+}: {
+  present: boolean;
+  label?: string;
+  independent?: boolean;
+}) {
+  if (!present) return <span className="text-muted-foreground">— Missing</span>;
+  if (!independent)
+    return (
+      <span className="text-muted-foreground">≈ {label ?? "Email mirror"}</span>
+    );
+  return <span className="text-positive">✓ {label ?? "Yes"}</span>;
 }
 
 /** Which of Email, Shop, bank and Shipment back each recent Purchase. */
@@ -59,6 +68,14 @@ export function PurchaseConvergence({
             total: convergence.total,
             unit: "Purchases 3-way matched",
           })}
+          label={
+            <>
+              <b className="font-medium text-foreground">
+                {formatCount(convergence.threeWayMatched)}
+              </b>{" "}
+              of {formatCount(convergence.total)} Purchases 3-way matched
+            </>
+          }
         />
         <Facts
           layout="inline"
@@ -107,6 +124,7 @@ export function PurchaseConvergence({
               cell: (row) => (
                 <Evidence
                   present={row.hasShop}
+                  independent={row.shopOriginIndependent}
                   label={
                     row.shopOriginIndependent ? "Independent" : "Email mirror"
                   }

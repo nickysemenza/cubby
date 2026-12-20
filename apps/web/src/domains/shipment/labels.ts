@@ -10,7 +10,7 @@ export type ShipmentDisplayNameInput = {
   productNames?: readonly string[];
 };
 
-const AUTO_PLACEHOLDER_PATTERN =
+export const AUTO_PLACEHOLDER_PATTERN =
   /^(?:Package|USPS|UPS|FedEx|DHL|OnTrac|LaserShip|Amazon|Amazon Shipping|Amazon Logistics|UniUni|GOFO|OSM Worldwide|Veho|SpeedX|Cirro)\s*·\s*[A-Z0-9-]{6,}$/iu;
 
 export const shipmentPlaceholders = ["package", "amazon", "amazon package"];

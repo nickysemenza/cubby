@@ -15,7 +15,7 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 import {
   ChartCard,
   ChartInlineLegend,
@@ -31,8 +31,23 @@ function sessionAxisLabel(session: PlotRankingSession): string {
   return `S${session.sessionIndex} · ${formatCalendarDay(session.date, "monthDay")}`;
 }
 
+const ZOOM_RANK_CAP = 12;
+
 function trackColorVar(index: number): string {
   return CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length]!;
+}
+
+function disambiguateTrackLabel(
+  track: PlotRankingTrack,
+  duplicateLabels: ReadonlySet<string>,
+): string {
+  if (!duplicateLabels.has(track.target.label)) return track.target.label;
+  const suffix =
+    track.target.subtitle ||
+    (track.target.date
+      ? formatCalendarDay(track.target.date, "monthYearCompact")
+      : null);
+  return suffix ? `${track.target.label} (${suffix})` : track.target.label;
 }
 
 /**
@@ -52,9 +67,23 @@ export function RankingBumpChart({
   const tokens = useChartTokens();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [pinnedSessionIdx, setPinnedSessionIdx] = useState<number | null>(null);
+  const [showFullSpan, setShowFullSpan] = useState(false);
   const activeId = highlightedId ?? hoveredId;
 
   const { sessions, tracks } = evolution;
+  const duplicateLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const track of tracks) {
+      counts.set(track.target.label, (counts.get(track.target.label) ?? 0) + 1);
+    }
+    return new Set(
+      [...counts.entries()].filter(([, c]) => c > 1).map(([label]) => label),
+    );
+  }, [tracks]);
+  const displayLabel = useCallback(
+    (track: PlotRankingTrack) => disambiguateTrackLabel(track, duplicateLabels),
+    [duplicateLabels],
+  );
   const pinnedSession =
     pinnedSessionIdx !== null ? (sessions[pinnedSessionIdx] ?? null) : null;
 
@@ -73,7 +102,7 @@ export function RankingBumpChart({
     [highlightedId, onHighlight, sessions, tracks],
   );
 
-  const maxRank = useMemo(() => {
+  const fullMaxRank = useMemo(() => {
     let highest = 1;
     for (const track of tracks) {
       highest = Math.max(highest, track.currentRank);
@@ -85,6 +114,8 @@ export function RankingBumpChart({
     }
     return Math.max(highest, tracks.length, 2);
   }, [tracks]);
+  const canZoom = fullMaxRank > ZOOM_RANK_CAP;
+  const maxRank = canZoom && !showFullSpan ? ZOOM_RANK_CAP : fullMaxRank;
 
   const option: EChartsCoreOption = useMemo(() => {
     const base = orchardBaseOption(tokens);
@@ -97,7 +128,7 @@ export function RankingBumpChart({
       const isFocused = activeId === track.target.id;
 
       return {
-        name: track.target.label,
+        name: displayLabel(track),
         type: "line" as const,
         connectNulls: false,
         smooth: false,
@@ -150,11 +181,11 @@ export function RankingBumpChart({
               const color = tokens.resolveColor(trackColorVar(idx));
               const scoreText =
                 evolution.scaleKind === "show_stars" && point?.stars != null
-                  ? `${point.stars.toFixed(1)}★`
+                  ? `${formatDecimal(point.stars, 1)}★`
                   : point?.theta != null
-                    ? `${point.theta >= 0 ? "+" : "−"}${Math.abs(point.theta).toFixed(2)}`
+                    ? `${point.theta >= 0 ? "+" : "−"}${formatDecimal(Math.abs(point.theta), 2)}`
                     : "—";
-              return `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px"><span>${tooltipSwatchHtml(color)}#${point?.rank} ${escapeTooltipHtml(track.target.label)}</span><span style="font-family:var(--font-mono);opacity:0.85">${scoreText}</span></div>`;
+              return `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px"><span>${tooltipSwatchHtml(color)}#${point?.rank} ${escapeTooltipHtml(displayLabel(track))}</span><span style="font-family:var(--font-mono);opacity:0.85">${scoreText}</span></div>`;
             })
             .join("");
 
@@ -182,7 +213,15 @@ export function RankingBumpChart({
       },
       series,
     };
-  }, [activeId, evolution.scaleKind, maxRank, sessions, tokens, tracks]);
+  }, [
+    activeId,
+    displayLabel,
+    evolution.scaleKind,
+    maxRank,
+    sessions,
+    tokens,
+    tracks,
+  ]);
 
   const rows: ChartRowsDatum[] = useMemo(
     () =>
@@ -197,7 +236,7 @@ export function RankingBumpChart({
                 : `dropped ${Math.abs(track.netMovement)}`;
         return {
           key: track.target.id,
-          label: track.target.label,
+          label: displayLabel(track),
           value: track.currentRank,
           formatValue: (v) => (v === null ? "—" : `#${Math.round(v)}`),
           color: trackColorVar(idx),
@@ -208,7 +247,7 @@ export function RankingBumpChart({
             ),
         };
       }),
-    [highlightedId, onHighlight, tracks],
+    [displayLabel, highlightedId, onHighlight, tracks],
   );
 
   const pinnedStandings = useMemo(() => {
@@ -253,16 +292,30 @@ export function RankingBumpChart({
         </span>
       }
       controls={
-        highlightedTrack ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() => onHighlight(null)}
-          >
-            Clear highlight ({highlightedTrack.target.label})
-          </Button>
-        ) : null
+        <Row align="center" gap="xs">
+          {canZoom ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => setShowFullSpan((prev) => !prev)}
+            >
+              {showFullSpan
+                ? `Zoom to top ${ZOOM_RANK_CAP}`
+                : `Show full rank span (#${formatCount(fullMaxRank)})`}
+            </Button>
+          ) : null}
+          {highlightedTrack ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => onHighlight(null)}
+            >
+              Clear highlight ({displayLabel(highlightedTrack)})
+            </Button>
+          ) : null}
+        </Row>
       }
       rows={rows}
       rowsLabel="Tracked items and current rank"
@@ -290,7 +343,7 @@ export function RankingBumpChart({
                       : "cursor-pointer text-left opacity-40 transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   }
                 >
-                  #{track.currentRank} {track.target.label}
+                  #{track.currentRank} {displayLabel(track)}
                 </button>
               ),
               color: trackColorVar(idx),
@@ -330,7 +383,7 @@ export function RankingBumpChart({
                 {pinnedStandings
                   .map(
                     ({ track, point }) =>
-                      `#${point?.rank} ${track.target.label}`,
+                      `#${point?.rank} ${displayLabel(track)}`,
                   )
                   .join(" · ")}
               </p>

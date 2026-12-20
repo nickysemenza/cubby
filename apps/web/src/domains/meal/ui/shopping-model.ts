@@ -260,7 +260,7 @@ export type ShoppingLineColumn = {
   /** `lineIndex` as a string — see `shoppingListContribution.lineIndex`. */
   key: string;
   mealId: string;
-  mealName: string | null;
+  mealName: string;
   date: string;
   recipeId: string;
   recipeName: string;
@@ -328,7 +328,7 @@ export const buildShoppingColumns = (
     }
     groups.push({
       mealId: column.mealId,
-      label: column.mealName || "Meal",
+      label: column.mealName,
       columnKeys: [column.key],
     });
   }
@@ -339,7 +339,7 @@ export const buildShoppingColumns = (
 export type ShoppingDecisionGroup = {
   mealRecipeId: MealRecipeId;
   mealId: MealShortcode;
-  mealName: string | null;
+  mealName: string;
   date: string;
   recipeId: RecipeShortcode;
   recipeName: string;

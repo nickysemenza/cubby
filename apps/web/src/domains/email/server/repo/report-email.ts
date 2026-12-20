@@ -46,6 +46,7 @@ import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-im
 import {
   formatAiCost,
   formatAiCostSubtotal,
+  formatCurrency,
   formatSmallCurrency,
 } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -916,7 +917,10 @@ async function purchaseLinksBlock(
           entity: "purchase",
           id: link.purchaseId,
           title: target?.orderId ? `Order ${target.orderId}` : link.purchaseId,
-          trailing: null,
+          trailing:
+            target?.statedTotal == null
+              ? null
+              : formatCurrency(target.statedTotal, 2, { fixedCents: true }),
           state: {
             kind: LINK_STATE[link.state],
             label: EMAIL_LINK_STATE_LABEL[link.state],
@@ -1128,6 +1132,13 @@ export async function emailReviewReport(
     latestAutomated !== undefined &&
     latestAutomated.classification !== email.classification;
   return [
+    await purchaseLinksBlock(
+      client,
+      email,
+      links,
+      true,
+      associations.purchases.filter((row) => row.purchaseDeleted),
+    ),
     {
       kind: "records",
       title: "Email pipeline",
@@ -1200,13 +1211,6 @@ export async function emailReviewReport(
       kind: "note",
       text: "Member-wide accuracy and review conflicts by stage and model are in the Emails list's Accuracy view.",
     },
-    await purchaseLinksBlock(
-      client,
-      email,
-      links,
-      true,
-      associations.purchases.filter((row) => row.purchaseDeleted),
-    ),
     ...emailAssociationBlocks(email, associations),
     {
       kind: "table",

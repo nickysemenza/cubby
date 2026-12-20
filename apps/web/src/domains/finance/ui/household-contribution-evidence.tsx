@@ -13,19 +13,14 @@ import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCurrency } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableFooter,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -136,6 +131,165 @@ export function ContributionTermEvidenceTable({
     ? evidence.rows.filter(isTransferRow)
     : [];
 
+  const expenseColumns: StaticTableColumn<HouseholdContributionExpenseEvidenceRowOut>[] =
+    [
+      {
+        id: "date",
+        header: "Date",
+        headClassName: "w-28",
+        cellClassName:
+          "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+        cell: (row) => row.date,
+        footerClassName: "text-xs font-medium",
+        footer: (
+          <>
+            Authoritative total
+            {evidence.hasMore
+              ? ` (all ${countLabel(evidence.rowCount, "row")})`
+              : ""}
+          </>
+        ),
+      },
+      {
+        id: "expense",
+        header: "Expense",
+        cellClassName: "min-w-0",
+        cell: (row) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <EntityRefLink
+              entity="expense"
+              id={row.expenseId}
+              name={row.expenseName}
+            />
+            {row.purchaseId ? (
+              <EntityRefLink
+                entity="purchase"
+                id={row.purchaseId}
+                name={row.purchaseLabel}
+                bare
+                className="text-2xs text-muted-foreground hover:text-link hover:underline"
+              />
+            ) : null}
+          </div>
+        ),
+      },
+      {
+        id: "basis",
+        header: "Basis",
+        headClassName: "w-32",
+        cell: (row) => (
+          <Badge variant="secondary" size="xs">
+            {ALLOCATION_BASIS_LABELS[row.basis]}
+          </Badge>
+        ),
+      },
+      {
+        id: "fullExpense",
+        header: "Full expense",
+        headClassName: "w-32",
+        numeric: true,
+        cellClassName: "text-xs",
+        cell: (row) => (
+          <span className="inline-flex items-center justify-end gap-1.5">
+            {row.isSplit ? (
+              <Badge variant="outline" size="xs">
+                Split
+              </Badge>
+            ) : null}
+            <span className={cn(!row.isSplit && "text-muted-foreground")}>
+              {formatExactCents(row.expenseTotalCents)}
+            </span>
+          </span>
+        ),
+      },
+      {
+        id: "share",
+        header: evidence.term === "funded" ? "Funded share" : "Consumed share",
+        headClassName: "w-32",
+        numeric: true,
+        cellProps: (row) => ({
+          className: cn(
+            "text-xs font-medium",
+            row.allocatedCents < 0 && "text-positive",
+          ),
+        }),
+        cell: (row) => formatExactCents(row.allocatedCents),
+        footerClassName: "text-xs font-semibold",
+        footer: formatExactCents(evidence.totalCents),
+      },
+    ];
+
+  const transferColumns: StaticTableColumn<HouseholdContributionTransferEvidenceRowOut>[] =
+    [
+      {
+        id: "date",
+        header: "Date",
+        headClassName: "w-28",
+        cellClassName:
+          "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+        cell: (row) => row.date,
+        footerClassName: "text-xs font-medium",
+        footer: (
+          <>
+            Authoritative total
+            {evidence.hasMore
+              ? ` (all ${countLabel(evidence.rowCount, "transfer")})`
+              : ""}
+          </>
+        ),
+      },
+      {
+        id: "transfer",
+        header: "Transfer",
+        cellClassName: "min-w-0",
+        cell: (row) => (
+          <EntityRefLink
+            entity="ledgerTransfer"
+            id={row.transferId}
+            name={
+              row.notes?.trim() || `${row.fromParty.name} → ${row.toParty.name}`
+            }
+          />
+        ),
+      },
+      {
+        id: "counterparty",
+        header: evidence.term === "transfers_sent" ? "To" : "From",
+        headClassName: "w-40",
+        cell: (row) => (
+          <EntityRefLink
+            entity="ledgerParty"
+            id={row.counterparty.id}
+            name={row.counterparty.name}
+          />
+        ),
+      },
+      {
+        id: "evidence",
+        header: "Evidence",
+        headClassName: "w-32",
+        cellClassName: "text-xs text-muted-foreground",
+        cell: (row) =>
+          row.evidenceCount === 1 ? (
+            <Badge variant="secondary" size="xs">
+              1 leg
+            </Badge>
+          ) : (
+            countLabel(row.evidenceCount, "leg")
+          ),
+      },
+      {
+        id: "amount",
+        header: "Amount",
+        headClassName: "w-28",
+        numeric: true,
+        cellClassName: "text-xs font-medium",
+        cell: (row) => formatExactCents(row.amountCents),
+        footerClassName: "text-xs font-semibold",
+        footer: formatExactCents(evidence.totalCents),
+      },
+    ];
+
   return (
     <Panel tone="default" flush className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-sheet px-3.5 py-2">
@@ -187,157 +341,21 @@ export function ContributionTermEvidenceTable({
         </div>
       ) : isExpenseTerm ? (
         <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-28">Date</TableHead>
-                <TableHead>Expense</TableHead>
-                <TableHead className="w-32">Basis</TableHead>
-                <TableHead className="w-32 text-right">Full expense</TableHead>
-                <TableHead className="w-32 text-right">
-                  {evidence.term === "funded"
-                    ? "Funded share"
-                    : "Consumed share"}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {expenseRows.map((row) => (
-                <TableRow
-                  key={`${row.expenseId}:${row.basis}:${row.allocatedCents}`}
-                >
-                  <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                    {row.date}
-                  </TableCell>
-                  <TableCell className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <EntityRefLink
-                        entity="expense"
-                        id={row.expenseId}
-                        name={row.expenseName}
-                      />
-                      {row.purchaseId ? (
-                        <EntityRefLink
-                          entity="purchase"
-                          id={row.purchaseId}
-                          name={row.purchaseLabel}
-                          bare
-                          className="text-2xs text-muted-foreground hover:text-link hover:underline"
-                        />
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary" size="xs">
-                      {ALLOCATION_BASIS_LABELS[row.basis]}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    <span className="inline-flex items-center justify-end gap-1.5">
-                      {row.isSplit ? (
-                        <Badge variant="outline" size="xs">
-                          Split
-                        </Badge>
-                      ) : null}
-                      <span
-                        className={cn(!row.isSplit && "text-muted-foreground")}
-                      >
-                        {formatExactCents(row.expenseTotalCents)}
-                      </span>
-                    </span>
-                  </TableCell>
-                  <TableCell
-                    className={cn(
-                      "text-right font-mono text-xs font-medium tabular-nums",
-                      row.allocatedCents < 0 && "text-positive",
-                    )}
-                  >
-                    {formatExactCents(row.allocatedCents)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-            <TableFooter>
-              <TableRow>
-                <TableCell colSpan={4} className="text-xs font-medium">
-                  Authoritative total
-                  {evidence.hasMore
-                    ? ` (all ${countLabel(evidence.rowCount, "row")})`
-                    : ""}
-                </TableCell>
-                <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
-                  {formatExactCents(evidence.totalCents)}
-                </TableCell>
-              </TableRow>
-            </TableFooter>
-          </Table>
+          <StaticTable
+            rows={expenseRows}
+            columns={expenseColumns}
+            rowKey={(row) =>
+              `${row.expenseId}:${row.basis}:${row.allocatedCents}`
+            }
+          />
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-28">Date</TableHead>
-                <TableHead>Transfer</TableHead>
-                <TableHead className="w-40">
-                  {evidence.term === "transfers_sent" ? "To" : "From"}
-                </TableHead>
-                <TableHead className="w-32">Evidence</TableHead>
-                <TableHead className="w-28 text-right">Amount</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {transferRows.map((row) => (
-                <TableRow key={row.transferId}>
-                  <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                    {row.date}
-                  </TableCell>
-                  <TableCell className="min-w-0">
-                    <EntityRefLink
-                      entity="ledgerTransfer"
-                      id={row.transferId}
-                      name={
-                        row.notes?.trim() ||
-                        `${row.fromParty.name} → ${row.toParty.name}`
-                      }
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <EntityRefLink
-                      entity="ledgerParty"
-                      id={row.counterparty.id}
-                      name={row.counterparty.name}
-                    />
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {row.evidenceCount === 1 ? (
-                      <Badge variant="secondary" size="xs">
-                        1 leg
-                      </Badge>
-                    ) : (
-                      countLabel(row.evidenceCount, "leg")
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
-                    {formatExactCents(row.amountCents)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-            <TableFooter>
-              <TableRow>
-                <TableCell colSpan={4} className="text-xs font-medium">
-                  Authoritative total
-                  {evidence.hasMore
-                    ? ` (all ${countLabel(evidence.rowCount, "transfer")})`
-                    : ""}
-                </TableCell>
-                <TableCell className="text-right font-mono text-xs font-semibold tabular-nums">
-                  {formatExactCents(evidence.totalCents)}
-                </TableCell>
-              </TableRow>
-            </TableFooter>
-          </Table>
+          <StaticTable
+            rows={transferRows}
+            columns={transferColumns}
+            rowKey={(row) => row.transferId}
+          />
         </div>
       )}
 

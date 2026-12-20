@@ -117,7 +117,7 @@ export function expenseVendorColumn(
                 return v ? (
                   <span className="truncate">{v.name}</span>
                 ) : (
-                  <span className="text-muted-foreground">(none)</span>
+                  <NoneValue />
                 );
               }
               return v ? (

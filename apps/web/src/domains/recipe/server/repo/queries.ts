@@ -27,6 +27,7 @@ import type {
 import { and, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -456,7 +457,7 @@ export const getRecipePreviousCooks = async (
     .select({
       mealRecipeId: mealRecipe.id,
       mealShortcode: meal.shortcode,
-      mealName: meal.name,
+      mealName: mealTitleSql(),
       date: meal.date,
       scale: mealRecipe.scale,
       actualYieldGrams: mealRecipe.actualYieldGrams,

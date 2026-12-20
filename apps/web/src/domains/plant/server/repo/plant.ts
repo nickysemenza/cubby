@@ -6,14 +6,14 @@ import {
   type ResolvePlantsInput,
   type ResolvePlantsOutput,
 } from "@cubby/schemas/plant";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import { plantSearch } from "~/domains/plant/server/repo/search-read-plant";
 import {
   guideWindowsFor,
-  plantDisplayName,
+  plantTitleSql,
   plantRoutesFor,
   resolveGardenGuideKey,
 } from "~/domains/plant/server/repo/windows";
@@ -21,6 +21,7 @@ import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bind
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   buildPartialUpdateValues,
@@ -81,13 +82,9 @@ const plantReadOptions = {
       .fields(rawPlantOut.pick({ images: true }), (row, loaded) => ({
         images: mapImages(loaded.get(row.id)?.images ?? []),
       })),
-    bind(
-      rawPlantOut.pick({ gardenGuideKey: true, displayName: true }),
-      (row) => ({
-        gardenGuideKey: resolveGardenGuideKey(row.gardenGuideKey),
-        displayName: plantDisplayName(row.name, row.gardenGuideKey),
-      }),
-    ),
+    bind(rawPlantOut.pick({ gardenGuideKey: true }), (row) => ({
+      gardenGuideKey: resolveGardenGuideKey(row.gardenGuideKey),
+    })),
     bind(
       rawPlantOut.pick({
         guideSowWindow: true,
@@ -110,7 +107,12 @@ export const plantScaffold = listScaffold("plant", plant, {
   readSchema: plantRepositoryReadSchema,
   read: {
     ...plantReadOptions,
-    title: sql`${plant.name}`,
+    columns: {
+      displayName: plantTitleSql(
+        outer(plant.name),
+        outer(plant.gardenGuideKey),
+      ),
+    },
     search: plantSearch,
   },
 });

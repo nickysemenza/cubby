@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-import type { CrossTabFooterRow } from "~/ui/data-ink/cross-tab-table";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
@@ -13,6 +12,7 @@ import {
   type MatrixTreeNode,
 } from "~/ui/data-ink/matrix/matrix-tree";
 import {
+  type CrossTabFooterRow,
   RelationalMatrix,
   type RelationalMatrixColumn,
   type RelationalMatrixSelection,
@@ -423,9 +423,17 @@ function CategoryMatrixWorkspace() {
             Mapped
           </Badge>
           <Badge variant="warning" size="sm">
+            <span
+              aria-hidden="true"
+              className="size-1.5 rotate-45 bg-warning-ink"
+            />
             Spend override
           </Badge>
           <Badge variant="destructive" size="sm">
+            <span
+              aria-hidden="true"
+              className="size-1.5 rounded-full bg-destructive"
+            />
             Unclassified
           </Badge>
         </div>
@@ -493,7 +501,7 @@ function CategoryMatrixWorkspace() {
           leadingColumns={[
             {
               key: "products",
-              header: "PRDs",
+              header: "Products",
               align: "right",
               exportValue: (row) =>
                 String(fieldValueOf(row.data.fields.productCount) ?? 0),
@@ -585,6 +593,11 @@ function CategoryMatrixWorkspace() {
               : hasDiverged || hasUnmapped
                 ? "warning"
                 : "positive";
+            const marker = col.data.isUncategorized
+              ? ("unclassified" as const)
+              : hasDiverged || hasUnmapped
+                ? ("override" as const)
+                : undefined;
             const statusDetail = col.data.isUncategorized
               ? "unclassified"
               : hasDiverged
@@ -598,6 +611,7 @@ function CategoryMatrixWorkspace() {
               exportText: fullLabel,
               numericValue: metric.netCents / 100,
               tone,
+              marker,
               title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${statusDetail})`,
               ariaLabel: `${row.data.name} in ${col.data.name}: ${fullLabel}, ${statusDetail}`,
             };

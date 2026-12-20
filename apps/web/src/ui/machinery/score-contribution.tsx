@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId } from "react";
 
+import { formatDecimal } from "~/lib/number-format";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 
 import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
@@ -54,7 +55,7 @@ export const pointsPerCheck = (counted: number): number =>
 export const formatPoints = (points: number): string =>
   points >= 10 || Number.isInteger(points)
     ? String(Math.round(points))
-    : points.toFixed(1);
+    : formatDecimal(points, 1);
 
 /**
  * The proportional strip of a record's checks: one segment per check (or per

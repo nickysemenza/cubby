@@ -67,9 +67,72 @@ Keep fictional cases, frozen expected answers and forbidden effects in version c
 
 Keep household-derived fixtures in private storage, separate from public tests, even after redaction. Preserve useful relationships, quantities, relative dates and contradictions. Replace identifiers consistently across sources. Exclude credentials, personal links, original attachments and unrelated text. Record origin, allowed use, review date and expected results privately. Recheck scope before sending a case to any provider. Prefer durable scores and concise failure evidence over full transcripts.
 
+### Replay a private Capture observation
+
+Use a reviewed order or history from a private corpus checkout. Set
+`CUBBY_CAPTURE_REPLAY_DIR` to the absolute directory containing its case
+file and `CUBBY_CAPTURE_REPLAY_CASE` to the case ID or a comma-separated
+list of IDs. Export both variables. Run locally with the default ChatGPT
+subscription or [select an included credit route](#real-inference-with-simulated-surroundings).
+Use only cases authorized for that provider.
+
+```sh
+NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres \
+  src/domains/purchase-import/server/operations/agent-services.integration.test.ts \
+  -t "reads a private captured order" --silent=false
+```
+
+The test seeds a disposable account with the recorded observation at
+replay time. Pi reads the page through the private MCP context and sends
+the resulting model input to the selected provider. The HTML archive and answer
+key stay local. For a complete order, the grader compares the order number,
+date, total in cents and ordered SKU/quantity pairs.
+
+For a history, set `expected.destinations` to a map from printed order
+numbers (without the leading #) to independently verified detail URLs.
+The grader checks that MCP retained each destination before calling Pi,
+then resolves Pi’s link references and checks for missing, wrong or extra
+rows. To test how much the model relies on Capture’s pairings, remove
+`observation.visibleOrders` in a private copy and replay the same case.
+A URL can suggest which page to visit. Verify the printed number on the
+detail page before relying on it. A truncated history only tests the
+captured links and cannot establish account coverage.
+
+To replay a short history end to end locally, add a top-level `details`
+array to the private copy. Include one `{ observation, expected }` pair per
+destination, using complete order cases from the same origin. Select this
+combined case only if every page is authorized for the provider. The
+starting page uses one slot of the ordinary observation budget.
+
+Pi can choose individual follows or group the observed URLs. A local
+worker claims each command and supplies the saved page to Cubby’s report
+handler. The replay checks the settled signal, wakes the in-memory Pi
+task and grades its answer against each order. Check `selections`,
+`requestedPages` and `subscriptionTurns` or `gatewayTurns` to distinguish browser visits
+from model turns. The replay fails on repeated or omitted visits.
+
+Live navigation, observation freshness and applying changes need separate
+checks. Keep logs outside the repository.
+
 ### Real inference with simulated surroundings
 
-Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
+For one quick check, run `pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
+The browser investigation uses the standard OpenAI model (Terra) by default.
+Set `CUBBY_BROWSER_REPLAY_MODEL` to compare a supported chat model on the
+same fixture. OpenAI models use the local Codex CLI with the same model ID
+as Pi. Check both IDs when comparing earlier trials that used Astra as the
+CLI default.
+
+For Google or Anthropic, also set `CUBBY_BROWSER_REPLAY_CREDIT=1`. For example,
+run `CUBBY_BROWSER_REPLAY_CREDIT=1 CUBBY_BROWSER_REPLAY_MODEL=gemini-4-neon pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
+This path uses the development gateway and existing provider credits. It
+requires the local gateway key and refuses paid fallback. Check `gatewayTurns`
+for funding and HTTP status. `piTurns` records stop reasons, usage and the
+tool calls delivered to Pi after provider policy. For example, Pi sees only
+the first of Gemini’s parallel calls. Cache and token counts can differ.
+Private replays send the selected evidence to the chosen model.
+
+The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. On OpenAI the Codex CLI starts once per turn. No household input or paid fallback is accepted.
 
 The first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
 
@@ -372,6 +435,36 @@ passed the order and two-invoice controls.
 Each batch used one real GPT-6 Luna request with the links produced by
 Chromium. This measures link choice only. One batch per version leaves
 latency, full Pi navigation and live account proof open.
+
+### Repeated invoice links · J3 and G7
+
+Run `pnpm --dir apps/web test:pi-browser:subscription -t "selects only the requested invoice"`.
+Two fictional orders share the same link label. The order of the links
+changes between tests. When printed context is absent, Pi must abstain
+without opening either destination or reloading the history.
+
+The first Sonnet 5.5 batch passed one of three cases. The harness omitted
+`browser_follow` even though the instructions referenced it. Exposing the
+tool alone still passed one case. After clarifying that a captured page
+already supplies usable references, Sonnet still retried the ambiguous
+history twice. The final instructions address that case explicitly.
+
+| Model         | No positions | Reverse ranking | Document order |
+| ------------- | -----------: | --------------: | -------------: |
+| Sonnet 5.5    |       3.22 s |          5.10 s |         4.22 s |
+| Gemini 4 Neon |       6.54 s |          7.72 s |         6.69 s |
+| GPT-6.1 Terra |       3.36 s |          7.81 s |         6.43 s |
+
+All nine attempts in this round returned the expected answer. Each model made
+zero visits on ambiguous evidence and one follow in each other case.
+These are single local measurements with simulated page responses.
+The providers used different transports and caches. Live latency and
+reliability on unfamiliar pages remain open.
+
+The first revision led Gemini to follow independent links one at a time
+in a separate replay. The instructions now group independent destinations
+before describing single follows. All three models passed all three
+fictional cases again with the same visit counts.
 
 ### Starting from the captured tab · J3
 

@@ -59,6 +59,8 @@ package struct EntityRowPresentation: Sendable, Hashable {
         package let isDate: Bool
         package let dateValue: String?
         package let segments: [Segment]
+        /// The answer of a yes/no fact, which a row reads as its label or leaves out.
+        package var flag: Bool?
 
         package init(
             id: String, label: String? = nil, value: String, isDate: Bool = false, dateValue: String? = nil,
@@ -181,8 +183,10 @@ package struct EntityRowPresentation: Sendable, Hashable {
     }
 
     /// A fact as line 2 prints it: a date reads as its compact calendar day, like the rail.
+    /// A bare "Yes" says nothing there, so a yes/no fact reads as its label.
     package static func lineText(_ fact: Fact) -> String {
-        fact.dateValue.flatMap { DatePresentation.absolute(of: $0, compact: true) } ?? fact.value
+        if fact.flag == true, let label = fact.label { return label }
+        return fact.dateValue.flatMap { DatePresentation.absolute(of: $0, compact: true) } ?? fact.value
     }
 
     /// A composed title may include a declared reference name after the canonical ` · `
@@ -296,11 +300,17 @@ package struct EntityRowPresentation: Sendable, Hashable {
         } else if let value = EntityFieldValue.text(in: row.raw, field: field, surface: "list")
             ?? envelope?.visibleEmptyLabel(field: field)
         {
-            return Fact(
+            var fact = Fact(
                 id: key, label: field.label, value: value,
                 isDate: field.kind == .date || field.kind == .timestamp,
                 dateValue: EntityFieldValue.dateValue(in: row.raw, field: field, surface: "list"),
                 inherited: inherited)
+            if field.format != "presence",
+                case .bool(let flag) = field.surfaceValue(in: row.raw, surface: "list")
+            {
+                fact.flag = flag
+            }
+            return fact
         }
         return nil
     }

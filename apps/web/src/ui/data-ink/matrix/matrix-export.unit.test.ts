@@ -19,9 +19,15 @@ describe("formatSharePercent", () => {
 });
 
 describe("formatCompactMatrixCurrency", () => {
-  it("omits repeated currency symbols by default and compacts larger amounts for 32px cells", () => {
+  it("omits repeated currency symbols by default and compacts larger amounts for 38px cells", () => {
     expect(formatCompactMatrixCurrency(0)).toBe("0");
-    expect(formatCompactMatrixCurrency(-0.4)).toBe("0");
+    expect(formatCompactMatrixCurrency(0.4)).toBe("<1");
+    expect(formatCompactMatrixCurrency(-0.4)).toBe("−<1");
+    expect(formatCompactMatrixCurrency(0.12, { showSymbol: true })).toBe("<$1");
+    expect(formatCompactMatrixCurrency(-0.12, { showSymbol: true })).toBe(
+      "−<$1",
+    );
+    expect(formatCompactMatrixCurrency(0, { showSymbol: true })).toBe("$0");
     expect(formatCompactMatrixCurrency(569)).toBe("569");
     expect(formatCompactMatrixCurrency(999.6)).toBe("1k");
     expect(formatCompactMatrixCurrency(1240)).toBe("1.2k");

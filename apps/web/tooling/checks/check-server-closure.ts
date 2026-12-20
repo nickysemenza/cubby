@@ -24,6 +24,7 @@
 
 import { getWorkerBundleDir } from "@cloudflare/build-output-utils";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -71,13 +72,22 @@ function listJs(root: string, directory = ""): string[] {
   });
 }
 
-function readChunks(root: string) {
-  return new Map(
-    listJs(root).map((file) => [
-      file,
-      readFileSync(path.join(root, file), "utf8"),
-    ]),
-  );
+async function readChunksAsync(root: string): Promise<Map<string, string>> {
+  const files = listJs(root);
+  const entries: [string, string][] = [];
+  const batchSize = 64;
+  for (let offset = 0; offset < files.length; offset += batchSize) {
+    const batch = await Promise.all(
+      files
+        .slice(offset, offset + batchSize)
+        .map(async (file): Promise<[string, string]> => [
+          file,
+          await readFile(path.join(root, file), "utf8"),
+        ]),
+    );
+    entries.push(...batch);
+  }
+  return new Map(entries);
 }
 
 function measureServerClosure(sources: ReadonlyMap<string, string>) {
@@ -321,12 +331,13 @@ function readMapSources(root: string, file: string): string[] {
 function findClosureViolations(
   root: string,
   report: ReturnType<typeof measureServerClosure>,
+  preloadedMapSources?: ReadonlyMap<string, readonly string[]>,
 ): string[] {
-  const sourcesByFile = new Map<string, string[]>();
+  const sourcesByFile = new Map<string, readonly string[]>();
   const getSources = (file: string) => {
     let sources = sourcesByFile.get(file);
     if (!sources) {
-      sources = readMapSources(root, file);
+      sources = preloadedMapSources?.get(file) ?? readMapSources(root, file);
       sourcesByFile.set(file, sources);
     }
     return sources;
@@ -346,10 +357,10 @@ function findClosureViolations(
   return violations;
 }
 
-/** Logs closure sizes; throws on leaked test code, unwanted instrumentation, or banned modules. */
-export function checkServerClosure(cwd: string, previewBuild: boolean) {
-  const serverRoot = getWorkerBundleDir(cwd);
-  const chunks = readChunks(serverRoot);
+function verifyServerChunks(
+  chunks: ReadonlyMap<string, string>,
+  previewBuild: boolean,
+): ReturnType<typeof measureServerClosure> {
   // Local fixture routes belong to preview builds, whose provenance is separate.
   const faker = previewBuild ? [] : findBundledFaker(chunks);
   if (faker.length > 0)
@@ -369,7 +380,19 @@ export function checkServerClosure(cwd: string, previewBuild: boolean) {
     throw new Error(
       "Browser dispatch chunk was not reached from the Worker entry. Update BROWSER_DISPATCH_CHUNK to match the emitted adapter before measuring its closure.",
     );
-  const violations = findClosureViolations(serverRoot, report);
+  return report;
+}
+
+function finalizeClosureReport(
+  serverRoot: string,
+  report: ReturnType<typeof measureServerClosure>,
+  preloadedMapSources?: ReadonlyMap<string, readonly string[]>,
+): void {
+  const violations = findClosureViolations(
+    serverRoot,
+    report,
+    preloadedMapSources,
+  );
   if (violations.length > 0)
     throw new Error(
       `Banned modules reached Worker closures:\n  ${violations.join("\n  ")}`,
@@ -383,11 +406,40 @@ export function checkServerClosure(cwd: string, previewBuild: boolean) {
   );
 }
 
+/**
+ * Logs closure sizes; throws on leaked test code, unwanted instrumentation, or
+ * banned modules. When `mapSourcesPromise` is provided (from `build-cf.ts`),
+ * `.js` chunk reading and closure tracing overlap with `rewriteMapSources` and
+ * closure bans reuse the in-memory rewritten sources without re-reading `.map`
+ * files from disk.
+ */
+export async function checkServerClosure(
+  cwd: string,
+  previewBuild: boolean,
+  options: {
+    readonly mapSourcesPromise?: Promise<
+      ReadonlyMap<string, readonly string[]>
+    >;
+  } = {},
+): Promise<void> {
+  // Attach a rejection handler up front so if `mapSourcesPromise` rejects
+  // while `readChunksAsync` / `verifyServerChunks` is still running (or if
+  // those throw before we `await` it), Node never emits `unhandledRejection`.
+  options.mapSourcesPromise?.catch(() => {});
+  const serverRoot = getWorkerBundleDir(cwd);
+  const chunks = await readChunksAsync(serverRoot);
+  const report = verifyServerChunks(chunks, previewBuild);
+  const preloadedMapSources = options.mapSourcesPromise
+    ? await options.mapSourcesPromise
+    : undefined;
+  finalizeClosureReport(serverRoot, report, preloadedMapSources);
+}
+
 const invokedPath = process.argv[1]
   ? pathToFileURL(path.resolve(process.argv[1])).href
   : undefined;
 if (invokedPath === import.meta.url)
-  checkServerClosure(
+  await checkServerClosure(
     process.cwd(),
     process.env.CUBBY_DEV_PREVIEW_BUILD === "true",
   );

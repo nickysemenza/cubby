@@ -37,6 +37,7 @@ type BundleLink = {
   href: string;
   text?: string;
   product?: true;
+  photo?: true;
   textOffset?: number;
 };
 
@@ -217,6 +218,7 @@ export type PageBundle = {
 
 export function compactPageBundle(limits: {
   diagnostics?: boolean;
+  imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
   sharedHistory?: string;
@@ -339,8 +341,9 @@ export function compactPageBundle(limits: {
       return null;
     }
   };
-  const PRIVATE =
-    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[aria-hidden=true],[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  const PRIVATE_CONTENT =
+    "script,style,noscript,template,input,textarea,select,option,button,iframe,object,embed,svg,canvas,[contenteditable]:not([contenteditable=false]),[hidden],[type=password],[autocomplete*=cc-],[data-private],[data-sensitive]";
+  const PRIVATE = PRIVATE_CONTENT + ",[aria-hidden=true]";
   /**
    * Persistent shopping-cart sidebars/flyouts and drawers that sit alongside
    * an order page (for example, a grocery mini-cart sidebar). Deliberately
@@ -632,6 +635,26 @@ export function compactPageBundle(limits: {
   const readableElement = (element: Element, allowCollapsed = false) =>
     allowCollapsed ? !element.closest(PRIVATE) : visible(element);
 
+  const rendered = (element: Element) =>
+    typeof element.checkVisibility === "function" &&
+    element.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
+
+  // Stores may remove a redundant thumbnail link from the accessibility
+  // tree. Only the rendered image is evidence, never the link or its text.
+  const readableImage = (image: HTMLImageElement, allowCollapsed = false) => {
+    if (readableElement(image, allowCollapsed)) return true;
+    const hidden = image.closest("[aria-hidden=true]");
+    return (
+      !!hidden?.matches('a[tabindex="-1"]') &&
+      !hidden.parentElement?.closest("[aria-hidden=true]") &&
+      !image.closest(PRIVATE_CONTENT) &&
+      rendered(image)
+    );
+  };
+
   const hasVisibleAncestor = (element: Element) => {
     let ancestor = element.parentElement;
     for (let depth = 0; ancestor && depth < 12; depth++) {
@@ -734,12 +757,7 @@ export function compactPageBundle(limits: {
   };
 
   const navigationVisible = (el: Element) =>
-    !el.closest(PRIVATE + ",[inert]") &&
-    typeof el.checkVisibility === "function" &&
-    el.checkVisibility({
-      opacityProperty: true,
-      visibilityProperty: true,
-    });
+    !el.closest(PRIVATE + ",[inert]") && rendered(el);
   const focusedHeading = () => {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
@@ -900,7 +918,8 @@ export function compactPageBundle(limits: {
           const image = imageSrc
             ? [...row.querySelectorAll("img")].find(
                 (img) =>
-                  visible(img) && (img.currentSrc || img.src) === imageSrc,
+                  readableImage(img) &&
+                  (img.currentSrc || img.src) === imageSrc,
               )
             : undefined;
           tableAssets.push({
@@ -1161,6 +1180,44 @@ export function compactPageBundle(limits: {
     }
     return clean(parts.join(" "));
   };
+  const linkedPhotoDestinations = () => {
+    // A thumbnail can share its destination with a visible title. Reserve
+    // room for that title only if it passes normal navigation checks.
+    const photoHrefs = new Set<string>();
+    const labels = new WeakMap<HTMLAnchorElement, string>();
+    for (const image of document.images) {
+      if (photoHrefs.size >= 40) break;
+      const anchor = image.closest<HTMLAnchorElement>("a[href]");
+      if (
+        !anchor ||
+        !image.alt.trim() ||
+        anchor.closest(AD_OR_CHROME_IMAGE) ||
+        !readableImage(image)
+      )
+        continue;
+      // A visible title can still lead to the product when its thumbnail
+      // fails. Use the reserved slot for link priority only, never as pixels.
+      if (image.naturalWidth < 100 || image.naturalHeight < 100) {
+        if (!rendered(image)) continue;
+        const hasSlot = [image, anchor].some((element) => {
+          const { width, height } = element.getBoundingClientRect();
+          return width >= 32 && height >= 32;
+        });
+        if (!hasSlot) continue;
+      }
+      photoHrefs.add(anchor.href);
+      if (
+        limits.imageLimit &&
+        navigationVisible(image) &&
+        (image.naturalWidth <= 2 ||
+          Math.min(image.width, image.height) >= 100) &&
+        !LINK_ACTION.test(image.alt) &&
+        anchor.querySelectorAll("img").length === 1
+      )
+        labels.set(anchor, sliceSafe(clean(image.alt), 300));
+    }
+    return { photoHrefs, labels };
+  };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -1170,6 +1227,31 @@ export function compactPageBundle(limits: {
     const pages = new Map<string, BundleLink>();
     const details = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
+    const { photoHrefs, labels } = linkedPhotoDestinations();
+    const photos = new Map<string, BundleLink>();
+    const rememberPhotoLink = (
+      anchor: HTMLAnchorElement,
+      link: BundleLink,
+      parsed: URL,
+    ) => {
+      const { text, href } = link;
+      if (
+        photoHrefs.has(anchor.href) &&
+        parsed.origin === location.origin &&
+        !pairedDetails.has(href) &&
+        !anchor.closest(AD_OR_CHROME_IMAGE)
+      ) {
+        // An image-only link uses its own accessible name after navigation
+        // checks. Keep it out of the ordinary text and order link slots.
+        if (!text) {
+          const alt = labels.get(anchor);
+          if (!alt || photos.has(href)) return;
+          link.text = alt;
+        }
+        link.photo = true;
+        if (!photos.has(href) || text) photos.set(href, link);
+      }
+    };
     const here = safeUrl(location.href);
     const atCapacity = (
       anchor: HTMLAnchorElement,
@@ -1177,6 +1259,7 @@ export function compactPageBundle(limits: {
       next: boolean,
     ) =>
       links.size >= 50 &&
+      !photoHrefs.has(anchor.href) &&
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
       !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
@@ -1295,6 +1378,7 @@ export function compactPageBundle(limits: {
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
+      rememberPhotoLink(anchor, link, parsed);
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
@@ -1337,8 +1421,8 @@ export function compactPageBundle(limits: {
           if (menuLinks.length === 10) break;
         }
       }
-      // The command sends only the first 40 links. Keep a path out of
-      // each landmark and a page continuation before the order rows.
+      // Keep one path out of each landmark and a page continuation before
+      // the order rows.
       // Additional menu entries and page numbers can follow those rows.
       const pagination = [...pages.values()];
       const navigationLinks = [...menuLinks, ...pagination];
@@ -1348,7 +1432,7 @@ export function compactPageBundle(limits: {
         ) ?? pagination[0];
       const priority = new Set(menuLinks.slice(0, menus.size));
       if (continuation) priority.add(continuation);
-      return [
+      const ranked = [
         ...(details.size
           ? [
               ...priority,
@@ -1358,6 +1442,10 @@ export function compactPageBundle(limits: {
           : navigationLinks),
         ...links.values(),
       ].slice(0, 50);
+      const selected = new Set(ranked.map((link) => link.href));
+      for (const [href, link] of photos)
+        if (!selected.has(href)) ranked.push(link);
+      return ranked;
     };
     const ranked = rankNavigation();
     for (const link of ranked) {
@@ -1447,7 +1535,7 @@ export function compactPageBundle(limits: {
         return;
       }
       const prior = images.get(url);
-      if (!prior && images.size >= 8) return;
+      if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;
@@ -1515,10 +1603,14 @@ export function compactPageBundle(limits: {
 
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
+      const anchor = image.closest<HTMLAnchorElement>("a[href]");
+      // Investigation also needs labeled thumbnails from linked listings.
+      // Keep the larger minimum for ordinary product cover candidates.
+      const minimum =
+        limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
       if (
-        !visible(image) ||
-        image.naturalWidth < 200 ||
-        image.naturalHeight < 200
+        !readableImage(image) ||
+        Math.min(image.naturalWidth, image.naturalHeight) < minimum
       )
         continue;
       if (
@@ -1544,7 +1636,6 @@ export function compactPageBundle(limits: {
         if (renRatio > 4.5) continue;
       }
 
-      const anchor = image.closest<HTMLAnchorElement>("a[href]");
       let linkPenalty = 1.0;
       if (anchor) {
         const rawHref = (anchor.getAttribute("href") ?? "").trim();
@@ -2065,7 +2156,8 @@ export function compactPageBundle(limits: {
   ): string | undefined => {
     const image = [...row.querySelectorAll("img")].find(
       (candidate) =>
-        readableElement(candidate, allowCollapsed) &&
+        readableImage(candidate, allowCollapsed) &&
+        Boolean(candidate.currentSrc || candidate.src) &&
         !(candidate.naturalWidth > 0 && candidate.naturalWidth < 16) &&
         !(candidate.naturalHeight > 0 && candidate.naturalHeight < 16),
     );
@@ -2771,8 +2863,8 @@ export function compactPageBundle(limits: {
           blockLinkIds.push(id);
       }
       for (const img of element.querySelectorAll("img")) {
-        if (img.closest(PRIVATE) || img.closest(CART_SIDEBAR)) continue;
-        if (!isCollapsed && !visible(img)) continue;
+        if (img.closest(CART_SIDEBAR) || !readableImage(img, isCollapsed))
+          continue;
         const id = registerImage(img, groupId);
         if (id && !blockImageIds.includes(id) && blockImageIds.length < 8)
           blockImageIds.push(id);
@@ -2987,7 +3079,7 @@ export function compactPageBundle(limits: {
 
   type OrderCard = {
     orderId: string;
-    links: { href: string; strong: boolean }[];
+    links: { href: string; strong: boolean; imageOnly?: boolean }[];
   };
   const pairOrderCards = (
     byRow: Map<Element, OrderCard>,
@@ -3025,6 +3117,10 @@ export function compactPageBundle(limits: {
         if (explicit || value.toUpperCase() !== key) conflicts.add(key);
         explicit = true;
       }
+      // A lone thumbnail may lead to a listing. Preserve its destination
+      // without claiming it is the detail page for the surrounding order.
+      if (chosen[0]!.imageOnly && !chosen[0]!.strong && !explicit)
+        conflicts.add(key);
       const previous = pairs.get(key);
       if (previous && previous.detailUrl !== detailUrl) conflicts.add(key);
       if (!previous) pairs.set(key, { orderId, detailUrl });
@@ -3237,6 +3333,7 @@ export function compactPageBundle(limits: {
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
             href: url.href,
+            imageOnly: !label && !!anchor.querySelector("img"),
             strong:
               label.toUpperCase().includes(orderId.toUpperCase()) ||
               /\b(?:view|details?|order|receipt)\b/iu.test(label) ||

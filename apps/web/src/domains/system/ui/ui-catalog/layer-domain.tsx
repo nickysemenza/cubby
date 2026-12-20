@@ -2,7 +2,7 @@ import type { DecisionStep } from "@cubby/schemas/decision-step";
 import { useId, useState } from "react";
 
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { SparkBars } from "~/ui/data-ink/spark-echarts";
 import {
   AttributeIcon,
   registerAttributeIcons,

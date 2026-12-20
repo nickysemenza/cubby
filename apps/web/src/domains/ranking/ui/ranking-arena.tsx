@@ -300,11 +300,17 @@ export function RankingArena({
             aria-label="Judge this matchup"
             className="grid grid-cols-2 gap-2 sm:grid-cols-5"
           >
-            <Button size="lg" disabled={!canJudge} onClick={() => judge("a")}>
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={!canJudge}
+              onClick={() => judge("a")}
+            >
               Pick A <Kbd className="max-md:hidden">1</Kbd>
             </Button>
             <Button
               size="lg"
+              variant="outline"
               disabled={!canJudge}
               onClick={() => judge("b")}
               className="sm:order-3"

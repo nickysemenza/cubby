@@ -21,5 +21,5 @@ export type PreparationSaveRequest = SaveMealRecipePreparationInput;
 
 export function mealLabel(meal: PreparationTargetOption): string {
   const day = formatCalendarDay(meal.date, "monthDay");
-  return meal.name ? `${meal.name} · ${day}` : day;
+  return `${meal.displayName} · ${day}`;
 }

@@ -65,7 +65,7 @@ export function PageHeader({
     </div>
   );
   const heading = title != null && (
-    <Heading className="min-w-0 heading-page break-words">{title}</Heading>
+    <Heading className="min-w-0 heading-page wrap-anywhere">{title}</Heading>
   );
   if (layout === "inline") {
     return (
@@ -76,7 +76,7 @@ export function PageHeader({
         className={cn("min-w-0", className)}
       >
         {breadcrumb != null && (
-          <div className="mb-1 text-xs/4.5 text-muted-foreground">
+          <div className="mb-1 min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
             {breadcrumb}
           </div>
         )}
@@ -97,7 +97,9 @@ export function PageHeader({
               {tools}
             </div>
           )}
-          {actionGroup && <div className="ml-auto">{actionGroup}</div>}
+          {actionGroup && (
+            <div className="ml-auto max-w-full min-w-0">{actionGroup}</div>
+          )}
         </div>
         {below}
       </header>
@@ -112,7 +114,9 @@ export function PageHeader({
     >
       <div className="min-w-0">
         {breadcrumb != null && (
-          <div className="text-xs/4 text-muted-foreground">{breadcrumb}</div>
+          <div className="min-w-0 text-xs/4 wrap-anywhere text-muted-foreground">
+            {breadcrumb}
+          </div>
         )}
         {/* Identity has a minimum basis so actions wrap before the title. */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -124,12 +128,16 @@ export function PageHeader({
             </div>
           </div>
           {actionGroup && (
-            <div className="max-sm:basis-full">{actionGroup}</div>
+            <div className="max-w-full min-w-0 max-sm:basis-full">
+              {actionGroup}
+            </div>
           )}
         </div>
         {factLine && <div className="mt-0.5">{factLine}</div>}
         {description != null && (
-          <p className="text-sm/4.5 text-muted-foreground">{description}</p>
+          <p className="min-w-0 text-sm/4.5 wrap-anywhere text-muted-foreground">
+            {description}
+          </p>
         )}
       </div>
       {below}
@@ -149,7 +157,9 @@ function FactLine({ facts }: { facts: readonly ReactNode[] }) {
               {" · "}
             </span>
           )}
-          <span className="inline-flex min-w-0 items-center gap-1">{fact}</span>
+          <span className="inline-flex max-w-full min-w-0 items-center gap-1 wrap-anywhere [&_.money]:whitespace-nowrap">
+            {fact}
+          </span>
         </Fragment>
       ))}
     </p>

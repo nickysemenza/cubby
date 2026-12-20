@@ -29,6 +29,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import { outer } from "~/server/db/helpers/related";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import {
   readMutationById,
@@ -48,8 +49,15 @@ import { retireDeletedLegacyOwners } from "./source-transaction-record-lifecycle
 type ReaderDb = Database | DrizzleTransaction;
 type SourceRow = Pick<
   typeof sourceTransactionRecord.$inferSelect,
-  "id" | "merchant" | "rawDescription" | "accountDescriptor"
+  "id" | "merchant"
 >;
+
+const sourceTransactionRecordTitleSql = sql<string>`COALESCE(
+  NULLIF(${outer(sourceTransactionRecord.rawDescription)}, ''),
+  NULLIF(${outer(sourceTransactionRecord.merchant)}, ''),
+  NULLIF(${outer(sourceTransactionRecord.accountDescriptor)}, ''),
+  'Source transaction record'
+)`;
 
 const initialFingerprint = sql`(SELECT i.fingerprint FROM "TransactionImport" i WHERE i.id = "SourceTransactionRecord"."batchId")`;
 
@@ -146,16 +154,6 @@ const sourceRead = {
       };
     });
     return [
-      bind(
-        rawSourceTransactionRecordOut.pick({ displayName: true }),
-        (row) => ({
-          displayName:
-            row.rawDescription ||
-            row.merchant ||
-            row.accountDescriptor ||
-            "Source transaction record",
-        }),
-      ),
       state.fields(
         rawSourceTransactionRecordOut.pick({
           matchState: true,
@@ -254,13 +252,17 @@ export const sourceTransactionRecordScaffold = listScaffold<
     ...sourceRead,
     // Write receipts select these; the custom `load` selects the same
     // shortcodes over its lateral facts.
-    columns: reconciliationShortcodes(sourceObservationField),
+    columns: {
+      ...reconciliationShortcodes(sourceObservationField),
+      displayName: sourceTransactionRecordTitleSql,
+    },
     // Bind facts to one selected record; flattening can scan the whole population.
     // Raw timestamps and minor-unit money keep the plain reader's decoders.
     load: async (db, where) =>
       unwrapDb(db)
         .select({
           ...getTableColumns(sourceTransactionRecord),
+          displayName: sourceTransactionRecordTitleSql,
           amount: sql<string>`${sourceTransactionRecord.amount}::text`.mapWith(
             (value) => minorToMoney(BigInt(value)),
           ),
@@ -292,7 +294,6 @@ export const sourceTransactionRecordScaffold = listScaffold<
           sql`true`,
         )
         .where(where),
-    title: sql`${sourceTransactionRecord.rawDescription}`,
     search: sourceTransactionRecordSearch,
   },
 });

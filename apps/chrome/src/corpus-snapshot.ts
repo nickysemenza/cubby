@@ -131,7 +131,13 @@ export function readCorpusHtml(
     return url.origin + url.pathname;
   }
   function writeImage(image: HTMLImageElement): boolean {
-    const src = safeImageSrc(image);
+    // Keep the row label, but never use a decoded spacer as a product photo.
+    const spacer =
+      image.naturalWidth > 0 &&
+      image.naturalWidth <= 2 &&
+      image.naturalHeight > 0 &&
+      image.naturalHeight <= 2;
+    const src = spacer ? null : safeImageSrc(image);
     let attrs = ` alt="${escape(safeLabel(image.getAttribute("alt")))}"`;
     if (src) attrs += ` src="${escape(src)}"`;
     for (const [name, natural] of [
@@ -229,9 +235,10 @@ export function readCorpusHtml(
       );
     });
   }
-  function write(node: Node, depth: number): boolean {
+  function write(node: Node, depth: number, imagesOnly = false): boolean {
     if (depth > 128) return false;
     if (node.nodeType === Node.TEXT_NODE) {
+      if (imagesOnly) return true;
       const value = node.nodeValue ?? "";
       if (value.length > byteBudget - bytes) return false;
       return append(escape(scrubText(value)));
@@ -242,9 +249,16 @@ export function readCorpusHtml(
       omit.has(tag) ||
       node.hidden ||
       node.hasAttribute("contenteditable") ||
-      node.getAttribute("aria-hidden") === "true"
+      node.hasAttribute("data-private") ||
+      node.hasAttribute("data-sensitive")
     )
       return true;
+    // A redundant thumbnail link may be visible but skipped by screen readers.
+    // Preserve its rendered images without copying the link or hidden prose.
+    if (node.getAttribute("aria-hidden") === "true") {
+      if (tag !== "a" || node.getAttribute("tabindex") !== "-1") return true;
+      imagesOnly = true;
+    }
     const style = getComputedStyle(node);
     if (
       style.display === "none" ||
@@ -254,10 +268,14 @@ export function readCorpusHtml(
     )
       return true;
 
-    if (node instanceof HTMLImageElement) return writeImage(node);
-    if (node instanceof HTMLSelectElement) return writeVariant(node);
+    if (node instanceof HTMLImageElement) {
+      if (imagesOnly && !node.getClientRects().length) return true;
+      return writeImage(node);
+    }
+    if (node instanceof HTMLSelectElement)
+      return imagesOnly || writeVariant(node);
 
-    const keep = markup.has(tag);
+    const keep = !imagesOnly && markup.has(tag);
     if (keep) {
       let attrs = "";
       if (tag === "a") {
@@ -286,7 +304,7 @@ export function readCorpusHtml(
       if (!append(`<${tag}${attrs}>`)) return false;
     }
     for (const child of node.childNodes) {
-      if (!write(child, depth + 1)) return false;
+      if (!write(child, depth + 1, imagesOnly)) return false;
     }
     return (
       !keep ||

@@ -35,6 +35,7 @@ import {
   cropName,
   guideScheduleRows,
   plantingScheduleRows,
+  shortGuideSourceName,
   yearWindow,
 } from "./garden-schedule";
 import { usePlantingScheduleLabel } from "./planting-schedule-label";
@@ -299,7 +300,24 @@ function TimingView({
 }) {
   const rows = useMemo(() => guideScheduleRows(year, crop), [year, crop]);
   const window = useMemo(() => yearWindow(year), [year]);
-  const scheduleLabel = usePlantingScheduleLabel(rows, EMPTY_PLANTINGS);
+  const baseScheduleLabel = usePlantingScheduleLabel(rows, EMPTY_PLANTINGS);
+  const scheduleLabel = (row: ScheduleRow) => {
+    const source = sourceFromRow(row);
+    if (source) {
+      return (
+        <a
+          href={source.url}
+          target="_blank"
+          rel="noreferrer"
+          title={source.name}
+          className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
+        >
+          {shortGuideSourceName(source.id, source.name)}
+        </a>
+      );
+    }
+    return baseScheduleLabel(row);
+  };
   const stats = useMemo(
     () => [
       {
@@ -416,7 +434,24 @@ function PlanView({
     ];
   }, [crop, location, plantings.records, plants.records, year]);
   const window = useMemo(() => yearWindow(year), [year]);
-  const scheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
+  const baseScheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
+  const scheduleLabel = (row: ScheduleRow) => {
+    const source = sourceFromRow(row);
+    if (source) {
+      return (
+        <a
+          href={source.url}
+          target="_blank"
+          rel="noreferrer"
+          title={source.name}
+          className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
+        >
+          {shortGuideSourceName(source.id, source.name)}
+        </a>
+      );
+    }
+    return baseScheduleLabel(row);
+  };
   const error = plantings.error ?? plants.error;
   const loading = plantings.isLoading || plants.isLoading;
   const stats = useMemo(() => {

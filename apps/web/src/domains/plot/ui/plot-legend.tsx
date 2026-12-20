@@ -8,15 +8,11 @@ import {
   LineSwatch,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
-import { Badge } from "~/ui/primitives/badge";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
+import { Badge } from "~/ui/primitives/badge";
 
 import { formatPlotValue } from "./plot-format";
 import {
@@ -249,6 +245,15 @@ export function PlotLegend({
           </span>
         ) : null}
 
+        {layout === "overlay" && compareMode !== "none" ? (
+          <span className="inline-flex items-center gap-1.5">
+            <LineSwatch color="var(--muted-foreground)" dashed />
+            <span>
+              {compareMode === "prior_year" ? "Prior year" : "Prior period"}
+            </span>
+          </span>
+        ) : null}
+
         {layout === "overlay" && trendline !== "none" ? (
           <span className="inline-flex items-center gap-1.5">
             <LineSwatch
@@ -318,49 +323,62 @@ export function PlotPivotTable({
   series: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
 }) {
+  const columns: StaticTableColumn<{
+    bucket: PlotQueryOutput["buckets"][number];
+    bi: number;
+  }>[] = [
+    {
+      id: "bucket",
+      header: "Bucket",
+      rowHeader: true,
+      cellClassName: "font-mono text-xs whitespace-nowrap",
+      cell: ({ bucket }) => (
+        <>
+          {bucket.label}
+          {bucket.isPartial ? " *" : ""}
+        </>
+      ),
+    },
+    ...series.map(
+      (
+        s,
+      ): StaticTableColumn<{
+        bucket: PlotQueryOutput["buckets"][number];
+        bi: number;
+      }> => {
+        const style = styles.get(s.id);
+        return {
+          id: s.id,
+          header: (
+            <span className="inline-flex items-center gap-1.5">
+              <ChartSwatch
+                color={style?.color ?? "var(--muted-foreground)"}
+                pattern={style?.pattern ?? undefined}
+              />
+              <span>{s.label}</span>
+            </span>
+          ),
+          align: "right",
+          numeric: true,
+          cellClassName: "text-xs",
+          cell: ({ bi }) => formatPlotValue(s.values[bi], s.unit),
+        };
+      },
+    ),
+  ];
+
+  const rows = data.buckets.map((bucket, bi) => ({ bucket, bi }));
+
   return (
-    <div className="max-h-[420px] overflow-auto rounded-well border border-hairline">
-      <Table>
-        <TableHeader className="sticky top-0 z-10 bg-card">
-          <TableRow>
-            <TableHead className="sticky top-0 left-0 z-20 bg-card">
-              Bucket
-            </TableHead>
-            {series.map((s) => {
-              const style = styles.get(s.id);
-              return (
-                <TableHead key={s.id} className="bg-card text-right">
-                  <span className="inline-flex items-center gap-1.5">
-                    <ChartSwatch
-                      color={style?.color ?? "var(--muted-foreground)"}
-                      pattern={style?.pattern ?? undefined}
-                    />
-                    <span>{s.label}</span>
-                  </span>
-                </TableHead>
-              );
-            })}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {data.buckets.map((bucket, bi) => (
-            <TableRow key={bucket.key}>
-              <TableCell className="sticky left-0 bg-card font-mono text-xs whitespace-nowrap">
-                {bucket.label}
-                {bucket.isPartial ? " *" : ""}
-              </TableCell>
-              {series.map((s) => (
-                <TableCell
-                  key={s.id}
-                  className="text-right font-mono text-xs tabular-nums"
-                >
-                  {formatPlotValue(s.values[bi], s.unit)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="rounded-well border border-hairline">
+      <StaticTable
+        rows={rows}
+        columns={columns}
+        rowKey={({ bucket }) => bucket.key}
+        stickyFirstColumn
+        maxHeightClassName="max-h-[420px]"
+        headClassName="bg-card"
+      />
     </div>
   );
 }

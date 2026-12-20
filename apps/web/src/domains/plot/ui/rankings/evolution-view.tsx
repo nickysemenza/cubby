@@ -9,18 +9,14 @@ import {
 import { MovementPill } from "~/domains/ranking/ui/ranking-table-parts";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatPercent } from "~/lib/number-format";
+import { formatCount, formatDecimal, formatPercent } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -180,82 +176,92 @@ export function RankingEvolutionView({
                   : "Latest session versus prior session"}
               </span>
             </Row>
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Item</TableHead>
-                    <TableHead className="text-right">From</TableHead>
-                    <TableHead className="text-right">To</TableHead>
-                    <TableHead className="text-right">Move</TableHead>
-                    <TableHead className="text-right">Δ Strength</TableHead>
-                    <TableHead className="text-right">
-                      Judgements added
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {evolution.movers.map((mover) => {
-                    const isHighlighted = highlightedId === mover.target.id;
-                    return (
-                      <TableRow
-                        key={mover.target.id}
-                        className={isHighlighted ? "bg-well/60" : undefined}
-                      >
-                        <TableCell>
-                          <div className="flex min-w-0 items-start gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`Highlight ${mover.target.label}`}
-                              aria-pressed={isHighlighted}
-                              onClick={() => toggleHighlight(mover.target.id)}
-                              className="mt-0.5 shrink-0 rounded-chip px-1 font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                              title={`Highlight ${mover.target.label}`}
-                            >
-                              #{mover.toRank}
-                            </button>
-                            <div className="flex min-w-0 flex-col">
-                              {mover.target.entityRef ? (
-                                <EntityRefLink
-                                  entity={mover.target.entityKind}
-                                  id={mover.target.entityRef}
-                                  name={mover.target.label}
-                                />
-                              ) : (
-                                <span className="font-medium text-foreground">
-                                  {mover.target.label}
-                                </span>
-                              )}
-                              {mover.target.subtitle ? (
-                                <span className="truncate text-2xs text-muted-foreground">
-                                  {mover.target.subtitle}
-                                </span>
-                              ) : null}
-                            </div>
+            <StaticTable
+              rows={evolution.movers}
+              rowKey={(mover) => mover.target.id}
+              rowClassName={(mover) =>
+                highlightedId === mover.target.id ? "bg-well/60" : undefined
+              }
+              columns={
+                [
+                  {
+                    id: "item",
+                    header: "Item",
+                    cell: (mover) => {
+                      const isHighlighted = highlightedId === mover.target.id;
+                      return (
+                        <div className="flex min-w-0 items-start gap-1.5">
+                          <button
+                            type="button"
+                            aria-label={`Highlight ${mover.target.label}`}
+                            aria-pressed={isHighlighted}
+                            onClick={() => toggleHighlight(mover.target.id)}
+                            className="mt-0.5 shrink-0 rounded-chip px-1 font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            title={`Highlight ${mover.target.label}`}
+                          >
+                            #{mover.toRank}
+                          </button>
+                          <div className="flex min-w-0 flex-col">
+                            {mover.target.entityRef ? (
+                              <EntityRefLink
+                                entity={mover.target.entityKind}
+                                id={mover.target.entityRef}
+                                name={mover.target.label}
+                              />
+                            ) : (
+                              <span className="font-medium text-foreground">
+                                {mover.target.label}
+                              </span>
+                            )}
+                            {mover.target.subtitle ? (
+                              <span className="truncate text-2xs text-muted-foreground">
+                                {mover.target.subtitle}
+                              </span>
+                            ) : null}
                           </div>
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          #{mover.fromRank}
-                        </TableCell>
-                        <TableCell className="text-right font-mono font-medium tabular-nums">
-                          #{mover.toRank}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <MovementPill movement={mover.movement} />
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {mover.thetaDelta >= 0 ? "+" : "−"}
-                          {Math.abs(mover.thetaDelta).toFixed(2)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          +{formatCount(mover.comparisonsAdded)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    id: "from",
+                    header: "From",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (mover) => `#${mover.fromRank}`,
+                  },
+                  {
+                    id: "to",
+                    header: "To",
+                    numeric: true,
+                    cellClassName: "font-medium",
+                    cell: (mover) => `#${mover.toRank}`,
+                  },
+                  {
+                    id: "move",
+                    header: "Move",
+                    align: "right",
+                    cell: (mover) => <MovementPill movement={mover.movement} />,
+                  },
+                  {
+                    id: "delta",
+                    header: "Δ Strength",
+                    numeric: true,
+                    cell: (mover) =>
+                      `${mover.thetaDelta >= 0 ? "+" : "−"}${formatDecimal(Math.abs(mover.thetaDelta), 2)}`,
+                  },
+                  {
+                    id: "added",
+                    header: "Judgements added",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (mover) => `+${formatCount(mover.comparisonsAdded)}`,
+                  },
+                ] satisfies StaticTableColumn<
+                  (typeof evolution.movers)[number]
+                >[]
+              }
+            />
           </Stack>
         </Panel>
       ) : null}
@@ -271,36 +277,27 @@ export function RankingEvolutionView({
                 Select a session to inspect newly entered items and rechecks
               </span>
             </Row>
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Session</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead className="text-right">Active</TableHead>
-                    <TableHead className="text-right">Draws</TableHead>
-                    <TableHead className="text-right">Skips</TableHead>
-                    <TableHead className="text-right">Voids</TableHead>
-                    <TableHead className="text-right">Eligible pool</TableHead>
-                    <TableHead className="text-right">Cumulative</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {evolution.sessions.map((session) => {
-                    const isSelected = selectedSessionId === session.id;
-                    return (
-                      <TableRow
-                        key={session.id}
-                        className={
-                          isSelected || highlightedRowKeys?.has(session.id)
-                            ? "bg-well/60"
-                            : !session.inWindow
-                              ? "opacity-65"
-                              : undefined
-                        }
-                        aria-selected={highlightedRowKeys?.has(session.id)}
-                      >
-                        <TableCell className="font-mono text-xs">
+            <StaticTable
+              rows={evolution.sessions}
+              rowKey={(session) => session.id}
+              rowClassName={(session) =>
+                selectedSessionId === session.id ||
+                highlightedRowKeys?.has(session.id)
+                  ? "bg-well/60"
+                  : !session.inWindow
+                    ? "opacity-65"
+                    : undefined
+              }
+              columns={
+                [
+                  {
+                    id: "session",
+                    header: "Session",
+                    cellClassName: "font-mono text-xs",
+                    cell: (session) => {
+                      const isSelected = selectedSessionId === session.id;
+                      return (
+                        <>
                           <button
                             type="button"
                             aria-expanded={isSelected}
@@ -318,39 +315,71 @@ export function RankingEvolutionView({
                               (prior)
                             </span>
                           )}
-                        </TableCell>
-                        <TableCell>
-                          {formatCalendarDay(session.date, "dateShort")}
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {formatCount(session.activeComparisons)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          {formatCount(session.draws)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          {formatCount(session.skips)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          {formatCount(session.voids)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">
-                          {formatCount(session.eligiblePoolSize)}
-                          {session.poolDelta > 0 ? (
-                            <span className="ml-1 text-2xs text-positive">
-                              +{formatCount(session.poolDelta)}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                          {formatCount(session.cumulativeComparisons)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+                        </>
+                      );
+                    },
+                  },
+                  {
+                    id: "date",
+                    header: "Date",
+                    cell: (session) =>
+                      formatCalendarDay(session.date, "dateShort"),
+                  },
+                  {
+                    id: "active",
+                    header: "Active",
+                    numeric: true,
+                    cell: (session) => formatCount(session.activeComparisons),
+                  },
+                  {
+                    id: "draws",
+                    header: "Draws",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (session) => formatCount(session.draws),
+                  },
+                  {
+                    id: "skips",
+                    header: "Skips",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (session) => formatCount(session.skips),
+                  },
+                  {
+                    id: "voids",
+                    header: "Voids",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (session) => formatCount(session.voids),
+                  },
+                  {
+                    id: "pool",
+                    header: "Eligible pool",
+                    numeric: true,
+                    cell: (session) => (
+                      <>
+                        {formatCount(session.eligiblePoolSize)}
+                        {session.poolDelta > 0 ? (
+                          <span className="ml-1 text-2xs text-positive">
+                            +{formatCount(session.poolDelta)}
+                          </span>
+                        ) : null}
+                      </>
+                    ),
+                  },
+                  {
+                    id: "cumulative",
+                    header: "Cumulative",
+                    numeric: true,
+                    cellClassName: "text-muted-foreground",
+                    cell: (session) =>
+                      formatCount(session.cumulativeComparisons),
+                  },
+                ] satisfies StaticTableColumn<
+                  (typeof evolution.sessions)[number]
+                >[]
+              }
+            />
             {selectedSession ? (
               <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
                 <Row
@@ -425,6 +454,11 @@ export function RankingEvolutionView({
       <HeadToHeadEvidenceMatrix
         items={evolution.matrix.items}
         cells={evolution.matrix.cells}
+        targets={evolution.tracks.map((track) => ({
+          id: track.target.id,
+          subtitle: track.target.subtitle,
+          date: track.target.date,
+        }))}
         highlightedId={highlightedId}
         onHighlight={setHighlightedId}
       />
@@ -435,74 +469,84 @@ export function RankingEvolutionView({
             <h3 className="text-sm font-medium text-foreground">
               Tracked standings
             </h3>
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Rank</TableHead>
-                    <TableHead>Item</TableHead>
-                    {isShows ? (
-                      <TableHead className="text-right">Stars</TableHead>
-                    ) : null}
-                    <TableHead className="text-right">Strength (θ)</TableHead>
-                    <TableHead className="text-right">W–L–D</TableHead>
-                    <TableHead className="text-right">Latest move</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {evolution.tracks.map((track) => {
-                    const isHighlighted = highlightedId === track.target.id;
-                    return (
-                      <TableRow
-                        key={track.target.id}
-                        className={isHighlighted ? "bg-well/60" : undefined}
-                      >
-                        <TableCell className="font-mono font-medium tabular-nums">
-                          <button
-                            type="button"
-                            aria-label={`Highlight #${track.currentRank} ${track.target.label}`}
-                            aria-pressed={isHighlighted}
-                            onClick={() => toggleHighlight(track.target.id)}
-                            className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            #{track.currentRank}
-                          </button>
-                        </TableCell>
-                        <TableCell>
-                          {track.target.entityRef ? (
-                            <EntityRefLink
-                              entity={track.target.entityKind}
-                              id={track.target.entityRef}
-                              name={track.target.label}
-                            />
-                          ) : (
-                            <span>{track.target.label}</span>
-                          )}
-                        </TableCell>
-                        {isShows ? (
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {track.displayStars != null
-                              ? formatStars(track.displayStars)
-                              : "—"}
-                          </TableCell>
-                        ) : null}
-                        <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                          {formatTheta(track.theta, track.se)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {formatRecord(track)}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <MovementPill
-                            movement={track.latestSessionMovement}
-                          />
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+            <StaticTable
+              rows={evolution.tracks}
+              rowKey={(track) => track.target.id}
+              rowClassName={(track) =>
+                highlightedId === track.target.id ? "bg-well/60" : undefined
+              }
+              columns={
+                [
+                  {
+                    id: "rank",
+                    header: "Rank",
+                    cellClassName: "font-mono font-medium tabular-nums",
+                    cell: (track) => {
+                      const isHighlighted = highlightedId === track.target.id;
+                      return (
+                        <button
+                          type="button"
+                          aria-label={`Highlight #${track.currentRank} ${track.target.label}`}
+                          aria-pressed={isHighlighted}
+                          onClick={() => toggleHighlight(track.target.id)}
+                          className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          #{track.currentRank}
+                        </button>
+                      );
+                    },
+                  },
+                  {
+                    id: "item",
+                    header: "Item",
+                    cell: (track) =>
+                      track.target.entityRef ? (
+                        <EntityRefLink
+                          entity={track.target.entityKind}
+                          id={track.target.entityRef}
+                          name={track.target.label}
+                        />
+                      ) : (
+                        <span>{track.target.label}</span>
+                      ),
+                  },
+                  {
+                    id: "stars",
+                    header: "Stars",
+                    numeric: true,
+                    hidden: !isShows,
+                    cell: (track) =>
+                      track.displayStars != null
+                        ? formatStars(track.displayStars)
+                        : "—",
+                  },
+                  {
+                    id: "theta",
+                    header: "Strength (θ)",
+                    numeric: true,
+                    cellClassName: "text-xs text-muted-foreground",
+                    cell: (track) => formatTheta(track.theta, track.se),
+                  },
+                  {
+                    id: "record",
+                    header: "W–L–D",
+                    numeric: true,
+                    cellClassName: "text-xs",
+                    cell: (track) => formatRecord(track),
+                  },
+                  {
+                    id: "move",
+                    header: "Latest move",
+                    align: "right",
+                    cell: (track) => (
+                      <MovementPill movement={track.latestSessionMovement} />
+                    ),
+                  },
+                ] satisfies StaticTableColumn<
+                  (typeof evolution.tracks)[number]
+                >[]
+              }
+            />
           </Stack>
         </Panel>
       ) : null}

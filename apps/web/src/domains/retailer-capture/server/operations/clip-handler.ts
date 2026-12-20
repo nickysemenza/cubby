@@ -19,6 +19,7 @@ import {
   canonicalOrderId,
   normalizeOrderKey,
 } from "~/domains/purchase-money/server/policy/order-identity";
+import { formatCurrency } from "~/lib/number-format";
 import type {
   BrowserClipBundle,
   BrowserExtractedOrder,
@@ -289,9 +290,11 @@ const lineRowsOf = (lines: readonly BrowserLineEvidence[] | undefined) =>
         line.variant,
         line.quantity !== undefined ? `qty ${line.quantity}` : null,
         line.amount !== undefined
-          ? `$${line.amount.toFixed(2)}`
+          ? // oxlint-disable-next-line cubby/no-raw-to-fixed -- LLM extraction evidence wire format
+            `$${line.amount.toFixed(2)}`
           : line.unitPrice !== undefined
-            ? `$${line.unitPrice.toFixed(2)} each`
+            ? // oxlint-disable-next-line cubby/no-raw-to-fixed -- LLM extraction evidence wire format
+              `$${line.unitPrice.toFixed(2)} each`
             : null,
         line.sku ? `sku ${line.sku}` : null,
       ]
@@ -482,7 +485,7 @@ type ClipBody = Omit<
 
 const orderPreview = (order: BrowserExtractedOrder | null) => ({
   summary: order
-    ? `${order.merchantName ?? "Order"}${order.orderId ? ` #${order.orderId}` : ""}${order.total !== null ? ` · $${order.total.toFixed(2)}` : ""}`
+    ? `${order.merchantName ?? "Order"}${order.orderId ? ` #${order.orderId}` : ""}${order.total !== null ? ` · ${formatCurrency(order.total, 2, { fixedCents: true })}` : ""}`
     : "No order could be read from this page.",
   lines:
     order?.lines.map((line) => ({
@@ -1710,7 +1713,9 @@ async function clipProduct(
     extracted?.brand,
     name,
     extracted?.variant,
-    extracted?.price != null ? `$${extracted.price.toFixed(2)}` : null,
+    extracted?.price != null
+      ? formatCurrency(extracted.price, 2, { fixedCents: true })
+      : null,
   ]
     .filter(Boolean)
     .join(" · ");

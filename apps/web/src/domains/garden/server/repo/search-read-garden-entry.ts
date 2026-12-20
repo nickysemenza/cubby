@@ -1,9 +1,9 @@
-import { gardenEntryKind } from "@cubby/schemas/garden-fields";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
+import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { plantingDisplayName } from "~/domains/plant/server/repo/windows";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -122,14 +122,13 @@ async function loadEmbeddingText(
 export const gardenEntrySearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT 'gardenEntry', ge."id"::text, ge."shortcode",
-        (CASE ge."kind" WHEN ${gardenEntryKind.enum.note} THEN 'Note' WHEN ${gardenEntryKind.enum.harvest} THEN 'Harvest' ELSE 'Move' END)
-          || ' · ' || to_char(ge."observedOn", 'YYYY-MM-DD') || ' · ' || l."name",
+        ${gardenEntryTitleSql(alias(searchTablegardenEntry, "ge"))},
         (SELECT string_agg(COALESCE(p."name", 'Unknown plant'), ', ' ORDER BY pl."shortcode")
          FROM "EntityLink" gep
          JOIN "Planting" pl ON pl."id" = gep."toEntityId" AND ${notDeleted(alias(searchTableplanting, "pl"))}
          LEFT JOIN "Plant" p ON p."id" = pl."plantId" AND ${notDeleted(alias(searchTableplant, "p"))}
          WHERE gep."fromEntityId" = ge."id" AND ${notDeleted(alias(searchTableentityLink, "gep"))} AND gep."kind" = 'gardenEntryPlanting'),
-        ge."kind", ARRAY[]::text[], ARRAY[l."name", ge."harvestAmount"]::text[]
+        ge."kind", ARRAY[]::text[], ARRAY[l."name", ge."harvestAmount", ge."observedOn"::text]::text[]
       FROM "GardenEntry" ge
       JOIN "Location" l ON l."id" = ge."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
       WHERE ${notDeleted(alias(searchTablegardenEntry, "ge"))} AND 'gardenEntry' IN (${types}) AND ${requested?.match({ entity: "gardenEntry", id: sql`ge."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ge."createdAt"`)}`,

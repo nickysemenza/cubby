@@ -203,7 +203,7 @@ export const recipesUsingIngredientOut = z.object({
 const recipePreviousCookOut = z.object({
   mealRecipeId,
   mealId: mealShortcode,
-  mealName: z.string().nullable(),
+  mealName: z.string(),
   date: mealDate,
   scale: mealScale,
   actualYieldGrams: mealYieldGrams.nullable(),

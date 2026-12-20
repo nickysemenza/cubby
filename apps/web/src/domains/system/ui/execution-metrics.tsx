@@ -15,8 +15,13 @@ import {
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import {
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
@@ -34,12 +39,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
-
-import {
-  TelemetryKey,
-  TelemetryPeriodChart,
-  telemetryDelta,
-} from "./telemetry-period-chart";
 
 export const executionMetricsQueryOptions = () =>
   ai.executionMetrics.queryOptions(undefined);
@@ -325,9 +324,24 @@ function NeonTimeline({
         No hourly database wake observations in the last 24 hours.
       </p>
     );
+  const tableRows: ChartRowsDatum[] = chartData.map((d, index) => ({
+    key: d.hour,
+    label: `${formatInstant(d.hour, "isoDateTime")} PT`,
+    value: d.daytime + d.quietInteractive + d.quietRoutine,
+    color: d.quietRoutine > 0 ? "var(--destructive)" : "var(--chart-1)",
+    detail: [
+      `${formatCount(d.daytime)} daytime`,
+      `${formatCount(d.quietInteractive)} quiet interactive`,
+      `${formatCount(d.quietRoutine)} quiet routine`,
+      index === chartData.length - 1 ? "partial" : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  }));
   return (
-    <TelemetryPeriodChart
+    <PeriodChart
       title="Neon wakes (24h, Pacific)"
+      ariaLabel="Neon wakes (24h, Pacific)"
       periods={chartData.map((d) => d.hour)}
       partialIndexes={[chartData.length - 1]}
       formatPeriod={(period) => `${formatInstant(period, "isoDateTime")} PT`}
@@ -335,7 +349,7 @@ function NeonTimeline({
       option={option}
       summary={formatCount(sum(timeline.map((d) => d.wakeCount))) + " wakes"}
       delta={(index) =>
-        telemetryDelta(
+        periodDelta(
           timeline[index]?.wakeCount,
           timeline[index - 1]?.wakeCount,
           "wakes vs prior hour",
@@ -357,11 +371,21 @@ function NeonTimeline({
           .filter(Boolean)
           .join(" · ");
       }}
-      legend={wakeKinds.map((k) => (
-        <TelemetryKey key={k.key} color={k.color}>
-          {k.name}
-        </TelemetryKey>
-      ))}
+      rows={tableRows}
+      rowsLabel="Neon wakes by Pacific hour"
+      formatValue={(v) => formatCount(v)}
+      total={sum(timeline.map((d) => d.wakeCount))}
+      totalLabel="Total wakes"
+      legend={
+        <ChartInlineLegend
+          className="pt-0"
+          items={wakeKinds.map((k) => ({
+            key: k.key,
+            label: k.name,
+            color: k.color,
+          }))}
+        />
+      }
     />
   );
 }
@@ -373,7 +397,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("route", {
       id: "route",
       header: "Route",
-      size: 200,
+      size: 185,
       meta: attachCubbyColumnMeta<QuietWakeRow>({
         entityColumnRole: "identity",
       }),
@@ -390,7 +414,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("workload", {
       id: "workload",
       header: "Workload",
-      size: 130,
+      size: 112,
       cell: ({ getValue }) => (
         <span className="font-mono text-xs text-muted-foreground">
           {getValue()}
@@ -402,7 +426,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor((row) => row.operations || "", {
       id: "operations",
       header: "Operations",
-      size: 210,
+      size: 175,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ prose: true }),
       cell: ({ getValue }) =>
         getValue() ? (
@@ -420,7 +444,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("routine", {
       id: "kind",
       header: "Kind",
-      size: 130,
+      size: 118,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ widthKind: "state" }),
       cell: ({ getValue }) =>
         getValue() ? (
@@ -438,7 +462,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("invocations", {
       id: "invocations",
       header: "Calls",
-      size: 75,
+      size: 68,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -448,7 +472,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("queries", {
       id: "queries",
       header: "Queries",
-      size: 85,
+      size: 76,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -458,7 +482,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("acquires", {
       id: "acquires",
       header: "Acquires",
-      size: 85,
+      size: 78,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
@@ -468,7 +492,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
     quietWakeHelper.accessor("maxAcquireMs", {
       id: "maxAcquire",
       header: "Max acquire",
-      size: 105,
+      size: 100,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
       cell: ({ getValue }) => formatDuration(getValue()),
@@ -537,7 +561,9 @@ const queueWorkloadColumns = createCubbyColumnCollection<QueueWorkloadRow>(
       queueWorkloadHelper.accessor("route", {
         id: "route",
         header: "Route",
-        size: 220,
+        size: 320,
+        maxSize: 560,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ prose: true }),
         cell: ({ getValue }) => (
           <MiddleTruncate
             text={getValue()}

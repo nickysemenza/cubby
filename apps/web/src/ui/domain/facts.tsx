@@ -189,17 +189,23 @@ export function Facts({ facts, layout, columnOf, className }: FactsProps) {
           <div
             key={id}
             data-fact={id}
-            className="flex min-w-0 items-baseline gap-1.5"
+            className="flex max-w-full min-w-0 items-baseline gap-1.5"
             style={factColumnStyle(columnOf?.(id))}
           >
-            <dt className="whitespace-nowrap text-muted-foreground">
+            <dt
+              className={
+                fact.labelHidden
+                  ? "sr-only"
+                  : "whitespace-nowrap text-muted-foreground"
+              }
+            >
               <FactLabelIcon icon={fact.icon} />
               {fact.label}
             </dt>
             <dd
               title={fact.title}
               className={cn(
-                "min-w-0 text-foreground",
+                "min-w-0 wrap-anywhere text-foreground [&_.money]:whitespace-nowrap",
                 fact.tone && TONE_TEXT[fact.tone],
                 fact.className,
               )}
@@ -242,7 +248,7 @@ function FactRow({ fact }: { fact: Fact }) {
         <CellSurfaceProvider value="ledger">
           <div
             className={cn(
-              "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 break-words [&>*]:max-w-full [&>*]:min-w-0",
+              "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 wrap-anywhere [&_.money]:whitespace-nowrap [&>*]:max-w-full [&>*]:min-w-0",
               fact.tone && TONE_TEXT[fact.tone],
               fact.className,
             )}

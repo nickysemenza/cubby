@@ -140,6 +140,7 @@ export const nutritionMeal = withFieldEnvelopes(
   z.object({
     id: mealShortcode,
     date: mealDate,
+    displayName: generatedMealFieldSchemas.read.displayName,
     name: generatedMealFieldSchemas.read.name,
     mealType: generatedMealFieldSchemas.read.mealType,
   }),

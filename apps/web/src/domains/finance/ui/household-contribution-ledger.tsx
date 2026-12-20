@@ -23,6 +23,7 @@ import {
   PartyEquationBreakdown,
 } from "~/domains/finance/ui/household-contribution-evidence";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
+import { resolvePartyColorVar } from "~/lib/chart-theme";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -41,6 +42,7 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- grouped colSpan sections and expandable party breakdown rows
   Table,
   TableBody,
   TableCell,
@@ -55,14 +57,6 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 type PartyRow = HouseholdContributionLedgerOut["parties"][number];
-
-const MEMBER_COLOR_VARS = [
-  "var(--series-4)",
-  "var(--series-1)",
-  "var(--series-3)",
-  "var(--series-6)",
-  "var(--series-5)",
-] as const;
 
 function PartyIdentityIcon({
   kind,
@@ -335,8 +329,10 @@ function SharedPotSplitHero({
                         key={row.party.id}
                         style={{
                           width: `${Math.max(1, share * 100)}%`,
-                          backgroundColor:
-                            MEMBER_COLOR_VARS[idx % MEMBER_COLOR_VARS.length],
+                          backgroundColor: resolvePartyColorVar(
+                            row.party.kind,
+                            idx,
+                          ),
                         }}
                       />
                     );
@@ -362,8 +358,10 @@ function SharedPotSplitHero({
                         aria-hidden="true"
                         className="size-2 shrink-0 rounded-full"
                         style={{
-                          backgroundColor:
-                            MEMBER_COLOR_VARS[idx % MEMBER_COLOR_VARS.length],
+                          backgroundColor: resolvePartyColorVar(
+                            row.party.kind,
+                            idx,
+                          ),
                         }}
                       />
                       <span className="font-medium text-foreground-strong">
@@ -421,8 +419,10 @@ function SharedPotSplitHero({
                       aria-hidden="true"
                       className="size-2 shrink-0 rounded-full"
                       style={{
-                        backgroundColor:
-                          MEMBER_COLOR_VARS[idx % MEMBER_COLOR_VARS.length],
+                        backgroundColor: resolvePartyColorVar(
+                          row.party.kind,
+                          idx,
+                        ),
                       }}
                     />
                     <span className="truncate text-xs font-semibold text-foreground-strong">
@@ -528,9 +528,13 @@ function SharedPotSplitHero({
                   fixedCents: true,
                 })}{" "}
                 −{" "}
-                {formatCurrency(data.unattributed.funding, 2, {
-                  fixedCents: true,
-                })}
+                {Math.round(data.unattributed.funding * 100) < 0
+                  ? `(${formatCurrency(data.unattributed.funding, 2, {
+                      fixedCents: true,
+                    })})`
+                  : formatCurrency(data.unattributed.funding, 2, {
+                      fixedCents: true,
+                    })}
                 )
               </dt>
               <dd className="font-mono font-medium text-warning-ink tabular-nums">

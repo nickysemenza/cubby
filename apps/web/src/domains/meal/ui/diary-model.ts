@@ -308,6 +308,22 @@ export function sortMealsChronologically<
   });
 }
 
+/** A meal's title with its slot, for choosing between one day's meals. */
+export function mealChoiceLabel(meal: {
+  displayName: string;
+  fields: { mealType: MealTypeFieldEnvelope };
+}): string {
+  const mealType = fieldValueOf(meal.fields.mealType);
+  const slot = mealType ? MEAL_TYPE_LABELS[mealType] : null;
+  return slot && slot !== meal.displayName
+    ? `${meal.displayName} · ${slot}`
+    : meal.displayName;
+}
+
+/**
+ * The diary's own heading: an unnamed meal stays headed by its slot there,
+ * because its dishes are listed directly beneath.
+ */
 export function mealSlotDisplayName(meal: {
   name: string | null;
   fields: { mealType: MealTypeFieldEnvelope };

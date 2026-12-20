@@ -6,7 +6,7 @@ import { type QueryTiming, QueryTimingIndicator } from "~/lib/query-timing";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 
-import type { CubbyTable as Table } from "./table-features";
+import { isUnpaged, type CubbyTable as Table } from "./table-features";
 
 /** Page-size options offered across the data-table chrome. */
 const PAGE_SIZES = [25, 50, 100, 250, 500];
@@ -24,6 +24,7 @@ function PageSizeSelect<TData extends RowData>({
   // label, so an off-scale size with no item shows a blank box — fold the
   // current size into the options so the control always reads its real value.
   const current = table.state.pagination.pageSize;
+  if (isUnpaged(current)) return null;
   const pageSizes = table.options.meta?.pageSizeOptions ?? PAGE_SIZES;
   const sizes = pageSizes.includes(current)
     ? pageSizes
@@ -35,7 +36,9 @@ function PageSizeSelect<TData extends RowData>({
       label="Page size"
       options={sizes.map((pageSize) => ({
         value: `${pageSize}`,
-        label: `${formatCount(pageSize)} per page`,
+        label: isUnpaged(pageSize)
+          ? "All"
+          : `${formatCount(pageSize)} per page`,
       }))}
       value={`${current}`}
       onValueChange={(value) => {
@@ -67,6 +70,7 @@ export function DataTablePagination<TData extends RowData>({
   variant = "page",
 }: DataTablePaginationProps<TData>) {
   const embedded = variant === "embedded";
+  const unpaged = isUnpaged(table.state.pagination.pageSize);
   const pageCount = table.getPageCount();
   const pageIndex = table.state.pagination.pageIndex;
   const rowCount = table.getRowCount();
@@ -103,8 +107,8 @@ export function DataTablePagination<TData extends RowData>({
           aria-label="Pages"
           className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2"
         >
-          {!embedded && <PageSizeSelect table={table} />}
-          {pageCount > 1 ? (
+          {!embedded && !unpaged && <PageSizeSelect table={table} />}
+          {pageCount > 1 && !unpaged ? (
             <>
               <Button
                 variant="ghost"

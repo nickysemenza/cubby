@@ -1,3 +1,5 @@
+import { formatCount } from "~/lib/number-format";
+
 import type { FlattenedMatrixRow } from "./matrix-tree";
 
 export type MatrixValueMode = "raw" | "row-pct" | "col-pct";
@@ -22,9 +24,11 @@ export function formatSharePercent(value: number, total: number): string {
 
 /**
  * Compact whole-dollar currency for dense matrix cells so angled columns stay
- * ~32px wide without losing exact values in tooltips and TSV exports.
+ * ~38px wide without losing exact values in tooltips and TSV exports.
  * Omits the repeated `$` prefix by default (declare currency once in the
  * matrix readout pill, sticky Total column, and footer label).
+ * Sub-`$0.50` non-zero amounts render `<1` / `−<1` (`<$1` / `−<$1` with symbol)
+ * so they never masquerade as zero.
  */
 export function formatCompactMatrixCurrency(
   amount: number,
@@ -33,14 +37,15 @@ export function formatCompactMatrixCurrency(
   if (!Number.isFinite(amount)) return "—";
   const prefix = options?.showSymbol ? "$" : "";
   const abs = Math.abs(amount);
-  if (Math.round(abs) === 0) return `${prefix}0`;
+  if (abs === 0) return `${prefix}0`;
   const sign = amount < 0 ? "−" : "";
+  if (abs < 0.5) return `${sign}${prefix === "$" ? "<$" : "<"}1`;
   if (abs >= 999_500) {
     const tenthsM = Math.round(abs / 100_000);
     const label =
       tenthsM >= 100
         ? Math.round(abs / 1_000_000).toString()
-        : (tenthsM / 10).toFixed(1).replace(/\.0$/, "");
+        : formatCount(tenthsM / 10, 1);
     return `${sign}${prefix}${label}M`;
   }
   if (abs >= 9_950) {
@@ -48,7 +53,7 @@ export function formatCompactMatrixCurrency(
   }
   if (abs >= 999.5) {
     const tenthsK = Math.round(abs / 100);
-    return `${sign}${prefix}${(tenthsK / 10).toFixed(1).replace(/\.0$/, "")}k`;
+    return `${sign}${prefix}${formatCount(tenthsK / 10, 1)}k`;
   }
   return `${sign}${prefix}${Math.round(abs)}`;
 }

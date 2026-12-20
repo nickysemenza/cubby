@@ -9,13 +9,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import {
-  CHART_PALETTE_VARS,
   escapeTooltipHtml,
   orchardBaseOption,
+  resolvePartyColorVar,
   useChartTokens,
 } from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
@@ -109,22 +109,47 @@ export function MoneyFlowSankey({
           `${names.get(link.source)} to ${names.get(link.target)} ${formatCurrency(link.value)}`,
       );
 
-    // Assign each named funder a distinct chromatic token so first-leg ribbons
-    // differentiate funders instead of collapsing into one blue wash.
+    // Use the canonical LedgerParty palette so Household anchors on Cobalt
+    // and members match every Finance & Plot view regardless of link order.
+    const linkedMemberFunders = data.nodes
+      .filter(
+        (node) =>
+          linked.has(node.id) &&
+          node.column === "funder" &&
+          !GAP_BUCKETS.has(node.id) &&
+          node.label.toLowerCase() !== "household",
+      )
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const memberIndexById = new Map(
+      linkedMemberFunders.map((node, index) => [node.id, index]),
+    );
     const nodeColorCss = new Map<string, string>();
-    let funderIdx = 0;
     for (const node of data.nodes) {
       if (!linked.has(node.id)) continue;
       if (GAP_BUCKETS.has(node.id)) {
-        nodeColorCss.set(node.id, "var(--chart-gap)");
+        nodeColorCss.set(node.id, resolvePartyColorVar("unattributed", 0));
       } else if (REMAINDER_BUCKETS.has(node.id)) {
         nodeColorCss.set(node.id, "var(--chart-remainder)");
       } else if (node.column === "funder") {
-        nodeColorCss.set(node.id, CHART_PALETTE_VARS[funderIdx % 7]!);
-        funderIdx += 1;
+        // ExpenseFlowSankeyNode omits party kind; Household anchors on Cobalt by label.
+        const isHousehold = node.label.toLowerCase() === "household";
+        nodeColorCss.set(
+          node.id,
+          resolvePartyColorVar(
+            isHousehold ? "household" : "member",
+            memberIndexById.get(node.id) ?? 0,
+          ),
+        );
       } else {
         nodeColorCss.set(node.id, COLUMN_COLOR[node.column]);
       }
+    }
+
+    const outgoing = new Map<string, number>();
+    const incoming = new Map<string, number>();
+    for (const link of data.links) {
+      outgoing.set(link.source, (outgoing.get(link.source) ?? 0) + link.value);
+      incoming.set(link.target, (incoming.get(link.target) ?? 0) + link.value);
     }
 
     const nodes = data.nodes
@@ -132,6 +157,11 @@ export function MoneyFlowSankey({
       .map((node) => {
         const cssColor = nodeColorCss.get(node.id) ?? COLUMN_COLOR[node.column];
         const isRightCol = node.column === "spendingCategory";
+        const nodeTotal = Math.max(
+          outgoing.get(node.id) ?? 0,
+          incoming.get(node.id) ?? 0,
+        );
+        const nodeLabel = labels.get(node.id) ?? node.id;
         return {
           name: node.id,
           depth:
@@ -141,12 +171,14 @@ export function MoneyFlowSankey({
             borderWidth: 0,
           },
           label: {
-            formatter: () => labels.get(node.id) ?? node.id,
+            formatter: () =>
+              `${nodeLabel} · ${formatCompactCurrency(nodeTotal)}`,
             position: isRightCol ? ("left" as const) : ("right" as const),
-            width: isRightCol ? 160 : 188,
+            width: isRightCol ? 196 : 224,
             overflow: "truncate" as const,
-            textBorderColor: tokens.card,
-            textBorderWidth: 2,
+            backgroundColor: tokens.card,
+            borderRadius: 3,
+            padding: [2, 5] as [number, number],
           },
         };
       });

@@ -2,7 +2,6 @@ import type { AiRunUsage } from "@cubby/schemas/ai";
 import { cn } from "cn";
 import { useId, useMemo, useState } from "react";
 
-import { TelemetryKey } from "~/domains/system/ui/telemetry-period-chart";
 import {
   orchardAxisStyle,
   orchardBaseOption,
@@ -17,9 +16,15 @@ import {
   formatCount,
   formatPercent,
 } from "~/lib/number-format";
+import {
+  ChartCard,
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
 import { ChartRange } from "~/ui/data-ink/chart-range";
 import { EChart } from "~/ui/data-ink/echarts";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
+import { stackedPeriodOption } from "~/ui/data-ink/period-chart";
 import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { Button } from "~/ui/primitives/button";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
@@ -135,10 +140,96 @@ export function RunTelemetryCharts({
     const contextValues = samples.map(({ context }) =>
       hasContext ? context : null,
     );
+    const periods = samples.map((sample) =>
+      formatDuration(sample.atMs - clock.start),
+    );
+    const stacked = stackedPeriodOption({
+      tokens,
+      periods,
+      formatAxisLabel: (value) => value,
+      left: 52,
+      right: 12,
+      boundaryGap: false,
+      panels: [
+        {
+          id: "context",
+          label: "Context tokens",
+          height: 1.2,
+          yAxis: {
+            min: 0,
+            splitNumber: 2,
+            axisLabel: {
+              ...axis.axisLabel,
+              formatter: (value: number) => formatCompactCount(value, 1),
+            },
+          },
+          series: [
+            ...splitPartialLineSeries(
+              contextValues,
+              active ? CLOCK_STEPS : null,
+              {
+                id: "context",
+                name: "Context tokens",
+                type: "line",
+                step: "end",
+                showSymbol: false,
+                areaStyle: { color: tokens.palette[0], opacity: 0.19 },
+                lineStyle: { color: tokens.palette[0], width: 1.5 },
+              },
+            ),
+            ...(
+              [
+                { key: "error", color: tokens.destructive, symbol: "triangle" },
+                {
+                  key: "rateLimited",
+                  color: tokens.resolveColor("var(--warning-ink)"),
+                  symbol: "diamond",
+                },
+              ] as const
+            ).map(({ key, color, symbol }) => ({
+              id: key,
+              name: key,
+              type: "line",
+              lineStyle: { opacity: 0 },
+              symbol,
+              symbolSize: 7,
+              showSymbol: true,
+              itemStyle: { color },
+              data: samples.map((sample) => (sample[key] ? 0 : null)),
+            })),
+          ],
+        },
+        {
+          id: "latency",
+          label: "Max operation latency",
+          height: 1,
+          yAxis: {
+            min: 0,
+            splitNumber: 2,
+            axisLabel: {
+              ...axis.axisLabel,
+              formatter: formatDuration,
+            },
+          },
+          series: [
+            {
+              id: "latency",
+              name: "Max operation latency",
+              type: "bar",
+              barMaxWidth: 6,
+              data: samples.map(({ latency }) => latency),
+              itemStyle: {
+                color: tokens.palette[5],
+                borderRadius: [2, 2, 0, 0],
+              },
+            },
+          ],
+        },
+      ],
+    });
     return {
-      ...orchardBaseOption(tokens),
+      ...stacked,
       animation: false,
-      grid: { left: 0, right: 0, top: 10, bottom: 5 },
       tooltip: {
         ...silentAxisTooltip(tokens),
         axisPointer: {
@@ -148,63 +239,8 @@ export function RunTelemetryCharts({
           lineStyle: { color: tokens.destructive, width: 1 },
         },
       },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: samples.map((_, i) => String(i)),
-        axisLabel: { show: false },
-        axisTick: { show: false },
-        axisLine: { show: false },
-      },
-      yAxis: [0, 1].map((_, i) => ({
-        ...axis,
-        type: "value",
-        min: 0,
-        axisLabel: { show: false },
-        splitLine: { show: i === 0, lineStyle: { color: tokens.border } },
-      })),
-      series: [
-        ...splitPartialLineSeries(contextValues, active ? CLOCK_STEPS : null, {
-          id: "context",
-          name: "Context tokens",
-          type: "line",
-          step: "end",
-          showSymbol: false,
-          areaStyle: { color: tokens.palette[0], opacity: 0.19 },
-          lineStyle: { color: tokens.palette[0], width: 1.5 },
-        }),
-        {
-          id: "latency",
-          name: "Max operation latency",
-          type: "bar",
-          yAxisIndex: 1,
-          barMaxWidth: 6,
-          data: samples.map(({ latency }) => latency),
-          itemStyle: { color: tokens.palette[5], borderRadius: [2, 2, 0, 0] },
-        },
-        ...(
-          [
-            { key: "error", color: tokens.destructive, symbol: "triangle" },
-            {
-              key: "rateLimited",
-              color: tokens.resolveColor("var(--warning-ink)"),
-              symbol: "diamond",
-            },
-          ] as const
-        ).map(({ key, color, symbol }) => ({
-          id: key,
-          name: key,
-          type: "line",
-          lineStyle: { opacity: 0 },
-          symbol,
-          symbolSize: 7,
-          showSymbol: true,
-          itemStyle: { color },
-          data: samples.map((sample) => (sample[key] ? 0 : null)),
-        })),
-      ],
     };
-  }, [active, hasContext, samples, tokens]);
+  }, [active, clock.start, hasContext, samples, tokens]);
   if (live && selected === null) {
     const context = hasContext
       ? samples.flatMap((sample) =>
@@ -275,81 +311,122 @@ export function RunTelemetryCharts({
     );
   }
   const index = selected ?? CLOCK_STEPS;
+  const rows: ChartRowsDatum[] = samples
+    .filter(
+      (sample) =>
+        sample.context !== null ||
+        sample.latency !== null ||
+        sample.rateLimited ||
+        sample.error,
+    )
+    .map((sample, i) => ({
+      key: `${sample.atMs}-${i}`,
+      label: `T+${formatDuration(sample.atMs - clock.start)}`,
+      value: sample.context,
+      formatValue: (v) => (v == null ? "—" : `${formatCompactCount(v, 1)} tok`),
+      color: sample.error
+        ? "var(--destructive)"
+        : sample.rateLimited
+          ? "var(--warning-ink)"
+          : "var(--chart-1)",
+      detail: [
+        sample.latency != null
+          ? `Max latency ${formatDuration(sample.latency)}`
+          : null,
+        sample.rateLimited ? "HTTP 429" : null,
+        sample.error ? "Error" : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }));
   return (
-    <section
-      aria-label={label}
-      className="grid min-w-0 gap-2 border-t border-border pt-2"
+    <ChartCard
+      title={label}
+      rows={rows}
+      rowsLabel={label}
+      total={null}
+      hideRowsToggle={!(hasContext || hasEvents)}
+      legend={
+        <ChartInlineLegend
+          className="pt-0 text-2xs"
+          items={[
+            {
+              key: "context",
+              label: "Context tokens",
+              color: "var(--chart-1)",
+              swatch: "line",
+            },
+            {
+              key: "latency",
+              label: "Max operation latency per tick",
+              color: "var(--chart-6)",
+            },
+            { key: "429", label: "429", color: "var(--warning-ink)" },
+            { key: "error", label: "Error", color: "var(--destructive)" },
+          ]}
+        />
+      }
+      meta={
+        last?.context != null || operations.length > 0
+          ? [
+              last?.context != null
+                ? `${formatCompactCount(last.context, 1)} tok`
+                : null,
+              operations.length
+                ? `peak ${formatDuration(Math.max(...operations.map((op) => op.latencyMs)))}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined
+      }
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <Eyebrow as="h3">{label}</Eyebrow>
-        <div className="flex flex-wrap gap-x-2 gap-y-1 text-2xs text-muted-foreground">
-          <TelemetryKey color="var(--chart-1)">Context tokens</TelemetryKey>
-          <TelemetryKey color="var(--chart-6)">
-            Max operation latency per tick
-          </TelemetryKey>
-          <TelemetryKey color="var(--warning-ink)">429</TelemetryKey>
-          <TelemetryKey color="var(--destructive)">Error</TelemetryKey>
-        </div>
-      </div>
       {hasContext || hasEvents ? (
-        <div className={RUN_CLOCK_GRID}>
-          <div className="self-start text-right font-mono text-2xs text-muted-foreground tabular-nums">
-            {last?.context == null ? "—" : formatCompactCount(last.context, 1)}{" "}
-            tok
-          </div>
-          <div
-            className="relative h-24 min-w-0"
-            onPointerLeave={() => onPreview(null)}
-          >
-            <EChart
-              ariaLabel={label}
-              ariaDescription="Cumulative recorded context tokens, per-tick max operation latency, HTTP 429 rate limits, and errors. Use arrow keys to step across ticks, Enter to lock, and Escape to clear."
-              activeBucketIndex={selected}
-              cursorLocked={locked}
-              onBucketFocus={onPreview}
-              onBucketLeave={() => onPreview(null)}
-              keyboardNavigation={{
-                bucketCount: samples.length,
-                label: "Telemetry timeline ticks",
-                describeBucket: (bucketIndex) => {
-                  const sample = samples[bucketIndex];
-                  if (!sample) return "";
-                  const offset = formatDuration(sample.atMs - clock.start);
-                  const parts = [
-                    `T+${offset}`,
-                    sample.context != null
-                      ? `Context ${formatCompactCount(sample.context, 1)} tok`
-                      : null,
-                    sample.latency != null
-                      ? `Max latency ${formatDuration(sample.latency)}`
-                      : null,
-                    sample.rateLimited ? "HTTP 429" : null,
-                    sample.error ? "Error" : null,
-                  ].filter(Boolean);
-                  return parts.join(" · ");
-                },
-                onSelectBucket: onLock,
-                onClear,
-              }}
-              interactive
-              onClick={({ dataIndex }) => onLock(dataIndex)}
-              option={option}
-            />
-          </div>
-          <div className="font-mono text-2xs text-muted-foreground tabular-nums">
-            {operations.length
-              ? formatDuration(
-                  Math.max(...operations.map((op) => op.latencyMs)),
-                )
-              : "—"}
-          </div>
+        <div
+          className="relative h-48 min-w-0"
+          onPointerLeave={() => onPreview(null)}
+        >
+          <EChart
+            ariaLabel={label}
+            ariaDescription="Cumulative recorded context tokens, per-tick max operation latency, HTTP 429 rate limits, and errors. Use arrow keys to step across ticks, Enter to lock, and Escape to clear."
+            activeBucketIndex={selected}
+            cursorLocked={locked}
+            onBucketFocus={onPreview}
+            onBucketLeave={() => onPreview(null)}
+            keyboardNavigation={{
+              bucketCount: samples.length,
+              label: "Telemetry timeline ticks",
+              describeBucket: (bucketIndex) => {
+                const sample = samples[bucketIndex];
+                if (!sample) return "";
+                const offset = formatDuration(sample.atMs - clock.start);
+                const parts = [
+                  `T+${offset}`,
+                  sample.context != null
+                    ? `Context ${formatCompactCount(sample.context, 1)} tok`
+                    : null,
+                  sample.latency != null
+                    ? `Max latency ${formatDuration(sample.latency)}`
+                    : null,
+                  sample.rateLimited ? "HTTP 429" : null,
+                  sample.error ? "Error" : null,
+                ].filter(Boolean);
+                return parts.join(" · ");
+              },
+              onSelectBucket: onLock,
+              onClear,
+            }}
+            interactive
+            onClick={({ dataIndex }) => onLock(dataIndex)}
+            option={option}
+          />
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
           Awaiting recorded context or operation timings.
         </p>
       )}
-      <div className={cn(RUN_CLOCK_GRID, "relative")}>
+      <div className={cn(RUN_CLOCK_GRID, "relative pt-2")}>
         <label
           htmlFor={clockInputId}
           className="self-center text-2xs font-medium text-muted-foreground"
@@ -380,7 +457,7 @@ export function RunTelemetryCharts({
           {formatDuration((samples[index]?.atMs ?? clock.end) - clock.start)}
         </span>
       </div>
-    </section>
+    </ChartCard>
   );
 }
 
@@ -471,18 +548,53 @@ export function RunModelBreakdown({
       outputTokens: 0,
     },
   );
+  const tableRows: ChartRowsDatum[] = shown.map((row) => {
+    const rowTokens =
+      row.inputTokens +
+      row.cacheReadTokens +
+      row.cacheWriteTokens +
+      row.outputTokens;
+    return {
+      key: JSON.stringify([row.feature, row.provider, row.model]),
+      label: `${row.model} · ${row.feature}`,
+      value: rowTokens,
+      formatValue: (v) => (v == null ? "—" : `${formatCompactCount(v, 1)} tok`),
+      color: "var(--chart-1)",
+      detail: [
+        formatAiCostSubtotal(row.chargedCost, row.chargedUnpricedCount),
+        ...classes.map(({ key, label }) => `${label} ${formatCount(row[key])}`),
+      ].join(" · "),
+    };
+  });
   return (
     <section className="grid min-w-0 gap-3">
       <RunTokenMixWaffle {...totals} />
-      <div className="grid min-w-0 gap-2 border-t border-border pt-2.5">
-        <Eyebrow as="h3">Recorded tokens & charges</Eyebrow>
-        <div className="flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
-          {classes.map(({ key, label, color }) => (
-            <TelemetryKey key={key} color={color}>
-              {label}
-            </TelemetryKey>
-          ))}
-        </div>
+      <ChartCard
+        title="Recorded tokens & charges"
+        rows={tableRows}
+        rowsLabel="Recorded tokens & charges"
+        total={null}
+        meta={
+          ranked.length > shown.length
+            ? `${formatCount(shown.length)} of ${formatCount(ranked.length)} model / feature groups`
+            : undefined
+        }
+        legend={
+          <ChartInlineLegend
+            className="pt-0 text-2xs"
+            items={classes.map(({ key, label, color }) => ({
+              key,
+              label,
+              color,
+            }))}
+          />
+        }
+        footer={
+          ranked.length > shown.length
+            ? `${formatCount(shown.length)} of ${formatCount(ranked.length)} model / feature groups by known charge`
+            : undefined
+        }
+      >
         <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)] gap-2">
           <ol className="min-w-0">
             {shown.map((row) => (
@@ -547,13 +659,7 @@ export function RunModelBreakdown({
             />
           </div>
         </div>
-        {ranked.length > shown.length ? (
-          <p className="text-2xs text-muted-foreground">
-            {formatCount(shown.length)} of {formatCount(ranked.length)} model /
-            feature groups by known charge
-          </p>
-        ) : null}
-      </div>
+      </ChartCard>
     </section>
   );
 }

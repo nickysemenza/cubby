@@ -6,6 +6,7 @@ import {
   browserInterventionKind,
   browserRepairProposalPayload,
   savedOrderProgress,
+  inspectedOrder,
   type BrowserCommandImage,
   type BrowserCommandLink,
   type BrowserCommandObservation,
@@ -148,6 +149,7 @@ export type BrowserInvestigationDocState = {
     openUrl: string;
   } | null;
   latestProposal: {
+    generation?: string;
     proposalId: string;
     taskId: string;
     status: BrowserRepairProposalStatus;
@@ -227,10 +229,43 @@ export function projectSavedOrders(
   return { ...saved, storeDetails: { opened, total: destinations.size } };
 }
 
+// Older investigations kept the first private read but only counts for
+// subsequent pages. Never combine it with a scan from a different revision.
+const initialOrders = z.object({
+  vendorAccount: z.object({
+    shortcode: z.string(),
+    accountRevision: z.string(),
+    purchases: z.array(inspectedOrder),
+  }),
+});
+function inspectedOrders(doc: BrowserInvestigationDocState) {
+  const scan = doc.accountScan;
+  if (!scan || !doc.vendorAccountShortcode) return;
+  if (scan.orders) return scan.orders;
+  if (!doc.initialRead || !scan.loaded) return;
+  let read: unknown;
+  try {
+    read = JSON.parse(doc.initialRead.json);
+  } catch {
+    // SILENT: An unreadable legacy snapshot cannot substantiate any order rows.
+    return;
+  }
+  const account = initialOrders.safeParse(read).data?.vendorAccount;
+  if (
+    account?.shortcode === doc.vendorAccountShortcode &&
+    account.accountRevision === scan.revision
+  )
+    return account.purchases.slice(0, scan.loaded);
+}
+
 export function projectBrowserLiveState(
   doc: BrowserInvestigationDocState | undefined,
 ): BrowserLiveState | undefined {
   if (!doc) return undefined;
+  const lastPage = doc.pageOrder.at(-1);
+  const generation = doc.latestProposal
+    ? doc.latestProposal.generation
+    : lastPage && doc.pages[lastPage]?.generation;
   const stagedImages: Record<
     string,
     { src: string; alt: string; pageUrl: string }
@@ -259,6 +294,7 @@ export function projectBrowserLiveState(
     ...(doc.productShortcode ? { productShortcode: doc.productShortcode } : {}),
     ...(doc.targetLabel ? { targetLabel: doc.targetLabel } : {}),
     savedOrders: projectSavedOrders(doc),
+    inspectedOrders: inspectedOrders(doc),
     stage: doc.stage,
     stageLabel: doc.stageLabel,
     ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),
@@ -269,6 +305,10 @@ export function projectBrowserLiveState(
       .filter((page): page is StoredPageRecord => Boolean(page))
       .map((page) => ({
         pageRef: page.pageRef,
+        orderHeading: page.orderHeading,
+        ...(generation && page.generation === generation && page.openedOrder
+          ? { inspectedDetail: true as const }
+          : {}),
         url: page.url,
         title: page.title,
         kind: page.kind,
@@ -409,6 +449,9 @@ function registerPage(
 }
 
 const PAGE_PREVIEW_BYTES = 8000;
+const pageOutputLimits = {
+  maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
+};
 function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
@@ -505,7 +548,27 @@ function summarizeObservationForModel(
   // navigation evidence already selected for the compact read.
   const withImages = <T extends typeof preview>(value: T) => {
     const detailed = { ...value, images: full.images };
-    return bytes(detailed) <= PAGE_PREVIEW_BYTES ? detailed : value;
+    if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
+    const staged = {
+      ...value,
+      images: full.images.filter((image) => image.stagedMediaKey),
+    };
+    if (bytes(staged) <= PAGE_PREVIEW_BYTES) return staged;
+    // Keep the selected links and staged labels together. Shorten only
+    // the prose excerpt, leaving the saved observation intact.
+    if (
+      staged.images.length &&
+      "text" in value &&
+      typeof value.text === "string"
+    ) {
+      const prose = Array.from(value.text);
+      while (prose.length) {
+        prose.length = Math.floor(prose.length / 2);
+        const shorter = { ...staged, text: prose.join("") };
+        if (bytes(shorter) <= PAGE_PREVIEW_BYTES) return shorter;
+      }
+    }
+    return value;
   };
   for (const candidate of [listing, preview]) {
     if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
@@ -925,7 +988,7 @@ const followSchema = z.toJSONSchema(
       .min(1)
       .max(16)
       .describe(
-        "Page reference returned by an earlier browser_read (e.g. p1).",
+        "Use savedEvidence.initialPage.pageRef or the pageRef of a browser result.",
       ),
     linkRef: z
       .string()
@@ -1077,6 +1140,7 @@ export function publicProductResearchExtension(input: {
 type SavedEvidence = z.output<typeof purchaseRepairContextMcpResult>;
 
 type AccountScan = {
+  orders?: NonNullable<BrowserLiveState["inspectedOrders"]>;
   revision: string;
   total: number;
   loaded: number;
@@ -1158,7 +1222,17 @@ export function recordAccountPage(
       scan.evidence.revision !== data.nextEvidence?.revision;
     if (!refreshed && !matchesScanPosition(scan, selection)) return;
   }
+  // Retain only complete pages on the same accepted cursor chain. This is
+  // display evidence, never an approval input or a source of payment authority.
+  const orders = offset === 0 ? [] : scan?.orders?.slice();
+  if (orders && !data.nextEvidence) {
+    for (const purchase of account.purchases) {
+      const row = inspectedOrder.safeParse(purchase);
+      if (row.success) orders.push(row.data);
+    }
+  }
   doc.accountScan = {
+    ...(total > 0 && orders ? { orders } : {}),
     revision,
     total,
     loaded: offset + (data.nextEvidence ? 0 : account.purchases.length),
@@ -1387,9 +1461,7 @@ export function browserRepairExtension(input: {
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
-        outputLimits: {
-          maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
-        },
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = readInput.parse(rawArgs);
@@ -1518,6 +1590,7 @@ export function browserRepairExtension(input: {
         description:
           "Follow one locally verified safe link (`linkRef`) discovered on an earlier observed page (`pageRef`) — such as a 'View Receipt' link or an item's product detail link.",
         parameters: followSchema,
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = z
@@ -1538,7 +1611,7 @@ export function browserRepairExtension(input: {
             return jsonResult(
               {
                 ok: false,
-                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Only follow verified linkRefs returned by browser_read.`,
+                error: `Unknown pageRef '${parsed.pageRef}' or linkRef '${parsed.linkRef}'. Use a link ref from the saved page or a browser result.`,
               },
               { isError: true },
             );
@@ -1560,6 +1633,7 @@ export function browserRepairExtension(input: {
         description:
           "Re-read an already visited page (`pageRef`), for example after the member completes sign-in or CAPTCHA via ask_member, or after an SPA needed more time to render.",
         parameters: rereadSchema,
+        outputLimits: pageOutputLimits,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = z
@@ -1884,6 +1958,7 @@ export function browserRepairExtension(input: {
               api.conversationId,
             );
             doc.latestProposal = {
+              generation,
               proposalId,
               taskId: String(api.taskId),
               status: saved.status,

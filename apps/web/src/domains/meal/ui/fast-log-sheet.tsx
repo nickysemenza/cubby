@@ -99,7 +99,7 @@ import {
   pointDelta,
   extractRecentAndFrequentFoods,
   impliedMacroKcal,
-  mealSlotDisplayName,
+  mealChoiceLabel,
   parseVoiceOrTextFoodEstimate,
   repeatFoodEvidence,
   scaleFoodNutrients,
@@ -478,7 +478,7 @@ function FastLogSheetContent({
       return `New ${MEAL_TYPE_LABELS[newSlotType].toLowerCase()}`;
     }
     const found = sortedDayMeals.find((m) => m.id === selectedMealId);
-    return found ? mealSlotDisplayName(found) : "Meal";
+    return found ? mealChoiceLabel(found) : "Meal";
   }, [selectedMealId, newSlotType, sortedDayMeals]);
 
   if (recipePick) {
@@ -546,7 +546,7 @@ function FastLogSheetContent({
                   variant={selectedMealId === m.id ? "default" : "outline"}
                   onClick={() => setSelectedMealId(m.id)}
                 >
-                  {mealSlotDisplayName(m)}
+                  {mealChoiceLabel(m)}
                 </Button>
               ))}
               <Button

@@ -328,8 +328,8 @@ export async function loadRunDetail(
     Promise.resolve(run.progressHistory ?? []),
     database
       .selectDistinct({
+        id: purchase.id,
         shortcode: purchase.shortcode,
-        displayName: purchase.displayLabel,
         orderId: purchase.orderId,
       })
       .from(auditLog)
@@ -378,10 +378,12 @@ export async function loadRunDetail(
       .from(runStep)
       .where(eq(runStep.runId, run.id)),
   ]);
-  const targetNames = await lookupEntityLabels(
-    db,
-    targets.map((target) => parseEntityRef(target.entityKind, target.entityId)),
-  );
+  const targetNames = await lookupEntityLabels(db, [
+    ...targets.map((target) =>
+      parseEntityRef(target.entityKind, target.entityId),
+    ),
+    ...affectedPurchases.map(({ id }) => parseEntityRef("purchase", id)),
+  ]);
   const publicSourceKey = (
     target: Pick<(typeof targets)[number], "sourceKind" | "sourceExternalKey">,
   ) => {
@@ -571,7 +573,11 @@ export async function loadRunDetail(
         .parse(target.diff ?? null),
       completedAt: iso(target.completedAt),
     })),
-    affectedPurchases,
+    affectedPurchases: affectedPurchases.map(({ id, shortcode, orderId }) => ({
+      shortcode,
+      displayName: targetNames.get(entityRefKey("purchase", id)) ?? shortcode,
+      orderId,
+    })),
     reportedWork,
     controllingMembers: [
       ...new Map(

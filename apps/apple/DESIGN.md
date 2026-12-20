@@ -1,6 +1,6 @@
 # Cubby on Apple platforms: Sunroom Hybrid
 
-The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web, in Light and Warm Dark. There is no cool-vs-warm split between platforms: every colour is a generated asset from `packages/design-tokens/tokens.json` (`pnpm generate` writes the `.colorset`s and `Tokens/CubbyMetrics.swift`), read through `CubbyTokens`. Navigation, controls, Dynamic Type and accessibility stay native SwiftUI; Sunroom supplies the surfaces, ink and colour grammar around them.
+The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web, in Light and Warm Dark. There is no cool-vs-warm split between platforms: every colour is a generated asset from `packages/design-tokens/tokens.json` (`pnpm generate` writes the `.colorset`s and `Tokens/CubbyMetrics.swift`), read through `CubbyTokens`. Navigation, controls, Dynamic Type and accessibility stay native SwiftUI; Sunroom supplies the surfaces, ink and colour grammar around them. Canonical cross-platform design, visualization, accessibility, motion, writing, and Apple HIG references live in [Gold standards](../../docs/guide/gold-standards.md).
 
 ## Reading and comparing records
 
@@ -160,7 +160,11 @@ Choose from Files.
 
 Assign is one sheet. It shows a strip of the selected photos, then up to five
 Suggested records ranked across types (one tap each), with the rest under
-More suggestions. More offers Browse by type,
+More suggestions. Each candidate is the shared `EntityRowView`: photo, title and
+facts, a `note` line with the type and why it matched, and "Assign" at the
+trailing edge. An `accessory` takes that edge, so rail values move onto line 2.
+Pickers, the chooser's suggested record, recent searches and the Mac command
+palette use the same row. More offers Browse by type,
 Let Cubby sort (the bulk photo run) and Upload without attaching. Search covers
 every record and offers a quick create. Choosing a related record, a route or a
 create form pushes inside the same sheet. A replacement asks first, and a record

@@ -3,7 +3,7 @@ import { type CSSProperties, type ReactNode, useId, useState } from "react";
 
 import type { SunroomPattern } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
+import type { ValuePolarity } from "~/ui/data-ink/spark-options";
 import { Button } from "~/ui/primitives/button";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -68,9 +68,11 @@ export interface ChartInlineLegendItem {
   value?: ReactNode;
   color: string;
   pattern?: SunroomPattern;
+  swatch?: "square" | "line";
+  dashed?: boolean;
 }
 
-/** Compact inline swatch + muted label + bold tabular value legend strip. */
+/** Compact inline swatch + muted label + regular tabular value legend strip. */
 export function ChartInlineLegend({
   items,
   className,
@@ -89,10 +91,14 @@ export function ChartInlineLegend({
     >
       {items.map((item) => (
         <li key={item.key} className="inline-flex items-center gap-1.5">
-          <ChartSwatch color={item.color} pattern={item.pattern} />
+          {item.swatch === "line" ? (
+            <LineSwatch color={item.color} dashed={item.dashed} />
+          ) : (
+            <ChartSwatch color={item.color} pattern={item.pattern} />
+          )}
           <span className="text-muted-foreground">{item.label}</span>
           {item.value != null ? (
-            <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+            <span className="font-mono font-normal text-foreground-strong tabular-nums">
               {item.value}
             </span>
           ) : null}
@@ -160,7 +166,7 @@ export function ChartRows({
   const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
   const span = mixed ? mostNegative + mostPositive : maximum;
   const grid =
-    "grid min-h-9 grid-cols-[minmax(0,1.6fr)_minmax(3rem,1fr)_auto] items-center gap-x-3 px-2.5";
+    "grid min-h-9 grid-cols-[minmax(0,1.6fr)_minmax(3rem,1fr)_6.5rem] items-center gap-x-3 px-2.5";
   if (rows.length === 0) {
     return (
       <p className="px-2.5 py-6 text-center text-sm text-muted-foreground">
@@ -241,7 +247,7 @@ export function ChartRows({
               )}
               <span
                 className={cn(
-                  "text-right font-mono text-sm tabular-nums",
+                  "text-right font-mono text-sm whitespace-nowrap tabular-nums",
                   isNull
                     ? "text-muted-foreground"
                     : negative
@@ -307,6 +313,7 @@ export function ChartCard({
   hero,
   title,
   meta,
+  readout,
   controls,
   rows,
   rowsLabel,
@@ -317,6 +324,7 @@ export function ChartCard({
   polarity = "expense",
   initialView = "chart",
   hideRowsToggle = false,
+  bare = false,
   footer,
   children,
   className,
@@ -327,6 +335,8 @@ export function ChartCard({
   hero?: ReactNode;
   title?: ReactNode;
   meta?: ReactNode;
+  /** Live scrubbing readout rendered in the header without nesting inside `<h3>`. */
+  readout?: ReactNode;
   /** Segmented pickers, filters, or overflow menu beside the Rows flip. */
   controls?: ReactNode;
   rows: readonly ChartRowsDatum[];
@@ -344,6 +354,8 @@ export function ChartCard({
   initialView?: "chart" | "rows";
   /** Omit the Rows/Chart flip when the card displays an empty state. */
   hideRowsToggle?: boolean;
+  /** Render without an outer Panel surface when already embedded inside a card/band. */
+  bare?: boolean;
   /** Optional footer slot (e.g. collapsible disclosure for excluded paths). */
   footer?: ReactNode;
   children: ReactNode;
@@ -360,24 +372,22 @@ export function ChartCard({
           0,
         )
       : total;
-  return (
-    <Panel
-      tone="default"
-      flush
-      data-slot="chart-card"
-      data-view={view}
-      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
-    >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 sm:flex-nowrap">
-        {eyebrow != null || hero != null || title != null || meta != null ? (
-          <div className="min-w-0 flex-1">
+  const content = (
+    <>
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        {eyebrow != null ||
+        hero != null ||
+        title != null ||
+        meta != null ||
+        readout != null ? (
+          <div className="min-w-[10rem] flex-1 basis-40">
             {eyebrow != null ? (
               <div className="text-xs font-medium text-muted-foreground">
                 {eyebrow}
               </div>
             ) : null}
             {hero != null ? (
-              <div className="mt-0.5 font-display text-xl font-[650] tracking-[-0.03em] text-foreground-strong tabular-nums">
+              <div className="mt-0.5 font-mono text-xl font-normal tracking-[-0.03em] text-foreground-strong tabular-nums">
                 {hero}
               </div>
             ) : null}
@@ -386,6 +396,7 @@ export function ChartCard({
                 {title}
               </h3>
             ) : null}
+            {readout}
             {meta != null ? (
               <div className="text-xs text-muted-foreground">{meta}</div>
             ) : null}
@@ -394,7 +405,7 @@ export function ChartCard({
           <span aria-hidden="true" />
         )}
         {controls != null || !hideRowsToggle ? (
-          <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             {controls}
             {!hideRowsToggle ? (
               /* The button names the view it switches to. */
@@ -435,6 +446,28 @@ export function ChartCard({
         )}
       </div>
       {footer}
+    </>
+  );
+  if (bare) {
+    return (
+      <div
+        data-slot="chart-card"
+        data-view={view}
+        className={cn("flex min-w-0 flex-col gap-2.5", className)}
+      >
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Panel
+      tone="default"
+      flush
+      data-slot="chart-card"
+      data-view={view}
+      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
+    >
+      {content}
     </Panel>
   );
 }

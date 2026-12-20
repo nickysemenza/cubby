@@ -4,7 +4,7 @@ import {
   previousProfileSites,
   BROWSER_EVIDENCE_APPROVAL_MS,
   type BrowserHistoryProfile,
-} from "@cubby/schemas/browser-repair";
+} from "@cubby/schemas/browser-evidence";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.

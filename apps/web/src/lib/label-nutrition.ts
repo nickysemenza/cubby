@@ -147,6 +147,7 @@ export function formulationId(
   const { nutrients, basis, inferred } = productEvidence(label, food);
   const values = TIER1_NUTRIENT_KEYS.map((key) => {
     const amount = nutrients[TIER1_NUTRIENTS[key].code];
+    // oxlint-disable-next-line cubby/no-raw-to-fixed -- stable JSON fingerprint serialization
     return inferred.includes(key) ? null : (amount?.toFixed(6) ?? null);
   });
   if (values.filter((v) => v !== null).length < 4) return undefined;

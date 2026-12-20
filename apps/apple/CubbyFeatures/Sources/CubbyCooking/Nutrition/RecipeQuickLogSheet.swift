@@ -470,7 +470,7 @@ struct RecipeQuickLogSheet: View {
         return Preparation(
             id: batch.mealRecipeId,
             caption: [
-                caption, batch.sourceMeal.name, batch.cookNote.valueIfPresent ?? nil,
+                caption, batch.sourceMeal.displayName, batch.cookNote.valueIfPresent ?? nil,
                 grams == nil && servings == nil ? "Amount left unknown" : nil,
             ]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),

@@ -90,8 +90,8 @@ export function hasSignedValues(
 }
 
 /**
- * Donut slices and 100% share bars only mean something when siblings add up
- * to a nonnegative whole: one request, one unit, every series flagged
+ * Ranked share bars and 100% share layouts only mean something when siblings
+ * add up to a nonnegative whole: one request, one unit, every series flagged
  * `additive`, and no negative / negated contributions.
  */
 export function canUseShareLayout(
@@ -110,7 +110,7 @@ export function canUseShareLayout(
   );
 }
 
-/** Why Donut / % share is unavailable, phrased for a disabled control. */
+/** Why Share / % share is unavailable, phrased for a disabled control. */
 export function shareLayoutUnavailableReason(
   series: readonly PlotSeriesOut[],
   negativeKeys?: ReadonlySet<string>,
@@ -294,7 +294,7 @@ export function resolveBreakdownTotals(input: {
   return { compareTotal, netTotal };
 }
 
-/** Donut slices draw positive totals only; negatives (and `negativeKeys`) are footnoted/excluded. */
+/** Share bars draw positive totals only; negatives (and `negativeKeys`) are footnoted/excluded. */
 export function summarizeDonut(
   layout: EffectivePlotLayout,
   plotted: readonly PlotSeriesOut[],

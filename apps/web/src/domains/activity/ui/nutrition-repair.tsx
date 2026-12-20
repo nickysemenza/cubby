@@ -764,8 +764,7 @@ export function NutritionRepair({
           ))}
           {data.portions.map((r) => (
             <div key={r.id}>
-              {r.date}{" "}
-              <EntityRefLink entity="meal" id={r.mealId} name={r.name} />
+              {r.date} <EntityRefLink entity="meal" id={r.mealId} /> · {r.name}
             </div>
           ))}
         </Disclosure>

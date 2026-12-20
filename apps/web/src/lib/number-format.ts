@@ -39,6 +39,11 @@ function cachedNumberFormat(
   return formatter;
 }
 
+/** Typographic minus sign (U+2212) for negative display figures. */
+export const MINUS = "\u2212";
+
+const typographicMinus = (text: string): string => text.replaceAll("-", MINUS);
+
 /** ISO 4217 minor-unit digits (USD 2, JPY 0) from the shared currency formatter. */
 export const currencyMinorDigits = (currency: string): number =>
   cachedNumberFormat({ style: "currency", currency }).resolvedOptions()
@@ -92,13 +97,13 @@ function roundHalfAway(abs: number, max: number): [string, string] {
 
 /**
  * USD text: grouping, `minimum..=maximum` fraction digits (half away from
- * zero), a leading `-` for a negative value (`-$5.00`). Nonzero amounts below
- * display precision use a signed threshold (`<$0.01`); only exact zero prints
- * as zero. Non-finite values print as `$NaN` / `$∞`.
+ * zero), a leading `−` (U+2212) for a negative value (`−$5.00`). Nonzero
+ * amounts below display precision use a signed threshold (`<$0.01`); only
+ * exact zero prints as zero. Non-finite values print as `$NaN` / `$∞`.
  */
 function usdText(value: number, minimum: number, maximum: number): string {
   if (Number.isNaN(value)) return "$NaN";
-  const sign = value < 0 ? "-" : "";
+  const sign = value < 0 ? MINUS : "";
   if (!Number.isFinite(value)) return `${sign}$∞`;
   if (value !== 0 && Math.abs(value) < Number(`1e-${maximum}`)) {
     const threshold = maximum === 0 ? "1" : `0.${"0".repeat(maximum - 1)}1`;
@@ -174,20 +179,36 @@ export function formatCurrencyRange(lower: number, upper?: number): string {
 /** Format currency in compact notation (e.g. "$1.2M"). */
 export function formatCompactCurrency(value: number): string {
   if (value !== 0 && Math.abs(value) < 0.01) return formatCurrency(value);
-  return cachedNumberFormat({
-    style: "currency",
-    currency: "USD",
-    notation: "compact",
-  }).format(value);
+  return typographicMinus(
+    cachedNumberFormat({
+      style: "currency",
+      currency: "USD",
+      notation: "compact",
+    }).format(value),
+  );
+}
+
+/**
+ * Format a fixed-precision decimal number with a typographic minus sign
+ * (U+2212), half-away-from-zero rounding, and no negative zero (`−1.20`, `0.00`).
+ */
+export function formatDecimal(value: number, decimals: number): string {
+  if (Number.isNaN(value)) return "NaN";
+  if (!Number.isFinite(value)) return value < 0 ? `${MINUS}∞` : "∞";
+  const places = Math.max(0, Math.trunc(decimals));
+  const [int, rounded] = roundHalfAway(Math.abs(value), places);
+  const frac = rounded.padEnd(places, "0");
+  const sign = value < 0 && !isAllZero(int + frac) ? MINUS : "";
+  return frac ? `${sign}${int}.${frac}` : `${sign}${int}`;
 }
 
 /** Format a plain integer with thousands separators (e.g. "1,240"). */
 export function formatCount(value: number, decimals = 0): string {
   if (Number.isNaN(value)) return "NaN";
-  if (!Number.isFinite(value)) return value < 0 ? "-∞" : "∞";
+  if (!Number.isFinite(value)) return value < 0 ? `${MINUS}∞` : "∞";
   const [int, rounded] = roundHalfAway(Math.abs(value), decimals);
   const frac = rounded.replace(/0+$/, "");
-  const sign = value < 0 && !isAllZero(int + frac) ? "-" : "";
+  const sign = value < 0 && !isAllZero(int + frac) ? MINUS : "";
   const grouped = groupThousands(int);
   return frac ? `${sign}${grouped}.${frac}` : `${sign}${grouped}`;
 }
@@ -207,22 +228,24 @@ export function formatCompactCount(
   value: number,
   maximumFractionDigits?: number,
 ): string {
-  return cachedNumberFormat({
-    notation: "compact",
-    maximumFractionDigits,
-  }).format(value);
+  return typographicMinus(
+    cachedNumberFormat({
+      notation: "compact",
+      maximumFractionDigits,
+    }).format(value),
+  );
 }
 
 /** `$1.23`, or `<$0.01` for a nonzero amount too small to show at cent precision. */
 export function formatSmallCurrency(value: number): string {
   return value !== 0 && Math.abs(value) < 0.01
-    ? `${value < 0 ? "-" : ""}<$0.01`
+    ? `${value < 0 ? MINUS : ""}<$0.01`
     : formatCurrency(value);
 }
 
 /**
  * Format a ratio (0.1234) as a percentage ("12.3%"). `signDisplay` defaults
- * to `"auto"`; pass `"exceptZero"` for a delta that should show `+`/`-`.
+ * to `"auto"`; pass `"exceptZero"` for a delta that should show `+`/`−`.
  */
 export function formatPercent(
   value: number,
@@ -231,9 +254,11 @@ export function formatPercent(
     signDisplay?: "auto" | "exceptZero";
   } = {},
 ): string {
-  return cachedNumberFormat({
-    style: "percent",
-    maximumFractionDigits: options.maximumFractionDigits ?? 1,
-    signDisplay: options.signDisplay ?? "auto",
-  }).format(value);
+  return typographicMinus(
+    cachedNumberFormat({
+      style: "percent",
+      maximumFractionDigits: options.maximumFractionDigits ?? 1,
+      signDisplay: options.signDisplay ?? "auto",
+    }).format(value),
+  );
 }

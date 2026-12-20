@@ -13,6 +13,7 @@ import {
   gardenCropKeys,
   gardenCropLabel,
 } from "@cubby/schemas/garden-guide";
+import { type SQL, sql } from "drizzle-orm";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { plantingGuides } from "~/lib/garden-guides";
@@ -52,6 +53,16 @@ export const plantDisplayName = (
   return label.toLowerCase() === name.toLowerCase()
     ? name
     : `${name} · ${label}`;
+};
+
+const cropLabelsJson = JSON.stringify(
+  Object.fromEntries(gardenCropKeys.map((key) => [key, gardenCropLabel(key)])),
+);
+
+/** `plantDisplayName` for labels composed in the database. */
+export const plantTitleSql = (name: SQL, gardenGuideKey: SQL): SQL<string> => {
+  const label = sql`(${cropLabelsJson}::jsonb ->> ${gardenGuideKey})`;
+  return sql<string>`${name} || CASE WHEN lower(${label}) <> lower(${name}) THEN ' · ' || ${label} ELSE '' END`;
 };
 
 /** The planting's Plant display name — the canonical planting identity, shared

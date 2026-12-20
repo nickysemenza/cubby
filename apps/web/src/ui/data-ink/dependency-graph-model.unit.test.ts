@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildGroupAssignments,
+  placeDependencyGraph,
+} from "./dependency-graph-layout";
+import {
   neighborhoodGraph,
   prepareGraph,
   type GraphData,
@@ -259,5 +263,41 @@ describe("prepareGraph", () => {
     expect(neighborhoodGraph(prepared, "b").nodes).toHaveLength(3);
     expect(prepared.nodes).toHaveLength(3);
     expect(prepared.edges).toHaveLength(2);
+  });
+
+  it("packs large parent groups into compact multi-column blocks rather than tall single-column ribbons", () => {
+    const children = Array.from({ length: 34 }, (_, idx) => ({
+      id: `child-${idx}`,
+      name: `Child ${idx}`,
+      parentId: "root",
+      parentName: "Root group",
+    }));
+    const prepared = prepareGraph(
+      {
+        nodes: [{ id: "root", name: "Root group" }, ...children],
+        edges: children.map((child) => ({
+          source: "root",
+          target: child.id,
+          kind: "hierarchy" as const,
+        })),
+      },
+      defaults,
+    );
+    const { groupByNodeId, groups } = buildGroupAssignments(
+      prepared.nodes,
+      true,
+      false,
+    );
+    const { groupFrames } = placeDependencyGraph(
+      prepared,
+      "layered",
+      groupByNodeId,
+      groups,
+    );
+    const frame = groupFrames["group:parent:root"];
+    expect(frame).toBeDefined();
+    // 34 nodes packed into a balanced grid stays well under 2,000px tall (previously 5,876px).
+    expect(frame!.height).toBeLessThan(2000);
+    expect(frame!.width).toBeGreaterThan(1000);
   });
 });

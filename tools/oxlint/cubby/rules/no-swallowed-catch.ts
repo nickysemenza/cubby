@@ -184,7 +184,18 @@ export const noSwallowedCatchRule = defineRule({
   createOnce(context) {
     // A throw or valued return escapes the nearest catch body or callback.
     let escaped = new WeakSet<ESTree.Node>();
+    let catchDepth = 0;
+    const isBlockCatchCallback = (node: ESTree.CallExpression) => {
+      const [callback] = node.arguments;
+      return (
+        isPromiseCatchCall(node) &&
+        (callback?.type === "ArrowFunctionExpression" ||
+          callback?.type === "FunctionExpression") &&
+        callback.body?.type === "BlockStatement"
+      );
+    };
     const markEscape = (node: ESTree.Node) => {
+      if (catchDepth === 0) return;
       for (let cur = node.parent; cur; cur = cur.parent)
         if (cur.type === "CatchClause" || FUNCTION_KINDS.has(cur.type)) {
           escaped.add(cur);
@@ -223,18 +234,27 @@ export const noSwallowedCatchRule = defineRule({
     return {
       Program() {
         escaped = new WeakSet();
+        catchDepth = 0;
+      },
+      CatchClause() {
+        catchDepth++;
       },
       ThrowStatement: markEscape,
       ReturnStatement(node) {
-        if (node.argument !== null) markEscape(node);
+        if (catchDepth > 0 && node.argument !== null) markEscape(node);
       },
       "CatchClause:exit"(node) {
+        catchDepth--;
         evaluate(node, node, node.param);
       },
       CallExpression(node) {
+        if (!isPromiseCatchCall(node)) return;
         const [callback] = node.arguments;
+        if (isBlockCatchCallback(node)) {
+          catchDepth++;
+          return;
+        }
         if (
-          !isPromiseCatchCall(node) ||
           callback?.type !== "ArrowFunctionExpression" ||
           callback.body.type === "BlockStatement"
         )
@@ -254,14 +274,16 @@ export const noSwallowedCatchRule = defineRule({
           context.report({ node, messageId: "swallowedCatch" });
       },
       "CallExpression:exit"(node) {
-        const [callback] = node.arguments;
-        if (
-          isPromiseCatchCall(node) &&
-          (callback?.type === "ArrowFunctionExpression" ||
-            callback?.type === "FunctionExpression") &&
-          callback.body?.type === "BlockStatement"
-        )
-          evaluate(node, callback, callback.params[0]);
+        if (isBlockCatchCallback(node)) {
+          catchDepth--;
+          const [callback] = node.arguments;
+          if (
+            callback?.type === "ArrowFunctionExpression" ||
+            callback?.type === "FunctionExpression"
+          ) {
+            evaluate(node, callback, callback.params[0]);
+          }
+        }
       },
     };
   },

@@ -37,7 +37,27 @@ package struct EntityQualityFact: View {
 /// `list.rail` columns sit at the trailing edge at fixed widths; an entity without a rail keeps
 /// one free trailing value over its date. Everything is read off `row.raw` — never an extra
 /// request — and one spoken label covers the whole row.
+///
+/// A chooser row adds `accessory` (what tapping does, or the current choice) and may add `note`
+/// (why the record is offered). The accessory takes the trailing edge, so rail values move onto
+/// line 2 there.
 package struct EntityRowView: View {
+    package enum Accessory: Hashable {
+        case action(String)
+        case choice(isSelected: Bool)
+    }
+
+    /// Why a record is offered, on its own line under the facts.
+    package struct Note: Hashable {
+        package let text: String
+        package var isSuggestion = false
+
+        package init(_ text: String, isSuggestion: Bool = false) {
+            self.text = text
+            self.isSuggestion = isSuggestion
+        }
+    }
+
     package let key: EntityKey
     package let row: EntityRow
     package var columns: [String]? = nil
@@ -46,6 +66,10 @@ package struct EntityRowView: View {
     package var contextFields: Set<String> = []
     package var showsFallbackImage = true
     package var showsLeadingImage = true
+    /// Replaces the record's own title, for a surface that words an unnamed record.
+    package var title: String? = nil
+    package var note: Note? = nil
+    package var accessory: Accessory? = nil
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(AppModel.self) private var appModel: AppModel?
 
@@ -56,7 +80,10 @@ package struct EntityRowView: View {
         photoMode: Bool = false,
         contextFields: Set<String> = [],
         showsFallbackImage: Bool = true,
-        showsLeadingImage: Bool = true
+        showsLeadingImage: Bool = true,
+        title: String? = nil,
+        note: Note? = nil,
+        accessory: Accessory? = nil
     ) {
         self.key = key
         self.row = row
@@ -65,6 +92,9 @@ package struct EntityRowView: View {
         self.contextFields = contextFields
         self.showsFallbackImage = showsFallbackImage
         self.showsLeadingImage = showsLeadingImage
+        self.title = title
+        self.note = note
+        self.accessory = accessory
     }
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
@@ -112,7 +142,8 @@ package struct EntityRowView: View {
             descriptor: descriptor, row: row, excluding: lineExcluded)
         // Line 2 never repeats the title (an Expense named after its Product).
         func addsToTitle(_ fact: EntityRowPresentation.Fact) -> Bool {
-            fact.id != descriptor.titleField && EntityRowPresentation.isVisibleListFactValue(fact.value)
+            fact.flag != false && fact.id != descriptor.titleField
+                && EntityRowPresentation.isVisibleListFactValue(fact.value)
                 && fact.value.caseInsensitiveCompare(row.title) != .orderedSame
         }
         // A two-line row with a declared state reads its subtitle fields together (Why · Outcome).
@@ -161,7 +192,7 @@ package struct EntityRowView: View {
             }
         }
         return Layout(
-            presentation: presentation, title: titleParts.title, status: status, facts: facts,
+            presentation: presentation, title: title ?? titleParts.title, status: status, facts: facts,
             subtitleText: subtitleText.flatMap {
                 EntityRowPresentation.isVisibleListFactValue($0) ? $0 : nil
             },
@@ -202,7 +233,9 @@ package struct EntityRowView: View {
                 }
             }
         } rail: {
-            if !layout.rail.isEmpty {
+            if let accessory {
+                accessoryView(accessory)
+            } else if !layout.rail.isEmpty {
                 RecordRailColumns(cells: layout.rail)
             } else {
                 if let value = layout.trailingValue {
@@ -215,6 +248,7 @@ package struct EntityRowView: View {
                 }
             }
         } supplement: {
+            if let note { noteLine(note) }
             if layout.state != nil || layout.progress != nil {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let state = layout.state { StatusPill(state: state) }
@@ -255,7 +289,50 @@ package struct EntityRowView: View {
         if let lead = layout.facts.first(where: { $0.id == breadcrumb }) { items.append(item(lead)) }
         if let subtitle = layout.subtitleText { items.append((subtitle, subtitle)) }
         items += layout.facts.filter { $0.id != breadcrumb }.map(item)
-        return Array(items.prefix(2))
+        guard accessory != nil else { return Array(items.prefix(2)) }
+        let trailing = trailingItems(layout)
+        return Array(items.prefix(max(1, 3 - trailing.count))) + trailing
+    }
+
+    /// The trailing edge's values as line 2 reads them when an accessory holds that edge.
+    private func trailingItems(_ layout: Layout) -> [(text: String, spoken: String)] {
+        let descriptor = EntityCatalog[key]
+        var items = layout.rail.compactMap { cell in
+            cell.value.map { (text: "\(cell.label) \($0)", spoken: "\(cell.label): \($0)") }
+        }
+        for fact in [layout.trailingValue, layout.date].compactMap(\.self) {
+            let text = fact.dateValue.flatMap { DatePresentation.value($0)?.text } ?? fact.value
+            let label = descriptor.field(fact.id)?.label ?? fact.id
+            items.append((EntityRowPresentation.lineText(fact), "\(label): \(text)"))
+        }
+        return items
+    }
+
+    @ViewBuilder private func accessoryView(_ accessory: Accessory) -> some View {
+        switch accessory {
+        case .action(let label):
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.interaction)
+                .fixedSize()
+        case .choice(let isSelected):
+            if isSelected {
+                Image(.check)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+        }
+    }
+
+    private func noteLine(_ note: Note) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            if note.isSuggestion {
+                Image(.ai).imageScale(.small).foregroundStyle(CubbyTokens.proposalBorder)
+            }
+            Text(note.text)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// The status word with its declared glyph; color is never its only channel.
@@ -286,6 +363,9 @@ package struct EntityRowView: View {
         }
         if let progress = layout.progress { parts.append(progress.label) }
         parts += lineItems(layout).map(\.spoken)
+        if let note { parts.append(note.text) }
+        // Line 2 already spoke the trailing values an accessory displaced.
+        if accessory != nil { return parts.joined(separator: ", ") }
         parts += layout.rail.compactMap { cell in
             cell.value.map {
                 (["\(cell.label): \($0)"] + [cell.sub].compactMap { $0 }).joined(separator: ", ")

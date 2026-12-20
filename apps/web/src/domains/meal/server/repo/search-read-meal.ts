@@ -4,6 +4,7 @@ import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { calendarDaySql } from "~/server/db/computed/calendar-day";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { meal as searchTablemeal } from "~/server/db/schema";
@@ -14,6 +15,8 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
+
+import { mealTitleSql } from "./meal-title";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -64,7 +67,7 @@ async function loadEmbeddingText(
 }
 export const mealSearch = {
   document: ({ types, requested, bounded }) => sql`
-      SELECT ${entitySchema.enum.meal}, m."id"::text, m."shortcode", COALESCE(NULLIF(m."name", ''), m."date"::text), m."date"::text, NULL, ARRAY[]::text[], ARRAY[m."date"::text]::text[]
+      SELECT ${entitySchema.enum.meal}, m."id"::text, m."shortcode", ${mealTitleSql(alias(searchTablemeal, "m"))}, ${calendarDaySql(sql`m."date"`)}, NULL, ARRAY[]::text[], ARRAY[m."date"::text]::text[]
       FROM "Meal" m WHERE ${notDeleted(alias(searchTablemeal, "m"))} AND ${entitySchema.enum.meal} IN (${types}) AND ${requested?.match({ entity: "meal", id: sql`m."id"` }) ?? sql`TRUE`} AND ${bounded(sql`m."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

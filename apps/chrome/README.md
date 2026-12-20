@@ -109,10 +109,14 @@ automatic order checks.
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
 permission, deny policy and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
-`/api/capture/commands/:id/result`. Cubby allows up to eight command records
-per Run, including any observation attached at launch.
-Each can include up to 24,000 characters of text, 40 links and 12 images,
-along with parsed tables. An incomplete page can yield incomplete evidence.
+`/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
+or 64 for account reconciliation, including a page attached at launch.
+Each observation can include 24,000 characters of text, 40 navigation links,
+40 image references and parsed tables. On crowded pages Capture can include
+up to 40 extra visible links that share a destination with a labeled photo.
+The usual navigation checks still apply. Capture stages at most four image files per
+page. Pi can inspect the remaining labels and dimensions in the full
+observation. A reference alone doesn't establish a Product match.
 When a page is crowded, Pi can reread from an exact visible heading to
 bring later text and links into view. A missing or repeated heading keeps
 the original view. Capture reserves room for menus and pagination. Pi
@@ -353,6 +357,26 @@ On macOS, `sync` installs a developer build in the updater's shared
 `Extension` directory. Reload it in `chrome://extensions`. Use **Reset to
 release** to leave the local override.
 
+### Local feedback loop
+
+Run a focused check with `pnpm --dir apps/chrome test tests/capture.spec.ts -g "any non-denied store" --workers=1`.
+This builds Capture, connects a disposable Chrome profile to a loopback
+mock and checks what the server received. For test-only edits, use
+`pnpm --dir apps/chrome exec playwright test` with the same filters to
+reuse the build. Rebuild after changing extension code.
+
+For a real local Cubby server, use a separate Chrome profile. The
+development and release manifests share an extension ID. Load
+`apps/chrome/dist` as an unpacked extension in the development profile. Open
+**Capture settings**, enter the local origin and choose **Use server**.
+The choice replaces the current connection in that profile. Leave the
+installed release connected to production.
+
+Offline Cubby disables coordinator dispatch. Use the
+[subscription replay](../../docs/guide/pi-acceptance.md#real-inference-with-simulated-surroundings)
+for model checks with fictional pages. To inspect a real signed-in page
+without changing the installed connection, use the native bridge below.
+
 ### Private Capture corpus
 
 Open **System → Capture corpus** in Cubby to inspect the observations for your
@@ -385,11 +409,32 @@ without displaying its photo. Capture the product page separately in that case.
 For offline testing with loaded resources, run
 `node apps/chrome/native-host/archive.mjs https://shop.example/orders /private/path/example.mhtml`
 with a new path outside the checkout. Chrome saves the rendered page after
-a bounded wait for lazy images. Check the returned loaded and total counts.
+a bounded wait for lazy images. In the temporary tab, Capture scrolls to
+offscreen rows with tiny placeholder images, then restores the scroll position.
+On a temporary archive or background investigation page, Capture can load
+a labelled placeholder's declared photo anonymously without a referrer.
+The URL must pass the browser deny policy and match a visible photo on the
+same CDN except for one path segment. Background investigations don't scroll.
+Check `images.placeholders` for large visible slots still showing tiny or missing
+images. The `loaded` count excludes spacers, including hidden tracking pixels.
 Content behind interactions or outside a virtualized list can still be absent.
 This local archive may contain private data, embedded frames and signed URLs.
 Keep it private and out of the corpus viewer. Use the simplified HTML and
 reviewed thumbnails for shared development cases. Safari lacks this export.
+
+To check one or more saved photo pages against the current source, pass
+their paths from the repo root. No extension build or signed-in profile is needed.
+
+```sh
+pnpm exec vpx apps/chrome/scripts/check-archive.ts /private/path/example.mhtml
+```
+
+Chromium opens the archive offline with page scripts disabled. The command
+prints counts for each archive. It exits with a nonzero status if a file
+cannot be read, a visible photo slot still contains a placeholder or the
+snapshot kept no HTTPS image URLs. It cannot recover
+missing bytes or confirm that a photo depicts the ordered variant.
+Recapture the live page to test lazy loading.
 
 In Run detail, expand **Evidence → Capture exchange** for a command. The
 request shows the saved command fields. The report includes the observation

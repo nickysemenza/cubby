@@ -23,7 +23,7 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
-import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import { RelationalMatrix } from "~/ui/data-ink/matrix/relational-matrix";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -807,15 +807,29 @@ function ExpenseAnalyzeCrossTab({
 
   return (
     <Stack gap="sm">
-      <CrossTabTable
+      <RelationalMatrix
         caption="Expense analysis"
         cornerLabel="Rows"
         columns={data.columns.map((column) => ({
           key: column.key,
+          exportLabel: column.label,
           data: column,
         }))}
-        rows={data.rows.map((row) => ({ key: row.key, data: row }))}
-        layout={{ rowHeader: 260, column: 124, pinned: 124 }}
+        rows={data.rows.map((row) => ({
+          id: row.key,
+          depth: 0,
+          hasChildren: false,
+          childCount: 0,
+          expanded: false,
+          matched: true,
+          data: row,
+        }))}
+        rowIndent={false}
+        columnHeaderLayout="horizontal"
+        hideToolbar
+        bareCells
+        fixedLayout={{ rowHeader: 260, column: 124, trailing: 124 }}
+        getRowExportLabel={(row) => row.data.label}
         renderColumnHeader={(column) => (
           <RecordBucketLabel
             entity={bucketEntity(data.columnDimension)}
@@ -829,61 +843,81 @@ function ExpenseAnalyzeCrossTab({
         renderRowHeader={(row) => (
           <RecordBucketLabel
             entity={bucketEntity(data.rowDimension)}
-            id={row.key}
+            id={row.id}
             emoji={row.data.emoji}
           >
             {row.data.label}
           </RecordBucketLabel>
         )}
-        renderCell={(row, column) => {
-          const cell = cells.get(`${row.key}:${column.key}`);
+        getCell={(row, column) => {
+          const cell = cells.get(`${row.id}:${column.key}`);
           if (!cell) return null;
           const drilldown = expenseAnalyzeDrilldownFilter(data, projection, {
             ...row.data.filter,
             ...column.data.filter,
           });
+          const label = display(cell.current, cell.previous);
           const className = cn(
-            "block w-full px-2 py-2 text-right",
+            "block w-full px-2 py-2 text-right font-mono text-xs tabular-nums",
             heatClass(cell.current, cell.previous),
           );
-          return drilldown ? (
-            <button
-              type="button"
-              className={cn(
-                className,
-                "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-              )}
-              onClick={() => onOpenLedger(drilldown)}
-            >
-              {display(cell.current, cell.previous)}
-            </button>
-          ) : (
-            <span className={className}>
-              {display(cell.current, cell.previous)}
-            </span>
-          );
+          return {
+            numericValue: valueForProjection(
+              cell.current[metric],
+              cell.previous?.[metric] ?? null,
+              projection,
+            ),
+            exportText: label,
+            content: drilldown ? (
+              <button
+                type="button"
+                className={cn(
+                  className,
+                  "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                )}
+                onClick={() => onOpenLedger(drilldown)}
+              >
+                {label}
+              </button>
+            ) : (
+              <span className={className}>{label}</span>
+            ),
+          };
         }}
-        bareCells
-        rowHover
-        pinned={[{ key: "total", label: "Total", stickyRight: "right-0" }]}
-        renderPinnedCell={(row) => {
-          const total = rowTotals.get(row.key);
-          if (!total) return "—";
-          return (
-            <AnalyzeLedgerValue
-              filter={expenseAnalyzeDrilldownFilter(
-                data,
-                projection,
-                row.data.filter,
-              )}
-              label={`Open ${projection}-period Ledger rows for ${row.data.label}`}
-              onOpenLedger={onOpenLedger}
-              className="block w-full px-2 py-2 text-right"
-            >
-              {display(total.current, total.previous)}
-            </AnalyzeLedgerValue>
-          );
-        }}
+        trailingColumns={[
+          {
+            key: "total",
+            header: "Total",
+            align: "right",
+            stickyRight: "right-0",
+            exportValue: (row) => {
+              const total = rowTotals.get(row.id);
+              return total ? display(total.current, total.previous) : "";
+            },
+            cell: (row) => {
+              const total = rowTotals.get(row.id);
+              if (!total) {
+                return (
+                  <span className="block w-full px-2 py-2 text-right">—</span>
+                );
+              }
+              return (
+                <AnalyzeLedgerValue
+                  filter={expenseAnalyzeDrilldownFilter(
+                    data,
+                    projection,
+                    row.data.filter,
+                  )}
+                  label={`Open ${projection}-period Ledger rows for ${row.data.label}`}
+                  onOpenLedger={onOpenLedger}
+                  className="block w-full px-2 py-2 text-right font-mono text-xs tabular-nums"
+                >
+                  {display(total.current, total.previous)}
+                </AnalyzeLedgerValue>
+              );
+            },
+          },
+        ]}
         footer={[
           {
             key: "grid-total",

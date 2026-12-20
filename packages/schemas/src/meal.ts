@@ -228,7 +228,7 @@ export type SaveMealRecipePreparationInput = z.infer<
 const mealPreparationSourceMealOut = z.object({
   id: mealShortcode,
   date: mealDate,
-  name: z.string().nullable(),
+  displayName: z.string(),
 });
 
 const mealPreparationTargetMealOut = mealPreparationSourceMealOut;
@@ -404,7 +404,7 @@ export const upcomingMealSummaryOut = rawUpcomingMealSummary
 
 export const shoppingListContribution = z.object({
   mealId: mealShortcode,
-  mealName: z.string().nullable(),
+  mealName: z.string(),
   date: mealDate,
   mealRecipeId,
   recipeId: recipeShortcode,
@@ -421,7 +421,7 @@ export type ShoppingListContribution = z.infer<typeof shoppingListContribution>;
 
 export const shoppingListDecisionNode = z.object({
   mealId: mealShortcode,
-  mealName: z.string().nullable(),
+  mealName: z.string(),
   date: mealDate,
   mealRecipeId,
   recipeId: recipeShortcode,
@@ -453,7 +453,7 @@ const unexpandedSubRecipeOut = z.object({
   amount: amount.nullable(),
   via: z.array(needViaOut),
   mealId: mealShortcode,
-  mealName: z.string().nullable(),
+  mealName: z.string(),
   date: mealDate,
   parentRecipeId: recipeShortcode,
   parentRecipeName: z.string(),
@@ -482,7 +482,7 @@ export const shoppingListOut = z.object({
   meals: z.array(
     z.object({
       id: mealShortcode,
-      name: z.string().nullable(),
+      displayName: z.string(),
       date: mealDate,
     }),
   ),
@@ -516,7 +516,7 @@ export const shoppingListOut = z.object({
   omittedMeals: z.array(
     z.object({
       id: mealShortcode,
-      name: z.string().nullable(),
+      displayName: z.string(),
       date: mealDate,
       omission: z.object({
         reason: mealKindSchema.exclude(["cooked"]),

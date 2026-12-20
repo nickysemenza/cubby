@@ -1,6 +1,7 @@
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { type ComponentProps, useMemo } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import type { Fact } from "~/ui/domain/facts";
 import {
   RecordList,
@@ -121,12 +122,16 @@ export function DependencyGraphViewer({
     (node) => node.completed || node.external,
   );
   const hasRedNodeState = graph.nodes.some((node) => node.overdue);
+  const hasCycleState = graph.cycleIds.length > 0;
   return (
     <Stack gap="md">
       <p className="text-sm text-muted-foreground">
-        {countLabel(graph.nodes.length, "record")} · {graph.hiddenNodeCount}{" "}
-        hidden by filters ·{" "}
-        {countLabel(graph.removedEdgeCount, "redundant edge")} hidden
+        {countLabel(graph.nodes.length, "record", { formatted: true })} ·{" "}
+        {formatCount(graph.hiddenNodeCount)} hidden by filters ·{" "}
+        {countLabel(graph.removedEdgeCount, "redundant edge", {
+          formatted: true,
+        })}{" "}
+        hidden
       </p>
       <Row wrap gap="md" className="text-sm" aria-label="Graph legend">
         {kinds.map(([kind, label]) => (
@@ -138,7 +143,7 @@ export function DependencyGraphViewer({
                 : kind === "task"
                   ? "text-chart-3"
                   : kind === "recipe"
-                    ? "text-chart-5"
+                    ? "text-domain-cook"
                     : "text-muted-foreground"
             }
           >
@@ -150,8 +155,14 @@ export function DependencyGraphViewer({
             Dashed border: completed or outside scope
           </span>
         )}
-        {(hasRedNodeState || graph.cycleIds.length > 0) && (
-          <span className="text-destructive">Red border: overdue or cycle</span>
+        {(hasRedNodeState || hasCycleState) && (
+          <span className="text-destructive">
+            {hasRedNodeState && hasCycleState
+              ? "Red border: overdue or cycle"
+              : hasCycleState
+                ? "Red border: cycle"
+                : "Red border: overdue"}
+          </span>
         )}
       </Row>
       {graph.cycleIds.length > 0 && (

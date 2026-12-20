@@ -4,14 +4,10 @@ import {
   ingredientShortcode,
   ledgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
-import type {
-  ExpenseCostTypeAggregate,
-  ExpenseMonthlyAggregate,
-} from "@cubby/schemas/project";
+import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
 import { useState } from "react";
 
 import { CalendarAgenda } from "~/domains/calendar/ui/calendar-agenda";
-import { CostTypeDonut } from "~/domains/expense/ui/charts/cost-type-donut";
 import { MonthlySpend } from "~/domains/expense/ui/charts/monthly-spend";
 import { ExpenseSummaryStrip } from "~/domains/expense/ui/expense-summary-strip";
 import {
@@ -292,33 +288,6 @@ function ExpenseSummaryStripSpecimen() {
   );
 }
 
-const SAMPLE_COST_TYPES: ExpenseCostTypeAggregate[] = [
-  {
-    costType: "materials",
-    actual: 1840,
-    committed: 240,
-    credits: 60,
-    net: 2020,
-    count: 42,
-  },
-  {
-    costType: "services",
-    actual: 640,
-    committed: 120,
-    credits: 0,
-    net: 760,
-    count: 14,
-  },
-  {
-    costType: "tools",
-    actual: 280,
-    committed: 0,
-    credits: 25,
-    net: 255,
-    count: 7,
-  },
-];
-
 const SAMPLE_MONTHLY: ExpenseMonthlyAggregate[] = [
   {
     month: "2026-07",
@@ -371,26 +340,10 @@ const SAMPLE_MONTHLY: ExpenseMonthlyAggregate[] = [
 ];
 
 function SpendChartsSpecimen() {
-  const [selectedCost, setSelectedCost] = useState<string | null>(null);
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-      <Demo label="CostTypeDonut" stack>
-        <CostTypeDonut
-          byCostType={SAMPLE_COST_TYPES}
-          height={240}
-          selected={selectedCost}
-          onSelect={(next) =>
-            setSelectedCost((current) => (current === next ? null : next))
-          }
-        />
-      </Demo>
-      <Demo
-        label="MonthlySpend (settled, credit month, hatched committed)"
-        stack
-      >
-        <MonthlySpend monthly={SAMPLE_MONTHLY} compact />
-      </Demo>
-    </div>
+    <Demo label="MonthlySpend (settled, credit month, hatched committed)" stack>
+      <MonthlySpend monthly={SAMPLE_MONTHLY} compact />
+    </Demo>
   );
 }
 

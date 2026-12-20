@@ -14,9 +14,12 @@ export const CARD_WIDTH = 248;
 export const CARD_HEIGHT = 136;
 const LAYER_COL_GAP = 104;
 const LAYER_ROW_GAP = 36;
+const GRID_COL_GAP = 36;
+const MAX_LAYER_ROWS = 6;
+const MAX_GRID_COLS = 8;
 const NODE_GAP = 40;
 export const GROUP_PADDING: FramePadding = { top: 44, side: 20, bottom: 20 };
-const GROUP_GAP = 32;
+const GROUP_GAP = 40;
 
 export type LayoutMode = "layered" | "radial" | "cluster";
 
@@ -25,7 +28,7 @@ export type { LayoutRect };
 const KIND_ACCENT: Record<string, string> = {
   project: "var(--chart-4)",
   task: "var(--chart-3)",
-  recipe: "var(--chart-5)",
+  recipe: "var(--brand-domain-cook)",
 };
 
 export function kindAccent(kind?: string): string {
@@ -98,26 +101,152 @@ function adjacencyOf(graph: PreparedGraph): Map<string, Set<string>> {
   );
 }
 
+interface PlacedBlock {
+  positions: Record<string, LayoutRect>;
+  width: number;
+  height: number;
+}
+
+function placeSubgraphLayered(
+  nodes: readonly GraphNode[],
+  edges: readonly PreparedGraph["edges"][number][],
+  levels: Readonly<Record<string, number>>,
+  tieBreak: (a: string, b: string) => number,
+): PlacedBlock {
+  if (nodes.length === 0) return { positions: {}, width: 0, height: 0 };
+
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const internalEdges = edges.filter(
+    (edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target),
+  );
+  const connectedIds = new Set<string>();
+  for (const edge of internalEdges) {
+    connectedIds.add(edge.source);
+    connectedIds.add(edge.target);
+  }
+
+  const connectedNodes = nodes.filter((node) => connectedIds.has(node.id));
+  const isolatedNodes = nodes.filter((node) => !connectedIds.has(node.id));
+  const positions: Record<string, LayoutRect> = {};
+
+  let maxConnectedRightX = 0;
+
+  if (connectedNodes.length > 0) {
+    const rawLevels = [
+      ...new Set(connectedNodes.map((node) => levels[node.id] ?? 0)),
+    ].sort((a, b) => a - b);
+    const rankOfLevel = new Map(
+      rawLevels.map((level, index) => [level, index]),
+    );
+    const rankById = new Map<string, number>();
+    const layers: string[][] = Array.from(
+      { length: rawLevels.length },
+      () => [],
+    );
+
+    for (const node of connectedNodes) {
+      const rank = rankOfLevel.get(levels[node.id] ?? 0) ?? 0;
+      rankById.set(node.id, rank);
+      layers[rank]?.push(node.id);
+    }
+
+    for (const layer of layers) layer.sort(tieBreak);
+
+    const internalAdj = buildUndirectedAdjacency(
+      connectedNodes.map((node) => node.id),
+      internalEdges.map((edge) => [edge.source, edge.target] as const),
+    );
+    minimizeLayerCrossings(layers, rankById, internalAdj, tieBreak);
+
+    let cursorX = 0;
+    for (let r = 0; r < layers.length; r++) {
+      const layer = layers[r];
+      if (!layer || layer.length === 0) continue;
+
+      const subCols = Math.max(1, Math.ceil(layer.length / MAX_LAYER_ROWS));
+      const rowsPerCol = Math.ceil(layer.length / subCols);
+      const colHeight =
+        rowsPerCol * CARD_HEIGHT + Math.max(0, rowsPerCol - 1) * LAYER_ROW_GAP;
+      const startY = -colHeight / 2;
+
+      for (let i = 0; i < layer.length; i++) {
+        const id = layer[i];
+        if (!id) continue;
+        const subCol = Math.floor(i / rowsPerCol);
+        const subRow = i % rowsPerCol;
+        const x = cursorX + subCol * (CARD_WIDTH + GRID_COL_GAP);
+        const y = startY + subRow * (CARD_HEIGHT + LAYER_ROW_GAP);
+        positions[id] = { x, y, width: CARD_WIDTH, height: CARD_HEIGHT };
+        maxConnectedRightX = Math.max(maxConnectedRightX, x + CARD_WIDTH);
+      }
+
+      cursorX = maxConnectedRightX + LAYER_COL_GAP;
+    }
+  }
+
+  // Pack zero-degree nodes into a balanced multi-column grid rather than a tall single sliver.
+  if (isolatedNodes.length > 0) {
+    const sortedIsolated = isolatedNodes
+      .map((node) => node.id)
+      .toSorted(tieBreak);
+    const cols = Math.min(
+      MAX_GRID_COLS,
+      Math.max(
+        sortedIsolated.length >= 2 ? 2 : 1,
+        Math.ceil(Math.sqrt(sortedIsolated.length * 1.4)),
+      ),
+    );
+    const rows = Math.ceil(sortedIsolated.length / cols);
+    const gridHeight =
+      rows * CARD_HEIGHT + Math.max(0, rows - 1) * LAYER_ROW_GAP;
+    const originX =
+      connectedNodes.length > 0 ? maxConnectedRightX + LAYER_COL_GAP : 0;
+    const originY = -gridHeight / 2;
+
+    for (let i = 0; i < sortedIsolated.length; i++) {
+      const id = sortedIsolated[i];
+      if (!id) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      positions[id] = {
+        x: originX + col * (CARD_WIDTH + GRID_COL_GAP),
+        y: originY + row * (CARD_HEIGHT + LAYER_ROW_GAP),
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
+      };
+    }
+  }
+
+  // Normalize block so its top-left corner starts at (0, 0).
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const rect of Object.values(positions)) {
+    minX = Math.min(minX, rect.x);
+    minY = Math.min(minY, rect.y);
+    maxX = Math.max(maxX, rect.x + rect.width);
+    maxY = Math.max(maxY, rect.y + rect.height);
+  }
+  if (Number.isFinite(minX) && Number.isFinite(minY)) {
+    for (const rect of Object.values(positions)) {
+      rect.x -= minX;
+      rect.y -= minY;
+    }
+    return { positions, width: maxX - minX, height: maxY - minY };
+  }
+  return { positions, width: 0, height: 0 };
+}
+
 function placeLayeredGraph(
   graph: PreparedGraph,
   groupByNodeId: ReadonlyMap<string, string>,
+  groups: ReadonlyMap<string, GroupMeta>,
 ): Record<string, LayoutRect> {
   if (graph.nodes.length === 0) return {};
 
   const nodeMap = new Map(graph.nodes.map((node) => [node.id, node]));
   const indexMap = new Map(graph.nodes.map((node, index) => [node.id, index]));
-  const rawLevels = [
-    ...new Set(graph.nodes.map((node) => graph.levels[node.id] ?? 0)),
-  ].sort((a, b) => a - b);
-  const rankOfLevel = new Map(rawLevels.map((level, index) => [level, index]));
-  const rankById = new Map<string, number>();
-  const layers: string[][] = Array.from({ length: rawLevels.length }, () => []);
-
-  for (const node of graph.nodes) {
-    const rank = rankOfLevel.get(graph.levels[node.id] ?? 0) ?? 0;
-    rankById.set(node.id, rank);
-    layers[rank]?.push(node.id);
-  }
 
   const tieBreak = (a: string, b: string): number => {
     const groupCmp = (groupByNodeId.get(a) ?? "").localeCompare(
@@ -130,40 +259,124 @@ function placeLayeredGraph(
     if (kindCmp !== 0) return kindCmp;
     return (indexMap.get(a) ?? 0) - (indexMap.get(b) ?? 0);
   };
-  for (const layer of layers) layer.sort(tieBreak);
 
-  minimizeLayerCrossings(layers, rankById, adjacencyOf(graph), tieBreak);
+  if (groups.size === 0) {
+    const block = placeSubgraphLayered(
+      graph.nodes,
+      graph.edges,
+      graph.levels,
+      tieBreak,
+    );
+    const offsetX = -block.width / 2;
+    const offsetY = -block.height / 2;
+    for (const rect of Object.values(block.positions)) {
+      rect.x += offsetX;
+      rect.y += offsetY;
+    }
+    return block.positions;
+  }
+
+  // Lay out each group independently so group frames stay compact and never
+  // stretch across unrelated nodes or stack dozens of children in one column.
+  const groupBlocks = [...groups.values()]
+    .map((group) => {
+      const members = group.memberIds
+        .map((id) => nodeMap.get(id))
+        .filter((node): node is GraphNode => node !== undefined);
+      const block = placeSubgraphLayered(
+        members,
+        graph.edges,
+        graph.levels,
+        tieBreak,
+      );
+      return {
+        group,
+        block,
+        frameWidth: block.width + GROUP_PADDING.side * 2,
+        frameHeight: block.height + GROUP_PADDING.top + GROUP_PADDING.bottom,
+      };
+    })
+    .filter((entry) => entry.block.width > 0)
+    .toSorted(
+      (a, b) =>
+        b.frameHeight - a.frameHeight ||
+        b.frameWidth - a.frameWidth ||
+        a.group.label.localeCompare(b.group.label),
+    );
+
+  const totalArea = groupBlocks.reduce(
+    (sum, entry) =>
+      sum + (entry.frameWidth + GROUP_GAP) * (entry.frameHeight + GROUP_GAP),
+    0,
+  );
+  const widestFrame = Math.max(
+    0,
+    ...groupBlocks.map((entry) => entry.frameWidth),
+  );
+  const targetRowWidth = Math.max(
+    widestFrame,
+    Math.ceil(Math.sqrt(totalArea * 1.35)),
+  );
 
   const positions: Record<string, LayoutRect> = {};
-  const colStep = CARD_WIDTH + LAYER_COL_GAP;
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowHeight = 0;
+  let shelfRightX = 0;
+  let shelfBottomY = 0;
 
-  for (let r = 0; r < layers.length; r++) {
-    const layer = layers[r];
-    if (!layer || layer.length === 0) continue;
-    const x = r * colStep - CARD_WIDTH / 2;
-
-    const gapAt = (idx: number): number => {
-      if (idx === 0) return 0;
-      const curG = groupByNodeId.get(layer[idx] ?? "");
-      const prevG = groupByNodeId.get(layer[idx - 1] ?? "");
-      return (
-        LAYER_ROW_GAP +
-        (curG !== undefined && prevG !== undefined && curG !== prevG ? 24 : 0)
-      );
-    };
-
-    let totalHeight = 0;
-    for (let i = 0; i < layer.length; i++)
-      totalHeight += CARD_HEIGHT + gapAt(i);
-
-    let y = -totalHeight / 2;
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
-      if (!id) continue;
-      y += gapAt(i);
-      positions[id] = { x, y, width: CARD_WIDTH, height: CARD_HEIGHT };
-      y += CARD_HEIGHT;
+  for (const entry of groupBlocks) {
+    if (cursorX > 0 && cursorX + entry.frameWidth > targetRowWidth) {
+      cursorX = 0;
+      cursorY += rowHeight + GROUP_GAP;
+      rowHeight = 0;
     }
+    const contentX = cursorX + GROUP_PADDING.side;
+    const contentY = cursorY + GROUP_PADDING.top;
+    for (const [id, rect] of Object.entries(entry.block.positions)) {
+      positions[id] = {
+        x: contentX + rect.x,
+        y: contentY + rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+    shelfRightX = Math.max(shelfRightX, cursorX + entry.frameWidth);
+    shelfBottomY = Math.max(shelfBottomY, cursorY + entry.frameHeight);
+    cursorX += entry.frameWidth + GROUP_GAP;
+    rowHeight = Math.max(rowHeight, entry.frameHeight);
+  }
+
+  const ungroupedNodes = graph.nodes.filter(
+    (node) => !groupByNodeId.has(node.id),
+  );
+  if (ungroupedNodes.length > 0) {
+    const ungrouped = placeSubgraphLayered(
+      ungroupedNodes,
+      graph.edges,
+      graph.levels,
+      tieBreak,
+    );
+    const offsetX = shelfRightX > 0 ? shelfRightX + GROUP_GAP * 2 : 0;
+    const offsetY = Math.max(0, (shelfBottomY - ungrouped.height) / 2);
+    for (const [id, rect] of Object.entries(ungrouped.positions)) {
+      positions[id] = {
+        x: offsetX + rect.x,
+        y: offsetY + rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+    shelfRightX = Math.max(shelfRightX, offsetX + ungrouped.width);
+    shelfBottomY = Math.max(shelfBottomY, offsetY + ungrouped.height);
+  }
+
+  // Center the full layout around the origin.
+  const shiftX = -shelfRightX / 2;
+  const shiftY = -shelfBottomY / 2;
+  for (const rect of Object.values(positions)) {
+    rect.x += shiftX;
+    rect.y += shiftY;
   }
 
   return positions;
@@ -469,7 +682,7 @@ export function placeDependencyGraph(
       ? placeRadialGraph(graph, focus)
       : mode === "cluster"
         ? placeClusterGraph(graph, groupByNodeId, focus)
-        : placeLayeredGraph(graph, groupByNodeId);
+        : placeLayeredGraph(graph, groupByNodeId, groups);
 
   const groupFrames = layoutDependencyGroupFrames(
     graph.nodes,

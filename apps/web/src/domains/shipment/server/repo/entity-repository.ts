@@ -8,11 +8,10 @@ import {
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 
 import { type ProductPill } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
-  shipmentDisplayName,
+  AUTO_PLACEHOLDER_PATTERN,
   shipmentPlaceholders,
 } from "~/domains/shipment/labels";
 import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/delivery-state";
@@ -32,6 +31,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import {
   columnArrayParam,
   textArrayParam,
@@ -89,49 +89,6 @@ const loadShipmentProducts = async (
   return out;
 };
 
-const loadShipmentDisplayNames = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
-  productsByShipment: ReadonlyMap<ShipmentId, readonly ProductPill[]>,
-): Promise<Map<ShipmentId, string>> => {
-  const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
-  const out = new Map<ShipmentId, string>();
-  if (shipmentIds.length === 0) return out;
-  const seller = alias(vendor, "seller");
-  const carrier = alias(vendor, "carrier");
-  const rows = await unwrapDb(db)
-    .select({
-      id: shipment.id,
-      name: shipment.name,
-      trackingNumber: shipment.trackingNumber,
-      vendorName: seller.name,
-      carrierName: carrier.name,
-    })
-    .from(shipment)
-    .leftJoin(
-      seller,
-      and(eq(seller.id, shipmentSellerIdSql), notDeleted(seller)),
-    )
-    .leftJoin(
-      carrier,
-      and(eq(carrier.id, shipment.carrierId), notDeleted(carrier)),
-    )
-    .where(inArray(shipment.id, shipmentIds));
-  for (const row of rows) {
-    out.set(
-      row.id,
-      shipmentDisplayName({
-        name: row.name,
-        vendorName: row.vendorName,
-        carrierName: row.carrierName,
-        trackingNumber: row.trackingNumber,
-        productNames: (productsByShipment.get(row.id) ?? []).map((p) => p.name),
-      }),
-    );
-  }
-  return out;
-};
-
 const shipmentSeller = related(
   vendor,
   (v) => sql`${v.id} = ${shipmentSellerIdSql}`,
@@ -143,29 +100,39 @@ const shipmentCarrierNameSql = related(
   (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
 ).value<string>((c) => c.name);
 
-const shipmentTitleSql = sql`COALESCE(
-  NULLIF(
-    CASE
-      WHEN NULLIF(btrim(${outer(shipment.name)}), '') IS NOT NULL
-        AND lower(btrim(${outer(shipment.name)})) <> ALL(${textArrayParam(shipmentPlaceholders)})
-        AND (NULLIF(btrim(${outer(shipment.trackingNumber)}), '') IS NULL OR position(btrim(${outer(shipment.trackingNumber)}) IN btrim(${outer(shipment.name)})) = 0)
-        AND NOT ${related(
-          vendor,
-          (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
-        )
-          .where(
-            (c) =>
-              sql`lower(btrim(${outer(shipment.name)})) IN (lower(${c.name}), lower(${c.name}) || ' package')`,
-          )
-          .exists()}
-      THEN btrim(${outer(shipment.name)})
-    END,
-    ''
-  ),
-  ${shipmentVendorNameSql},
-  ${shipmentCarrierNameSql} || ' package',
-  'Package'
-)`;
+const shipmentNameText = sql`NULLIF(${trimTextSql(outer(shipment.name))}, '')`;
+const shipmentTrackingText = sql`NULLIF(${trimTextSql(outer(shipment.trackingNumber))}, '')`;
+
+const shipmentProductsTitleSql = related(shipmentItem, (si) =>
+  eq(si.shipmentId, outer(shipment.id)),
+)
+  .join(product, (p, si) => eq(p.id, si.productId))
+  .where((p) => sql`${trimTextSql(p.name)} <> ''`)
+  .aggregate(
+    (p) =>
+      sql`CASE count(*) WHEN 0 THEN NULL WHEN 1 THEN min(${trimTextSql(p.name)}) ELSE count(*) || ' items' END`,
+  );
+
+/** `shipmentDisplayName` for labels composed in the database. */
+const shipmentTitleSql = sql<string>`(SELECT CASE
+  WHEN t."vendor" IS NOT NULL AND t."products" IS NOT NULL THEN t."vendor" || ' · ' || t."products"
+  WHEN t."custom" IS NOT NULL AND t."vendor" IS NOT NULL AND NOT starts_with(lower(t."custom"), lower(t."vendor"))
+    THEN t."vendor" || ' · ' || t."custom"
+  ELSE COALESCE(t."custom", t."vendor", t."products", t."carrier" || ' package', 'Package')
+END FROM (SELECT
+  s.*,
+  CASE WHEN lower(s."name") <> ALL(${textArrayParam(shipmentPlaceholders)})
+    AND (s."carrier" IS NULL OR lower(s."name") NOT IN (lower(s."carrier"), lower(s."carrier") || ' package'))
+    AND (s."tracking" IS NULL OR position(s."tracking" IN s."name") = 0)
+    AND s."name" !~* ${AUTO_PLACEHOLDER_PATTERN.source}
+  THEN s."name" END AS "custom"
+FROM (SELECT
+  ${shipmentNameText} AS "name",
+  ${shipmentTrackingText} AS "tracking",
+  NULLIF(${trimTextSql(sql`(${shipmentVendorNameSql})`)}, '') AS "vendor",
+  NULLIF(${trimTextSql(sql`(${shipmentCarrierNameSql})`)}, '') AS "carrier",
+  (${shipmentProductsTitleSql}) AS "products"
+) s) t)`;
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
@@ -179,8 +146,10 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
     },
   },
   read: {
-    columns: { vendorName: shipmentVendorNameSql },
-    title: shipmentTitleSql,
+    columns: {
+      vendorName: shipmentVendorNameSql,
+      displayName: shipmentTitleSql,
+    },
     search: shipmentSearch,
     media: true,
     references: {
@@ -197,10 +166,6 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
     },
     bindings: (bind) => {
       const products = bind.ids(({ db, ids }) => loadShipmentProducts(db, ids));
-      const displayNames = bind.ids(async (page) => {
-        const loadedProducts = await products.load(page);
-        return loadShipmentDisplayNames(page.db, page.ids, loadedProducts);
-      });
       const emails = bind.ids(({ db, ids }) =>
         loadEmailsByShipmentIds(
           db,
@@ -211,13 +176,6 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
         loadShipmentDeliveryStates(db, ids),
       );
       return [
-        displayNames.fields(
-          rawShipmentOut.pick({ displayName: true }),
-          (row, loaded) => ({
-            displayName:
-              loaded.get(row.id) ?? shipmentDisplayName({ name: row.name }),
-          }),
-        ),
         products.fields(
           rawShipmentOut.pick({ products: true }),
           (row, loaded) => ({

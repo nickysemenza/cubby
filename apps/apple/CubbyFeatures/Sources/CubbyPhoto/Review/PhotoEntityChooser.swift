@@ -86,11 +86,12 @@ struct PhotoEntityChooser: View {
                 Button {
                     onSelect(proposedSource)
                 } label: {
-                    Label("Use \(proposedSource.title)", icon: .ai)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(minHeight: 44)
+                    EntityRowView(
+                        key: key, row: proposedSource, photoMode: true,
+                        note: .init("Suggested from the photos", isSuggestion: true),
+                        accessory: .action("Use"))
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .padding(.horizontal, CubbyTokens.Space.md)
                 .accessibilityIdentifier("photos.manifest.suggested-source")
             }

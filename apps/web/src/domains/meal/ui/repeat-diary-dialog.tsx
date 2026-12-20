@@ -21,7 +21,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { mealSlotDisplayName, sortMealsChronologically } from "./diary-model";
+import { sortMealsChronologically } from "./diary-model";
 import { SpokenMeasure } from "./meal-contributions";
 import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
 import { mealTypeIcon } from "./meal-options";
@@ -243,9 +243,10 @@ function RepeatDiaryContent({
                     <Row align="center" gap="xs" wrap>
                       <SlotIcon className="size-3.5 text-muted-foreground" />
                       <span className="font-medium text-foreground-strong">
-                        {mealSlotDisplayName(m)}
+                        {m.displayName}
                       </span>
-                      {mealType && m.name ? (
+                      {mealType &&
+                      m.displayName !== MEAL_TYPE_LABELS[mealType] ? (
                         <Badge variant="secondary" size="xs">
                           {MEAL_TYPE_LABELS[mealType]}
                         </Badge>

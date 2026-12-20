@@ -101,6 +101,7 @@ function makeMealRef(
   return {
     id,
     date,
+    displayName: name ?? mealType ?? date,
     name,
     fields: {
       mealType: fieldValueFixture(mealTypeSchema, mealType),

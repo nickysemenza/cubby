@@ -121,6 +121,20 @@ export const purchasePresentation = defineEntityPresentation({
       },
       {
         kind: "slot",
+        id: "reconciliation",
+        group: "standalone",
+        title: "Expense reconciliation",
+        explanationField: "reconciliation",
+      },
+      {
+        kind: "slot",
+        id: "financial-settlement",
+        group: "standalone",
+        title: "Financial settlement",
+        explanationField: "financialReconciliation",
+      },
+      {
+        kind: "slot",
         id: "receiving",
         group: "standalone",
         title: "Receive into Inventory",
@@ -132,20 +146,6 @@ export const purchasePresentation = defineEntityPresentation({
         relation: "products",
         filter: { descriptor: "related:product.purchases" },
         columns: ["name", "brandId", "categoryId", "expenseTotal"],
-      },
-      {
-        kind: "slot",
-        id: "financial-settlement",
-        group: "standalone",
-        title: "Financial settlement",
-        explanationField: "financialReconciliation",
-      },
-      {
-        kind: "slot",
-        id: "reconciliation",
-        group: "standalone",
-        title: "Reconciliation",
-        explanationField: "reconciliation",
       },
       {
         kind: "slot",

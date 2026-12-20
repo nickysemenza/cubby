@@ -10,16 +10,14 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
+import {
+  ChartInlineLegend,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
+import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartBulletBar, EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
-
-import {
-  TelemetryKey,
-  TelemetryPeriodChart,
-  telemetryAxes,
-  telemetryDelta,
-} from "../telemetry-period-chart";
 
 const OUTCOMES = [
   { key: "ok", label: "OK", color: "var(--chart-1)" },
@@ -55,6 +53,7 @@ function FetchOutcomes({
   const tokens = useChartTokens();
   const partialIndex = periods.length - 1;
   const partialIndexes = [0, partialIndex];
+  const firstObservedIndex = days.findIndex((day) => day !== undefined);
   const low = days.map((day) =>
     day && day.durationMsP99 > 0 ? day.durationMsP50 : null,
   );
@@ -70,39 +69,85 @@ function FetchOutcomes({
       sum + (day?.byOutcome.reduce((count, row) => count + row.count, 0) ?? 0),
     rateLimitedCount,
   );
-  const series = OUTCOMES.map(({ key, label, color }) => ({
-    id: key,
-    name: label,
-    type: "bar",
-    stack: "attempts",
-    barMaxWidth: 20,
-    itemStyle: { color: tokens.resolveColor(color) },
-    data: days.map((day, i) => {
-      const value = day ? outcomeCount(day, key) : 0;
-      return partialIndexes.includes(i)
-        ? { value, itemStyle: { opacity: 0.48, borderType: "dashed" } }
-        : value;
+  const volumeSeries: Record<string, unknown>[] = OUTCOMES.map(
+    ({ key, label, color }) => ({
+      id: key,
+      name: label,
+      type: "bar",
+      stack: "attempts",
+      barMaxWidth: 20,
+      itemStyle: { color: tokens.resolveColor(color) },
+      data: days.map((day, i) => {
+        const value = day ? outcomeCount(day, key) : 0;
+        return partialIndexes.includes(i)
+          ? { value, itemStyle: { opacity: 0.48, borderType: "dashed" } }
+          : value;
+      }),
     }),
-  }));
+  );
   const median = {
     id: "p50",
     name: "p50",
     type: "line",
-    yAxisIndex: 1,
     showSymbol: false,
     connectNulls: false,
-    lineStyle: { color: tokens.palette[5], width: 1 },
+    lineStyle: { color: tokens.palette[5], width: 1.5 },
   };
-  const axes = telemetryAxes(tokens, periods, (day) =>
-    formatCalendarDay(day, "dateShort"),
-  );
+  const latencySeries: Record<string, unknown>[] = [
+    ...bandSeries({
+      name: "p50–p95",
+      low,
+      high,
+      color: "var(--chart-6)",
+      tokens,
+    }),
+    ...splitPartialLineSeries(low, partialIndex, median),
+  ];
+  const rows: ChartRowsDatum[] = periods.map((day, index) => {
+    const entry = days[index];
+    const attempts = entry
+      ? entry.byOutcome.reduce((sum, row) => sum + row.count, 0) +
+        entry.rateLimitedCount
+      : null;
+    const p50 = low[index];
+    const p95 = high[index];
+    const detailParts = [
+      entry?.rateLimitedCount
+        ? `${formatCount(entry.rateLimitedCount)} HTTP 429`
+        : null,
+      p50 != null && p95 != null
+        ? `${formatDuration(p50)}–${formatDuration(p95)} p50–p95`
+        : null,
+      partialIndexes.includes(index) ? "partial" : null,
+    ].filter(Boolean);
+    return {
+      key: day,
+      label: formatCalendarDay(day, "dateShort"),
+      value: attempts,
+      color: "var(--chart-1)",
+      detail: detailParts.length ? detailParts.join(" · ") : undefined,
+    };
+  });
+  const legendItems = [
+    ...OUTCOMES.filter(({ key }) =>
+      days.some((day) => day && outcomeCount(day, key) > 0),
+    ).map(({ key, label, color }) => ({ key, label, color })),
+    {
+      key: "latency",
+      label: "Upstream attempt latency p50–p95",
+      color: "var(--chart-6)",
+      swatch: "line" as const,
+    },
+  ];
   return (
-    <TelemetryPeriodChart
+    <PeriodChart
       title="Fetch volume & outcomes · 30d UTC"
+      ariaLabel="Fetch volume & outcomes · 30d UTC"
       sharedCursor
+      chartClassName="h-72"
       delta={(index) =>
         index > 0
-          ? telemetryDelta(
+          ? periodDelta(
               days[index]?.rateLimitedCount ?? 0,
               days[index - 1]?.rateLimitedCount ?? 0,
               "HTTP 429 vs prior day",
@@ -111,6 +156,9 @@ function FetchOutcomes({
       }
       periods={periods}
       partialIndexes={partialIndexes}
+      unretainedBeforeIndex={firstObservedIndex > 0 ? firstObservedIndex : null}
+      unretainedLabel="Before retention"
+      formatAxisLabel={(day) => formatCalendarDay(day, "dateShort")}
       summary={`${formatCount(total)} retained attempts · ${formatCount(rateLimitedCount)} HTTP 429`}
       describe={(index) => {
         const day = days[index];
@@ -130,44 +178,35 @@ function FetchOutcomes({
             ].join(" · ")
           : "No retained attempts";
       }}
-      legend={[
-        ...OUTCOMES.filter(({ key }) =>
-          days.some((day) => day && outcomeCount(day, key) > 0),
-        ).map(({ key, label, color }) => (
-          <TelemetryKey key={key} color={color}>
-            {label}
-          </TelemetryKey>
-        )),
-        <TelemetryKey key="latency" color="var(--chart-6)">
-          Upstream attempt latency p50–p95
-        </TelemetryKey>,
-      ]}
-      option={{
-        ...axes,
-        grid: { ...axes.grid, right: 58 },
-        yAxis: [
-          axes.yAxis,
-          {
-            ...axes.yAxis,
-            splitLine: { show: false },
+      rows={rows}
+      rowsLabel="Retained fetch attempts by UTC day"
+      formatValue={(value) => formatCount(value)}
+      total={total}
+      totalLabel="Retained attempts"
+      legend={<ChartInlineLegend items={legendItems} className="pt-0" />}
+      panels={[
+        {
+          id: "attempts",
+          label: "Attempts by outcome",
+          height: 1.4,
+          yAxis: { min: 0, splitNumber: 3 },
+          series: volumeSeries,
+        },
+        {
+          id: "latency",
+          label: "Upstream latency (p50–p95)",
+          height: 1,
+          yAxis: {
+            min: 0,
+            splitNumber: 2,
             axisLabel: {
               ...orchardAxisStyle(tokens).axisLabel,
               formatter: formatDuration,
             },
           },
-        ],
-        series: [
-          ...series,
-          ...bandSeries({
-            name: "p50–p95",
-            low,
-            high,
-            color: "var(--chart-6)",
-            tokens,
-          }).map((item) => ({ ...item, yAxisIndex: 1 })),
-          ...splitPartialLineSeries(low, partialIndex, median),
-        ],
-      }}
+          series: latencySeries,
+        },
+      ]}
     />
   );
 }

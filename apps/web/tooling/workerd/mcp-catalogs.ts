@@ -3,14 +3,24 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  Worker,
+  isMainThread,
+  parentPort,
+  workerData,
+} from "node:worker_threads";
 import { gzipSync } from "node:zlib";
-import { createServer, type Plugin } from "vite-plus";
+import { build, type Plugin } from "vite-plus";
 import { z } from "zod";
 
 const webRoot = path.resolve(import.meta.dirname, "../..");
@@ -195,9 +205,11 @@ function writeCachedCatalogs(
 }
 
 /**
- * Evaluate the real catalogs once in an isolated Vite module graph. MCP
- * handlers use import.meta.glob, TS paths and WASM, so a bare Node import
- * cannot load them. No HTTP listener, credentials or database are needed.
+ * Bundle and evaluate the real catalogs once with Rolldown SSR. MCP handlers
+ * use import.meta.glob, TS paths, and WASM, so a bare Node import cannot load
+ * them; bundling in Rust avoids Vite dev's per-module transform overhead while
+ * tracking every module in the graph. No HTTP listener, credentials, or
+ * database are needed.
  */
 async function computeCatalogs(
   root: string,
@@ -205,54 +217,63 @@ async function computeCatalogs(
   metaFiles: readonly string[],
 ): Promise<ComputedMcpCatalogs> {
   const loadedIds = new Set<string>();
-  const runner = await createServer({
-    root: appRoot,
-    configFile: false,
-    envDir: false,
-    resolve: { tsconfigPaths: true },
-    server: { middlewareMode: true, ws: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-    plugins: [
-      {
-        name: "cubby-mcp-catalogs-track-inputs",
-        load(id) {
-          loadedIds.add(id);
+  const outDir = mkdtempSync(path.join(tmpdir(), "cubby-mcp-catalogs-"));
+  try {
+    await build({
+      root: appRoot,
+      configFile: false,
+      envDir: false,
+      logLevel: "silent",
+      resolve: { tsconfigPaths: true },
+      plugins: [
+        {
+          name: "cubby-mcp-catalogs-track-inputs",
+          load(id) {
+            loadedIds.add(id);
+          },
+          transform(_code, id) {
+            loadedIds.add(id);
+          },
+          buildEnd() {
+            for (const id of this.getModuleIds()) loadedIds.add(id);
+          },
         },
-        transform(_code, id) {
-          loadedIds.add(id);
+      ],
+      define: {
+        __CF_WORKERS__: "true",
+        "process.env.R2_BUCKET_NAME": JSON.stringify("build"),
+        "process.env.R2_PUBLIC_URL": JSON.stringify("https://example.invalid"),
+        "process.env.BETTER_AUTH_SECRET": JSON.stringify(
+          "catalog-build-only-no-real-identity",
+        ),
+      },
+      build: {
+        ssr: "/tooling/workerd/catalog-input.ts",
+        ssrEmitAssets: true,
+        outDir,
+        emptyOutDir: true,
+        minify: false,
+        sourcemap: false,
+        write: true,
+        reportCompressedSize: false,
+        rolldownOptions: {
+          external: [/^cloudflare:/u],
         },
       },
-    ],
-    define: {
-      __CF_WORKERS__: "true",
-      "process.env.R2_BUCKET_NAME": JSON.stringify("build"),
-      "process.env.R2_PUBLIC_URL": JSON.stringify("https://example.invalid"),
-      "process.env.BETTER_AUTH_SECRET": JSON.stringify(
-        "catalog-build-only-no-real-identity",
-      ),
-    },
-  });
-  try {
-    const entry = await runner.ssrLoadModule(
-      "/tooling/workerd/catalog-input.ts",
-    );
+    });
+    const entry = (await import(
+      pathToFileURL(path.join(outDir, "catalog-input.js")).href
+    )) as {
+      catalogInput: () => Promise<{ listing: string; agent: string }>;
+    };
     const { listing, agent } = await entry.catalogInput();
-    for (const file of runner.moduleGraph.fileToModulesMap.keys()) {
-      loadedIds.add(file);
-    }
-    const ssrGraph = runner.environments?.ssr?.moduleGraph?.fileToModulesMap;
-    if (ssrGraph) {
-      for (const file of ssrGraph.keys()) {
-        loadedIds.add(file);
-      }
-    }
     return {
       listing: gzipSync(listing).toString("base64"),
       agent,
       files: collectTrackedCatalogFiles(root, loadedIds, metaFiles),
     };
   } finally {
-    await runner.close();
+    rmSync(outDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -296,13 +317,113 @@ export async function resolveMcpCatalogs(
   };
 }
 
+type WorkerResultMessage =
+  | {
+      readonly ok: true;
+      readonly result: McpCatalogData & { cached: boolean; fileCount: number };
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly stack?: string;
+    };
+
+function resolveMcpCatalogsInWorker(
+  fresh: boolean,
+): Promise<McpCatalogData & { cached: boolean; fileCount: number }> {
+  const workerScript = pathToFileURL(
+    path.join(webRoot, "tooling/workerd/mcp-catalogs.ts"),
+  );
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(workerScript, {
+      workerData: { cubbyMcpCatalogsWorker: true, fresh },
+    });
+    let settled = false;
+    worker.on("message", (msg: WorkerResultMessage) => {
+      if (settled) return;
+      settled = true;
+      if (msg.ok) {
+        resolve(msg.result);
+      } else {
+        const err = new Error(msg.message);
+        if (msg.stack) err.stack = msg.stack;
+        reject(err);
+      }
+    });
+    worker.on("error", (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    worker.on("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(
+          `[mcp-catalogs] worker exited unexpectedly with code ${code}`,
+        ),
+      );
+    });
+  });
+}
+
+if (
+  !isMainThread &&
+  workerData &&
+  typeof workerData === "object" &&
+  (workerData as { cubbyMcpCatalogsWorker?: unknown })
+    .cubbyMcpCatalogsWorker === true
+) {
+  const fresh = Boolean((workerData as { fresh?: unknown }).fresh);
+  resolveMcpCatalogs({ fresh })
+    .then((result) => {
+      parentPort?.postMessage(
+        {
+          ok: true,
+          result,
+        } satisfies WorkerResultMessage,
+        [],
+      );
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      parentPort?.postMessage(
+        {
+          ok: false,
+          message,
+          stack,
+        } satisfies WorkerResultMessage,
+        [],
+      );
+    });
+}
+
 /** Development and tests compile live data. The Worker ships only the results. */
 export function precomputeMcpCatalogs(): Plugin {
   let data: Promise<McpCatalogData> | undefined;
   const loadCatalogs = () => {
     data ??= (async () => {
       const started = performance.now();
-      const resolved = await resolveMcpCatalogs();
+      const fresh = Boolean(process.env.CUBBY_FRESH);
+      if (!fresh) {
+        const cached = readCachedCatalogs(
+          defaultCachePath,
+          repoRoot,
+          META_INPUT_FILES,
+        );
+        if (cached) {
+          const elapsedMs = Math.round(performance.now() - started);
+          console.log(
+            `[mcp-catalogs] cache hit (${elapsedMs} ms, ${cached.fileCount} tracked files)`,
+          );
+          return { listing: cached.listing, agent: cached.agent };
+        }
+      }
+      // Run cache-miss / CUBBY_FRESH recomputation on a dedicated worker thread
+      // so createServer + ssrLoadModule overlaps with the client build and SSR
+      // transform without contending for Vite's main-thread event loop.
+      const resolved = await resolveMcpCatalogsInWorker(fresh);
       const elapsedMs = Math.round(performance.now() - started);
       console.log(
         `[mcp-catalogs] ${resolved.cached ? "cache hit" : "computed"} (${elapsedMs} ms, ${resolved.fileCount} tracked files)`,
@@ -315,8 +436,15 @@ export function precomputeMcpCatalogs(): Plugin {
     name: "cubby-mcp-catalogs",
     apply: "build",
     enforce: "pre",
-    applyToEnvironment: (environment) => environment.name === "ssr",
+    configResolved() {
+      // Kick off catalog resolution before the client build begins so fresh
+      // builds finish off the critical path before the SSR load hook needs it.
+      void loadCatalogs().catch(() => {
+        // Error is surfaced when the SSR load hook awaits `loadCatalogs()`.
+      });
+    },
     async load(id) {
+      if (this.environment.name !== "ssr") return;
       if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
         const { agent } = await loadCatalogs();
         return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;

@@ -63,10 +63,12 @@ import {
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { outer } from "~/server/db/helpers/related";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   expense,
@@ -507,9 +509,6 @@ const emailRead: ListReadOptions<EmailRow> = {
       loadShopOrdersByEmailIds(db, ids),
     );
     return [
-      bind(rawEmailOut.pick({ displayName: true }), (row) => ({
-        displayName: row.subject?.trim() || row.sender?.trim() || row.shortcode,
-      })),
       shopOrders.fields(
         rawEmailOut.pick({ shopOrders: true }),
         (row, loaded) => ({
@@ -724,7 +723,9 @@ export const emailScaffold = listScaffold("email", emailTable, {
   },
   read: {
     ...emailRead,
-    title: sql`${emailTable.subject}`,
+    columns: {
+      displayName: sql<string>`COALESCE(NULLIF(${trimTextSql(outer(emailTable.subject))}, ''), NULLIF(${trimTextSql(outer(emailTable.sender))}, ''), ${outer(emailTable.shortcode)})`,
+    },
   },
 });
 

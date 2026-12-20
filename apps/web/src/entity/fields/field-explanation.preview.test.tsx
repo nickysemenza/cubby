@@ -158,7 +158,7 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
     expect(mark?.getBoundingClientRect().width).toBeGreaterThan(0);
   }
   expect(panel).toHaveTextContent("not an exhaustive list");
-  expect(panel).toHaveTextContent("-$159.84");
+  expect(panel).toHaveTextContent("−$159.84");
   expect(
     within(panel).getByRole("link", { name: "Synthetic evidence supplier" }),
   ).toHaveAttribute("href", `/vendors/${vendorId}`);

@@ -9,7 +9,7 @@ import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { isStepRunPurpose, runInputsErased } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { entityDetailFor } from "~/entity/entity-detail";
@@ -282,6 +282,33 @@ function deriveWaterfallMarkers(
   return markers;
 }
 
+function useLastLiveTrace(
+  id: string,
+  observing: boolean,
+  observed: AgentConversationObservationSnapshot,
+) {
+  // Keep the mounted transcript through the gap between the last live
+  // event and the history response. Only the trace may use this fallback:
+  // stale approval controls must never outlive their live snapshot.
+  const [lastLive, setLastLive] = useState<{
+    id: string;
+    trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
+  }>();
+  if (
+    observing &&
+    observed.conversation &&
+    (lastLive?.id !== id ||
+      observed.conversation.messages !== lastLive.trace.messages ||
+      observed.conversation.settlements !== lastLive.trace.settlements ||
+      observed.conversation.tracing !== lastLive.trace.tracing)
+  ) {
+    const { messages, settlements, tracing } = observed.conversation;
+    setLastLive({ id, trace: { messages, settlements, tracing } });
+  }
+
+  return lastLive;
+}
+
 /**
  * Unified data hook shared by Orchard Console (`?lens=summary`) and Telemetry
  * Deck (`?lens=record`). Only the Deck requests the full AI timeline.
@@ -326,6 +353,8 @@ export function useRunConsoleData(
     emptyAgentSnapshot,
   );
 
+  const lastLive = useLastLiveTrace(record.id, observing, observed);
+
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
@@ -353,13 +382,18 @@ export function useRunConsoleData(
         : EMPTY_AGENT_SNAPSHOT;
 
   const conversation = agentSnapshot.conversation;
-  const messages = useMemo(
-    () => conversation?.messages ?? [],
-    [conversation?.messages],
-  );
+  const retained =
+    !observing &&
+    history.isLoading &&
+    !runInputsErased(run?.retirementReason ?? null) &&
+    lastLive?.id === record.id
+      ? lastLive.trace
+      : undefined;
+  const trace = conversation ?? retained;
+  const messages = useMemo(() => trace?.messages ?? [], [trace?.messages]);
   const settlements = useMemo(
-    () => conversation?.settlements ?? [],
-    [conversation?.settlements],
+    () => trace?.settlements ?? [],
+    [trace?.settlements],
   );
 
   const settledAt = run?.endedAt
@@ -476,6 +510,7 @@ export function useRunConsoleData(
     conversation,
     messages,
     settlements,
+    tracing: trace?.tracing,
     history,
     aiUsage,
     usageSettled,
