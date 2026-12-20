@@ -376,6 +376,9 @@ describe("Picker options", () => {
   });
 
   it("chooses without a text input in choose mode", async () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
     render(<OptionHarness initial="materials" mode="choose" />);
     const trigger = screen.getByRole("combobox", { name: "cost type" });
     expect(trigger.tagName).not.toBe("INPUT");
@@ -383,9 +386,12 @@ describe("Picker options", () => {
     // Keyboard, as with a native select: open, letter typeahead, Enter.
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    const food = await screen.findByRole("option", { name: "Food" });
+    await act(async () => vi.advanceTimersToNextFrame());
+    const food = screen.getByRole("option", { name: "Food" });
     fireEvent.keyDown(document.activeElement ?? trigger, { key: "f" });
-    await waitFor(() => expect(food).toHaveFocus());
+    expect(food).toHaveAttribute("data-highlighted");
+    await act(async () => vi.advanceTimersToNextFrame());
+    expect(food).toHaveFocus();
     fireEvent.keyDown(food, { key: "Enter" });
     await waitFor(() => expect(trigger).toHaveTextContent("Food"));
     expect(trigger.querySelector("[data-testid=food-icon]")).not.toBeNull();
