@@ -47,6 +47,25 @@ const creditRequest = () =>
 // no request ever probes the key again; reset leaves it refused; unified
 // traffic is refused with it.
 describe("Claude credit refusal", () => {
+  it("refuses missing gateway configuration before admitting credit work", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance) => {
+      Object.defineProperty(instance, "env", {
+        value: { AI_GATEWAY_API_KEY: "" },
+      });
+      const upstream = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("Unexpected request"));
+      try {
+        const response = await instance.fetch(creditRequest());
+        expect(response.status).toBe(401);
+        expect(upstream).not.toHaveBeenCalled();
+      } finally {
+        upstream.mockRestore();
+      }
+    });
+  });
+
   it("records a Console limit until its named date and refuses later credit requests without calling Anthropic", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance) => {

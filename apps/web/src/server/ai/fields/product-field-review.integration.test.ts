@@ -290,11 +290,13 @@ describe("Product field review and correction", () => {
     const { show } = await fixture();
     const enqueue = vi.fn(async () => true);
     const produce = vi.fn(async () => {
-      throw new GatewayProviderStopError(
-        "configuration",
-        401,
-        "Invalid credential",
-      );
+      throw new Error("Gateway failed", {
+        cause: new GatewayProviderStopError(
+          "configuration",
+          401,
+          "Invalid credential",
+        ),
+      });
     });
     const result = await runFieldFillJob(
       ctx.db,

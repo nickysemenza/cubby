@@ -477,6 +477,12 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       input.provider,
       new Headers(input.headers),
     );
+    // Preserve the configuration refusal across the Durable Object boundary.
+    // A thrown error here looks like a transient transport failure to the queue.
+    if (credit && !this.env.AI_GATEWAY_API_KEY)
+      return new Response("Subscriber credit requires gateway authentication", {
+        status: 401,
+      });
     const source =
       credit ?? (input.provider === "workers-ai" ? undefined : "paid");
     const refusalBucket = source && REFUSAL_BUCKETS[source];
@@ -559,10 +565,6 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         signal: controller.signal,
         query: async () => query,
       };
-      if (credit && !this.env.AI_GATEWAY_API_KEY)
-        throw new Error(
-          "Named subscriber-credit BYOK requires the AI_GATEWAY_API_KEY Worker secret for native gateway authentication",
-        );
       if (provider !== "workers-ai" && !this.env.AI_GATEWAY_API_KEY)
         throw new Error(
           "Paid third-party AI requires the AI_GATEWAY_API_KEY Worker secret for gateway authentication",

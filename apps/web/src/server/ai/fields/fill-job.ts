@@ -18,6 +18,7 @@ import {
   prepareShipmentRowsWriteGuard,
   shipmentPatchTouchesIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { findErrorCause } from "~/lib/error-diagnostics";
 /**
  * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
  * run from a queue message instead of a kernel `fields` scope.
@@ -366,17 +367,20 @@ async function fieldQuestionAnswer(
           reason: "Queued until included prediction capacity returns",
         };
       }
-      if (
-        produced.error instanceof GatewayProviderStopError &&
-        produced.error.kind === "configuration"
-      ) {
+      const configuration = findErrorCause(
+        produced.error,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError &&
+          cause.kind === "configuration",
+      );
+      if (configuration) {
         log.error("prediction_provider_configuration", {
           entity: input.entity,
           field: input.field,
-          status: produced.error.status,
+          status: configuration.status,
           model: includedModel,
         });
-        return { kind: "skipped", reason: produced.error.message };
+        return { kind: "skipped", reason: configuration.message };
       }
       throw produced.error;
     }
