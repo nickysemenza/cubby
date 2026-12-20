@@ -13,7 +13,7 @@ export function suggestApplyPolicy(
   return (
     generatedFieldSuggestionPolicies.find(
       (policy) => policy.entity === entity && policy.field === field,
-    )?.apply ?? "auto"
+    )?.apply ?? "review"
   );
 }
 

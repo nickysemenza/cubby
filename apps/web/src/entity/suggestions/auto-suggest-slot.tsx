@@ -1,4 +1,5 @@
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
+import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FieldValues, Path, UseFormReturn } from "react-hook-form";
 
@@ -81,8 +82,10 @@ export function AutoSuggestControls<TFieldValues extends FieldValues>({
   const definition = fields.find((item) => item.key === field);
   return (
     <>
-      {definition?.control?.suggest?.apply === "review" &&
-        context?.requestSuggestions && (
+      {definition &&
+        context &&
+        suggestApplyPolicy(context.entity, field) === "review" &&
+        context.requestSuggestions && (
           <Button
             type="button"
             variant="link"

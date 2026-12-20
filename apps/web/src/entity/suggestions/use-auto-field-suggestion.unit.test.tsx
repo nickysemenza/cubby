@@ -46,6 +46,26 @@ let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 let calls: FieldSuggestionsInput[];
 
+const explicitAutoFields = vi.hoisted(() => new Set<string>());
+
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- useAutoFieldSuggestion reads the generated policy directly; overrides opt synthetic fields into explicit auto while defaulting to real generated policies.
+vi.mock("@cubby/schemas/field-suggestion-policy", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@cubby/schemas/field-suggestion-policy")
+    >();
+  return {
+    ...actual,
+    suggestApplyPolicy: (
+      entity: Parameters<typeof actual.suggestApplyPolicy>[0],
+      field: string,
+    ) =>
+      explicitAutoFields.has(`${entity}.${field}`)
+        ? "auto"
+        : actual.suggestApplyPolicy(entity, field),
+  };
+});
+
 beforeEach(() => {
   // Real timers: TanStack Query's notify path schedules a zero-delay
   // `setTimeout` after the fetch promise settles, which needs an event-loop
@@ -53,6 +73,7 @@ beforeEach(() => {
   // transport — see the debounce test below for the one place that still
   // needs precise control, done with plain synchronous `fireEvent` calls
   // instead of advancing a clock.
+  explicitAutoFields.clear();
   harness = createBrowserTestHarness();
   calls = [];
   restoreDispatch = overrideOperationDispatch(async (operation) => {
@@ -191,7 +212,67 @@ const tradeSuggestion: FieldSuggestion = {
 };
 
 describe("useAutoFieldSuggestion", () => {
+  it("holds default-review create suggestions for explicit apply without dirtying or flipping mode", async () => {
+    let form!: UseFormReturn<FieldValues>;
+    const operations = operationsReturning(() => ({
+      suggestions: {
+        projectId: {
+          ...tradeSuggestion,
+          value: "PRJ-KITCHEN",
+          label: "Kitchen",
+          probability: 0.99,
+        },
+        trade: {
+          ...tradeSuggestion,
+          probability: 0.99,
+        },
+      },
+    }));
+    render(
+      <Harness
+        entity="task"
+        mode="create"
+        fieldKeys={["projectId", "trade"]}
+        textFields={["name"]}
+        operations={operations}
+        onReady={(ready) => {
+          form = ready;
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.change(screen.getByLabelText("name"), {
+      target: { value: "paint kitchen" },
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("seed-items-projectId").textContent).toContain(
+        '"id":"PRJ-KITCHEN"',
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("seed-items-trade").textContent).toContain(
+        '"id":"cabinetry"',
+      ),
+    );
+    await sleep(50);
+
+    expect(form.getValues("projectId")).toBe("");
+    expect(form.getValues("projectMode")).toBeUndefined();
+    expect(form.getValues("trade")).toBe("");
+    expect(isDirtyText("projectId")).toBe("false");
+    expect(isDirtyText("trade")).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply projectId" }));
+    await waitFor(() =>
+      expect(form.getValues("projectId")).toBe("PRJ-KITCHEN"),
+    );
+    expect(form.getValues("projectMode")).toBe("explicit");
+    expect(isDirtyText("projectId")).toBe("true");
+  });
+
   it("keeps auto-filled Task intent out of decision basis and resets its mode on retraction", async () => {
+    explicitAutoFields.add("task.projectId");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning((input) => ({
       suggestions: {
@@ -591,6 +672,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("keeps a deliberate null edit out of the silent suggestion lane", async () => {
+    explicitAutoFields.add("task.trade");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning((input) => ({
       suggestions:
@@ -627,6 +709,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("never auto-fills a field returned with authoritative inheritance", async () => {
+    explicitAutoFields.add("task.trade");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning(() => ({
       suggestions: { trade: tradeSuggestion },
@@ -675,6 +758,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("auto-fills an authoritative unresolved inherited target", async () => {
+    explicitAutoFields.add("task.trade");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning(() => ({
       suggestions: { trade: tradeSuggestion },
@@ -725,6 +809,7 @@ describe("useAutoFieldSuggestion", () => {
   // the untouched field must not keep the stale value — with no hint, it
   // would read as a deliberate pick.
   it("retracts a stale auto-fill when the current basis yields no suggestion", async () => {
+    explicitAutoFields.add("task.trade");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning((input) => ({
       suggestions: {
@@ -759,6 +844,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("never overwrites a manual pick, even after the basis changes again", async () => {
+    explicitAutoFields.add("task.trade");
     let form!: UseFormReturn<FieldValues>;
     const operations = operationsReturning(() => ({
       suggestions: { trade: tradeSuggestion },
@@ -794,6 +880,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("protects a deliberate choice equal to the default from create autofill", async () => {
+    explicitAutoFields.add("task.trade");
     const operations = operationsReturning(() => ({
       suggestions: { trade: tradeSuggestion },
     }));
@@ -1097,6 +1184,7 @@ describe("useAutoFieldSuggestion", () => {
   });
 
   it("sends null for a target it auto-filled itself on the next request", async () => {
+    explicitAutoFields.add("task.projectId");
     const operations = operationsReturning(() => ({
       suggestions: {
         projectId: {

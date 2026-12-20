@@ -12,6 +12,7 @@ import {
   suggestFieldKeys,
 } from "@cubby/schemas/entity-fields";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { z } from "zod";
 
 import type { AiDecisionFeature } from "~/server/ai/policy/feature-identity";
@@ -37,7 +38,6 @@ const suggestControlSchema = z
   .object({
     basis: z.array(z.string()),
     mode: z.enum(["fill", "prune"]),
-    apply: z.enum(["auto", "review", "offer"]).default("auto"),
     fillOnly: z.boolean().default(false),
     undecided: z.string().optional(),
   })
@@ -148,7 +148,7 @@ function fieldRow(key: (typeof suggestFieldKeys)[number]): CatalogRow {
           ? { entity: null, maxCandidates: spec.maxCandidates }
           : null,
     rules: prompt.rules,
-    apply: suggest.apply,
+    apply: suggestApplyPolicy(entity, field),
     fillOnly: suggest.fillOnly,
     ...(suggest.undecided === undefined
       ? {}

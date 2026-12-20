@@ -140,9 +140,10 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       required: orNull(bool()),
       /**
        * A field whose value the decision tier infers from the named
-       * sibling fields (`basis`, model field keys of the same entity). The
-       * browser editor auto-fills it while untouched and offers a one-tap
-       * apply once a value already exists.
+       * sibling fields (`basis`, model field keys of the same entity).
+       * Defaults to `apply: "review"`; only an explicit `apply: "auto"`
+       * auto-fills it while untouched in create mode or writes it in the
+       * background, and any proposal can be applied explicitly.
        *
        * `mode: "fill"` (default) proposes a value for an enum, singular
        * reference, or nullable text target. `mode: "prune"` targets a
@@ -170,11 +171,14 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
           allowNone: flag(false),
           mode: z.enum(["fill", "prune"]).optional().default("fill"),
           /**
-           * Who decides once Cubby is confident. `auto`: Cubby saves it.
-           * `review`: it waits in the queue for a member. `offer`: it waits
-           * as the picker's guess and is never written automatically.
+           * Who decides once Cubby is confident. `review` (default): it waits
+           * in the queue for a member. `offer`: it waits as the picker's guess
+           * and is never written automatically. `auto`: Cubby saves it.
            */
-          apply: z.enum(["auto", "review", "offer"]).optional().default("auto"),
+          apply: z
+            .enum(["auto", "review", "offer"])
+            .optional()
+            .default("review"),
           /**
            * Other records inherit this value, so Cubby fills it when empty
            * but never replaces its own earlier value: one flip would move
