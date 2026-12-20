@@ -64,10 +64,14 @@ it.each(offsets)(
     expect(cases).toHaveLength(8);
     const isolatedUsage = emptyEvalUsage();
     const relevanceUsage = emptyEvalUsage();
-    const creditTarget: typeof piCallTarget = (model, call) =>
-      piCallTarget(model, { ...call, funding: "openai_credit" });
-    const isolatedPorts = meteredStructuredPorts(isolatedUsage, creditTarget);
-    const relevancePorts = meteredStructuredPorts(relevanceUsage, creditTarget);
+    const isolatedPorts = meteredStructuredPorts(isolatedUsage, piCallTarget, {
+      funding: "openai_credit",
+    });
+    const relevancePorts = meteredStructuredPorts(
+      relevanceUsage,
+      piCallTarget,
+      { funding: "openai_credit" },
+    );
     const ctx = {
       operation: "mail-classifier-replay",
       ownAsk: true,

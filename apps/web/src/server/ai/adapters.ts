@@ -1,4 +1,3 @@
-import type { FundingPolicy } from "@cubby/schemas/values/ai/funding";
 import {
   getChatModelConfig,
   type SupportedChatModel,
@@ -14,10 +13,10 @@ import {
 import type { UnparsedError } from "~/lib/error-utils";
 import { type GatewayCallOptions, gatewayFetch } from "~/server/ai/gateway";
 import {
+  type ChatRefusedAttemptHandler,
+  type ChatRoutingPolicy,
   cubbyPiProviders,
-  fundedCubbyPiProviders,
   type GatewayFetchFor,
-  type RefusedAttempt,
   type StructuredChatOptions,
 } from "~/server/ai/pi-providers";
 import { afterResponse, getOtlpExporter } from "~/server/cf-env";
@@ -32,17 +31,6 @@ export interface PiCallTarget {
   ) => Promise<AssistantMessage>;
 }
 
-/** The household funding ladder for one call (`fundedChatAttempts`). */
-export interface FundedCall {
-  funding?: FundingPolicy;
-  pinned?: boolean;
-  /** A refused attempt the ladder recovered from; it is not the answer. */
-  onRefusedAttempt?: (
-    message: AssistantMessage,
-    attempt: RefusedAttempt,
-  ) => Promise<void>;
-}
-
 /**
  * Builds a fresh pi-ai `Models` collection per call: the gateway's per-call
  * metadata and cache policy (`call`) live in the provider's fetch closure
@@ -54,19 +42,25 @@ export interface FundedCall {
 export function piCallTarget(
   model: SupportedChatModel,
   call: GatewayCallOptions,
-  /** Present: run the household funding ladder instead of `model` alone. */
-  funded?: FundedCall,
+  policy: ChatRoutingPolicy,
+  onRefusedAttempt?: ChatRefusedAttemptHandler,
 ): PiCallTarget {
   const { gatewayProvider } = getChatModelConfig(model);
   const models = createModels();
   let failedFetch: { error: UnparsedError } | undefined;
-  const fetchFor: GatewayFetchFor = (route, onUnbilledResponse, funding) => {
+  const fetchFor: GatewayFetchFor = (
+    route,
+    onUnbilledResponse,
+    funding,
+    onTransport,
+  ) => {
     let finalTransport: "gateway" | "chatgpt" | undefined;
     const routedFetch = gatewayFetch(route, {
       ...call,
       ...(funding && { funding }),
       onTransport: (transport) => {
         finalTransport = transport;
+        onTransport?.(transport);
         call.onTransport?.(transport);
       },
     });
@@ -83,9 +77,10 @@ export function piCallTarget(
       }
     };
   };
-  for (const provider of funded
-    ? fundedCubbyPiProviders(fetchFor, funded.onRefusedAttempt, funded)
-    : cubbyPiProviders(fetchFor))
+  for (const provider of cubbyPiProviders(fetchFor, {
+    policy,
+    onRefusedAttempt,
+  }))
     models.setProvider(provider);
   const resolved = models.getModel(gatewayProvider, model);
   if (!resolved) {

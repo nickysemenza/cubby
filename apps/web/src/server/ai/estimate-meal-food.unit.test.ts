@@ -106,7 +106,7 @@ describe("ai.estimateMealFood contract & policy", () => {
       feature: "meal-food-estimate",
       operation: "estimateMealFood",
     });
-    expect(plan.funded).toBeDefined();
+    expect(plan.policy).toEqual({ mode: "tier", funding: undefined });
   });
 
   it("enforces at least one of description or jpegBase64 at the schema boundary", () => {

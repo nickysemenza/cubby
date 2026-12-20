@@ -9,6 +9,7 @@ import { rejectsContent, runProduce } from "~/server/ai/produce-ledger";
 import { AiWorkDeferredError, withCooperativeAiWork } from "./cooperative-work";
 import {
   coordinatedGatewayRequest,
+  failedGatewaySend,
   GatewayAdmissionWaitError,
   recordedPlanInference,
 } from "./gateway-egress-client";
@@ -154,3 +155,49 @@ it("records a ChatGPT plan's content rejection as a final rejection", async () =
     true,
   );
 });
+
+it.each([
+  {
+    status: 429,
+    body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}',
+    provenUnbilledRefusal: true,
+  },
+  {
+    status: 400,
+    body: '{"error":{"code":"subscription_sharing_unsupported_capability"}}',
+    provenUnbilledRefusal: true,
+  },
+  {
+    status: 429,
+    body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"',
+    provenUnbilledRefusal: false,
+  },
+])(
+  "preserves strict ledger refusal rules in recordedPlanInference ($status, refusal=$provenUnbilledRefusal)",
+  async ({ status, body, provenUnbilledRefusal }) => {
+    const outcome = await runProduce(async () => {
+      await recordedPlanInference(async (options) => {
+        options.onSelected?.();
+        return new Response(body, { status });
+      });
+      throw new Error("after plan");
+    });
+    expect(outcome.status === "failed" && outcome.rejected === null).toBe(true);
+
+    // If recordedPlanInference proved a plan refusal without marking
+    // transmitted, a pre-send refusal declared afterward stays unsent.
+    const withFollowupAdmissionWait = await runProduce(async () => {
+      await recordedPlanInference(async (options) => {
+        options.onSelected?.();
+        return new Response(body, { status });
+      });
+      failedGatewaySend(
+        new GatewayAdmissionWaitError(Date.now() + 5_000, "rate_limit"),
+      );
+    });
+    expect(
+      withFollowupAdmissionWait.status === "failed" &&
+        withFollowupAdmissionWait.unsent !== null,
+    ).toBe(provenUnbilledRefusal);
+  },
+);

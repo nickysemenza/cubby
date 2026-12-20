@@ -2,7 +2,7 @@ import { AdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { exhaustedFunding } from "~/server/ai/pi-providers";
+import { chatAttemptOutcome } from "~/server/ai/pi-providers";
 
 import { createContextRecorder } from "./context-breakdown";
 import {
@@ -57,8 +57,7 @@ describe("createCubbyGatewayFetch", () => {
       }> = [];
       const models = createModels();
       for (const provider of cubbyAgentProviders({
-        fundingFallback: true,
-        fixedModel: "openai-responses",
+        policy: { mode: "direct" },
         gateway: () =>
           gateway(async () => {
             throw new Error("Unexpected production gateway");
@@ -103,7 +102,7 @@ describe("createCubbyGatewayFetch", () => {
       const send = vi.fn(completedResponse);
       const models = createModels();
       for (const provider of cubbyAgentProviders({
-        fundingFallback: true,
+        policy: { mode: "tier" },
         hostedTimeoutMs: () => 75 * 60_000,
         modelTurn: async (_request, transmit, signal) => {
           entered.resolve();
@@ -150,8 +149,10 @@ describe("createCubbyGatewayFetch", () => {
       let allowPaid = true;
       const models = createModels();
       for (const provider of cubbyAgentProviders({
-        fundingFallback: true,
-        allowPaid: () => allowPaid,
+        policy: {
+          mode: "tier",
+          funding: () => (allowPaid ? undefined : "included"),
+        },
         transportPolicy: () => ({
           beforePaidRequest: paid,
           beforeHostedSearchRequest: hosted,
@@ -235,7 +236,7 @@ describe("createCubbyGatewayFetch", () => {
           ...(includedOnly ? [] : ["paid"]),
         ]);
         expect(result.stopReason === "error").toBe(includedOnly);
-        expect(exhaustedFunding(result)).toBe(includedOnly);
+        expect(chatAttemptOutcome(result)?.refusal != null).toBe(includedOnly);
         expect(paid).toHaveBeenCalledTimes(includedOnly ? 0 : 1);
         expect(hosted.mock.calls.length > 0).toBe(search);
       }
@@ -247,7 +248,7 @@ describe("createCubbyGatewayFetch", () => {
     const requests: Array<{ path: string; credit: string | null }> = [];
     const models = createModels();
     for (const provider of cubbyAgentProviders({
-      fundingFallback: true,
+      policy: { mode: "tier" },
       gateway: () =>
         gateway(async () => {
           throw new Error("Unexpected production gateway");
@@ -325,6 +326,7 @@ describe("createCubbyGatewayFetch", () => {
     const run = vi.fn(async () => completedResponse());
     const models = createModels();
     for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
       gateway: () => gateway(run),
       recorder: createContextRecorder(),
       subscription: async () => null,
@@ -408,6 +410,7 @@ describe("createCubbyGatewayFetch", () => {
     let subscribed = true;
     const models = createModels();
     for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
       gateway: () => gateway(async () => response()),
       recorder: createContextRecorder(),
       subscription: async (_body, options) => {
@@ -466,9 +469,9 @@ describe("createCubbyGatewayFetch", () => {
       };
       const models = createModels();
       for (const provider of cubbyAgentProviders({
+        policy: { mode: "tier" },
         gateway: () => gateway(run),
         recorder: createContextRecorder(),
-        fundingFallback: true,
         beforePaidRequest: admitted,
         subscription: async (_body, options) => {
           options?.onSelected?.();
@@ -546,6 +549,7 @@ describe("createCubbyGatewayFetch", () => {
     const observed: unknown[] = [];
     const models = createModels();
     for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
       gateway: () =>
         gateway(async () =>
           completedResponse({
@@ -579,6 +583,7 @@ describe("createCubbyGatewayFetch", () => {
       | undefined;
     const models = createModels();
     for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
       gateway: () =>
         gateway(async () => {
           throw new Error("Unexpected paid gateway call");
@@ -646,4 +651,96 @@ describe("createCubbyGatewayFetch", () => {
     expect(transports).toEqual(["chatgpt"]);
     expect(run).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      modelId: "gpt-6.1-terra" as const,
+      funding: "subscription" as const,
+      expectedPath: "/openai/responses",
+      expectedAlias: null,
+    },
+    {
+      modelId: "claude-sonnet-5-5" as const,
+      funding: "subscriber_credit" as const,
+      expectedPath: "/anthropic/v1/messages",
+      expectedAlias: "subscriber-credit",
+    },
+    {
+      modelId: "gemini-4-neon" as const,
+      funding: "google_credit" as const,
+      expectedPath:
+        "/google-ai-studio/v1beta/models/gemini-4-neon:streamGenerateContent",
+      expectedAlias: "subscriber-credit",
+    },
+  ])(
+    "enforces explicit $funding browser replay without paid fallback for $modelId",
+    async ({ modelId, funding, expectedPath, expectedAlias }) => {
+      const seen: Array<{
+        path: string;
+        funding: string | null;
+        alias: string | null;
+      }> = [];
+      const beforePaidRequest = vi.fn(async () => {
+        throw new Error("Paid inference forbidden in browser replay");
+      });
+      const models = createModels();
+      for (const provider of cubbyAgentProviders({
+        policy: { mode: "pinned", funding },
+        beforePaidRequest,
+        gateway: () =>
+          gateway(async () => {
+            throw new Error("No production gateway in replay");
+          }),
+        recorder: createContextRecorder(),
+        testModel: {
+          fetch: async (request) => {
+            seen.push({
+              path: new URL(request.url).pathname,
+              funding: request.headers.get("x-cubby-inference-funding"),
+              alias: request.headers.get("cf-aig-byok-alias"),
+            });
+            return funding === "subscription"
+              ? Response.json(
+                  { error: { code: "usage_limit_reached" } },
+                  { status: 429 },
+                )
+              : Response.json(
+                  {
+                    error: {
+                      message:
+                        funding === "subscriber_credit"
+                          ? "Your credit balance is too low"
+                          : "Your prepayment credits are depleted.",
+                    },
+                  },
+                  { status: funding === "subscriber_credit" ? 400 : 402 },
+                );
+          },
+        },
+      }))
+        models.setProvider(provider);
+      const selected = cubbyAgentModel(modelId);
+      const model = models.getModel(selected.provider, selected.modelId);
+      if (!model) throw new Error(`Missing ${modelId}`);
+      const result = await models.completeSimple(
+        model,
+        {
+          messages: [
+            { role: "user", content: "Synthetic replay", timestamp: 0 },
+          ],
+        },
+        { maxRetries: 0 },
+      );
+      expect(result.stopReason).toBe("error");
+      expect(beforePaidRequest).not.toHaveBeenCalled();
+      expect(seen).toEqual([
+        { path: expectedPath, funding, alias: expectedAlias },
+      ]);
+      expect(chatAttemptOutcome(result)).toMatchObject({
+        model: modelId,
+        funding,
+        refusal: { funding },
+      });
+    },
+  );
 });

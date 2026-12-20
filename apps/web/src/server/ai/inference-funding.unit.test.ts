@@ -497,4 +497,91 @@ describe("inference funding", () => {
       }),
     ).toMatchObject({ kind: "plan_unsupported", local: true });
   });
+
+  it.each([
+    {
+      status: 403,
+      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+      expected: "gateway_balance_empty",
+    },
+    {
+      status: 402,
+      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+      expected: "gateway_balance_empty",
+    },
+    {
+      status: 400,
+      text: "Provider 'openai' has no BYOK credential named 'default'.",
+      expected: "byok_missing",
+    },
+    {
+      status: 500,
+      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+      expected: null,
+    },
+    {
+      status: 401,
+      text: "Provider 'openai' has no BYOK credential named 'default'.",
+      expected: null,
+    },
+    {
+      status: 429,
+      text: "Insufficient unified billing balance",
+      expected: null,
+    },
+  ] as const)(
+    "enforces paid status rules for HTTP $status ($expected)",
+    ({ status, text, expected }) => {
+      expect(
+        classifyFundingRefusal({ status, text, funding: "paid" })?.kind ?? null,
+      ).toBe(expected);
+      expect(gatewayFundingRefused(status, text)).toBe(expected !== null);
+    },
+  );
+
+  it.each([
+    {
+      funding: "subscription" as const,
+      status: 429,
+      text: '{"error":{"code":"usage_limit_reached"',
+    },
+    {
+      funding: "openai_credit" as const,
+      status: 429,
+      text: '{"error":{"code":"credit_balance_exhausted"',
+    },
+    {
+      funding: "subscriber_credit" as const,
+      status: 400,
+      text: '{"error":{"message":"Your credit balance is too low"',
+    },
+    {
+      funding: "paid" as const,
+      status: 403,
+      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"',
+    },
+    {
+      funding: "subscription" as const,
+      status: 429,
+      text: JSON.stringify({
+        input: [{ content: '{"code":"usage_limit_reached"}' }],
+        error: { code: "server_error", message: "Upstream fault" },
+      }),
+    },
+    {
+      funding: "paid" as const,
+      status: 403,
+      text: JSON.stringify({
+        error: {
+          type: "cubby_admission_refused",
+          message: "Insufficient unified billing balance",
+        },
+      }),
+    },
+  ])(
+    "rejects incomplete or echoed JSON envelopes on $funding ($status)",
+    ({ funding, status, text }) => {
+      expect(classifyFundingRefusal({ funding, status, text })).toBeNull();
+    },
+  );
 });

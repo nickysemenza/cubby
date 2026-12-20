@@ -4,6 +4,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   DEFAULT_EMBEDDING_MODEL,
   FAST_MODEL,
+  getChatModelConfig,
 } from "@cubby/schemas/values/ai/models";
 import {
   createModels,
@@ -19,8 +20,12 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import * as fundingWait from "~/server/ai/funding-wait";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
+import { creditRefusedResponse } from "~/server/ai/gateway-request";
+import { cubbyPiProviders } from "~/server/ai/pi-providers";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
+import * as usageModule from "~/server/ai/usage";
 import * as cfEnv from "~/server/cf-env";
 import { createDatabase } from "~/server/db/database-runtime";
 import {
@@ -121,8 +126,8 @@ function fakePorts(responses: readonly AssistantMessage[]) {
 it("reports the answering model to the caller", async () => {
   const { ports } = fakePorts([respondWith(PRODUCT_IDENTIFICATION_FIXTURE)]);
   const answering: StructuredRunPorts = {
-    callTarget: (model, call, funded) => {
-      const target = ports.callTarget(model, call, funded);
+    callTarget: (model, call, policy, onRefusedAttempt) => {
+      const target = ports.callTarget(model, call, policy, onRefusedAttempt);
       return {
         ...target,
         complete: async (context, options) => ({
@@ -317,10 +322,10 @@ it("keeps the model, gateway route, operation, and provider cause on a failed ca
 it("reports a laddered failure against its answering model, not a recovered refusal", async () => {
   const faux = fauxProvider();
   const ports: StructuredRunPorts = {
-    callTarget: (_model, call, funded) => ({
+    callTarget: (_model, call, _policy, onRefusedAttempt) => ({
       model: faux.getModel(),
       complete: async () => {
-        if (!funded?.onRefusedAttempt) throw new Error("Expected the ladder");
+        if (!onRefusedAttempt) throw new Error("Expected the ladder");
         const answer = {
           ...faux.getModel(),
           role: "assistant" as const,
@@ -350,9 +355,20 @@ it("reports a laddered failure against its answering model, not a recovered refu
           body: "Synthetic stale subscription quota",
           retryAfter: null,
         });
-        await funded.onRefusedAttempt(
+        await onRefusedAttempt(
           { ...answer, stopReason: "error" },
-          { local: false },
+          {
+            route: "openai",
+            model: "gpt-6-luna",
+            funding: "subscription",
+            status: 429,
+            refusal: {
+              funding: "subscription",
+              kind: "plan_quota",
+              local: false,
+              until: null,
+            },
+          },
         );
         return {
           ...answer,
@@ -417,7 +433,7 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
   };
   const faux = fauxProvider();
   const ports: StructuredRunPorts = {
-    callTarget: (_model, call, funded) => ({
+    callTarget: (_model, call, _policy, onRefusedAttempt) => ({
       model: faux.getModel(),
       complete: async () => {
         call.onResponse?.(
@@ -429,11 +445,21 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
           },
         );
         call.onErrorResponse?.(refusal);
-        if (!funded?.onRefusedAttempt)
-          throw new Error("Missing funding ladder");
-        await funded.onRefusedAttempt(
+        if (!onRefusedAttempt) throw new Error("Missing funding ladder");
+        await onRefusedAttempt(
           { ...respondWith({}), stopReason: "error" },
-          { local: false },
+          {
+            route: "openai",
+            model: "gpt-6-luna",
+            funding: "subscription",
+            status: 429,
+            refusal: {
+              funding: "subscription",
+              kind: "plan_quota",
+              local: false,
+              until: null,
+            },
+          },
         );
         throw budgetError;
       },
@@ -758,6 +784,135 @@ describe("runStructuredFeature repair", () => {
 
     expect(firstPlan.call.skipCache).toBeUndefined();
     expect(repairPlan.call.skipCache).toBe(true);
+  });
+
+  it("plans explicit tier, direct override, and pinned override policies", () => {
+    expect(
+      planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
+        operation: "suggestCategory",
+      }).policy,
+    ).toEqual({ mode: "tier", funding: undefined });
+
+    const overridden = {
+      ...PRODUCT_IDENTIFICATION_FEATURE,
+      model: "claude-sonnet-5-5" as const,
+    };
+    expect(
+      planStructuredRun(overridden, {
+        operation: "suggestCategory",
+      }).policy,
+    ).toEqual({ mode: "direct" });
+    expect(
+      planStructuredRun(overridden, {
+        operation: "suggestCategory",
+        funding: "included",
+      }).policy,
+    ).toEqual({ mode: "pinned", funding: "included" });
+  });
+
+  it("keeps local refusals out of usage and does not pause for funding on 500 balance prose", async () => {
+    const recordFeatureUsage = usageModule.recordFeatureUsage;
+    const usageSpy = vi
+      .spyOn(usageModule, "recordFeatureUsage")
+      .mockImplementation(async (spec, ctx, outcome) => {
+        if (outcome.refusal?.local)
+          await recordFeatureUsage(spec, ctx, outcome);
+      });
+    const stopSpy = vi
+      .spyOn(fundingWait, "stopForFunding")
+      .mockRejectedValue(new Error("unexpected stopForFunding"));
+    try {
+      const ports: StructuredRunPorts = {
+        callTarget: (model, call, policy, onRefusedAttempt) => {
+          const models = createModels();
+          for (const provider of cubbyPiProviders(
+            (_route, _unbilled, funding) => async () => {
+              if (funding === "openai_credit")
+                return creditRefusedResponse(
+                  {
+                    until: Date.parse("2099-01-01T00:00:00Z"),
+                    reason: "recorded local openai credit hold",
+                  },
+                  "openai_credit",
+                );
+              if (funding === "subscriber_credit")
+                return creditRefusedResponse(
+                  {
+                    until: Date.parse("2099-01-01T00:00:00Z"),
+                    reason: "recorded local claude credit hold",
+                  },
+                  "subscriber_credit",
+                );
+              if (funding === "subscription")
+                return Response.json(
+                  { error: { type: "cubby_plan_budget_reached" } },
+                  { status: 429 },
+                );
+              if (funding === "google_credit")
+                return creditRefusedResponse(
+                  {
+                    until: Date.parse("2099-01-01T00:00:00Z"),
+                    reason: "recorded local gemini credit hold",
+                  },
+                  "google_credit",
+                );
+              call.onErrorResponse?.({
+                status: 500,
+                statusText: "Internal Server Error",
+                body: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+                retryAfter: null,
+              });
+              return new Response(
+                '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+                {
+                  status: 500,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            },
+            { policy, onRefusedAttempt },
+          ))
+            models.setProvider(provider);
+          const resolved = models.getModel(
+            getChatModelConfig(model).gatewayProvider,
+            model,
+          )!;
+          return {
+            model: resolved,
+            complete: (context, options) =>
+              models.complete(resolved, context, { ...options, maxRetries: 0 }),
+          };
+        },
+      };
+
+      await expect(
+        runStructuredFeature(
+          PURCHASE_IMPORT_REPAIR_FEATURE,
+          request,
+          { db, runId, ownAsk: true, operation: "purchaseImport.repair" },
+          ports,
+        ),
+      ).rejects.toThrow(/500/);
+
+      // All 4 recovered refusals were local (zero usage rows); only the
+      // remote paid HTTP 500 recorded 1 failed usage row, and HTTP 500
+      // balance prose never triggered stopForFunding.
+      const outcomes = usageSpy.mock.calls.map(([, , outcome]) => outcome);
+      expect(outcomes.filter((outcome) => outcome.refusal?.local)).toHaveLength(
+        4,
+      );
+      const remote = outcomes.filter((outcome) => !outcome.refusal?.local);
+      expect(remote).toHaveLength(1);
+      expect(remote[0]).toMatchObject({
+        funding: "paid",
+        httpStatus: 500,
+        status: "failed",
+      });
+      expect(stopSpy).not.toHaveBeenCalled();
+    } finally {
+      usageSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
   });
 
   it("throws with the issues when validate rejects the repair too", async () => {

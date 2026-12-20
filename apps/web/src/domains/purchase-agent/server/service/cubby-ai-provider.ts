@@ -7,7 +7,7 @@ import {
   getChatProvider,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
-import type { AssistantMessage, Provider } from "@earendil-works/pi-ai";
+import type { Provider } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
 import {
@@ -26,10 +26,9 @@ import {
   type InferenceFunding,
 } from "~/server/ai/gateway-request";
 import {
+  type ChatRefusedAttemptHandler,
+  type ChatRoutingPolicy,
   cubbyPiProviders,
-  fundedCubbyPiProviders,
-  type GatewayFetchFor,
-  type RefusedAttempt,
 } from "~/server/ai/pi-providers";
 
 import { type ContextRecorder, withContextCapture } from "./context-breakdown";
@@ -37,10 +36,6 @@ import type { AgentGateway, PurchaseAgentEnvironment } from "./environment";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 
 type TestModel = NonNullable<PurchaseAgentEnvironment["testModel"]>;
-type FundingRefusal = (
-  message: AssistantMessage,
-  attempt: RefusedAttempt,
-) => Promise<void>;
 type AgentTransport = Extract<AiUsageTransport, "gateway" | "chatgpt">;
 
 /**
@@ -214,16 +209,7 @@ interface AgentFetchOptions extends AgentTransportPolicy {
     signal: AbortSignal,
   ) => Promise<Response>;
   funding?: InferenceFunding;
-  fundingFallback?: boolean;
-  allowPaid?: () => boolean;
-  fixedModel?: PurchaseAgentEnvironment["fixedModel"];
-  /**
-   * An explicit coordinator model override (a harness or replay comparison):
-   * funding still ladders, but only on that model's own route, never through
-   * tier substitution.
-   */
-  pinnedModel?: boolean;
-  onFundingRefusal?: FundingRefusal;
+  onFundingRefusal?: ChatRefusedAttemptHandler;
   /** Pi may open before dispatch binds a Run; resolve its policy per request. */
   transportPolicy?: () => AgentTransportPolicy;
   gateway: () => AgentGateway;
@@ -377,69 +363,74 @@ function transportFailure(error: unknown): Response {
  * breakdown (sizes only; see context-breakdown.ts).
  */
 export function cubbyAgentProviders(
-  input: AgentFetchOptions & {
+  input: Omit<AgentFetchOptions, "funding"> & {
+    policy: ChatRoutingPolicy;
     recorder: ContextRecorder;
     hostedTimeoutMs?: () => number | undefined;
   },
 ): Provider[] {
-  // The coordinator's configured model (its manifest primary, or the
-  // escalation model for an escalated Email) names the tier the ladder runs.
-  const providers =
-    input.fundingFallback && !input.fixedModel
-      ? (fetchFor: GatewayFetchFor, onRefused?: FundingRefusal) =>
-          fundedCubbyPiProviders(fetchFor, onRefused, {
-            funding: () =>
-              input.allowPaid?.() === false ? "included" : undefined,
-            pinned: input.pinnedModel,
-            singleToolCall: true,
-          })
-      : cubbyPiProviders;
-  const routed = providers((route, onUnbilledResponse, funding) => {
-    let finalTransport: AgentTransport | undefined;
-    const routedFetch = createCubbyGatewayFetch(route, {
-      ...input,
-      funding,
-      onTransport: (transport) => {
-        finalTransport = transport;
-        input.onTransport?.(transport);
-      },
-    });
-    return withContextCapture(
-      async (request, init) => {
-        finalTransport = undefined;
-        const wire = input.modelTurn ? new Request(request, init) : undefined;
-        const response =
-          input.modelTurn && wire
-            ? await input.modelTurn(
-                {
-                  provider: route,
-                  funding: funding ?? null,
-                  body: await wire.clone().text(),
-                },
-                async () =>
-                  withTurnTransport(await routedFetch(wire), finalTransport),
-                wire.signal,
-              )
-            : await routedFetch(request, init);
-        // A replayed turn sent nothing now; its stored response reports the
-        // original's transport and gateway log, so usage bills as it did.
-        const replayed =
-          !finalTransport &&
-          turnTransport.safeParse(response.headers.get(TURN_TRANSPORT_HEADER))
-            .data;
-        if (replayed) {
-          finalTransport = replayed;
-          input.onTransport?.(replayed);
-          input.onResponse?.(gatewayResponseInfo(response));
-        }
-        // Selection can precede quota fallback. Only the final successful
-        // plan response is unbilled; HTTP refusals can trigger SDK retries.
-        if (response.ok && finalTransport === "chatgpt") onUnbilledResponse?.();
-        return response;
-      },
-      { recorder: input.recorder, scope: () => CONTEXT_SCOPE },
-    );
-  }, input.onFundingRefusal);
+  const policy: ChatRoutingPolicy =
+    input.policy.mode === "direct"
+      ? input.policy
+      : {
+          ...input.policy,
+          singleToolCall: input.policy.singleToolCall ?? true,
+        };
+  const routed = cubbyPiProviders(
+    (route, onUnbilledResponse, funding, onTransport) => {
+      let finalTransport: AgentTransport | undefined;
+      const routedFetch = createCubbyGatewayFetch(route, {
+        ...input,
+        funding,
+        onTransport: (transport) => {
+          finalTransport = transport;
+          onTransport?.(transport);
+          input.onTransport?.(transport);
+        },
+      });
+      return withContextCapture(
+        async (request, init) => {
+          finalTransport = undefined;
+          const wire = input.modelTurn ? new Request(request, init) : undefined;
+          const response =
+            input.modelTurn && wire
+              ? await input.modelTurn(
+                  {
+                    provider: route,
+                    funding: funding ?? null,
+                    body: await wire.clone().text(),
+                  },
+                  async () =>
+                    withTurnTransport(await routedFetch(wire), finalTransport),
+                  wire.signal,
+                )
+              : await routedFetch(request, init);
+          // A replayed turn sent nothing now; its stored response reports the
+          // original's transport and gateway log, so usage bills as it did.
+          const replayed =
+            !finalTransport &&
+            turnTransport.safeParse(response.headers.get(TURN_TRANSPORT_HEADER))
+              .data;
+          if (replayed) {
+            finalTransport = replayed;
+            onTransport?.(replayed);
+            input.onTransport?.(replayed);
+            input.onResponse?.(gatewayResponseInfo(response));
+          }
+          // Selection can precede quota fallback. Only the final successful
+          // plan response is unbilled; HTTP refusals can trigger SDK retries.
+          if (response.ok && finalTransport === "chatgpt")
+            onUnbilledResponse?.();
+          return response;
+        },
+        { recorder: input.recorder, scope: () => CONTEXT_SCOPE },
+      );
+    },
+    {
+      policy,
+      onRefusedAttempt: input.onFundingRefusal,
+    },
+  );
   if (!input.hostedTimeoutMs) return routed;
   return routed.map((provider) => ({
     ...provider,

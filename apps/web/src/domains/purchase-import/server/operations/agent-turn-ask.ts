@@ -1,13 +1,8 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
-import { readRun } from "~/domains/run/server/repo/ai-work-state";
-import { pendingFundingResumeAt } from "~/domains/run/server/repo/execution-context";
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
-import { fundingResumeAt } from "~/server/ai/budget-window";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { classifyFundingRefusal } from "~/server/ai/funding-refusal";
-import { gatewayProviderStop } from "~/server/ai/gateway-egress-client";
 import {
   declaredRefusal,
   refusedBeforeSending,
@@ -44,50 +39,17 @@ const agentTurnAsk = {
   maxAttempts: 4,
 };
 
-/** Pre-send transport failures outside the funding classifier. */
-const CUBBY_LOCAL_REFUSAL =
-  /"(?:type|code)"\s*:\s*"(?:cubby_admission_refused|cubby_transport_failed)"/u;
-
-const CREDIT_REFUSED_UNTIL = /refused until (\d{4}-\d{2}-\d{2}T[^;\s"]+)/u;
-
-function creditRefusalUntil(body: string): Date | null {
-  const match = CREDIT_REFUSED_UNTIL.exec(body);
-  if (!match?.[1]) return null;
-  const parsed = Date.parse(match[1]);
-  return Number.isFinite(parsed) && parsed > Date.now()
-    ? new Date(parsed)
-    : null;
-}
-
 /**
  * A failed model response reaches Pi as it arrived and is never an Answer:
- * the transport's produce ledger settles the Ask queued when it proves nothing
- * was sent or the provider definitely rejected it, and `unknown` otherwise.
+ * `withDirectAnswer` rethrows `outcome.error`, so non-ok provider/refusal
+ * responses return unstored to the coordinator's funding ladder while
+ * declared capacity and rate-limit waits defer the turn.
  */
 class ModelTurnResponseError extends Error {
   override name = "ModelTurnResponseError";
   constructor(readonly response: z.infer<typeof agentTurnResponse>) {
     super(`The model answered HTTP ${response.status}: ${response.body}`);
   }
-}
-
-/** The funding wait of a Run its funding limit paused, or null. */
-async function fundingDeferral(
-  db: Database,
-  runId: string,
-): Promise<WorkDeferredError | null> {
-  const owner = await readRun(db, runEntityId.parse(runId));
-  const until =
-    owner?.status === "paused_auth" && owner.failureCode === "execution_limit"
-      ? await pendingFundingResumeAt(db, runId)
-      : null;
-  return until
-    ? new WorkDeferredError(
-        "Model turn waits for funding",
-        until,
-        "ai_funding_window",
-      )
-    : null;
 }
 
 /** One model turn through its Ask: the committed Answer, or the failed response unstored. */
@@ -140,11 +102,9 @@ export async function runAgentTurn(
         throw error;
       }
       if (ok) return { output };
-      const failure = new ModelTurnResponseError(output);
       const recorded = declaredRefusal();
       // Preserve a transport's declared capacity or rate-limit wait (cause and
-      // time) so the Ask keeps its wait and the coordinator parks instead of
-      // burning its retry ladder.
+      // time) so the coordinator parks instead of burning its retry ladder.
       if (
         recorded instanceof WorkDeferredError &&
         (recorded.reason === "provider_capacity" ||
@@ -152,48 +112,7 @@ export async function runAgentTurn(
       ) {
         throw recorded;
       }
-      if (
-        recorded instanceof WorkDeferredError &&
-        recorded.reason === "ai_funding_window"
-      ) {
-        // Keep the transport's funding wait in the produce ledger while
-        // returning the provider refusal response to the funding ladder.
-        throw failure;
-      }
-      const providerStop = gatewayProviderStop(output.status, output.body);
-      const runFunding =
-        output.status === 400 ||
-        output.status === 402 ||
-        output.status === 403 ||
-        output.status === 429
-          ? await fundingDeferral(db, runId)
-          : null;
-      if (
-        providerStop?.kind === "funding" ||
-        classifyFundingRefusal({ text: output.body, funding: "subscription" })
-          ?.local ||
-        runFunding !== null
-      ) {
-        const until =
-          runFunding?.until ??
-          creditRefusalUntil(output.body) ??
-          providerStop?.until ??
-          fundingResumeAt();
-        const fundingWait =
-          runFunding ??
-          new WorkDeferredError(
-            "Model turn waits for funding",
-            until,
-            "ai_funding_window",
-          );
-        refusedBeforeSending(failure, fundingWait);
-        throw failure;
-      }
-      // Cubby's own refusals answer before any transport; the transports
-      // record what they sent, so the ledger proves which ones were unsent.
-      if (CUBBY_LOCAL_REFUSAL.test(output.body) && !recorded)
-        refusedBeforeSending(failure, failure);
-      throw failure;
+      throw new ModelTurnResponseError(output);
     },
   };
   try {
@@ -220,8 +139,8 @@ export async function runAgentTurn(
       headers: answer.headers,
     });
   } catch (failure) {
-    // A provider replied. Keep its status and funding fallback even when the
-    // send ledger cannot prove that the request incurred no charge.
+    // A provider replied. Keep its status and funding fallback without storing
+    // a failed response as a durable Answer.
     if (failure instanceof ModelTurnResponseError)
       return new Response(failure.response.body, {
         status: failure.response.status,

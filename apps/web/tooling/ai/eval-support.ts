@@ -9,6 +9,7 @@ import {
   createAiModelPricing,
   estimateAiUsageCost,
 } from "@cubby/schemas/values/ai/pricing";
+import type { InferenceFunding } from "@cubby/schemas/values/ai/funding";
 import { providerFor } from "@cubby/schemas/values/ai/models";
 import { piTokenUsage } from "../../src/server/ai/pi-providers";
 import { z } from "zod";
@@ -85,10 +86,15 @@ export const emptyEvalUsage = (): EvalUsage => ({
 export function meteredStructuredPorts(
   usage: EvalUsage,
   callTarget: StructuredRunPorts["callTarget"],
+  options?: { funding?: InferenceFunding },
 ): StructuredRunPorts {
+  const directPolicy = {
+    mode: "direct" as const,
+    ...(options?.funding && { funding: options.funding }),
+  };
   return {
     callTarget: (model, call) => {
-      const target = callTarget(model, call);
+      const target = callTarget(model, call, directPolicy);
       return {
         ...target,
         complete: async (context, options) => {
