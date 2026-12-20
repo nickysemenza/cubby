@@ -3516,33 +3516,11 @@ export function compactPageBundle(limits: {
     /\/(?:cart|checkout|bag|orders?|purchases?|receipts?|invoices?)\b/iu;
   const PRODUCT_ACTION_LABEL =
     /\b(?:add to (?:[\w'-]+\s+){0,3}(?:cart|bag|basket)|buy now)\b/iu;
-  const controlVisible = (element: Element): boolean => {
-    if (
-      element instanceof HTMLInputElement &&
-      element.type.toLowerCase() === "hidden"
-    )
-      return false;
-    if (
-      element.closest(
-        "[hidden],[aria-hidden=true],[data-private],[data-sensitive],script,style,noscript,template",
-      )
-    )
-      return false;
-    for (
-      let node: Element | null = element;
-      node && node !== document.documentElement;
-      node = node.parentElement
-    ) {
-      const style = getComputedStyle(node);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.opacity === "0"
-      )
-        return false;
-    }
-    return true;
-  };
+  const controlVisible = (element: Element) =>
+    rendered(element) &&
+    !element.closest(
+      "[hidden],[aria-hidden=true],[data-private],[data-sensitive],script,style,noscript,template",
+    );
   const primaryHeading = document.querySelector("h1");
   const belongsToForeignProductCard = (control: Element): boolean => {
     let node: Element | null = control.parentElement;
@@ -3759,28 +3737,45 @@ export function compactPageBundle(limits: {
     // visual label. Read the accessible price once, never a range or a plan.
     const selected = [
       ...document.querySelectorAll(
-        '[role="button"][aria-expanded=true],[role="radio"][aria-checked=true]',
+        '[role="button"][aria-expanded=true],[role="radio"][aria-checked=true],[role="tabpanel"]',
       ),
     ].filter(navigationVisible);
-    // Screen reader text can be transparent inside a visible choice.
-    const choices = innermost(selected)
-      .map((el) =>
-        clean(
-          walkText(
-            el,
-            false,
-            (node) =>
-              !node.closest(PRIVATE + ",del,s,[inert]") &&
-              node.checkVisibility({ visibilityProperty: true }),
-          ),
-        ),
+    const label = /^(?:one[ -]time purchase|buy new)\b\s*:?\s*/iu;
+    const choices = innermost(selected).flatMap((el) => {
+      const panel = el.matches('[role="tabpanel"]');
+      if (
+        panel &&
+        (!(el instanceof HTMLElement) ||
+          !PRODUCT_ACTION_LABEL.test(el.innerText))
       )
-      .filter((text) => /^one[ -]time purchase\b/iu.test(text));
+        return [];
+      const text = clean(
+        walkText(
+          el,
+          false,
+          (node) =>
+            !node.closest(PRIVATE + ",del,s,[inert]") &&
+            (rendered(node) ||
+              (node.checkVisibility({ visibilityProperty: true }) &&
+                node.nextElementSibling?.matches("[aria-hidden=true]") ===
+                  true &&
+                rendered(node.nextElementSibling) &&
+                node.textContent === node.nextElementSibling.textContent)),
+        ),
+      );
+      if (panel) {
+        // An unlabelled purchase panel needs a leading total and unit comparison.
+        return (
+          /^([$€£][\d,.]+)\s*\(\s*[$€£][\d,.]+\s*\/\s*\p{L}+\s*\)/u.exec(
+            text,
+          )?.[1] ?? []
+        );
+      }
+      if (!label.test(text)) return [];
+      return text.replace(label, "").replace(/\s+[$€£][\d,.]+\s+per\b.*/iu, "");
+    });
     if (choices.length > 1) return {};
-    const raw = choices[0]
-      ?.replace(/^one[ -]time purchase\s*:?\s*/iu, "")
-      .replace(/\s+[$€£][\d,.]+\s+per\b.*/iu, "");
-    if (raw) return offerValue(raw) ?? {};
+    if (choices[0]) return offerValue(choices[0]) ?? {};
     let found;
     for (const el of document.querySelectorAll(
       '[itemprop="price"],[data-testid="product-price"]',

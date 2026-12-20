@@ -2414,6 +2414,26 @@ test("shopping memory reads only a unique selected one-time offer", async ({
       `<div role="radio" aria-checked="true">Subscribe $14.00</div>${choice('<span style="opacity:0">$15.50</span><span aria-hidden="true">$15.50</span> $1.55 per ounce')}`,
     ),
   ).toBe(15.5);
+  expect(
+    await read(choice('<span style="opacity:0">$13</span>')),
+  ).toBeUndefined();
+  expect(
+    await read(
+      choice(
+        '<span style="opacity:0">$13</span><span aria-hidden="true">$16</span>',
+      ),
+    ),
+  ).toBeUndefined();
+  const panel = (text: string, button = "Add to cart") =>
+    `<div role="tabpanel">${text}<button>${button}</button></div>`;
+  const unit = '$18.00<span aria-hidden="true">$18.00</span> ($9.00 / kg)';
+  expect(await read(panel(unit))).toBe(18);
+  expect(await read(panel(unit, "More"))).toBeUndefined();
+  expect(await read(panel(unit) + panel(unit))).toBeUndefined();
+  expect(await read(panel("$18.00 – $20.00 ($9.00 / kg)"))).toBeUndefined();
+  expect(
+    await read(choice("$17.50").replace("One-time purchase", "Buy New")),
+  ).toBe(17.5);
   expect(await read(choice("$12.00") + choice("$15.50"))).toBeUndefined();
   expect(await read(choice("$10.00 – $25.00"))).toBeUndefined();
   expect(await read(choice("<s>$25.00</s> $19.00"))).toBe(19);
