@@ -114,7 +114,10 @@ export type ExpenseSpendingCategoryResolutionDraft = {
     spendingProfile?: VendorSpendingProfile;
     defaultSpendingCategoryId?: SpendingCategoryId | null;
   }[];
-  purchase?: { id: PurchaseId; spendingCategoryId: SpendingCategoryId | null };
+  purchases?: readonly {
+    id: PurchaseId;
+    spendingCategoryId: SpendingCategoryId | null;
+  }[];
   expenses?: readonly {
     id: ExpenseId;
     spendingCategoryId: SpendingCategoryId | null;
@@ -209,15 +212,11 @@ const purchaseCategoryInputSql = (
   category: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL => {
-  const stored = redirectedCategory(
-    column(purchase, "spendingCategoryId"),
+  const value = redirectedCategory(
+    projectedValue(purchase, "spendingCategoryId", draft?.purchases),
     draft,
   );
   const eligible = sql`${column(purchase, "spendingCategoryOrigin")} <> ${sourceOrigin}`;
-  const proposed = draft?.purchase;
-  const value = proposed
-    ? sql`CASE WHEN ${column(purchase, "id")}=${proposed.id}::uuid THEN ${proposed.spendingCategoryId}::uuid ELSE ${stored} END`
-    : stored;
   return sql`${column(category, "id")}=${value} AND ${eligible} AND ${column(category, "deletedAt")} IS NULL`;
 };
 

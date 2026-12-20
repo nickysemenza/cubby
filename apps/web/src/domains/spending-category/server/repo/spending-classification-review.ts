@@ -277,7 +277,7 @@ async function draftFor(
       return constraintViolation(
         "The purchase default comes from its source. Edit the expense instead.",
       );
-    return { purchase: { id, spendingCategoryId } };
+    return { purchases: [{ id, spendingCategoryId }] };
   }
   const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
   return { expenses: ids.map((id) => ({ id, spendingCategoryId })) };
@@ -365,9 +365,9 @@ async function affectedExpenseIds(
 ): Promise<ExpenseId[]> {
   const ids = (rows: readonly { id: string }[] = []) =>
     rows.map((row) => row.id);
-  if (draft.purchase) {
+  if (draft.purchases?.length) {
     const result = await unwrapDb(db).execute<{ id: ExpenseId }>(
-      sql`SELECT e.id FROM "Expense" e WHERE e."purchaseId"=${draft.purchase.id}::uuid AND ${notDeleted("e")} ORDER BY e.id`,
+      sql`SELECT e.id FROM "Expense" e WHERE e."purchaseId" = ANY(${uuidArrayParam(ids(draft.purchases))}) AND ${notDeleted("e")} ORDER BY e.id`,
     );
     if (!result.rows.length)
       return constraintViolation(
