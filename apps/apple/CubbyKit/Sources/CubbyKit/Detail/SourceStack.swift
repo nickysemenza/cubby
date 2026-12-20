@@ -5,13 +5,16 @@ import Foundation
 /// display-image chains share it; the server's order is kept verbatim.
 public struct SourceStackLevel: Sendable, Hashable, Identifiable {
     public enum Status: Sendable, Hashable {
-        case deciding, skipped, blocked
+        case deciding, skipped, blocked, fallback, overridden, context
         /// A step effect this client does not know; shown, never interpreted.
         case unsupported(String)
 
         public var label: String {
             switch self {
-            case .deciding: "Deciding"
+            case .deciding: "Used"
+            case .fallback: "Continue"
+            case .overridden: "Overridden"
+            case .context: "Context"
             case .skipped: "Skipped"
             case .blocked: "Blocked"
             case .unsupported(let raw): "Unsupported step: \(raw)"
@@ -53,8 +56,11 @@ public enum SourceStack {
             let status: SourceStackLevel.Status
             switch steps?.first(where: { $0.rowIndex == index })?.effect {
             case .blocked?: status = .blocked
-            case .used?, .fallback?: status = .deciding
-            case .overridden?, .context?, nil: status = .skipped
+            case .used?: status = .deciding
+            case .fallback?: status = .fallback
+            case .overridden?: status = .overridden
+            case .context?: status = .context
+            case nil: status = .skipped
             case .unrecognized(let raw)?: status = .unsupported(raw)
             }
             return SourceStackLevel(

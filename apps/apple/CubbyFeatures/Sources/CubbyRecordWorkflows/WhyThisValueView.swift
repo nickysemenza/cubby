@@ -466,41 +466,25 @@ package struct WhyThisValueView: View {
             coverage(evidence.branches, noun: "inventory entries")
             chain(evidence.chain, steps: evidence.steps)
                 .accessibilityIdentifier("field.explanation.chain")
-            inputs(evidence.steps)
             if let contributors = evidence.contributors, !contributors.isEmpty {
                 if !evidence.chain.rows.isEmpty || !evidence.chain.empty.isEmpty {
                     sectionLabel("Contributing records")
                 }
-                ForEach(Array(contributors.prefix(6).enumerated()), id: \.offset) { _, contributor in
+                ForEach(Array(contributors.enumerated()), id: \.offset) { _, contributor in
                     contributorView(
                         contributor.chain, steps: contributor.steps, coverage: contributor.coverage)
                 }
-                if contributors.count > 6 {
-                    DisclosureGroup("Show \(contributors.count - 6) more contributors") {
-                        ForEach(Array(contributors.dropFirst(6).enumerated()), id: \.offset) {
-                            _, contributor in
-                            contributorView(
-                                contributor.chain, steps: contributor.steps, coverage: contributor.coverage)
-                        }
-                    }
-                }
+
             }
         }
         if !explanation.sources.isEmpty {
             Divider()
             sectionLabel("Sources")
             let levels = SourceStack.levels(sources: explanation.sources, envelope: envelope)
-            SourceStackView(label: "Value sources", levels: Array(levels.prefix(6))) { level in
+            SourceStackView(label: "Value sources", levels: levels) { level in
                 sourceContent(explanation.sources[level.index])
             }
-            if levels.count > 6 {
-                DisclosureGroup("Show \(levels.count - 6) more sources") {
-                    SourceStackView(label: "More value sources", levels: Array(levels.dropFirst(6))) {
-                        level in
-                        sourceContent(explanation.sources[level.index])
-                    }
-                }
-            }
+
         }
         if let imageChain = explanation.imageChain {
             Divider()
@@ -738,6 +722,9 @@ package struct WhyThisValueView: View {
             ) { level in
                 RecordsBlockView(
                     records: ReportPresentation.records(untitled(block, row: level.index)), host: nil)
+                if let step = steps?.first(where: { $0.rowIndex == level.index }) {
+                    inputs(step)
+                }
             }
         }
         if let footer = block.footer {
@@ -755,48 +742,32 @@ package struct WhyThisValueView: View {
     }
 
     @ViewBuilder
-    private func inputs(_ steps: [FieldDecisionStep]?) -> some View {
-        if let steps, steps.contains(where: { !$0.observed.isEmpty }) {
-            DisclosureGroup("Inputs and source settings") {
-                ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Text(step.source).font(.caption.weight(.semibold))
-                        ForEach(Array(step.observed.enumerated()), id: \.offset) { _, observation in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: CubbyTokens.Space.xs) {
-                                    Text(observation.label).font(.caption).foregroundStyle(.secondary)
-                                    if let reference = observation.entity {
-                                        RecordReferenceLink(
-                                            ref: RecordReference(
-                                                entity: reference.entityKind, id: reference.entityId)
-                                        )
-                                        .font(.caption)
-                                    }
-                                }
-                                sourceContent(observation)
-                            }
-                        }
-                        coverage(step.coverage, noun: "inputs")
+    private func inputs(_ step: FieldDecisionStep) -> some View {
+        ForEach(Array(step.observed.enumerated()), id: \.offset) { _, observation in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Text(observation.label).font(.caption).foregroundStyle(.secondary)
+                    if let reference = observation.entity {
+                        RecordReferenceLink(
+                            ref: RecordReference(
+                                entity: reference.entityKind, id: reference.entityId)
+                        )
+                        .font(.caption)
                     }
                 }
+                sourceContent(observation)
             }
         }
+        coverage(step.coverage, noun: "inputs")
     }
 
     private func contributorView(
         _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?, coverage evidence: FieldEvidenceCoverage?
     ) -> some View {
-        DisclosureGroup {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(block.title ?? "Contributor").font(.callout.weight(.medium))
             chain(block, steps: steps)
             coverage(evidence, noun: "evaluation rows")
-            inputs(steps)
-        } label: {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(block.title ?? "Contributor").font(.callout.weight(.medium))
-                if let trailing = block.rows.first?.trailing {
-                    Text(trailing).font(.caption).foregroundStyle(.secondary)
-                }
-            }
         }
     }
 

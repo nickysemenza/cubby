@@ -38,8 +38,26 @@ struct SourceStackTests {
         #expect(
             levels.map(\.title) == ["This record", "Fixture order", "Synthetic vendor", "Default", "Later"])
         #expect(
-            levels.map(\.status) == [.skipped, .blocked, .deciding, .unsupported("future_effect"), .skipped])
+            levels.map(\.status) == [
+                .overridden, .blocked, .deciding, .unsupported("future_effect"), .skipped,
+            ])
         #expect(SourceStack.levels(chain: block, steps: nil).allSatisfy { $0.status == .skipped })
+    }
+
+    @Test func longChainShowsEveryPriorityAndOnlyOneWinner() throws {
+        let blockJSON: JSONValue = [
+            "kind": "records", "empty": "No sources",
+            "rows": .array((0..<12).map { row("Priority \($0 + 1)") }),
+        ]
+        let effects = Array(repeating: "fallback", count: 10) + ["used", "context"]
+        let json = JSONValue.array(effects.enumerated().map { step($0.offset, effect: $0.element) })
+        let levels = SourceStack.levels(
+            chain: try blockJSON.decoded(ReportRecordsBlock.self),
+            steps: try json.decoded([FieldDecisionStep].self))
+        #expect(levels.map(\.index) == Array(0..<12))
+        #expect(levels.prefix(10).allSatisfy { $0.status == .fallback })
+        #expect(levels.filter { $0.status == .deciding }.map(\.index) == [10])
+        #expect(levels.last?.status == .context)
     }
 
     @Test func plainSourcesDecideOnlyFromACurrentResult() throws {
