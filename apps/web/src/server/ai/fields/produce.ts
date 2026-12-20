@@ -3,9 +3,8 @@
  * field, asked only while the record's stored columns equal the Ask's input.
  * A stale input is refused before any model call, so its Ask re-queues.
  */
-import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { parseEntityRef, runEntityId } from "@cubby/schemas/identifiers";
+import { runEntityId } from "@cubby/schemas/identifiers";
 
 import { prepareSuggestionClassification } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
@@ -17,14 +16,13 @@ import {
   type PreparedField,
 } from "~/server/ai/fields/prepare";
 import { fieldPlan } from "~/server/ai/fields/repo/plan";
-import { precedentLines } from "~/server/ai/fields/repo/precedents";
+import { renderFieldPrecedents } from "~/server/ai/fields/repo/precedents";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db";
 import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
-import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import type { FieldAskInput, Produced } from "./field-question";
 import { createProductCategoryOptionsReader } from "./registry";
@@ -200,22 +198,11 @@ async function evaluateField(
   if (!plan)
     throw new Error(`${input.entity}.${input.field} is not a fields column`);
   const references = plan.field.reference;
-  const labelById = new Map<string, string>();
-  if (references) {
-    const ids = input.precedents.flatMap((precedent) =>
-      typeof precedent.value === "string" ? [precedent.value] : [],
-    );
-    const labels = ids.length
-      ? await lookupEntityLabels(
-          db,
-          ids.map((id) => parseEntityRef(references, id)),
-        )
-      : new Map<string, string>();
-    for (const id of ids) {
-      const label = labels.get(entityRefKey(references, id));
-      if (label) labelById.set(id, label);
-    }
-  }
+  const precedentText = await renderFieldPrecedents(
+    db,
+    references,
+    input.precedents,
+  );
   const operation = `suggestFields.${prepared.entity}.${input.field}`;
   const captured = await withAiInputs(
     prepareOnly,
@@ -234,7 +221,7 @@ async function evaluateField(
           applicationCache: false,
           decisionModel: FIELD_SUGGESTION_FEATURE.model,
           recordId: input.recordId,
-          precedentText: precedentLines(input.precedents, labelById),
+          precedentText,
           resolveLabels,
           classification,
           categoryOptions,

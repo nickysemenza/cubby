@@ -18,6 +18,7 @@ import { runFieldFillJob } from "./fill-job";
 import { assignmentsInForce, settleFieldEdits } from "./repo/field-decisions";
 import { describeFieldOrigin, readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf } from "./repo/plan";
+import { fieldPrecedents, renderFieldPrecedents } from "./repo/precedents";
 import { FIELDS_SCOPE, recordScopeKey } from "./repo/provenance-keys";
 
 describe("Product field review and correction", () => {
@@ -151,6 +152,53 @@ describe("Product field review and correction", () => {
     expect(rows.map((row) => [row.channel, row.kind, row.value])).toEqual([
       ["assignment", "set", "🎒"],
     ]);
+  });
+
+  it("uses the same labeled sibling evidence in the picker and fill job without echoing the subject", async () => {
+    const { original, guessed } = await fixture();
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic outerwear",
+    });
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Other brand",
+      brandId: guessed.id,
+      categoryId: category.id,
+    });
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Sibling",
+      brandId: original.id,
+      categoryId: category.id,
+    });
+    const subject = await insertFieldsFixture(ctx.db, "product", {
+      name: "Subject",
+      brandId: original.id,
+    });
+    const text = await fieldPrecedents(
+      ctx.db,
+      "product",
+      "categoryId",
+      subject.id,
+    );
+    expect(text).toBe("- Sibling -> Synthetic outerwear");
+    let calls = 0;
+    await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: subject.id, fields: ["categoryId"] },
+      {
+        produce: async (input) => {
+          calls++;
+          expect(
+            await renderFieldPrecedents(
+              ctx.db,
+              "productCategory",
+              input.precedents,
+            ),
+          ).toBe(text);
+          return { proposal: null, outcome: "synthetic" };
+        },
+      },
+    );
+    expect(calls).toBe(1);
   });
 
   it("offers even a maximally confident field answer for explicit review", async () => {

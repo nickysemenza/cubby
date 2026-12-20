@@ -14,7 +14,7 @@ import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -101,12 +101,7 @@ import {
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
-import {
-  correctedSql,
-  PRECEDENT_LIMIT,
-  personHeldAtSql,
-  type Precedent,
-} from "./repo/precedents";
+import { readFieldPrecedents } from "./repo/precedents";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 8;
@@ -223,69 +218,6 @@ async function readReplaced(
     }
   }
   return replaced;
-}
-
-const candidateRow = z.object({ id: z.string(), corrected: z.boolean() });
-
-/**
- * A field's precedents: records sharing one of its parent values whose value
- * a person set, corrections first, then newest person-held first.
- */
-async function readPrecedents(
-  db: Database,
-  plan: EntityFieldsPlan,
-  field: FieldPlan,
-  row: FieldsRow,
-): Promise<Precedent[]> {
-  const parents = field.parents.filter((key) => !blank(row[key]));
-  if (!parents.length) return [];
-  const table = plan.table;
-  const columns = getTableColumns(table);
-  const column = (key: string) => {
-    const found = columns[key];
-    if (!found) throw new Error(`${plan.tableName} has no column ${key}`);
-    return sql`${table}.${sql.identifier(found.name)}`;
-  };
-  const sameParent = sql.join(
-    parents.map((key) => sql`${column(key)} = ${row[key]}`),
-    sql` OR `,
-  );
-  const heldAt = personHeldAtSql(plan.entity, field.key, sql`${table.id}`);
-  const corrected = correctedSql(plan.entity, field.key, sql`${table.id}`);
-  const candidates = z.array(candidateRow).parse(
-    (
-      await repositoryQueries(db).execute<Record<string, unknown>>(sql`
-        SELECT ${table.id}::text AS id, ${corrected} AS corrected
-        FROM ${table}
-        WHERE ${table.id} <> ${String(row.id)}::uuid AND (${sameParent})
-          ${plan.hasDeletedAt ? sql`AND ${column("deletedAt")} IS NULL` : sql``}
-          AND ${column(field.key)} IS NOT NULL AND ${heldAt} IS NOT NULL
-        ORDER BY ${corrected} DESC, ${heldAt} DESC, ${table.id}
-        LIMIT ${PRECEDENT_LIMIT}`)
-    ).rows,
-  );
-  if (!candidates.length) return [];
-  const shown = await repositoryQueries(db)
-    .select()
-    .from(table)
-    .where(
-      sql`${table.id} = ANY(${uuidArrayParam(candidates.map((entry) => entry.id))})`,
-    );
-  const byId = new Map(
-    shown.map((entry: FieldsRow) => [String(entry.id), entry]),
-  );
-  return candidates.flatMap(({ id, corrected: wasCorrected }) => {
-    const precedent = byId.get(id);
-    if (!precedent || blank(precedent[field.key])) return [];
-    const label = plan.label ? precedent[plan.label] : null;
-    return [
-      {
-        label: typeof label === "string" ? label : null,
-        value: fieldJson(precedent[field.key]),
-        corrected: wasCorrected,
-      },
-    ];
-  });
 }
 
 /** A record's live row, or null when it is absent or deleted. */
@@ -636,8 +568,8 @@ export async function runFieldFillJob(
           fieldJson(row[key]),
         ]),
       ),
-      precedents: field.parents.length
-        ? await readPrecedents(db, plan, field, row)
+      precedents: field.parents.some((key) => !blank(row[key]))
+        ? await readFieldPrecedents(db, plan.entity, field.key, recordId)
         : [],
     };
     const answered = await fieldQuestionAnswer(db, askInput, runId, ports);

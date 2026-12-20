@@ -6,11 +6,13 @@
  * correction is a person's value on a record where they also ruled a value
  * out.
  */
+import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldByKey } from "@cubby/schemas/entity-fields";
 import {
   type ShortcodeEntity,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
+import { parseEntityRef } from "@cubby/schemas/identifiers";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -22,9 +24,10 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Precedents one prompt carries. */
-export const PRECEDENT_LIMIT = 8;
+const PRECEDENT_LIMIT = 8;
 const LINE_LIMIT = 200;
 const NAME = "name";
 const shortcodeEntity = z.enum(shortcodeEntities);
@@ -35,13 +38,6 @@ export const precedentSchema = z.object({
   corrected: z.boolean(),
 });
 export type Precedent = z.infer<typeof precedentSchema>;
-
-const precedentRow = z.object({
-  label: z.string().nullable(),
-  value: z.json(),
-  valueLabel: z.string().nullable(),
-  corrected: z.boolean(),
-});
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const VETO = sqlEnumConstant(decisionChannel, "veto");
@@ -57,23 +53,19 @@ const subjectOf = (entity: string, id: SQL) =>
  * never by the record's `updatedAt`, so an unrelated write to a record (its
  * notes) cannot reorder every sibling's precedents and change their questions.
  */
-export const personHeldAtSql = (entity: string, field: string, id: SQL) => sql`(
+const personHeldAtSql = (entity: string, field: string, id: SQL) => sql`(
   SELECT CASE WHEN d.kind = ${SET} THEN date_trunc('milliseconds', d.at) END FROM "Decision" d
   WHERE d.channel = ${ASSIGNMENT} AND d.subject = ${subjectOf(entity, id)} AND d.slot = ${field}
   ORDER BY d.at DESC, d.id DESC LIMIT 1)`;
 
 /** A person ruled a value of `field` out on the record `id`. */
-export const correctedSql = (
-  entity: string,
-  field: string,
-  id: SQL,
-) => sql`EXISTS (
+const correctedSql = (entity: string, field: string, id: SQL) => sql`EXISTS (
   SELECT 1 FROM "Decision" v
   WHERE v.channel = ${VETO} AND v.subject = ${subjectOf(entity, id)}
     AND v.field = ${field} AND v.kind = ${VETOED})`;
 
 /** The prompt's precedent lines; `labels` names reference values. */
-export function precedentLines(
+function precedentLines(
   precedents: readonly Precedent[],
   labels: ReadonlyMap<string, string>,
 ): string | null {
@@ -91,18 +83,13 @@ export function precedentLines(
     .join("\n");
 }
 
-/**
- * A saved record's precedent lines for an in-line question (an edit form's
- * saved record); the `fields` scope loads the same precedents through its
- * keyed reads. Records sharing one of the field's reference-valued basis
- * keys (its parents, such as a Product's brand) supply them.
- */
-export async function fieldPrecedents(
+/** One sibling query supplies both interactive and background questions. */
+export async function readFieldPrecedents(
   db: Database,
   entity: ShortcodeEntity,
   field: string,
   recordId: string,
-): Promise<string | null> {
+): Promise<Precedent[]> {
   const model = entityFieldByKey(entity, field);
   const basis = model?.control?.suggest?.basis ?? [];
   const table = SHORTCODE_TABLE[entity];
@@ -115,12 +102,7 @@ export async function fieldPrecedents(
       ? [column.name]
       : [];
   });
-  if (!model || !parents.length) return null;
-  const referenced = shortcodeEntity.safeParse(model.reference?.entity).data;
-  const referenceTable = referenced ? SHORTCODE_TABLE[referenced] : null;
-  const valueLabel = referenceTable
-    ? sql`(SELECT to_jsonb(r)->>${NAME} FROM ${referenceTable} r WHERE r.id::text = to_jsonb(t)->>${field})`
-    : sql`NULL::text`;
+  if (!model || !parents.length) return [];
   const sameParent = sql.join(
     parents.map(
       (column) =>
@@ -129,11 +111,11 @@ export async function fieldPrecedents(
     sql` OR `,
   );
   const corrected = correctedSql(entity, field, sql`t.id`);
-  const rows = z.array(precedentRow).parse(
+  const rows = z.array(precedentSchema).parse(
     (
-      await getDb(db).execute<z.input<typeof precedentRow>>(sql`
+      await getDb(db).execute<Precedent>(sql`
         SELECT COALESCE(to_jsonb(t)->>${NAME}, to_jsonb(t)->>${"displayLabel"}) AS label,
-          to_jsonb(t)->${field} AS value, ${valueLabel} AS "valueLabel",
+          to_jsonb(t)->${field} AS value,
           ${corrected} AS corrected
         FROM ${table} subject
         JOIN ${table} t ON t.id <> subject.id AND (${sameParent})
@@ -147,12 +129,46 @@ export async function fieldPrecedents(
       `)
     ).rows,
   );
-  const labels = new Map(
-    rows.flatMap((row) =>
-      row.valueLabel && typeof row.value === "string"
-        ? [[row.value, row.valueLabel] as const]
-        : [],
-    ),
-  );
+  return rows;
+}
+
+export async function renderFieldPrecedents(
+  db: Database,
+  reference: ShortcodeEntity | null,
+  rows: readonly Precedent[],
+) {
+  const labels = new Map<string, string>();
+  if (reference) {
+    const ids = [
+      ...new Set(
+        rows.flatMap((row) =>
+          typeof row.value === "string" ? [row.value] : [],
+        ),
+      ),
+    ];
+    if (ids.length) {
+      const resolved = await lookupEntityLabels(
+        db,
+        ids.map((id) => parseEntityRef(reference, id)),
+      );
+      for (const id of ids) {
+        const label = resolved.get(entityRefKey(reference, id));
+        if (label) labels.set(id, label);
+      }
+    }
+  }
   return precedentLines(rows, labels);
+}
+
+export async function fieldPrecedents(
+  db: Database,
+  entity: ShortcodeEntity,
+  field: string,
+  recordId: string,
+) {
+  const rows = await readFieldPrecedents(db, entity, field, recordId);
+  const reference = shortcodeEntity.safeParse(
+    entityFieldByKey(entity, field)?.reference?.entity,
+  ).data;
+  return renderFieldPrecedents(db, reference ?? null, rows);
 }
