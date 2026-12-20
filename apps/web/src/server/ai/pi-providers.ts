@@ -5,6 +5,8 @@ import {
   FUNDING_SOURCE_IDS,
 } from "@cubby/schemas/values/ai/funding";
 import {
+  AI_MODELS,
+  type AiModelId,
   CHAT_PROVIDERS,
   CHAT_PROVIDER_IDS,
   chatModelIds,
@@ -418,6 +420,40 @@ function catalogClassifierModels(
     if (!model) throw new Error(`pi-ai does not declare classifier ${id}`);
     return { ...model, provider: providerId, baseUrl };
   });
+}
+
+/**
+ * Standard token cost declared in pi-ai's local SDK catalog for models whose
+ * runtime pricing uses `pi_sdk` (chat models and OpenAI Decisions). Returns
+ * `null` for models priced by `models.dev` or absent from the SDK catalog.
+ */
+export function getPiModelStandardCost(
+  modelId: AiModelId,
+): Model<Api>["cost"] | null {
+  const declaration = AI_MODELS[modelId];
+  if (declaration.role === "chat") {
+    const adapter =
+      chatAdapters[getChatProvider(declaration.gatewayProvider).protocol];
+    return (
+      adapter
+        .catalog()
+        .getModels()
+        .find((candidate) => candidate.id === modelId)?.cost ?? null
+    );
+  }
+  if (
+    declaration.role === "decision" &&
+    declaration.gatewayProvider === "openai"
+  ) {
+    const piModelId: string =
+      "piModelId" in declaration ? declaration.piModelId : modelId;
+    const match = (openaiProvider().getAllModels?.() ?? []).find(
+      (candidate) =>
+        isModelType(candidate, "classifier") && candidate.id === piModelId,
+    );
+    return match?.cost ?? null;
+  }
+  return null;
 }
 
 /**

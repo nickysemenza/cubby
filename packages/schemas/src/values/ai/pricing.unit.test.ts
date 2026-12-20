@@ -368,6 +368,18 @@ describe("createAiModelPricing", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("reports per-model pricing provenance from currentSnapshot", async () => {
+    const { fetch } = catalogFetch(async () => Response.json(catalog()));
+    const pricing = createAiModelPricing({ fetch, onError: () => {} });
+    const snapshot = await pricing.currentSnapshot();
+    expect(snapshot.sources["typesafe/jev"]).toBe("models.dev");
+    expect(snapshot.sources["@cf/cloudflare/clef"]).toBe("models.dev");
+    expect(snapshot.sources["@cf/cloudflare/clef-flash"]).toBe(
+      "workers_ai_fallback",
+    );
+    expect(snapshot.sources["claude-sonnet-5-5"]).toBeUndefined();
+  });
+
   it("reports a failure as unknown once, and backs off instead of retrying per row", async () => {
     let now = 0;
     const errors: Error[] = [];

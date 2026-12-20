@@ -282,6 +282,13 @@ interface AiModelPricingOptions {
   now?: () => number;
 }
 
+export type AiModelPricingSource = "models.dev" | "workers_ai_fallback";
+
+export interface AiModelPricingSnapshot {
+  pricing: AiModelPricing | null;
+  sources: Readonly<Partial<Record<AiModelId, AiModelPricingSource>>>;
+}
+
 /**
  * A cached live pricing source: one bounded catalog request at a time, a
  * successful projection reused for `ttlMs`, and a failure answered as `null`
@@ -293,10 +300,10 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
   const ttlMs = options.ttlMs ?? 60 * 60_000;
   const failureBackoffMs = options.failureBackoffMs ?? 5 * 60_000;
   const now = options.now ?? Date.now;
-  let cached: { pricing: AiModelPricing | null; until: number } | undefined;
-  let inFlight: Promise<AiModelPricing | null> | undefined;
+  let cached: (AiModelPricingSnapshot & { until: number }) | undefined;
+  let inFlight: Promise<AiModelPricingSnapshot> | undefined;
 
-  async function load(): Promise<AiModelPricing | null> {
+  async function load(): Promise<AiModelPricingSnapshot> {
     try {
       // Decision models (Jev, Clef) are a specialized type the default
       // request omits.
@@ -305,28 +312,48 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
         signal: AbortSignal.timeout(timeoutMs),
       });
       const pricing = projectAiModelPricing(providers);
-      cached = { pricing, until: now() + ttlMs };
-      return pricing;
+      const sources: Partial<Record<AiModelId, AiModelPricingSource>> = {};
+      for (const id of recordKeys(AI_MODELS)) {
+        if (providers[AI_MODELS[id].catalogProvider]?.models[id]?.cost) {
+          sources[id] = "models.dev";
+        } else if (WORKERS_AI_FALLBACK_COSTS[id]) {
+          sources[id] = "workers_ai_fallback";
+        }
+      }
+      const snapshot: AiModelPricingSnapshot = { pricing, sources };
+      cached = { ...snapshot, until: now() + ttlMs };
+      return snapshot;
     } catch (error) {
       options.onError(
         error instanceof Error
           ? error
           : new Error(getErrorMessage(error), { cause: error }),
       );
-      cached = { pricing: null, until: now() + failureBackoffMs };
-      return null;
+      const snapshot: AiModelPricingSnapshot = { pricing: null, sources: {} };
+      cached = { ...snapshot, until: now() + failureBackoffMs };
+      return snapshot;
     } finally {
       inFlight = undefined;
     }
   }
 
+  function currentSnapshot(): Promise<AiModelPricingSnapshot> {
+    if (cached && now() < cached.until) {
+      return Promise.resolve({
+        pricing: cached.pricing,
+        sources: cached.sources,
+      });
+    }
+    return (inFlight ??= load());
+  }
+
   return {
     /** The current projection, or `null` while the catalog is unavailable. */
     current(): Promise<AiModelPricing | null> {
-      if (cached && now() < cached.until)
-        return Promise.resolve(cached.pricing);
-      return (inFlight ??= load());
+      return currentSnapshot().then((snapshot) => snapshot.pricing);
     },
+    /** The current projection together with per-model rate provenance. */
+    currentSnapshot,
   };
 }
 

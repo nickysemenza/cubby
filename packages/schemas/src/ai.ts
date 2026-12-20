@@ -468,6 +468,53 @@ export const aiUsageSummaryOut = z.object({
 });
 export type AiUsageSummaryRow = z.infer<typeof aiUsageSummaryRowSchema>;
 
+export const aiModelPricingInput = z.strictObject({});
+
+const aiModelPricingTierSchema = z.object({
+  /** Prompt token threshold above which these rates apply. */
+  inputTokensAbove: z.number().int().nonnegative(),
+  inputPerMillion: z.number().nonnegative(),
+  outputPerMillion: z.number().nonnegative(),
+  cacheReadPerMillion: z.number().nonnegative().nullable(),
+  cacheWritePerMillion: z.number().nonnegative().nullable(),
+});
+
+const aiModelPricingItemSchema = z.object({
+  /** Cubby registry / `AiUsage.model` identifier. */
+  model: z.string(),
+  /** Billing vendor (`AiUsage.provider`). */
+  provider: z.string(),
+  /** Registry role: chat (frontier), decision, extraction, embedding, or reranker. */
+  role: z.enum(["chat", "decision", "extraction", "embedding", "reranker"]),
+  /** Standard USD rate per 1M input tokens, or null when unavailable. */
+  inputPerMillion: z.number().nonnegative().nullable(),
+  /** Standard USD rate per 1M output tokens, or null when unavailable (0 is explicit input-only pricing). */
+  outputPerMillion: z.number().nonnegative().nullable(),
+  cacheReadPerMillion: z.number().nonnegative().nullable(),
+  cacheWritePerMillion: z.number().nonnegative().nullable(),
+  /** Context-size pricing tiers (e.g. >272k or >100k prompt tokens). */
+  tiers: z.array(aiModelPricingTierSchema),
+  /** Where the returned rates came from; null when unpriced. */
+  pricingSource: z
+    .enum(["pi_sdk", "models.dev", "workers_ai_fallback"])
+    .nullable(),
+  /** Chat tiers mapped to this model (e.g. fast, standard, quality). */
+  chatTiers: z.array(z.enum(["fast", "standard", "quality"])),
+  /** Decision/extraction models that accept images; null for non-decision/extraction roles. */
+  vision: z.boolean().nullable(),
+  /** Workers AI neuron consumption per 1M input tokens, when applicable. */
+  neuronsPerMillionInputTokens: z.number().nonnegative().nullable(),
+});
+
+/** An object, not a bare array: MCP structured results must be objects. */
+export const aiModelPricingOut = z.object({
+  items: z.array(aiModelPricingItemSchema),
+  /** False when the live models.dev catalog read returned null (unavailable). */
+  catalogAvailable: z.boolean(),
+});
+export type AiModelPricingItem = z.infer<typeof aiModelPricingItemSchema>;
+export type AiModelPricingOut = z.infer<typeof aiModelPricingOut>;
+
 const suggestionPurchaseEvidenceSchema = z
   .object({
     principalLineCount: z.number().int(),
