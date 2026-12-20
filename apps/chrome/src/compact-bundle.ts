@@ -179,6 +179,8 @@ export type PageBundle = {
   headings?: string[];
   links: BundleLink[];
   candidateImageUrls: string[];
+  /** Indices into the selected links or candidateImageUrls, before worker filtering. */
+  positions?: ({ offset: number } & ({ link: number } | { image: number }))[];
   /** Same order as candidateImageUrls. Join before stripping variant queries. */
   candidateImageMetadata?: {
     alt?: string;
@@ -841,6 +843,8 @@ export function compactPageBundle(
   // Join by DOM node. Link rank differs from text order, and identical labels
   // can occur on controls that were excluded from navigation entirely.
   const selectedAnchors = new Map<Element, BundleLink>();
+  const gallery = new WeakMap<Element, string>();
+  const positions: NonNullable<PageBundle["positions"]> = [];
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -848,7 +852,9 @@ export function compactPageBundle(
     let length = 0;
     const walker = document.createTreeWalker(
       document.body ?? document.documentElement,
-      NodeFilter.SHOW_TEXT,
+      investigation && orderRows.length && imageResult.urls.length
+        ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+        : NodeFilter.SHOW_TEXT,
     );
     if (sectionStart && walker.root.contains(sectionStart))
       walker.currentNode = sectionStart;
@@ -871,6 +877,18 @@ export function compactPageBundle(
       node && length < limits.text;
       node = walker.nextNode()
     ) {
+      if (node instanceof Element) {
+        if (positions.length > 200) continue;
+        const anchor = selectedAnchors.get(node);
+        const photo = gallery.get(node);
+        if (anchor || photo) {
+          const offset = length + clean(current).length;
+          if (anchor) positions.push({ offset, link: links.indexOf(anchor) });
+          if (photo)
+            positions.push({ offset, image: imageResult.urls.indexOf(photo) });
+        }
+        continue;
+      }
       const parent = node.parentElement;
       if (
         !parent ||
@@ -931,6 +949,7 @@ export function compactPageBundle(
       current += chunk;
     }
     flush();
+    if (positions.length > 200) positions.length = 0;
     return lines.join("\n");
   };
 
@@ -1767,6 +1786,7 @@ export function compactPageBundle(
         if (!meta || !galleryImage(image)) continue;
         if (labels && !meta.alt && image.alt)
           meta.alt = sliceSafe(clean(image.alt), 300);
+        if (investigation) gallery.set(image, url);
         const group = owners.get(url);
         if (!group) continue;
         const href = image.closest("a[href]")?.getAttribute("href");
@@ -3963,6 +3983,7 @@ export function compactPageBundle(
     links,
     ...(counts && { navigationDiagnostics: counts }),
     candidateImageUrls: imageResult.urls,
+    positions,
     candidateImageMetadata: imageResult.metadata,
     identifiers,
     ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),

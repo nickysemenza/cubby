@@ -126,6 +126,10 @@ it("keeps only unambiguous photos from this observation, even when a rival link 
   });
   const observation = browserCommandObservation.parse({
     ...basePage,
+    positions: [
+      { offset: 0, ref: "l3" },
+      { offset: 0, ref: "i2" },
+    ],
     images: ["i1", "i2", "i3", "i3", "i4"].map(photo),
     links: [
       ...basePage.links,
@@ -140,6 +144,9 @@ it("keeps only unambiguous photos from this observation, even when a rival link 
       { ...sibling, imageRefs: ["i2"] },
     ],
   });
+  expect(
+    scopeObservationLinks(observation, allowedOrigins, settings).positions,
+  ).toBeUndefined();
   expect(
     scopeObservationLinks(observation, allowedOrigins, settings).visibleOrders,
   ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);

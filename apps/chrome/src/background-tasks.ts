@@ -1774,8 +1774,22 @@ async function observationContent(
     safeUrl,
     rawImages,
   );
+  // Resolve by the exact selected URL, before stripping image variant queries.
+  const imageRefs = new Map(rawImages.map((url, i) => [url, "i" + (i + 1)]));
+  const positions = bundle.positions?.flatMap((point) => {
+    const { offset } = point;
+    if (offset > fullText.length || offset > BROWSER_COMMAND_MAX_TEXT_CHARS)
+      return [];
+    const ref =
+      "link" in point
+        ? links.find((link) => link.href === bundle.links[point.link]?.href)
+            ?.ref
+        : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
+    return ref ? [{ offset, ref }] : [];
+  });
   return {
     kind,
+    ...(positions?.length && kind === "order_list" ? { positions } : {}),
     headings: (bundle.headings ?? []).slice(0, 30),
     text: fullText.slice(0, BROWSER_COMMAND_MAX_TEXT_CHARS),
     tables: (bundle.tables ?? []).slice(0, 12).map((table, index) => {

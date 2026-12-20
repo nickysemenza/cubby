@@ -530,6 +530,98 @@ function summarizeObservationForModel(
       stagedMediaKey: stagedMediaKey ?? null,
     })),
   };
+  // Measure the actual JSON, including UTF-8 and escaped characters.
+  function fit<T>(max: number, render: (n: number) => T) {
+    let lo = 0,
+      hi = max;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (bytes(render(mid)) <= PAGE_PREVIEW_BYTES) lo = mid;
+      else hi = mid - 1;
+    }
+    return render(lo);
+  }
+  function orderedPreview(
+    positions: NonNullable<BrowserCommandObservation["positions"]>,
+  ) {
+    if (
+      obs.challenge.detected ||
+      obs.incomplete ||
+      obs.tables?.length ||
+      !obs.images.length ||
+      !obs.links.length ||
+      !obs.visibleOrders?.length
+    )
+      return;
+    const labels = new Map<string, string>();
+    for (const link of obs.links) labels.set(link.ref, link.label);
+    for (const image of obs.images) labels.set(image.ref, image.alt);
+    if (
+      labels.size !== obs.links.length + obs.images.length ||
+      new Set(positions.map((p) => p.ref)).size !== labels.size
+    )
+      return;
+    let previous = 0;
+    for (const { offset, ref } of positions) {
+      if (
+        !labels.has(ref) ||
+        !Number.isInteger(offset) ||
+        offset < previous ||
+        offset > obs.text.length ||
+        /[\uDC00-\uDFFF]/u.test(obs.text.charAt(offset))
+      )
+        return;
+      previous = offset;
+    }
+    const seen = new Map<string, string>();
+    const blocks = positions.map(({ offset, ref }, i) => {
+      const label = labels.get(ref)!;
+      const prior = seen.get(label);
+      if (label && !prior) seen.set(label, ref);
+      const rest = obs.text.slice(offset, positions[i + 1]?.offset).trim();
+      return {
+        token: label ? [ref, prior ?? label] : [ref],
+        text: Array.from(
+          label && rest.startsWith(label)
+            ? rest.slice(label.length).trim()
+            : rest,
+        ),
+      };
+    });
+    const intro = Array.from(obs.text.slice(0, positions[0]!.offset).trim());
+    const render = (radius: number) => {
+      const flow: (string | string[])[] = [];
+      if (intro.length) flow.push(radius ? intro.slice(-radius).join("") : "…");
+      for (const { token, text } of blocks) {
+        flow.push(token);
+        if (text.length)
+          flow.push(
+            !radius
+              ? "…"
+              : text.length <= 2 * radius
+                ? text.join("")
+                : text.slice(0, radius).join("") +
+                  "…" +
+                  text.slice(-radius).join(""),
+          );
+      }
+      return { ...preview, identifiers: obs.identifiers, flow };
+    };
+    // Shrink prose only. Keep every occurrence or use the card preview.
+    const result = fit(obs.text.length, render);
+    const printed = result.flow
+      .map((item) => (typeof item === "string" ? item : labels.get(item[0]!)))
+      .join("\n");
+    if (
+      bytes(result) <= PAGE_PREVIEW_BYTES &&
+      obs.visibleOrders.every(({ orderId }) => printed.includes(orderId))
+    )
+      return result;
+  }
+  if (obs.kind === "order_list" && obs.positions?.length) {
+    const ordered = orderedPreview(obs.positions);
+    if (ordered) return ordered;
+  }
   const listing = {
     ...preview,
     identifiers: obs.identifiers,
@@ -543,7 +635,7 @@ function summarizeObservationForModel(
   }
   // Prefer image labels and dimensions when they fit alongside all the
   // navigation evidence already selected for the compact read.
-  const withImages = <T extends typeof preview>(value: T) => {
+  const withImages = <T extends { images: { ref: string }[] }>(value: T) => {
     const detailed = { ...value, images: full.images };
     if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
     const staged = { ...value, images: stagedImages };
@@ -566,7 +658,6 @@ function summarizeObservationForModel(
   };
   // Give verified orders and photos priority over unrelated links even when
   // the page does not establish which photos belong to which order.
-  type Orders = NonNullable<BrowserCommandObservation["visibleOrders"]>;
   const orders = obs.visibleOrders ?? [];
   const compactLinks = full.links.map(({ href: _href, ...link }) => link);
   // With no photo ownership evidence, keep a short page introduction
@@ -595,52 +686,35 @@ function summarizeObservationForModel(
     if (obs.challenge.detected) return candidate;
     if (!full.links.length) return withImages(candidate);
     // Keep the existing evidence first. A follow only needs the reference.
-    // Reserve the largest possible omission count and never clip a label.
-    const links: JsonValue[] = [];
-    const visibleOrders: Orders = [];
-    let remaining =
-      PAGE_PREVIEW_BYTES -
-      bytes({
-        ...candidate,
-        images: prioritized ? full.images : candidate.images,
-        links,
-        omittedLinks: full.links.length,
-      });
-    if (remaining < 0) {
-      if (prioritized) continue;
-      return candidate;
-    }
-    // Keep each link and its rows together.
-    const entries = compactLinks.map((link) => ({
-      link,
-      rows: orders.filter((row) => row.linkRef === link.ref),
-    }));
+    // Keep whole labels and all rows for each reference.
+    const entries = compactLinks.map((link) => {
+      const rows = orders.filter((row) => row.linkRef === link.ref);
+      const { ref, label, kind } = link;
+      return {
+        link: prioritized && rows.length ? { ref, label, kind } : link,
+        rows,
+      };
+    });
     if (prioritized)
       entries.sort((a, b) => Number(!!b.rows.length) - Number(!!a.rows.length));
-    for (const { link: item, rows } of entries) {
-      const link =
-        prioritized && rows.length
-          ? { ref: item.ref, label: item.label, kind: item.kind }
-          : item;
-      let size = bytes(link) + (links.length ? 1 : 0);
-      if (rows.length) {
-        size += visibleOrders.length
-          ? bytes(rows) - 1 // replace the brackets with a comma
-          : bytes({ visibleOrders: rows }) - 1;
-      }
-      if (size > remaining) break;
-      links.push(link);
-      visibleOrders.push(...rows);
-      remaining -= size;
-    }
+    const pack = (count: number) => {
+      const prefix = entries.slice(0, count);
+      const visibleOrders = prefix.flatMap((entry) => entry.rows);
+      return {
+        ...candidate,
+        images: prioritized ? full.images : candidate.images,
+        links: prefix.map((entry) => entry.link),
+        ...(visibleOrders.length ? { visibleOrders } : {}),
+        ...(count < entries.length
+          ? { omittedLinks: entries.length - count }
+          : {}),
+      };
+    };
+    const packed = fit(entries.length, pack);
+    const visibleOrders = packed.visibleOrders ?? [];
     if (prioritized && visibleOrders.length !== orders.length) continue;
-    const omittedLinks = full.links.length - links.length;
-    const result = withImages({
-      ...candidate,
-      links,
-      ...(visibleOrders.length ? { visibleOrders } : {}),
-      ...(omittedLinks ? { omittedLinks } : {}),
-    });
+    if (bytes(packed) > PAGE_PREVIEW_BYTES) return candidate;
+    const result = withImages(packed);
     // Keep photo pointers local to this preview without mutating the saved page.
     const shown = new Set(result.images.map((image) => image.ref));
     const included = new Set(visibleOrders);
@@ -953,7 +1027,7 @@ const readInput = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return a listing preview with page reference and staged images.",
+      "Return a listing preview with page reference and staged images. History flow interleaves text with [ref, label] or [ref] in page order. l refs are links, i refs are photos. A prior ref in the label slot repeats its label only.",
     ),
   reason: z
     .string()

@@ -2456,6 +2456,16 @@ test("repair keeps linked gallery labels past the preview without staging the wh
       },
     });
     const { images } = result.observation;
+    const { positions = [], links, text } = result.observation;
+    const refs = new Set([...images, ...links].map((item) => item.ref));
+    expect(positions.length).toBeGreaterThan(0);
+    for (const [i, { ref, offset }] of positions.entries()) {
+      expect(refs.has(ref)).toBe(true);
+      expect(offset).toBeGreaterThanOrEqual(positions[i - 1]?.offset ?? 0);
+      expect(offset).toBeLessThanOrEqual(text.length);
+    }
+    const shared = images.find((image) => image.alt === "Refill")!;
+    expect(positions.filter((item) => item.ref === shared.ref)).toHaveLength(2);
     expect(
       result.observation.links
         .filter((l) => /\/listing\/\d+$/u.test(l.href))
