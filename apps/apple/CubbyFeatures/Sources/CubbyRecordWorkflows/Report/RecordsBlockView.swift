@@ -190,7 +190,9 @@ struct RecordRowView: View {
                     DateDisplay(date: date).modifier(OverdueTone(isOverdue: isOverdue))
                 case .date(let value):
                     Text(ValueFormat.plainDate(value)).modifier(OverdueTone(isOverdue: isOverdue))
-                case .local(let value, let timezone): Text("\(value) (\(timezone ?? "timezone unknown"))")
+                case .local(let value, let timezone):
+                    Text(LocalWallTimeFormatter.format(value, timezone: timezone))
+                        .help("\(value) (\(timezone ?? "local time, timezone not reported"))")
                 case .unknown(let receipt):
                     VStack(alignment: .trailing) {
                         Text("Event time unknown")
@@ -826,6 +828,52 @@ struct TimelineRail: View {
         }
         .frame(width: 12)
         .accessibilityHidden(true)
+    }
+}
+
+/// Formats a carrier/source local wall-clock string (`YYYY-MM-DDTHH:mm[:ss]`) purely from its
+/// lexical components without converting to an instant or inventing a timezone.
+package enum LocalWallTimeFormatter {
+    private static let monthNames = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+
+    package static func format(
+        _ value: String,
+        timezone: String?,
+        currentYear: Int? = nil
+    ) -> String {
+        let resolvedYear = currentYear ?? Int(HouseholdDay.string(for: .now).prefix(4)) ?? 0
+        let trimmed = String(
+            value.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed()
+        )
+        let zoneSuffix = timezone ?? "local"
+        let parts = trimmed.split(maxSplits: 1) { $0 == "T" || $0 == " " }
+        guard let datePart = parts.first else { return "\(trimmed) · \(zoneSuffix)" }
+        let dateFields = datePart.split(separator: "-")
+        guard dateFields.count == 3,
+            let year = Int(dateFields[0]),
+            let month = Int(dateFields[1]), (1...12).contains(month),
+            let day = Int(dateFields[2]), (1...31).contains(day)
+        else {
+            return "\(trimmed) · \(zoneSuffix)"
+        }
+        let monthLabel = monthNames[month - 1]
+        let dateLabel = year == resolvedYear ? "\(monthLabel) \(day)" : "\(monthLabel) \(day), \(year)"
+        if parts.count == 2 {
+            let timeFields = parts[1].split(separator: ":")
+            if timeFields.count >= 2,
+                let hour = Int(timeFields[0]), (0...23).contains(hour),
+                let minute = Int(timeFields[1]), (0...59).contains(minute)
+            {
+                let period = hour >= 12 ? "PM" : "AM"
+                let hour12 = hour % 12 == 0 ? 12 : hour % 12
+                let minuteText = minute < 10 ? "0\(minute)" : "\(minute)"
+                return "\(dateLabel), \(hour12):\(minuteText) \(period) · \(zoneSuffix)"
+            }
+        }
+        return "\(dateLabel) · \(zoneSuffix)"
     }
 }
 

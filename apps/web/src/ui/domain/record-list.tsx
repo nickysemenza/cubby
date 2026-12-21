@@ -269,17 +269,19 @@ export function RecordRow({
 export function RecordGroup({
   label,
   count,
+  trailing,
   more,
   children,
 }: {
   label: ReactNode;
   count?: number;
+  trailing?: ReactNode;
   more?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      <RecordHeading label={label} count={count} />
+      <RecordHeading label={label} count={count} trailing={trailing} />
       {children}
       {more}
     </>
@@ -290,16 +292,25 @@ export function RecordGroup({
 export function RecordHeading({
   label,
   count,
+  trailing,
 }: {
   label: ReactNode;
   count?: number;
+  trailing?: ReactNode;
 }) {
   return (
     <LedgerRow data-record-heading>
       <LedgerCell slot="group" as="div">
-        <span>{label}</span>
-        {count !== undefined ? (
-          <span className="tabular-nums">{count}</span>
+        <span className="inline-flex min-w-0 items-baseline gap-2">
+          <span>{label}</span>
+          {count !== undefined ? (
+            <span className="font-normal tabular-nums">{count}</span>
+          ) : null}
+        </span>
+        {trailing ? (
+          <span className="ml-auto text-2xs font-normal text-muted-foreground">
+            {trailing}
+          </span>
         ) : null}
       </LedgerCell>
     </LedgerRow>
@@ -378,44 +389,58 @@ const STATE_DOT = {
   not_reached: "size-1.5 rounded-full bg-muted-foreground/35",
 } as const satisfies Record<RecordDotState, string>;
 
+/** Visual weight on a timeline rail: `current` anchors the latest event, `milestone` highlights a stage shift, `routine` recedes so intermediate hops stay quiet. */
+export type RecordDotEmphasis = "current" | "milestone" | "routine";
+
+const EMPHASIS_DOT = {
+  current: "size-[9px] rounded-full bg-info",
+  milestone: "size-2 rounded-full border-2 border-positive bg-sheet",
+  routine: "size-[7px] rounded-full bg-hairline-strong",
+} as const satisfies Record<RecordDotEmphasis, string>;
+
 /**
  * A row's mark with a label that stays readable to assistive tech: a `state` for stage and log
- * rows, a `tone` for a condition, or a `color` for a category (an event kind).
+ * rows, a `tone` for a condition, `emphasis` for timeline hierarchy, or a `color` for a category.
  */
 export function RecordDot({
   tone,
   state,
+  emphasis,
   color,
   label,
   spoken = true,
 }: {
   tone?: RecordTone | undefined;
   state?: RecordDotState | undefined;
+  emphasis?: RecordDotEmphasis | undefined;
   color?: string | undefined;
   label?: string | undefined;
   /** Off when the row already says the label in visible text, so it is announced once. */
   spoken?: boolean;
 }) {
   if (!label) return <span aria-hidden data-record-dot="none" />;
+  const markClass =
+    emphasis && (state === undefined || state === "done")
+      ? EMPHASIS_DOT[emphasis]
+      : state
+        ? STATE_DOT[state]
+        : tone
+          ? TONE_DOT[tone]
+          : cn(CIRCLE, !color && "bg-foreground/50");
   return (
     <span
       className="flex h-5 items-center justify-center"
       title={label}
-      data-record-dot={state ?? "tone"}
+      data-record-dot={emphasis ?? state ?? "tone"}
     >
       <span
         aria-hidden
         data-record-mark
-        className={cn(
-          "shrink-0",
-          state
-            ? STATE_DOT[state]
-            : tone
-              ? TONE_DOT[tone]
-              : cn(CIRCLE, !color && "bg-foreground/50"),
-        )}
+        className={cn("shrink-0", markClass)}
         style={
-          color && !state && !tone ? { backgroundColor: color } : undefined
+          color && !state && !tone && !emphasis
+            ? { backgroundColor: color }
+            : undefined
         }
       />
       {spoken ? <span className="sr-only">{label}</span> : null}
