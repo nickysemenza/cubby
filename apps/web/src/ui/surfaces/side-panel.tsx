@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { FactsDensityProvider } from "~/ui/domain/facts";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { CloseIcon } from "~/ui/icons/close.gen";
@@ -190,9 +191,11 @@ function SidePanelFrame({
           </div>
           {headerRow}
         </header>
-        <FactsDensityProvider density="compact">
-          {children}
-        </FactsDensityProvider>
+        <DenseCellContext value={null}>
+          <FactsDensityProvider density="compact">
+            {children}
+          </FactsDensityProvider>
+        </DenseCellContext>
       </div>
       {isRoot && (stepping || close || minimize) ? (
         <footer

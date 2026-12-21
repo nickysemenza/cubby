@@ -18,8 +18,10 @@ import { entityListFor } from "~/entity/entity-list";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { defaultPagination } from "~/ui/data-ink/table/table-utils";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { HoverCard, HoverCardContent } from "~/ui/primitives/popover";
 
 import { ManifestCard } from "./manifest-card";
 
@@ -355,5 +357,42 @@ describe("Tight Ledger hover preview", () => {
     expect(
       within(singleRow as HTMLElement).getByText("2026-12-16"),
     ).toBeVisible();
+  });
+
+  it("resets identity table-cell context inside HoverCardContent so hover previews keep pills and marks", () => {
+    const expense = buildSyntheticExpense();
+    const facts = entityPreviewFacts(queryClient, "expense", expense, 6);
+
+    render(
+      <DenseCellContext value={{ linksTo: "expense", identity: true }}>
+        <HoverCard open>
+          <HoverCardContent>
+            <ManifestCard
+              entity="expense"
+              routeParam={expense.id}
+              icon={<span aria-hidden>I</span>}
+              name={expense.name}
+              tag="Expense"
+              body={[{ kind: "stats", stats: facts, layout: "grid" }]}
+            />
+          </HoverCardContent>
+        </HoverCard>
+      </DenseCellContext>,
+    );
+
+    const card = document.querySelector("[data-slot='hover-card-content']");
+    expect(card).not.toBeNull();
+    const pills = card!.querySelectorAll("[data-entity-pill]");
+    expect(pills.length).toBeGreaterThanOrEqual(3);
+    expect(
+      within(card as HTMLElement)
+        .getByText("Tune-up")
+        .closest("[data-entity-pill]"),
+    ).not.toBeNull();
+    expect(
+      within(card as HTMLElement)
+        .getByText("Pantry")
+        .closest("[data-entity-pill]"),
+    ).not.toBeNull();
   });
 });
