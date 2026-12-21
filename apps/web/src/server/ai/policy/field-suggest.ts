@@ -49,6 +49,12 @@ export interface ReferenceSuggestDecision {
    * stays a ranked alternative for the picker.
    */
   abstainOnNearMiss?: true;
+  /**
+   * When the model chooses `none`, fall back to the highest-ranked real
+   * candidate at its own true probability with low confidence (`guess`),
+   * while keeping `none` offered so probabilities are not renormalized.
+   */
+  bestGuess?: true;
 }
 
 export interface TextRosterSuggestDecision {
@@ -163,11 +169,15 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
   } satisfies ReferenceSuggestDecision,
   "vendor.defaultSpendingCategoryId": {
     ...spendingCategoryDecision("vendor"),
+    bestGuess: true,
     rules:
       "Suggest an existing spending category suitable as this vendor's fallback from saved principal purchase lines, purchased Products and their category mappings, and independent explicit classifications. Compare the full spending-category tree. Never use the vendor's existing default or classifications inherited from it as evidence. A mixed retailer or sparse, ambiguous history can support no single default: choose none. Preserve explicit decisions until reviewed and applied. Refunds and reimbursements are not additional goods; truncated evidence cannot justify a recommendation.",
   },
   "purchase.spendingCategoryId": spendingCategoryDecision("purchase"),
-  "expense.spendingCategoryId": spendingCategoryDecision("expense"),
+  "expense.spendingCategoryId": {
+    ...spendingCategoryDecision("expense"),
+    bestGuess: true,
+  },
   "product.categoryId": {
     kind: "reference",
     entity: "productCategory",

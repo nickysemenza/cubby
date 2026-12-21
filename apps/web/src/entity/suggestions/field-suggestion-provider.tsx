@@ -602,7 +602,11 @@ export function FieldSuggestionProvider({
 
   const batch = Object.entries(value.suggestions).flatMap(([key, proposal]) =>
     proposal?.financeReview &&
-    actionableSuggestion(proposal, value.currentValueFor(key))
+    actionableSuggestion(
+      proposal,
+      value.currentValueFor(key),
+      value.outcomeFor(key),
+    )
       ? [{ key, proposal }]
       : [],
   );

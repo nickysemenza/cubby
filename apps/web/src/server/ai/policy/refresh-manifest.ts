@@ -35,6 +35,7 @@ function fieldPolicyFingerprint(
       fillOnly: row.fillOnly,
       // Omitted when undefined, so only fields declaring it change fingerprint.
       undecided: row.undecided,
+      bestGuess: row.bestGuess,
       rules: row.rules,
       options: row.options,
       basis: row.basis,

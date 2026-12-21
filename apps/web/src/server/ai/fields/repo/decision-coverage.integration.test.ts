@@ -196,4 +196,32 @@ describe("readDecisionCoverage", () => {
     await accept(linked.subject, null);
     expect((await coverage("product.categoryId")).accepted).toBeNull();
   });
+
+  it("counts a best-guess answer as suggested, not abstained or accepted", async () => {
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic corner market",
+    });
+    const guessedCategoryId = crypto.randomUUID();
+    await seedAnswer(
+      recordScopeKey("vendor", vendor.id),
+      "defaultSpendingCategoryId",
+      guessedCategoryId,
+      {
+        output: {
+          proposal: {
+            value: guessedCategoryId,
+            label: "Groceries",
+            confidence: 0.25,
+            runnerUp: null,
+          },
+          outcome: "guess",
+        },
+      },
+    );
+    expect(await coverage("vendor.defaultSpendingCategoryId")).toMatchObject({
+      suggested: 1,
+      accepted: null,
+      abstained: 0,
+    });
+  });
 });

@@ -27,8 +27,11 @@ export type SuggestionSurface = "inline" | "line";
 export function actionableSuggestion(
   suggestion: FieldSuggestion | null,
   current: string | null,
+  outcome?: FieldSuggestionOutcome | null,
 ): suggestion is FieldSuggestion & { value: string } {
+  if (outcome?.kind === "evaluated" && outcome.answer === "guess") return false;
   if (!suggestion?.value || suggestion.value === current) return false;
+  if (suggestion.confidence === "low") return false;
   if (suggestion.probability == null) return false;
   return suggestion.probability >= HIGH_CONFIDENCE_PROBABILITY;
 }
@@ -236,7 +239,7 @@ export function SuggestionReview({
   if (
     outcome?.reviewStatus === "rejected" ||
     dismissed ||
-    !actionableSuggestion(suggestion, currentValue)
+    !actionableSuggestion(suggestion, currentValue, outcome)
   )
     return <>{children}</>;
   const isRemove = suggestion.operation === "remove";

@@ -724,6 +724,7 @@ export async function runFieldFillJob(
       replaced: (replaced.get(field.key) ?? []).filter(
         (value) => value !== valueKey(current),
       ),
+      outcome: answered.output.outcome,
       // Older stored answers can still name a field's undecided placeholder.
       proposal: undecidedFieldValue(
         plan.entity,

@@ -658,7 +658,50 @@ async function resolveReferenceTarget(
       decisionModel,
     });
     if (!outcome.evaluated) return skipped("no_candidates");
+    const ancestorIds =
+      spec.parentIdOf && currentValue !== null
+        ? currentAncestorIds(
+            candidates,
+            currentValue,
+            spec.idOf,
+            spec.parentIdOf,
+          )
+        : new Set<string>();
     if (outcome.selected === null) {
+      if (spec.bestGuess) {
+        const ranked = outcome.distribution.filter(
+          (entry) => !ancestorIds.has(spec.idOf(entry.candidate)),
+        );
+        const [top, ...rest] = ranked;
+        if (top) {
+          const alternatives = mapAlternatives(
+            rest.slice(0, 3),
+            spec.idOf,
+            spec.labelOf,
+            spec.detailOf,
+          );
+          return {
+            suggestion: {
+              value: spec.idOf(top.candidate),
+              label: spec.labelOf(top.candidate),
+              detail: spec.detailOf?.(top.candidate) ?? null,
+              confidence: "low",
+              probability: top.probability,
+              reasoning: outcome.reasoning,
+              alternatives,
+              operation: "set",
+              removals: [],
+            },
+            outcome: {
+              kind: "evaluated",
+              answer: "guess",
+              confidence: "low",
+              probability: top.probability,
+              alternatives,
+            },
+          };
+        }
+      }
       return declined({
         confidence: outcome.confidence,
         probability: outcome.probability,
@@ -673,15 +716,6 @@ async function resolveReferenceTarget(
     const selected = outcome.selected;
     const probability = outcome.probability;
     const confidence = outcome.confidence;
-    const ancestorIds =
-      spec.parentIdOf && currentValue !== null
-        ? currentAncestorIds(
-            candidates,
-            currentValue,
-            spec.idOf,
-            spec.parentIdOf,
-          )
-        : new Set<string>();
     const suppressed = ancestorIds.has(spec.idOf(selected));
     // Ancestors of the current value are not useful correction offers.
     const alternatives = mapAlternatives(

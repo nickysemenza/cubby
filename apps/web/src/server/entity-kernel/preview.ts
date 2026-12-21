@@ -177,14 +177,19 @@ async function applyPreviewSuggestions(args: {
         suggestions[field] = null;
         continue;
       }
+      const outcome = result.outcomes?.[field];
+      const isGuess =
+        outcome?.kind === "evaluated" && outcome.answer === "guess";
       const fieldModel = args.model.fields.find((item) => item.key === field);
       const probability = suggestion.probability;
       const currentValue = args.proposed[field];
       const applied =
+        !isGuess &&
         basisMode === "suggested" &&
         args.ports.applyPolicy(args.entity, field) === "auto" &&
         args.explicit[field] === undefined &&
         undecidedFieldValue(args.entity, field, currentValue) &&
+        suggestion.confidence !== "low" &&
         probability !== null &&
         probability >= HIGH_CONFIDENCE_PROBABILITY &&
         // A declared resolution needs an authoritative draft result before
