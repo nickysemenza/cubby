@@ -72,6 +72,16 @@ async function orderEvidence(page: Page, href: string | null, reader: string) {
       ? createHash("sha256").update(pairs.sort().join("\n")).digest("hex")
       : null;
   return {
+    // Unlike the sorted pairs, these fields depend on rendered order.
+    renderedDigest: digest([
+      JSON.stringify([
+        bundle.compactText,
+        bundle.links,
+        bundle.candidateImageUrls,
+        bundle.candidateImageMetadata,
+        bundle.positions,
+      ]),
+    ]),
     orderLinks: {
       pairs: links.length,
       conflicts: bundle.orderRows.length - rows.length,
@@ -146,6 +156,7 @@ try {
           archive: index + 1,
           scale,
           images,
+          renderedDigest: orders?.renderedDigest ?? null,
           orderPhotos: orders?.orderPhotos ?? null,
           orderLinks: orders?.orderLinks ?? null,
           snapshotImages: tags.length,

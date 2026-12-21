@@ -101,7 +101,29 @@ it. A photo’s position alone cannot verify a Product match.
 
 For a history, set `expected.destinations` to a map from printed order
 numbers (without the leading #) to independently verified detail URLs.
-The grader checks that MCP retained each destination before calling Pi,
+
+For edits to the preview alone, import
+`summarizeObservationForModel` from
+[`browser-preview.ts`](../../apps/web/src/domains/purchase-agent/server/service/browser-preview.ts)
+directly in a private Node script. Pass a page reference, a frozen scoped
+observation and `true` for compact mode. Compare the entire result with
+the saved preview locally and report only differences in counts and size.
+This skips agent startup and cannot test permissions or model behavior.
+
+Then check the MCP response with the same directory and case IDs. Add
+`expected.photoRefs` to check which image references must survive. This
+runs the scope filter with the page domain and again with no allowed
+domain. It checks destination coverage, staging keys and the byte limit
+without starting a database, Chrome or a model. Use `vp test watch` in
+place of `vp test run` to keep the imports warm while editing.
+
+```sh
+CUBBY_CAPTURE_REPLAY_LOCAL_ONLY=1 pnpm --dir apps/web exec vp test run \
+  --project mcp-contract src/domains/purchase-agent/server/service/cubby-mcp.unit.test.ts \
+  -t "checks private history previews"
+```
+
+The subscription replay uses the full initial page. The grader checks that MCP retained each destination before calling Pi,
 then resolves Pi’s link references and checks for missing, wrong or extra
 rows. To test how much the model relies on Capture’s pairings, remove
 `observation.visibleOrders` in a private copy and replay the same case.
@@ -1202,3 +1224,17 @@ An empty history message can end the wait only when rendered. Test a hidden
 message and a script containing the same words. A blank page alone proves
 neither a challenge nor an empty history. On installed clients compare the
 printed rows, links, image references and account proof separately.
+
+### Photos in long order histories
+
+A compact history can keep every order link while losing most of the photos.
+Compare the same saved pages with both layouts. Score each printed order
+against its detail link and complete set of photo references. Count extras,
+including unrelated gallery photos. Check shared photos under each order
+where they appear. Keep the expected answers out of the prompt.
+
+Measure the encoded preview with staging keys present. Confirm that following
+a reference uses the saved destination. A filtered link, challenge or broken
+position sequence must never produce a partial sequence that looks complete.
+Check short pages and tables separately. Agreement with the previous reader
+alone cannot establish that a photo belongs to an order.

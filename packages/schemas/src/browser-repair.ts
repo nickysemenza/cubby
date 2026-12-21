@@ -146,6 +146,16 @@ export const browserCommandObservation = z.object({
   jsonLdSummary: z.string().max(8_000).optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
+  /** Rendered order in text, including repeated photos. Never grants navigation. */
+  positions: z
+    .array(
+      z.object({
+        offset: z.int().min(0).max(BROWSER_COMMAND_MAX_TEXT_CHARS),
+        ref: z.string().min(1).max(32),
+      }),
+    )
+    .max(200)
+    .optional(),
   /** Paired `{ orderId, linkRef }` entries extracted on order-history pages. */
   visibleOrders: z.array(browserCommandVisibleOrder).max(60).optional(),
   /** Present when an SPA shell did not finish hydrating within the readiness budget. */

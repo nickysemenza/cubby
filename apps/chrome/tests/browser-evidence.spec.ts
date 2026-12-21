@@ -1260,11 +1260,23 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     await expect(toggle).toContainText("Package checks paused (USPS)");
     await expect(selected).toBeFocused();
     await page.getByRole("button", { name: "Check now", exact: true }).click();
-    await expect(page.locator("#check-now-status")).not.toBeEmpty();
+    await expect(page.locator("#check-now-status")).toHaveText(
+      "No new check started.",
+    );
     expect(
       requests.filter((r) => r.action === "claim" && r.carriers?.length),
     ).toEqual([]);
-    await resume.click();
+    // A storage refresh between pressing and releasing Resume must keep
+    // the same button, even when the last selected carrier changes.
+    await resume.focus();
+    await page.keyboard.down("Space");
+    await selected.evaluate((box: HTMLInputElement) => box.click());
+    await expect(toggle).toContainText("No sites selected");
+    await expect(resume).toBeFocused();
+    await selected.evaluate((box: HTMLInputElement) => box.click());
+    await expect(toggle).toContainText("Package checks paused (USPS)");
+    await expect(resume).toBeFocused();
+    await page.keyboard.up("Space");
     await expect(
       toggle.getByRole("button", { name: /pause package checks/i }),
     ).toBeVisible();

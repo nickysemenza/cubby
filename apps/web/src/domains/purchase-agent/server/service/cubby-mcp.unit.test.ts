@@ -1647,11 +1647,12 @@ async function readHistoryPreview(
     truncated: boolean;
     images: Array<{ ref: string; stagedMediaKey?: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
+    flow?: Array<string | string[]>;
   };
   return { preview, browserFollow, enqueueBrowserCommand, makeApi };
 }
 
-it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
+function historyFixture(extra: number) {
   const url = "https://shop.example/orders";
   const viewOrderUrl = "https://shop.example/orders/syn-1001";
   const firstDetailsUrl = "https://shop.example/orders/syn-1002";
@@ -1738,6 +1739,12 @@ it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
     truncated: true,
     observedAt: new Date().toISOString(),
   };
+  return { observation, viewOrderUrl, alt, galleryLinks };
+}
+
+it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
+  const { observation, viewOrderUrl, alt, galleryLinks } =
+    historyFixture(extra);
   expect(
     new TextEncoder().encode(JSON.stringify(observation)).byteLength,
   ).toBeGreaterThan(8000);
@@ -1945,6 +1952,73 @@ it("never makes a shared photo look unique by truncating the last order", async 
   expect(full.visibleOrders).toEqual([visibleOrders[0], visibleOrders[59]]);
 });
 
+it("preserves interleaved flow order and staged keys without URLs", async () => {
+  const { observation, viewOrderUrl: order1Url } = historyFixture(0);
+  const [first, second, third] = observation.links.map((link) =>
+    "textOffset" in link ? link.textOffset : 0,
+  );
+  const positions = [
+    { offset: first!, ref: "l1" },
+    { offset: first! + 10, ref: "i2" },
+    { offset: first! + 10, ref: "i1" },
+    { offset: second!, ref: "l2" },
+    { offset: third!, ref: "l3" },
+    { offset: third! + 7, ref: "i1" },
+  ];
+  const { preview, browserFollow, enqueueBrowserCommand, makeApi } =
+    await readHistoryPreview({ ...observation, positions }, order1Url);
+  expect(preview.images).toEqual([{ ref: "i1", stagedMediaKey: "IMG-AAAA" }]);
+  expect(preview.flow?.filter(Array.isArray)).toEqual([
+    ["l1", "View order"],
+    ["i2", "Synthetic cup"],
+    ["i1", "Synthetic kettle"],
+    ["l2", "Details"],
+    ["l3", "l2"],
+    ["i1", "i1"],
+  ]);
+  expect(JSON.stringify(preview.flow)).not.toContain("https://");
+  const followResult = await browserFollow.execute(
+    { pageRef: preview.pageRef, linkRef: "l1", reason: "Open order page" },
+    makeApi("follow-order-flow"),
+    BACKGROUND_CONTEXT,
+  );
+  expect(followResult).toMatchObject({ kind: "sleep" });
+  expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "follow",
+      url: order1Url,
+      generation: "synthetic-generation",
+    }),
+  );
+
+  for (const patch of [
+    { positions: [{ offset: -1, ref: "l1" }, ...positions.slice(1)] },
+    {
+      positions: [
+        ...positions,
+        { offset: observation.text.length + 1, ref: "i1" },
+      ],
+    },
+    { positions: [...positions].reverse() },
+    {
+      positions: [
+        ...positions,
+        { offset: observation.text.length, ref: "l99" },
+      ],
+    },
+    { positions: positions.slice(1) },
+    { challenge: { detected: true } },
+    { incomplete: true },
+  ]) {
+    const { preview: fallback } = await readHistoryPreview({
+      ...observation,
+      positions,
+      ...patch,
+    });
+    expect(fallback.flow).toBeUndefined();
+  }
+});
+
 it("advances across saved cover listings only between distinct browser tasks", async () => {
   const first = "https://shop.example/items/blue";
   const second = "https://shop.example/items/red";
@@ -2119,4 +2193,84 @@ it("tracks a Code Mode account read once without exposing private progress state
       afterPurchase: null,
     },
   });
+});
+
+// Run the same compact tool before spending a model turn on a private case.
+it.runIf(
+  !process.env.CI && process.env.CUBBY_CAPTURE_REPLAY_LOCAL_ONLY === "1",
+)("checks private history previews", async () => {
+  const ids = new Set(process.env.CUBBY_CAPTURE_REPLAY_CASE?.split(",") ?? []);
+  if (!ids.size) throw Error("Expected private history cases");
+  const { parseReplayJson } = await import("tooling/e2e/subscription-replay");
+  for (const id of ids) {
+    const { readFile } = await import("node:fs/promises");
+    const { isAbsolute, join } = await import("node:path");
+    const dir = process.env.CUBBY_CAPTURE_REPLAY_DIR;
+    if (!dir || !isAbsolute(dir) || !/^[a-f0-9]{24}$/.test(id))
+      throw Error("Expected a private capture directory and case ID");
+    const { browserCommandObservation } =
+      await import("@cubby/schemas/browser-repair");
+    const { normalizeBrowserDomain } =
+      await import("@cubby/schemas/values/browser-domains");
+    const { DEFAULT_BROWSER_COMPANION_SETTINGS } =
+      await import("@cubby/schemas/browser-companion");
+    const { resolveBrowserSettings } =
+      await import("~/domains/retailer-capture/server/policy/browser-policy");
+    const { scopeObservationLinks } =
+      await import("~/domains/retailer-capture/server/operations/browser-command-lifecycle");
+    const parsed = z
+      .object({
+        id: z.literal(id),
+        observation: browserCommandObservation,
+        expected: z.object({
+          destinations: z.record(z.string(), z.url()),
+          photoRefs: z.array(z.string()).optional(),
+        }),
+      })
+      .safeParse(
+        parseReplayJson(
+          await readFile(join(dir, id + ".json"), "utf8"),
+          "history",
+        ),
+      );
+    if (!parsed.success) throw Error("Expected a reviewed history");
+    const { observation, expected } = parsed.data;
+    const domain = normalizeBrowserDomain(observation.finalUrl);
+    const targets = Object.values(expected.destinations);
+    if (
+      !domain ||
+      !targets.length ||
+      observation.url !== observation.finalUrl ||
+      observation.kind !== "order_list" ||
+      observation.challenge.detected ||
+      observation.incomplete
+    )
+      throw Error("Expected a readable history with destinations");
+    const settings = resolveBrowserSettings(DEFAULT_BROWSER_COMPANION_SETTINGS);
+    const denied = scopeObservationLinks(observation, [], settings);
+    expect(denied.links.length).toBe(0);
+    expect(denied.positions?.length ?? 0).toBe(0);
+    const scoped = scopeObservationLinks(observation, [domain], settings);
+    const { preview } = await readHistoryPreview(scoped);
+    const refs = new Set(
+      preview.flow?.filter(Array.isArray).map((token) => token[0]) ?? [],
+    );
+    for (const link of preview.links ?? []) refs.add(link.ref);
+    const urls = new Set(
+      scoped.links.filter((l) => refs.has(l.ref)).map((l) => l.href),
+    );
+    const keys = new Map(preview.images.map((i) => [i.ref, i.stagedMediaKey]));
+    const missing = targets.filter((url) => !urls.has(url)).length;
+    const missingPhotos =
+      expected.photoRefs?.filter((ref) => !refs.has(ref) && !keys.has(ref))
+        .length ?? 0;
+    const missingKeys = scoped.images.filter(
+      (i) => i.stagedMediaKey && keys.get(i.ref) !== i.stagedMediaKey,
+    ).length;
+    expect({ missing, missingPhotos, missingKeys }).toEqual({
+      missing: 0,
+      missingPhotos: 0,
+      missingKeys: 0,
+    });
+  }
 });

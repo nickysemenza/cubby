@@ -472,7 +472,10 @@ stay the same. `orderLinks` counts unambiguous order and detail URL pairs
 and reports conflicting rows separately. Its digest covers the sorted pairs,
 so changes to destinations show up even when the photos match. Compare
 against the same archive because tracking parameters can change between
-visits. A missing address yields `null`. This check stops before
+visits. `renderedDigest` also covers text, links, image candidates, metadata
+and positions in page order. Use it to catch a missing repeat or a label
+change even when the pairs agree. A missing address yields `null`.
+This check stops before
 the browser sends evidence to Pi. Keep the output with the private archive.
 
 In Run detail, expand **Evidence → Capture exchange** for a command. The

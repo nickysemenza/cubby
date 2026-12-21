@@ -179,6 +179,8 @@ export type PageBundle = {
   headings?: string[];
   links: BundleLink[];
   candidateImageUrls: string[];
+  /** Indices into the selected links or candidateImageUrls, before worker filtering. */
+  positions?: ({ offset: number } & ({ link: number } | { image: number }))[];
   /** Same order as candidateImageUrls. Join before stripping variant queries. */
   candidateImageMetadata?: {
     alt?: string;
@@ -841,6 +843,8 @@ export function compactPageBundle(
   // Join by DOM node. Link rank differs from text order, and identical labels
   // can occur on controls that were excluded from navigation entirely.
   const selectedAnchors = new Map<Element, BundleLink>();
+  const gallery = new WeakMap<Element, string>();
+  const positions: NonNullable<PageBundle["positions"]> = [];
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -848,7 +852,9 @@ export function compactPageBundle(
     let length = 0;
     const walker = document.createTreeWalker(
       document.body ?? document.documentElement,
-      NodeFilter.SHOW_TEXT,
+      investigation && orderRows.length && imageResult.urls.length
+        ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+        : NodeFilter.SHOW_TEXT,
     );
     if (sectionStart && walker.root.contains(sectionStart))
       walker.currentNode = sectionStart;
@@ -866,11 +872,41 @@ export function compactPageBundle(
       }
       current = "";
     };
+    // A section can start with a photo or a link before its first text node.
+    const enterSection = (element: Element) => {
+      const section = element.closest("main, section, article, aside");
+      if (section === lastSection) return;
+      flush();
+      if (
+        lastSection !== undefined &&
+        lines.length &&
+        lines.at(-1) !== "---" &&
+        length + 4 <= limits.text
+      ) {
+        lines.push("---");
+        length += 4;
+      }
+      lastSection = section;
+      lastParent = undefined;
+    };
     for (
       let node = walker.nextNode();
       node && length < limits.text;
       node = walker.nextNode()
     ) {
+      if (node instanceof Element) {
+        if (positions.length > 200) continue;
+        const anchor = selectedAnchors.get(node);
+        const photo = gallery.get(node);
+        if (anchor || photo) {
+          enterSection(node);
+          const offset = length + clean(current).length;
+          if (anchor) positions.push({ offset, link: links.indexOf(anchor) });
+          if (photo)
+            positions.push({ offset, image: imageResult.urls.indexOf(photo) });
+        }
+        continue;
+      }
       const parent = node.parentElement;
       if (
         !parent ||
@@ -885,24 +921,13 @@ export function compactPageBundle(
       const block = parent.closest(
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,main,aside",
       );
-      const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
       if (anchor && fullRead && !navigationVisible(parent)) continue;
-      if (block !== lastParent || section !== lastSection) {
+      enterSection(parent);
+      if (block !== lastParent) {
         flush();
-        if (
-          lastSection !== undefined &&
-          section !== lastSection &&
-          lines.length > 0 &&
-          lines.at(-1) !== "---" &&
-          length + 4 <= limits.text
-        ) {
-          lines.push("---");
-          length += 4;
-        }
         lastParent = block;
         lastElement = parent;
-        lastSection = section;
         lastAnchor = anchor;
       } else if (
         current &&
@@ -931,6 +956,7 @@ export function compactPageBundle(
       current += chunk;
     }
     flush();
+    if (positions.length > 200) positions.length = 0;
     return lines.join("\n");
   };
 
@@ -1232,15 +1258,15 @@ export function compactPageBundle(
     }
     return clean(parts.join(" "));
   };
-  // Dense order grids shrink real photos. Without a linked label, require
-  // full-size pixels and a single visible order before keeping a thumbnail.
+  // Dense order grids shrink real photos. Unlinked thumbnails need a
+  // single visible order and either a label or full-size pixels.
   const fitsImageSlot = (image: HTMLImageElement, displayed: number) => {
     if (displayed >= 100) return true;
     if (!limits.imageLimit || !orderRows.length) return false;
     const pixels = Math.min(image.naturalWidth, image.naturalHeight);
     if (image.closest("a[href]"))
       return displayed >= 32 && pixels >= 100 && Boolean(image.alt.trim());
-    return displayed >= 64 && pixels >= 200 && Boolean(orderPhotoRow(image));
+    return displayed >= 64 && Boolean(orderPhotoRow(image));
   };
   const linkedPhotoDestinations = () => {
     // A thumbnail can share its destination with a visible title. Reserve
@@ -1665,20 +1691,6 @@ export function compactPageBundle(
       );
     };
 
-    // Responsive images report density-adjusted dimensions. A narrow
-    // product can fill the gallery even when its natural width is small.
-    const prominentPhoto = (
-      image: HTMLImageElement,
-      rect: DOMRect,
-      anchor: HTMLAnchorElement | null,
-      overlap: number,
-    ) =>
-      Boolean(limits.imageLimit) &&
-      !anchor &&
-      overlap >= 2 &&
-      Math.max(image.naturalWidth, image.naturalHeight) >= 200 &&
-      Math.min(rect.width, rect.height) >= 200;
-
     const domImages = [...document.images];
     const hasLayout = domImages.some((img) => {
       const r = img.getBoundingClientRect();
@@ -1696,10 +1708,6 @@ export function compactPageBundle(
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
       const anchor = image.closest<HTMLAnchorElement>("a[href]");
-      // Investigation also needs labeled thumbnails from linked listings.
-      // Keep the larger minimum for ordinary product cover candidates.
-      const minimum =
-        limits.imageLimit && image.alt.trim() && anchor ? 100 : 200;
       const shortSide = Math.min(image.naturalWidth, image.naturalHeight);
       if (shortSide < 80 || !galleryImage(image)) continue;
 
@@ -1717,8 +1725,20 @@ export function compactPageBundle(
       const rawHref = anchor?.getAttribute("href")?.trim() ?? "";
       if (anchor && RECOMMENDATION_LINK.test(rawHref)) continue;
       const overlap = titleOverlap(image);
-      if (shortSide < minimum && !prominentPhoto(image, rect, anchor, overlap))
-        continue;
+      if (shortSide < 200) {
+        if (!limits.imageLimit) continue;
+        // Responsive photos can fill a gallery despite density-adjusted pixels.
+        const prominent =
+          !anchor &&
+          overlap >= 2 &&
+          displayed >= 200 &&
+          Math.max(image.naturalWidth, image.naturalHeight) >= 200;
+        const thumbnail =
+          shortSide >= 100 &&
+          image.alt.trim() &&
+          (anchor || (orderRows.length && orderPhotoRow(image)));
+        if (!prominent && !thumbnail) continue;
+      }
       const linkPenalty = anchor && linksElsewhere(anchor, rawHref) ? 0.2 : 1;
       const area = hasLayout
         ? Math.min(rect.width * rect.height, 400_000) / 1000
@@ -1767,6 +1787,7 @@ export function compactPageBundle(
         if (!meta || !galleryImage(image)) continue;
         if (labels && !meta.alt && image.alt)
           meta.alt = sliceSafe(clean(image.alt), 300);
+        if (investigation) gallery.set(image, url);
         const group = owners.get(url);
         if (!group) continue;
         const href = image.closest("a[href]")?.getAttribute("href");
@@ -3963,6 +3984,7 @@ export function compactPageBundle(
     links,
     ...(counts && { navigationDiagnostics: counts }),
     candidateImageUrls: imageResult.urls,
+    positions,
     candidateImageMetadata: imageResult.metadata,
     identifiers,
     ...(offer.price !== undefined ? { pagePrice: offer.price } : {}),

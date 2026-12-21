@@ -42,6 +42,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
+import {
+  PAGE_PREVIEW_BYTES,
+  summarizeObservationForModel,
+} from "./browser-preview";
 import type { RunServices } from "./environment";
 import { researchPublicProduct } from "./product-research";
 
@@ -448,224 +452,9 @@ function registerPage(
   return pageRef;
 }
 
-const PAGE_PREVIEW_BYTES = 8000;
 const pageOutputLimits = {
   maxBytes: BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES + 1024,
 };
-function summarizeObservationForModel(
-  pageRef: string,
-  obs: BrowserCommandObservation,
-  compact = false,
-): JsonValue {
-  // Repeated labels need their printed context. Never infer a position
-  // from link order or use the excerpt as authority to follow a URL.
-  const contextChars = 160;
-  const labelCounts = new Map<string, number>();
-  for (const { label } of obs.links)
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-  const nearbyText = (link: BrowserCommandLink) => {
-    const offset = link.textOffset;
-    if (
-      offset === undefined ||
-      labelCounts.get(link.label) === 1 ||
-      !obs.text.startsWith(link.label, offset)
-    )
-      return;
-    const before = obs.text
-      .slice(Math.max(0, offset - contextChars), offset)
-      .split("\n---\n")
-      .at(-1)
-      ?.trim();
-    return before ? { precedingText: before } : undefined;
-  };
-  const full = {
-    pageRef,
-    url: obs.finalUrl,
-    title: obs.title,
-    kind: obs.kind,
-    challenge: obs.challenge,
-    headings: obs.headings,
-    identifiers: obs.identifiers,
-    ...(obs.jsonLdSummary ? { jsonLdSummary: obs.jsonLdSummary } : {}),
-    tables: obs.tables,
-    links: obs.links.map((l) => ({
-      ref: l.ref,
-      kind: l.kind,
-      label: l.label,
-      ...nearbyText(l),
-      href: l.href,
-    })),
-    images: obs.images.map((img) => ({
-      ref: img.ref,
-      alt: img.alt,
-      width: img.width,
-      height: img.height,
-      ...(img.stagedMediaKey ? { stagedMediaKey: img.stagedMediaKey } : {}),
-    })),
-    ...(obs.visibleOrders?.length ? { visibleOrders: obs.visibleOrders } : {}),
-    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-    text: obs.text,
-    truncated: obs.truncated,
-  };
-  if (!compact) return full;
-
-  // Return the whole observation when it already fits. Marking a complete
-  // short listing truncated makes Pi ask for evidence it has already seen.
-  const encoder = new TextEncoder();
-  const bytes = (value: unknown) =>
-    encoder.encode(JSON.stringify(value)).byteLength;
-
-  if (bytes(full) <= PAGE_PREVIEW_BYTES) return full;
-  const stagedImages = full.images.filter((image) => image.stagedMediaKey);
-  const preview = {
-    pageRef,
-    url: obs.finalUrl,
-    kind: obs.kind,
-    challenge: obs.challenge,
-    title: obs.title,
-    truncated: true,
-    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-    images: stagedImages.map(({ ref, stagedMediaKey }) => ({
-      ref,
-      stagedMediaKey: stagedMediaKey ?? null,
-    })),
-  };
-  const listing = {
-    ...preview,
-    identifiers: obs.identifiers,
-    text: obs.text.slice(0, 1200),
-  };
-  // Order tables often repeat most of the text. Keep intact rows and their
-  // product references whenever shortening just the prose is enough.
-  if (full.tables?.length && !obs.challenge.detected) {
-    const structured = { ...full, text: listing.text, truncated: true };
-    if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
-  }
-  // Prefer image labels and dimensions when they fit alongside all the
-  // navigation evidence already selected for the compact read.
-  const withImages = <T extends typeof preview>(value: T) => {
-    const detailed = { ...value, images: full.images };
-    if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
-    const staged = { ...value, images: stagedImages };
-    if (bytes(staged) <= PAGE_PREVIEW_BYTES) return staged;
-    // Keep the selected links and staged labels together. Shorten only
-    // the prose excerpt, leaving the saved observation intact.
-    if (
-      staged.images.length &&
-      "text" in value &&
-      typeof value.text === "string"
-    ) {
-      const prose = Array.from(value.text);
-      while (prose.length) {
-        prose.length = Math.floor(prose.length / 2);
-        const shorter = { ...staged, text: prose.join("") };
-        if (bytes(shorter) <= PAGE_PREVIEW_BYTES) return shorter;
-      }
-    }
-    return value;
-  };
-  // Give verified orders and photos priority over unrelated links even when
-  // the page does not establish which photos belong to which order.
-  type Orders = NonNullable<BrowserCommandObservation["visibleOrders"]>;
-  const orders = obs.visibleOrders ?? [];
-  const compactLinks = full.links.map(({ href: _href, ...link }) => link);
-  // With no photo ownership evidence, keep a short page introduction
-  // alongside the gallery so linked invoices fit too.
-  const history = {
-    ...listing,
-    text: orders.some((row) => row.imageRefs?.length)
-      ? listing.text
-      : Array.from(listing.text).slice(0, contextChars).join(""),
-  };
-  for (const candidate of [history, listing, preview]) {
-    const prioritized = candidate === history;
-    if (
-      prioritized &&
-      (!orders.length ||
-        !full.images.length ||
-        bytes({
-          ...listing,
-          images: full.images,
-          visibleOrders: full.visibleOrders,
-          links: compactLinks,
-        }) <= PAGE_PREVIEW_BYTES)
-    )
-      continue;
-    if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
-    if (obs.challenge.detected) return candidate;
-    if (!full.links.length) return withImages(candidate);
-    // Keep the existing evidence first. A follow only needs the reference.
-    // Reserve the largest possible omission count and never clip a label.
-    const links: JsonValue[] = [];
-    const visibleOrders: Orders = [];
-    let remaining =
-      PAGE_PREVIEW_BYTES -
-      bytes({
-        ...candidate,
-        images: prioritized ? full.images : candidate.images,
-        links,
-        omittedLinks: full.links.length,
-      });
-    if (remaining < 0) {
-      if (prioritized) continue;
-      return candidate;
-    }
-    // Keep each link and its rows together.
-    const entries = compactLinks.map((link) => ({
-      link,
-      rows: orders.filter((row) => row.linkRef === link.ref),
-    }));
-    if (prioritized)
-      entries.sort((a, b) => Number(!!b.rows.length) - Number(!!a.rows.length));
-    for (const { link: item, rows } of entries) {
-      const link =
-        prioritized && rows.length
-          ? { ref: item.ref, label: item.label, kind: item.kind }
-          : item;
-      let size = bytes(link) + (links.length ? 1 : 0);
-      if (rows.length) {
-        size += visibleOrders.length
-          ? bytes(rows) - 1 // replace the brackets with a comma
-          : bytes({ visibleOrders: rows }) - 1;
-      }
-      if (size > remaining) break;
-      links.push(link);
-      visibleOrders.push(...rows);
-      remaining -= size;
-    }
-    if (prioritized && visibleOrders.length !== orders.length) continue;
-    const omittedLinks = full.links.length - links.length;
-    const result = withImages({
-      ...candidate,
-      links,
-      ...(visibleOrders.length ? { visibleOrders } : {}),
-      ...(omittedLinks ? { omittedLinks } : {}),
-    });
-    // Keep photo pointers local to this preview without mutating the saved page.
-    const shown = new Set(result.images.map((image) => image.ref));
-    const included = new Set(visibleOrders);
-    for (const row of orders) {
-      if (!included.has(row))
-        for (const ref of row.imageRefs ?? []) shown.delete(ref);
-    }
-    if (!visibleOrders.length) return result;
-    return {
-      ...result,
-      visibleOrders: visibleOrders.map((order) => {
-        if (!order.imageRefs?.some((ref) => !shown.has(ref))) return order;
-        const { imageRefs, ...row } = order;
-        const refs = imageRefs.filter((ref) => shown.has(ref));
-        return refs.length ? { ...row, imageRefs: refs } : row;
-      }),
-    };
-  }
-  return {
-    pageRef,
-    kind: obs.kind,
-    challenge: { detected: obs.challenge.detected },
-    truncated: true,
-  };
-}
 
 async function recordFailedBrowserCommand(args: {
   api: ToolExecutionApi;
@@ -953,7 +742,7 @@ const readInput = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return a listing preview with page reference and staged images.",
+      "Return a listing preview with page reference and staged images. History flow interleaves text with [ref, label] or [ref] in page order. l refs are links, i refs are photos. A prior ref in the label slot repeats its label only.",
     ),
   reason: z
     .string()
