@@ -20,6 +20,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   effectiveExpenseSpendingCategorySql,
   expenseCategoryRepeatsSql,
+  expenseRepeatPeersSql,
   loadExpenseSpendingCategoryEvidence,
   expenseSpendingCategoryResolutionSql,
   purchaseDefaultSpendingCategorySql,
@@ -166,6 +167,14 @@ describe("Expense category resolution", () => {
     const generic = await line("pos purchase", null);
     await line("Fixture mixed shop - payment 123", f.gifts.id);
     const vendorOnly = await line("Fixture mixed shop payment 123", null);
+    const peers = await unwrapDb(ctx.db).execute(
+      expenseRepeatPeersSql([label.id, first.id, generic.id]),
+      "objects",
+    );
+    expect(peers).toHaveLength(3);
+    expect(new Set(peers.map((row) => row.id))).toEqual(
+      new Set([same.id, second.id, f.expense.id]),
+    );
     const matches = async (reset: (typeof first.id)[] = []) => {
       const rows = await unwrapDb(ctx.db).execute(
         expenseCategoryRepeatsSql({

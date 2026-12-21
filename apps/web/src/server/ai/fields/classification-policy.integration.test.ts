@@ -646,6 +646,65 @@ describe("reviewed linked finance category suggestions", () => {
     expect(await read()).toEqual(after);
   });
 
+  it("refreshes exact matches across orders on correction and reset only after commit", async () => {
+    const f = await fixture();
+    const another = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: f.vendor.id,
+      date: "2026-09-02",
+    });
+    const item = (name: string, productId: typeof f.good.entityId | null) =>
+      insertWithShortcode(ctx.db, "expense", {
+        purchaseId: another.id,
+        name,
+        productId,
+        cost: 1500n,
+        lineKind: "principal",
+        costType: "materials",
+        date: "2026-09-02",
+      });
+    const match = await item("Different label", f.good.entityId);
+    const other = await item("Fixture crew shirt line", null);
+    const messages: unknown[] = [];
+    const edit = (category: typeof f.category.id | null, rollback = false) =>
+      withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (batch: Iterable<{ body: unknown }>) => {
+              for (const { body } of batch) messages.push(body);
+            },
+          },
+        }),
+        () =>
+          withTransactionDatabase(ctx.db, async (tx) => {
+            await updatePurchaseEventWhere(
+              tx,
+              "expense",
+              { spendingCategoryId: category },
+              eq(expense.id, f.line.id),
+            );
+            expect(messages).toEqual([]);
+            if (rollback) throw new Error("Discard correction");
+          }),
+      );
+    await expect(edit(f.category.id, true)).rejects.toThrow(
+      "Discard correction",
+    );
+    expect(messages).toEqual([]);
+    for (const value of [f.category.id, null]) {
+      await edit(value);
+      const fill = {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: match.id,
+        fields: ["spendingCategoryId"],
+      };
+      expect(messages).toContainEqual(fill);
+      expect(messages).not.toContainEqual({ ...fill, recordId: other.id });
+      messages.length = 0;
+    }
+  });
+
   it.each(["payment", "line", "product"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {

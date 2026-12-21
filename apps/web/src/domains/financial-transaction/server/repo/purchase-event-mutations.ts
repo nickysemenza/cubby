@@ -273,7 +273,12 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
               : {}),
           },
         });
-        await enqueueSpendingPredictions(tx, "expense", created);
+        await enqueueSpendingPredictions(
+          tx,
+          "expense",
+          created,
+          created.spendingCategoryId != null,
+        );
         saved.push({
           ...created,
           shortcode: parseShortcodeFor("expense", created.shortcode),
@@ -625,7 +630,12 @@ export async function updatePurchaseEventRecordsReturning<
         }
       }
       for (const patch of patches)
-        await enqueueSpendingPredictions(tx, entity, rowById.get(patch.id)!);
+        await enqueueSpendingPredictions(
+          tx,
+          entity,
+          rowById.get(patch.id)!,
+          "spendingCategoryId" in patch.values,
+        );
       await logAuditEntries(tx, actor, audits);
     }
     return ids.map((id) => rowById.get(id)!);
