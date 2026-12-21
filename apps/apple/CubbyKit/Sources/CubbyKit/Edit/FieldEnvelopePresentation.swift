@@ -65,6 +65,14 @@ extension FieldEnvelope {
         return nil
     }
 
+    /// Server-identified deciding source when resetting this field, when ready.
+    public var resetPreviewSource: Source? {
+        switch resetPreview?.decision?.provenance {
+        case .inherited(let source)?, .default(let source?)?: source
+        default: nil
+        }
+    }
+
     public var resetIsAvailable: Bool {
         if case .editable(_, _, .available) = controls { return true }
         return false

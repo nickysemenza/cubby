@@ -169,6 +169,9 @@ struct FieldEnvelopeTests {
                 "ownershipMode": "inherit", "ownerLedgerPartyId": .null,
             ])
         #expect(explicit.resetPreview?.value == "LPY-7M4K")
+        #expect(
+            explicit.resetPreviewSource
+                == FieldEnvelope.Source(entityKind: "product", entityID: "PRD-4K7M", name: nil))
 
         let household = try envelope(
             F.envelope(

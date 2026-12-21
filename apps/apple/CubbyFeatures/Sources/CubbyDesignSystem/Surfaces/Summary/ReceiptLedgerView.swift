@@ -49,20 +49,24 @@ package struct ReceiptStamp: Hashable {
 
 /// A hairline receipt or spec sheet laid straight on the sheet, never boxed: itemized lines with
 /// mono amounts, adjustments in secondary ink, subtotals under a hairline, the total under a 2pt
-/// ink rule, then the reconciliation stamp in words, glyph and condition colour.
-package struct ReceiptLedgerView: View {
+/// ink rule, then the reconciliation stamp in words, glyph and condition colour. A record's receipt
+/// passes `value` to draw linked records and option pills in place of the printed amount.
+package struct ReceiptLedgerView<Value: View>: View {
     private let title: String?
     private let lines: [ReceiptLine]
     private let stamp: ReceiptStamp?
     private let footnote: String?
+    private let value: (ReceiptLine) -> Value
 
     package init(
-        title: String? = nil, lines: [ReceiptLine], stamp: ReceiptStamp? = nil, footnote: String? = nil
+        title: String? = nil, lines: [ReceiptLine], stamp: ReceiptStamp? = nil, footnote: String? = nil,
+        @ViewBuilder value: @escaping (ReceiptLine) -> Value
     ) {
         self.title = title
         self.lines = lines
         self.stamp = stamp
         self.footnote = footnote
+        self.value = value
     }
 
     package var body: some View {
@@ -72,7 +76,7 @@ package struct ReceiptLedgerView: View {
                 ForEach(lines) { line in
                     if line.kind == .subtotal { SummaryRule() }
                     if line.kind == .total { SummaryRule(strong: true) }
-                    ReceiptLineRow(line: line)
+                    ReceiptLineRow(line: line, value: value(line))
                 }
                 if let stamp {
                     StatusPill(text: stamp.text, color: stamp.tone.color, symbol: stamp.symbol)
@@ -90,8 +94,37 @@ package struct ReceiptLedgerView: View {
     }
 }
 
-private struct ReceiptLineRow: View {
+extension ReceiptLedgerView where Value == ReceiptAmountText {
+    package init(
+        title: String? = nil, lines: [ReceiptLine], stamp: ReceiptStamp? = nil, footnote: String? = nil
+    ) {
+        self.init(title: title, lines: lines, stamp: stamp, footnote: footnote) {
+            ReceiptAmountText(line: $0)
+        }
+    }
+}
+
+/// A receipt line's amount in the ledger's own data type.
+package struct ReceiptAmountText: View {
     let line: ReceiptLine
+
+    package init(line: ReceiptLine) {
+        self.line = line
+    }
+
+    package var body: some View {
+        Text(line.amount)
+            .font(line.kind == .total ? .cubbyData.weight(.semibold) : .cubbyData)
+            .foregroundStyle(
+                line.kind == .adjustment ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground
+            )
+            .lineLimit(1)
+    }
+}
+
+private struct ReceiptLineRow<Value: View>: View {
+    let line: ReceiptLine
+    let value: Value
 
     private var labelFont: Font {
         switch line.kind {
@@ -124,12 +157,7 @@ private struct ReceiptLineRow: View {
             Spacer(minLength: CubbyTokens.Space.md)
             HStack(spacing: 3) {
                 if line.isFloor { SummaryFloorMarker() }
-                Text(line.amount)
-                    .font(line.kind == .total ? .cubbyData.weight(.semibold) : .cubbyData)
-                    .foregroundStyle(
-                        line.kind == .adjustment ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground
-                    )
-                    .lineLimit(1)
+                value
             }
         }
         .padding(.vertical, 2)
