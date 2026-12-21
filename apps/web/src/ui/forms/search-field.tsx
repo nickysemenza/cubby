@@ -135,7 +135,7 @@ export function CountedSearch({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <SearchField
-        className="flex-1"
+        className="flex-1 basis-40"
         label={label}
         value={value}
         onChange={onChange}

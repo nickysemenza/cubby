@@ -516,52 +516,54 @@ export function NarrativeBlock({
 }) {
   return (
     <SummarySection title={title} action={attribution} className={className}>
-      <div
-        className={cn(
-          "grid min-w-0 gap-5",
-          decisions.length > 0 && "md:grid-cols-[minmax(0,1fr)_13rem]",
-        )}
-      >
-        <div className="min-w-0">
-          <div
-            className={cn(
-              "max-w-prose font-editorial text-base/relaxed text-pretty text-foreground",
-              dropCap &&
-                "first-letter:float-left first-letter:mt-1 first-letter:mr-2 first-letter:font-editorial first-letter:text-[3.2em] first-letter:leading-[0.8] first-letter:font-semibold first-letter:text-foreground-strong",
-            )}
-          >
-            {children}
+      <div className="@container min-w-0">
+        <div
+          className={cn(
+            "grid min-w-0 gap-5",
+            decisions.length > 0 && "@2xl:grid-cols-[minmax(0,1fr)_13rem]",
+          )}
+        >
+          <div className="min-w-0">
+            <div
+              className={cn(
+                "max-w-prose font-editorial text-base/relaxed text-pretty text-foreground",
+                dropCap &&
+                  "first-letter:float-left first-letter:mt-1 first-letter:mr-2 first-letter:font-editorial first-letter:text-[3.2em] first-letter:leading-[0.8] first-letter:font-semibold first-letter:text-foreground-strong",
+              )}
+            >
+              {children}
+            </div>
+            {callout ? (
+              <aside className="mt-3 max-w-prose border-l-2 border-primary pl-3 text-sm text-foreground">
+                {callout}
+              </aside>
+            ) : null}
           </div>
-          {callout ? (
-            <aside className="mt-3 max-w-prose border-l-2 border-primary pl-3 text-sm text-foreground">
-              {callout}
+          {decisions.length > 0 ? (
+            <aside
+              aria-label={decisionsTitle}
+              className="min-w-0 border-t border-border pt-3 @2xl:border-t-0 @2xl:border-l @2xl:pt-0 @2xl:pl-4"
+            >
+              <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
+                {decisionsTitle}
+              </h4>
+              <ol className="space-y-2.5 text-sm">
+                {decisions.map((decision) => (
+                  <li key={decision.id} className="min-w-0">
+                    <span className="block text-foreground">
+                      {decision.label}
+                    </span>
+                    {decision.detail ? (
+                      <span className="block text-xs text-muted-foreground">
+                        {decision.detail}
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
             </aside>
           ) : null}
         </div>
-        {decisions.length > 0 ? (
-          <aside
-            aria-label={decisionsTitle}
-            className="min-w-0 border-t border-border pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4"
-          >
-            <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
-              {decisionsTitle}
-            </h4>
-            <ol className="space-y-2.5 text-sm">
-              {decisions.map((decision) => (
-                <li key={decision.id} className="min-w-0">
-                  <span className="block text-foreground">
-                    {decision.label}
-                  </span>
-                  {decision.detail ? (
-                    <span className="block text-xs text-muted-foreground">
-                      {decision.detail}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ol>
-          </aside>
-        ) : null}
       </div>
     </SummarySection>
   );

@@ -194,13 +194,18 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                       }
                     />
                   )}
-                  {item.evidence !== active.purchases[0]?.evidence && (
-                    <span className="basis-full text-xs">{item.evidence}</span>
-                  )}
-                  {item.lastAttemptAt && (
-                    <span className="basis-full text-xs text-muted-foreground">
-                      {item.source?.replaceAll("_", " ") ?? "Last intake"} ·{" "}
-                      {formatInstant(item.lastAttemptAt, "timestampExact")}
+                  {(item.evidence !== active.purchases[0]?.evidence ||
+                    item.lastAttemptAt) && (
+                    <span className="flex basis-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                      {item.evidence !== active.purchases[0]?.evidence ? (
+                        <span className="text-foreground">{item.evidence}</span>
+                      ) : null}
+                      {item.lastAttemptAt ? (
+                        <span className="font-mono text-2xs tabular-nums">
+                          {item.source?.replaceAll("_", " ") ?? "Last intake"} ·{" "}
+                          {formatInstant(item.lastAttemptAt, "timestampExact")}
+                        </span>
+                      ) : null}
                     </span>
                   )}
                 </li>

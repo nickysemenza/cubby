@@ -22,8 +22,10 @@ import type { EntityWorkbenchInspector as EntityWorkbenchInspectorComponent } fr
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
+import { Badge } from "~/ui/primitives/badge";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import type { PanelDrillEntry } from "~/ui/surfaces/panel-drill";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -118,14 +120,13 @@ function EventDetail({
           <p className="break-words text-muted-foreground">{item.location}</p>
         )}
         {item.recurring && (
-          <p className="text-xs text-muted-foreground">↻ Recurring event</p>
+          <Badge size="sm" variant="secondary">
+            Recurring event
+          </Badge>
         )}
         <ul aria-label="Calendars" className="flex flex-wrap gap-1.5">
           {item.calendars.map((source) => (
-            <li
-              key={source.id}
-              className="inline-flex items-center gap-1.5 rounded-chip border px-2 py-0.5 text-xs"
-            >
+            <Badge key={source.id} variant="outline" render={<li />}>
               <span
                 aria-hidden
                 className="size-2 rounded-full"
@@ -139,18 +140,13 @@ function EventDetail({
                     )?.label ?? "Member")
                   : "Shared"}
               </span>
-            </li>
+            </Badge>
           ))}
         </ul>
         {url && (
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="self-start text-primary underline"
-          >
-            Open in Google Calendar ↗
-          </a>
+          <ExternalLinkText href={url} className="self-start text-primary">
+            Open in Google Calendar
+          </ExternalLinkText>
         )}
       </div>
     </SidePanel>

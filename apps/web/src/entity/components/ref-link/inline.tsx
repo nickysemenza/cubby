@@ -11,13 +11,13 @@ import type {
   TaskStatus,
 } from "@cubby/schemas/project";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
+import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { DataType } from "@cubby/schemas/usda-food";
 import type { ProductCategory } from "@cubby/schemas/values/category-theme";
 import {
   getMiscDisplayName,
   isMiscProduct,
 } from "@cubby/schemas/values/constants";
-import { capitalize } from "@cubby/schemas/values/text-case";
 import type { ReactNode } from "react";
 import { match } from "ts-pattern";
 import { z } from "zod";
@@ -197,11 +197,11 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
     .with({ entity: "project" }, ({ data }) => ({
       id: data.id,
       name: data.name,
-      metadata: data.kind
-        ? capitalize(data.kind)
-        : data.status
-          ? PROJECT_STATUS_LABELS[data.status]
-          : undefined,
+      metadata:
+        selectControlOptions.projectKind.find(
+          ({ value }) => value === data.kind,
+        )?.label ??
+        (data.status ? PROJECT_STATUS_LABELS[data.status] : undefined),
     }))
     .with({ entity: "task" }, ({ data }) => ({
       id: data.id,

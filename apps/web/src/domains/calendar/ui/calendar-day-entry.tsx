@@ -4,28 +4,35 @@ import {
   type EntityCalendarItem,
   type CalendarItem,
 } from "@cubby/schemas/calendar";
+import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
-import { TRADE_LABELS } from "@cubby/schemas/project";
-import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
-import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
-import { countLabel } from "@cubby/schemas/values/pluralize";
+import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import { cn } from "cn";
 import {
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   useId,
   useState,
 } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
+import { shiftPlainDate } from "~/lib/household-date";
+import { formatCount, formatPercent } from "~/lib/number-format";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import {
+  KindTag,
+  OptionGlyph,
+  optionGlyphName,
+} from "~/ui/domain/option-glyph";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
-import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
+import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 
 import {
   calendarEventClass,
@@ -34,6 +41,7 @@ import {
   calendarEventTitle,
 } from "./calendar-event-style";
 import {
+  CalendarKindGlyph,
   type CalendarMoneyTone,
   calendarItemPresentation,
 } from "./calendar-kind-registry";
@@ -51,149 +59,362 @@ const MONEY_TONE: Record<CalendarMoneyTone, string> = {
   positive: "text-positive",
 };
 
-/** One labelled fact in an entry's expanded details. */
-type EntryFact = {
-  label: string;
-  value: ReactNode;
-  mono?: boolean;
-  tone?: "warning";
-};
+type EntryCard = ReturnType<typeof calendarItemPresentation>["card"];
+const joinDetails = (...parts: (string | null | undefined)[]) =>
+  parts.filter(Boolean).join(" · ");
 
-const dayLabel = (day: string) => formatCalendarDay(day, "weekdayMonthDay");
+const badgeTone = {
+  default: "secondary",
+  muted: "secondary",
+  accent: "info",
+  warning: "warning",
+  destructive: "destructive",
+  positive: "positive",
+} satisfies Record<CalendarMoneyTone, BadgeVariant>;
 
-/** The item's days: its span when it crosses days, else its one day. */
-const whenLabel = (item: EntityCalendarItem, today: string) =>
-  itemSpanLabel(item, today || undefined) ?? dayLabel(item.startDate);
+function EntryKindTag({
+  option,
+}: {
+  option: NonNullable<EntryCard["kindOption"]>;
+}) {
+  if (!option.color) return <KindTag option={option} />;
+  const glyph = optionGlyphName(option.glyph);
+  return (
+    <Badge
+      size="sm"
+      variant="secondary"
+      style={{
+        color: option.color,
+        backgroundColor: `color-mix(in srgb, ${option.color} 12%, var(--brand-surface))`,
+      }}
+    >
+      {glyph && <OptionGlyph name={glyph} />}
+      {option.label}
+    </Badge>
+  );
+}
 
-const present = (
-  fact: EntryFact | null | false | undefined,
-): fact is EntryFact => !!fact && fact.value != null && fact.value !== "";
-
-/**
- * What an entry says once expanded. Tasks carry the most: status, when,
- * project, subject and trade, so a member can read a task without leaving
- * the day. Every kind keeps its money, people and any record gap.
- */
-function entryFacts(item: EntityCalendarItem, today: string): EntryFact[] {
-  const { card } = calendarItemPresentation(item, today);
-  const gap: EntryFact | null = card.gap
-    ? { label: "Needs", value: card.gap, tone: "warning" }
-    : null;
+function entrySubtitle(
+  item: EntityCalendarItem,
+  card: EntryCard,
+  today: string,
+  inOngoingSection: boolean,
+) {
   switch (item.kind) {
-    case "task": {
-      const trade = fieldValueOf(item.source.fields.trade);
-      return [
-        { label: "Status", value: TASK_STATUS_LABELS[item.status] },
-        { label: "Due", value: whenLabel(item, today) },
-        {
-          label: "Project",
-          value: item.assignedProjectName ?? item.projectName,
-        },
-        { label: "For", value: item.subjectProductName },
-        { label: "Trade", value: trade ? TRADE_LABELS[trade] : null },
-        gap,
-      ].filter(present);
-    }
     case "project":
-      return [
-        { label: "Status", value: PROJECT_STATUS_LABELS[item.status] },
-        { label: "When", value: whenLabel(item, today) },
-        gap,
-      ].filter(present);
+      if (inOngoingSection) {
+        const start = formatCalendarDay(item.startDate, "monthYear");
+        const end = formatCalendarDay(
+          shiftPlainDate(item.endDateExclusive, -1),
+          "monthYear",
+        );
+        return start === end ? start : `${start} – ${end}`;
+      }
+      return (
+        card.detail ?? formatCalendarDay(item.startDate, "weekdayMonthDay")
+      );
+    case "shipment":
+      return (
+        joinDetails(item.carrierName, item.etaWindow ?? card.context) ||
+        formatCalendarDay(item.startDate, "weekdayMonthDay")
+      );
+    case "outing":
+      return (
+        item.placeName ??
+        card.detail ??
+        formatCalendarDay(item.startDate, "weekdayMonthDay")
+      );
+    default:
+      return (
+        joinDetails(card.detail, card.context) ||
+        (itemSpanLabel(item, today || undefined) ??
+          formatCalendarDay(item.startDate, "weekdayMonthDay"))
+      );
+  }
+}
+
+function EntryPerson({
+  person,
+}: {
+  person: { id: string; name: string; inherited: boolean };
+}) {
+  return (
+    <Badge size="sm" variant="outline">
+      <MemberAvatar
+        ledgerPartyId={person.id}
+        name={person.name}
+        size="compact"
+      />
+      {person.name}
+      {person.inherited && " (inherited)"}
+    </Badge>
+  );
+}
+
+function EntryFlags({
+  item,
+  card,
+  today,
+}: {
+  item: EntityCalendarItem;
+  card: EntryCard;
+  today: string;
+}) {
+  const planned = item.kind === "expense" && item.future;
+  const overdue = planned && today && item.startDate < today;
+
+  return (
+    <>
+      {planned && (
+        <Badge size="sm" variant="warning">
+          Planned
+        </Badge>
+      )}
+      {overdue && (
+        <Badge size="sm" variant="urgency">
+          Overdue
+        </Badge>
+      )}
+      {item.kind === "purchase" && item.occurrence === "refund" && (
+        <Badge size="sm" variant="positive">
+          Refund
+        </Badge>
+      )}
+      {item.kind === "purchase" && item.basis === "settlement" && (
+        <Badge size="sm" variant="secondary">
+          Card only
+        </Badge>
+      )}
+      {item.kind === "planting" && (
+        <Badge size="sm" variant="secondary">
+          {CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone]}
+        </Badge>
+      )}
+      {card.gap && (
+        <Badge size="sm" variant="warning">
+          {card.gap}
+        </Badge>
+      )}
+    </>
+  );
+}
+
+function EntryBody({
+  item,
+  card,
+}: {
+  item: EntityCalendarItem;
+  card: EntryCard;
+}) {
+  switch (item.kind) {
+    case "project":
+      return null;
+    case "task": {
+      const projectName =
+        item.assignedProjectName ?? item.projectName ?? undefined;
+      return (
+        <div className="flex flex-wrap items-center gap-1">
+          {item.projectId ? (
+            <EntityRefLink
+              entity="project"
+              id={item.projectId}
+              name={projectName}
+            />
+          ) : (
+            projectName
+          )}
+          {item.subjectProductId ? (
+            <EntityRefLink
+              entity="product"
+              id={item.subjectProductId}
+              name={item.subjectProductName ?? undefined}
+            />
+          ) : (
+            item.subjectProductName
+          )}
+        </div>
+      );
+    }
     case "meal":
-      return [
-        { label: "Meal", value: card.context },
-        { label: "Recipes", value: card.detail },
-        card.money && { label: "Cost", value: card.money.text, mono: true },
-        gap,
-      ].filter(present);
-    case "expense":
-    case "purchase": {
+      return card.detail && <p>{card.detail}</p>;
+    case "shipment":
+      return (
+        <>
+          {(item.carrierName || item.trackingNumber) && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {item.carrierName && (
+                <span className="inline-flex items-center gap-1.5">
+                  <EntityIdentityMark
+                    entity="vendor"
+                    id={item.carrierId ?? undefined}
+                    name={item.carrierName}
+                    displayImage={item.carrierImage}
+                    pixels={18}
+                  />
+                  {item.carrierName}
+                </span>
+              )}
+              {item.trackingNumber && (
+                <span className="font-mono break-all text-muted-foreground tabular-nums">
+                  {item.trackingNumber}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1">
+            {item.purchaseId && (
+              <EntityRefLink entity="purchase" id={item.purchaseId} />
+            )}
+            {item.purchaser && <EntryPerson person={item.purchaser} />}
+          </div>
+          {item.productNames.length > 0 && (
+            <ul className="list-inside list-disc text-muted-foreground">
+              {[...new Set(item.productNames)].map((name) => (
+                <li key={name}>{name}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      );
+    case "purchase":
+    case "expense": {
       const context = item.spendingContext;
       const categories = context?.spendingCategories ?? [];
-      const badges = [
-        item.kind === "expense" && item.future ? "Planned" : null,
-        item.kind === "purchase" && item.occurrence === "refund"
-          ? "Refund"
-          : null,
-        item.kind === "purchase" && item.basis === "settlement"
-          ? "Card only"
-          : null,
-      ].filter(Boolean);
-      return [
-        card.money && { label: "Amount", value: card.money.text, mono: true },
-        { label: "When", value: whenLabel(item, today) },
-        categories.length > 0 && {
-          label: categories.length === 1 ? "Category" : "Categories",
-          value: (
-            <span className="flex flex-col">
-              {categories.map((category) => (
-                <span
-                  key={category.id}
-                  className="flex min-w-0 items-baseline justify-between gap-2"
+      const parties =
+        context?.parties.filter(
+          (person) =>
+            item.kind !== "purchase" || person.id !== item.purchaser?.id,
+        ) ?? [];
+      const secondaryProjects = context?.projectNames.filter(
+        (name) => item.kind !== "expense" || name !== item.projectName,
+      );
+      return (
+        <>
+          {item.kind === "purchase" && item.lines.length > 0 && (
+            <ul
+              aria-label="Receipt lines"
+              className="divide-y divide-hairline-soft"
+            >
+              {item.lines.slice(0, 4).map((line) => (
+                <li
+                  key={line.id}
+                  className="flex min-w-0 items-center gap-2 py-1"
                 >
-                  <span className="truncate">
-                    {category.emoji ? `${category.emoji} ` : ""}
-                    {category.name}
-                  </span>
-                  {category.amount !== null && categories.length > 1 ? (
-                    <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
-                      {formatCurrency(category.amount)}
+                  {line.productId ? (
+                    <EntityRefLink
+                      entity="product"
+                      id={line.productId}
+                      name={line.productName ?? line.name}
+                      displayImage={line.productImage ?? undefined}
+                      className="min-w-0"
+                    />
+                  ) : (
+                    <span className="min-w-0 truncate" title={line.name}>
+                      {line.name}
                     </span>
-                  ) : null}
-                </span>
+                  )}
+                  {line.cost != null && (
+                    <CurrencyValue
+                      value={line.cost}
+                      className="ms-auto shrink-0 font-mono"
+                      interactive={false}
+                    />
+                  )}
+                </li>
               ))}
-            </span>
-          ),
-        },
-        {
-          label: "Projects",
-          value: context?.projectNames.join(", ") || null,
-        },
-        {
-          label: "For",
-          value:
-            context?.parties
-              .map((party) =>
-                party.inherited ? `${party.name} (inherited)` : party.name,
-              )
-              .join(", ") || null,
-        },
-        item.kind === "purchase" && {
-          label: "Paid by",
-          value: item.purchaser?.name ?? null,
-        },
-        { label: "Status", value: badges.join(" · ") || null },
-        gap,
-      ].filter(present);
+              {item.lines.length > 4 && (
+                <li className="pt-1 text-muted-foreground">
+                  +{formatCount(item.lines.length - 4)} more
+                </li>
+              )}
+            </ul>
+          )}
+          {categories.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {categories.map((category) => (
+                <Badge key={category.id} size="sm" variant="secondary">
+                  {category.emoji && <span aria-hidden>{category.emoji}</span>}
+                  {category.name}
+                  {category.amount != null && (
+                    <CurrencyValue
+                      value={category.amount}
+                      interactive={false}
+                      className="font-mono"
+                    />
+                  )}
+                </Badge>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1">
+            {item.kind === "expense" && (
+              <>
+                {item.projectId ? (
+                  <EntityRefLink
+                    entity="project"
+                    id={item.projectId}
+                    name={item.projectName ?? undefined}
+                  />
+                ) : (
+                  item.projectName
+                )}
+                {item.productId ? (
+                  <EntityRefLink
+                    entity="product"
+                    id={item.productId}
+                    name={item.productName ?? undefined}
+                  />
+                ) : (
+                  item.productName
+                )}
+              </>
+            )}
+            {secondaryProjects?.join(", ")}
+            {item.kind === "purchase" && item.purchaser && (
+              <EntryPerson person={item.purchaser} />
+            )}
+            {parties.map((person) => (
+              <EntryPerson key={person.id} person={person} />
+            ))}
+          </div>
+        </>
+      );
     }
-    case "shipment":
-      return [
-        { label: "Status", value: item.statusLabel },
-        { label: "Carrier", value: item.carrierName },
-        { label: "Tracking", value: item.trackingNumber, mono: true },
-        { label: "Ordered by", value: item.purchaser?.name ?? null },
-        gap,
-      ].filter(present);
     case "planting":
-      return [
-        {
-          label: "Milestone",
-          value: CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone],
-        },
-        { label: "Details", value: card.detail ?? card.context },
-        gap,
-      ].filter(present);
+      return (
+        <div className="flex flex-wrap items-center gap-1">
+          {item.locationId ? (
+            <EntityRefLink
+              entity="location"
+              id={item.locationId}
+              name={item.locationName ?? undefined}
+            />
+          ) : (
+            item.locationName
+          )}
+          {item.plantId && <EntityRefLink entity="plant" id={item.plantId} />}
+        </div>
+      );
     case "outing":
-      return [
-        { label: "Kind", value: OUTING_KIND_LABELS[item.outingKind] },
-        { label: "Place", value: item.placeName },
-        {
-          label: "Sets",
-          value: item.setCount > 0 ? countLabel(item.setCount, "set") : null,
-        },
-        gap,
-      ].filter(present);
+      return (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {item.placeId ? (
+            <EntityRefLink
+              entity="place"
+              id={item.placeId}
+              name={item.placeName ?? undefined}
+            />
+          ) : (
+            item.placeName
+          )}
+          {card.detail && (
+            <span className="font-mono tabular-nums">{card.detail}</span>
+          )}
+          {item.memberIds.map((id) => (
+            <MemberAvatar key={id} ledgerPartyId={id} size="compact" />
+          ))}
+        </div>
+      );
   }
 }
 
@@ -224,12 +445,14 @@ function CalendarDayEntry({
   item,
   today,
   expanded,
+  inOngoingSection,
   onExpandedChange,
   onOpen,
 }: {
   item: EntityCalendarItem;
   today: string;
   expanded: boolean;
+  inOngoingSection: boolean;
   onExpandedChange: (expanded: boolean) => void;
   /** Opens the full record; absent, the entry only expands. */
   onOpen?: (item: EntityCalendarItem) => void;
@@ -246,19 +469,80 @@ function CalendarDayEntry({
       fieldValueOf(item.source.fields.displayImages)?.[0] ??
       null)
     : null;
-  const Mark = card.mark;
-  const MoneyIcon = card.money?.icon;
-  const secondary =
-    [card.detail, card.context].filter(Boolean).join(" · ") || null;
-  const facts = expanded ? entryFacts(item, today) : [];
+  const emoji = item.kind === "project" && !image ? item.emoji : undefined;
+  const money = card.money;
+  const statusOption =
+    item.kind === "project"
+      ? selectControlOptions.projectStatus.find(
+          ({ value }) => value === item.status,
+        )
+      : item.kind === "task"
+        ? selectControlOptions.taskStatus.find(
+            ({ value }) => value === item.status,
+          )
+        : undefined;
+  const statusBadge = statusOption && (
+    <StateBadge
+      option={statusOption}
+      phase={optionPhase(statusOption)}
+      tone="quiet"
+    />
+  );
+  const shipmentBadge = item.kind === "shipment" && money && (
+    <Badge size="sm" variant={badgeTone[money.tone]}>
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      {money.text}
+    </Badge>
+  );
+  const trade =
+    item.kind === "task" || item.kind === "expense"
+      ? fieldValueOf(item.source.fields.trade)
+      : null;
+  const mealType =
+    item.kind === "meal" ? fieldValueOf(item.source.fields.mealType) : null;
+  const kindOption =
+    card.kindOption ??
+    selectControlOptions.trade.find(({ value }) => value === trade) ??
+    selectControlOptions.mealType.find(({ value }) => value === mealType);
+  const kindTag =
+    kindOption &&
+    (card.kindOption ? (
+      <EntryKindTag option={card.kindOption} />
+    ) : (
+      <KindTag option={kindOption} />
+    ));
+  const trailing =
+    item.kind === "shipment"
+      ? shipmentBadge
+      : item.kind === "project"
+        ? item.status === "not_started"
+          ? statusBadge
+          : (kindTag ?? statusBadge)
+        : item.kind === "task"
+          ? statusBadge
+          : item.kind === "outing"
+            ? kindTag
+            : money && (
+                <span
+                  className={cn(
+                    "shrink-0 font-mono text-xs tabular-nums",
+                    MONEY_TONE[money.tone],
+                  )}
+                >
+                  {money.text}
+                </span>
+              );
+  const secondary = entrySubtitle(item, card, today, inOngoingSection);
+  const progress =
+    item.kind === "project" && item.taskProgress && item.taskProgress.total > 0
+      ? item.taskProgress
+      : null;
 
   return (
     <li
       data-slot="calendar-day-entry"
       data-expanded={expanded || undefined}
       data-tentative={card.tentative}
-      // SAFETY: custom CSS property; the kind's colour tints the entry's glyph.
-      style={{ "--cal-rail": event.color } as CSSProperties}
       className="min-w-0"
     >
       <button
@@ -268,28 +552,34 @@ function CalendarDayEntry({
         aria-controls={expanded ? detailsId : undefined}
         onClick={() => onExpandedChange(!expanded)}
         onKeyDown={stepEntryFocus}
-        className="group/entry flex w-full min-w-0 items-start gap-2 px-[var(--calendar-entry-inset,1rem)] py-1.5 text-start outline-none hover:bg-well/70 focus-visible:bg-well/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+        className="group/entry flex w-full min-w-0 items-center gap-2 px-[var(--calendar-entry-inset,1rem)] py-1.5 text-start outline-none hover:bg-well/70 focus-visible:bg-well/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11 pointer-coarse:py-2.5"
       >
-        <span className="flex size-4 shrink-0 items-center justify-center pt-px">
-          {image ? (
-            <EntityIdentityMark
-              entity={presentation.entity}
-              id={item.id}
-              name={item.title}
-              displayImage={image}
-              pixels={16}
-            />
-          ) : (
-            <Mark
-              className="size-3.5 shrink-0 text-(--cal-rail)"
-              aria-label={card.markLabel}
-              aria-hidden={card.markLabel ? undefined : true}
-            />
-          )}
-        </span>
+        <EntityIdentityMark
+          entity={presentation.entity}
+          id={item.id}
+          name={item.title}
+          displayImage={image}
+          emoji={emoji}
+          pixels={26}
+          fallback={
+            <span
+              className="flex size-full items-center justify-center rounded-chip"
+              style={{
+                backgroundColor: `color-mix(in srgb, ${card.kindOption?.color ?? event.color} 12%, var(--brand-surface))`,
+              }}
+            >
+              <CalendarKindGlyph
+                card={card}
+                color={event.color}
+                className="size-4"
+              />
+            </span>
+          }
+        />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-2">
             <span
+              title={item.title}
               className={cn(
                 "min-w-0 flex-1 truncate text-[13px] leading-4 font-medium text-foreground-strong",
                 item.kind === "task" &&
@@ -299,22 +589,13 @@ function CalendarDayEntry({
             >
               {item.title}
             </span>
-            {card.money ? (
-              <span
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs leading-4 tabular-nums",
-                  MONEY_TONE[card.money.tone],
-                )}
-              >
-                {MoneyIcon && (
-                  <MoneyIcon className="size-3 shrink-0" aria-hidden />
-                )}
-                {card.money.text}
-              </span>
-            ) : null}
+            {trailing}
           </span>
           {secondary ? (
-            <span className="truncate text-2xs leading-4 text-muted-foreground">
+            <span
+              title={secondary}
+              className="truncate font-mono text-2xs leading-4 text-muted-foreground tabular-nums"
+            >
               {secondary}
             </span>
           ) : null}
@@ -331,43 +612,50 @@ function CalendarDayEntry({
         <div
           id={detailsId}
           data-slot="calendar-day-entry-details"
-          className="flex min-w-0 flex-col gap-2 ps-[calc(var(--calendar-entry-inset,1rem)+1.5rem)] pe-[var(--calendar-entry-inset,1rem)] pt-0.5 pb-2.5"
+          className="mx-[var(--calendar-entry-inset,1rem)] mb-2 flex min-w-0 flex-col gap-2 rounded-well border border-hairline-soft bg-canvas p-2.5 text-xs [&>div:empty]:hidden"
         >
-          {facts.length > 0 ? (
-            <dl className="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs leading-4">
-              {facts.map((fact) => (
-                <div key={fact.label} className="contents">
-                  <dt className="text-muted-foreground">{fact.label}</dt>
-                  <dd
-                    className={cn(
-                      "min-w-0 text-foreground",
-                      fact.mono && "font-mono tabular-nums",
-                      fact.tone === "warning" &&
-                        "inline-flex items-center gap-1 text-warning-ink",
-                    )}
-                  >
-                    {fact.tone === "warning" ? (
-                      <NotStartedIcon className="size-3 shrink-0" aria-hidden />
-                    ) : null}
-                    {fact.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          {onOpen ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onOpen(item)}
-                aria-label={`Open ${item.title}`}
-                className="inline-flex h-6 items-center gap-1 rounded-sm border border-hairline-strong bg-card px-2 text-xs font-medium text-foreground-strong outline-none hover:border-primary/50 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-9 pointer-coarse:px-3"
-              >
-                Open
-                <OpenIcon className="size-3" aria-hidden />
-              </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {statusBadge}
+            {shipmentBadge}
+            {kindTag}
+            <EntryFlags item={item} card={card} today={today} />
+            {progress && (
+              <span className="ms-auto font-mono text-2xs text-muted-foreground tabular-nums">
+                {formatCount(progress.done)}/{formatCount(progress.total)} tasks
+              </span>
+            )}
+          </div>
+          <EntryBody item={item} card={card} />
+          {(onOpen || progress) && (
+            <div className="flex items-center justify-end gap-2">
+              {progress && (
+                <span className="me-auto flex min-w-0 items-center gap-2 font-mono text-2xs tabular-nums">
+                  <MeterBar
+                    value={progress.done}
+                    max={progress.total}
+                    size="xs"
+                    className="w-16"
+                    color={card.kindOption?.color}
+                  />
+                  {formatPercent(progress.done / progress.total, {
+                    maximumFractionDigits: 0,
+                  })}
+                </span>
+              )}
+              {onOpen && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onOpen(item)}
+                  aria-label={`Open ${item.title}`}
+                >
+                  Open
+                  <OpenIcon className="size-3" aria-hidden />
+                </Button>
+              )}
             </div>
-          ) : null}
+          )}
         </div>
       ) : null}
     </li>
@@ -397,6 +685,7 @@ export function CalendarDayEntryList({
   onOpen,
   label,
   className,
+  inOngoingSection = false,
 }: {
   items: readonly CalendarItem[];
   today: string;
@@ -405,6 +694,7 @@ export function CalendarDayEntryList({
   /** Accessible name of the list ("Tasks", "On this day"). */
   label?: string;
   className?: string;
+  inOngoingSection?: boolean;
 }) {
   return (
     <ul
@@ -451,6 +741,7 @@ export function CalendarDayEntryList({
             key={calendarItemKey(item)}
             item={item}
             today={today}
+            inOngoingSection={inOngoingSection}
             expanded={expansion.isExpanded(item)}
             onExpandedChange={(expanded) =>
               expansion.setExpanded(item, expanded)

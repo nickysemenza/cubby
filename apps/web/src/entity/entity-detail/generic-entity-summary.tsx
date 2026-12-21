@@ -436,7 +436,7 @@ function SummaryReports({
     <div
       className={
         columns === 2 && model.reports.length > 1
-          ? "grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2"
+          ? "grid min-w-0 gap-x-5 gap-y-4 @2xl:grid-cols-2"
           : "grid min-w-0 gap-y-6"
       }
     >
@@ -646,7 +646,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             <div
               className={
                 photos.length > 0
-                  ? "grid min-w-0 gap-4 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
+                  ? "grid min-w-0 gap-4 @xl:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
                   : "grid min-w-0 gap-4"
               }
             >
@@ -670,7 +670,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             {figures}
             <CompactPhotoGrid images={photos} />
             <SummaryNotes model={model} dropCap />
-            <div className="grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2">
+            <div className="grid min-w-0 gap-x-5 gap-y-4 @2xl:grid-cols-2">
               <KeyFacts model={model} title="Details" />
               <SummaryReports
                 entity={entity}
@@ -702,7 +702,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
           <>
             {masthead}
             {figures}
-            <div className="grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2">
+            <div className="grid min-w-0 gap-x-5 gap-y-4 @2xl:grid-cols-2">
               <KeyFacts model={model} />
               <SummaryAi model={model} />
             </div>
@@ -718,7 +718,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     <article
       aria-label={`${model.singular} summary`}
       data-summary-layout={layout}
-      className="flex min-w-0 flex-col gap-3 px-3 py-3 sm:px-4 sm:pb-4 [&_.text-hero]:text-xl [&>div:empty]:hidden"
+      className="@container flex min-w-0 flex-col gap-3 px-3 py-3 @lg:px-4 @lg:pb-4 [&_.text-hero]:text-xl [&>div:empty]:hidden"
     >
       {body}
       {footer}

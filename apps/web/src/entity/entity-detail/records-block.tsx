@@ -99,30 +99,32 @@ function RecordFilmstrip({
           Next captures
         </Button>
       </Row>
-      <section
-        aria-label="Selected record"
-        className="grid min-w-0 gap-4 md:grid-cols-2"
-      >
-        {selected.imageUrl ? (
-          <a
-            href={selected.imageUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="min-w-0"
-          >
-            <Image
-              src={selected.imageUrl}
-              alt={selected.title}
-              displayWidth={800}
-              className="max-h-[32rem] w-full rounded-md border border-border object-contain"
-            />
-          </a>
-        ) : null}
-        <RecordLedger
-          rows={[{ ...selected, imageUrl: undefined }]}
-          context={{ ...context, choices: null, record: undefined }}
-        />
-      </section>
+      <div className="@container min-w-0">
+        <section
+          aria-label="Selected record"
+          className="grid min-w-0 gap-4 @2xl:grid-cols-2"
+        >
+          {selected.imageUrl ? (
+            <a
+              href={selected.imageUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="min-w-0"
+            >
+              <Image
+                src={selected.imageUrl}
+                alt={selected.title}
+                displayWidth={800}
+                className="max-h-[32rem] w-full rounded-md border border-border object-contain"
+              />
+            </a>
+          ) : null}
+          <RecordLedger
+            rows={[{ ...selected, imageUrl: undefined }]}
+            context={{ ...context, choices: null, record: undefined }}
+          />
+        </section>
+      </div>
     </Stack>
   );
 }

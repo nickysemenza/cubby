@@ -34,6 +34,12 @@ const DENSITIES = [
   { value: "dense", label: "28px" },
 ] as const;
 
+const WIDTHS = [
+  { value: "full", label: "Full" },
+  { value: "inspector", label: "Inspector" },
+  { value: "phone", label: "Phone" },
+] as const;
+
 const DATA = [
   { value: "normal", label: "Normal" },
   { value: "stress", label: "Worst-case" },
@@ -79,7 +85,7 @@ export function SandboxBar({
       data-testid="ui-catalog-bar"
       className="sticky top-[var(--app-chrome-top,0px)] z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background/95 py-2 backdrop-blur-sm"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2 md:max-w-56 md:flex-none lg:max-w-64">
+      <div className="flex min-w-0 flex-1 basis-44 items-center gap-2 md:max-w-56 md:flex-none lg:max-w-64">
         <SearchField
           label="Search components"
           placeholder="Search components and files"
@@ -128,6 +134,22 @@ export function SandboxBar({
             onValueChange={(value) =>
               onSearchChange({
                 density: value === "dense" ? "dense" : undefined,
+              })
+            }
+          />
+        </Labelled>
+        <Labelled label="Width">
+          <Picker
+            mode="segmented"
+            label="Width"
+            options={WIDTHS}
+            value={search.width ?? "full"}
+            onValueChange={(value) =>
+              onSearchChange({
+                width:
+                  value === "inspector" || value === "phone"
+                    ? value
+                    : undefined,
               })
             }
           />

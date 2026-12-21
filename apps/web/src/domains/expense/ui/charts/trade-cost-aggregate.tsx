@@ -1,3 +1,4 @@
+import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import {
   type CostType,
   costTypeValues,
@@ -6,7 +7,6 @@ import {
   TRADE_LABELS,
 } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { capitalize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
@@ -52,7 +52,7 @@ const tradeLabel = (trade: Trade | null) =>
 /** Column key is the cost type itself, so cells index `row.cells` directly. */
 const COLUMNS: RelationalMatrixColumn<CostType>[] = COST_KEYS.map((key) => ({
   key,
-  exportLabel: capitalize(key),
+  exportLabel: COST_TYPE_LABELS[key],
   data: key,
 }));
 
@@ -158,12 +158,9 @@ export function TradeBarsAggregate({
         },
       },
       series: COST_KEYS.map((key) => {
-        const costType = costTypeForKey(key);
-        const resolved = tokens.resolveColor(
-          costType ? getCostTypeColor(costType) : "var(--slate)",
-        );
+        const resolved = tokens.resolveColor(getCostTypeColor(key));
         return {
-          name: capitalize(key),
+          name: COST_TYPE_LABELS[key],
           type: "bar",
           stack: "trade-cost",
           barMaxWidth: 22,
@@ -192,7 +189,7 @@ export function TradeBarsAggregate({
     COST_KEYS.flatMap((key) => {
       const value = Number(row[key] ?? 0);
       return value > 0
-        ? [`${capitalize(key)} ${formatCurrency(value, 0)}`]
+        ? [`${COST_TYPE_LABELS[key]} ${formatCurrency(value, 0)}`]
         : [];
     }).join(" · ");
 
@@ -213,7 +210,7 @@ export function TradeBarsAggregate({
           {COST_KEYS.map((key) => (
             <span key={key} className="inline-flex items-center gap-1.5">
               <ChartSwatch color={getCostTypeColor(key)} />
-              {capitalize(key)}
+              {COST_TYPE_LABELS[key]}
             </span>
           ))}
         </p>
@@ -337,7 +334,7 @@ export function TradeCostMatrixAggregate({
           pinnedCell: () => formatUnitlessCurrency(grandTotal),
         },
       ]}
-      renderColumnHeader={({ key }) => capitalize(key)}
+      renderColumnHeader={({ exportLabel }) => exportLabel}
       getRowExportLabel={({ data: row }) => tradeLabel(row.trade)}
       renderRowHeader={({ data: row }) => tradeLabel(row.trade)}
       getCell={({ data: row }, { key }) => {

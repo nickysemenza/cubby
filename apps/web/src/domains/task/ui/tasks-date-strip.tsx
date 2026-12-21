@@ -273,7 +273,7 @@ export function TasksDateStrip({
               {week.title}
             </span>
           </div>
-          <ol className="grid min-w-0 flex-1 grid-cols-7 max-sm:basis-full">
+          <ol className="grid min-w-0 flex-1 basis-64 grid-cols-7 max-sm:basis-full">
             {week.days.map((date) => (
               <li
                 key={date}

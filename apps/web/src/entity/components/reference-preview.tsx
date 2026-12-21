@@ -6,6 +6,8 @@ import {
   LinkedRecordProvider,
 } from "~/entity/preview/linked-record-context";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { useCompactFacts } from "~/ui/domain/facts";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
 
 interface ReferencePreviewProps {
@@ -44,6 +46,7 @@ function ReferenceItems({
   trailing,
 }: ReferencePreviewProps) {
   const [expanded, setExpanded] = useState(false);
+  const compactFacts = useCompactFacts();
   const visible = expanded || limit === null ? items : items.slice(0, limit);
   if (singleLine)
     return (
@@ -57,8 +60,14 @@ function ReferenceItems({
         trailing={trailing}
       />
     );
-  return (
-    <span className="flex max-w-full min-w-0 flex-wrap gap-x-2 gap-y-0.5">
+  const list = (
+    <span
+      className={
+        compactFacts
+          ? "flex max-w-full min-w-0 flex-col items-start gap-1"
+          : "flex max-w-full min-w-0 flex-wrap gap-x-2 gap-y-0.5"
+      }
+    >
       {visible.map((item) => (
         <span key={item.id} className="flex max-w-full min-w-0">
           {renderItem(item)}
@@ -67,7 +76,8 @@ function ReferenceItems({
       {limit !== null && items.length > limit && (
         <Button
           variant="ghost"
-          size="sm"
+          size="xs"
+          className="h-5 px-1 text-2xs text-muted-foreground"
           aria-expanded={expanded}
           onClick={(event) => {
             event.stopPropagation();
@@ -78,5 +88,12 @@ function ReferenceItems({
         </Button>
       )}
     </span>
+  );
+  // Compact inspector facts hold long email subjects / related records on one
+  // clean truncated line instead of towering multi-line chip blocks.
+  return compactFacts ? (
+    <RecordPillHost host="strip">{list}</RecordPillHost>
+  ) : (
+    list
   );
 }

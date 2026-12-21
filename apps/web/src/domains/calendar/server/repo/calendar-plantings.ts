@@ -77,8 +77,10 @@ export const loadCalendarPlantings = async (
   const query = getDb(db)
     .select({
       shortcode: planting.shortcode,
+      plantShortcode: plant.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
+      locationShortcode: location.shortcode,
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
@@ -147,8 +149,10 @@ export const loadTimelinePlantings = async (
     .select({
       status: planting.status,
       shortcode: planting.shortcode,
+      plantShortcode: plant.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
+      locationShortcode: location.shortcode,
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
@@ -191,8 +195,10 @@ export const loadTimelinePlantings = async (
  * shape with no database dependency. */
 export interface CalendarPlantingRow {
   shortcode: string;
+  plantShortcode?: string | null;
   plantName: string;
   gardenGuideKey: string | null;
+  locationShortcode?: string | null;
   locationName: string | null;
   plannedWindow: string | null;
   sowedOn: string | null;
@@ -233,6 +239,12 @@ export const mapPlantingItems = (
             name: row.plantName,
             gardenGuideKey: row.gardenGuideKey,
           }),
+          plantId: row.plantShortcode
+            ? parseShortcodeFor("plant", row.plantShortcode)
+            : null,
+          locationId: row.locationShortcode
+            ? parseShortcodeFor("location", row.locationShortcode)
+            : null,
           locationName: row.locationName,
           plannedWindow: row.plannedWindow,
           startDate: date,
@@ -259,8 +271,10 @@ export const loadCalendarPlantingSeasons = (
   getDb(db)
     .select({
       shortcode: planting.shortcode,
+      plantShortcode: plant.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
+      locationShortcode: location.shortcode,
       locationName: location.name,
       startDate: seasonStart,
       finishedOn: planting.finishedOn,

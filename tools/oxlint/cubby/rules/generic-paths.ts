@@ -838,6 +838,15 @@ const CLASS_TEXT_RULES: Record<
       "Use semantic CSS tokens from styles.css instead of dark: utilities; hosted workspaces pin theme tokens independently.",
     match: (text) => /(?:^|\s)dark:[a-z0-9[-]/u.test(text),
   },
+  "no-viewport-grid-in-ui": {
+    description: "Size shared UI grids to their container.",
+    message:
+      "Use a container breakpoint such as @sm:grid-cols-* with @container, or an auto-fit grid. Shared UI may render inside a narrow inspector on a wide viewport.",
+    match: (text) =>
+      /(?:^|\s)(?:(?:[^:\s[\]]|\[[^\]]*\])+:)*(?:sm|md|lg|xl):!?grid-cols-/u.test(
+        text,
+      ),
+  },
   /** Inline `shadow-[...rgba(...)]`: ambient/pin shadows belong in CSS tokens. */
   "no-inline-rgba-shadow": {
     description: "Use --shadow-* CSS tokens instead of inline rgba shadows.",

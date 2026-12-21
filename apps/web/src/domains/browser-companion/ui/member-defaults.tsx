@@ -95,7 +95,7 @@ export function MemberDefaults({
               add();
             }}
           >
-            <div className="min-w-48 flex-1 sm:max-w-72">
+            <div className="min-w-48 flex-1 basis-48 sm:max-w-72">
               <Label htmlFor={inputId} className="sr-only">
                 Add to Denied sites
               </Label>

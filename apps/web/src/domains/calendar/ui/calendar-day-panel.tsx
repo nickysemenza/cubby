@@ -22,6 +22,7 @@ import {
 import { useCalendarPeekClose } from "./calendar-day-interaction";
 import { isOngoingItem } from "./calendar-day-list";
 import { KIND_ICONS } from "./calendar-icons";
+import { calendarShipmentStatusKey } from "./calendar-kind-registry";
 import { householdCalendarDate } from "./calendar-period";
 
 const CREATE_KINDS = ["meal", "task", "expense", "project"] as const;
@@ -39,19 +40,18 @@ function shipmentUrgencyRank(
   item: Extract<CalendarItem, { kind: "shipment" }>,
 ): number {
   if (item.stage === "delivered") return 4;
-  switch (item.statusLabel) {
-    case "Out for delivery":
+  switch (calendarShipmentStatusKey(item)) {
+    case "out_for_delivery":
       return 0;
-    case "Delayed":
-    case "Delivery attempt":
-    case "Exception":
+    case "delayed":
+    case "exception":
       return 1;
-    case "In transit":
-    case "With carrier":
-    case "Shipped":
+    case "in_transit":
       return 2;
-    default:
+    case "pending":
       return 3;
+    case "delivered":
+      return 4;
   }
 }
 
@@ -288,11 +288,7 @@ function DayGroups({
       ))}
       {ongoing.length > 0 ? (
         <SidePanelSection
-          title={
-            <span className="text-xs font-medium text-muted-foreground">
-              {ongoing.length} ongoing
-            </span>
-          }
+          title={<GroupTitle label="Ongoing" count={ongoing.length} />}
           open={ongoingOpen}
           onOpenChange={setOngoingOpen}
         >
@@ -302,6 +298,7 @@ function DayGroups({
             expansion={expansion}
             onOpen={onInspect}
             label="Ongoing"
+            inOngoingSection
             className="pb-1.5"
           />
         </SidePanelSection>

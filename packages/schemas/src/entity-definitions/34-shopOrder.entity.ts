@@ -7,7 +7,11 @@ import { presenceOptions } from "./filter-helpers";
 import { attachedImageInputs } from "./image-description-inputs";
 import { fkEdge } from "./edges";
 
-import { shopOrderSource as sources } from "../shop-fields";
+import {
+  SHOP_DELIVERY_STATUS_OPTIONS,
+  SHOP_ORDER_SOURCE_OPTIONS,
+  shopOrderSource as sources,
+} from "../shop-fields";
 const byPurchase = {
   table: "ShopOrder",
   from: "linkedPurchaseId",
@@ -37,39 +41,7 @@ const amount = <const K extends string>(
     ...(display ? { display } : {}),
   });
 
-/**
- * Shop's free-text delivery states, labelled for people. A state Shop adds
- * later still reads as its raw value until it is named here.
- */
-const deliveryStatusOptions = [
-  { value: "pending", label: "Pending" },
-  { value: "confirmed", label: "Confirmed" },
-  { value: "unfulfilled", label: "Not shipped" },
-  { value: "partially_fulfilled", label: "Partially shipped" },
-  { value: "fulfilled", label: "Shipped" },
-  { value: "label_created", label: "Label created" },
-  { value: "label_printed", label: "Label printed" },
-  { value: "label_purchased", label: "Label purchased" },
-  { value: "ready_for_pickup", label: "Ready for pickup" },
-  { value: "picked_up", label: "Picked up" },
-  { value: "carrier_picked_up", label: "Carrier picked up" },
-  { value: "in_transit", label: "In transit" },
-  { value: "out_for_delivery", label: "Out for delivery" },
-  { value: "attempted_delivery", label: "Delivery attempted" },
-  { value: "delivery_attempt", label: "Delivery attempted" },
-  { value: "delivered", label: "Delivered" },
-  { value: "delivered_partially", label: "Partially delivered" },
-  { value: "partially_delivered", label: "Partially delivered" },
-  { value: "delayed", label: "Delayed" },
-  { value: "on_hold", label: "On hold" },
-  { value: "exception", label: "Exception" },
-  { value: "failure", label: "Failed" },
-  { value: "not_delivered", label: "Not delivered" },
-  { value: "returned", label: "Returned" },
-  { value: "cancelled", label: "Cancelled" },
-  { value: "canceled", label: "Cancelled" },
-  { value: "unknown", label: "Unknown" },
-];
+const deliveryStatusOptions = [...SHOP_DELIVERY_STATUS_OPTIONS];
 
 const { definition, readSchemas } = defineEntityModel({
   key: "shopOrder",
@@ -191,9 +163,15 @@ const { definition, readSchemas } = defineEntityModel({
       summary: [
         {
           kind: "fields",
-          id: "seller",
-          title: "Seller",
-          fields: ["sellerName"],
+          id: "total",
+          title: "Total",
+          fields: ["total"],
+        },
+        {
+          kind: "fields",
+          id: "placed",
+          title: "Placed",
+          fields: ["placedAt"],
         },
       ],
       sections: [
@@ -203,32 +181,45 @@ const { definition, readSchemas } = defineEntityModel({
           id: "order",
           title: "Order",
           fields: [
-            "displayName",
-            "source",
-            "shopOrderId",
-            "ledgerPartyId",
+            "effectiveDeliveryStatus",
+            "placedAt",
+            "total",
+            "paymentStatus",
             "linkedPurchaseId",
             "vendorId",
-            "emails",
-            "currency",
-            "total",
-            "lineSum",
-            "unitemizedDelta",
+            "sellerName",
+            "ledgerPartyId",
+          ],
+        },
+        {
+          kind: "fields",
+          id: "reconciliation",
+          title: "Reconciliation",
+          fields: ["lineSum", "unitemizedDelta", "currency"],
+        },
+        {
+          kind: "fields",
+          id: "source-sync",
+          title: "Source & sync",
+          fields: ["source", "emails", "firstSeenAt", "lastSyncedAt"],
+        },
+        {
+          kind: "fields",
+          id: "technical",
+          title: "Technical",
+          fields: [
             "deliveryStatus",
-            "effectiveDeliveryStatus",
-            "paymentStatus",
-            "firstSeenAt",
-            "lastSyncedAt",
-            "createdAt",
-            "updatedAt",
+            "status",
+            "displayName",
+            "shopOrderId",
             "sellerDomain",
             "myshopifyDomain",
             "shopifyShopId",
             "shopifyOrderId",
             "orderStatusToken",
-            "placedAt",
-            "status",
             "financialChecksum",
+            "createdAt",
+            "updatedAt",
           ],
         },
       ],
@@ -316,7 +307,13 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       readField("source", "text", sources, {
         column: true,
-        display: { listOrder: 9, columnLabel: "Source" },
+        display: {
+          listOrder: 9,
+          columnLabel: "Source",
+          optionRole: "category",
+          optionColor: "domain-purchases",
+          valueOptions: SHOP_ORDER_SOURCE_OPTIONS,
+        },
       }),
       readField("displayName", "text", z.string(), { column: true }),
       nullableText("sellerName", { listHidden: true, columnLabel: "Seller" }),
@@ -335,20 +332,27 @@ const { definition, readSchemas } = defineEntityModel({
         listOrder: 10,
         columnLabel: "Status",
         listHidden: true,
-      }),
-      nullableText("deliveryStatus", {
-        listOrder: 5,
-        columnLabel: "Delivery",
-        // Read through its own path so the free text takes the roster's labels.
-        readPath: "deliveryStatus",
         optionRole: "status",
         optionColor: "neutral-status",
         valueOptions: deliveryStatusOptions,
+      }),
+      readField("deliveryStatus", "text", z.string().nullable(), {
+        column: true,
+        nullable: true,
+        label: "Shop status",
+        display: {
+          listOrder: 5,
+          columnLabel: "Delivery",
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: deliveryStatusOptions,
+        },
       }),
       // Cubby's cross-source projection from linked Shipments; `deliveryStatus`
       // above stays Shop's raw upstream snapshot.
       readField("effectiveDeliveryStatus", "text", z.string().nullable(), {
         nullable: true,
+        label: "Delivery",
         provenance: {
           kind: "derived",
           sources: [{ label: "Linked Shipments" }],
@@ -378,10 +382,12 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       readField("firstSeenAt", "timestamp", dateTime, {
         column: { defaultOverride: "now" },
+        label: "First seen",
         display: { listHidden: true, format: "timestamp" },
       }),
       readField("lastSyncedAt", "timestamp", dateTime, {
         column: { defaultOverride: "now" },
+        label: "Synced",
         display: { listHidden: true, format: "timestamp" },
       }),
     ],
@@ -514,7 +520,7 @@ const { definition, readSchemas } = defineEntityModel({
         deriveSchema: true,
         stored: true,
         placeholder: "Filter by source...",
-        options: sources.options.map((value) => ({ value, label: value })),
+        options: SHOP_ORDER_SOURCE_OPTIONS,
       },
       {
         columnId: "status",

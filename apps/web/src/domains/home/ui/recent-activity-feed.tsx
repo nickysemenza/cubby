@@ -14,7 +14,10 @@ import {
 import { foldAuditEntries } from "~/entity/audit-log/audit-log-fold";
 import type { AuditLogListOperations } from "~/entity/audit-log/audit-log-list";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
+import {
+  EntityDisplayImagesProvider,
+  useEntityDisplayImage,
+} from "~/entity/entity-media/entity-display-images";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -234,13 +237,10 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
     <li className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline-soft py-1 text-sm/4.5 last:border-b-0">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 @lg:flex-nowrap">
         {entry.entityId ? (
-          <EntityAuditLink
+          <ActivityRecordLink
             entityKind={entry.entityKind}
             entityId={entry.entityId}
             name={entry.entityName}
-            displayImage={null}
-            layout="inline"
-            className="min-w-0 shrink"
           />
         ) : null}
         <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -258,5 +258,27 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
         <DateDisplay timestamp={entry.createdAt} clock="time" stacked={false} />
       </span>
     </li>
+  );
+}
+
+function ActivityRecordLink({
+  entityKind,
+  entityId,
+  name,
+}: {
+  entityKind: AuditEntry["entityKind"];
+  entityId: string;
+  name: AuditEntry["entityName"];
+}) {
+  const displayImage = useEntityDisplayImage({ entityKind, entityId });
+  return (
+    <EntityAuditLink
+      entityKind={entityKind}
+      entityId={entityId}
+      name={name}
+      displayImage={displayImage}
+      layout="inline"
+      className="min-w-0 shrink"
+    />
   );
 }

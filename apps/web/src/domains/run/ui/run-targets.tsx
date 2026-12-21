@@ -7,6 +7,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import RTable from "~/entity/table/table";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnCollection,
@@ -18,6 +19,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { PayloadBlock } from "~/ui/primitives/code-block";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -95,7 +97,7 @@ function TargetEvidence({
       onPrev={() => step(-1)}
       onNext={() => step(1)}
     >
-      <div className="space-y-4 text-sm">
+      <div className="space-y-4 px-4 py-3 text-sm">
         <TargetLink target={target} />
         <TargetStatus target={target} />
         {target.outcome ? <p>{target.outcome}</p> : null}
@@ -109,16 +111,11 @@ function TargetEvidence({
         </p>
         {target.completedAt ? (
           <p className="text-xs text-muted-foreground">
-            Completed {target.completedAt}
+            Completed <DateDisplay timestamp={target.completedAt} clock="day" />
           </p>
         ) : null}
         {target.diff !== null ? (
-          <div>
-            <h3 className="mb-2 font-medium">Recorded difference</h3>
-            <pre className="max-h-96 overflow-auto bg-muted p-2 text-xs break-words whitespace-pre-wrap">
-              {JSON.stringify(target.diff, null, 2)}
-            </pre>
-          </div>
+          <PayloadBlock label="Recorded difference" value={target.diff} />
         ) : null}
       </div>
     </SidePanel>

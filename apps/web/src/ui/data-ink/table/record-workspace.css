@@ -101,6 +101,9 @@
    vertical padding. Every row is its own grid, so labels align on one edge
    without the ledger's subgrid, and a wide fact list (56rem+, matching
    ledger.css) pairs short facts two per row while prose keeps the full width. */
+/* Label tracks are owned by `ledger.css` (`fit-content(42%)` subgrid) so narrow
+   inspectors never cap labels at 104px; this layer sets record-workspace type
+   rhythm and two-up pairing at 56rem+. */
 .record-workspace [data-record-facts] [data-slot="fact-label"] {
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
@@ -112,47 +115,10 @@
 .record-workspace
   [data-record-facts]
   .ledger-container
-  > .ledger[data-ledger="facts"] {
-  display: block;
-  columns: auto;
-}
-.record-workspace
-  [data-record-facts]
-  .ledger-container
   > .ledger[data-ledger="facts"]
   > .ledger-row {
-  grid-template-columns: 8.25rem minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 0.75rem;
-  min-height: 2.25rem;
-  padding-block: 0.5rem;
-  border-top: 1px solid var(--hairline-soft);
-  border-bottom: 0;
-}
-.record-workspace
-  [data-record-facts]
-  .ledger-container
-  > .ledger[data-ledger="facts"]
-  > .ledger-row:first-child {
-  border-top: 0;
-}
-.record-workspace
-  [data-record-facts]
-  .ledger-container
-  > .ledger[data-ledger="facts"]
-  > .ledger-row
-  > [data-ledger-slot="actions"] {
-  align-self: start;
-}
-@container ledger (max-width: 24rem) {
-  .record-workspace
-    [data-record-facts]
-    .ledger-container
-    > .ledger[data-ledger="facts"]
-    > .ledger-row {
-    grid-template-columns: minmax(5rem, 6.5rem) minmax(0, 1fr) auto;
-    column-gap: var(--brand-space-2);
-  }
+  min-height: 2.125rem;
+  padding-block: 0.4375rem;
 }
 @container ledger (min-width: 56rem) {
   .record-workspace
@@ -169,7 +135,16 @@
     > .ledger[data-ledger="facts"]
     > .ledger-row {
     grid-column: auto;
+    grid-template-columns: minmax(7rem, 9.5rem) minmax(0, 1fr) auto;
+    column-gap: var(--brand-space-3);
+    border-top: 1px solid var(--hairline-soft);
+    border-bottom: 0;
   }
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"]
+    > .ledger-row:first-child,
   .record-workspace
     [data-record-facts]
     .ledger-container

@@ -410,6 +410,8 @@ export function readScalarField<TRecord extends object>(
   switch (field.kind) {
     case "text": {
       const raw = z.string().parse(value);
+      if (field.display.valueOptions && field.display.valueOptions.length > 0)
+        return enumDisplayValue(queryClient, entity, field, raw);
       return { kind: "text", raw, label: raw };
     }
     case "enum":

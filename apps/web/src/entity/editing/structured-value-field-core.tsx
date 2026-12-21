@@ -386,7 +386,7 @@ function AmountEditor({
 }: Pick<NodeProps, "form" | "path" | "label"> & { upper: boolean }) {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2">
-      <div className="min-w-24 flex-1">
+      <div className="min-w-24 flex-1 basis-24">
         <NullableNumericField
           form={form}
           name={asPath(`${path}.value`)}
@@ -406,7 +406,7 @@ function AmountEditor({
           />
         </div>
       ) : null}
-      <div className="min-w-24 flex-1">
+      <div className="min-w-24 flex-1 basis-24">
         <UnifiedTextField
           form={form}
           name={asPath(`${path}.unit`)}

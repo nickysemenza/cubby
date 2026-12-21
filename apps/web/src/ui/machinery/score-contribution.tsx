@@ -241,11 +241,14 @@ export function ContributionLedger({
   children,
   label,
   headings = ["Field / check", "Effective value", "Precedence", "Score"],
+  summary,
   className,
 }: {
   children: ReactNode;
   label: string;
   headings?: readonly [string, string, string, string];
+  /** Compact header strip shown below `@xl/ledger` (e.g. shared rule tag + total). */
+  summary?: ReactNode;
   className?: string;
 }) {
   return (
@@ -253,15 +256,20 @@ export function ContributionLedger({
       data-contribution-ledger
       aria-label={label}
       className={cn(
-        "@container/ledger min-w-0 overflow-hidden rounded-md border border-border bg-card",
+        "@container/ledger min-w-0 overflow-hidden rounded-well border border-border bg-sheet",
         className,
       )}
     >
+      {summary ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-well/60 px-3 py-1.5 text-2xs text-muted-foreground @xl/ledger:hidden">
+          {summary}
+        </div>
+      ) : null}
       <div aria-hidden className="hidden @xl/ledger:block">
         <div
           className={cn(
             LEDGER_GRID,
-            "border-b border-border bg-muted/50 px-3 py-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase",
+            "border-b border-border bg-well/60 px-3 py-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase",
           )}
         >
           {headings.map((heading, index) => (
@@ -318,7 +326,12 @@ export function ContributionRow({
         dimmed && "opacity-45",
       )}
     >
-      <div className={cn(LEDGER_GRID, "items-baseline px-3 py-2 text-xs")}>
+      <div
+        className={cn(
+          LEDGER_GRID,
+          "items-baseline px-3 py-1.5 text-xs @xl/ledger:py-2",
+        )}
+      >
         <span className="min-w-0">
           {expandable ? (
             <button
@@ -326,7 +339,7 @@ export function ContributionRow({
               aria-expanded={expanded}
               aria-controls={bodyId}
               onClick={onToggle}
-              className="group inline-flex max-w-full items-baseline gap-1 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+              className="group inline-flex max-w-full items-baseline gap-1 text-left font-medium text-foreground-strong hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
               <ChevronRightIcon
                 aria-hidden
@@ -339,10 +352,10 @@ export function ContributionRow({
               <span className="min-w-0 break-words">{label}</span>
             </button>
           ) : (
-            <span className="font-medium text-foreground">{label}</span>
+            <span className="font-medium text-foreground-strong">{label}</span>
           )}
           {sublabel ? (
-            <span className="block truncate text-2xs text-muted-foreground">
+            <span className="hidden truncate text-2xs text-muted-foreground @xl/ledger:block">
               {sublabel}
             </span>
           ) : null}
@@ -357,12 +370,28 @@ export function ContributionRow({
             <span className="text-muted-foreground">—</span>
           )}
         </span>
-        <span className="col-span-2 min-w-0 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1">
-          {value}
-        </span>
-        <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1">
-          {chain}
-        </span>
+        {/* Narrow (<36rem) Tight Ledger line 2: value + facet on left, variable chain right-aligned. */}
+        <div
+          className={cn(
+            "col-span-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-2xs @xl/ledger:contents @xl/ledger:text-xs",
+            expandable && "ps-4 @xl/ledger:ps-0",
+          )}
+        >
+          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1">
+            {value}
+            {sublabel ? (
+              <span className="text-muted-foreground @xl/ledger:hidden">
+                <span aria-hidden>· </span>
+                {sublabel}
+              </span>
+            ) : null}
+          </span>
+          {chain ? (
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-1 @xl/ledger:col-span-1 @xl/ledger:col-start-3 @xl/ledger:row-start-1">
+              {chain}
+            </span>
+          ) : null}
+        </div>
       </div>
       {expandable && expanded ? (
         <div

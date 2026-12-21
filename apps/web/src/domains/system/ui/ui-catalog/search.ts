@@ -20,6 +20,7 @@ export const uiCatalogSearchSchema = z.object({
   layer: z.enum(UI_CATALOG_VIEWS).optional().catch(undefined),
   theme: z.enum(["app", "light", "dark", "split"]).optional().catch(undefined),
   density: z.enum(["comfortable", "dense"]).optional().catch(undefined),
+  width: z.enum(["full", "inspector", "phone"]).optional().catch(undefined),
   stress: flag,
   motion: z.enum(["normal", "reduced"]).optional().catch(undefined),
   q: z.string().max(200).optional().catch(undefined),

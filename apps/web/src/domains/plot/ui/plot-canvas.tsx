@@ -2592,7 +2592,7 @@ function PlotLanesView({
   return (
     <Stack gap="sm">
       <Row justify="between" align="center" className="flex-wrap gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           {title ? (
             <h3 className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong">
               {title}

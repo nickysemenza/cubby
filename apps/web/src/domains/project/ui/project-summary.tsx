@@ -1,3 +1,4 @@
+import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type {
   ReportBlock,
   ReportScheduleRow,
@@ -8,6 +9,7 @@ import type { ProjectContributionOut } from "@cubby/schemas/household-contributi
 import type { projectImageSummarySchema } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
+import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,9 +18,14 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { z } from "zod";
 
 import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordStateOf } from "~/entity/entity-detail/record-header";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
+import {
+  EntityDisplayImagesProvider,
+  useEntityDisplayImage,
+} from "~/entity/entity-media/entity-display-images";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
@@ -31,6 +38,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import {
   StaticTable,
@@ -40,6 +48,7 @@ import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
+import { ProjectIcon } from "~/ui/icons/project.gen";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -230,7 +239,7 @@ function scheduleModel(
     subProjects.push({
       id: row.id,
       name: row.name,
-      status: row.metaShort,
+      status: row.metaShort.replaceAll(" ", "_"),
       blockedByIds: row.blockedByIds,
       tasksDone,
       tasksTotal,
@@ -977,6 +986,13 @@ function SubProjectRow({
   onHighlight: (id: string | null) => void;
   names: ReadonlyMap<string, string>;
 }) {
+  const displayImage = useEntityDisplayImage({
+    entityKind: "project",
+    entityId: sub.id,
+  });
+  const status = selectControlOptions.projectStatus.find(
+    ({ value }) => value === sub.status,
+  );
   return (
     <DisclosureRoot
       state={{}}
@@ -992,38 +1008,54 @@ function SubProjectRow({
       >
         <DisclosureTrigger className="text-sm font-medium">
           <span className="inline-flex items-center gap-2">
-            <span
-              aria-hidden
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: color }}
+            <EntityIdentityMark
+              entity="project"
+              id={sub.id}
+              name={sub.name}
+              displayImage={displayImage}
+              pixels={22}
+              fallback={<ProjectIcon className="size-4" style={{ color }} />}
             />
             {sub.name}
-            <span className="text-xs font-normal text-muted-foreground capitalize">
-              {sub.status}
-            </span>
+            {status && (
+              <StateBadge option={status} phase={optionPhase(status)} />
+            )}
           </span>
         </DisclosureTrigger>
-        <span className="font-mono text-sm tabular-nums">
-          {columnMoney(sub.actual)}
-        </span>
+        <CurrencyValue
+          value={sub.actual}
+          decimals={2}
+          className="font-mono text-sm"
+        />
       </div>
-      <DisclosureBody className="pt-2 pl-4.5">
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm sm:grid-cols-3">
-          <SubFact label="Estimate" value={sub.estimateText ?? "—"} />
-          <SubFact label="Actual" value={columnMoney(sub.actual)} />
-          <SubFact label="Committed" value={columnMoney(sub.committed)} />
+      <DisclosureBody className="ps-4.5 pt-2">
+        <dl className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          {sub.estimateText && (
+            <SubFact label="Estimate" value={sub.estimateText} />
+          )}
           <SubFact
-            label="Credits"
-            value={columnMoney(-sub.credits)}
-            tone={sub.credits > 0 ? "positive" : undefined}
+            label="Net"
+            value={<CurrencyValue value={sub.net} decimals={2} />}
           />
-          <SubFact label="Net" value={columnMoney(sub.net)} />
-          <SubFact label="Remaining" value={sub.remainingText ?? "—"} />
           <SubFact
-            label="Parent estimate"
-            value={sub.parentEstimateText ?? "—"}
+            label="Committed"
+            value={<CurrencyValue value={sub.committed} decimals={2} />}
           />
+          {sub.credits !== 0 && (
+            <SubFact
+              label="Credits"
+              value={<CurrencyValue value={-sub.credits} decimals={2} />}
+            />
+          )}
+          {sub.remainingText && (
+            <SubFact label="Remaining" value={sub.remainingText} />
+          )}
         </dl>
+        {sub.parentEstimateText && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Parent estimate · {sub.parentEstimateText}
+          </p>
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
           {sub.tasksTotal > 0 && (
             <span className="flex min-w-40 items-center gap-2">
@@ -1053,26 +1085,11 @@ function SubProjectRow({
   );
 }
 
-function SubFact({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string;
-  tone?: "positive";
-}) {
+function SubFact({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex flex-col">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd
-        className={cn(
-          "font-mono tabular-nums",
-          tone === "positive" && "text-positive",
-        )}
-      >
-        {value}
-      </dd>
+      <dt className="text-2xs text-muted-foreground">{label}</dt>
+      <dd className="font-mono tabular-nums">{value}</dd>
     </div>
   );
 }
@@ -1413,20 +1430,27 @@ function FinancialsMode({
           <SectionHeading>
             {countLabel(model.subProjects.length, "sub-project")}
           </SectionHeading>
-          {model.subProjects.map((sub) => (
-            <SubProjectRow
-              key={sub.id}
-              sub={sub}
-              color={axis === "phase" ? colorById.get(sub.id) : undefined}
-              highlighted={
-                highlighted === null || axis !== "phase"
-                  ? null
-                  : highlighted === sub.id
-              }
-              onHighlight={axis === "phase" ? setHighlighted : () => {}}
-              names={model.names}
-            />
-          ))}
+          <EntityDisplayImagesProvider
+            refs={model.subProjects.map(({ id }) => ({
+              entityKind: "project",
+              entityId: id,
+            }))}
+          >
+            {model.subProjects.map((sub) => (
+              <SubProjectRow
+                key={sub.id}
+                sub={sub}
+                color={axis === "phase" ? colorById.get(sub.id) : undefined}
+                highlighted={
+                  highlighted === null || axis !== "phase"
+                    ? null
+                    : highlighted === sub.id
+                }
+                onHighlight={axis === "phase" ? setHighlighted : () => {}}
+                names={model.names}
+              />
+            ))}
+          </EntityDisplayImagesProvider>
         </section>
       )}
 

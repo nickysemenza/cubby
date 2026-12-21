@@ -989,6 +989,7 @@ export default defineConfig({
         excludeFiles: TEST_FILES,
         rules: {
           "cubby/no-dark-variant": "error",
+          "cubby/no-flex-wrap-zero-basis": "error",
           "cubby/prefer-size-utility": "error",
           "cubby/no-inline-rgba-shadow": "error",
           "cubby/no-hardcoded-color-class": "error",
@@ -1027,6 +1028,11 @@ export default defineConfig({
             WEB_UI_PROPERTIES,
           ),
         },
+      },
+      {
+        files: ["apps/web/src/ui/**/*.{ts,tsx}"],
+        excludeFiles: [...TEST_FILES, "**/ui-catalog/**"],
+        rules: { "cubby/no-viewport-grid-in-ui": "error" },
       },
       {
         // Primitives and Picker own the Base UI value controls.

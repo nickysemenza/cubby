@@ -10,8 +10,13 @@ import {
   type RecipeServingBounds,
 } from "@cubby/schemas/recipe-shared";
 
+import { formatCount } from "~/lib/number-format";
 import { scaleEstimate, scaleNutrition } from "~/lib/nutrition-estimates";
-import { formatEstimate } from "~/lib/nutrition-format";
+import {
+  compactCostText,
+  compactEstimateText,
+  formatEstimate,
+} from "~/lib/nutrition-format";
 import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
@@ -193,7 +198,7 @@ export function buildRecipeKicker(
 
 /**
  * The compact cost + macro segments shown by the Read kicker and (per-serving)
- * the Prep component headers — `["$0.42", "740 kcal", "9g P", "5g F", "6g C"]`.
+ * the Prep component headers — `["$0.42", "740 kcal", "9 g P", "5 g F", "6 g C"]`.
  * Values are divided by `basis` when one is given (per-serving) and shown as
  * totals otherwise; `basisLabel` ("per serving" / "total") is the single label a
  * caller prepends. Each segment retains its known range and completeness. */
@@ -204,15 +209,55 @@ export function recipeMacroSegments(
 ): RecipeMacroSegmentList {
   const estimates = estimatesPerRecipeUnit(totals.estimates, basis);
 
-  const parts: string[] = [
-    ...(opts?.includeCost !== false
-      ? [formatEstimate(estimates.cost, "cost")]
-      : []),
-    formatEstimate(estimates.nutrition.kcal, "kcal", "kcal"),
-    formatEstimate(estimates.nutrition.protein, "macro", "g P"),
-    formatEstimate(estimates.nutrition.fat, "macro", "g F"),
-    formatEstimate(estimates.nutrition.carbs, "macro", "g C"),
+  const { kcal, protein, fat, carbs } = estimates.nutrition;
+  const macros = [
+    { estimate: kcal, measure: "kcal", unit: "kcal" },
+    { estimate: protein, measure: "macro", unit: "g P" },
+    { estimate: fat, measure: "macro", unit: "g F" },
+    { estimate: carbs, measure: "macro", unit: "g C" },
+  ] as const;
+  const showCost = opts?.includeCost !== false;
+  const parts = [
+    ...(showCost ? [compactCostText(estimates.cost)] : []),
+    ...macros.map(({ estimate, measure, unit }) => {
+      // The shared formatter can add an alternatives suffix. Summarize coverage below.
+      const [figure] = compactEstimateText(estimate, measure).split(" · ");
+      return figure === "—" ? figure : `${figure} ${unit}`;
+    }),
   ];
+
+  // Nutrients can have different coverage. Report the lowest share in the strip.
+  let coverage: { covered: number; total: number } | undefined;
+  for (const estimate of [
+    kcal,
+    protein,
+    fat,
+    carbs,
+    ...(showCost ? [estimates.cost] : []),
+  ]) {
+    if (estimate.status !== "complete" && estimate.status !== "partial")
+      continue;
+    const { covered, total, alternativesCovered, alternativesTotal } =
+      estimate.coverage;
+    const gap =
+      alternativesCovered != null &&
+      alternativesTotal != null &&
+      alternativesCovered < alternativesTotal
+        ? { covered: alternativesCovered, total: alternativesTotal }
+        : estimate.status === "partial" && total > 0
+          ? { covered, total }
+          : undefined;
+    if (
+      gap &&
+      (!coverage || gap.covered / gap.total < coverage.covered / coverage.total)
+    ) {
+      coverage = gap;
+    }
+  }
+  if (coverage)
+    parts.push(
+      `coverage ${formatCount(coverage.covered)}/${formatCount(coverage.total)}`,
+    );
 
   return { basisLabel: basis ? `per ${basis.noun}` : "total", parts };
 }

@@ -7,7 +7,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cn } from "cn";
 import type { CSSProperties } from "react";
 
-import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
@@ -23,6 +22,7 @@ import {
   calendarEventTitle,
 } from "./calendar-event-style";
 import {
+  CalendarKindGlyph,
   type CalendarMoneyTone,
   calendarItemPresentation,
 } from "./calendar-kind-registry";
@@ -175,12 +175,11 @@ function calendarContextLead(
         title={contextMark.name}
         aria-label={contextMark.name}
       >
-        <EntityCover
-          images={[contextMark.image]}
+        <EntityIdentityMark
+          displayImage={contextMark.image}
           entity={contextMark.entity}
-          size={12}
-          placeholder="none"
-          alt={contextMark.name}
+          name={contextMark.name}
+          pixels={12}
         />
       </span>
     );
@@ -234,7 +233,7 @@ function CalendarItemGlance({
   const picture =
     late === null ? (image ?? card.contextMark?.image ?? null) : null;
   const pictureEntity = image ? presentation.entity : card.contextMark?.entity;
-  const Mark = card.mark;
+  const emoji = item.kind === "project" && !image ? item.emoji : undefined;
   const done = item.kind === "task" && item.status === "done";
   const MoneyIcon = card.money?.icon;
   const trailing =
@@ -275,21 +274,18 @@ function CalendarItemGlance({
       )}
     >
       <span className="flex min-w-0 items-center gap-1 text-xs leading-4">
-        {picture && pictureEntity ? (
-          <EntityCover
-            images={[picture]}
-            entity={pictureEntity}
-            size={12}
-            placeholder="none"
-            alt=""
+        {picture || emoji ? (
+          <EntityIdentityMark
+            displayImage={picture}
+            entity={pictureEntity ?? presentation.entity}
+            emoji={emoji}
+            pixels={12}
           />
         ) : (
-          <Mark
+          <CalendarKindGlyph
+            card={card}
             className="size-3 shrink-0"
-            style={{ color: late !== null ? undefined : event.color }}
-            aria-hidden={card.markLabel ? undefined : true}
-            aria-label={card.markLabel}
-            role={card.markLabel ? "img" : undefined}
+            color={late !== null ? undefined : event.color}
           />
         )}
         <span
@@ -364,23 +360,21 @@ function CalendarItemCard({
   const presentation = calendarItemPresentation(item, today);
   const { card, event } = presentation;
   const image = useCalendarItemImage(item, card);
-  const Mark = card.mark;
-  const mark = image ? (
-    <EntityCover
-      images={[image]}
-      entity={presentation.entity}
-      size={variant === "card" ? 12 : 14}
-      placeholder="none"
-      alt=""
-    />
-  ) : (
-    <Mark
-      className={cn(variant === "card" ? "size-3" : "size-3.5", "shrink-0")}
-      aria-hidden={card.markLabel ? undefined : true}
-      aria-label={card.markLabel}
-      role={card.markLabel ? "img" : undefined}
-    />
-  );
+  const emoji = item.kind === "project" && !image ? item.emoji : undefined;
+  const mark =
+    image || emoji ? (
+      <EntityIdentityMark
+        displayImage={image}
+        entity={presentation.entity}
+        emoji={emoji}
+        pixels={variant === "card" ? 12 : 14}
+      />
+    ) : (
+      <CalendarKindGlyph
+        card={card}
+        className={cn(variant === "card" ? "size-3" : "size-3.5", "shrink-0")}
+      />
+    );
   const MoneyIcon = card.money?.icon;
   const money = card.money && (
     <span

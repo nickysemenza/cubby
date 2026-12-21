@@ -919,7 +919,7 @@ function TelemetryContent({ record, onOpenSummary }: RunTelemetryDeckProps) {
           <fieldset className="flex flex-wrap items-center gap-2 rounded-well border border-warning/40 bg-warning-surface px-2.5 py-1.5 text-xs">
             <legend className="sr-only">Confirm {armedCommand.label}</legend>
             <Badge variant="warning">Please confirm</Badge>
-            <p className="min-w-0 flex-1 text-foreground">
+            <p className="min-w-0 flex-1 basis-48 text-foreground">
               {armedCommand.preflight}
             </p>
             <Button

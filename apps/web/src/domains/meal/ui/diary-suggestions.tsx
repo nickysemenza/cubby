@@ -208,10 +208,13 @@ export function DiarySuggestions({
             const usualAmount = item.draft.amount;
             return (
               <div key={item.key} className="flex flex-wrap items-end gap-x-3">
-                <div className="min-w-28 flex-1 self-center text-sm break-words">
+                <div className="min-w-28 flex-1 basis-28 self-center text-sm break-words">
                   {item.name}
                 </div>
-                <fieldset disabled={isSubmitting} className="min-w-0 flex-1">
+                <fieldset
+                  disabled={isSubmitting}
+                  className="min-w-0 flex-1 basis-36"
+                >
                   {item.draft.sourceKind === "manual" ? (
                     usualAmount ? (
                       <NumberInput

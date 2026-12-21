@@ -281,14 +281,14 @@ function BackgroundDetails({
 }) {
   return (
     <DisclosureBody className="mt-2 border-t border-hairline-soft text-sm">
-      <ul className="min-w-0 divide-y divide-hairline-soft pb-1">
+      <ul className="@container min-w-0 divide-y divide-hairline-soft pb-1">
         {groups.map((group) => (
           <BackgroundGroupRow key={group.id} group={group} />
         ))}
         {stuckGroups.map((group) => (
           <li
             key={`${group.type}:${group.kind}:${group.reason}`}
-            className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
+            className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
           >
             <span className="font-medium text-foreground">
               {STUCK_LABELS[group.type]}
@@ -297,7 +297,7 @@ function BackgroundDetails({
               {formatCount(group.count)}{" "}
               {group.reason === "provider_blocked" ? "blocked" : "stuck"}
             </span>
-            <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
+            <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
               {/* Stuck reasons are stored keys (`retry_exhausted`). */}
               {sentenceCase(group.reason)}
             </span>
@@ -316,12 +316,12 @@ function BackgroundDetails({
 
 function BackgroundGroupRow({ group }: { group: WorkGroup }) {
   return (
-    <li className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 sm:grid-cols-[minmax(9rem,16rem)_7rem_1fr]">
+    <li className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]">
       <span className="font-medium text-foreground">{group.label}</span>
       <span className="font-mono text-xs text-muted-foreground tabular-nums">
         {formatCount(group.count)} {STATE_LABELS[group.state]}
       </span>
-      <span className="col-span-full min-w-0 text-xs text-muted-foreground sm:col-auto">
+      <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
         {capitalize(group.reason)}
         {group.state === "waiting" && group.nextEligibleAt
           ? ` · eligible from ${formatInstant(group.nextEligibleAt, "clock")}`

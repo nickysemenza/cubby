@@ -606,51 +606,59 @@ function PickerRowContent<TId extends string>({
     return <span className="min-w-0 flex-1">{renderItem(item)}</span>;
   const label = presentation?.rowLabel ?? item.name;
   return (
-    <span
-      className="grid min-w-0 flex-1 items-center gap-x-2 gap-y-0.5 sm:grid-cols-(--picker-columns)"
-      style={style}
-    >
-      <span className="flex min-w-0 flex-col">
-        <span
-          data-picker-name=""
-          className="min-w-0 break-words whitespace-normal"
-        >
-          <HighlightMatch text={label} terms={highlightTerms} />
-        </span>
-        {item.detail ? (
-          <span className="text-xs break-words whitespace-normal text-muted-foreground">
-            <HighlightMatch text={item.detail} terms={highlightTerms} />
+    <span className="@container min-w-0 flex-1">
+      <span
+        className="grid min-w-0 items-center gap-x-2 gap-y-0.5 @sm:grid-cols-(--picker-columns)"
+        style={style}
+      >
+        <span className="flex min-w-0 flex-col">
+          <span
+            data-picker-name=""
+            className="min-w-0 break-words whitespace-normal"
+          >
+            <HighlightMatch text={label} terms={highlightTerms} />
           </span>
-        ) : null}
-        {presentation?.disabledReason ? (
-          <span className="text-xs break-words whitespace-normal text-muted-foreground">
-            {presentation.disabledReason}
+          {item.detail ? (
+            <span className="text-xs break-words whitespace-normal text-muted-foreground">
+              <HighlightMatch text={item.detail} terms={highlightTerms} />
+            </span>
+          ) : null}
+          {presentation?.disabledReason ? (
+            <span className="text-xs break-words whitespace-normal text-muted-foreground">
+              {presentation.disabledReason}
+            </span>
+          ) : null}
+        </span>
+        {layout.secondary || layout.trailing > 0 ? (
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 sm:contents">
+            {layout.secondary ? (
+              <span className="min-w-0 text-xs text-muted-foreground">
+                {presentation?.status ? (
+                  <EnumPill
+                    optionRole="status"
+                    color={presentation.status.color}
+                  >
+                    {presentation.status.text}
+                  </EnumPill>
+                ) : item.secondary ? (
+                  <HighlightMatch
+                    text={item.secondary}
+                    terms={highlightTerms}
+                  />
+                ) : null}
+              </span>
+            ) : null}
+            {Array.from({ length: layout.trailing }, (_, index) => {
+              const chip = presentation?.trailing?.[index];
+              return (
+                <span key={index} className="flex min-w-0 @sm:justify-end">
+                  {chip ? <PickerChipView chip={chip} /> : null}
+                </span>
+              );
+            })}
           </span>
         ) : null}
       </span>
-      {layout.secondary || layout.trailing > 0 ? (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 sm:contents">
-          {layout.secondary ? (
-            <span className="min-w-0 text-xs text-muted-foreground">
-              {presentation?.status ? (
-                <EnumPill optionRole="status" color={presentation.status.color}>
-                  {presentation.status.text}
-                </EnumPill>
-              ) : item.secondary ? (
-                <HighlightMatch text={item.secondary} terms={highlightTerms} />
-              ) : null}
-            </span>
-          ) : null}
-          {Array.from({ length: layout.trailing }, (_, index) => {
-            const chip = presentation?.trailing?.[index];
-            return (
-              <span key={index} className="flex min-w-0 sm:justify-end">
-                {chip ? <PickerChipView chip={chip} /> : null}
-              </span>
-            );
-          })}
-        </span>
-      ) : null}
     </span>
   );
 }

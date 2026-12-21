@@ -105,11 +105,11 @@ export function DetailSpecPlateLoading({
           <Skeleton className="mt-2 h-8 w-64 max-w-full" />
         </div>
       )}
-      <div className="grid border-border sm:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] border-border">
         {Array.from({ length: 6 }, (_, index) => (
           <div
             key={index}
-            className="border-b border-border p-4 last:border-b-0 sm:odd:border-r sm:nth-last-2:border-b-0"
+            className="border-b border-border p-4 last:border-b-0"
           >
             <Skeleton className="mb-2 h-2.5 w-20" />
             <Skeleton className="h-4 w-3/5" />

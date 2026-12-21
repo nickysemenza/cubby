@@ -10,8 +10,10 @@ import {
   browserEntityDetailLink,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { Image } from "~/ui/domain/image";
 import { OpenIcon } from "~/ui/icons/open.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
@@ -142,9 +144,9 @@ export function ManifestCard({
                     <OpenIcon className="size-3.5" />
                   </Link>
                 ) : null}
-                <span className="rounded-sm bg-muted px-2 py-px text-xs font-medium text-muted-foreground">
+                <Badge variant="secondary" size="sm">
                   {tag}
-                </span>
+                </Badge>
               </Row>
             </Row>
             {identity && (
@@ -226,27 +228,9 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
     ))
     .with({ kind: "stats" }, (b) =>
       b.layout === "list" ? (
-        <dl className="divide-y divide-border border-t border-border text-xs">
-          {b.stats.map((s) => (
-            <div
-              key={s.label}
-              className="flex items-baseline justify-between gap-3 py-1.5"
-            >
-              <dt className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                {s.icon}
-                {s.label}
-              </dt>
-              <dd className="min-w-0 text-right font-medium text-foreground tabular-nums">
-                {s.value}
-                {s.caption && (
-                  <span className="ml-1 font-mono text-2xs font-normal text-muted-foreground">
-                    {s.caption}
-                  </span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <FactsDensityProvider density="compact">
+          <Facts layout="list" facts={b.stats} />
+        </FactsDensityProvider>
       ) : (
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
           {b.stats.map((s) => (

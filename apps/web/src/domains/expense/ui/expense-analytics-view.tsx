@@ -1,3 +1,4 @@
+import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import {
   type CostType,
   type ExpenseCumulativePoint,
@@ -7,7 +8,6 @@ import {
   type Trade,
 } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { capitalize } from "@cubby/schemas/values/text-case";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
@@ -400,7 +400,7 @@ function ExpenseAnalytics({
                 <RankedBarBreakdown
                   data={byCostType.map((row) => ({
                     ...row,
-                    label: capitalize(row.costType),
+                    label: COST_TYPE_LABELS[row.costType],
                   }))}
                   valueKey="net"
                   labelKey="label"

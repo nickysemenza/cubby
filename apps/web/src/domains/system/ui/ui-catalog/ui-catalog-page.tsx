@@ -95,6 +95,8 @@ function matches(specimen: UiSpecimenMeta, needle: string) {
     .includes(needle);
 }
 
+type SpecimenWidth = NonNullable<UiCatalogSearch["width"]>;
+
 /**
  * The `/system/ui` kitchen sink. `All` draws every layer and specimen in one
  * un-virtualized scroll so ⌘F and full-page screenshots reach everything.
@@ -270,6 +272,7 @@ export function UiCatalogPage({
             layers={layers}
             visible={visible}
             split={theme === "split"}
+            width={search.width ?? "full"}
             showAudit={showAudit}
             needle={needle}
             onJumpToSpecimen={jumpToSpecimen}
@@ -308,6 +311,7 @@ const CatalogCanvas = memo(function CatalogCanvas({
   layers,
   visible,
   split,
+  width,
   showAudit,
   needle,
   onJumpToSpecimen,
@@ -318,6 +322,7 @@ const CatalogCanvas = memo(function CatalogCanvas({
   layers: readonly (typeof UI_CATALOG_LAYERS)[number][];
   visible: readonly UiSpecimenMeta[];
   split: boolean;
+  width: SpecimenWidth;
   showAudit: boolean;
   needle: string;
   onJumpToSpecimen: (specimenId: string) => void;
@@ -344,6 +349,7 @@ const CatalogCanvas = memo(function CatalogCanvas({
                 (specimen) => specimen.layer === layer.id,
               )}
               split={split}
+              width={width}
             />
           ))}
           {layers.length === 0 && !showAudit ? (
@@ -369,12 +375,14 @@ function LayerSection({
   blurb,
   specimens,
   split,
+  width,
 }: {
   layer: UiCatalogLayer;
   label: string;
   blurb: string;
   specimens: readonly UiSpecimenMeta[];
   split: boolean;
+  width: SpecimenWidth;
 }) {
   return (
     <Section
@@ -385,9 +393,19 @@ function LayerSection({
       count={specimens.length}
       caption={blurb}
     >
-      <div className={cn("grid min-w-0 gap-3.5", !split && "md:grid-cols-2")}>
+      <div
+        className={cn(
+          "grid min-w-0 gap-3.5",
+          !split && width === "full" && "md:grid-cols-2",
+        )}
+      >
         {specimens.map((specimen) => (
-          <SpecimenCard key={specimen.id} specimen={specimen} split={split} />
+          <SpecimenCard
+            key={specimen.id}
+            specimen={specimen}
+            split={split}
+            width={width}
+          />
         ))}
       </div>
     </Section>
@@ -397,9 +415,11 @@ function LayerSection({
 function SpecimenCard({
   specimen,
   split,
+  width,
 }: {
   specimen: UiSpecimenMeta;
   split: boolean;
+  width: SpecimenWidth;
 }) {
   const stress = useStressMode();
   const render = RENDERERS[specimen.id];
@@ -419,7 +439,7 @@ function SpecimenCard({
       aria-labelledby={titleId}
       className={cn(
         "min-w-0 rounded-sheet bg-sheet p-4 shadow-sheet",
-        !split && !specimen.compact && "md:col-span-2",
+        !split && width === "full" && !specimen.compact && "md:col-span-2",
       )}
     >
       <header className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -471,16 +491,50 @@ function SpecimenCard({
                   {pane === "light" ? "Light" : "Dark"}
                 </p>
                 <ColorSchemeOverrideProvider value={pane}>
-                  <PaneProvider value={pane}>{body}</PaneProvider>
+                  <PaneProvider value={pane}>
+                    <SpecimenFrame width={width}>{body}</SpecimenFrame>
+                  </PaneProvider>
                 </ColorSchemeOverrideProvider>
               </div>
             ))}
           </div>
         </div>
       ) : (
-        <div className="mt-3 min-w-0 overflow-x-auto">{body}</div>
+        <div
+          className={cn("mt-3 min-w-0", width === "full" && "overflow-x-auto")}
+        >
+          <SpecimenFrame width={width}>{body}</SpecimenFrame>
+        </div>
       )}
     </article>
+  );
+}
+
+function SpecimenFrame({
+  width,
+  children,
+}: {
+  width: SpecimenWidth;
+  children: ReactNode;
+}) {
+  const narrow = width !== "full";
+  return (
+    <div
+      className={cn(
+        narrow && "@container mx-auto min-w-0 outline outline-border",
+        width === "inspector" && "max-w-[400px]",
+        width === "phone" && "max-w-[340px]",
+      )}
+    >
+      {narrow ? (
+        <p className="border-b border-border px-2 py-1 text-2xs text-muted-foreground">
+          {width === "inspector" ? "400px · Inspector" : "340px · Phone"}
+        </p>
+      ) : null}
+      <div className={narrow ? "min-w-0 overflow-x-auto" : undefined}>
+        {children}
+      </div>
+    </div>
   );
 }
 

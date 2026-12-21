@@ -5,8 +5,8 @@ import { cn } from "cn"
 
 const alertVariants = cva(
   [
-    "group/alert relative w-full text-sm/relaxed border grid-cols-[1fr] has-[>svg]:grid-cols-[auto_1fr] has-data-[slot=alert-action]:sm:grid-cols-[1fr_auto] has-[>svg]:has-data-[slot=alert-action]:sm:grid-cols-[auto_1fr_auto] grid gap-y-0.5 items-center [&>svg:not([class*=size-])]:size-4",
-    "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_[data-slot=alert-action]]:sm:row-end-3",
+    "group/alert relative w-full text-sm/relaxed border grid-cols-[1fr] has-[>svg]:grid-cols-[auto_1fr] has-data-[slot=alert-action]:grid-cols-[minmax(0,1fr)_auto] has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_minmax(0,1fr)_auto] grid gap-y-0.5 items-center [&>svg:not([class*=size-])]:size-4",
+    "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_[data-slot=alert-action]]:row-end-3",
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:items-start",
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_svg]:translate-y-0.5",
     "rounded-sheet",

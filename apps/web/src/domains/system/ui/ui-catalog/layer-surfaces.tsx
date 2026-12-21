@@ -2,7 +2,9 @@ import { useState } from "react";
 
 import { Page } from "~/entity/page/page";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { Facts } from "~/ui/domain/facts";
 import { MonogramTile } from "~/ui/domain/icon-tile";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
@@ -579,13 +581,28 @@ function SidePanelBody() {
   return (
     <>
       <SidePanelSection title="Overview">
-        <p className="text-sm">{f.sentence}</p>
+        <div className="space-y-3 px-4 pb-3">
+          <p className="text-sm wrap-anywhere">{f.sentence}</p>
+          <Facts
+            layout="list"
+            facts={[
+              { label: "Storage", value: f.locationPath },
+              {
+                label: "Last purchase",
+                value: <CurrencyValue value={f.amount} />,
+              },
+            ]}
+          />
+        </div>
       </SidePanelSection>
-      <SidePanelSection title="Storage">
-        <p className="text-sm">{f.locationPath}</p>
-      </SidePanelSection>
-      <SidePanelSection title="Spend">
-        <CurrencyValue value={f.amount} />
+      <SidePanelSection title="Recent activity">
+        <RecordList aria-label="Recent product activity" className="px-4 pb-3">
+          <RecordRow primary="Restocked" secondary={f.locationPath} />
+          <RecordRow
+            primary="Purchased"
+            trailing={<CurrencyValue value={f.amount} />}
+          />
+        </RecordList>
       </SidePanelSection>
     </>
   );

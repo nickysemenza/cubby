@@ -159,46 +159,50 @@ export function WaffleChart({
         </div>
       ) : null}
 
-      <div className="grid min-w-0 items-center gap-4 sm:grid-cols-[8.5rem_minmax(0,1fr)]">
-        <figure
-          aria-label={label}
-          data-slot="waffle-grid"
-          className="m-0 grid w-[8.5rem] shrink-0 grid-cols-10 gap-[3px]"
-        >
-          {cells.map((cell) => (
-            <span
-              key={cell.id}
-              aria-hidden="true"
-              className={cn(
-                "aspect-square rounded-[3px]",
-                cell.color == null &&
-                  "bg-fill-2 ring-1 ring-ink-edge ring-inset",
-              )}
-              style={
-                cell.color != null ? { backgroundColor: cell.color } : undefined
-              }
-            />
-          ))}
-        </figure>
+      <div className="@container min-w-0">
+        <div className="grid min-w-0 items-center gap-4 @md:grid-cols-[8.5rem_minmax(0,1fr)]">
+          <figure
+            aria-label={label}
+            data-slot="waffle-grid"
+            className="m-0 grid w-[8.5rem] shrink-0 grid-cols-10 gap-[3px]"
+          >
+            {cells.map((cell) => (
+              <span
+                key={cell.id}
+                aria-hidden="true"
+                className={cn(
+                  "aspect-square rounded-[3px]",
+                  cell.color == null &&
+                    "bg-fill-2 ring-1 ring-ink-edge ring-inset",
+                )}
+                style={
+                  cell.color != null
+                    ? { backgroundColor: cell.color }
+                    : undefined
+                }
+              />
+            ))}
+          </figure>
 
-        <ul className="flex min-w-0 flex-col gap-2">
-          {resolved.map((seg) => (
-            <li
-              key={seg.key}
-              className="flex min-w-0 items-start gap-2 text-xs leading-tight"
-            >
-              <ChartSwatch color={seg.color} className="mt-0.5" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-foreground-strong">
-                  {seg.label}
+          <ul className="flex min-w-0 flex-col gap-2">
+            {resolved.map((seg) => (
+              <li
+                key={seg.key}
+                className="flex min-w-0 items-start gap-2 text-xs leading-tight"
+              >
+                <ChartSwatch color={seg.color} className="mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-foreground-strong">
+                    {seg.label}
+                  </div>
+                  <div className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {seg.detail ?? `${formatCount(seg.value)} · ${seg.pct}%`}
+                  </div>
                 </div>
-                <div className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {seg.detail ?? `${formatCount(seg.value)} · ${seg.pct}%`}
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
 
       {actions != null ? (

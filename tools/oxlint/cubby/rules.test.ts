@@ -118,7 +118,7 @@ beforeAll(() => {
         ),
       );
   }
-});
+}, 30_000);
 afterAll(() => {
   for (const directory of fixtureRoots)
     rmSync(directory, { recursive: true, maxRetries: 5 });
@@ -129,6 +129,45 @@ function lintFixture(ruleName: string, fixtureName: string, plugin = "cubby") {
     .get(`global:${fixtureName}`)!
     .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
 }
+
+test("layout guardrails catch narrow-container hazards in their configured scopes", () => {
+  const source = join(repoRoot, "apps/web/src");
+  const ui = mkdtempSync(join(source, "ui/.lint-fixture-"));
+  const app = mkdtempSync(join(source, "domains/.lint-fixture-"));
+  fixtureRoots.push(ui, app);
+  const fixture = readFileSync(
+    join(fixtureDirectory, "cubby-layout.tsx.txt"),
+    "utf8",
+  );
+  const catalog = join(ui, "ui-catalog");
+  mkdirSync(catalog);
+  const files = [
+    join(ui, "layout.tsx"),
+    join(ui, "layout.test.tsx"),
+    join(catalog, "layout.tsx"),
+    join(app, "layout.tsx"),
+  ] as const;
+  for (const file of files) writeFileSync(file, fixture);
+  const diagnostics = runOxlint([...files]);
+  const lines = (rule: string, file: string) =>
+    diagnostics
+      .filter(
+        (entry) =>
+          entry.code === `cubby(${rule})` &&
+          resolve(repoRoot, entry.filename) === file,
+      )
+      .map((entry) => entry.labels[0]?.span.line)
+      .sort((left, right) => (left ?? 0) - (right ?? 0));
+  const [primitive, testFile, catalogFile, domainFile] = files;
+  const flex = "no-flex-wrap-zero-basis";
+  const grid = "no-viewport-grid-in-ui";
+  assert.deepEqual(lines(flex, primitive), [6, 8]);
+  assert.deepEqual(lines(flex, domainFile), [6, 8]);
+  assert.deepEqual(lines(flex, testFile), []);
+  assert.deepEqual(lines(grid, primitive), [3, 4, 16]);
+  for (const file of [testFile, catalogFile, domainFile])
+    assert.deepEqual(lines(grid, file), []);
+});
 
 /** Scoped fixtures must match apps/web/src/server overrides in the real config. */
 function lintScopedFixture(
