@@ -2119,7 +2119,7 @@ test("Pi reads printed rows without building a second receipt", async ({
     }),
   );
   await page.goto("https://store.example/orders/1042");
-  const read = (mode: "investigation" | "evidence") =>
+  const read = (mode: "investigation" | "evidence" | "probe" | "context") =>
     page.evaluate(compactPageBundle, {
       text: 24000,
       recipeHtml: 0,
@@ -2134,6 +2134,7 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect(saved.orderLines).toMatchObject([
     { title: "Cup", quantity: 2, amount: 10 },
   ]);
+  expect((await read("probe")).orderLines).toEqual([{ title: "Cup" }]);
   const pi = await read("investigation");
   expect(pi.orderLines).toEqual([]);
   expect(pi.tables).toEqual([{ rows: [["Cup", "Qty: 2", "$10.00"]] }]);
@@ -2148,10 +2149,12 @@ test("Pi reads printed rows without building a second receipt", async ({
   await page.evaluate(() => {
     document.head.insertAdjacentHTML(
       "beforeend",
-      '<meta property="og:type" content="product">',
+      '<meta property="og:type" content="product"><meta property="product:price:amount" content="5.00">',
     );
     document.querySelector("p")?.remove();
   });
+  expect((await read("probe")).pagePrice).toBeUndefined();
+  expect((await read("context")).pagePrice).toBe(5);
   const receipt = await read("investigation");
   expect(receipt.kind).toBe("product");
   expect(receipt.orderLines).toEqual([{ title: "Cup" }]);
@@ -2202,6 +2205,15 @@ test("Pi reads printed rows without building a second receipt", async ({
   });
   expect((await read("investigation")).orderLines).toEqual([{ title: "Cup" }]);
 
+  await page.locator("tr").evaluate((row) => {
+    row.insertAdjacentHTML(
+      "afterend",
+      "<tr><td>Plate</td><td>Qty: 1</td><td>$8.00</td></tr>",
+    );
+  });
+  expect((await read("probe")).orderLines).toHaveLength(1);
+  expect((await read("investigation")).orderLines).toHaveLength(1);
+  expect((await read("evidence")).orderLines).toHaveLength(2);
   await page.locator("table").evaluate((table) => table.remove());
   expect((await read("investigation")).orderLines).toEqual([]);
 });

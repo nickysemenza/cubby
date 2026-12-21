@@ -2275,9 +2275,9 @@ export function compactPageBundle(
     const title = found.title.replace(MONEY, "").trim().slice(0, 500);
     if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
       return null;
-    // The classifier only needs a nonempty item title to disambiguate
-    // product-labelled receipts. Pi reads quantities and prices from the page.
-    if (investigation) return { title };
+    // Passive checks and Pi only ask whether an item exists. A confirmed
+    // capture reads the receipt again in evidence mode.
+    if (mode !== "evidence") return { title };
     const details = lineDetails(row, text, title);
     const lastMatch = amountMatches.at(-1)!;
     const parsedPrice = parseMoney(lastMatch[0]);
@@ -2677,7 +2677,9 @@ export function compactPageBundle(
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
       const line = readOrderLine(element);
-      if (line) rows.set(element, line);
+      if (!line) continue;
+      if (mode !== "evidence") return [line];
+      rows.set(element, line);
     }
     for (const { element, line } of candidates.collapsedEntries) {
       if (
@@ -3685,7 +3687,7 @@ export function compactPageBundle(
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
     if (
-      investigation ||
+      (mode !== "context" && mode !== "evidence") ||
       (pageKind !== "product" && !PRODUCT_ITEM_PATH.test(path))
     )
       return {};
