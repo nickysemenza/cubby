@@ -2,6 +2,7 @@ import type { ImageId } from "@cubby/schemas/identifiers";
 import { imageDescriptionConfirmationOwner } from "@cubby/schemas/image-processing";
 import { and, eq } from "drizzle-orm";
 
+import { refreshImageEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -60,6 +61,11 @@ export async function confirmImageDescription(
         descriptionConfirmationOwner: owner,
       })
       .where(eq(image.id, input.imageId));
+    if (
+      source.descriptionContentHash !== input.contentHash ||
+      source.confirmedDescription !== input.description
+    )
+      await refreshImageEvidence(tx, input.imageId, "confirmation");
     await recordChange(tx, { kind: "source", categories: ["image"] });
     return {
       description: input.description,

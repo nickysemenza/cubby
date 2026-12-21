@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity-core";
 import { financeReviewFields } from "@cubby/schemas/field-suggestion-policy";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
@@ -16,7 +17,13 @@ import type { PurchaseEventTable } from "./purchase-event-records";
 
 const log = createLogger("spending-predictions");
 type Change = {
-  entity: PurchaseEventTable | "financialTransaction" | "product" | "vendor";
+  entity:
+    | PurchaseEventTable
+    | "financialTransaction"
+    | "product"
+    | "vendor"
+    | "image";
+  confirmed?: boolean;
   renamed?: boolean;
   id: string;
   purchaseId?: string | null;
@@ -34,10 +41,17 @@ async function publish(db: Database, changes: Change[]) {
   const products = new Set<string>();
   const sellers = new Set<string>();
   const brands = new Set<string>();
-  const brandedProducts = new Set<string>();
+  const categoryTargets = new Set<string>();
+  const images = new Set<string>();
+  const confirmations = new Set<string>();
   const payments = new Set<string>();
   const corrections = new Set<string>();
   for (const change of changes) {
+    if (change.entity === "image") {
+      images.add(change.id);
+      if (change.confirmed) confirmations.add(change.id);
+      continue;
+    }
     if (change.entity === "vendor") {
       sellers.add(change.id);
       if (change.renamed) brands.add(change.id);
@@ -83,7 +97,7 @@ async function publish(db: Database, changes: Change[]) {
       SELECT g.id FROM "Product" g
       WHERE g."brandId" = ANY(${uuidArrayParam([...brands])}) AND ${notDeleted("g")}
     `);
-    for (const { id } of related.rows) brandedProducts.add(id);
+    for (const { id } of related.rows) categoryTargets.add(id);
   }
   if (orders.size || sellers.size) {
     const related = await repositoryQueries(db).execute<{
@@ -103,7 +117,7 @@ async function publish(db: Database, changes: Change[]) {
   }
   // Product facts feed the linked line, its order and the seller's profile.
   // Sibling lines use only their own product evidence.
-  if (products.size || brandedProducts.size) {
+  if (products.size || categoryTargets.size) {
     const related = await repositoryQueries(db).execute<{
       expenseId: string;
       productId: string;
@@ -112,7 +126,7 @@ async function publish(db: Database, changes: Change[]) {
     }>(sql`
       SELECT e.id AS "expenseId", e."productId", p.id AS "purchaseId", p."vendorId"
       FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
-      WHERE e."productId" = ANY(${uuidArrayParam([...products, ...brandedProducts])}) AND ${notDeleted("e")}
+      WHERE e."productId" = ANY(${uuidArrayParam([...products, ...categoryTargets])}) AND ${notDeleted("e")}
     `);
     for (const row of related.rows) {
       lines.add(row.expenseId);
@@ -126,11 +140,25 @@ async function publish(db: Database, changes: Change[]) {
         vendors.add(row.vendorId);
     }
   }
+  // Photos inform product categories only. A confirmed correction takes
+  // precedence over later automated descriptions of the same original.
+  if (images.size) {
+    const related = await repositoryQueries(db).execute<{ id: string }>(sql`
+      SELECT DISTINCT g.id FROM "EntityAttachment" a
+      JOIN "Product" g ON g.id=a."entityId" AND ${notDeleted("g")}
+      JOIN "Image" i ON i.id=a."imageId" AND ${notDeleted("i")}
+      WHERE a."entityKind"=${entitySchema.enum.product} AND ${notDeleted("a")}
+        AND i.id = ANY(${uuidArrayParam([...images])})
+        AND (i.id = ANY(${uuidArrayParam([...confirmations])})
+          OR i."confirmedDescription" IS NULL OR i."descriptionContentHash" IS DISTINCT FROM i.sha256)
+    `);
+    for (const { id } of related.rows) categoryTargets.add(id);
+  }
   const targets = {
     purchase: orders,
     expense: lines,
     vendor: vendors,
-    product: brandedProducts,
+    product: categoryTargets,
   };
   await enqueueBackgroundJobs(
     Object.entries(targets).flatMap(([entity, ids]) =>
@@ -268,4 +296,14 @@ export async function refreshLinkedEvidence(
     )
   )
     await schedule(tx, [{ entity: "product", id }]);
+}
+
+export async function refreshImageEvidence(
+  tx: Database | DrizzleTransaction,
+  id: string,
+  source: "confirmation" | "analysis",
+) {
+  await schedule(tx, [
+    { entity: "image", id, confirmed: source === "confirmation" },
+  ]);
 }

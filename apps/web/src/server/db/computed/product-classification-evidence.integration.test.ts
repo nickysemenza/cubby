@@ -1,16 +1,19 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { saveImageDescriptionAnalysis } from "~/domains/image-processing/server/repo/image-processing";
 import { persistImageProcessingSubmission } from "~/domains/image-processing/server/repo/image-processing-submission";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { confirmImageDescription } from "~/domains/image/server/repo/image-description-confirmation";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { withCfEnv } from "~/server/cf-env";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import {
@@ -105,6 +108,100 @@ describe("retained classification evidence", () => {
       automatic: true,
     });
     expect(repeatedSharedJobs.jobIds).toEqual(sharedJobs.jobIds);
+  });
+
+  it("refreshes only linked product categories after a new description or correction commits", async () => {
+    const brandId = await findOrCreateVendor(ctx.db, "Example");
+    const products = await Promise.all(
+      ["Coat", "Jacket"].map((name) =>
+        insertWithShortcode(ctx.db, "product", {
+          name,
+          brandId,
+          categoryId: taxonomyId("apparel"),
+        }),
+      ),
+    );
+    const hash = "a".repeat(64);
+    const photo = await createUploadedImageRecord(ctx.db, {
+      key: "tests/shared-original.jpg",
+      filename: "shared.jpg",
+      contentType: "image/jpeg",
+      size: 64,
+      sha256: hash,
+    });
+    await insertEntityAttachments(
+      ctx.db,
+      products.map((p) => ({
+        entityId: p.id,
+        imageId: photo.id,
+        purpose: "item" as const,
+        sortOrder: 0,
+      })),
+    );
+    const description = {
+      imageId: photo.id,
+      provider: "apple",
+      model: "SystemLanguageModel.default",
+      promptRevision: 1,
+      resultSchemaRevision: 1,
+      inputFingerprint: JSON.stringify({ sourceContentHash: hash }),
+      result: {
+        description: "A blue coat",
+        claims: [{ text: "Blue", evidenceKind: "visual" as const }],
+        cutoutEligibility: "eligible" as const,
+      },
+    };
+    const correction = {
+      imageId: photo.id,
+      contentHash: hash,
+      description: "Navy jacket",
+      operationId: crypto.randomUUID(),
+      expectedEffectId: null,
+    };
+    const messages: unknown[] = [];
+    const expected = products.map((p) => ({
+      version: 4,
+      kind: "field_fill",
+      entity: "product",
+      recordId: p.id,
+      fields: ["categoryId"],
+    }));
+    await withCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: Iterable<{ body: { kind: string } }>) => {
+            for (const { body } of batch)
+              if (body.kind === "field_fill") messages.push(body);
+          },
+        },
+      }),
+      async () => {
+        await expect(
+          withTransactionDatabase(ctx.db, async (tx) => {
+            await confirmImageDescription(tx, correction, ctx.actor.userId);
+            throw new Error("Rollback");
+          }),
+        ).rejects.toThrow("Rollback");
+        expect(messages).toEqual([]);
+        await saveImageDescriptionAnalysis(ctx.db, description);
+        await saveImageDescriptionAnalysis(ctx.db, description);
+        expect(messages).toHaveLength(2);
+        expect(messages).toEqual(expect.arrayContaining(expected));
+        messages.length = 0;
+        await confirmImageDescription(ctx.db, correction, ctx.actor.userId);
+        await confirmImageDescription(ctx.db, correction, ctx.actor.userId);
+        await saveImageDescriptionAnalysis(ctx.db, {
+          ...description,
+          model: "another",
+          inputFingerprint: JSON.stringify({
+            sourceContentHash: hash,
+            revision: 2,
+          }),
+        });
+        expect(messages).toHaveLength(2);
+        expect(messages).toEqual(expect.arrayContaining(expected));
+      },
+    );
   });
 
   it("uses original descriptions and confirmed label corrections, ignores taxonomy edits, and never schedules vision on read", async () => {
