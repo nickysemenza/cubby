@@ -14,6 +14,7 @@ import {
   scopedChangeIds,
   type DatabaseChanges,
 } from "~/lib/doorbell";
+import { refreshChangedTaxonomies } from "~/server/ai/fields/repo/taxonomy-refresh";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { inHttpRequest } from "~/server/db/freshness/member-marker";
@@ -280,6 +281,7 @@ export async function logAuditEntry(
     });
   if (inserted) {
     captureAuditId(inserted.id);
+    await refreshChangedTaxonomies(db, actor, [entry]);
     if (
       actor.runId &&
       entry.action === "create" &&
@@ -368,6 +370,7 @@ export async function logAuditEntries(
     "objects",
   );
   for (const row of inserted) captureAuditId(row.id);
+  await refreshChangedTaxonomies(db, actor, entries);
   if (
     actor.runId &&
     entries.some(

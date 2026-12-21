@@ -4,6 +4,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
+import { updateProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
 import type { DecisionPort } from "~/server/ai/decision-model";
@@ -12,7 +13,7 @@ import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { SELECTION_OVERFLOW_FEATURE } from "~/server/ai/policy/features";
 import * as runFeature from "~/server/ai/run-feature";
 import { getProductClassificationEvidence } from "~/server/db/computed/product-classification-evidence";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   aiAnalysis,
   auditLog,
@@ -29,8 +30,10 @@ import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { insertEntityAttachments } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { insertFieldsFixture, setFieldsFixture } from "./fields.fixtures";
 import { runFieldFillJob } from "./fill-job";
@@ -528,6 +531,94 @@ describe("Product field review and correction", () => {
     expect(await origin()).toMatchObject({ holder: "person", guess: null });
     expect((await run())[0]?.inputHash).not.toBe(first?.inputHash);
     expect(calls).toBe(2);
+  });
+
+  it("schedules one review sweep for prior category answers after committed taxonomy edits", async () => {
+    const cat = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic old group",
+    });
+    const productRow = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic pinned product",
+      categoryId: cat.id,
+    });
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic uncovered product",
+    });
+    await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: productRow.id, fields: ["categoryId"] },
+      { produce: async () => ({ proposal: null, outcome: "none" }) },
+    );
+    const queue = captureBackgroundQueue();
+    try {
+      const edit = (rollback: boolean) =>
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await updateProductCategory(
+            tx,
+            cat.shortcode,
+            { name: "Synthetic new group" },
+            ctx.actor,
+          );
+          await updateProductCategory(
+            tx,
+            cat.shortcode,
+            { description: "Synthetic details" },
+            ctx.actor,
+          );
+          if (rollback) throw new Error("Discard taxonomy edit");
+        });
+      const runs = () =>
+        getDb(ctx.db)
+          .select({ input: runTable.input })
+          .from(runTable)
+          .where(eq(runTable.cause, "evidence_changed"));
+      await expect(edit(true)).rejects.toThrow("Discard taxonomy edit");
+      expect(await runs()).toEqual([]);
+      await updateProductCategory(
+        ctx.db,
+        cat.shortcode,
+        { stockTracked: true },
+        ctx.actor,
+      );
+      expect(await runs()).toEqual([]);
+      expect(
+        queue.messages.filter(
+          (m) => m.version === 4 && m.kind === "taxonomy_refresh",
+        ),
+      ).toEqual([]);
+      await edit(false);
+      const jobs = queue.messages.filter(
+        (m) => m.version === 4 && m.kind === "taxonomy_refresh",
+      );
+      expect(jobs).toHaveLength(1);
+      for (const job of jobs) await executeBackgroundJobV4(ctx.db, job);
+      expect(await runs()).toEqual([
+        {
+          input: {
+            kind: "sweep",
+            families: [
+              {
+                family: "field",
+                scope: {
+                  targets: [
+                    {
+                      entity: "product",
+                      fields: ["categoryId"],
+                      filters: { ids: [productRow.shortcode] },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ]);
+      expect(
+        queue.messages.some((m) => m.version === 4 && m.kind === "run_step"),
+      ).toBe(true);
+    } finally {
+      queue.restore();
+    }
   });
 
   it("invalidates product category predictions on taxonomy and brand/image changes without false invalidation on unrelated metadata", async () => {

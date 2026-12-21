@@ -78,11 +78,13 @@ export const fieldAnswer = z.object({
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
 
+export function predictionCatalog(entity: string, field: string) {
+  if (entity === "product" && field === "categoryId") return "productCategory";
+  return financeReviewContext(entity, field) ? "spendingCategory" : null;
+}
+
 export function independentCategory(entity: string, field: string) {
-  return (
-    (entity === "product" && field === "categoryId") ||
-    !!financeReviewContext(entity, field)
-  );
+  return predictionCatalog(entity, field) !== null;
 }
 
 /** The same basis selects an answer during work and when inspecting a saved field. */
@@ -124,7 +126,11 @@ export const fieldPredictionModels = [
   "classifier:gpt-6-luna",
 ] as const satisfies readonly SupportedDecisionModel[];
 
-export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
+export async function fieldPredictionHash(
+  db: Database,
+  input: FieldAskInput,
+  catalog: "semantic" | "withIcons" = "semantic",
+) {
   const feature = FIELD_SUGGESTION_FEATURE;
   // The review fingerprint includes the current assignment. Predictions
   // depend only on what the model sees, including selectable category paths.
@@ -158,7 +164,12 @@ export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
       recordId: input.recordId,
       models: fieldPredictionModels,
       subject: input.savedContext.subject,
-      categories: input.savedContext.categories,
+      categories:
+        catalog === "withIcons"
+          ? input.savedContext.categories
+          : input.savedContext.categories.map(
+              ({ emoji: _emoji, ...choice }) => choice,
+            ),
     };
   } else {
     basis = { ...input, models: fieldPredictionModels };
@@ -176,6 +187,16 @@ export async function readFieldAnswer(
   const researchHash = financeReviewContext(input.entity, input.field)
     ? null
     : await fieldResearchHash(input);
+  // The original expense sweep included icons in its key. Keep exact hits
+  // readable until those inputs change, without replaying the sweep.
+  const hashes = [predictionHash];
+  if (researchHash) hashes.push(researchHash);
+  else if (
+    input.entity === "expense" &&
+    input.field === "spendingCategoryId" &&
+    input.savedContext
+  )
+    hashes.push(await fieldPredictionHash(db, input, "withIcons"));
   const rows = await repositoryQueries(db)
     .select({
       inputHash: answer.inputHash,
@@ -199,13 +220,8 @@ export async function readFieldAnswer(
         isNull(run.retiredAt),
       ),
     )
-    .where(
-      inArray(
-        answer.inputHash,
-        researchHash ? [predictionHash, researchHash] : [predictionHash],
-      ),
-    );
-  for (const hash of [predictionHash, researchHash]) {
+    .where(inArray(answer.inputHash, hashes));
+  for (const hash of hashes) {
     const row = rows.find((r) => r.inputHash === hash);
     if (
       !row ||
@@ -214,7 +230,7 @@ export async function readFieldAnswer(
       row.field !== input.field
     )
       continue;
-    const prediction = hash === predictionHash;
+    const prediction = hash !== researchHash;
     if (
       row.feature !==
         (prediction

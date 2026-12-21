@@ -12,19 +12,16 @@ import {
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  expense,
-  product,
-  purchase,
-  spendingCategory,
-  run,
-  vendor,
-} from "~/server/db/schema";
+import { expense, product, purchase, run, vendor } from "~/server/db/schema";
 import { answer, decision } from "~/server/db/tables/field-provenance";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import {
   FIELD_RESEARCH_FEATURE,
@@ -172,6 +169,7 @@ describe("field-origin provenance and guess isolation", () => {
       stored,
     );
     return {
+      input,
       predictionHash: await fieldPredictionHash(ctx.db, input),
       researchHash: await fieldResearchHash(input),
     };
@@ -675,6 +673,32 @@ describe("field-origin provenance and guess isolation", () => {
     expect(await target.guess()).toBeNull();
   });
 
+  it("reuses an exact pre-refresh expense answer without exposing it after input drift", async () => {
+    const cat = await seedSpendingCategory("Synthetic dining");
+    const { line } = await seedExpenseFixture(
+      "Synthetic cafe",
+      "Synthetic tea",
+      "2026-09-02",
+    );
+    const target = fieldTarget("expense", line.id, "spendingCategoryId");
+    const { input, predictionHash } = await currentHashes(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+    );
+    const inputHash = await fieldPredictionHash(ctx.db, input, "withIcons");
+    expect(inputHash).not.toBe(predictionHash);
+    await target.answer({ ...pick(cat), inputHash });
+    expect(await target.guess()).toMatchObject({
+      value: cat.shortcode,
+      suggestionId: inputHash,
+    });
+    await setFieldsFixture(ctx.db, "expense", line.id, {
+      name: "Different product",
+    });
+    expect(await target.guess()).toBeNull();
+  });
+
   it("preserves finance category predictions across overrides, veto release, explain, and invalidates on rename", async () => {
     const cat = await seedSpendingCategory("Synthetic dining");
     const overrideCat = await seedSpendingCategory("Synthetic snacks");
@@ -740,11 +764,56 @@ describe("field-origin provenance and guess isolation", () => {
       },
     });
 
-    // Renaming a spending category invalidates the prediction.
-    await getDb(ctx.db)
-      .update(spendingCategory)
-      .set({ name: "Synthetic renamed dining" })
-      .where(eq(spendingCategory.id, cat.id));
+    const queue = captureBackgroundQueue();
+    try {
+      const context = entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      const edit = (data: { emoji: string } | { name: string }) =>
+        executeEntity(context, {
+          action: "update",
+          entity: "spendingCategory",
+          id: cat.shortcode,
+          data,
+        });
+      await edit({ emoji: "🥗" });
+      expect(queue.messages).not.toContainEqual(
+        expect.objectContaining({ kind: "taxonomy_refresh" }),
+      );
+      expect(await expenseCat.guess()).toEqual(beforeVeto);
+      await edit({ name: "Synthetic renamed dining" });
+      expect(queue.messages).toContainEqual(
+        expect.objectContaining({
+          kind: "taxonomy_refresh",
+          catalogs: ["spendingCategory"],
+        }),
+      );
+      // Follow the sweep through dispatch only. Never run provider jobs.
+      for (const message of queue.messages) {
+        if (
+          message.version === 4 &&
+          (message.kind === "taxonomy_refresh" || message.kind === "run_step")
+        )
+          await executeBackgroundJobV4(ctx.db, message);
+      }
+      expect(
+        queue.messages.filter(
+          (m) =>
+            m.version === 4 &&
+            m.kind === "field_fill" &&
+            m.entity === "expense",
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          recordId: line.id,
+          fields: ["spendingCategoryId"],
+        }),
+      ]);
+    } finally {
+      queue.restore();
+    }
     expect(await expenseCat.guess()).toBeNull();
 
     // Purchase override is also isolated from its own prediction.

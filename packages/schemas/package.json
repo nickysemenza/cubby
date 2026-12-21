@@ -113,6 +113,7 @@
     "./relatedness": "./src/relatedness.ts",
     "./related-record-signals": "./src/related-record-signals.ts",
     "./recommendations": "./src/recommendations.ts",
+    "./identifier-fields": "./src/identifier-fields.ts",
     "./identifiers": "./src/identifiers.ts",
     "./money": "./src/money.ts",
     "./nutrition": "./src/nutrition.ts",

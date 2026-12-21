@@ -1,3 +1,5 @@
+import { auditChannelSchema } from "@cubby/schemas/context";
+import { runEntityId, userId } from "@cubby/schemas/identifier-fields";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
@@ -205,6 +207,17 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   productCoverLookupJobSchema,
   locationInventoryJobSchema,
   scheduledJobSchema,
+  z.strictObject({
+    version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+    kind: z.literal("taxonomy_refresh"),
+    catalogs: z
+      .array(z.enum(["productCategory", "spendingCategory"]))
+      .min(1)
+      .max(2),
+    userId,
+    channel: auditChannelSchema,
+    parentRunId: runEntityId.nullable(),
+  }),
   fieldFillJobSchema,
   recordAnalysisJobSchema,
   deviceRingJobSchema,
