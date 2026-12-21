@@ -250,12 +250,13 @@ export async function loadFinanceSuggestionContext(
   );
   // A split charge contributes only this order's signed share. Keep bank
   // facts independent of any category inferred from the order itself.
-  const allocations = rowsSchema.parse(
-    await database.execute(
-      sql`
+  const allocations: z.infer<typeof rowsSchema> = rowsSchema
+    .parse(
+      await database.execute(
+        sql`
     SELECT p.shortcode AS purchase, t.shortcode AS transaction,
       ${minorToDollarsSql(sql`a."amountMinor"`, "float8")} AS amount,
-      t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status,
+      t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status, t.notes,
       coalesce(t."postedDate", t."transactionDate") AS date
     FROM "FinancialTransactionAllocation" a
     JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
@@ -264,9 +265,14 @@ export async function loadFinanceSuggestionContext(
       AND p.id IN (${links})
     ORDER BY p.shortcode, t.shortcode LIMIT 101
   `,
-      "objects",
-    ),
-  );
+        "objects",
+      ),
+    )
+    .map(({ notes, ...payment }) => {
+      // Keep the evidence fingerprint unchanged for payments without a memo.
+      const memo = typeof notes === "string" ? notes.trim() : "";
+      return memo ? { ...payment, notes: memo } : payment;
+    });
   const categories = await spendingSuggestionOptions(db);
   const classificationRevision = await spendingClassificationRevision(db);
   const categoryAllocations =
@@ -408,7 +414,8 @@ export async function loadFinanceSuggestionContext(
     hasSignal:
       lines.length > 0 ||
       allocations.some(
-        (payment) => payment.merchant || payment.rawDescription,
+        (payment) =>
+          payment.merchant || payment.rawDescription || payment.notes,
       ) ||
       purchases.some((p) => p.vendor || p.displayLabel || p.notes),
     basis,

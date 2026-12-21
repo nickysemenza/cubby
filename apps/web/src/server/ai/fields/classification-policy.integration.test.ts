@@ -432,11 +432,21 @@ describe("reviewed linked finance category suggestions", () => {
       });
       expect(await read()).toEqual(before);
       await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
+        notes: "   ",
+      });
+      expect(await read()).toEqual(before);
+      await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
+        notes: "  Uniform repair  ",
+      });
+      const noted = await read();
+      expect(noted.state).toContain('"notes":"Uniform repair"');
+      expect(noted.review.fingerprint).not.toBe(before.review.fingerprint);
+      await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
         rawDescription: "Revised bank descriptor",
       });
       const changed = await read();
       expect(changed.state).toContain("Revised bank descriptor");
-      expect(changed.review.fingerprint).not.toBe(before.review.fingerprint);
+      expect(changed.review.fingerprint).not.toBe(noted.review.fingerprint);
       await expect(
         applyFinanceCategorySuggestion(
           f.context,
@@ -449,7 +459,9 @@ describe("reviewed linked finance category suggestions", () => {
       await setFieldsFixture(ctx.db, "financialTransaction", f.charge.id, {
         status: "void",
       });
-      expect((await read()).state).not.toContain("Revised bank descriptor");
+      const voided = await read();
+      expect(voided.state).not.toContain("Revised bank descriptor");
+      expect(voided.state).not.toContain("Uniform repair");
     },
   );
 
@@ -805,7 +817,7 @@ describe("reviewed linked finance category suggestions", () => {
     },
   );
 
-  it.each(["payment", "line", "product", "seller", "brand"])(
+  it.each(["payment", "payment note", "line", "product", "seller", "brand"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {
       const f = await fixture();
@@ -860,11 +872,13 @@ describe("reviewed linked finance category suggestions", () => {
                   );
                   continue;
                 }
-                if (edit === "payment") {
+                if (edit === "payment" || edit === "payment note") {
                   await updateFinancialTransaction(
                     tx,
                     f.charge.shortcode,
-                    { rawDescription: name },
+                    edit === "payment"
+                      ? { rawDescription: name }
+                      : { notes: name },
                     ctx.actor,
                   );
                   continue;
