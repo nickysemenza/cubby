@@ -48,6 +48,7 @@ import {
   updatePurchaseEventRecords,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { beforeExpenseRemoval } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import {
   refreshExpenseContributions,
@@ -1713,6 +1714,7 @@ const removeExpensesWithPurchaseEffects = async (
     // transaction; the purchase and pricing effects around it are expense's.
     const { deleted } = await deleteByPolicy(tx, {
       entity: "expense",
+      beforeDelete: beforeExpenseRemoval,
       ids,
       actor,
     });

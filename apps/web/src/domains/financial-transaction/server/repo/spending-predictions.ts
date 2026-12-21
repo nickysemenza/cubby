@@ -135,6 +135,48 @@ async function schedule(db: Database | DrizzleTransaction, items: Change[]) {
   });
 }
 
+/** Resolve the former group while the old identity is still readable.
+ * Only the IDs survive commit. The worker reloads all facts from scratch. */
+export async function refreshPriorExpenseMatches(
+  tx: Database | DrizzleTransaction,
+  ids: string[],
+) {
+  if (!ids.length || !getBackgroundQueue()) return;
+  const peers = await repositoryQueries(tx).execute<{ id: string }>(
+    expenseRepeatPeersSql(ids),
+  );
+  await schedule(
+    tx,
+    peers.rows.map(({ id }) => ({ entity: "expense", id })),
+  );
+}
+
+export async function beforeExpenseRemoval(
+  tx: DrizzleTransaction,
+  ids: string[],
+) {
+  if (!getBackgroundQueue()) return;
+  const removed = await repositoryQueries(tx).execute<{
+    id: string;
+    purchaseId: string | null;
+    assigned: boolean;
+  }>(sql`SELECT id, "purchaseId", "spendingCategoryId" IS NOT NULL AS assigned
+    FROM "Expense" WHERE id=ANY(${uuidArrayParam(ids)})`);
+  await refreshPriorExpenseMatches(
+    tx,
+    removed.rows.filter((row) => row.assigned).map((row) => row.id),
+  );
+  await schedule(
+    tx,
+    removed.rows.map(({ id, purchaseId }) => ({
+      entity: "expense",
+      id,
+      purchaseId,
+      removed: true,
+    })),
+  );
+}
+
 export async function enqueueSpendingPredictions(
   db: Database | DrizzleTransaction,
   entity: PurchaseEventTable,

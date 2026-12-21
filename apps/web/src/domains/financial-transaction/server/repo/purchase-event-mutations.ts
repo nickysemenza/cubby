@@ -69,7 +69,11 @@ import {
   moneyPatchSql,
   type MoneyPatch,
 } from "./money-patches";
-import { enqueueSpendingPredictions } from "./spending-predictions";
+import {
+  beforeExpenseRemoval,
+  enqueueSpendingPredictions,
+  refreshPriorExpenseMatches,
+} from "./spending-predictions";
 
 type Table<K extends PurchaseEventTable> =
   (typeof purchaseEventTables)[K]["table"];
@@ -538,6 +542,7 @@ export async function updatePurchaseEventRecordsReturning<
     for (const run of distinctRuns(changes)) {
       const assignments: (typeof decision.$inferInsert)[] = [];
       const patches: MoneyPatch[] = [];
+      const movedCorrections = new Set<string>();
       const audits: AuditEntryInput[] = [];
 
       for (const change of run) {
@@ -578,6 +583,21 @@ export async function updatePurchaseEventRecordsReturning<
         const diff = purchaseEventAuditDiff(before, definedEntries);
         if (!diff) continue;
 
+        if (
+          entity === "expense" &&
+          before.spendingCategoryId != null &&
+          [
+            "productId",
+            "purchaseId",
+            "name",
+            "cost",
+            "lineKind",
+            "bookingTransactionCode",
+            "offsetsExpenseId",
+            "deletedAt",
+          ].some((key) => key in diff)
+        )
+          movedCorrections.add(change.id);
         if ("vendorId" in diff || "purchaseId" in diff)
           await enqueueSpendingPredictions(tx, entity, beforeRow);
         const values = Object.fromEntries(definedEntries);
@@ -599,6 +619,7 @@ export async function updatePurchaseEventRecordsReturning<
           ...values,
         });
       }
+      await refreshPriorExpenseMatches(tx, [...movedCorrections]);
       await insertMoneyAssignments(tx, assignments);
       // The seller guard is an UPDATE OF vendorId trigger. Other patches
       // must not cause it to run for a purchase that kept its seller.
@@ -634,7 +655,8 @@ export async function updatePurchaseEventRecordsReturning<
           tx,
           entity,
           rowById.get(patch.id)!,
-          "spendingCategoryId" in patch.values,
+          "spendingCategoryId" in patch.values ||
+            movedCorrections.has(patch.id),
         );
       await logAuditEntries(tx, actor, audits);
     }
@@ -865,15 +887,17 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
       .filter((row) => row.deletedAt === null)
       .map((row) => row.id);
     if (newlyRemovedIds.length > 0) {
-      for (const row of rows)
-        if (!row.deletedAt)
-          await enqueueSpendingPredictions(tx, entity, {
-            ...row,
-            removed: true,
-          });
+      if (entity !== "expense")
+        for (const row of rows)
+          if (!row.deletedAt)
+            await enqueueSpendingPredictions(tx, entity, {
+              ...row,
+              removed: true,
+            });
       if (entity === "expense") {
         await deleteByPolicy(tx, {
           entity: "expense",
+          beforeDelete: beforeExpenseRemoval,
           ids: newlyRemovedIds.map((id) => parseEntityId("expense", id)),
           actor,
         });
