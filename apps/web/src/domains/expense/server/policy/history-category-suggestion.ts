@@ -27,7 +27,7 @@ export type HistoryEvidencePoint = {
 
 export type HistorySuggestionTarget = {
   expenseId: string;
-  purchaseId: string;
+  purchaseId: string | null;
   /** Signed or unsigned minor units (cents); absolute value, min 1 cent. */
   amountMinor: number | null;
   /** Purchase date (YYYY-MM-DD), or null when unknown. */
@@ -42,6 +42,7 @@ export type HistorySuggestionScore =
       categoryId: string;
       confidence: number;
       runnerUp: { categoryId: string; confidence: number } | null;
+      /** Distinct past orders behind the score. */
       evidenceCount: number;
     }
   | {
@@ -131,6 +132,7 @@ export function scoreHistorySuggestion(
   const scores = new Map<string, number>();
   let totalWeight = 0;
   let pointCount = 0;
+  const orders = new Set<string>();
 
   for (const point of points) {
     if (point.purchaseId === target.purchaseId) continue;
@@ -149,6 +151,7 @@ export function scoreHistorySuggestion(
     scores.set(canonicalCategory, (scores.get(canonicalCategory) ?? 0) + k);
     totalWeight += k;
     pointCount += 1;
+    orders.add(point.purchaseId);
   }
 
   if (pointCount === 0 || totalWeight <= 0) {
@@ -168,7 +171,7 @@ export function scoreHistorySuggestion(
   }
 
   if (candidates.length === 0) {
-    return { outcome: "none", evidenceCount: pointCount };
+    return { outcome: "none", evidenceCount: orders.size };
   }
 
   candidates.sort(
@@ -179,7 +182,7 @@ export function scoreHistorySuggestion(
 
   const scale = pointCount / (pointCount + PRIOR_PSEUDOCOUNT);
   const [winner, second] = candidates;
-  if (!winner) return { outcome: "none", evidenceCount: pointCount };
+  if (!winner) return { outcome: "none", evidenceCount: orders.size };
 
   return {
     outcome: "guess",
@@ -193,7 +196,7 @@ export function scoreHistorySuggestion(
           ),
         }
       : null,
-    evidenceCount: pointCount,
+    evidenceCount: orders.size,
   };
 }
 

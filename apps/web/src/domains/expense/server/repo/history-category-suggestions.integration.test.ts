@@ -9,6 +9,7 @@ import {
   type SpendingCategoryId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { runStepDeclaration } from "@cubby/schemas/run-fields";
 import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
@@ -398,7 +399,7 @@ describe("seller-history expense category suggestions", () => {
     const pPast = await makePurchase(vendor.id, "2026-06-01");
     await makeLine(pPast.id, "past", 50, { spendingCategoryId: catHist.id });
 
-    // (1) Model pick (even lower confidence 0.40) beats history (and nightly pass skips it).
+    // (1) Model pick (even lower confidence 0.40) beats history.
     const pPick = await makePurchase(vendor.id, "2026-06-02");
     const withPick = await makeLine(pPick.id, "with pick", 50);
     await saveModelAnswer(withPick.id, catAi.id, "pick", 0.4);
@@ -437,9 +438,9 @@ describe("seller-history expense category suggestions", () => {
     );
 
     const run = await refreshAllHistoryCategorySuggestions(ctx.db);
-    // withPick is skipped by the nightly pass; the other 4 get history answers.
-    expect(run.saved).toBe(4);
-    expect(await countHistoryAnswers(withPick.id)).toBe(0);
+    // The pick's line gets a history answer too, ready if the pick is vetoed.
+    expect(run.saved).toBe(5);
+    expect(await countHistoryAnswers(withPick.id)).toBe(1);
 
     expect(await effective(withPick.id)).toEqual({
       category: catAi.id,
@@ -607,14 +608,11 @@ describe("seller-history expense category suggestions", () => {
     );
     const decidedCountBefore = await countHistoryAnswers(decidedLater.id);
 
-    // Delete the evidence line AND delete decidedLater so retireTarget has zero evidence.
+    // Delete the evidence line: decidedLater, now set by a person, stays untouched.
     await getDb(ctx.db)
       .update(expenseTable)
       .set({ deletedAt: new Date() })
       .where(eq(expenseTable.id, evidenceLine.id));
-    // Reassign decidedLater to a different vendor? Even simpler: check decidedLater stays untouched
-    // when evidence changes, then clear its category only in a separate check.
-    // First confirm decidedLater is NOT touched when evidence changes (add a new catB evidence would otherwise change it).
     const runMid = await refreshAllHistoryCategorySuggestions(ctx.db);
     expect(await countHistoryAnswers(decidedLater.id)).toBe(decidedCountBefore);
     // retireTarget still sees decidedLater as catB now -> switches from catA to catB!
@@ -646,6 +644,72 @@ describe("seller-history expense category suggestions", () => {
       "objects",
     );
     expect(shareRows).toEqual([{ spendingCategoryId: null }]);
+  });
+
+  it("falls back to history when the AI pick is vetoed, and retires the guess of a line that leaves its seller", async () => {
+    const catAi = await makeCategory("vetoed pick");
+    const catHist = await makeCategory("fallback");
+    const vendor = await makeVendor("fallback shop");
+    const past = await makePurchase(vendor.id);
+    await makeLine(past.id, "past", 50, { spendingCategoryId: catHist.id });
+    const purchase = await makePurchase(vendor.id);
+    const target = await makeLine(purchase.id, "vetoed pick", 50);
+    await saveModelAnswer(target.id, catAi.id, "pick", 0.95);
+    await vetoCategory(target.id, catAi.id);
+
+    await refreshAllHistoryCategorySuggestions(ctx.db);
+    expect(await effective(target.id)).toEqual({
+      category: catHist.id,
+      suggested: true,
+    });
+
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [{ id: target.id, values: { purchaseId: null } }],
+      ctx.actor,
+    );
+    const run = await refreshAllHistoryCategorySuggestions(ctx.db);
+    expect(run.retired).toBe(1);
+    expect(await effective(target.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
+  });
+
+  it("does not read a restaurant's default category as evidence", async () => {
+    const catVendor = await makeCategory("restaurant default");
+    const vendor = await makeVendor("restaurant");
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({
+        spendingProfile: vendorSpendingProfile.enum.restaurant,
+        defaultSpendingCategoryId: catVendor.id,
+      })
+      .where(eq(vendorTable.id, vendor.id));
+    const food = await makeProduct("dish", null);
+    await getDb(ctx.db)
+      .update(productCategory)
+      .set({
+        parentId: sql`(SELECT id FROM "ProductCategory" WHERE feature = ${productCategoryFeature.enum.food} AND "deletedAt" IS NULL)`,
+      })
+      .where(
+        sql`${productCategory.id} = (SELECT "categoryId" FROM "Product" WHERE id = ${food.id})`,
+      );
+    const meal = await makePurchase(vendor.id);
+    const dish = await makeLine(meal.id, "dish", 30, { productId: food.id });
+    expect((await effective(dish.id)).category).toBe(catVendor.id);
+
+    const other = await makeProduct("souvenir", null);
+    const visit = await makePurchase(vendor.id);
+    const target = await makeLine(visit.id, "souvenir", 30, {
+      productId: other.id,
+    });
+    await refreshAllHistoryCategorySuggestions(ctx.db);
+    expect(await effective(target.id)).toEqual({
+      category: null,
+      suggested: false,
+    });
   });
 
   it("handles refunds, negative amounts, and conserves total money across principal and adjustments", async () => {

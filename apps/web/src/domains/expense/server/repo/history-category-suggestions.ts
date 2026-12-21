@@ -1,7 +1,4 @@
-import {
-  BASELINE_GUESS_PROBABILITY,
-  suggestionAnswer,
-} from "@cubby/schemas/ai-evaluation";
+import { BASELINE_GUESS_PROBABILITY } from "@cubby/schemas/ai-evaluation";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   answerProducer,
@@ -46,15 +43,10 @@ const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
 );
-const modelProducer = sqlEnumConstant(
-  answerProducer,
-  answerProducer.enum.model,
-);
 const historyProducer = sqlEnumConstant(
   answerProducer,
   answerProducer.enum.source,
 );
-const picked = sqlEnumConstant(suggestionAnswer, suggestionAnswer.enum.pick);
 const vetoChannel = sqlEnumConstant(decisionChannel, decisionChannel.enum.veto);
 const vetoed = sqlEnumConstant(decisionKind, decisionKind.enum.veto);
 
@@ -91,9 +83,10 @@ const priorHistoryRowSchema = z.object({
 
 /**
  * Set-based batch query for one keyset page of qualifying target expenses:
- * live, non-future principal lines with a live purchase & canonical vendor,
- * whose decided category is null (not blocked), and whose latest model answer
- * is not a confident "pick".
+ * live, non-future principal lines whose decided category is null (not
+ * blocked). A line without a live seller stays in: it has no evidence, so any
+ * earlier guess is retired. A model pick does not exclude a line, because the
+ * pick may be vetoed or name a category that is gone.
  */
 export function selectHistorySuggestionTargetBatchSql(
   afterId: ExpenseId | null,
@@ -112,15 +105,14 @@ export function selectHistorySuggestionTargetBatchSql(
         p.date AS "purchaseDate",
         cv.id AS "canonicalVendorId"
       FROM "Expense" e
-      JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN "Entity" ve ON ve.id = p."vendorId"
-      JOIN "Vendor" cv ON cv.id = COALESCE(ve."mergedIntoId", p."vendorId") AND ${notDeleted("cv")}
+      LEFT JOIN "Vendor" cv ON cv.id = COALESCE(ve."mergedIntoId", p."vendorId") AND ${notDeleted("cv")}
       LEFT JOIN "SpendingCategory" override_sc
         ON override_sc.id = e."spendingCategoryId" AND ${notDeleted("override_sc")}
       WHERE ${notDeleted("e")}
         AND ${sql.raw(actualExpenseSql("e"))}
         AND e."lineKind" = ${principalLine}
-        AND e."purchaseId" IS NOT NULL
         AND override_sc.id IS NULL
         ${afterId ? sql`AND e.id > ${afterId}::uuid` : sql``}
       ORDER BY e.id
@@ -143,18 +135,6 @@ export function selectHistorySuggestionTargetBatchSql(
       FROM page p
       JOIN decided d ON d."expenseId" = p.id
       WHERE d."spendingCategoryId" IS NULL AND NOT d.blocked
-    ),
-    latest_model AS (
-      SELECT DISTINCT ON (u."expenseId")
-        u."expenseId",
-        a.output->>'outcome' AS outcome
-      FROM undecided u
-      JOIN "Answer" a
-        ON a."recordKey" = 'expense:' || u."expenseId"::text
-        AND a.feature = 'field-suggestion'
-        AND a.producer = ${modelProducer}
-        AND a.field = 'spendingCategoryId'
-      ORDER BY u."expenseId", a."createdAt" DESC NULLS LAST, a."inputHash" DESC
     )
     SELECT
       pb."scannedCount",
@@ -165,12 +145,7 @@ export function selectHistorySuggestionTargetBatchSql(
       u."costMinor",
       u."targetDate"
     FROM page_bounds pb
-    LEFT JOIN (
-      SELECT u.*
-      FROM undecided u
-      LEFT JOIN latest_model lm ON lm."expenseId" = u."expenseId"
-      WHERE COALESCE(lm.outcome, '') <> ${picked}
-    ) u ON TRUE
+    LEFT JOIN undecided u ON TRUE
     ORDER BY u."expenseId"`;
 }
 
@@ -179,7 +154,7 @@ export function selectHistorySuggestionTargetBatchSql(
  * and category merges:
  * (a) itemized orders (weight 1): one point per purchase from live, non-future
  *     principal lines with a Product, resolved without suggestions or the
- *     Vendor default (`merchant`) rung;
+ *     rungs that read the Vendor default (`context`, `merchant`);
  * (b) set lines (weight 3): each live, non-future principal line with no
  *     Product and an explicit `spendingCategoryId` on the line.
  */
@@ -228,7 +203,7 @@ export function selectSellerHistoryEvidenceSql(
         AND e."productId" IS NOT NULL
     ),
     product_decided AS (
-      ${decidedExpenseSpendingCategoriesSql(sql`product_lines`, { skipMerchant: true })}
+      ${decidedExpenseSpendingCategoriesSql(sql`product_lines`, { skipVendorDefaults: true })}
     ),
     itemized_by_category AS (
       SELECT
@@ -341,7 +316,7 @@ export async function refreshHistoryCategorySuggestionsPage(
       : null;
 
   const targets = batchRows.flatMap((row) =>
-    row.expenseId && row.purchaseId && row.canonicalVendorId
+    row.expenseId
       ? [
           {
             expenseId: parseEntityId("expense", row.expenseId),
@@ -365,7 +340,7 @@ export async function refreshHistoryCategorySuggestionsPage(
   }
 
   const vendorIds = [
-    ...new Set(targets.map((target) => target.canonicalVendorId)),
+    ...new Set(targets.flatMap((target) => target.canonicalVendorId ?? [])),
   ];
   const targetIds = targets.map((target) => target.expenseId);
   const targetSubjects = targetIds.map((id) => recordScopeKey("expense", id));
@@ -451,7 +426,9 @@ export async function refreshHistoryCategorySuggestionsPage(
   }[] = [];
 
   for (const target of targets) {
-    const points = evidenceByVendor.get(target.canonicalVendorId) ?? [];
+    const points = target.canonicalVendorId
+      ? (evidenceByVendor.get(target.canonicalVendorId) ?? [])
+      : [];
     const score = scoreHistorySuggestion(
       {
         expenseId: target.expenseId,

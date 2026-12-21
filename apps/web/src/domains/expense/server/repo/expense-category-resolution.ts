@@ -668,14 +668,13 @@ export const decidedExpenseSpendingCategorySql = (alias: string): SQL =>
 
 /** One decided category per input Expense (never reading suggestions), plus
  * whether a Product Category mapping explicitly blocks categorization.
- * Optionally skips the `merchant` (vendor default) rung for history evidence. */
+ * History evidence also skips both rungs that read the Vendor default. */
 export const decidedExpenseSpendingCategoriesSql = (
   source: SQL,
-  { skipMerchant = false }: { skipMerchant?: boolean } = {},
+  { skipVendorDefaults = false }: { skipVendorDefaults?: boolean } = {},
 ): SQL => {
-  const skip: readonly ("merchant" | "suggestion")[] = skipMerchant
-    ? ["merchant", "suggestion"]
-    : ["suggestion"];
+  const skip: readonly ("context" | "merchant" | "suggestion")[] =
+    skipVendorDefaults ? ["context", "merchant", "suggestion"] : ["suggestion"];
   return sql`${expenseSpendingCategoryChoiceSql("e", { withoutSuggestions: true }, false, source)}
   SELECT "expenseId",
     CASE WHEN unclassified THEN NULL::uuid
