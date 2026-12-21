@@ -678,6 +678,14 @@ const decisionCatalogRowSchema = z.object({
   bestGuess: z.literal(true).optional(),
   prompt: z.object({ subject: z.string(), input: z.json() }),
 });
+const suggestionSourceAccuracySchema = z.object({
+  reviewed: z.number().int().nonnegative(),
+  kept: z.number().int().nonnegative(),
+});
+export type SuggestionSourceAccuracy = z.infer<
+  typeof suggestionSourceAccuracySchema
+>;
+
 /** Saved answer coverage is a separate read so opening a decision never waits for totals. */
 export const decisionCoverageOut = z.array(
   z.object({
@@ -689,6 +697,12 @@ export const decisionCoverageOut = z.array(
     stale: z.number().int().nonnegative().nullable(),
     tbd: z.number().int().nonnegative(),
     abstained: z.number().int().nonnegative(),
+    accuracy: z
+      .object({
+        ai: suggestionSourceAccuracySchema,
+        history: suggestionSourceAccuracySchema,
+      })
+      .nullable(),
   }),
 );
 export type DecisionCoverage = z.infer<typeof decisionCoverageOut>[number];

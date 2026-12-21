@@ -117,6 +117,7 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
         stale: 12,
         tbd: 15,
         abstained: 5,
+        accuracy: null,
       },
     ];
     harness.queryClient.setDefaultOptions({
@@ -247,6 +248,7 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
         stale: 5,
         tbd: 75,
         abstained: 0,
+        accuracy: null,
       },
       {
         key: high.key,
@@ -257,6 +259,7 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
         stale: 0,
         tbd: 5,
         abstained: 0,
+        accuracy: null,
       },
       {
         key: emptyPop.key,
@@ -267,6 +270,7 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
         stale: 0,
         tbd: 0,
         abstained: 0,
+        accuracy: null,
       },
       // Intentionally supplied for nonfield; UI must still ignore it.
       {
@@ -278,6 +282,7 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
         stale: 0,
         tbd: 0,
         abstained: 0,
+        accuracy: null,
       },
     ];
     harness.queryClient.setDefaultOptions({
@@ -326,6 +331,133 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
     await waitFor(() =>
       expect(order()).toEqual([low.label, high.label, emptyPop.label]),
     );
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("renders per-source suggestion accuracy and says none reviewed yet at zero", async () => {
+  await page.viewport(1366, 850);
+  const harness = createBrowserTestHarness();
+  try {
+    const spendingRow = makeSyntheticRow({
+      key: "expense.spendingCategoryId",
+      entity: "expense",
+      field: "spendingCategoryId",
+      label: "Spending category",
+      feature: "expense.spendingCategoryId",
+    });
+    const zeroRow = makeSyntheticRow({
+      key: "expense.zeroAccuracy",
+      entity: "expense",
+      field: "zeroAccuracy",
+      label: "Zero accuracy",
+      feature: "expense.zeroAccuracy",
+    });
+    const coverage: DecisionCoverage[] = [
+      {
+        key: spendingRow.key,
+        total: 200,
+        suggested: 90,
+        accepted: null,
+        redundant: 0,
+        stale: 0,
+        tbd: 110,
+        abstained: 0,
+        accuracy: {
+          ai: { reviewed: 52, kept: 41 },
+          history: { reviewed: 20, kept: 18 },
+        },
+      },
+      {
+        key: zeroRow.key,
+        total: 50,
+        suggested: 10,
+        accepted: null,
+        redundant: null,
+        stale: 0,
+        tbd: 40,
+        abstained: 0,
+        accuracy: {
+          ai: { reviewed: 0, kept: 0 },
+          history: { reviewed: 0, kept: 0 },
+        },
+      },
+    ];
+    harness.queryClient.setDefaultOptions({
+      queries: { staleTime: Infinity, retry: false },
+    });
+    harness.queryClient.setQueryData(ai.decisionCatalog.queryKey(undefined), [
+      spendingRow,
+      zeroRow,
+    ]);
+    harness.queryClient.setQueryData(
+      ai.decisionCoverage.queryKey(undefined),
+      coverage,
+    );
+    const { rerender } = render(
+      <DecisionsCatalog selected={spendingRow.key} onSelect={() => {}} />,
+      { wrapper: harness.wrapper },
+    );
+
+    const spendingTr = (
+      await screen.findByText("Spending category", { selector: "tr span" })
+    ).closest("tr");
+    expect(spendingTr).not.toBeNull();
+    // 59 of 72 = 82% combined in the table cell, with both sources in accessible text.
+    expect(within(spendingTr!).getByText("82%")).toBeVisible();
+    expect(
+      within(spendingTr!).getByText(
+        /AI: Kept 41 of 52 \(79%\)\. Past orders: Kept 18 of 20 \(90%\)\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Zero-reviewed row must say "None reviewed yet" and never 0% in Accuracy.
+    const zeroTr = screen
+      .getByText("Zero accuracy", { selector: "tr span" })
+      .closest("tr");
+    expect(zeroTr).not.toBeNull();
+    expect(within(zeroTr!).getByText("None reviewed yet")).toBeVisible();
+
+    const inspector = screen.getByRole("complementary", {
+      name: "Decision detail",
+    });
+    expect(
+      screen.getByRole("columnheader", { name: /Kept/i }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(inspector).getByRole("heading", {
+          name: "How often suggestions are kept",
+        }),
+      ).toBeVisible(),
+    );
+    expect(
+      within(inspector).getByText(
+        "Counts the first time a person set a category while a suggestion was showing.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(inspector).getByText("The AI suggestion was showing."),
+    ).toBeVisible();
+    expect(
+      within(inspector).getByText("The past-orders suggestion was showing."),
+    ).toBeVisible();
+    expect(within(inspector).getByText("Kept 41 of 52 (79%)")).toBeVisible();
+    expect(within(inspector).getByText("Kept 18 of 20 (90%)")).toBeVisible();
+
+    // Selecting the zero-reviewed row shows "None reviewed yet" for both sources and no 0%.
+    rerender(<DecisionsCatalog selected={zeroRow.key} onSelect={() => {}} />);
+    await waitFor(() =>
+      expect(within(inspector).getAllByText("None reviewed yet")).toHaveLength(
+        2,
+      ),
+    );
+    expect(
+      within(inspector)
+        .getByRole("heading", { name: "How often suggestions are kept" })
+        .closest("section"),
+    ).not.toHaveTextContent("0%");
   } finally {
     harness.dispose();
   }

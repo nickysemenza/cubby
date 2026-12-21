@@ -1,4 +1,8 @@
-import type { DecisionCatalogRow, DecisionCoverage } from "@cubby/schemas/ai";
+import type {
+  DecisionCatalogRow,
+  DecisionCoverage,
+  SuggestionSourceAccuracy,
+} from "@cubby/schemas/ai";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { enumIconSchema } from "@cubby/schemas/values/enum-palette";
@@ -49,7 +53,37 @@ type DecisionCatalogTableRow = DecisionCatalogRow & {
   coverage?: DecisionCoverage;
 };
 
-type CoverageMetricKey = Exclude<keyof DecisionCoverage, "key" | "total">;
+type CoverageMetricKey = Exclude<
+  keyof DecisionCoverage,
+  "key" | "total" | "accuracy"
+>;
+
+const ACCURACY_SOURCES: readonly {
+  key: "ai" | "history";
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: "ai",
+    label: "AI",
+    description: "The AI suggestion was showing.",
+  },
+  {
+    key: "history",
+    label: "Past orders",
+    description: "The past-orders suggestion was showing.",
+  },
+];
+
+function formatAccuracyPercent(kept: number, reviewed: number): string {
+  if (kept > 0 && kept * 200 < reviewed) return "<1%";
+  return formatPercent(kept / reviewed, { maximumFractionDigits: 0 });
+}
+
+function formatAccuracySummary(stats: SuggestionSourceAccuracy): string {
+  if (stats.reviewed <= 0) return "None reviewed yet";
+  return `Kept ${formatCount(stats.kept)} of ${formatCount(stats.reviewed)} (${formatAccuracyPercent(stats.kept, stats.reviewed)})`;
+}
 
 const COVERAGE_METRICS: readonly {
   key: CoverageMetricKey;
@@ -228,6 +262,74 @@ function CoverageCell({
   );
 }
 
+function AccuracyCell({ row }: { row: DecisionCatalogTableRow }) {
+  if (!isFieldDecision(row)) {
+    return (
+      <span className="text-muted-foreground" title="Not a field decision">
+        —<span className="sr-only"> Not applicable</span>
+      </span>
+    );
+  }
+  const accuracy = row.coverage?.accuracy;
+  if (!accuracy) {
+    return (
+      <span className="text-muted-foreground" title="Kept: unavailable">
+        —<span className="sr-only"> Kept unavailable</span>
+      </span>
+    );
+  }
+  const reviewed = accuracy.ai.reviewed + accuracy.history.reviewed;
+  const kept = accuracy.ai.kept + accuracy.history.kept;
+  const breakdown = `AI: ${formatAccuracySummary(accuracy.ai)}. Past orders: ${formatAccuracySummary(accuracy.history)}.`;
+  if (reviewed <= 0) {
+    return (
+      <span
+        className="whitespace-nowrap text-muted-foreground"
+        title={`Kept: none reviewed yet. ${breakdown}`}
+      >
+        None reviewed yet
+      </span>
+    );
+  }
+  const pct = formatAccuracyPercent(kept, reviewed);
+  return (
+    <span
+      className="inline-flex w-full items-center justify-end gap-1.5 whitespace-nowrap tabular-nums"
+      title={`Kept ${formatCount(kept)} of ${formatCount(reviewed)} (${pct}). ${breakdown}`}
+    >
+      <MeterBar
+        value={kept}
+        max={reviewed}
+        size="xs"
+        className="max-w-10 min-w-6 flex-1"
+        fillClassName="bg-positive"
+      />
+      <span>
+        {pct}
+        <span className="sr-only"> ({breakdown})</span>
+      </span>
+    </span>
+  );
+}
+
+function AccuracyDetailValue({ stats }: { stats: SuggestionSourceAccuracy }) {
+  if (stats.reviewed <= 0) {
+    return <span className="text-muted-foreground">None reviewed yet</span>;
+  }
+  return (
+    <span className="inline-flex items-center gap-2 tabular-nums">
+      <MeterBar
+        value={stats.kept}
+        max={stats.reviewed}
+        size="xs"
+        className="w-16 shrink-0"
+        fillClassName="bg-positive"
+      />
+      <span>{formatAccuracySummary(stats)}</span>
+    </span>
+  );
+}
+
 const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
   (add) => {
     add(
@@ -345,6 +447,33 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
           },
         ),
       );
+      if (metric.key === "accepted") {
+        add(
+          helper.accessor(
+            (row) => {
+              if (!isFieldDecision(row) || !row.coverage?.accuracy) {
+                return undefined;
+              }
+              const { ai: aiStats, history } = row.coverage.accuracy;
+              const reviewed = aiStats.reviewed + history.reviewed;
+              if (reviewed <= 0) return undefined;
+              return (aiStats.kept + history.kept) / reviewed;
+            },
+            {
+              id: "coverage_accuracy",
+              header: "Kept",
+              size: 132,
+              sortDescFirst: true,
+              sortUndefined: "last",
+              meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
+                menuLabel: "Kept",
+                numeric: true,
+              }),
+              cell: ({ row }) => <AccuracyCell row={row.original} />,
+            },
+          ),
+        );
+      }
     }
     add(
       helper.accessor((row) => row.model, {
@@ -432,6 +561,29 @@ function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
               label: metric.label,
               value: <CoverageCell row={row} metric={metric} detail />,
               caption: metric.description,
+            }))}
+          />
+        </section>
+      ) : null}
+      {coverage?.accuracy ? (
+        <section>
+          <h3 className="text-sm font-medium">
+            How often suggestions are kept
+          </h3>
+          <Description size="xs" className="mt-0.5 text-muted-foreground">
+            Counts the first time a person set a category while a suggestion was
+            showing.
+          </Description>
+          <Facts
+            layout="list"
+            className="mt-1.5 text-xs"
+            facts={ACCURACY_SOURCES.map((source) => ({
+              id: source.key,
+              label: source.label,
+              value: (
+                <AccuracyDetailValue stats={coverage.accuracy![source.key]} />
+              ),
+              caption: source.description,
             }))}
           />
         </section>
