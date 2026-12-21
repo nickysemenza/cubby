@@ -1654,6 +1654,7 @@ async function readHistoryPreview(
     truncated: boolean;
     images: Array<{ ref: string; stagedMediaKey?: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
+    positions?: Array<{ ref: string; offset: number }>;
     flow?: Array<string | string[]>;
   };
   return { preview, browserFollow, enqueueBrowserCommand, makeApi };
@@ -1979,10 +1980,11 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
   expect((await read("auto")).preview).toEqual(preview);
   const full = (await read(false)).preview;
   expect(full.flow).toBeUndefined();
+  expect(full.positions).toEqual(positions);
   expect(full.links[0]).toHaveProperty("href", order1Url);
   expect(
     (await readHistoryPreview(observation, order1Url, "auto")).preview,
-  ).toEqual(full);
+  ).toEqual({ ...full, positions: undefined });
   expect(preview.images).toEqual([{ ref: "i1", stagedMediaKey: "IMG-AAAA" }]);
   expect(preview.flow?.filter(Array.isArray)).toEqual([
     ["l1", "View order"],
@@ -2073,12 +2075,15 @@ it("preserves interleaved flow order and staged keys without URLs", async () => 
     { challenge: { detected: true } },
     { incomplete: true },
   ]) {
-    const { preview: fallback } = await readHistoryPreview({
-      ...observation,
-      positions,
-      ...patch,
-    });
-    expect(fallback.flow).toBeUndefined();
+    for (const mode of [true, "auto", false] as const) {
+      const { preview: fallback } = await readHistoryPreview(
+        { ...observation, positions, ...patch },
+        order1Url,
+        mode,
+      );
+      expect(fallback.flow).toBeUndefined();
+      expect(fallback.positions).toBeUndefined();
+    }
   }
 });
 

@@ -94,8 +94,6 @@ export type BundleOrderRow = {
   orderId: string;
   detailUrl: string;
   conflictingDetail?: true;
-  /** Fetchable image URLs associated with this order row; stays in the worker. */
-  imageSrcs?: string[];
 };
 
 /** Structural provenance measured locally for deterministic passive receipt decisions. */
@@ -1258,8 +1256,14 @@ export function compactPageBundle(
     }
     return clean(parts.join(" "));
   };
-  // Dense order grids shrink real photos. Unlinked thumbnails need a
-  // single visible order and either a label or full-size pixels.
+  // Reuse visible containers for sizing only. Pi interprets photo positions.
+  const orderCards = new Map<Element, OrderCard>();
+  const inCard = (image: HTMLImageElement) => {
+    if (image.closest("article,li,tr,[role=row]")) return true;
+    for (let node = image.parentElement; node; node = node.parentElement)
+      if (orderCards.has(node)) return true;
+    return false;
+  };
   const fitsImageSlot = (image: HTMLImageElement, displayed: number) => {
     if (displayed >= 100) return true;
     if (!limits.imageLimit) return false;
@@ -1270,9 +1274,7 @@ export function compactPageBundle(
         pixels >= 100 &&
         Boolean(image.alt.trim())
       );
-    return (
-      displayed >= 64 && orderRows.length > 0 && Boolean(orderPhotoRow(image))
-    );
+    return displayed >= 64 && orderRows.length > 0 && inCard(image);
   };
   const linkedPhotoDestinations = () => {
     // A thumbnail can share its destination with a visible title. Reserve
@@ -1611,7 +1613,6 @@ export function compactPageBundle(
       string,
       NonNullable<PageBundle["candidateImageMetadata"]>[number]
     >();
-    const owners = new Map<string, Set<BundleOrderRow> | null>();
     const addImage = (
       raw: unknown,
       meta: {
@@ -1626,8 +1627,6 @@ export function compactPageBundle(
       if (!url || SVG_IMAGE_PATH.test(new URL(url).pathname)) return;
       const prior = images.get(url);
       if (!prior && images.size >= (limits.imageLimit ?? 8)) return;
-      if (orderRows.length && meta.source === "dom" && !owners.has(url))
-        owners.set(url, new Set());
       // A metadata candidate can also appear in the rendered gallery.
       // Keep the original rank and enrich only an exact URL match.
       if (prior && (!meta.width || prior.width)) return;
@@ -1742,9 +1741,7 @@ export function compactPageBundle(
         const thumbnail =
           shortSide >= 100 &&
           image.alt.trim() &&
-          (anchor ||
-            (investigation && image.closest("article,li,tr,[role=row]")) ||
-            (orderRows.length && orderPhotoRow(image)));
+          (anchor || (investigation && inCard(image)));
         if (!prominent && !thumbnail) continue;
       }
       const linkPenalty = anchor && linksElsewhere(anchor, rawHref) ? 0.2 : 1;
@@ -1782,30 +1779,17 @@ export function compactPageBundle(
         alt: image.alt,
         source: "dom",
       });
-    // Size chooses which photos to keep, not which orders own them.
-    // Resolve every rendered occurrence, including smaller copies. A copy
-    // outside an order makes the entire hint ambiguous.
-    function matchOccurrences() {
+    // Keep repeated occurrences in reading order, even when the URL is shared.
+    if (investigation && images.size) {
       for (const image of domImages) {
         const url = safeUrl(image.currentSrc || image.src, true);
         if (!url) continue;
         const meta = images.get(url);
         if (!meta || !galleryImage(image)) continue;
-        if (investigation && !meta.alt && image.alt)
-          meta.alt = sliceSafe(clean(image.alt), 300);
-        if (investigation) gallery.set(image, url);
-        const group = owners.get(url);
-        if (!group) continue;
-        const href = image.closest("a[href]")?.getAttribute("href");
-        if (href && RECOMMENDATION_LINK.test(href)) continue;
-        const row = orderPhotoRow(image);
-        if (row) group.add(row);
-        else owners.set(url, null);
+        if (!meta.alt && image.alt) meta.alt = sliceSafe(clean(image.alt), 300);
+        gallery.set(image, url);
       }
-      for (const [url, group] of owners)
-        for (const row of group ?? []) (row.imageSrcs ??= []).push(url);
     }
-    if (owners.size || (investigation && images.size)) matchOccurrences();
     return { urls: [...images.keys()], metadata: [...images.values()] };
   };
 
@@ -3267,7 +3251,6 @@ export function compactPageBundle(
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
-    const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
     let candidates = 0;
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
@@ -3279,7 +3262,7 @@ export function compactPageBundle(
       // Menus must not hide a later contradictory card. If the actual
       // candidates exceed our scan budget, preserve list shape only.
       if (++candidates > 2_000)
-        return pairOrderCards(byRow, ambiguous).map((pair) => ({
+        return pairOrderCards(orderCards, ambiguous).map((pair) => ({
           ...pair,
           conflictingDetail: true,
         }));
@@ -3346,7 +3329,7 @@ export function compactPageBundle(
           break;
         }
         if (sibling) pairingStops?.set(anchor, "unselectedRow");
-        const entry = byRow.get(row) ?? { orderId, links: [] };
+        const entry = orderCards.get(row) ?? { orderId, links: [] };
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
             href: url.href,
@@ -3355,7 +3338,7 @@ export function compactPageBundle(
               /\b(?:order|receipt)\b/iu.test(label) ||
               isDetailPath,
           });
-        byRow.set(row, entry);
+        orderCards.set(row, entry);
         matched = true;
         break;
       }
@@ -3369,53 +3352,17 @@ export function compactPageBundle(
           !card.matches("main, html, body") &&
           !ambiguous.has(card)
         ) {
-          const entry = byRow.get(card) ?? { orderId: pathId, links: [] };
+          const entry = orderCards.get(card) ?? { orderId: pathId, links: [] };
           if (entry.orderId.toUpperCase() !== pathId.toUpperCase()) {
             ambiguous.add(card);
           } else if (!entry.links.some((link) => link.href === url.href)) {
             entry.links.push({ href: url.href, strong: true });
-            byRow.set(card, entry);
+            orderCards.set(card, entry);
           }
         }
       }
     }
-    return pairOrderCards(byRow, ambiguous);
-  };
-
-  const orderImageOwner = (rows: BundleOrderRow[]) => {
-    const byId = new Map(
-      rows.map((row) => [row.orderId.replace(/^#\s*/u, "").toUpperCase(), row]),
-    );
-    const boundary = `main, [role=main], html, body, ${PRIVATE_CONTENT}, [inert], ${AD_OR_CHROME_IMAGE}`;
-    return (image: HTMLImageElement) => {
-      let parent = image.parentElement;
-      for (
-        let depth = 0;
-        parent && depth < 24;
-        depth++, parent = parent.parentElement
-      ) {
-        if (parent.matches(boundary)) break;
-        const text = visibleRowText(parent);
-        const ids = new Set(
-          labeledOrderIds(text).map((id) => id.toUpperCase()),
-        );
-        // A product code can also start with #. Only count bare numbers
-        // that occur in the order list, including disputed rows.
-        for (const id of cardOrderIds(text, true)) {
-          if (byId.has(id.toUpperCase())) ids.add(id.toUpperCase());
-        }
-        if (!ids.size) continue;
-        const row = ids.size === 1 ? byId.get([...ids][0]!) : undefined;
-        if (
-          !row ||
-          row.conflictingDetail ||
-          borrowsOrderId(parent, image, row.orderId)
-        )
-          return undefined;
-        return row;
-      }
-      return undefined;
-    };
+    return pairOrderCards(orderCards, ambiguous);
   };
 
   const readQueryOrderIds = () => {
@@ -3642,7 +3589,6 @@ export function compactPageBundle(
   const scanLabels =
     ordersPossible && !(investigation && orderRows.length >= 2);
   const lines = scanLabels ? readLines() : [];
-  const orderPhotoRow = orderImageOwner(orderRows);
   const imageResult =
     mode === "probe" ? { urls: [], metadata: [] } : readImages();
   const headings = readHeadings();

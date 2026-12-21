@@ -78,6 +78,83 @@ it.each(["synthetic", "Run history"])(
   },
 );
 
+it.each(["Corpus", "Run history"])(
+  "shows photos in page order with repeats and order link markers in %s",
+  (source) => {
+    const { container } = render(
+      <CaptureExchange
+        source={source}
+        data={{
+          request: null,
+          response: {
+            observation: {
+              visibleOrders: [{ orderId: "SYN-110", linkRef: "l1" }],
+              links: [
+                {
+                  ref: "l1",
+                  kind: "order",
+                  label: "View order",
+                  href: "https://shop.example/orders/110",
+                },
+                {
+                  ref: "l2",
+                  kind: "order",
+                  label: "Older order",
+                  href: "https://shop.example/orders/100",
+                },
+                {
+                  ref: "l3",
+                  kind: "other",
+                  label: "Help",
+                  href: "https://shop.example/help",
+                },
+              ],
+              images: [
+                {
+                  ref: "i1",
+                  alt: "Tea cup",
+                  width: 200,
+                  height: 200,
+                  src: "https://shop.example/cup.jpg",
+                },
+                {
+                  ref: "i2",
+                  alt: "",
+                  width: 200,
+                  height: 200,
+                  src: "https://shop.example/bowl.jpg",
+                },
+              ],
+              positions: [
+                { ref: "l2", offset: 40 },
+                { ref: "l1", offset: 0 },
+                { ref: "i1", offset: 10 },
+                { ref: "l3", offset: 15 },
+                { ref: "i1", offset: 20 },
+                { ref: "i2", offset: 30 },
+              ],
+            },
+          },
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByText("Photos in page order"));
+    expect(screen.queryByText("Photos by order")).toBeNull();
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "l1 Order SYN-110",
+      "i1 Tea cup",
+      "i1 Tea cup",
+      "i2 Unlabelled photo",
+      "l2 Order link",
+    ]);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).not.toContain("shop.example");
+  },
+);
+
 it("shows the recorded durations once for either report shape and keeps old samples readable", () => {
   const old = { load: 10, settle: 350, read: 40, images: 100 };
   const captureMs = {

@@ -412,12 +412,10 @@ start at zero and refer to the links and images in that observation. Optional
 does not contact stores to load images. An order may link to a product
 without displaying its photo. Capture the product page separately in that case.
 
-In Run detail and the corpus viewer, open **Photos by order** to see the
-labels and references Capture grouped with each order on the page. A card
-can contain several photos. When several cards show one photo, Capture repeats
-its reference on each card. If a card is out of scope, Capture omits the
-shared reference from the remaining cards. Pi can use `visibleOrders[].imageRefs` to read the
-layout. Linking a Product still requires separate evidence.
+In Run detail and the corpus viewer, **Photos in page order** shows photo
+references in reading order, including repeats. Older captures may show
+**Photos by order** instead. A photo’s position alone cannot verify a Product
+match. If scope checks remove a link or order, Capture drops the sequence.
 
 For offline testing with loaded resources, run
 `node apps/chrome/native-host/archive.mjs https://shop.example/orders /private/path/example.mhtml`
@@ -456,7 +454,7 @@ prints counts for each archive. Chrome may save only the photo selected
 for the original screen density. Local archive replies report that density
 as `archive.scale`. Pass `--scale=2` before the paths to
 replay a 2× capture (default 1, range 1–4). Compare `orderPhotos.candidates`
-to see how many image URLs the reader kept before pairing photos with orders.
+to see how many distinct image URLs the reader kept.
 
 The check exits with a nonzero status if a file
 cannot be read, a visible photo slot still contains a placeholder or the
@@ -464,11 +462,12 @@ snapshot kept no HTTPS image URLs. It cannot recover
 missing bytes or confirm that a photo depicts the ordered variant.
 Recapture the live page to test lazy loading.
 
-For a Chrome archive with an HTTPS snapshot address, `orderPhotos` shows
-how many order rows the DOM reader found and how many photos it paired
-with those rows. Compare the digest against a reviewed run on the same file.
-Swapping two photos between orders changes the digest even when the counts
-stay the same. `orderLinks` counts unambiguous order and detail URL pairs
+For a Chrome archive with an HTTPS snapshot address, `orderPhotos` counts
+order rows and rendered photo occurrences, including repeats. The digest
+covers photo URLs and their text offsets. Score the model’s order and photo
+associations against reviewed answers separately.
+
+`orderLinks` counts unambiguous order and detail URL pairs
 and reports conflicting rows separately. Its digest covers the sorted pairs,
 so changes to destinations show up even when the photos match. Compare
 against the same archive because tracking parameters can change between
