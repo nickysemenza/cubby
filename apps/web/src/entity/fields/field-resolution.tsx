@@ -30,10 +30,13 @@ import { entityMetadata } from "~/entity/metadata";
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { spendingClassification } from "~/integrations/tanstack-query/generated/domains/spendingClassification.gen";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
+
+const BULK_EXPLANATION_CONCURRENCY = 4;
 
 const resolutionPatchSchema = z.record(z.string(), z.json());
 type ResolutionPatch = z.output<typeof resolutionPatchSchema>;
@@ -116,8 +119,10 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
           const candidates = rows.flatMap(({ original }) =>
             eligible(original).map((field) => ({ id: original.id, field })),
           );
-          const checks = await Promise.all(
-            candidates.map(async ({ id, field }) => {
+          const checks = await mapConcurrently(
+            candidates,
+            BULK_EXPLANATION_CONCURRENCY,
+            async ({ id, field }) => {
               if (!field.resolution) return null;
               const { envelope } = await queryClient.fetchQuery({
                 ...fieldExplanation.explain.queryOptions({
@@ -133,7 +138,7 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
                 resolutionPatchSchema.parse(field.resolution.reset),
               );
               return patch && { id, field, patch };
-            }),
+            },
           );
           const patches = new Map<string, ResolutionPatch>();
           const expenseIds = [];
