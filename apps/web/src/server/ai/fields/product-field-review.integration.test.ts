@@ -426,6 +426,63 @@ describe("Product field review and correction", () => {
     expect(stored?.categoryId).toBeNull();
   });
 
+  it("retains the primary funding retry when the fallback is misconfigured", async () => {
+    const { show } = await fixture();
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic gear",
+    });
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const job = {
+      entity: "product",
+      recordId: show.id,
+      fields: ["categoryId"],
+      runId,
+    };
+    const enqueue = vi.fn(async () => true);
+    const attempts: string[] = [];
+    const run = () =>
+      runFieldFillJob(ctx.db, job, {
+        enqueue,
+        produce: async ({ includedModel }) => {
+          attempts.push(includedModel ?? "paid");
+          if (attempts.length === 1)
+            throw new GatewayProviderStopError("funding", 402, "Exhausted");
+          if (attempts.length === 2)
+            throw new Error("Fallback failed", {
+              cause: new GatewayProviderStopError(
+                "configuration",
+                401,
+                "Invalid credential",
+              ),
+            });
+          return {
+            proposal: {
+              value: category.id,
+              label: null,
+              confidence: 1,
+              runnerUp: null,
+            },
+            outcome: "synthetic",
+          };
+        },
+      });
+    expect(await run()).toMatchObject([{ result: "skipped", inputHash: null }]);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+      { version: 4, kind: "field_fill", ...job },
+      { delaySeconds: expect.any(Number) },
+    );
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
+    ).toBeNull();
+    expect(await run()).toMatchObject([{ result: "review" }]);
+    expect(attempts).toEqual([
+      "gemini-decision-2",
+      "classifier:gpt-6-luna",
+      "gemini-decision-2",
+    ]);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it("does not treat a provider configuration error as credit exhaustion", async () => {
     const { show } = await fixture();
     const enqueue = vi.fn(async () => true);

@@ -302,6 +302,7 @@ async function fieldQuestionAnswer(
   const inputHash = await fieldPredictionHash(db, input);
   const stored = await readFieldAnswer(db, input, inputHash);
   if (stored) return stored;
+  let fundingWait: ReturnType<typeof findFundingWait>;
   for (const includedModel of fieldPredictionModels) {
     const question = { ...input, includedModel };
     let overflow = false;
@@ -331,24 +332,9 @@ async function fieldQuestionAnswer(
       if (owner && (await fieldWorkStopped(db, owner))) return stopped;
       const wait = findFundingWait(produced.error);
       if (wait) {
-        if (!overflow && includedModel !== fieldPredictionModels.at(-1))
-          continue;
-        await deferPrediction(
-          wait,
-          {
-            version: 4,
-            kind: "field_fill",
-            entity: input.entity,
-            recordId: input.recordId,
-            fields: [input.field],
-            ...(runId ? { runId } : {}),
-          },
-          ports.enqueue,
-        );
-        return {
-          kind: "skipped",
-          reason: "Queued until included prediction capacity returns",
-        };
+        if (!fundingWait || wait.until < fundingWait.until) fundingWait = wait;
+        if (overflow) break;
+        continue;
       }
       const configuration = findErrorCause(
         produced.error,
@@ -363,12 +349,16 @@ async function fieldQuestionAnswer(
           status: configuration.status,
           model: includedModel,
         });
+        // An unavailable fallback must not discard the first route's retry.
+        if (fundingWait) break;
         return { kind: "skipped", reason: configuration.message };
       }
       throw produced.error;
     }
-    if (!produced.value)
+    if (!produced.value) {
+      if (fundingWait) break;
       return { kind: "skipped", reason: "The field question is not ready" };
+    }
     const output = fieldAnswer.parse(produced.value.output);
     const { model, tier } = produced.value;
     const save = async (tx: Database) => {
@@ -405,7 +395,24 @@ async function fieldQuestionAnswer(
     }
     return { kind: "answered", inputHash, output };
   }
-  throw new Error("A field question requires a model");
+  if (!fundingWait) throw new Error("A field question requires a model");
+  if (owner && (await fieldWorkStopped(db, owner))) return stopped;
+  await deferPrediction(
+    fundingWait,
+    {
+      version: 4,
+      kind: "field_fill",
+      entity: input.entity,
+      recordId: input.recordId,
+      fields: [input.field],
+      ...(runId ? { runId } : {}),
+    },
+    ports.enqueue,
+  );
+  return {
+    kind: "skipped",
+    reason: "Queued until included prediction capacity returns",
+  };
 }
 
 /** Each referenced id that still names a live record of its entity. */
