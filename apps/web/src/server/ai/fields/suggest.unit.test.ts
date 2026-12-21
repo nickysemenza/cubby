@@ -2017,6 +2017,73 @@ describe("bestGuess spending category fallback", () => {
     });
   });
 
+  it("matches decideField vetoes across merged reference ids on both sides", () => {
+    const absorbed = "00000000-0000-4000-8000-000000000011";
+    const survivor = "00000000-0000-4000-8000-000000000012";
+    const survivors = new Map([[absorbed, survivor]]);
+
+    // Vetoed absorbed id blocks a proposal naming the survivor.
+    expect(
+      decideField({
+        apply: "auto",
+        fillOnly: false,
+        current: null,
+        currentUndecided: true,
+        personHolds: false,
+        vetoed: [absorbed],
+        survivors,
+        replaced: [],
+        proposal: {
+          value: survivor,
+          label: "Survivor",
+          confidence: 0.96,
+          runnerUp: null,
+        },
+      }),
+    ).toEqual({
+      kind: "keep",
+      reason: "A person ruled this value out",
+    });
+
+    // Vetoed survivor id blocks a proposal naming the absorbed id.
+    expect(
+      decideField({
+        apply: "review",
+        fillOnly: false,
+        current: null,
+        currentUndecided: true,
+        personHolds: false,
+        vetoed: [survivor],
+        survivors,
+        replaced: [],
+        proposal: {
+          value: absorbed,
+          label: "Absorbed",
+          confidence: 0.96,
+          runnerUp: null,
+        },
+      }),
+    ).toEqual({
+      kind: "keep",
+      reason: "A person ruled this value out",
+    });
+
+    // Merging the vetoed record into the stored one must not clear the stored value.
+    expect(
+      decideField({
+        apply: "auto",
+        fillOnly: true,
+        current: survivor,
+        currentUndecided: false,
+        personHolds: false,
+        vetoed: [absorbed],
+        survivors,
+        replaced: [],
+        proposal: null,
+      }),
+    ).toEqual({ kind: "keep", reason: "Cubby proposed no value" });
+  });
+
   it("changes fieldPredictionHash only for expense.spendingCategoryId and vendor.defaultSpendingCategoryId", async () => {
     const recordId = "00000000-0000-4000-8000-000000000099";
     const semanticCategories = categories.map(

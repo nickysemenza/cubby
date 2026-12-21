@@ -203,7 +203,7 @@ async function livePublicShortcodes(
 }
 
 /** The live record each saved reference id now stands for, following merges. */
-async function survivingIds(
+export async function survivingIds(
   db: RepositoryQueryInput,
   reference: ShortcodeEntity,
   values: readonly string[],

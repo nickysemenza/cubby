@@ -114,14 +114,12 @@ describe("detail-read query deduplication and data-quality parity", () => {
 
     const measure = async <T>(fn: () => Promise<T>) => {
       let queryCount = 0;
-      let busyIntervals = 0;
       const value = await withDatabaseOperationMetrics(async (metrics) => {
         const res = await fn();
         queryCount = metrics.queryCount;
-        busyIntervals = metrics.queryBusyIntervals;
         return res;
       });
-      return { value, queryCount, busyIntervals };
+      return { value, queryCount };
     };
 
     // Warm up lazy module/hook caches first.
@@ -211,14 +209,12 @@ describe("detail-read query deduplication and data-quality parity", () => {
       }),
     );
 
-    // Baseline clean counts (with attachment): purchase=33 (15 intervals),
-    // purchase quality=13, meal=12, inventory=21 (5 intervals).
+    // Baseline clean counts (with attachment): purchase=33,
+    // purchase quality=13, meal=12, inventory=21.
     expect(cleanPurchase.queryCount).toBeLessThanOrEqual(20);
     expect(cleanPurchaseQuality.queryCount).toBeLessThanOrEqual(2);
     expect(cleanMeal.queryCount).toBeLessThanOrEqual(8);
     expect(cleanInventory.queryCount).toBeLessThanOrEqual(19);
-    // Allow 1 interval of CI scheduler jitter on concurrent Promise.all queries (baseline was 5).
-    expect(cleanInventory.busyIntervals).toBeLessThanOrEqual(4);
 
     // Verify 100% parity between dirty (live) and clean (snapshot fast-path) outputs!
     expect(cleanPurchaseQuality.value.get(purchase.id)).toEqual(

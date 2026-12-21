@@ -1211,4 +1211,92 @@ describe("field-origin provenance and guess isolation", () => {
       confidence: 0.25,
     });
   });
+
+  it("keeps vetoed reference values ruled out after the vetoed or proposed record merges", async () => {
+    const absorbed = await seedSpendingCategory("Synthetic cafe");
+    const survivor = await seedSpendingCategory("Synthetic dining");
+    const other = await seedSpendingCategory("Synthetic groceries");
+    const { line: vetoedAbsorbedLine } = await seedExpenseFixture(
+      "Synthetic Corner Cafe",
+      "Synthetic espresso",
+      "2026-09-03",
+      650n,
+    );
+    const { line: vetoedSurvivorLine } = await seedExpenseFixture(
+      "Synthetic Corner Deli",
+      "Synthetic sandwich",
+      "2026-09-03",
+      1250n,
+    );
+    const { line: unvetoedLine } = await seedExpenseFixture(
+      "Synthetic Market",
+      "Synthetic apples",
+      "2026-09-03",
+      800n,
+    );
+
+    const absorbedTarget = fieldTarget(
+      "expense",
+      vetoedAbsorbedLine.id,
+      "spendingCategoryId",
+    );
+    const survivorTarget = fieldTarget(
+      "expense",
+      vetoedSurvivorLine.id,
+      "spendingCategoryId",
+    );
+    const unvetoedTarget = fieldTarget(
+      "expense",
+      unvetoedLine.id,
+      "spendingCategoryId",
+    );
+
+    await absorbedTarget.decide({
+      channel: "veto",
+      kind: "veto",
+      slot: `spendingCategoryId\u001f${absorbed.id}`,
+      value: absorbed.id,
+    });
+    await survivorTarget.decide({
+      channel: "veto",
+      kind: "veto",
+      slot: `spendingCategoryId\u001f${survivor.id}`,
+      value: survivor.id,
+    });
+
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    await executeEntity(context, {
+      action: "merge",
+      entity: "spendingCategory",
+      data: {
+        keepId: survivor.shortcode,
+        mergeIds: [absorbed.shortcode],
+      },
+    });
+
+    // Vetoed record merged into survivor -> proposing survivor must stay ruled out.
+    expect(await absorbedTarget.runFill(pick(survivor, 0.95))).toMatchObject({
+      field: "spendingCategoryId",
+      result: "kept",
+      reason: "A person ruled this value out",
+    });
+    expect(await absorbedTarget.guess()).toBeNull();
+
+    // Survivor was vetoed -> proposing merged-away record must stay ruled out too.
+    expect(await survivorTarget.runFill(pick(absorbed, 0.95))).toMatchObject({
+      field: "spendingCategoryId",
+      result: "kept",
+      reason: "A person ruled this value out",
+    });
+
+    // Unvetoed category still proceeds normally.
+    expect(await unvetoedTarget.runFill(pick(other, 0.95))).toMatchObject({
+      field: "spendingCategoryId",
+      result: "review",
+    });
+  });
 });
