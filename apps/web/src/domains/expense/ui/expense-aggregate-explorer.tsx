@@ -60,7 +60,7 @@ import {
 } from "./expense-analyze-csv";
 import {
   addSuggested,
-  suggestedFooterRows,
+  type SuggestedBasis,
   SuggestedSpendNote,
 } from "./suggested-spend";
 
@@ -304,6 +304,16 @@ function valueForProjection(
   if (projection === "delta") return current - previous;
   if (previous === 0) return current === 0 ? null : Number.POSITIVE_INFINITY;
   return (current - previous) / Math.abs(previous);
+}
+
+/** `suggestedNet` is a part of net, so only a current net can name it. */
+function expenseAnalyzeSuggestedBasis(
+  metric: ExpenseAnalyzeMetric,
+  projection: ExpenseAnalyzeProjection,
+): SuggestedBasis {
+  if (projection === "previous") return "previous";
+  if (projection !== "current") return "comparison";
+  return metric === "net" ? "currentAmount" : "current";
 }
 
 function formatMetric(value: number | null, metric: ExpenseAnalyzeMetric) {
@@ -550,6 +560,13 @@ function ExpenseAnalyzeOneDimension({
   const columns = useMemo(() => {
     const numericMeta = { numeric: true, mono: true } as const;
     const tail = data.reconciliation.tail;
+    const netNote = (row: ExpenseAnalyzeTableRow) =>
+      data.rowDimension === "spendingCategory" && (
+        <SuggestedSpendNote
+          amount={row.current.suggestedNet}
+          className="whitespace-normal"
+        />
+      );
     const addRegularColumn = (
       add: <TValue extends CellData>(
         definition: CubbyColumnDef<ExpenseAnalyzeTableRow, TValue>,
@@ -565,18 +582,21 @@ function ExpenseAnalyzeOneDimension({
           minSize: accessor === "count" ? 72 : 104,
           meta: numericMeta,
           cell: (info) => (
-            <AnalyzeLedgerValue
-              filter={expenseAnalyzeDrilldownFilter(
-                data,
-                "current",
-                info.row.original.filter,
-              )}
-              label={`Open current-period Ledger rows for ${info.row.original.label}`}
-              onOpenLedger={onOpenLedger}
-              className="w-full text-right"
-            >
-              {formatMetric(info.getValue(), accessor)}
-            </AnalyzeLedgerValue>
+            <>
+              <AnalyzeLedgerValue
+                filter={expenseAnalyzeDrilldownFilter(
+                  data,
+                  "current",
+                  info.row.original.filter,
+                )}
+                label={`Open current-period Ledger rows for ${info.row.original.label}`}
+                onOpenLedger={onOpenLedger}
+                className="w-full text-right"
+              >
+                {formatMetric(info.getValue(), accessor)}
+              </AnalyzeLedgerValue>
+              {accessor === "net" && netNote(info.row.original)}
+            </>
           ),
           footer: () => formatMetric(tail.current[accessor], accessor),
         }),
@@ -610,18 +630,23 @@ function ExpenseAnalyzeOneDimension({
                   )
                 : formatMetric(info.getValue(), metric);
             return (
-              <AnalyzeLedgerValue
-                filter={expenseAnalyzeDrilldownFilter(
-                  data,
-                  projection,
-                  info.row.original.filter,
-                )}
-                label={`Open ${projection}-period Ledger rows for ${info.row.original.label}`}
-                onOpenLedger={onOpenLedger}
-                className="w-full text-right"
-              >
-                {display}
-              </AnalyzeLedgerValue>
+              <>
+                <AnalyzeLedgerValue
+                  filter={expenseAnalyzeDrilldownFilter(
+                    data,
+                    projection,
+                    info.row.original.filter,
+                  )}
+                  label={`Open ${projection}-period Ledger rows for ${info.row.original.label}`}
+                  onOpenLedger={onOpenLedger}
+                  className="w-full text-right"
+                >
+                  {display}
+                </AnalyzeLedgerValue>
+                {projection === "current" &&
+                  metric === "net" &&
+                  netNote(info.row.original)}
+              </>
             );
           },
           footer: () =>
@@ -645,7 +670,9 @@ function ExpenseAnalyzeOneDimension({
         >
           {info.getValue()}
           {data.rowDimension === "spendingCategory" && (
+            // The row's label speaks for every number in the row.
             <SuggestedSpendNote
+              basis={comparison === "none" ? "current" : "comparison"}
               amount={info.row.original.current.suggestedNet}
               previous={info.row.original.previous?.suggestedNet}
             />
@@ -770,23 +797,7 @@ function ExpenseAnalyzeCrossTab({
       ),
     [data],
   );
-  const suggestedByColumn = useMemo(
-    () =>
-      new Map(
-        [...columnTotals].map(([key, { current, previous }]) => {
-          const net = (projection === "previous" ? previous : current)
-            ?.suggestedNet;
-          return [
-            key,
-            {
-              suggestedCents:
-                net === undefined ? undefined : Math.round(net * 100),
-            },
-          ];
-        }),
-      ),
-    [columnTotals, projection],
-  );
+  const suggestedBasis = expenseAnalyzeSuggestedBasis(metric, projection);
   const exactGridFilter = expenseAnalyzeGridTotalFilter(data, filters);
   const heatMax = useMemo(() => {
     const values = data.cells
@@ -878,6 +889,7 @@ function ExpenseAnalyzeCrossTab({
             {row.data.label}
             {data.rowDimension === "spendingCategory" && (
               <SuggestedSpendNote
+                basis={suggestedBasis}
                 amount={rowTotals.get(row.id)?.current.suggestedNet}
                 previous={rowTotals.get(row.id)?.previous?.suggestedNet}
               />
@@ -965,22 +977,31 @@ function ExpenseAnalyzeCrossTab({
               );
               if (!total || !column) return "—";
               return (
-                <AnalyzeLedgerValue
-                  filter={
-                    exactGridFilter
-                      ? expenseAnalyzeDrilldownFilter(
-                          data,
-                          projection,
-                          column.filter,
-                        )
-                      : null
-                  }
-                  label={`Open ${projection}-period Ledger rows for ${column.label}`}
-                  onOpenLedger={onOpenLedger}
-                  className="w-full text-right"
-                >
-                  {display(total.current, total.previous)}
-                </AnalyzeLedgerValue>
+                <>
+                  <AnalyzeLedgerValue
+                    filter={
+                      exactGridFilter
+                        ? expenseAnalyzeDrilldownFilter(
+                            data,
+                            projection,
+                            column.filter,
+                          )
+                        : null
+                    }
+                    label={`Open ${projection}-period Ledger rows for ${column.label}`}
+                    onOpenLedger={onOpenLedger}
+                    className="w-full text-right"
+                  >
+                    {display(total.current, total.previous)}
+                  </AnalyzeLedgerValue>
+                  {data.columnDimension === "spendingCategory" && (
+                    <SuggestedSpendNote
+                      basis={suggestedBasis}
+                      amount={total.current.suggestedNet}
+                      previous={total.previous?.suggestedNet}
+                    />
+                  )}
+                </>
               );
             },
             pinnedCell: () => (
@@ -1002,9 +1023,6 @@ function ExpenseAnalyzeCrossTab({
               </AnalyzeLedgerValue>
             ),
           },
-          ...(data.columnDimension === "spendingCategory"
-            ? suggestedFooterRows(suggestedByColumn)
-            : []),
         ]}
       />
       <ReconciliationNote

@@ -1088,6 +1088,53 @@ describe("AI suggestion as the last Expense category source", () => {
     await servesStored();
     await check();
 
+    // Next month's comparison says its earlier period rests on a guess.
+    const nextMonth = { dateFrom: "2026-10-01", dateTo: "2026-10-30" };
+    const compared = await expenseAnalyzeWorkflow(ctx.db, {
+      filters: { search: "synthetic suggestion", ...nextMonth },
+      rowDimension: "spendingCategory",
+      spendingCategoryRollup: "root",
+      comparison: "previousPeriod",
+    });
+    if (compared.status !== "ready") throw new Error(compared.status);
+    expect(compared.cells).toEqual([
+      expect.objectContaining({
+        current: expect.not.objectContaining({
+          suggestedNet: expect.anything(),
+        }),
+        previous: expect.objectContaining({ net: 110, suggestedNet: 66 }),
+      }),
+    ]);
+    const { series } = await executePlotQuery(
+      { db: ctx.db, actorContext: ctx.actor } as AuthenticatedOperationContext,
+      {
+        ...nextMonth,
+        granularity: "month",
+        compare: "previous_period",
+        series: [
+          { metric: "expense.spending_net", groupBy: "spendingCategory" },
+        ],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(
+      series.map(({ role, total, compareTotal, meta }) => ({
+        role,
+        total,
+        compareTotal,
+        flagged: meta?.compareSuggested,
+        suggestedCents: meta?.suggestedCents,
+      })),
+    ).toEqual(
+      ["other", "rollup"].map((role) => ({
+        role,
+        total: 0,
+        compareTotal: 11000,
+        flagged: true,
+        suggestedCents: undefined,
+      })),
+    );
+
     // The tax line's own explanation marks the share it takes from the guess.
     const explained = await explainField(context(), {
       entityKind: "expense",

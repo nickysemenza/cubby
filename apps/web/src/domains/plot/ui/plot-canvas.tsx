@@ -69,7 +69,9 @@ import {
 import {
   PlotLegend,
   PlotPivotTable,
+  SeriesCompareNote,
   buildPlotSummaryRows,
+  seriesCompareSuggestedText,
   seriesDisplayLabel,
 } from "./plot-legend";
 import {
@@ -673,7 +675,12 @@ function PlotReadout({
         value={named + formatPlotValue(source.total, source.unit)}
         delta={
           delta
-            ? `${delta.pctText ?? delta.text} vs ${compareNoun(data)}`
+            ? [
+                `${delta.pctText ?? delta.text} vs ${compareNoun(data)}`,
+                source.series && seriesCompareSuggestedText(source.series),
+              ]
+                .filter(Boolean)
+                .join(" · ")
             : undefined
         }
         deltaTone={deltaTone(delta?.direction, polarity)}
@@ -2454,6 +2461,7 @@ function LaneFigure({
           <span className="font-mono text-xs text-muted-foreground tabular-nums">
             {delta.text}
             {delta.pctText ? ` (${delta.pctText})` : ""}
+            <SeriesCompareNote series={[s]} />
           </span>
         ) : null}
       </Row>

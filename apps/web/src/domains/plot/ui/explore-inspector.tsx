@@ -51,7 +51,7 @@ import {
   rollupForPlotted,
   splitRollupSeries,
 } from "./plot-layout";
-import { seriesDisplayLabel } from "./plot-legend";
+import { SeriesCompareNote, seriesDisplayLabel } from "./plot-legend";
 import { readSeriesBucketMeta } from "./plot-readout";
 
 export interface CrossPanelHighlightMatch {
@@ -727,6 +727,7 @@ export function ExploreInspector({
                     {highlightDelta.pctText
                       ? ` (${highlightDelta.pctText})`
                       : ""}
+                    <SeriesCompareNote series={[highlight.series]} />
                   </span>
                 ) : null}
               </div>
@@ -1004,6 +1005,7 @@ function SummaryGrid({
               {delta?.pctText ? (
                 <div className="font-mono text-2xs text-muted-foreground tabular-nums">
                   {delta.pctText}
+                  <SeriesCompareNote series={[s]} />
                 </div>
               ) : null}
             </div>
@@ -1087,6 +1089,7 @@ function RowsLedger({
                 </span>
                 <span className="text-right font-mono text-muted-foreground tabular-nums">
                   {delta ? (delta.pctText ?? delta.text) : "—"}
+                  {delta && <SeriesCompareNote series={[s]} />}
                 </span>
                 <span className="text-right font-mono text-muted-foreground tabular-nums">
                   {samples !== null && samples !== undefined

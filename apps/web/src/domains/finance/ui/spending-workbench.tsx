@@ -50,6 +50,7 @@ import {
 import {
   PlotSeriesRoleBadge,
   seriesDisplayLabel,
+  SeriesCompareNote,
   seriesSuggestedText,
 } from "~/domains/plot/ui/plot-legend";
 import {
@@ -2594,6 +2595,9 @@ function CategoryMovers({
           if (s?.drill) onSelect(s);
         }}
       />
+      <SeriesCompareNote
+        series={series.filter(({ role }) => role !== "other")}
+      />
     </Panel>
   );
 }
@@ -2786,6 +2790,7 @@ function SpendingCategoryTable({
                         <span className={deltaClass(delta.direction)}>
                           {delta.text}
                           {delta.pctText ? ` (${delta.pctText})` : ""}
+                          <SeriesCompareNote series={[s]} />
                         </span>
                       ) : (
                         "—"
@@ -2877,6 +2882,7 @@ function SpendingCategoryTable({
                       <span className={deltaClass(totalDelta.direction)}>
                         {totalDelta.text}
                         {totalDelta.pctText ? ` (${totalDelta.pctText})` : ""}
+                        <SeriesCompareNote series={series} />
                       </span>
                     ) : (
                       "—"

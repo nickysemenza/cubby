@@ -21,24 +21,45 @@ export function suggestedSpendText(dollars: number | null | undefined) {
     : `includes ${formatCurrency(dollars)} suggested by AI`;
 }
 
+/**
+ * What a displayed number is: the current-period amount the suggested part was
+ * measured for, another number of one period, or both periods compared.
+ */
+export type SuggestedBasis =
+  | "currentAmount"
+  | "current"
+  | "previous"
+  | "comparison";
+
+interface SuggestedParts {
+  /** The current period's suggested dollars. */
+  amount: number | null | undefined;
+  /** The comparison period's, or whether it has any. */
+  previous?: number | boolean | null;
+}
+
+/**
+ * The note a displayed number carries. Only the amount the suggested part
+ * belongs to can name it; anything else just says suggestions are in there.
+ */
+export function suggestedNoteText(
+  basis: SuggestedBasis,
+  { amount, previous }: SuggestedParts,
+) {
+  if (basis === "currentAmount") return suggestedSpendText(amount);
+  const inCurrent = basis !== "previous" && amount != null;
+  const inPrevious =
+    basis !== "current" && previous != null && previous !== false;
+  return inCurrent || inPrevious ? "includes AI suggestions" : null;
+}
+
 export function SuggestedSpendNote({
+  basis = "currentAmount",
   amount,
   previous,
   className,
-}: {
-  amount: number | null | undefined;
-  /** The comparison period's amount, when one is shown. */
-  previous?: number | null;
-  className?: string;
-}) {
-  const text = [
-    suggestedSpendText(amount),
-    previous == null
-      ? null
-      : `previous period ${suggestedSpendText(previous) ?? ""}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+}: SuggestedParts & { basis?: SuggestedBasis; className?: string }) {
+  const text = suggestedNoteText(basis, { amount, previous });
   return text ? (
     <span
       className={cn(

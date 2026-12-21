@@ -260,6 +260,71 @@ describe("expense pivot engine", () => {
     expect(credits.get(ROLLUP_BUCKET)).toBe(500);
   });
 
+  it("flags a comparison total that includes suggestions the current one lacks", () => {
+    const line = (
+      id: string,
+      month: string,
+      cat: string,
+      suggested = false,
+    ) => ({
+      ...share(id, month, 1000, [cat, cat], ["VND-1", "V1"], ["PRJ-1", "P1"]),
+      suggested,
+    });
+    const flags = (
+      dimensions: ExpensePlotDimension[],
+      prior: SyntheticShare[],
+    ) =>
+      materializeExpensePivotSeries({
+        plan: planExpensePivotTree({
+          dimensions,
+          metric: "expense.spending_net",
+          topN: 1,
+          spine,
+          compareSpine: priorSpine,
+          currentRows: aggregateSyntheticShares(
+            [
+              line("E1", "2025-01", "CAT-1"),
+              line("E2", "2025-01", "CAT-1"),
+              line("E3", "2025-01", "CAT-2"),
+            ],
+            dimensions,
+          ),
+          previousRows: aggregateSyntheticShares(prior, dimensions),
+        }),
+        ctx: makeCtx({
+          metric: "expense.spending_net",
+          dimensions,
+          topN: 1,
+          spine,
+          compareSpine: priorSpine,
+        }),
+        otherCounts: new Map(),
+      }).flatMap(({ breakdownKey, meta }) => {
+        expect(meta?.suggestedCents).toBeUndefined();
+        return meta?.compareSuggested ? [breakdownKey] : [];
+      });
+
+    const kept = [
+      line("P1", "2024-11", "CAT-1", true),
+      line("P2", "2024-11", "CAT-2"),
+    ];
+    expect(flags(["spendingCategory"], kept)).toEqual(["CAT-1", ROLLUP_BUCKET]);
+    // The subtotal, its leaf and the grand total.
+    expect(flags(["spendingCategory", "vendor"], kept)).toEqual([
+      "spendingCategory=CAT-1",
+      "spendingCategory=CAT-1|vendor=VND-1",
+      ROLLUP_BUCKET,
+    ]);
+    // A folded category, and one the current period does not have at all.
+    for (const cat of ["CAT-2", "CAT-9"])
+      expect(
+        flags(["spendingCategory"], [line("P1", "2024-11", cat, true)]),
+      ).toEqual([OTHER_BUCKET, ROLLUP_BUCKET]);
+    expect(
+      flags(["spendingCategory"], [line("P1", "2024-11", "CAT-1")]),
+    ).toEqual([]);
+  });
+
   it("computes 3-dimension + time pivots with exact prefix rollups, non-summed distinct counts, and permutation invariance", () => {
     // E1 ($100) is split across two projects under the same category & vendor.
     // E2 ($40) is in the same category & vendor, one project, next month.

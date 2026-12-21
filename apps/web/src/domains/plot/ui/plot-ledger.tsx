@@ -77,6 +77,7 @@ import {
 import {
   PlotSeriesRoleBadge,
   seriesDisplayLabel,
+  SeriesCompareNote,
   seriesSuggestedText,
 } from "./plot-legend";
 
@@ -1034,6 +1035,9 @@ function StandardLedgerTable({
                         )}
                       >
                         {delta.pctText ?? delta.text}
+                        {node.series && (
+                          <SeriesCompareNote series={[node.series]} />
+                        )}
                       </span>
                     ) : (
                       <span className="text-muted-foreground/60">—</span>
@@ -1120,6 +1124,7 @@ function StandardLedgerTable({
                   {hasCompare ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {delta ? (delta.pctText ?? delta.text) : "—"}
+                      {delta && <SeriesCompareNote series={[totalSeries]} />}
                     </TableCell>
                   ) : null}
                 </TableRow>
@@ -1522,6 +1527,9 @@ function FlippedLedgerTable({
                         )}
                       >
                         {delta.pctText ?? delta.text}
+                        {node.series && (
+                          <SeriesCompareNote series={[node.series]} />
+                        )}
                       </span>
                     ) : (
                       <span className="text-muted-foreground/60">—</span>
@@ -1532,6 +1540,9 @@ function FlippedLedgerTable({
               {grandTotal ? (
                 <TableCell className="border-l border-hairline text-right font-mono text-xs tabular-nums">
                   {grandDelta ? (grandDelta.pctText ?? grandDelta.text) : "—"}
+                  {grandDelta && grandTotal && (
+                    <SeriesCompareNote series={[grandTotal]} />
+                  )}
                 </TableCell>
               ) : null}
             </TableRow>

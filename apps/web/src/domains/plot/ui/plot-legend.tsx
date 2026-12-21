@@ -1,7 +1,10 @@
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ReactNode } from "react";
 
-import { suggestedSpendText } from "~/domains/expense/ui/suggested-spend";
+import {
+  suggestedNoteText,
+  SuggestedSpendNote,
+} from "~/domains/expense/ui/suggested-spend";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -55,10 +58,39 @@ export function seriesDisplayLabel(
 
 /** The part of a category series' window total that rests on AI suggestions. */
 export function seriesSuggestedText(
-  s: Pick<PlotSeriesOut, "meta">,
+  s: Pick<PlotSeriesOut, "meta" | "unit">,
 ): string | null {
   const cents = s.meta?.suggestedCents;
-  return suggestedSpendText(cents === undefined ? null : cents / 100);
+  return suggestedNoteText(
+    s.unit === "currency_cents" ? "currentAmount" : "current",
+    { amount: cents === undefined ? null : cents / 100 },
+  );
+}
+
+/** For a category's change: either period may rest on AI suggestions. */
+export function seriesCompareSuggestedText({
+  meta,
+}: Pick<PlotSeriesOut, "meta">): string | null {
+  return suggestedNoteText("comparison", {
+    amount: meta?.suggestedCents,
+    previous: meta?.compareSuggested,
+  });
+}
+
+/** `seriesCompareSuggestedText` under a change across one or more series. */
+export function SeriesCompareNote({
+  series,
+}: {
+  series: readonly Pick<PlotSeriesOut, "meta">[];
+}) {
+  const noted = series.find(seriesCompareSuggestedText);
+  return noted ? (
+    <SuggestedSpendNote
+      basis="comparison"
+      amount={noted.meta?.suggestedCents}
+      previous={noted.meta?.compareSuggested}
+    />
+  ) : null;
 }
 
 /** Second line under a summary row: sample count in the series' own noun. */
