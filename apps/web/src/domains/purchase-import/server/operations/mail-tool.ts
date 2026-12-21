@@ -30,7 +30,6 @@ import {
   mailState,
   mailboxClassification,
   mailboxClassificationStage,
-  type MailAttachmentOriginal,
   type MailEvent,
   type MailMessageRef,
   type MailReadInput,
@@ -942,20 +941,21 @@ export async function readMail(
       "MAIL_REQUEST_REFUSED",
       "That attachment does not belong to this Email.",
     );
-  const loadedOriginal = requested
+  const original = requested
     ? await loadMailAttachmentOriginal(db, {
         orderMailId: mail.id,
         attachmentRef: requested.id,
+      }).then(async ({ bytes, ...descriptor }) => {
+        const pdfMarkdown =
+          descriptor.mimeType === "application/pdf"
+            ? await convertPdfToMarkdown(bytes, descriptor.filename)
+            : null;
+        return {
+          ...descriptor,
+          dataBase64: Buffer.from(bytes).toString("base64"),
+          ...(pdfMarkdown ? { markdownText: pdfMarkdown.markdown } : {}),
+        };
       })
-    : undefined;
-  const pdfMarkdown = loadedOriginal
-    ? await convertMailAttachmentPdfToMarkdown(loadedOriginal)
-    : null;
-  const original = loadedOriginal
-    ? {
-        ...loadedOriginal,
-        ...(pdfMarkdown ? { markdownText: pdfMarkdown.markdown } : {}),
-      }
     : undefined;
   const canReuseCompactContent =
     reusedPreloadedContent &&
@@ -982,20 +982,6 @@ export async function readMail(
   return fitMailRead(read, admitted);
 }
 
-function convertMailAttachmentPdfToMarkdown(
-  original: Pick<
-    MailAttachmentOriginal,
-    "mimeType" | "dataBase64" | "filename"
-  >,
-) {
-  return original.mimeType === "application/pdf"
-    ? convertPdfToMarkdown(
-        Buffer.from(original.dataBase64, "base64"),
-        original.filename,
-      )
-    : Promise.resolve(null);
-}
-
 /** Load a retained PDF attachment by verified checksum and convert it to markdown. */
 export async function loadMailAttachmentPdfMarkdown(
   db: Database,
@@ -1010,7 +996,7 @@ export async function loadMailAttachmentPdfMarkdown(
     ...input,
     expectedMimeType: "application/pdf",
   });
-  return convertMailAttachmentPdfToMarkdown(original);
+  return convertPdfToMarkdown(original.bytes, original.filename);
 }
 
 /** Retained evidence files become Purchase documents; printable labels stay with the Email. */

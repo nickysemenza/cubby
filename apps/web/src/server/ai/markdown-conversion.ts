@@ -85,8 +85,9 @@ export async function convertPdfToMarkdown(
         });
         return null;
       }
-      const trimmed = result.data.trim();
-      if (!trimmed) return null;
+      // PostgreSQL rejects NUL. Keep unreadable characters between digits.
+      const trimmed = result.data.trim().replaceAll("\0", "\uFFFD");
+      if (!/[^\s\uFFFD]/u.test(trimmed)) return null;
       if (trimmed.length <= MAX_MARKDOWN_CHARS)
         return { markdown: trimmed, tokens: result.tokens };
       if (purpose === "extraction") return null;
