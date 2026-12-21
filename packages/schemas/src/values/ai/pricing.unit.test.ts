@@ -127,19 +127,19 @@ describe("projectAiModelPricing", () => {
   it("falls back to verified Workers AI rates for newly added Cloudflare slugs absent from models.dev", () => {
     expect(pricing["@cf/cloudflare/clef-flash"]).toEqual({
       provider: "cloudflare",
-      fallback: true,
+      fallback: "provider_list",
       cost: { input: 0.038, output: 0 },
       limit: null,
     });
     expect(pricing["@cf/cloudflare/clairic-flash"]).toEqual({
       provider: "cloudflare",
-      fallback: true,
+      fallback: "provider_list",
       cost: { input: 0.1, output: 0 },
       limit: null,
     });
     expect(pricing["@cf/cloudflare/clairic"]).toEqual({
       provider: "cloudflare",
-      fallback: true,
+      fallback: "provider_list",
       cost: { input: 0.24, output: 0 },
       limit: null,
     });
@@ -164,6 +164,35 @@ describe("projectAiModelPricing", () => {
       }),
     ).toBeCloseTo(0.24, 8);
   });
+
+  it.each(["gemini-decision-1", "gemini-decision-2"])(
+    "records Google's input-only list price for %s without enabling paid admission",
+    (model) => {
+      const missing = projectAiModelPricing({});
+      expect(
+        priceAiUsage(missing, "google-ai-studio", model, {
+          inputTokens: 1500,
+          outputTokens: 0,
+        }),
+      ).toMatchObject({
+        amount: 0.00015,
+        evidence: {
+          pricingSource: "provider_list",
+          pricingSnapshot: { rates: { input: 0.1, output: 0 } },
+        },
+      });
+      expect(
+        quote(missing, {
+          provider: "google-ai-studio",
+          model,
+          questionCount: 1,
+        }),
+      ).toBeNull();
+      expect(
+        priceAiUsage(missing, "openai", model, { inputTokens: 1500 }).amount,
+      ).toBeNull();
+    },
+  );
 
   it("prefers live models.dev pricing over Workers AI fallbacks when present", () => {
     const providers = catalog();

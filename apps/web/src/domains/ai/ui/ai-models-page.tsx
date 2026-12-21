@@ -78,7 +78,7 @@ const roles = {
 const sources = {
   pi_sdk: "Provider SDK",
   "models.dev": "models.dev",
-  workers_ai_fallback: "Workers AI list",
+  provider_list: "Provider list",
 } as const;
 const helper = createCubbyColumnHelper<ModelRow>();
 const columns = createCubbyColumnCollection<ModelRow>((add) => {

@@ -22,7 +22,7 @@ it("shows unused models and distinguishes an unknown rate from an explicit zero"
       cacheReadPerMillion: null,
       cacheWritePerMillion: null,
       tiers: [],
-      pricingSource: "workers_ai_fallback",
+      pricingSource: "provider_list",
       chatTiers: [],
       vision: true,
       neuronsPerMillionInputTokens: null,
