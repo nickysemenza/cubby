@@ -2,6 +2,8 @@
  * outages and revoked authentication must remain recoverable failures. */
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
+
 import { normalizeMessage } from "../../repo/gmail/normalize";
 import { GmailApiError, type GmailProvider } from "../../repo/gmail/types";
 import { INLINE_EMAIL_PNG_BASE64 } from "./email-html.fixtures";
@@ -491,6 +493,38 @@ describe("transient original attachment relevance", () => {
     expect(convertedParts).not.toContainEqual(
       expect.objectContaining({ type: "document" }),
     );
+
+    const oversized = vi.fn<MailRelevance>(async () => ({
+      classification: "related",
+    }));
+    await interpretMailRelevance(
+      gmail(500),
+      pdfNormalized,
+      oversized,
+      true,
+      undefined,
+      {
+        convertPdf: (bytes, filename) =>
+          convertPdfToMarkdown(bytes, filename, {
+            toMarkdown: async () => ({
+              id: "synthetic",
+              name: filename,
+              mimeType: "application/pdf",
+              format: "markdown",
+              data: "x".repeat(30_000) + "Final invoice total",
+              tokens: 8000,
+            }),
+          }),
+      },
+    );
+    expect(oversized.mock.calls[0]?.[0]?.messages[0]?.content).toContainEqual({
+      type: "document",
+      source: {
+        type: "inline",
+        value: pdfBytes.toString("base64"),
+        mimeType: "application/pdf",
+      },
+    });
 
     const interpretFallback = vi.fn<MailRelevance>(async () => ({
       classification: "related",

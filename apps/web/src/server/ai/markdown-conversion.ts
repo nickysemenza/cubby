@@ -49,13 +49,14 @@ const productionPdfMarkdownPort = (): PdfMarkdownPort | null => {
 
 /**
  * Convert a PDF attachment to structured Markdown via Workers AI `env.AI.toMarkdown()`.
- * Returns `null` when Workers AI is unavailable or conversion fails so callers fall
- * back cleanly to passing the raw PDF document to the model.
+ * Extraction falls back to the original PDF when conversion fails or exceeds
+ * the input limit. Only document previews may use an excerpt.
  */
 export async function convertPdfToMarkdown(
   bytes: Uint8Array | Blob,
   filename: string,
   port?: PdfMarkdownPort | null,
+  purpose: "extraction" | "preview" = "extraction",
 ): Promise<PdfMarkdownResult | null> {
   const size = bytes instanceof Blob ? bytes.size : bytes.byteLength;
   if (size === 0) return null;
@@ -86,11 +87,17 @@ export async function convertPdfToMarkdown(
       }
       const trimmed = result.data.trim();
       if (!trimmed) return null;
-      const markdown =
-        trimmed.length > MAX_MARKDOWN_CHARS
-          ? trimmed.slice(0, MAX_MARKDOWN_CHARS).trimEnd()
-          : trimmed;
-      return { markdown, tokens: result.tokens };
+      if (trimmed.length <= MAX_MARKDOWN_CHARS)
+        return { markdown: trimmed, tokens: result.tokens };
+      if (purpose === "extraction") return null;
+
+      const suffix = "\n… [Preview truncated]";
+      const end = MAX_MARKDOWN_CHARS - suffix.length;
+      const excerpt = trimmed
+        .slice(0, end)
+        .replace(/[\uD800-\uDBFF]$/u, "")
+        .trimEnd();
+      return { markdown: excerpt + suffix, tokens: result.tokens };
     } catch (error) {
       log.warn("Workers AI toMarkdown failed; falling back to raw PDF", {
         filename,
