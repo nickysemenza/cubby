@@ -3,7 +3,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { and, sql } from "drizzle-orm";
+import { and, sql, type SQL } from "drizzle-orm";
 import type { PgTable, SelectedFields, AnyPgColumn } from "drizzle-orm/pg-core";
 
 import { hasText } from "~/lib/text-whitespace";
@@ -11,6 +11,8 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 
 type CheckState = Exclude<EntityQualityCheckState, "waived">;
@@ -85,6 +87,19 @@ const records =
         and(notDeleted(table), sql`${table.id} = ANY(${uuidArrayParam(ids)})`),
       );
   };
+
+/** True when an unresolved NeedsYouQuestion references this record as primary or secondary. */
+export const hasOpenNeedsYouQuestionSql = (
+  entity: ScoredEntity,
+  idExpr: SQL,
+) => sql<boolean>`EXISTS (
+  SELECT 1 FROM "NeedsYouQuestion" dq_nyq
+  WHERE dq_nyq."status" = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)}
+    AND (
+      (dq_nyq."primaryEntity" = ${entity} AND dq_nyq."primaryEntityId" = ${idExpr})
+      OR (dq_nyq."secondaryEntity" = ${entity} AND dq_nyq."secondaryEntityId" = ${idExpr})
+    )
+)`;
 
 /** Shared check construction API for entity ports. */
 export const qualityCheck = {

@@ -998,14 +998,18 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       const q = await readExp(wholeOrder.entityId, mode);
       expect(q?.gaps.map((g) => g.check)).toContain("expense_itemization");
       expect(q?.score).toBeLessThan(60);
-      expect(q?.score).toBe(33); // 2 essential passed (6 wt), 1 essential gap (3 wt) -> round(50*6/9) = 33
+      expect(q?.score).toBe(36); // 2 essential (6 wt) + 1 core purchase link (2 wt) passed, 1 essential gap (3 wt) -> round(50*8/11) = 36
     }
-    // Tax, future, and standalone lines do NOT have expense_itemization gap.
-    for (const other of [taxLine, standalone]) {
-      const q = await readExp(other.entityId, "stored");
-      expect(q?.gaps.map((g) => g.check)).not.toContain("expense_itemization");
-      expect(q?.score).toBe(100);
-    }
+    // Tax and standalone lines do NOT have expense_itemization gap.
+    const taxQ = await readExp(taxLine.entityId, "stored");
+    expect(taxQ?.gaps.map((g) => g.check)).not.toContain("expense_itemization");
+    expect(taxQ?.score).toBe(100);
+    const standaloneQ = await readExp(standalone.entityId, "stored");
+    expect(standaloneQ?.gaps.map((g) => g.check)).not.toContain(
+      "expense_itemization",
+    );
+    expect(standaloneQ?.gaps.map((g) => g.check)).toContain("expense_purchase");
+    expect(standaloneQ?.score).toBe(75);
     const futureQ = await readExp(futureLine.entityId, "stored");
     expect(futureQ?.gaps.map((g) => g.check)).not.toContain(
       "expense_itemization",
@@ -1040,7 +1044,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       expect(expWaived?.gaps.map((g) => g.check)).toContain(
         "expense_itemization",
       );
-      expect(expWaived?.score).toBe(33);
+      expect(expWaived?.score).toBe(36);
     }
 
     // 2. Attaching a receipt on a not_expected order opens expense_itemization after drain.

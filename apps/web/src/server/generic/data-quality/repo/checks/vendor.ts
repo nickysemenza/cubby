@@ -35,6 +35,10 @@ const notExpectedOrderEvidence = sqlEnumConstant(
   vendorOrderEvidence,
   vendorOrderEvidence.enum.not_expected,
 );
+const onlineAccountOrderEvidence = sqlEnumConstant(
+  vendorOrderEvidence,
+  vendorOrderEvidence.enum.online_account,
+);
 const requiredItemization = sqlEnumConstant(
   itemizationExpectation,
   itemizationExpectation.enum.required,
@@ -46,7 +50,7 @@ const availableOrderEvidence = sqlEnumList(vendorOrderEvidence, [
 
 const individualKind = sqlEnumConstant(vendorKind, vendorKind.enum.individual);
 
-const VENDOR_QUALITY_RULES_VERSION = 3;
+const VENDOR_QUALITY_RULES_VERSION = 4;
 
 const livePurchases = (t: typeof vendor, visible?: PurchaseVisibility) => sql`
   SELECT 1 FROM "Purchase" dq_vendor_purchase
@@ -97,6 +101,10 @@ const liveChecks = (t: typeof vendor, visible?: PurchaseVisibility) => ({
     Exclude<EntityQualityCheckState, "waived">
   >`CASE WHEN (${catalogResearchApplies(t, visible)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasTextSql(sql`${t.website}`)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  vendor_capture_routing: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN ${t.systemKey} IS NOT NULL OR ${t.kind} = ${individualKind} OR ${t.orderEvidence} IS DISTINCT FROM ${onlineAccountOrderEvidence} OR NOT EXISTS (${livePurchases(t, visible)}) THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN cardinality(${t.browserDomains}) > 0 OR cardinality(${t.orderEmailSenders}) > 0 THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
 export const vendorChecks = defineStoredEntityChecks({
@@ -114,6 +122,7 @@ export const vendorChecks = defineStoredEntityChecks({
     vendor_order_evidence_conflict: (r) => r.vendor_order_evidence_conflict,
     vendor_logo: (r) => r.vendor_logo,
     vendor_website: (r) => r.vendor_website,
+    vendor_capture_routing: (r) => r.vendor_capture_routing,
   },
 });
 

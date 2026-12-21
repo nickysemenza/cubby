@@ -1561,6 +1561,18 @@ const { definition, readSchemas } = defineEntityModel(
               },
             ],
           },
+          {
+            table: "NeedsYouQuestion",
+            match: { primaryEntityId: "id" },
+            columns: ["status", "primaryEntity", "primaryEntityId"],
+            where: { primaryEntity: "financialTransaction" },
+          },
+          {
+            table: "NeedsYouQuestion",
+            match: { secondaryEntityId: "id" },
+            columns: ["status", "secondaryEntity", "secondaryEntityId"],
+            where: { secondaryEntity: "financialTransaction" },
+          },
         ],
 
         exceptions: true,
@@ -1574,6 +1586,28 @@ const { definition, readSchemas } = defineEntityModel(
             exceptions: "forbidden",
             label: "Allocation integrity",
             message: "Allocated totals or signs conflict with this settlement.",
+          },
+          {
+            id: "financial_transaction_date",
+            satisfiedLabel: "Date recorded",
+            placement: { field: "postedDate" },
+            facet: "identity",
+            kind: "defect",
+            exceptions: "forbidden",
+            label: "Date",
+            message:
+              "Neither a posted date nor a transaction date is recorded.",
+          },
+          {
+            id: "financial_transaction_needs_you",
+            satisfiedLabel: "No open questions",
+            placement: { field: "allocations" },
+            facet: "integrity",
+            kind: "defect",
+            exceptions: "forbidden",
+            label: "Open question",
+            message:
+              "An open question for a household member needs a decision on this transaction.",
           },
           {
             id: "financial_transaction_classification",

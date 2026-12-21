@@ -2090,6 +2090,16 @@ const { definition, readSchemas } = defineEntityModel({
           label: "Website",
           message: "No website is recorded for this vendor.",
         },
+        {
+          id: "vendor_capture_routing",
+          satisfiedLabel: "Capture routing configured",
+          placement: { field: "browserDomains" },
+          facet: "identity",
+          tier: "polish",
+          label: "Capture routing",
+          message:
+            "Online vendor has no browser domains or verified order email senders configured.",
+        },
       ],
       // A vendor with no findable logo or website records why, so sweeps
       // stop re-researching the same dead end.

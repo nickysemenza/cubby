@@ -1917,6 +1917,15 @@ Rules:
           message: "No start date is recorded for a project that has begun.",
         },
         {
+          id: "project_end_date",
+          satisfiedLabel: "End date recorded",
+          placement: { field: "dates" },
+          facet: "paperwork",
+          tier: "polish",
+          label: "End date",
+          message: "No end date is recorded for a completed project.",
+        },
+        {
           id: "project_date_order",
           satisfiedLabel: "Dates in order",
           placement: { field: "dates" },

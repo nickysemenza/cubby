@@ -8,11 +8,12 @@ const loadFinancialAccountQualityRecords = qualityCheck.records(
   {
     identity: financialAccount.identity,
     ledgerPartyId: financialAccount.ledgerPartyId,
+    providerVendorId: financialAccount.providerVendorId,
   },
 );
 
 /** Bump when the rules or their declared scoring metadata change. */
-const FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION = 3;
+const FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION = 4;
 type FinancialAccountQualityRecord = Awaited<
   ReturnType<typeof loadFinancialAccountQualityRecords>
 >[number];
@@ -25,5 +26,9 @@ export const financialAccountChecks = defineStoredEntityChecks({
   load: loadFinancialAccountQualityRecords,
   checks: {
     financial_account_ledger_party: observed((r) => r.ledgerPartyId !== null),
+    financial_account_provider: qualityCheck.when(
+      (r: FinancialAccountQualityRecord) => r.identity.kind !== "cash",
+      observed((r) => r.providerVendorId !== null),
+    ),
   },
 });

@@ -1,0 +1,75 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c0c95afc-a7a0-4b59-8abb-1fd9fccd0185",
+  "prevIds": [
+    "8f8d785f-7cd8-4f7f-86f1-d5ea149fd7f8"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "QualitySnapshotCohort"
+      ],
+      "writes": [
+        "s|tbl|public.QualitySnapshotCohort",
+        "n|tbl|public.QualitySnapshotCohort",
+        "e|tbl|public.QualitySnapshotCohort",
+        "n|rel|public.QualitySnapshotCohort",
+        "n|type|public.QualitySnapshotCohort"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"QualitySnapshotCohort\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"cohortDate\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"entityType\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"checkKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"satisfiedCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"openCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"exceptedCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"unassessedCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"ruleVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"QualitySnapshotCohort\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"QualitySnapshotCohort\",\"QualitySnapshotCohort_pkey\"]"
+    }
+  ]
+}

@@ -3,7 +3,6 @@ export {
   observabilitySnapshot,
   parcelSyncReceipt,
   shopSyncWindowReceipt,
-  qualitySnapshotCohort,
 } from "./observability-schema";
 export { derivedDirtyTarget, derivedDrain } from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";

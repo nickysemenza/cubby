@@ -12,7 +12,7 @@ const loadTaskQualityRecords = qualityCheck.records("task", task, {
 });
 
 /** Bump when the rules or their declared scoring metadata change. */
-const TASK_QUALITY_RULES_VERSION = 3;
+const TASK_QUALITY_RULES_VERSION = 4;
 type TaskQualityRecord = Awaited<
   ReturnType<typeof loadTaskQualityRecords>
 >[number];
@@ -32,6 +32,9 @@ export const taskChecks = defineStoredEntityChecks({
     task_completed_on: qualityCheck.when(
       (r: TaskQualityRecord) => r.status === "done",
       observed((r) => r.completedOn !== null),
+    ),
+    task_lifecycle: observed(
+      (r) => !(r.status !== "done" && r.completedOn !== null),
     ),
   },
 });

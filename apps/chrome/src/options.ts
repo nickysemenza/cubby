@@ -109,6 +109,8 @@ const purchaseCheckLabels: Record<DataCheckOf<"purchase">, string> = {
   purchase_spending_category_origin: "Review category source",
   purchase_itemization_expectation: "Check whether items are expected",
   purchase_itemization: "Missing item details",
+  purchase_primary_evidence: "Missing order or receipt evidence",
+  purchase_needs_you: "Needs review",
   unpriced_expense: "Missing line price",
   paperwork_mismatch: "Receipt totals disagree",
   settlement_reference: "No settlement evidence",

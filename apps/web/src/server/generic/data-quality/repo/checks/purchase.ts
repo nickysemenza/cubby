@@ -20,12 +20,15 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  hasOpenNeedsYouQuestionSql,
+  qualityCheck,
+} from "~/server/generic/data-quality/repo/builders";
 import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 12;
+const PURCHASE_QUALITY_RULES_VERSION = 13;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadPurchaseQualityRecords`
@@ -151,6 +154,15 @@ export const purchaseChecks = defineStoredEntityChecks({
         !r.awaitingOrderDetails,
       observed((r) => r.hasItemization),
     ),
+    purchase_primary_evidence: when(
+      (r) =>
+        (r.orderEvidence === "online_account" ||
+          r.orderEvidence === "receipt_only") &&
+        !r.awaitingOrderDetails &&
+        r.lifecycleDisposition !== "cancelled",
+      observed((r) => r.hasPrimaryDocument),
+    ),
+    purchase_needs_you: observed((r) => !r.hasOpenNeedsYou),
     unpriced_expense: observed((r) => r.settleableUnpricedCount === 0),
     paperwork_mismatch: observed(paperworkReconciles),
     settlement_reference: withOrderDetails(
@@ -389,6 +401,10 @@ async function loadPurchaseQualityRecords(
       partyConflict: sql<boolean>`coalesce(quality_settlements."partyConflict", false)`,
       tenderConflict: sql<boolean>`coalesce(quality_settlements."tenderConflict", false)`,
       awaitingOrderDetails: sql<boolean>`quality_waiting_for_details."purchaseId" IS NOT NULL`,
+      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
+        "purchase",
+        sql`${purchase.id}`,
+      ),
     })
     .from(purchase)
     .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))

@@ -32,7 +32,10 @@ import {
   productHasDisplayableImageSql,
   readyCutoutWhere,
 } from "~/server/entity-kernel/repo/image-media-sql";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  hasOpenNeedsYouQuestionSql,
+  qualityCheck,
+} from "~/server/generic/data-quality/repo/builders";
 import {
   defineStoredEntityChecks,
   type PurchaseVisibility,
@@ -402,7 +405,7 @@ export const orderCatalogChecks = () => ({
   product_nutrition: nutritionCheck(product),
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 9;
+const PRODUCT_QUALITY_RULES_VERSION = 10;
 
 /**
  * Every physical SQL column of `"Purchase"` that affects stored Product quality
@@ -489,6 +492,11 @@ export const productChecks = defineStoredEntityChecks({
       (r) => r.hasUnitMapping,
       observed((r) => !r.hasEnergyMapping),
     ),
+    product_food_ingredient: when(
+      (r) => r.isFood && !r.miscCollection && !r.service,
+      observed((r) => r.hasIngredient),
+    ),
+    product_needs_you: observed((r) => !r.hasOpenNeedsYou),
   },
 });
 
@@ -527,6 +535,11 @@ async function loadProductQualityRecords(
       hasAcquiringExpense: sql<boolean>`${hasAcquiringExpense(product)}`,
       hasPurchaseProductLink: sql<boolean>`${hasPurchaseProductLink(product)}`,
       hasIngredient: sql<boolean>`${hasLiveIngredient(product)}`,
+      isFood: sql<boolean>`coalesce(${categoryFeatureInSql(sql`${product.categoryId}`, ["food"])}, false)`,
+      hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(
+        "product",
+        sql`${product.id}`,
+      ),
       hasNutrition: sql<boolean>`${hasNutrition(product)}`,
       hasUnitMapping: sql<boolean>`${hasUnitMapping(product)}`,
       branded: sql<boolean>`${product.brandId} IS NOT NULL`,
