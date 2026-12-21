@@ -20,6 +20,7 @@ const modelProducer = sqlEnumConstant(
   answerProducer.enum.model,
 );
 const vetoChannel = sqlEnumConstant(decisionChannel, decisionChannel.enum.veto);
+const picked = sqlEnumConstant(suggestionAnswer, suggestionAnswer.enum.pick);
 const guessed = sqlEnumConstant(suggestionAnswer, suggestionAnswer.enum.guess);
 const vetoed = sqlEnumConstant(decisionKind, decisionKind.enum.veto);
 
@@ -27,13 +28,18 @@ const vetoed = sqlEnumConstant(decisionKind, decisionKind.enum.veto);
 export const categoryAnswerSql = sql`a.feature = 'field-suggestion'
   AND a.producer = ${modelProducer} AND a.field = 'spendingCategoryId'`;
 
-/** A pick always counts. A guess counts from the baseline probability up; one
- * without a probability stays a prediction to review. */
-const suppliesCategorySql = (output: SQL): SQL => sql`(
-  ${output}->>'outcome' IS DISTINCT FROM ${guessed}
-  OR CASE WHEN pg_input_is_valid(${output}->'proposal'->>'confidence', 'numeric')
-    THEN (${output}->'proposal'->>'confidence')::numeric >= ${sql.raw(String(BASELINE_GUESS_PROBABILITY))}
-    ELSE false END)`;
+/** A pick always counts. A guess counts when its probability is a JSON number
+ * from the baseline up to 1. Any other answer, malformed ones included, stays
+ * out. The CASE keeps the cast away from values that are not numbers. */
+const suppliesCategorySql = (output: SQL): SQL => {
+  const confidence = sql`(${output}->'proposal'->'confidence')`;
+  return sql`CASE ${output}->>'outcome'
+    WHEN ${picked} THEN true
+    WHEN ${guessed} THEN CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
+      THEN ${confidence}::numeric BETWEEN ${sql.raw(String(BASELINE_GUESS_PROBABILITY))} AND 1
+      ELSE false END
+    ELSE false END`;
+};
 
 /** A saved category id, followed through a merge to the surviving category. */
 export const mergedCategorySql = (value: SQL): SQL => sql`(

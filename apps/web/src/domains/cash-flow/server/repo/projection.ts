@@ -23,6 +23,7 @@ import { and, asc, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sumBy } from "es-toolkit";
 
+import { expenseDerivedReadSql } from "~/domains/expense/server/repo/expense-derived-read";
 import { prepareExpenseDerivedRead } from "~/domains/expense/server/repo/lookup";
 import {
   rootSpendingCategoryBucketFilter,
@@ -110,6 +111,8 @@ type BaselineShare = {
   key: string;
   label: string;
   cents: string | null;
+  /** The part of `cents` that rests on AI suggestions; null when none does. */
+  suggestedCents: string | null;
   hasUnpricedExpenses: boolean;
 };
 
@@ -128,6 +131,11 @@ async function loadBaselineShares(
     dateTo: window.to,
     future: false,
   });
+  const shares = expenseDerivedReadSql("shares", {
+    scope: read.scope,
+    expenseIds: read.expenseIds,
+    suggested: true,
+  });
   const shareProject = alias(project, "cashFlowShareProject");
   const { roots, root } = rootSpendingCategoryJoins;
   const monthSql = sql<string>`to_char(${expense.date}, 'YYYY-MM')`;
@@ -139,10 +147,16 @@ async function loadBaselineShares(
       cents: sql<
         string | null
       >`sum(allocation."attributedCents"::bigint)::text`,
+      suggestedCents: sql<
+        string | null
+      >`(sum(allocation."attributedCents"::bigint) filter (where allocation.suggested))::text`,
       hasUnpricedExpenses: sql<boolean>`bool_or(${expense.cost} IS NULL)`,
     })
     .from(expense)
-    .innerJoin(read.allocations, sql`allocation."expenseId" = ${expense.id}`)
+    .innerJoin(
+      sql`(${shares}) allocation`,
+      sql`allocation."expenseId" = ${expense.id}`,
+    )
     .leftJoin(
       shareProject,
       and(
@@ -198,6 +212,14 @@ async function assertRootCategories(db: Database, codes: readonly string[]) {
     );
 }
 
+/** Absent when no row rests on a suggestion, so a present 0 is a net of some. */
+function suggestedTrailingTotal(rows: readonly { suggestedCents?: number }[]) {
+  const suggested = rows.flatMap((row) => row.suggestedCents ?? []);
+  return suggested.length > 0
+    ? { suggestedTrailingTotal: dollars(sumBy(suggested, (cents) => cents)) }
+    : {};
+}
+
 const COUNTED_STATUSES = new Set<ProjectStatus>([
   "in_progress",
   "not_started",
@@ -238,10 +260,12 @@ export async function cashFlowProjection(
   ]);
 
   // Baseline: per bucket, 12 monthly net figures with empty months as 0.
-  const buckets = new Map<
-    string,
-    { label: string; byMonth: Map<string, number> }
-  >();
+  type BaselineBucket = {
+    label: string;
+    byMonth: Map<string, number>;
+    suggestedCents?: number;
+  };
+  const buckets = new Map<string, BaselineBucket>();
   const narrowed = input.categoryIds
     ? new Set<string>(input.categoryIds)
     : null;
@@ -272,7 +296,7 @@ export async function cashFlowProjection(
     observation.hasUnpricedExpenses ||= share.hasUnpricedExpenses;
     observed.set(share.month, observation);
     if (share.cents === null) continue;
-    const bucket = buckets.get(share.key) ?? {
+    const bucket: BaselineBucket = buckets.get(share.key) ?? {
       label: share.label,
       byMonth: new Map(),
     };
@@ -280,6 +304,9 @@ export async function cashFlowProjection(
       share.month,
       (bucket.byMonth.get(share.month) ?? 0) + Number(share.cents),
     );
+    if (share.suggestedCents !== null)
+      bucket.suggestedCents =
+        (bucket.suggestedCents ?? 0) + Number(share.suggestedCents);
     buckets.set(share.key, bucket);
   }
   const categoryRows = [...buckets.entries()].map(([key, bucket]) => {
@@ -299,6 +326,7 @@ export async function cashFlowProjection(
       activeMonths,
       totalCents,
       monthlyCents,
+      suggestedCents: bucket.suggestedCents,
     };
   });
   categoryRows.sort(
@@ -311,6 +339,7 @@ export async function cashFlowProjection(
     irregular: row.irregular,
     activeMonths: row.activeMonths,
     trailingTotal: dollars(row.totalCents),
+    ...suggestedTrailingTotal([row]),
     monthly: dollars(row.monthlyCents),
     ledgerFilter: {
       ...definedEntries(rootSpendingCategoryBucketFilter(row.key)),
@@ -342,6 +371,7 @@ export async function cashFlowProjection(
             trailingTotal: dollars(
               irregularRows.reduce((sum, row) => sum + row.totalCents, 0),
             ),
+            ...suggestedTrailingTotal(irregularRows),
             monthly: dollars(
               irregularRows.reduce((sum, row) => sum + row.monthlyCents, 0),
             ),

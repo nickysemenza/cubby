@@ -296,11 +296,14 @@ public enum FieldEnvelopePresentation {
                 incomplete = true
                 continue
             }
-            let label =
+            let name =
                 share["\(stem)Name"]?.stringValue ?? naming(reference.entity, id)
                 ?? EntityCatalog[reference.entity].linkedRecordLabel
+            // A suggested share is still open for review, but it does have a category.
+            let suggested = share["suggested"]?.boolValue == true
+            let label = suggested ? "\(name) (AI suggestion)" : name
             if !labels.contains(label) { labels.append(label) }
-            incomplete = incomplete || share["incomplete"]?.boolValue == true
+            incomplete = incomplete || (share["incomplete"]?.boolValue == true && !suggested)
         }
         if incomplete { labels.append(labels.isEmpty ? "Unclassified" : "Partly unclassified") }
         return labels.joined(separator: ", ")

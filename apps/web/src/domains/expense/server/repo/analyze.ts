@@ -104,6 +104,7 @@ type AggregateRow = {
   net: number;
   count: number;
   unpricedCount?: number;
+  suggestedNet?: number | null;
 };
 type BucketRow = AggregateRow & { key: string; label: string };
 type CellRow = AggregateRow & { rowKey: string; columnKey: string | null };
@@ -216,6 +217,16 @@ const zeroAggregate = (): ExpenseAnalyzeAggregate => ({
   unpricedCount: 0,
 });
 
+/** Present only when something is suggested, so an absent one never reads as $0. */
+const suggestedNetOf = (...parts: { suggestedNet?: number | null }[]) => {
+  const amounts = parts.flatMap(({ suggestedNet }) =>
+    suggestedNet == null ? [] : [Number(suggestedNet)],
+  );
+  return amounts.length
+    ? { suggestedNet: amounts.reduce((sum, amount) => sum + amount, 0) }
+    : {};
+};
+
 const aggregate = (row: AggregateRow | undefined): ExpenseAnalyzeAggregate =>
   row
     ? {
@@ -225,6 +236,7 @@ const aggregate = (row: AggregateRow | undefined): ExpenseAnalyzeAggregate =>
         net: Number(row.net),
         count: Number(row.count),
         unpricedCount: Number(row.unpricedCount ?? 0),
+        ...suggestedNetOf(row),
       }
     : zeroAggregate();
 
@@ -238,6 +250,7 @@ const addAggregate = (
   net: left.net + right.net,
   count: left.count + right.count,
   unpricedCount: left.unpricedCount + right.unpricedCount,
+  ...suggestedNetOf(left, right),
 });
 
 const subtractAggregate = (
@@ -299,6 +312,11 @@ const isAllocatedDimension = (dimension: Dimension) =>
   dimension === "costType";
 
 const unpricedCount = sql<number>`count(distinct ${expense.id}) filter (where ${expense.cost} IS NULL)::int`;
+
+/** Null when no share of the group is a suggestion. */
+const suggestedNet = sql<
+  number | null
+>`(sum(allocation."attributedCents"::bigint) filter (where allocation.suggested) / 100.0)::float`;
 
 const allocatedSharesRelation = (
   allocationScope?: ExpenseAllocationProjectScope,
@@ -408,6 +426,7 @@ function groupedDimensionQuery(
             label: spec.label,
             ...expenseShareAggregateFields(),
             unpricedCount,
+            suggestedNet,
           })
           .from(expense)
           .$dynamic(),
@@ -474,6 +493,7 @@ function groupedCellsQuery(
           columnKey: column.key,
           ...expenseShareAggregateFields(),
           unpricedCount,
+          suggestedNet,
         })
         .from(expense)
         .$dynamic(),
@@ -888,7 +908,10 @@ export const loadExpenseAnalysisPeriod = async (
         read,
       ),
     }),
-    { guestBeneficiaryWeightsSql },
+    {
+      guestBeneficiaryWeightsSql,
+      suggested: [rowDimension, columnDimension].includes("spendingCategory"),
+    },
   );
   const rows = projections.rows.map((row) => ({
     ...row,

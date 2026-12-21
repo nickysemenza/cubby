@@ -1,6 +1,7 @@
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ReactNode } from "react";
 
+import { suggestedSpendText } from "~/domains/expense/ui/suggested-spend";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -52,11 +53,25 @@ export function seriesDisplayLabel(
   return s.emoji ? `${s.emoji} ${s.label}` : s.label;
 }
 
+/** The part of a category series' window total that rests on AI suggestions. */
+export function seriesSuggestedText(
+  s: Pick<PlotSeriesOut, "meta">,
+): string | null {
+  const cents = s.meta?.suggestedCents;
+  return suggestedSpendText(cents === undefined ? null : cents / 100);
+}
+
 /** Second line under a summary row: sample count in the series' own noun. */
 function seriesDetail(s: PlotSeriesOut): string | undefined {
-  if (s.count !== null) return formatSeriesSampleCount(s, s.count);
-  if (s.role === "other") return "Everything outside the top series";
-  return undefined;
+  const base =
+    s.count !== null
+      ? formatSeriesSampleCount(s, s.count)
+      : s.role === "other"
+        ? "Everything outside the top series"
+        : null;
+  return (
+    [base, seriesSuggestedText(s)].filter(Boolean).join(" · ") || undefined
+  );
 }
 
 /** ChartCard `Rows` view: one row per drawn series, clickable when inspectable. */
@@ -154,6 +169,7 @@ export function PlotLegend({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         {series.map((s) => {
           const style = styles.get(s.id);
+          const suggested = seriesSuggestedText(s);
           const isIsolated = isolatedSeriesId === s.id;
           const isDimmed = Boolean(isolatedSeriesId && !isIsolated);
           const showRole =
@@ -170,6 +186,7 @@ export function PlotLegend({
               <span className="font-mono text-foreground tabular-nums">
                 {formatPlotValue(s.total, s.unit, true)}
               </span>
+              {suggested ? <span className="text-2xs">{suggested}</span> : null}
             </>
           );
           const interactiveAction = onSelectSeries || canIsolate;

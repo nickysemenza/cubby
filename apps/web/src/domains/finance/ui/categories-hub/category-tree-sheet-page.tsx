@@ -2,6 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
+import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import { CategorySpendingRemainders } from "~/domains/finance/ui/category-spending-remainders";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
@@ -47,6 +48,7 @@ type UnifiedCategoryNodeData =
       products: number;
       expenses: number;
       netCents: number;
+      suggestedCents: number | undefined;
       unpricedCount: number;
       hasGap: boolean;
       hasDivergence: boolean;
@@ -167,6 +169,7 @@ function UnifiedCategoryTreeSheet() {
           products: productCountBySpending.get(spc.id) ?? 0,
           expenses: metrics?.count ?? 0,
           netCents: metrics?.netCents ?? 0,
+          suggestedCents: metrics?.suggestedCents,
           unpricedCount: metrics?.unpricedCount ?? 0,
           hasGap: hasSpendingGap(spc),
           hasDivergence: spcDiverged,
@@ -478,6 +481,10 @@ function UnifiedCategoryTreeSheet() {
         cell: (row) => (
           <span className="font-mono tabular-nums">
             <CurrencyValue value={row.data.netCents / 100} />
+            {row.data.kind === "spending" &&
+              row.data.suggestedCents !== undefined && (
+                <SuggestedSpendNote amount={row.data.suggestedCents / 100} />
+              )}
           </span>
         ),
       },

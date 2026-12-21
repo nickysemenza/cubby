@@ -11,6 +11,7 @@ import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
 
+import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import {
   CashFlowChart,
   type CashFlowSegmentTarget,
@@ -1087,7 +1088,12 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
           header: "Trailing 12 months",
           unit: "$",
           numeric: true,
-          cell: (row) => tableMoney(row.trailingTotal),
+          cell: (row) => (
+            <>
+              {tableMoney(row.trailingTotal)}
+              <SuggestedSpendNote amount={row.suggestedTrailingTotal} />
+            </>
+          ),
         },
         {
           id: "column-3",

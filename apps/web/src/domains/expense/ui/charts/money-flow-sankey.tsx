@@ -22,6 +22,11 @@ import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { FlowIcon } from "~/ui/icons/flow.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
+import {
+  SuggestedCategoriesNote,
+  suggestedSpendText,
+} from "../suggested-spend";
+
 const COLUMN_COLOR = {
   funder: "var(--chart-6)",
   project: "var(--chart-1)",
@@ -215,7 +220,8 @@ export function MoneyFlowSankey({
             return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:${tokens.fontMono};font-weight:500;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
           }
           const id = item.data?.name ?? "";
-          return `<strong>${escapeTooltipHtml(labels.get(id) ?? id)}</strong> — <span style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.value ?? 0)))}</span>`;
+          const suggested = suggestedSpendText(nodeById.get(id)?.suggestedNet);
+          return `<strong>${escapeTooltipHtml(labels.get(id) ?? id)}</strong> — <span style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.value ?? 0)))}</span>${suggested ? `<br>${escapeTooltipHtml(suggested)}` : ""}`;
         },
       },
       series: [
@@ -326,7 +332,17 @@ export function MoneyFlowSankey({
             }))}
           rowsLabel="Money flow paths"
           total={null}
-          footer={excludedFooter}
+          footer={
+            <>
+              <SuggestedCategoriesNote
+                categories={data.nodes.map(({ label, suggestedNet }) => ({
+                  label,
+                  amount: suggestedNet,
+                }))}
+              />
+              {excludedFooter}
+            </>
+          }
         >
           <figure aria-label={view.summary} className="space-y-3">
             <figcaption className="sr-only">{view.summary}.</figcaption>

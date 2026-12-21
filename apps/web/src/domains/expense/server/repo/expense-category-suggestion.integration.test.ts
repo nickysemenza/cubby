@@ -1,3 +1,4 @@
+import { cashFlowProjectionInput } from "@cubby/schemas/cash-flow";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { fieldEnvelope } from "@cubby/schemas/field-envelope";
 import { fieldMatchesReset } from "@cubby/schemas/field-envelope-presentation";
@@ -12,17 +13,25 @@ import {
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { refreshSuggestedCategoryShares } from "tooling/db/db-migrate";
+import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { getCalendarRange } from "~/domains/calendar/server/repo/calendar";
+import { cashFlowProjection } from "~/domains/cash-flow/server/repo/projection";
 import { expenseAnalyzeWorkflow } from "~/domains/expense/server/operations/expense.server";
 import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import {
   createPurchaseEventRecord,
   updatePurchaseEventRecords,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { executePlotQuery } from "~/domains/plot/server/engine";
+import {
+  applySpendingClassificationReview,
+  previewSpendingClassificationReview,
+} from "~/domains/spending-category/server/repo/spending-classification-review";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { readDecisionRedundancy } from "~/server/ai/fields/repo/decision-redundancy";
@@ -39,6 +48,7 @@ import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -48,9 +58,13 @@ import {
   effectiveExpenseSpendingCategorySql,
   expenseSpendingCategoryResolutionSql,
 } from "./expense-category-resolution";
-import { loadPurchaseSpendingCategorySummaries } from "./expense-category-summary";
+import {
+  loadPurchaseSpendingCategorySummaries,
+  loadTransactionSpendingCategorySummaries,
+} from "./expense-category-summary";
 import { refreshExpenseShares } from "./expense-share-store";
 import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
+import { expenseFlowSankey } from "./flow-sankey";
 import { expenseScaffold } from "./lookup";
 
 const planNode = z.object({
@@ -96,6 +110,8 @@ describe("AI suggestion as the last Expense category source", () => {
       feature?: string;
       outcome?: string;
       confidence?: number | null;
+      /** A stored output the current writer would never produce. */
+      output?: z.core.util.JSONType;
     } = {},
   ) {
     await getDb(ctx.db)
@@ -108,7 +124,9 @@ describe("AI suggestion as the last Expense category source", () => {
         model: "synthetic-model",
         field: "spendingCategoryId",
         recordKey: `expense:${id}`,
-        output: proposal(value, options.outcome, options.confidence),
+        output:
+          options.output ??
+          proposal(value, options.outcome, options.confidence),
         ...(options.at ? { createdAt: options.at } : {}),
       });
   }
@@ -472,6 +490,44 @@ describe("AI suggestion as the last Expense category source", () => {
     );
   });
 
+  it("reads a malformed latest answer as none, never the valid one before it", async () => {
+    const f = await fixture();
+    const base = proposal(f.guess.id, "guess", 0.4);
+    const withConfidence = (confidence: string | number | boolean) => ({
+      ...base,
+      proposal: { ...base.proposal, confidence },
+    });
+    const malformed = [
+      { proposal: base.proposal },
+      { ...base, outcome: null },
+      { ...base, outcome: "none" },
+      { ...base, outcome: "synthetic" },
+      { ...withConfidence("0.9") },
+      { ...withConfidence("NaN") },
+      { ...withConfidence(1.5) },
+      { ...withConfidence(true) },
+    ];
+    for (const [index, output] of malformed.entries()) {
+      const line = await f.line(`malformed ${index}`, 5);
+      await suggest(line.id, f.real.id, { at: new Date("2026-09-01") });
+      expect((await effective(line.id)).category).toBe(f.real.id);
+      await suggest(line.id, f.guess.id, {
+        at: new Date("2026-09-02"),
+        output,
+      });
+      expect({ output, ...(await effective(line.id)) }).toEqual({
+        output,
+        category: null,
+        suggested: false,
+      });
+    }
+    await suggest(f.expense.id, f.guess.id, {
+      outcome: "guess",
+      confidence: 1,
+    });
+    expect((await effective(f.expense.id)).category).toBe(f.guess.id);
+  });
+
   it("keeps a weak guess in the inspector as a prediction, and drops the baseline when it supersedes one", async () => {
     const f = await fixture();
     await suggest(f.expense.id, f.guess.id, { at: new Date("2026-09-01") });
@@ -530,6 +586,88 @@ describe("AI suggestion as the last Expense category source", () => {
     });
     expect(await effective(intoVetoed.id)).toEqual(none);
     expect(await effective(vetoedAway.id)).toEqual(none);
+  });
+
+  it("keeps a rejected category out of the field ledger after its merge", async () => {
+    const f = await fixture();
+    const vetoed = await f.line("ledger vetoed", 5);
+    await veto(vetoed.id, f.guess.id);
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "spendingCategory",
+      data: { keepId: f.real.shortcode, mergeIds: [f.guess.shortcode] },
+    });
+    // The next answer names the keeper, which now stands for the rejected one.
+    const predicted = async (id: ExpenseId) => {
+      await runFieldFillJob(
+        ctx.db,
+        { entity: "expense", recordId: id, fields: ["spendingCategoryId"] },
+        { produce: async () => proposal(f.real.id, "guess", 0.05) },
+      );
+      const origin = await describeFieldOrigin(
+        ctx.db,
+        "expense",
+        id,
+        "spendingCategoryId",
+      );
+      return origin?.guess?.value ?? null;
+    };
+    expect(await predicted(vetoed.id)).toBeNull();
+    expect(await predicted(f.expense.id)).toBe(f.real.shortcode);
+  });
+
+  it("previews a merge that takes away a suggestion, whichever side names it", async () => {
+    const f = await fixture();
+    const intoKeeper = await f.line("suggested into the keeper", 10);
+    await suggest(intoKeeper.id, f.real.id);
+    await veto(intoKeeper.id, f.guess.id);
+    const request = {
+      action: "spendingCategoryMerge" as const,
+      keepId: parseShortcodeFor("spendingCategory", f.real.shortcode),
+      mergeIds: [parseShortcodeFor("spendingCategory", f.guess.shortcode)],
+    };
+    const stale = await previewSpendingClassificationReview(ctx.db, request);
+    expect(stale.changedExpenseCount).toBe(1);
+    expect(stale.records).toEqual([
+      expect.objectContaining({
+        expenseId: intoKeeper.shortcode,
+        outcome: "changed",
+        before: [`${f.real.name} (AI suggestion)`],
+        after: [null],
+      }),
+    ]);
+    expect(stale.categoryDeltas).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          spendingCategoryId: f.real.shortcode,
+          deltaCents: "-1000",
+        }),
+      ]),
+    );
+
+    // A later suggestion into either side makes the preview stale.
+    const intoLoser = await f.line("suggested into the loser", 5);
+    await suggest(intoLoser.id, f.guess.id);
+    await veto(intoLoser.id, f.real.id);
+    await expect(
+      applySpendingClassificationReview(context(), {
+        request,
+        fingerprint: stale.fingerprint,
+      }),
+    ).rejects.toThrow(/fresh preview/iu);
+    const preview = await previewSpendingClassificationReview(ctx.db, request);
+    expect(preview.changedExpenseCount).toBe(2);
+
+    await settle();
+    await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: preview.fingerprint,
+    });
+    await settle();
+    for (const { id } of [intoKeeper, intoLoser]) {
+      expect((await effective(id)).category).toBeNull();
+      expect(await shares(id)).toEqual([{ category: null, incomplete: true }]);
+    }
   });
 
   it("keeps a refund open when a suggestion is what gives its order one category", async () => {
@@ -835,6 +973,179 @@ describe("AI suggestion as the last Expense category source", () => {
     expect(await shares(blank.id)).toEqual([
       { category: null, incomplete: true },
     ]);
+  });
+
+  it("says how much of every category total is only suggested", async () => {
+    const f = await fixture();
+    await f.line("decided", 40, { spendingCategoryId: f.guess.id });
+    const tax = await f.line("tax", 10, { lineKind: "tax" });
+    await suggest(f.expense.id, f.guess.id);
+    // Tax follows the lines by cost, so 66 of the category's 110 is suggested.
+    const analyze = async (
+      rowDimension: "spendingCategory" | "trade",
+      columnDimension?: "spendingCategory",
+    ) => {
+      const analysis = await expenseAnalyzeWorkflow(ctx.db, {
+        filters: { search: "synthetic suggestion" },
+        rowDimension,
+        columnDimension,
+        spendingCategoryRollup: "root",
+        comparison: "none",
+      });
+      if (analysis.status !== "ready") throw new Error(analysis.status);
+      return analysis;
+    };
+    const plot = async (groupBy: "spendingCategory" | "vendor") =>
+      (
+        await executePlotQuery(
+          {
+            db: ctx.db,
+            actorContext: ctx.actor,
+          } as AuthenticatedOperationContext,
+          {
+            dateFrom: "2026-09-01",
+            dateTo: "2026-09-30",
+            granularity: "month",
+            compare: "none",
+            series: [{ metric: "expense.spending_net", groupBy }],
+          },
+          { loadCoachingOverview: vi.fn() },
+        )
+      ).series;
+    const cashFlow = async (irregular: "grouped" | "separate") =>
+      (
+        await cashFlowProjection(
+          ctx.db,
+          cashFlowProjectionInput.parse({ irregular }),
+          "2026-10-15",
+        )
+      ).baseline;
+
+    const check = async () => {
+      const byCategory = await analyze("spendingCategory");
+      expect(byCategory.cells).toEqual([
+        expect.objectContaining({
+          rowKey: f.guess.shortcode,
+          current: expect.objectContaining({ net: 110, suggestedNet: 66 }),
+        }),
+      ]);
+      expect(byCategory.totals.grid.current.suggestedNet).toBe(66);
+      const matrix = await analyze("trade", "spendingCategory");
+      expect(
+        matrix.cells.reduce(
+          (sum, cell) => sum + (cell.current.suggestedNet ?? 0),
+          0,
+        ),
+      ).toBe(66);
+      // A total that makes no category claim carries nothing to label.
+      expect(JSON.stringify(await analyze("trade"))).not.toContain("suggested");
+
+      const sankey = await expenseFlowSankey(ctx.db, {
+        search: "synthetic suggestion",
+      });
+      expect(
+        sankey.nodes.flatMap(({ id, suggestedNet }) =>
+          suggestedNet === undefined ? [] : [{ id, suggestedNet }],
+        ),
+      ).toEqual([
+        { id: `spendingCategory:${f.guess.shortcode}`, suggestedNet: 66 },
+      ]);
+
+      expect(
+        (await plot("spendingCategory")).find(
+          ({ breakdownKey }) => breakdownKey === f.guess.shortcode,
+        ),
+      ).toMatchObject({ total: 11000, meta: { suggestedCents: 6600 } });
+      expect(JSON.stringify(await plot("vendor"))).not.toContain("suggested");
+
+      for (const mode of ["grouped", "separate"] as const)
+        expect(await cashFlow(mode)).toEqual([
+          expect.objectContaining({
+            trailingTotal: 110,
+            suggestedTrailingTotal: 66,
+          }),
+        ]);
+
+      const { items } = await getCalendarRange(ctx.db, {
+        startDate: "2026-09-01",
+        endDateExclusive: "2026-10-01",
+      });
+      const shown = items.flatMap((item) =>
+        item.kind === "purchase" || item.kind === "expense"
+          ? (item.spendingContext?.spendingCategories ?? [])
+          : [],
+      );
+      expect(shown).toEqual([
+        expect.objectContaining({
+          id: f.guess.shortcode,
+          amount: 110,
+          suggested: true,
+        }),
+      ]);
+    };
+    await check();
+    await settle();
+    await servesStored();
+    await check();
+
+    // The tax line's own explanation marks the share it takes from the guess.
+    const explained = await explainField(context(), {
+      entityKind: "expense",
+      entityId: parseShortcodeFor("expense", tax.shortcode),
+      field: "spendingCategoryId",
+      surface: "list",
+    });
+    expect(explained.sources).toEqual([
+      expect.objectContaining({
+        value: expect.objectContaining({ amount: 10, suggested: true }),
+      }),
+    ]);
+    const evidence = JSON.stringify(explained.resolutionEvidence);
+    expect(evidence).toContain("$6; positive allocation basis; AI suggestion");
+    expect(evidence).toContain('$4; positive allocation basis"');
+
+    // Confirming the line leaves nothing to label.
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [{ id: f.expense.id, values: { spendingCategoryId: f.guess.id } }],
+      ctx.actor,
+    );
+    expect(JSON.stringify(await analyze("spendingCategory"))).not.toContain(
+      "suggested",
+    );
+    expect(JSON.stringify(await plot("spendingCategory"))).not.toContain(
+      "suggested",
+    );
+  });
+
+  it("marks a suggested category in a bank transaction's summary", async () => {
+    const f = await fixture();
+    await f.line("decided", 25, { spendingCategoryId: f.real.id });
+    await suggest(f.expense.id, f.guess.id);
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic suggestion cash",
+      identity: { kind: "cash" },
+    });
+    const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 85,
+      postedDate: "2026-09-02",
+      allocations: [{ purchaseId: f.purchase.shortcode, amount: 85 }],
+    });
+    const summary = (
+      await loadTransactionSpendingCategorySummaries(ctx.db, [entityId])
+    ).get(entityId);
+    expect(
+      new Map(summary?.categories.map(({ id, suggested }) => [id, suggested])),
+    ).toEqual(
+      new Map([
+        [f.guess.shortcode, true],
+        [f.real.shortcode, undefined],
+      ]),
+    );
   });
 
   it("requests only shares a saved suggestion can fill, and settles after one refresh", async () => {

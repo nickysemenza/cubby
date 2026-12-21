@@ -111,6 +111,22 @@ struct PlotAdapterTests {
         }
     }
 
+    @Test func aCategoryLaneSaysHowMuchOfItsTotalIsSuggested() throws {
+        #expect(try frame().lanes.allSatisfy { PlotAdapter.suggestedNote($0) == nil })
+        for (cents, expected) in [
+            (6600, "includes $66 suggested by AI"), (0, "includes spending suggested by AI"),
+        ] {
+            let json = Self.output.replacingOccurrences(
+                of: #""compareTotal": 30000,"#,
+                with: #""compareTotal": 30000, "meta": {"suggestedCents": \#(cents)},"#)
+            let lane = try #require(
+                PlotAdapter.frame(try JSONDecoder().decode(PlotQueryOutput.self, from: Data(json.utf8)))
+                    .lanes.first)
+            #expect(PlotAdapter.suggestedNote(lane) == expected)
+            #expect(PlotAdapter.suggestedNote(lane, readsBucket: true) == "window \(expected)")
+        }
+    }
+
     @Test func lanesKeepTheirBucketsStyleAndPartialTail() throws {
         let frame = try frame()
         #expect(frame.bucketIDs == ["2026-10", "2026-11", "2026-12"])

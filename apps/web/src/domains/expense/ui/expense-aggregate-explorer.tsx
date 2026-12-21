@@ -58,6 +58,11 @@ import {
   expenseAnalyzeCsv,
   expenseAnalyzeCsvFilename,
 } from "./expense-analyze-csv";
+import {
+  addSuggested,
+  suggestedFooterRows,
+  SuggestedSpendNote,
+} from "./suggested-spend";
 
 const METRICS: readonly { value: ExpenseAnalyzeMetric; label: string }[] = [
   { value: "net", label: "Net" },
@@ -284,6 +289,7 @@ function addAggregate(
     net: left.net + right.net,
     count: left.count + right.count,
     unpricedCount: left.unpricedCount + right.unpricedCount,
+    suggestedNet: addSuggested(left.suggestedNet, right.suggestedNet),
   };
 }
 
@@ -638,6 +644,12 @@ function ExpenseAnalyzeOneDimension({
           emoji={info.row.original.emoji}
         >
           {info.getValue()}
+          {data.rowDimension === "spendingCategory" && (
+            <SuggestedSpendNote
+              amount={info.row.original.current.suggestedNet}
+              previous={info.row.original.previous?.suggestedNet}
+            />
+          )}
         </RecordBucketLabel>
       ),
       footer: () => tailLabel(data),
@@ -758,6 +770,23 @@ function ExpenseAnalyzeCrossTab({
       ),
     [data],
   );
+  const suggestedByColumn = useMemo(
+    () =>
+      new Map(
+        [...columnTotals].map(([key, { current, previous }]) => {
+          const net = (projection === "previous" ? previous : current)
+            ?.suggestedNet;
+          return [
+            key,
+            {
+              suggestedCents:
+                net === undefined ? undefined : Math.round(net * 100),
+            },
+          ];
+        }),
+      ),
+    [columnTotals, projection],
+  );
   const exactGridFilter = expenseAnalyzeGridTotalFilter(data, filters);
   const heatMax = useMemo(() => {
     const values = data.cells
@@ -847,6 +876,12 @@ function ExpenseAnalyzeCrossTab({
             emoji={row.data.emoji}
           >
             {row.data.label}
+            {data.rowDimension === "spendingCategory" && (
+              <SuggestedSpendNote
+                amount={rowTotals.get(row.id)?.current.suggestedNet}
+                previous={rowTotals.get(row.id)?.previous?.suggestedNet}
+              />
+            )}
           </RecordBucketLabel>
         )}
         getCell={(row, column) => {
@@ -967,6 +1002,9 @@ function ExpenseAnalyzeCrossTab({
               </AnalyzeLedgerValue>
             ),
           },
+          ...(data.columnDimension === "spendingCategory"
+            ? suggestedFooterRows(suggestedByColumn)
+            : []),
         ]}
       />
       <ReconciliationNote

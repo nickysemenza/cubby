@@ -358,6 +358,27 @@ struct FieldEnvelopeTests {
             FieldEnvelopePresentation.allocatedReferenceLabel(in: allocated, field: field)
                 == "Supplies, Services, Partly unclassified")
         #expect(FieldEnvelopePresentation.allocatedReferenceLabel(in: raw, field: field) == nil)
+        let suggested = F.row(
+            [
+                "spendingCategoryAllocations": [
+                    [
+                        "spendingCategoryId": "SPC-7M4K", "spendingCategoryName": "Supplies",
+                        "incomplete": true, "suggested": true,
+                    ],
+                    [
+                        "spendingCategoryId": "SPC-4M7K", "spendingCategoryName": "Services",
+                        "incomplete": false,
+                    ],
+                ]
+            ],
+            fields: [
+                "spendingCategoryId": F.envelope(
+                    assignment: .null, controls: F.readonly("allocated"),
+                    result: F.live(F.emptyDecision("mixed", provenance: ["kind": "allocated"])))
+            ])
+        #expect(
+            FieldEnvelopePresentation.allocatedReferenceLabel(in: suggested, field: field)
+                == "Supplies (AI suggestion), Services")
         let envelope = try #require(FieldEnvelope.of(allocated, field: field))
         #expect(envelope.emptyLabel(field: field) == "Mixed")
         #expect(envelope.decision?.provenance == .allocated)

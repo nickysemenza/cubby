@@ -10,6 +10,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState, type ReactNode } from "react";
 
+import {
+  suggestedFooterRows,
+  suggestedSpendText,
+} from "~/domains/expense/ui/suggested-spend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { EntityIcon } from "~/entity/entities";
@@ -486,6 +490,7 @@ function ProjectMatrixWorkspace() {
           return formatCompactMatrixCurrency(metric.netCents / 100);
         },
       },
+      ...suggestedFooterRows(rollup.columnTotals),
     ];
   }, [rollup.columnTotals, rollup.grandTotalCents]);
 
@@ -663,6 +668,12 @@ function ProjectMatrixWorkspace() {
             );
             const fullLabel = formatCurrency(metric.netCents / 100, 0);
             const isCredit = metric.netCents < 0;
+            const suggested = suggestedSpendText(
+              metric.suggestedCents === undefined
+                ? null
+                : metric.suggestedCents / 100,
+            );
+            const suggestedDetail = suggested ? ` · ${suggested}` : "";
             const bucket =
               col.data.isUnassigned || isCredit
                 ? undefined
@@ -678,8 +689,8 @@ function ProjectMatrixWorkspace() {
                   : undefined,
               marker: col.data.isUnassigned ? "override" : undefined,
               heatBucket: bucket,
-              title: `${row.data.name} × ${col.data.label}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses)`,
-              ariaLabel: `${row.data.name} in ${col.data.label}: ${fullLabel}`,
+              title: `${row.data.name} × ${col.data.label}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses${suggestedDetail})`,
+              ariaLabel: `${row.data.name} in ${col.data.label}: ${fullLabel}${suggestedDetail}`,
             };
           }}
           selection={selection}

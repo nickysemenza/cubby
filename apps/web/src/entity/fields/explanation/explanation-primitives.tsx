@@ -4,6 +4,7 @@ import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { explanationFactLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { fieldExplanationSource } from "@cubby/schemas/field-explanation";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
+import { SUGGESTED_CATEGORY_LABEL } from "@cubby/schemas/spending-classification";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -199,6 +200,7 @@ const allocationShareSchema = z.strictObject({
   amount: z.number().nullable(),
   basis: z.string(),
   incomplete: z.boolean(),
+  suggested: z.boolean().optional(),
 });
 type AllocationShare = z.infer<typeof allocationShareSchema>;
 
@@ -214,11 +216,12 @@ export function allocationShareOf(
   return allocationShareSchema.safeParse(source.value).data ?? null;
 }
 
-/** Amount and basis on one line; only a missing part is called out. */
+/** Amount and basis on one line; only a missing or suggested part is called out. */
 export function AllocationShareFacts({
   amount,
   basis,
   incomplete = false,
+  suggested = false,
 }: Partial<AllocationShare> & { amount: number | null }) {
   return (
     <span className="inline-flex shrink-0 items-baseline gap-x-1.5 text-xs whitespace-nowrap">
@@ -230,7 +233,11 @@ export function AllocationShareFacts({
           · {humanizeExplanationToken(basis)}
         </span>
       ) : null}
-      {incomplete ? (
+      {suggested ? (
+        <Badge variant="secondary" size="xs">
+          {SUGGESTED_CATEGORY_LABEL}
+        </Badge>
+      ) : incomplete ? (
         <Badge variant="warning" size="xs">
           Incomplete
         </Badge>

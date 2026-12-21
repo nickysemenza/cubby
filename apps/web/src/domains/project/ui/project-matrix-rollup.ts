@@ -1,9 +1,13 @@
+import { addSuggested } from "~/domains/expense/ui/suggested-spend";
+
 export const UNASSIGNED_COLUMN_KEY = "__unassigned__";
 
 export interface ProjectMatrixMetric {
   netCents: number;
   count: number;
   unpricedCount: number;
+  /** The part of `netCents` whose category is only an AI suggestion. */
+  suggestedCents?: number;
 }
 
 export interface ProjectMatrixNode {
@@ -18,6 +22,7 @@ export interface ProjectAnalyzeCell {
     net: number;
     count: number;
     unpricedCount: number;
+    suggestedNet?: number;
   };
 }
 
@@ -31,6 +36,10 @@ function addMetric(
     existing.netCents += delta.netCents;
     existing.count += delta.count;
     existing.unpricedCount += delta.unpricedCount;
+    existing.suggestedCents = addSuggested(
+      existing.suggestedCents,
+      delta.suggestedCents,
+    );
   } else {
     target.set(key, { ...delta });
   }
@@ -106,6 +115,10 @@ export function rollupProjectMatrixCells(input: {
       netCents: Math.round(cell.current.net * 100),
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
+      suggestedCents:
+        cell.current.suggestedNet === undefined
+          ? undefined
+          : Math.round(cell.current.suggestedNet * 100),
     };
 
     grandTotalCents += delta.netCents;

@@ -3,6 +3,7 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { addSuggested } from "~/domains/expense/ui/suggested-spend";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
@@ -16,6 +17,8 @@ export interface CategoryCellMetric {
   netCents: number;
   count: number;
   unpricedCount: number;
+  /** The part of `netCents` whose category is only an AI suggestion. */
+  suggestedCents?: number;
   /** Expenses whose leaf ProductCategory's configured SPC matches the booked column. */
   matchedCount: number;
   /** Expenses whose leaf ProductCategory has a configured SPC that differs from the booked column. */
@@ -34,6 +37,10 @@ function addMetric(
     existing.netCents += delta.netCents;
     existing.count += delta.count;
     existing.unpricedCount += delta.unpricedCount;
+    existing.suggestedCents = addSuggested(
+      existing.suggestedCents,
+      delta.suggestedCents,
+    );
     existing.matchedCount += delta.matchedCount;
     existing.divergedCount += delta.divergedCount;
     existing.unmappedCount += delta.unmappedCount;
@@ -63,8 +70,14 @@ interface AnalyzeCellLike {
     net: number;
     count: number;
     unpricedCount: number;
+    suggestedNet?: number;
   };
 }
+
+const suggestedCentsOf = ({ current }: AnalyzeCellLike) =>
+  current.suggestedNet === undefined
+    ? undefined
+    : Math.round(current.suggestedNet * 100);
 
 interface RollupProductNode {
   id: string;
@@ -119,6 +132,7 @@ export function rollupCategoryMatrixCells(input: {
       netCents: Math.round(cell.current.net * 100),
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
+      suggestedCents: suggestedCentsOf(cell),
       matchedCount: isLeafMatch ? cell.current.count : 0,
       divergedCount: !isLeafMatch && leafEffSpcId ? cell.current.count : 0,
       unmappedCount: !leafEffSpcId ? cell.current.count : 0,
@@ -158,6 +172,7 @@ function rollupSpendingSubtreeMetrics(
       netCents: Math.round(cell.current.net * 100),
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
+      suggestedCents: suggestedCentsOf(cell),
       matchedCount: 0,
       divergedCount: 0,
       unmappedCount: 0,

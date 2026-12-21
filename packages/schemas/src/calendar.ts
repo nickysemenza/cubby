@@ -269,7 +269,11 @@ const calendarSpendingContext = z
     projectNames: z.array(z.string()),
     /** Effective spending-category allocations, largest share first. */
     spendingCategories: z.array(
-      calendarCategoryShare.extend({ id: spendingCategoryShortcode }),
+      calendarCategoryShare.extend({
+        id: spendingCategoryShortcode,
+        /** Present when any of the amount rests on an AI suggestion. */
+        suggested: z.literal(true).optional(),
+      }),
     ),
     /** Product categories of the event's lines, largest share first. */
     productCategories: z.array(

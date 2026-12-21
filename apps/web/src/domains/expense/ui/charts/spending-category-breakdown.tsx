@@ -10,6 +10,8 @@ import { RankedBarBreakdown } from "~/ui/data-ink/kit";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { SpendingCategoryIcon } from "~/ui/icons/spending-category.gen";
 
+import { SuggestedCategoriesNote } from "../suggested-spend";
+
 /** Unresolved buckets read as gaps in the record, not as a category. */
 const UNRESOLVED = new Set(["uncategorized", "unclassified"]);
 
@@ -39,14 +41,18 @@ export function SpendingCategoryBreakdown({
   const rows = useMemo(
     () =>
       ready
-        ? ready.rows.map((row) => ({
-            key: row.key,
-            label: row.label,
-            emoji: row.emoji ?? null,
-            net:
-              ready.cells.find((cell) => cell.rowKey === row.key)?.current
-                .net ?? 0,
-          }))
+        ? ready.rows.map((row) => {
+            const total = ready.cells.find(
+              (cell) => cell.rowKey === row.key,
+            )?.current;
+            return {
+              key: row.key,
+              label: row.label,
+              emoji: row.emoji ?? null,
+              net: total?.net ?? 0,
+              suggestedNet: total?.suggestedNet,
+            };
+          })
         : [],
     [ready],
   );
@@ -125,6 +131,12 @@ export function SpendingCategoryBreakdown({
         summary={summary}
         emptyIcon={SpendingCategoryIcon}
         emptyTitle="No spending to break down."
+      />
+      <SuggestedCategoriesNote
+        categories={ranked.map(({ label, suggestedNet }) => ({
+          label,
+          amount: suggestedNet,
+        }))}
       />
     </Visualization>
   );

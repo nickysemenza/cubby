@@ -16,6 +16,7 @@ import { cn } from "cn";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
 import { MoneyFlowSankey } from "~/domains/expense/ui/charts/money-flow-sankey";
+import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
 import { FinanceAnomalies } from "~/domains/finance/ui/finance-anomalies";
 import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
 import {
@@ -49,6 +50,7 @@ import {
 import {
   PlotSeriesRoleBadge,
   seriesDisplayLabel,
+  seriesSuggestedText,
 } from "~/domains/plot/ui/plot-legend";
 import {
   useAnalyticsWindow,
@@ -2056,7 +2058,10 @@ function ShareBreakdownCard({
       value,
       color,
       pattern: style.pattern ?? undefined,
-      detail: [shareText, sampleText].filter(Boolean).join(" · ") || undefined,
+      detail:
+        [shareText, sampleText, seriesSuggestedText(s)]
+          .filter(Boolean)
+          .join(" · ") || undefined,
       onSelect: s.drill
         ? () =>
             onInspect({
@@ -2764,6 +2769,13 @@ function SpendingCategoryTable({
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {formatAlignedCents(s.total)}
+                    <SuggestedSpendNote
+                      amount={
+                        s.meta?.suggestedCents === undefined
+                          ? null
+                          : s.meta.suggestedCents / 100
+                      }
+                    />
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {formatAlignedCents(value)}

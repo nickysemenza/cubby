@@ -17,6 +17,7 @@ import {
 import { emptyFieldProposal, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -201,6 +202,25 @@ async function livePublicShortcodes(
   );
 }
 
+/** The live record each saved reference id now stands for, following merges. */
+async function survivingIds(
+  db: RepositoryQueryInput,
+  reference: ShortcodeEntity,
+  values: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+  const schema = entityIdSchema(reference);
+  const ids = [
+    ...new Set(values.filter((value) => schema.safeParse(value).success)),
+  ];
+  if (!ids.length) return new Map();
+  const rows = await repositoryQueries(db).execute<FieldsRow>(sql`
+    SELECT id::text AS id, COALESCE("mergedIntoId", id)::text AS survivor
+    FROM "Entity" WHERE id = ANY(${uuidArrayParam(ids)})`);
+  return new Map(
+    rows.rows.map((row) => [String(row.id), String(row.survivor)]),
+  );
+}
+
 /** Independent answers remain inspectable under an override. */
 export async function readFieldGuess(
   db: Database,
@@ -246,15 +266,26 @@ async function visibleGuess(
     WHERE d.channel = ${VETO} AND d.subject = ${recordScopeKey(entity, recordId)}
       AND d.field = ${field}
     ORDER BY d.slot, d.at DESC, d.id DESC`);
-  const vetoedValues = new Set(
-    vetoes.rows.flatMap((raw) => {
-      const row = vetoRow.safeParse(raw).data;
-      return row?.kind === "veto" ? [valueKey(row.value)] : [];
-    }),
-  );
-  const wasVetoed = (candidate: string) => vetoedValues.has(candidate);
-  if (wasVetoed(guess.value)) return null;
+  const vetoedKeys = vetoes.rows.flatMap((raw) => {
+    const row = vetoRow.safeParse(raw).data;
+    return row?.kind === "veto" ? [valueKey(row.value)] : [];
+  });
   const reference = plan.field.reference;
+  // Merging a vetoed record must not bring its value back under another id.
+  const survivors =
+    reference && vetoedKeys.length
+      ? await survivingIds(db, reference, [
+          ...vetoedKeys,
+          guess.value,
+          ...(guess.runnerUp ? [guess.runnerUp.value] : []),
+        ])
+      : null;
+  const canonical = (candidate: string) =>
+    survivors?.get(candidate) ?? candidate;
+  const vetoedValues = new Set(vetoedKeys.map(canonical));
+  const wasVetoed = (candidate: string) =>
+    vetoedValues.has(canonical(candidate));
+  if (wasVetoed(guess.value)) return null;
   const candidateRunnerUp =
     guess.runnerUp &&
     !emptyFieldProposal(guess.runnerUp.value) &&

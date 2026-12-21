@@ -106,6 +106,20 @@ describe("expense Analyze CSV", () => {
     ).toHaveLength(1);
   });
 
+  it("gives the part suggested by AI its own column", () => {
+    const [cell] = compared.cells;
+    const csv = expenseAnalyzeCsv({
+      ...compared,
+      cells: [{ ...cell, current: { ...cell.current, suggestedNet: 66 } }],
+    });
+    const rows = csv.split("\r\n");
+    expect(rows[0]).toMatch(/,suggested_net$/u);
+    expect(rows.find((row) => row.startsWith("bucket,previous,"))).toMatch(
+      /,80,1,$/u,
+    );
+    expect(csv).toContain(",100,1,66");
+  });
+
   it("exports sparse one-dimensional buckets and their applicable explanation", () => {
     const byProject = {
       ...compared,

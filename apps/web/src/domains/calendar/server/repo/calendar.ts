@@ -1423,6 +1423,7 @@ async function getCalendarItems(
                             allocation.spendingCategoryId,
                           ) ?? null,
                         amount: allocation.amount,
+                        ...(allocation.suggested && { suggested: true }),
                       },
                     ]
                   : [],
@@ -1686,15 +1687,18 @@ type CategoryShare = {
   name: string;
   emoji: string | null;
   amount: number | null;
+  suggested?: true;
 };
 
-/** Sum shares per category, largest first; one unpriced share makes the category's amount unknown. */
+/** Sum shares per category, largest first; one unpriced share makes the category's amount unknown,
+ * and one suggested share marks the category as suggested. */
 function categoryShares(shares: readonly CategoryShare[]) {
   const byId = new Map<string, CategoryShare & { count: number }>();
   for (const share of shares) {
     const existing = byId.get(share.id);
     byId.set(share.id, {
       ...share,
+      ...(existing?.suggested && { suggested: true }),
       amount: !existing
         ? share.amount
         : existing.amount === null || share.amount === null

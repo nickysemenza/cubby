@@ -120,6 +120,21 @@ describe("PlotLedger", () => {
     expect(screen.getByRole("columnheader", { name: "Period" })).toBeTruthy();
   });
 
+  it("says how much of a category total is only suggested, in both layouts", () => {
+    render(
+      <PlotLedger
+        data={data([
+          series({ meta: { suggestedCents: 6600 } }),
+          series({ id: "t", label: "Confirmed", breakdownKey: "b" }),
+        ])}
+      />,
+    );
+    const note = "includes $66 suggested by AI";
+    expect(screen.getAllByText(note)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Flip axes" }));
+    expect(screen.getAllByText(note)).toHaveLength(1);
+  });
+
   it("paginates long datasets and emits controlled state updates", () => {
     const manySeries = Array.from({ length: 5 }, (_, idx) =>
       series({

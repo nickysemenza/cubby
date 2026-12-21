@@ -405,7 +405,7 @@ export async function loadExpenseJointAllocations(
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): Promise<ExpenseJointAllocationRow[]> {
   const result = await unwrapDb(db).execute<ExpenseJointAllocationRawRow>(
-    expenseDerivedReadSql("shares", { expenseIds, draft }),
+    expenseDerivedReadSql("shares", { expenseIds, draft, suggested: true }),
   );
   return parseExpenseJointAllocationRows(result.rows);
 }

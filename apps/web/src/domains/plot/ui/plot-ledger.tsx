@@ -74,7 +74,11 @@ import {
   type PlotLedgerSortColumn,
   type PlotLedgerState,
 } from "./plot-ledger-model";
-import { PlotSeriesRoleBadge, seriesDisplayLabel } from "./plot-legend";
+import {
+  PlotSeriesRoleBadge,
+  seriesDisplayLabel,
+  seriesSuggestedText,
+} from "./plot-legend";
 
 export { type PlotLedgerSortColumn, type PlotLedgerState };
 
@@ -158,7 +162,19 @@ function cellTooltipText(
   } else if (series && series.count !== null) {
     parts.push(formatSeriesSampleCount(series, series.count));
   }
+  const suggested =
+    series && bucketIndex === null && seriesSuggestedText(series);
+  if (suggested) parts.push(suggested);
   return parts.join(" · ");
+}
+
+function LedgerSuggestedNote({ series }: Pick<PlotLedgerNode, "series">) {
+  const text = series && seriesSuggestedText(series);
+  return text ? (
+    <span className="block text-2xs font-normal text-muted-foreground">
+      {text}
+    </span>
+  ) : null;
 }
 
 function SortGlyph({
@@ -931,6 +947,7 @@ function StandardLedgerTable({
                       <PlotSeriesRoleBadge series={{ role: node.role }} />
                     ) : null}
                   </div>
+                  <LedgerSuggestedNote series={node.series} />
                 </TableCell>
 
                 {/* Period cells */}
@@ -1286,6 +1303,7 @@ function FlippedLedgerTable({
                       <PlotSeriesRoleBadge series={{ role: node.role }} />
                     ) : null}
                   </span>
+                  <LedgerSuggestedNote series={node.series} />
                 </TableHead>
               );
             })}
