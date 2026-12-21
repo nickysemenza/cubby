@@ -24,6 +24,7 @@ import {
 import { and, asc, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { runFieldAnswerCounts } from "~/domains/run/server/repo/run-field-answers";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -330,15 +331,65 @@ export async function reopenRunStep(
   return row ?? null;
 }
 
-/** Steps with their derived `left`, in order. */
+const isTerminalFieldEvaluate = (step: RunStepRow) =>
+  step.key === "field_evaluate" && isTerminalStep(step.state);
+
+const projectFieldEvaluateStep = (
+  step: RunStepRow,
+  answers: number,
+): RunStepRow => {
+  const input = step.meta?.input;
+  const work = step.meta?.work;
+  const current = work?.current;
+  return {
+    ...step,
+    done: answers,
+    found: answers,
+    meta: {
+      ...step.meta,
+      ...(input?.mode === "count"
+        ? { input: { ...input, total: answers } }
+        : {}),
+      ...(work && current?.phase === "field_evaluate"
+        ? {
+            work: {
+              ...work,
+              current: { ...current, processed: answers, total: answers },
+            },
+          }
+        : {}),
+      tallies: { ...step.meta?.tallies, answers },
+    },
+  };
+};
+
+/** Steps with derived `left`, projecting persisted answers onto terminal `field_evaluate` steps. */
+export async function readRunStepsForRuns(
+  db: Database | DrizzleTransaction,
+  runIds: readonly RunId[],
+): Promise<RunStepRead[]> {
+  const raw = await listRunStepsForRuns(db, [...runIds]);
+  const terminalIds = [
+    ...new Set(raw.filter(isTerminalFieldEvaluate).map((step) => step.runId)),
+  ];
+  const counts = terminalIds.length
+    ? await runFieldAnswerCounts(db, terminalIds)
+    : null;
+  return raw.map((step) => {
+    const projected =
+      counts && isTerminalFieldEvaluate(step)
+        ? projectFieldEvaluateStep(step, counts.get(step.runId) ?? 0)
+        : step;
+    return { ...projected, left: leftOf(projected) };
+  });
+}
+
+/** Single-Run wrapper around `readRunStepsForRuns`; `listRunSteps` stays raw for drivers and retries. */
 export async function readRunSteps(
   db: Database,
   runId: RunId,
 ): Promise<RunStepRead[]> {
-  return (await listRunSteps(db, runId)).map((step) => ({
-    ...step,
-    left: leftOf(step),
-  }));
+  return readRunStepsForRuns(db, [runId]);
 }
 
 export const leftOf = (step: RunStepRow) =>
