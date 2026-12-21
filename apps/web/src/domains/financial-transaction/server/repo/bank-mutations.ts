@@ -365,6 +365,7 @@ export async function updateBankTransactions(
           diff.merchant ||
           diff.rawDescription ||
           diff.sourceCategory ||
+          diff.notes ||
           diff.kind ||
           diff.status ||
           diff.postedDate ||
