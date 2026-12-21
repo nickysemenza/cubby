@@ -113,21 +113,46 @@ export function readCorpusHtml(
       .replace(/[\p{Cc}\p{Cf}]/gu, " ")
       .trim();
   }
-  // A product filename can be long even when each word is short. Only
-  // treat separators as word breaks in a sized raster filename. Apply
-  // the same route exclusions and opaque directory limit to the full path.
-  function safeImagePath(path: string): boolean {
+  // Count separators as word breaks only in a sized photo name or a
+  // directory corroborated by the rendered label. Recheck the whole path.
+  function safeImagePath(path: string, alt: string): boolean {
     if (safePath.test(path)) return true;
+    if (
+      !/\.(?:jpe?g|webp|avif|png)$/iu.test(path) ||
+      /(?:^|[/._~-])(?:sig|signature|key|code|bearer|access|refresh|api)(?:[/._~-]|$)/iu.test(
+        path,
+      )
+    )
+      return false;
     const dir = path.lastIndexOf("/") + 1;
+    const label =
+      alt
+        .toLowerCase()
+        .match(/[a-z0-9]+/gu)
+        ?.join("-") ?? "";
+    if (
+      label.length >= 32 &&
+      /^(?:[a-z]{2,16}-){3,}[a-z0-9]{1,16}$/u.test(label)
+    ) {
+      for (const part of path.slice(0, dir).split("/")) {
+        const suffix = part.slice(label.length);
+        if (
+          part.toLowerCase().startsWith(label) &&
+          /^(?:-[a-z]{2,10}){0,2}$/iu.test(suffix)
+        )
+          return safePath.test(
+            path.replace(
+              "/" + part + "/",
+              "/" + part.replaceAll("-", ".") + "/",
+            ),
+          );
+      }
+    }
     const name = path.slice(dir);
     return (
       /^[a-z0-9]{1,16}(?:[_-]{1,2}[a-z]{2,16}[0-9]{0,2}){3,10}(?:[_-]\d{1,6})?[_-]\d{2,4}x\d{2,4}\.(?:jpe?g|webp|avif|png)$/iu.test(
         name,
-      ) &&
-      !/(?:^|[_-])(?:sig|signature|key|code|bearer|access|refresh|api)(?:[_-]|$)/iu.test(
-        name,
-      ) &&
-      safePath.test(path.slice(0, dir) + name.replace(/[_-]/gu, "."))
+      ) && safePath.test(path.slice(0, dir) + name.replace(/[_-]/gu, "."))
     );
   }
   function safeImageSrc(image: HTMLImageElement): string | null {
@@ -142,7 +167,7 @@ export function readCorpusHtml(
       url.port ||
       !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/iu.test(url.hostname) ||
       /[a-z0-9-]{32}/iu.test(url.hostname) ||
-      !safeImagePath(url.pathname)
+      !safeImagePath(url.pathname, image.alt)
     )
       return null;
     return url.origin + url.pathname;

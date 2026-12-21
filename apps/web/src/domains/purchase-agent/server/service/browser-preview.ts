@@ -64,13 +64,13 @@ export function summarizeObservationForModel(
   if (!compact || (compact === "auto" && obs.kind !== "order_list"))
     return full;
 
-  // Return the whole observation when it already fits. Marking a complete
-  // short listing truncated makes Pi ask for evidence it has already seen.
   const encoder = new TextEncoder();
   const bytes = (value: unknown) =>
     encoder.encode(JSON.stringify(value)).byteLength;
 
-  if (bytes(full) <= PAGE_PREVIEW_BYTES) return full;
+  // Separate lists lose repeated photos when Chrome couldn't pair the cards.
+  const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
+  if (fits && !obs.positions?.length) return full;
   const stagedImages = full.images.filter((image) => image.stagedMediaKey);
   const preview = {
     pageRef,
@@ -104,8 +104,7 @@ export function summarizeObservationForModel(
       obs.incomplete ||
       obs.tables?.length ||
       !obs.images.length ||
-      !obs.links.length ||
-      !obs.visibleOrders?.length
+      !obs.links.length
     )
       return;
     const labels = new Map<string, string>();
@@ -160,7 +159,15 @@ export function summarizeObservationForModel(
                   text.slice(-radius).join(""),
           );
       }
-      return { ...preview, identifiers: obs.identifiers, flow };
+      return {
+        ...preview,
+        identifiers: obs.identifiers,
+        flow,
+        truncated:
+          obs.truncated ||
+          intro.length > radius ||
+          blocks.some(({ text }) => text.length > 2 * radius),
+      };
     };
     // Shrink prose only. Keep every occurrence or use the card preview.
     const result = fit(obs.text.length, render);
@@ -169,15 +176,21 @@ export function summarizeObservationForModel(
       .join("\n");
     if (
       bytes(result) <= PAGE_PREVIEW_BYTES &&
-      obs.visibleOrders.every(({ orderId }) => printed.includes(orderId))
+      (obs.visibleOrders ?? []).every(({ orderId }) =>
+        printed.includes(orderId),
+      )
     )
       return result;
   }
   if (obs.kind === "order_list" && obs.positions?.length) {
     const ordered = orderedPreview(obs.positions);
+    if (ordered && fits) {
+      const complete = { ...full, flow: ordered.flow };
+      if (bytes(complete) <= PAGE_PREVIEW_BYTES) return complete;
+    }
     if (ordered) return ordered;
   }
-  if (compact === "auto") return full;
+  if (fits || compact === "auto") return full;
   const excerpt = Array.from(
     obs.text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, ""),
   );

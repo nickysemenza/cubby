@@ -406,8 +406,17 @@ test("corpus keeps readable sized photo names without relaxing links or opaque p
 }) => {
   const photo = "K2025_COTTON_EVERYDAY__OCEANBLUE_FRONT_0123_128x128.jpg";
   const opaque = "a".repeat(36);
+  const label = "Everyday cotton summer shirt marine blue";
+  const directory = label.toLowerCase().replaceAll(" ", "-");
+  const asset = "/" + directory + "-new/item.jpg";
   const rejected = [
     "/token/" + photo,
+    "/token" + asset,
+    "/" + directory + "-signature/item.jpg",
+    "/" + directory + "-" + "a".repeat(31) + "/item.jpg",
+    "/images/" + directory + "-new.jpg",
+    "/" + directory + "-" + opaque + "/item.jpg",
+    "/another-long-directory-without-an-image-label/item.jpg",
     "/" + opaque + "/" + photo,
     "/" + photo.replace("COTTON", "SIGNATURE"),
     "/" + photo.replace("FRONT", "SESSION"),
@@ -421,7 +430,7 @@ test("corpus keeps readable sized photo names without relaxing links or opaque p
     route.request().resourceType() === "document"
       ? route.fulfill({
           contentType: "text/html",
-          body: `<main><a href="/${photo}">Photo</a><img src="/images/${photo}?sig=private#secret" alt="Cotton">${rejected.map((src) => `<img src="${src}" alt="Excluded">`).join("")}</main>`,
+          body: `<main><a href="/${photo}">Photo</a><img src="/images/${photo}?sig=private#secret" alt="Cotton"><img src="${asset}?sig=private" alt="${label}"><img src="/${directory}/item.jpg" alt="${label}!">${rejected.map((src) => `<img src="${src}" alt="${label}">`).join("")}</main>`,
         })
       : route.abort(),
   );
@@ -429,6 +438,10 @@ test("corpus keeps readable sized photo names without relaxing links or opaque p
   const result = await read(page);
   if (!("html" in result)) throw new Error(result.error);
   expect(result.html).toContain(`src="https://shop.example/images/${photo}"`);
-  expect(result.html.match(/ src=/gu)).toHaveLength(1);
+  expect(result.html).toContain(`src="https://shop.example${asset}"`);
+  expect(result.html).toContain(
+    `src="https://shop.example/${directory}/item.jpg"`,
+  );
+  expect(result.html.match(/ src=/gu)).toHaveLength(3);
   expect(result.html).not.toMatch(/href=|private|secret/iu);
 });

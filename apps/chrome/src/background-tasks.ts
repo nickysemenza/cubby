@@ -83,7 +83,13 @@ import {
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
-import { inspectBundle, showsOrder, orderKey, reviewKind } from "./inspect.ts";
+import {
+  type PageInspection,
+  inspectBundle,
+  showsOrder,
+  orderKey,
+  reviewKind,
+} from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -1757,13 +1763,13 @@ const pageFailures = {
 
 /** A seeded tab and a subsequent Chrome read must agree about which
  * order the page can prove, including when no detail links are usable. */
-async function observationContent(
+function observationContent(
+  inspection: PageInspection,
   bundle: PageBundle,
   postState: Awaited<ReturnType<typeof readState>>,
   safeUrl: string,
   rawImages: readonly string[],
 ) {
-  const inspection = await inspectBundle(bundle);
   const kind = reviewKind(inspection);
   const fullText = bundle.compactText ?? "";
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
@@ -1938,8 +1944,9 @@ function observationImages(bundle: PageBundle) {
   return [...urls].slice(0, BROWSER_COMMAND_MAX_IMAGES);
 }
 
-// Keep all observed references, but upload at most four photos from the browser.
+// A single receipt can supply a cover per item. Keep other previews small.
 async function stageObservedImages(
+  inspection: PageInspection,
   connection: Connection,
   rawImages: readonly string[],
   pageUrl: string,
@@ -1949,9 +1956,9 @@ async function stageObservedImages(
   if (!rawImages.length) return [];
   return stageEachImage(
     connection,
-    rawImages.slice(0, 4),
+    rawImages,
     pageUrl,
-    4,
+    reviewKind(inspection) === "order" ? undefined : 4,
     () => agentBindingStillValid(connection, pageUrl, grantId),
     grantId,
     phases,
@@ -2213,8 +2220,10 @@ async function observeAgentPage(
 
     const imagePhases: NonNullable<BrowserCaptureMs["imagePhases"]> = {};
     const imageStart = performance.now();
+    const inspection = await inspectBundle(bundle);
     const rawImages = observationImages(bundle);
     const stagedKeys = await stageObservedImages(
+      inspection,
       connection,
       rawImages,
       bundle.pageUrl,
@@ -2262,7 +2271,8 @@ async function observeAgentPage(
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
 
     const postState = await readState();
-    const page = await observationContent(
+    const page = observationContent(
+      inspection,
       bundle,
       postState,
       bundle.pageUrl,
@@ -2445,8 +2455,10 @@ export async function buildSeedObservationForTab(
   if (!postTab?.url || postTab.url !== tab.url || postTab.pendingUrl) {
     return null;
   }
+  const inspection = await inspectBundle(bundle);
   const rawImages = observationImages(bundle);
   const stagedKeys = await stageObservedImages(
+    inspection,
     connection,
     rawImages,
     safeUrl,
@@ -2468,7 +2480,7 @@ export async function buildSeedObservationForTab(
     finalUrl: safeUrl,
     origin: new URL(safeUrl).origin,
     title: (bundle.title || tab.title || "").slice(0, 400),
-    ...(await observationContent(bundle, postState, safeUrl, rawImages)),
+    ...observationContent(inspection, bundle, postState, safeUrl, rawImages),
     images,
     challenge: { detected: false },
     observedAt: new Date().toISOString(),
