@@ -978,6 +978,8 @@ class PurchaseImportRunAgentHost
         let pageTrace: string | undefined;
         try {
           this.turns.resume();
+          const repair = this.ctx.id.name?.startsWith("purchase-repair:");
+          const warmRepair = repair && this.agent !== undefined;
           const agent = await this.loaded();
           await agent.__unsafe_ensureInitialized();
           pageTrace = recordWorkerTrace(
@@ -1013,7 +1015,7 @@ class PurchaseImportRunAgentHost
             await this.ctx.storage.delete(key);
           }
           const reconcileSettledRepairSignals = async () => {
-            if (!this.ctx.id.name?.startsWith("purchase-repair:")) return;
+            if (!repair) return;
             const { listPendingPurchaseRepairSignalsForRun } =
               await this.loadAgentServices();
             const settled = await listPendingPurchaseRepairSignalsForRun(
@@ -1042,12 +1044,25 @@ class PurchaseImportRunAgentHost
               }
             }
           };
-          const drainPendingSignals = async (): Promise<boolean> => {
-            await reconcileSettledRepairSignals();
-            const signals = await this.ctx.storage.list<string>({
-              prefix: SIGNAL_PREFIX,
-            });
-            if (!signals.size) return false;
+          let recoveryDue = false;
+          const drainPendingSignals = async (
+            preferQueued = false,
+          ): Promise<boolean> => {
+            // Only a pure Chrome batch may defer recovery until Pi parks.
+            // Decide and deliver from the same snapshot.
+            const pending = () =>
+              this.ctx.storage.list<string>({ prefix: SIGNAL_PREFIX });
+            let signals = preferQueued ? await pending() : undefined;
+            recoveryDue =
+              !!signals?.size &&
+              [...signals.keys()].every((key) =>
+                key.startsWith(SIGNAL_PREFIX + "browser_command:"),
+              );
+            if (!recoveryDue) {
+              await reconcileSettledRepairSignals();
+              signals = await pending();
+            }
+            if (!signals?.size) return false;
             let deliveredAny = false;
             for (const [key, rawBody] of signals) {
               await this.executionFence();
@@ -1072,36 +1087,29 @@ class PurchaseImportRunAgentHost
                 result?: string;
               } | null;
               const outcome = payload?.result;
-              if (outcome === "delivered") {
-                deliveredAny = true;
-                await this.ctx.storage.put(
-                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
-                  true,
-                );
-                await this.ctx.storage.delete(key);
-                continue;
-              }
-              if (
-                outcome === "duplicate" ||
-                outcome === "invalid" ||
-                outcome === "closed" ||
-                outcome === "not_found"
+              if (outcome === "delivered") deliveredAny = true;
+              else if (
+                outcome !== "duplicate" &&
+                outcome !== "invalid" &&
+                outcome !== "closed" &&
+                outcome !== "not_found"
               ) {
-                // Terminal Pi delivery outcome: do not retry forever.
-                await this.ctx.storage.put(
-                  `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
-                  true,
+                throw new Error(
+                  `Unexpected durable signal delivery response: ${JSON.stringify(payload)}`,
                 );
-                await this.ctx.storage.delete(key);
-                continue;
               }
-              throw new Error(
-                `Unexpected durable signal delivery response: ${JSON.stringify(payload)}`,
+              // Terminal callbacks must not reappear on the next recovery pass.
+              await this.ctx.storage.put(
+                `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
+                true,
               );
+              await this.ctx.storage.delete(key);
             }
+            // Stale or invalid results resumed nothing, so recover before parking.
+            if (recoveryDue && !deliveredAny) return drainPendingSignals();
             return deliveredAny;
           };
-          await drainPendingSignals();
+          await drainPendingSignals(warmRepair);
           await agent.alarm();
           // Expiry asks the next unsent model turn to park. A send already in
           // progress keeps its claim and AbortSignal until the provider settles.
@@ -1119,6 +1127,8 @@ class PurchaseImportRunAgentHost
           }
           const paused = this.turns.parked;
           if (paused) {
+            // Buffer missed callbacks for the page that resumes this turn.
+            if (recoveryDue) await reconcileSettledRepairSignals();
             await this.clearAdmission(
               claim.token,
               paused.state === "waiting" ? paused.at : undefined,
