@@ -4,6 +4,7 @@ import { answerProducer } from "@cubby/schemas/field-provenance";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
+import { refreshPaymentEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
@@ -15,6 +16,30 @@ import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 const log = createLogger("taxonomy-refresh");
+const paymentFacts = [
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+  "notes",
+  "kind",
+  "status",
+  "postedDate",
+  "transactionDate",
+  "accountId",
+  "sourceRefs",
+];
+const statementFacts = [
+  "currentObservationId",
+  "reviewState",
+  "disposition",
+  "supersededByEventId",
+  "replacementObservationId",
+  "withdrawnAt",
+  "retiredAt",
+  "accountId",
+  "identityProof",
+];
+
 const inputs = {
   productCategory: [
     "name",
@@ -37,15 +62,44 @@ const inputs = {
 
 type Catalog = keyof typeof inputs;
 
-/** All category writes, including merges and removals, report their actual
+/** Payment and category writes, including merges and removals, report their actual
  * changed columns here. Do no roster reads inside the writer transaction. */
-export async function refreshChangedTaxonomies(
+export async function refreshPredictionInputs(
   db: Database | DrizzleTransaction,
   actor: ActorContext,
   entries: readonly AuditEntryInput[],
 ) {
+  if (!getBackgroundQueue()) return;
+  const payments: {
+    entity: "sourceTransactionRecord" | "financialTransaction";
+    id: string;
+  }[] = [];
   const items: (Catalog | { vendorId: string })[] = [];
   for (const { entityKind, entityId, action, changes } of entries) {
+    if (
+      (entityKind === "financialTransaction" ||
+        entityKind === "sourceTransactionRecord") &&
+      action === "update" &&
+      changes
+    ) {
+      if (
+        entityKind === "financialTransaction" &&
+        paymentFacts.some((key) => Object.hasOwn(changes, key))
+      )
+        payments.push({ entity: entityKind, id: entityId });
+      if (entityKind !== "sourceTransactionRecord") continue;
+      if ("acceptedTransactionId" in changes) {
+        for (const id of [
+          changes.acceptedTransactionId.from,
+          changes.acceptedTransactionId.to,
+        ])
+          if (typeof id === "string")
+            payments.push({ entity: "financialTransaction", id });
+      } else if (statementFacts.some((key) => Object.hasOwn(changes, key)))
+        payments.push({ entity: entityKind, id: entityId });
+
+      continue;
+    }
     if (
       entityKind === "vendor" &&
       action === "update" &&
@@ -70,7 +124,8 @@ export async function refreshChangedTaxonomies(
     )
       items.push("linkedSpending");
   }
-  if (!items.length || !getBackgroundQueue()) return;
+  if (payments.length) await refreshPaymentEvidence(db, payments);
+  if (!items.length) return;
   await runAfterCommit(db, {
     key: "taxonomy:predictions",
     items,

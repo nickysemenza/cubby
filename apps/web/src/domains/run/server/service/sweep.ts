@@ -19,7 +19,7 @@ import {
   canFillInBackground,
   fieldsPlanOf,
 } from "~/server/ai/fields/repo/plan";
-import { previousCategoryAnswers } from "~/server/ai/fields/repo/taxonomy-refresh";
+import { previousCategoryAnswers } from "~/server/ai/fields/repo/prediction-refresh";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {

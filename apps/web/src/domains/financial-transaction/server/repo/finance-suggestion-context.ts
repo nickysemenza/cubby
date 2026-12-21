@@ -10,6 +10,11 @@ import {
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mutationSideEffectsWithWarnings } from "@cubby/schemas/mutation-side-effects";
+import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
+import {
+  sourceTransactionRecordDisposition,
+  sourceTransactionRecordProviderStatus,
+} from "@cubby/schemas/source-transaction-record-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -24,10 +29,15 @@ import {
 import { loadExpenseSpendingAllocations } from "~/domains/expense/server/repo/expense-spending-allocation";
 import { withReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import { spendingSuggestionOptions } from "~/domains/spending-category/server/repo/suggestion-options";
+import {
+  sourceObservationFacts,
+  statementRejected,
+} from "~/domains/transaction-import/server/repo/source-observation-state";
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -143,6 +153,34 @@ function promptRow(
   );
 }
 
+// A bank import can retain useful wording that was never copied to the payment.
+// Keep it attributed as provider evidence, never as an assigned spending category.
+const statementFacts = sql`(
+  SELECT jsonb_agg(DISTINCT fact ORDER BY fact)
+  FROM "SourceTransactionRecord" o
+  -- Keep the lookup parameterized. Flattening this join scans the entire
+  -- observation history and resolves every assignment for each payment.
+  JOIN LATERAL (
+    SELECT * FROM ${sourceObservationFacts} head
+    WHERE head.id=o."currentObservationId" OFFSET 0
+  ) obs ON obs."eventId"=o.id
+  CROSS JOIN LATERAL (SELECT jsonb_strip_nulls(jsonb_build_object(
+    'notes',CASE WHEN lower(trim(obs."providerNotes")) IS DISTINCT FROM lower(trim(t.notes)) THEN nullif(trim(obs."providerNotes"),'') END,
+    'description',CASE WHEN lower(trim(obs."rawDescription")) IS DISTINCT FROM lower(trim(t."rawDescription")) THEN nullif(trim(obs."rawDescription"),'') END,
+    'providerCategory',CASE WHEN lower(trim(obs."sourceCategory")) IS DISTINCT FROM lower(trim(t."sourceCategory")) THEN nullif(trim(obs."sourceCategory"),'') END
+  )) AS fact) extra
+  WHERE o."acceptedTransactionId"=t.id AND o.id=o."eventId" AND ${notDeleted("o")}
+    AND obs.current AND ${notDeleted("obs")}
+    AND obs."accountId"=t."accountId" AND obs."retiredAt" IS NULL AND obs."withdrawnAt" IS NULL
+    AND obs."supersededByEventId" IS NULL AND obs."supersededByRowId" IS NULL
+    AND obs."storedReviewState"=${sourceOccurrenceReviewState.enum.ready}
+    AND obs.disposition=${sourceTransactionRecordDisposition.enum.open}
+    AND obs."providerStatus"=${sourceTransactionRecordProviderStatus.enum.posted}
+    AND (${statementRejected}) IS NOT TRUE
+    AND NOT ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`t.id`)}
+    AND fact <> '{}'::jsonb
+)`;
+
 /** Saved evidence only: no client edits or unrelated household records enter a reviewed proposal. */
 export async function loadFinanceSuggestionContext(
   db: Database,
@@ -257,6 +295,7 @@ export async function loadFinanceSuggestionContext(
     SELECT p.shortcode AS purchase, t.shortcode AS transaction,
       ${minorToDollarsSql(sql`a."amountMinor"`, "float8")} AS amount,
       t.merchant, t."rawDescription", t."sourceCategory", t.kind, t.status, t.notes,
+      ${statementFacts} AS "statementFacts",
       coalesce(t."postedDate", t."transactionDate") AS date
     FROM "FinancialTransactionAllocation" a
     JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")}
@@ -268,10 +307,14 @@ export async function loadFinanceSuggestionContext(
         "objects",
       ),
     )
-    .map(({ notes, ...payment }) => {
-      // Keep the evidence fingerprint unchanged for payments without a memo.
+    .map(({ notes, statementFacts, ...payment }) => {
+      // Omit empty additions so unrelated payments retain their existing fingerprint.
       const memo = typeof notes === "string" ? notes.trim() : "";
-      return memo ? { ...payment, notes: memo } : payment;
+      return {
+        ...payment,
+        ...(memo && { notes: memo }),
+        ...(statementFacts && { statementFacts }),
+      };
     });
   const categories = await spendingSuggestionOptions(db);
   const classificationRevision = await spendingClassificationRevision(db);
