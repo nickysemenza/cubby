@@ -19,6 +19,53 @@ final class EntityBulkEditPreview {
         let from: String
         let to: String
         let effect: Effect
+        let showsNotCompared: Bool
+
+        init(
+            id: String, title: String, from: String, to: String, effect: Effect,
+            showsNotCompared: Bool = true
+        ) {
+            self.id = id
+            self.title = title
+            self.from = from
+            self.to = to
+            self.effect = effect
+            self.showsNotCompared = showsNotCompared
+        }
+    }
+
+    /// Whether `body` resets `field` to follow its declared source rather than writing an explicit
+    /// value or explicit none.
+    static func isReset(field: FieldDescriptor, body: [String: JSONValue]) -> Bool {
+        guard let resolution = field.resolution, !resolution.reset.isEmpty, !body.isEmpty else {
+            return false
+        }
+        if let none = resolution.none, body == none {
+            return false
+        }
+        for (key, value) in body {
+            guard resolution.reset[key] == value else { return false }
+        }
+        for (key, value) in resolution.reset where body[key] == nil {
+            guard value == .null else { return false }
+        }
+        return true
+    }
+
+    /// Server-identified deciding source when resetting this field, when ready.
+    static func resetPreviewSource(_ envelope: FieldEnvelope) -> FieldEnvelope.Source? {
+        switch envelope.resetPreview?.decision?.provenance {
+        case .inherited(let source)?, .default(let source?)?: source
+        default: nil
+        }
+    }
+
+    /// Loads rows directly for tests without going through the network.
+    func seed(fieldKey: String, rows: [String: EntityRow]) {
+        self.fieldKey = fieldKey
+        self.rows = rows
+        self.failure = nil
+        self.isLoading = false
     }
 
     /// The field `rows` was read for; another field's values are never compared.
@@ -81,6 +128,12 @@ final class EntityBulkEditPreview {
                     FieldEnvelopePresentation.readValue(in: $0.raw, field: field, surface: "list")?
                         .stringValue
                 })
+            if Self.isReset(field: field, body: body) {
+                ids.formUnion(
+                    rows.values.compactMap {
+                        FieldEnvelope.of($0.raw, field: field)?.resetPreview?.value?.stringValue
+                    })
+            }
         }
         return ids.filter { !$0.isEmpty }.sorted()
     }
@@ -114,19 +167,126 @@ final class EntityBulkEditPreview {
             let from = text(
                 FieldEnvelopePresentation.readValue(in: row.raw, field: field, surface: "list"),
                 field: field, envelope: envelope, name: name)
-            let to = text(body[field.key], field: field, envelope: nil, name: name)
+            let isReset = Self.isReset(field: field, body: body)
+            let to = isReset ? FieldEnvelopePresentation.resetLabel : text(
+                body[field.key], field: field, envelope: nil, name: name)
             guard let stored else {
                 return Item(
                     id: id, title: title, from: "Current value unavailable", to: to, effect: .unknown)
             }
-            let same = body.allSatisfy { key, next in
-                key == field.key
-                    ? Self.same(stored.value, next, field: field) : stored.companions[key] == next
+            let same: Bool
+            if isReset, case .inherit? = envelope?.assignment {
+                same = true
+            } else if isReset, case .unsupported? = envelope?.assignment {
+                same = false
+            } else {
+                same = body.allSatisfy { key, next in
+                    key == field.key
+                        ? Self.same(stored.value, next, field: field) : stored.companions[key] == next
+                }
+            }
+            if isReset {
+                return resetItem(
+                    id: id, title: title, from: from, same: same, field: field, envelope: envelope,
+                    name: name)
             }
             return Item(
                 id: id, title: title, from: from, to: !same && from == to ? "New value" : to,
                 effect: same ? .unchanged : .changed)
         }
+    }
+
+    private func resetItem(
+        id: String, title: String, from: String, same: Bool, field: FieldDescriptor,
+        envelope: FieldEnvelope?, name: (String) -> String
+    ) -> Item {
+        if same {
+            return Item(id: id, title: title, from: from, to: from, effect: .unchanged)
+        }
+        let resetLabel = FieldEnvelopePresentation.resetLabel
+        guard let envelope else {
+            return Item(
+                id: id, title: title, from: from, to: "\(resetLabel) · Fallback unknown",
+                effect: .unknown, showsNotCompared: false)
+        }
+        switch envelope.controls {
+        case .editable(_, _, .available(.ready(let preview))):
+            switch preview {
+            case .missing:
+                return Item(
+                    id: id, title: title, from: from,
+                    to: "\(resetLabel) · \(FieldEnvelope.missingLabel)", effect: .unknown,
+                    showsNotCompared: false)
+            case .unsupported(let kind):
+                return Item(
+                    id: id, title: title, from: from,
+                    to: "\(resetLabel) · Unsupported result: \(kind)", effect: .unknown,
+                    showsNotCompared: false)
+            case .live, .cached:
+                let source = Self.resetPreviewSource(envelope)
+                let fallbackText = resetResultText(preview, source: source, field: field, name: name)
+                let isStale: Bool = {
+                    if case .cached(_, _, .stale) = preview { return true }
+                    return false
+                }()
+                var qualifiers: [String] = []
+                if let source {
+                    let sourceLabel: String = {
+                        if let name = source.name, !name.isEmpty { return name }
+                        if source.entity == field.reference?.entity { return name(source.entityID) }
+                        return source.entityID
+                    }()
+                    qualifiers.append("from \(sourceLabel)")
+                }
+                if isStale {
+                    qualifiers.append(FieldEnvelopePresentation.staleLabel)
+                }
+                let to =
+                    qualifiers.isEmpty
+                    ? fallbackText : "\(fallbackText) (\(qualifiers.joined(separator: ", ")))"
+                return Item(
+                    id: id, title: title, from: from,
+                    to: from == to ? "\(resetLabel) (\(to))" : to, effect: .changed)
+            }
+        case .editable(_, _, .available(.notLoaded)):
+            return Item(
+                id: id, title: title, from: from,
+                to: "\(resetLabel) · Fallback unknown (not loaded)", effect: .unknown,
+                showsNotCompared: false)
+        case .editable(_, _, .available(.unsupported(let kind))):
+            return Item(
+                id: id, title: title, from: from,
+                to: "\(resetLabel) · Unsupported preview: \(kind)", effect: .unknown,
+                showsNotCompared: false)
+        case .editable(_, _, .unsupported(let kind)), .readonly(.unsupported(let kind)),
+            .unsupported(let kind):
+            return Item(
+                id: id, title: title, from: from,
+                to: "\(resetLabel) · Unsupported controls: \(kind)", effect: .unknown,
+                showsNotCompared: false)
+        case .editable(_, _, .unavailable), .readonly:
+            return Item(
+                id: id, title: title, from: from, to: "\(resetLabel) · Fallback unknown",
+                effect: .unknown, showsNotCompared: false)
+        }
+    }
+
+    private func resetResultText(
+        _ preview: FieldEnvelope.Result, source: FieldEnvelope.Source?, field: FieldDescriptor,
+        name: (String) -> String
+    ) -> String {
+        guard let value = preview.value else {
+            return FieldEnvelope.label(for: preview, field: field)
+        }
+        if let reference = field.reference, let id = value.stringValue, !id.isEmpty {
+            if let source, source.entityID == id, source.entityKind == reference.entity.rawValue,
+                let sourceName = source.name, !sourceName.isEmpty
+            {
+                return sourceName
+            }
+            return name(id)
+        }
+        return EntityFieldValue.text(value, field: field) ?? FieldEnvelope.label(for: preview, field: field)
     }
 
     /// An add/remove patch: only items the record lacks are added and only ones it holds leave.
@@ -256,12 +416,27 @@ struct EntityBulkEditSheet: View {
         model.ids.count == 1 ? model.descriptor.singular.lowercased() : model.descriptor.plural.lowercased()
     }
 
+    /// Whether clearing the selected field actually resets it to follow its declared source.
+    private var isResetField: Bool {
+        guard let field = model.field else { return false }
+        return field.resolution.map { !$0.reset.isEmpty && $0.none == nil } ?? false
+    }
+
+    /// Whether the currently staged bulk payload is a reset.
+    private var isPendingReset: Bool {
+        guard let field = model.field, let body = model.body else { return false }
+        return EntityBulkEditPreview.isReset(field: field, body: body)
+    }
+
     /// What Update will do with the chosen field; nil until a field this sheet can write is chosen.
     private var pendingOutcome: ActionOutcome? {
         switch model.assignment {
-        case .value?: model.mode == .clear ? .remove : .change
-        case .addRemove?: .change
-        case .web?, nil: nil
+        case .value?:
+            isPendingReset || model.mode != .clear ? .change : .remove
+        case .addRemove?:
+            .change
+        case .web?, nil:
+            nil
         }
     }
 
@@ -288,7 +463,12 @@ struct EntityBulkEditSheet: View {
                             "Change", selection: $model.mode,
                             options: [
                                 (EntityBulkEditModel.Mode.set, "Set value"),
-                                (.clear, model.field?.resolution?.labels?.none ?? "Clear"),
+                                (
+                                    .clear,
+                                    isResetField
+                                        ? FieldEnvelopePresentation.resetLabel
+                                        : model.field?.resolution?.labels?.none ?? "Clear"
+                                ),
                             ], showsTitle: true
                         )
                         .accessibilityIdentifier("bulkEdit.mode")
@@ -299,11 +479,17 @@ struct EntityBulkEditSheet: View {
                             ActionChip(
                                 outcome: outcome,
                                 text:
-                                    outcome == .remove
-                                    ? "Clears \(model.field?.label.lowercased() ?? "the field") on \(scope(items)) \(noun)"
-                                    : "Changes \(scope(items)) \(noun)"
+                                    isPendingReset
+                                    ? "Resets \(model.field?.label.lowercased() ?? "the field") on \(scope(items)) \(noun)"
+                                    : outcome == .remove
+                                        ? "Clears \(model.field?.label.lowercased() ?? "the field") on \(scope(items)) \(noun)"
+                                        : "Changes \(scope(items)) \(noun)"
                             )
-                            Text("All together: if any can't take the value, none change.")
+                            Text(
+                                isPendingReset
+                                    ? "Removes saved overrides so Cubby decides each \(model.descriptor.singular.lowercased()). All together: if any can't take the value, none change."
+                                    : "All together: if any can't take the value, none change."
+                            )
                         }
                     } else {
                         Text(
@@ -426,12 +612,31 @@ struct EntityBulkEditSheet: View {
             } else if let failure = preview.failure {
                 InlineLoadFailure(message: failure, isRetrying: preview.isLoading) { previewAttempt += 1 }
             } else if let items {
+                let isReset = EntityBulkEditPreview.isReset(field: field, body: body)
                 let changed =
                     items.filter { $0.effect == .unknown } + items.filter { $0.effect == .changed }
                 let unchanged = items.filter { $0.effect == .unchanged }
+                let unknownFallbacks =
+                    isReset
+                    ? items.filter { $0.effect == .unknown && !$0.showsNotCompared }.count : 0
+                if unknownFallbacks > 0 {
+                    Label(
+                        unknownFallbacks == changed.count
+                            ? "Fallback values aren't loaded here. Each reset removes the saved override and lets Cubby re-resolve it."
+                            : "\(ValueFormat.count(unknownFallbacks)) \(unknownFallbacks == 1 ? "fallback isn't" : "fallbacks aren't") loaded here. Ready previews show the server's value; others re-resolve after update.",
+                        icon: .warning
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("bulkEdit.preview.resetNotice")
+                }
                 if changed.isEmpty {
-                    Text("Nothing changes. Every selected record already has this.")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        isReset
+                            ? "Nothing changes. Every selected record already follows its source."
+                            : "Nothing changes. Every selected record already has this."
+                    )
+                    .foregroundStyle(.secondary)
                 }
                 previewRows(changed, limit: $changedLimit)
                 if !unchanged.isEmpty {
@@ -478,7 +683,11 @@ struct EntityBulkEditSheet: View {
                     Text("\(item.from) → \(Text(item.to).foregroundStyle(CubbyTokens.foreground))")
                 case .unknown:
                     Label(
-                        item.to.isEmpty ? item.from : "\(item.from) → \(item.to), not compared",
+                        item.to.isEmpty
+                            ? item.from
+                            : item.showsNotCompared
+                                ? "\(item.from) → \(item.to), not compared"
+                                : "\(item.from) → \(item.to)",
                         icon: .warning)
                 }
             }
@@ -497,7 +706,10 @@ struct EntityBulkEditSheet: View {
         switch item.effect {
         case .unchanged: "Unchanged, \(item.from)"
         case .changed: "Changes from \(item.from) to \(item.to)"
-        case .unknown: "\(item.from), not compared"
+        case .unknown:
+            item.showsNotCompared
+                ? "\(item.from), not compared"
+                : item.to.isEmpty ? item.from : "Changes from \(item.from) to \(item.to)"
         }
     }
 }
