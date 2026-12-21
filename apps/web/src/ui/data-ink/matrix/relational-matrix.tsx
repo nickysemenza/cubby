@@ -178,6 +178,8 @@ export interface RelationalMatrixProps<R, C> {
   valueModeLabel?: string;
   /** When true, automatically hides columns that are empty across the currently visible rows. */
   hasActiveFilter?: boolean;
+  /** Hide the `% Row` / `% Col` readout toggle when cells are non-additive (e.g. unit rates). */
+  hideValueMode?: boolean;
   /** Hide the built-in matrix utility bar (readout toggle, sort, empty cols, Copy TSV). */
   hideToolbar?: boolean;
   /** Optional scroll-container class override. */
@@ -240,6 +242,7 @@ function textOf(node: ReactNode): string {
 
 function MatrixToolbar<C>({
   hasNumericCells,
+  hideValueMode,
   valueModeLabel,
   valueMode,
   onValueModeChange,
@@ -259,6 +262,7 @@ function MatrixToolbar<C>({
   onCopyTsv,
 }: {
   hasNumericCells: boolean;
+  hideValueMode: boolean;
   valueModeLabel: string;
   valueMode: MatrixValueMode;
   onValueModeChange: (mode: MatrixValueMode) => void;
@@ -288,7 +292,7 @@ function MatrixToolbar<C>({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-well/45 px-3 py-1.5 text-2xs">
       <div className="flex flex-wrap items-center gap-1.5">
-        {hasNumericCells && (
+        {hasNumericCells && !hideValueMode && (
           <fieldset className="m-0 inline-flex items-center rounded-control border border-border bg-sheet p-0.5">
             <legend className="sr-only">Cell value readout</legend>
             {(
@@ -409,6 +413,7 @@ function MatrixHeader<R, C>({
   renderColumnHeader,
   selection,
   onSelect,
+  allowHeaderSort,
   sort,
   onToggleSort,
   hoveredColKey,
@@ -428,6 +433,7 @@ function MatrixHeader<R, C>({
   renderColumnHeader: RelationalMatrixProps<R, C>["renderColumnHeader"];
   selection?: RelationalMatrixSelection | null;
   onSelect?: (selection: RelationalMatrixSelection) => void;
+  allowHeaderSort: boolean;
   sort: MatrixColumnSort | null;
   onToggleSort: (columnKey: string) => void;
   hoveredColKey: string | null;
@@ -445,11 +451,15 @@ function MatrixHeader<R, C>({
     columnKey: string,
     event: React.MouseEvent<HTMLButtonElement>,
   ) => {
+    if (!onSelect) {
+      onToggleSort(columnKey);
+      return;
+    }
     if (event.shiftKey) {
       onToggleSort(columnKey);
       return;
     }
-    onSelect?.({ rowId: null, columnKey });
+    onSelect({ rowId: null, columnKey });
   };
 
   return (
@@ -561,6 +571,12 @@ function MatrixHeader<R, C>({
               : " ↑"
             : "";
 
+          const sortHint = onSelect
+            ? "Shift+click to sort"
+            : allowHeaderSort
+              ? "Click to sort"
+              : undefined;
+
           if (isAngled) {
             return (
               <th
@@ -568,8 +584,10 @@ function MatrixHeader<R, C>({
                 scope="col"
                 title={
                   column.title
-                    ? `${column.title} (Shift+click to sort)`
-                    : "Shift+click to sort"
+                    ? sortHint
+                      ? `${column.title} (${sortHint})`
+                      : column.title
+                    : sortHint
                 }
                 onMouseEnter={() => onHoverCol(column.key)}
                 onMouseLeave={() => onHoverCol(null)}
@@ -587,14 +605,14 @@ function MatrixHeader<R, C>({
                     colSelected && "border-l-ring bg-fill-3",
                   )}
                 />
-                {onSelect ? (
+                {onSelect || allowHeaderSort ? (
                   <button
                     type="button"
                     aria-label={
                       column.exportLabel ?? column.title ?? column.key
                     }
                     onClick={(event) => handleHeaderClick(column.key, event)}
-                    aria-pressed={colSelected}
+                    aria-pressed={onSelect ? colSelected : isSorted}
                     className="group/th relative z-10 block h-full w-full cursor-pointer text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
                     <span
@@ -632,10 +650,10 @@ function MatrixHeader<R, C>({
               scope="col"
               title={
                 column.title
-                  ? `${column.title} (Shift+click to sort)`
-                  : onSelect
-                    ? "Shift+click to sort"
-                    : undefined
+                  ? sortHint
+                    ? `${column.title} (${sortHint})`
+                    : column.title
+                  : sortHint
               }
               onMouseEnter={() => onHoverCol(column.key)}
               onMouseLeave={() => onHoverCol(null)}
@@ -648,11 +666,11 @@ function MatrixHeader<R, C>({
                 column.headerClassName,
               )}
             >
-              {onSelect ? (
+              {onSelect || allowHeaderSort ? (
                 <button
                   type="button"
                   onClick={(event) => handleHeaderClick(column.key, event)}
-                  aria-pressed={colSelected}
+                  aria-pressed={onSelect ? colSelected : isSorted}
                   className="inline-flex w-full cursor-pointer items-center justify-end gap-1 rounded-chip px-1 py-0.5 text-right transition-colors duration-(--brand-motion-fast) hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   {renderColumnHeader(column)}
@@ -788,6 +806,7 @@ export function RelationalMatrix<R, C>({
   bareCells = false,
   valueModeLabel = "$",
   hasActiveFilter = false,
+  hideValueMode = false,
   hideToolbar = false,
   containerClassName,
   emptyMessage = "No matching rows.",
@@ -1092,6 +1111,7 @@ export function RelationalMatrix<R, C>({
         {!hideToolbar && columns.length > 0 && (
           <MatrixToolbar
             hasNumericCells={evaluated.hasNumericCells}
+            hideValueMode={hideValueMode}
             valueModeLabel={valueModeLabel}
             valueMode={valueMode}
             onValueModeChange={setValueMode}
@@ -1162,6 +1182,7 @@ export function RelationalMatrix<R, C>({
             renderColumnHeader={renderColumnHeader}
             selection={selection}
             onSelect={onSelect}
+            allowHeaderSort={!onSelect && evaluated.hasNumericCells}
             sort={activeSort}
             onToggleSort={toggleSort}
             hoveredColKey={hoveredColKey}

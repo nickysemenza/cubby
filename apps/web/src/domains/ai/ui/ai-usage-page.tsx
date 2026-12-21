@@ -265,7 +265,7 @@ function UsageSection({
   );
 }
 
-export function useUsageTable<TRow extends RowData>({
+function useUsageTable<TRow extends RowData>({
   data,
   columns,
   getRowId,
