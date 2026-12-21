@@ -1,6 +1,7 @@
 import type { ShipmentTrackingPortalKind } from "@cubby/schemas/shipment-evidence";
 
 import {
+  CARRIER_HOSTS,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   TRACKING_PARAMS,
@@ -45,11 +46,9 @@ export const UNSAFE_LINK_WORDING =
   /(?:un-?subscribe|opt-?out|cancel|(?:^|[\s/?&=_.-])edit(?:$|[\s/?&=_.-])|log-?in|sign-?in|magic|review|survey|preferences|password|verify|\/account(?:\/|$))/iu;
 
 /** Carrier sites that refuse automated reads; Cubby never fetches them. */
-const BOT_HOSTILE_HOSTS: readonly RegExp[] = [
-  /(?:^|\.)ups\.com$/u,
-  /(?:^|\.)fedex\.com$/u,
-  /(?:^|\.)usps\.(?:com|gov)$/u,
-];
+const BOT_HOSTILE_HOSTS: readonly RegExp[] = CARRIER_HOSTS.filter(
+  (entry) => entry.botHostile,
+).map((entry) => entry.pattern);
 
 const PORTAL_HOSTS: readonly [ShipmentTrackingPortalKind, RegExp][] = [
   ["narvar", /(?:^|\.)narvar\.com$/u],
@@ -57,10 +56,9 @@ const PORTAL_HOSTS: readonly [ShipmentTrackingPortalKind, RegExp][] = [
   ["wonderment", /(?:^|\.)wonderment\.com$/u],
   ["aftership", /(?:^|\.)aftership\.com$/u],
   ["route", /(?:^|\.)route\.com$|(?:^|\.)routeapp\.io$/u],
-  ["cirro", /(?:^|\.)(?:cirrotrack|gofoexpress|gofo)\.com$/u],
-  ["swiship", /(?:^|\.)swiship\.com$|^track\.amazon\.com$/u],
-  ["ontrac", /(?:^|\.)(?:ontrac|lasership)\.com$/u],
-  ["uniuni", /(?:^|\.)uniuni\.(?:com|ca)$/u],
+  ...CARRIER_HOSTS.flatMap<[ShipmentTrackingPortalKind, RegExp]>((entry) =>
+    entry.portalKind ? [[entry.portalKind, entry.pattern]] : [],
+  ),
 ];
 
 /** A Shopify order status page: `/<shop id>/orders/<token>` (no sign-in). */
