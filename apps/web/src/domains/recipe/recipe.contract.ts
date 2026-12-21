@@ -539,7 +539,10 @@ export const recipeContract = defineContract(
       cache: { tags: [["cookbook", "diff"]] },
     }),
     setCookbookProduct: mutation({
+      exposure: "capability",
       note: "entity.update on the cookbook's product",
+      description:
+        "Link or unlink a Cookbook to its catalog Product so cookbook ownership, cover fallback, and quality checks resolve.",
       input: setCookbookProductInput,
       output: cookbookSummary,
       invalidates: ["cookbookProductLink"],
