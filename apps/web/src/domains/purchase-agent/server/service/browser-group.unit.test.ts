@@ -450,6 +450,91 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
   },
 );
 
+it("retries a rejected cover proposal with a new ID and keeps the valid photo", async () => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const registry = createRegistry();
+  const error = "Staged media IMG-BBBBB: wrong_product";
+  const save = vi
+    .fn(async ({ proposalId }: { proposalId: string }) => ({
+      proposalId,
+      status: "findings_only",
+      approvedActionIds: null,
+      decisionNote: null,
+    }))
+    .mockRejectedValueOnce(new Error(error));
+  const checkpoint = vi.fn();
+  registry.install(
+    browserRepairExtension({
+      checkpoint,
+      services: () => fromPartial({ saveBrowserRepairProposal: save }),
+      generationFor: async () => "fixture",
+      loadContext: vi.fn(),
+    }),
+  );
+  const propose = (...codes: string[]) =>
+    fauxAssistantMessage(
+      fauxToolCall("propose_purchase_repair", {
+        summary: "Review covers",
+        findings: [],
+        actions: codes.map((id) => ({
+          id,
+          kind: "attach_product_cover",
+          label: "Cup",
+          rationale: "Listing",
+          productShortcode: "PRD-" + id,
+          stagedMediaKey: "IMG-" + id,
+        })),
+      }),
+      { stopReason: "toolUse" },
+    );
+  const feedback = vi.fn();
+  faux.setResponses([
+    () => propose("AAAAA", "BBBBB"),
+    (req) => {
+      feedback(req.messages.at(-1));
+      return propose("AAAAA");
+    },
+  ]);
+  const pi = await Harness.open(
+    new MemoryStorage(),
+    { models, registry },
+    context,
+  );
+  try {
+    const root = await pi.root(context);
+    await root.configure(
+      { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
+      context,
+    );
+    const input = await root.submit(
+      { type: "input", content: "Review covers" },
+      context,
+    );
+    expect((await input.wait(context)).status).toBe("done");
+    expect(feedback).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "toolResult", isError: true }),
+    );
+    expect(JSON.stringify(feedback.mock.calls)).toContain(error);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[0]![0].proposalId).not.toBe(
+      save.mock.calls[1]![0].proposalId,
+    );
+    expect(checkpoint.mock.calls.map(([name]) => name)).toEqual([
+      "proposal.save",
+      "proposal.save",
+      "proposal.saved",
+      "proposal.committed",
+    ]);
+    expect(save.mock.calls[1]![0]).toMatchObject({
+      proposal: { actions: [{ stagedMediaKey: "IMG-AAAAA" }] },
+    });
+  } finally {
+    await pi.close(context);
+  }
+});
+
 it.each(["approved", "rejected", "expired"] as const)(
   "resumes a parked repair from the saved %s decision without asking the model again",
   async (status) => {

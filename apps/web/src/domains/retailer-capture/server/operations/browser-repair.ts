@@ -65,7 +65,6 @@ import {
   readBrowserRepairProposalInput,
   saveBrowserRepairProposalInput,
   searchRepairProductCandidatesInput,
-  verifyStagedImageInput,
   type PurchaseRepairContextResult,
   type repairContextSelection,
   type searchRepairProductCandidatesResult,
@@ -192,7 +191,7 @@ import {
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   resolveLiveShortcode,
   resolveLiveShortcodes,
@@ -2204,9 +2203,10 @@ async function classifyStagedImageCached(args: CoverCheck) {
   );
 }
 
-async function observedImageReservations(
+export async function repairImageSources(
   db: Database,
   runId: RunId,
+  dispatch: string | null,
   keys: readonly ImageShortcode[],
 ) {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
@@ -2219,6 +2219,8 @@ async function observedImageReservations(
     throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer active.");
   }
   const generation = loaded.run.dispatchEventId;
+  if (generation !== dispatch)
+    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
   const pages = await completedRunPages(db, runId, generation);
   const stagedEvidence = await stagedImageEvidence(pages);
   for (const key of keys) {
@@ -2298,18 +2300,6 @@ async function observedImageReservations(
   return sources;
 }
 
-export async function repairImageSources(
-  db: Database,
-  runId: RunId,
-  dispatch: string | null,
-  keys: readonly ImageShortcode[],
-) {
-  const sources = await observedImageReservations(db, runId, keys);
-  if (!dispatch || sources.some((row) => row.generation !== dispatch))
-    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
-  return sources;
-}
-
 async function fetchRepairPhoto(
   row: Awaited<ReturnType<typeof repairImageSources>>[number],
 ) {
@@ -2368,23 +2358,21 @@ export async function readRepairImages(
   return { stagedPhotos };
 }
 
-// Both verification and proposal binding use the same bounded photo read.
 // Check the live grant, page, funding and reservation again after storage I/O.
 async function readCover(
   db: Database,
   runId: RunId,
   stagedMediaKey: ImageShortcode,
-  generation?: string,
+  generation: string,
 ) {
-  const [row] = await observedImageReservations(db, runId, [stagedMediaKey]);
-  if (!row || (generation && generation !== row.generation))
-    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
+  const source = () =>
+    repairImageSources(db, runId, generation, [stagedMediaKey]);
+  const [row] = await source();
+  if (!row) throw createAppError("RUN_CONTROL_REFUSED", "Missing cover.");
   if (row.byteLength <= 0 || row.byteLength > COVER_MAX_BYTES) return null;
   const photo = await fetchRepairPhoto(row);
   const recheck = async () => {
-    const [current] = await repairImageSources(db, runId, row.generation, [
-      stagedMediaKey,
-    ]);
+    const [current] = await source();
     if (!current || canonicalJson(current) !== canonicalJson(row))
       throw createAppError(
         "RUN_CONTROL_REFUSED",
@@ -2400,32 +2388,6 @@ async function readCover(
     includedOnly: row.includedOnly,
     recheck,
   };
-}
-
-export async function verifyStagedImageForRun(
-  db: Database,
-  runId: RunId,
-  rawInput: z.input<typeof verifyStagedImageInput>,
-): Promise<z.infer<typeof verifyStagedImageResult>> {
-  const input = verifyStagedImageInput.parse(rawInput);
-  const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
-  if (!parsedKey.success)
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      "Invalid stagedMediaKey.",
-    );
-  const cover = await readCover(db, runId, parsedKey.data);
-  if (!cover)
-    return {
-      stagedMediaKey: parsedKey.data,
-      verdict: "unusable",
-      confidence: 1,
-      model: "deterministic-guard",
-    };
-  return classifyStagedImageCached({
-    ...cover,
-    expectedProduct: input.expectedProduct,
-  });
 }
 
 // ---- Proposal save, member decision, and validated apply -----------------
@@ -4895,7 +4857,7 @@ async function validateMissingOrderFindings(
  * (verifying Run provenance, member ownership, unconsumed reservation, live
  * grant, and `product_photo` classification for the intended product).
  */
-async function computeStagedMediaDigests(
+export async function computeStagedMediaDigests(
   db: Database,
   runId: RunId,
   generation: string,
@@ -4966,25 +4928,41 @@ async function computeStagedMediaDigests(
 
   const digests: Record<string, string> = {};
   for (const [uploadId, expectedProducts] of expectedProductsByKey) {
-    const cover = await readCover(db, runId, uploadId, generation);
-    if (!cover)
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        "Cover exceeds the image size limit.",
-      );
-    for (const expectedProduct of expectedProducts) {
-      const verification = await classifyStagedImageCached({
-        ...cover,
-        expectedProduct,
-      });
-      if (verification.verdict !== "product_photo") {
+    try {
+      const cover = await readCover(db, runId, uploadId, generation);
+      if (!cover)
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",
-          `Staged media ${uploadId} failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
+          "Cover exceeds the image size limit.",
         );
+      for (const expectedProduct of expectedProducts) {
+        const verification = await classifyStagedImageCached({
+          ...cover,
+          expectedProduct,
+        });
+        if (verification.verdict !== "product_photo") {
+          throw createAppError(
+            "OPERATION_KIND_UNSUPPORTED",
+            `Failed visual product verification for "${expectedProduct}" (verdict: ${verification.verdict}).`,
+          );
+        }
       }
+      digests[uploadId] = cover.photo.checksum;
+    } catch (error) {
+      // Identify the failed candidate without turning a revoked grant or
+      // stale dispatch into a recoverable image error.
+      if (
+        error instanceof AppError &&
+        (error.reason === "OPERATION_KIND_UNSUPPORTED" ||
+          error.reason === "IMAGE_ATTACH_FAILED")
+      )
+        throw createAppError(
+          error.reason,
+          `Staged media ${uploadId}: ${error.message}`,
+          error,
+        );
+      throw error;
     }
-    digests[uploadId] = cover.photo.checksum;
   }
   return digests;
 }
