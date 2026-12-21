@@ -27,7 +27,7 @@ import {
   presignStagedUpload,
   releaseBoundImageUpload,
   releaseUnusedBrowserUploads,
-  stageBrowserUpload,
+  stageBrowserUploads,
 } from "~/domains/image/server/repo/image-storage";
 import {
   addRecipeToMeal,
@@ -1419,23 +1419,8 @@ export function captureDepsForDatabase(
       // this key's alone (a clip attaches it only through the same member
       // and browser, once). URLs are presigned only after that commits.
       const staged = await withGrantFence(db, grant, async (tx) => {
-        const rows = [];
-        for (const [index, file] of input.files.entries()) {
-          const filename =
-            file.filename ??
-            `browser-clip-${index + 1}.${file.contentType === "application/pdf" ? "pdf" : file.contentType.split("/")[1]}`;
-          const row = await stageBrowserUpload(tx, {
-            filename,
-            size: file.byteLength,
-            contentType: file.contentType,
-          });
-          await reserveBrowserMedia(tx, grant, {
-            imageId: row.id,
-            contentType: file.contentType,
-            byteLength: file.byteLength,
-          });
-          rows.push({ ...row, contentType: file.contentType });
-        }
+        const rows = await stageBrowserUploads(tx, input.files);
+        await reserveBrowserMedia(tx, grant, rows);
         return rows;
       });
       return {

@@ -23,24 +23,28 @@ const ownedBy = (key: BrowserKey, imageId: ImageId) =>
     isNull(browserMediaReservation.consumedAt),
   );
 
-/** Record a presigned upload as this member's and this browser key's. */
+/** Bind every staged file to the same member and browser before presigning. */
 export async function reserveBrowserMedia(
   db: Database,
   key: BrowserKey,
-  upload: {
-    imageId: ImageId;
+  uploads: readonly {
+    id: ImageId;
     contentType: BrowserMediaContentType;
     byteLength: number;
-  },
+  }[],
 ): Promise<void> {
-  await repositoryQueries(db).insert(browserMediaReservation).values({
-    imageId: upload.imageId,
-    userId: key.member.userId,
-    ledgerPartyId: key.member.ledgerPartyId,
-    grantId: key.grantId,
-    contentType: upload.contentType,
-    byteLength: upload.byteLength,
-  });
+  await repositoryQueries(db)
+    .insert(browserMediaReservation)
+    .values(
+      uploads.map(({ id, contentType, byteLength }) => ({
+        imageId: id,
+        contentType,
+        byteLength,
+        userId: key.member.userId,
+        ledgerPartyId: key.member.ledgerPartyId,
+        grantId: key.grantId,
+      })),
+    );
 }
 
 /**

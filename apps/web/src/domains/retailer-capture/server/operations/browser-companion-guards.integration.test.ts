@@ -1,6 +1,7 @@
 import {
   type BrowserClipOut,
   type BrowserContextOut,
+  type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
 } from "@cubby/schemas/browser-companion";
 import {
@@ -43,6 +44,7 @@ import {
   browserOrderLocator,
   browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -60,6 +62,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { image } from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { verifyR2Grant } from "~/server/http/r2-grants";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
@@ -1278,6 +1281,89 @@ describe("Browser Companion guards", () => {
         .select({ consumedAt: browserMediaReservation.consumedAt })
         .from(browserMediaReservation),
     ).toEqual([{ consumedAt: null }, { consumedAt: null }]);
+  });
+
+  it("reserves images in one batch and keeps signed uploads in file order", async () => {
+    const { db, first, endpoint } = await setup();
+    memoryBucket();
+    const stage = async (files: BrowserMediaUploadInput["files"]) => {
+      const { uploads, queries } = await withDatabaseOperationMetrics(
+        async (metrics) => {
+          const response = await first.post(
+            endpoint.mediaUpload,
+            "/api/capture/media-upload",
+            { files },
+          );
+          expect(response.status).toBe(200);
+          return {
+            uploads: (response.body as BrowserMediaUploadOut).uploads,
+            queries: metrics.queryCount,
+          };
+        },
+      );
+      expect(uploads).toHaveLength(files.length);
+      const reservation = browserMediaReservation;
+      const rows = await repositoryQueries(db)
+        .select({ file: image, reservation })
+        .from(image)
+        .innerJoin(reservation, eq(reservation.imageId, image.id))
+        .where(
+          inArray(
+            image.shortcode,
+            uploads.map((u) => u.stagedMediaKey),
+          ),
+        );
+      expect(new Set(rows.map((row) => row.file.key)).size).toBe(files.length);
+      for (const [index, upload] of uploads.entries()) {
+        const { filename, contentType, byteLength } = files[index]!;
+        const row = rows.find(
+          (r) => r.file.shortcode === upload.stagedMediaKey,
+        )!;
+        expect(row.file).toMatchObject({
+          filename,
+          contentType,
+          size: byteLength,
+          status: "PENDING",
+        });
+        expect(row.reservation).toMatchObject({
+          userId: first.key.userId,
+          ledgerPartyId: first.key.ledgerPartyId,
+          grantId: first.grant.grantId,
+          contentType,
+          byteLength,
+          consumedAt: null,
+        });
+        expect(upload.contentType).toBe(contentType);
+        const token = new URL(upload.uploadUrl).searchParams.get("token") ?? "";
+        expect(await verifyR2Grant(token, "upload")).toMatchObject({
+          ok: true,
+          payload: { key: row.file.key, contentType },
+        });
+      }
+      return queries;
+    };
+    const photos = [111, 222, 333, 444].map((byteLength) => ({
+      filename: "item.jpg",
+      contentType: "image/jpeg" as const,
+      byteLength,
+    }));
+    const one = await stage(photos.slice(0, 1));
+    expect(one).toBeGreaterThan(0);
+    expect(await stage(photos)).toBe(one);
+    await stage([
+      { filename: "scan.png", contentType: "image/png", byteLength: 640 },
+      { filename: "scan.webp", contentType: "image/webp", byteLength: 1280 },
+      {
+        filename: "receipt.pdf",
+        contentType: "application/pdf",
+        byteLength: 4096,
+      },
+      {
+        filename: "receipt.pdf",
+        contentType: "application/pdf",
+        byteLength: 8192,
+      },
+    ]);
   });
 
   it("writes nothing for a revoked key: no pending upload, Ingredient or recipe image", async () => {

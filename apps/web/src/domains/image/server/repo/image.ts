@@ -500,7 +500,13 @@ export const createPendingImageRecords = async (
       kind: "source",
       categories: ["image", "relatedData"],
     });
-    return created;
+    // Match by storage key rather than relying on SQL RETURNING row order.
+    const byKey = new Map(created.map((row) => [row.key, row]));
+    return records.map(({ key }) => {
+      const row = byKey.get(key);
+      if (!row) throw new Error("Pending image was not persisted");
+      return row;
+    });
   });
 };
 

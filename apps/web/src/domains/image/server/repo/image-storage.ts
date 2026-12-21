@@ -1,3 +1,4 @@
+import type { BrowserMediaUploadInput } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ImageId,
@@ -406,31 +407,45 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
  * an earlier upload used, even after that upload's row is gone. Presign with
  * {@link presignStagedUploadWithPorts} only once the transaction committed.
  */
-const stageBrowserUploadWithPorts = async <TDatabase>(
+const stageBrowserUploadsWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
-  input: { filename: string; contentType: string; size: number },
-): Promise<{ id: ImageId; imageId: ImageShortcode; key: string }> => {
-  const key =
-    input.contentType === PDF_CONTENT_TYPE
-      ? await allocateAttachmentDocumentKey(
-          ports,
-          db,
-          input.filename,
-          "browser-companion",
-        )
-      : ports.objectStorage.generateImageKey(input.filename);
-  const created = await ports.repository.createPendingImageRecord(db, {
-    filename: input.filename,
-    contentType: input.contentType,
-    size: input.size,
-    key,
+  files: BrowserMediaUploadInput["files"],
+) => {
+  const records = await Promise.all(
+    files.map(async (file, index) => {
+      const filename =
+        file.filename ??
+        `browser-clip-${index + 1}.${file.contentType === PDF_CONTENT_TYPE ? "pdf" : file.contentType.split("/")[1]}`;
+      const key =
+        file.contentType === PDF_CONTENT_TYPE
+          ? await allocateAttachmentDocumentKey(
+              ports,
+              db,
+              filename,
+              "browser-companion",
+            )
+          : ports.objectStorage.generateImageKey(filename);
+      return {
+        filename,
+        key,
+        contentType: file.contentType,
+        size: file.byteLength,
+      };
+    }),
+  );
+  const created = await ports.repository.createPendingImageRecords(db, records);
+  return records.map(({ key, contentType, size }, index) => {
+    const row = created[index];
+    if (!row) throw new Error("Incomplete browser upload batch");
+    return {
+      id: parseEntityId("image", row.id),
+      imageId: parseShortcodeFor("image", row.shortcode),
+      key,
+      contentType,
+      byteLength: size,
+    };
   });
-  return {
-    id: parseEntityId("image", created.id),
-    imageId: parseShortcodeFor("image", created.shortcode),
-    key,
-  };
 };
 
 const presignStagedUploadWithPorts = <TDatabase>(
@@ -2028,10 +2043,10 @@ export function createImageStorageService<TDatabase>(
         input,
         shouldCullPending,
       ),
-    stageBrowserUpload: (
+    stageBrowserUploads: (
       database: TDatabase,
-      input: Parameters<typeof stageBrowserUploadWithPorts>[2],
-    ) => stageBrowserUploadWithPorts(ports, database, input),
+      input: Parameters<typeof stageBrowserUploadsWithPorts>[2],
+    ) => stageBrowserUploadsWithPorts(ports, database, input),
     presignStagedUpload: (staged: { key: string; contentType: string }) =>
       presignStagedUploadWithPorts(ports, staged),
   };
@@ -2094,7 +2109,7 @@ export const initiateDocumentUpload =
   productionImageStorage.initiateDocumentUpload;
 export const initiateImageUploadWithoutEntity =
   productionImageStorage.initiateImageUploadWithoutEntity;
-export const stageBrowserUpload = productionImageStorage.stageBrowserUpload;
+export const stageBrowserUploads = productionImageStorage.stageBrowserUploads;
 export const presignStagedUpload = productionImageStorage.presignStagedUpload;
 
 /**
