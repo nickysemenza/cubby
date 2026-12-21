@@ -7,14 +7,16 @@ import type {
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
  */
-import type {
-  ClipDestination,
-  ClipIntent,
-  ProductIdentifier,
-  QuickActionRequest,
-  RunDecisionRequest,
-  RunInterventionRequest,
-  RunUndoRequest,
+import {
+  isHttpsUrl,
+  type ClipDestination,
+  type ClipIntent,
+  type ContextRequest,
+  type ProductIdentifier,
+  type QuickActionRequest,
+  type RunDecisionRequest,
+  type RunInterventionRequest,
+  type RunUndoRequest,
 } from "./api.ts";
 import type { ClipTargets } from "./clip.ts";
 import type { PageKind, PassiveDecision } from "./inspect.ts";
@@ -200,6 +202,61 @@ export type WorkerRequest =
   | { type: "updater-check" }
   | { type: "updater-activate" }
   | { type: "updater-reset-release" };
+
+/** Whether a detected page qualifies as an enrollable order history list. */
+export function detectedOrderHistory(detected: Detected | null, url: string) {
+  return (
+    detected?.kind === "order_list" &&
+    detected.pageUrl === url &&
+    !detected.challenge &&
+    !detected.multiRecord
+  );
+}
+
+/** `browserContextInput` for the detected page. */
+export function contextRequest(detected: Detected): ContextRequest {
+  const title = detected.title.replace(/\s+/gu, " ").trim().slice(0, 500);
+  const candidates = detected.candidateOrderIds
+    .map((id) => id.trim())
+    .filter((id) => id && id.length <= 64)
+    .slice(0, 5);
+  const snippet = detected.snippet?.trim().slice(0, 600);
+  const visibleOrderIds = (detected.visibleOrderIds ?? [])
+    .map((id) => id.trim())
+    .filter((id) => id && id.length <= 64)
+    .slice(0, 60);
+  // Account resolution needs only the host. History paths and canonical
+  // links may carry access credentials, even when there is no query string.
+  if (detected.kind === "order_list")
+    return {
+      url: new URL("/", detected.pageUrl).href,
+      ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
+    };
+  return {
+    url: detected.pageUrl,
+    ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
+      ? { canonicalUrl: detected.canonicalUrl }
+      : {}),
+    ...(detected.orderId && detected.orderId.length <= 64
+      ? { orderId: detected.orderId }
+      : candidates.length
+        ? { candidateOrderIds: candidates }
+        : {}),
+    ...(detected.orderLocatorUrl && isHttpsUrl(detected.orderLocatorUrl)
+      ? { orderLocatorUrl: detected.orderLocatorUrl }
+      : {}),
+    ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
+    ...(detected.identifiers.length
+      ? { identifiers: detected.identifiers.slice(0, 10) }
+      : {}),
+    ...(title ? { title } : {}),
+    ...(snippet ? { snippet } : {}),
+    ...(detected.pagePrice !== undefined
+      ? { pagePrice: detected.pagePrice }
+      : {}),
+    ...(detected.pageCurrency ? { pageCurrency: detected.pageCurrency } : {}),
+  };
+}
 
 export function sendToWorker<T>(request: WorkerRequest): Promise<T> {
   return chrome.runtime.sendMessage(request) as Promise<T>;

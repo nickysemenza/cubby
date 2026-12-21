@@ -40,6 +40,7 @@ import {
   observationNavigation,
   buildSeedObservationForTab,
   captureUrlInBackground,
+  enrollOrderHistoryInBackground,
   inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
@@ -972,7 +973,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
 
 type BridgeResponse =
   | { ok: true; data: unknown }
-  | { ok: false; error: string; needsHuman?: boolean };
+  | { ok: false; error: string; needsHuman?: boolean; deferred?: boolean };
 
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
@@ -1233,9 +1234,42 @@ async function handleBridgeCommand(
     case "inspectUrl":
       return handleBridgeLocalInspect(command, data, senderOrigin);
 
+    case "activateUpdate":
+      return handleBridgeActivateUpdate(senderOrigin);
+
+    case "enrollOrderHistory":
+      return senderOrigin === null
+        ? enrollOrderHistoryInBackground(data, detect)
+        : {
+            ok: false,
+            error: "Only the local native host can enroll order history.",
+          };
+
     default:
       return { ok: false, error: `Unknown bridge command: ${command}` };
   }
+}
+
+async function handleBridgeActivateUpdate(
+  senderOrigin: string | null,
+): Promise<BridgeResponse> {
+  if (senderOrigin !== null) {
+    return {
+      ok: false,
+      error: "Only the local native host can activate updates.",
+    };
+  }
+  const result = await tryActivateStagedUpdate(isUpdaterBusy, {
+    deferReloadMs: 50,
+  });
+  if (!result.ok) {
+    return {
+      ok: false,
+      error: result.message ?? "Could not activate update.",
+      ...(result.deferred ? { deferred: true } : {}),
+    };
+  }
+  return { ok: true, data: { reloading: true } };
 }
 
 let nativePort: chrome.runtime.NativePort | null = null;
