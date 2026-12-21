@@ -2084,6 +2084,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         { table: "ImportSourceOrder", match: { purchaseId: "id" } },
+        { table: "EmailPurchaseLink", match: { purchaseId: "id" } },
         { table: "PurchasePaymentEvidence", match: { purchaseId: "id" } },
         {
           table: "SpendingCategory",

@@ -1246,6 +1246,37 @@ const { definition, readSchemas } = defineEntityModel(
               { table: "InventoryEntry", from: "productId", to: "id" },
             ],
           },
+          {
+            table: "Expense",
+            match: { productId: "productId" },
+            columns: [
+              "productId",
+              "cost",
+              "costMinor",
+              "productQuantity",
+              "future",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "EntityLink",
+            match: { toEntityId: "productId" },
+            where: { kind: "purchaseProduct" },
+          },
+          {
+            table: "Purchase",
+            match: { id: "id" },
+            columns: ["deletedAt"],
+            path: [
+              {
+                table: "EntityLink",
+                from: "fromEntityId",
+                to: "toEntityId",
+                where: { kind: "purchaseProduct" },
+              },
+              { table: "InventoryEntry", from: "productId", to: "id" },
+            ],
+          },
         ],
         checks: [
           {

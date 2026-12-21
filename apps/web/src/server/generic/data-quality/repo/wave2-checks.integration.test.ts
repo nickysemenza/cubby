@@ -6,7 +6,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { expense, needsYouQuestion, purchase } from "~/server/db/schema";
+import {
+  emailPurchaseLink,
+  expense,
+  needsYouQuestion,
+  purchase,
+} from "~/server/db/schema";
 import {
   createImageFixture,
   createLocationFixture,
@@ -129,6 +134,42 @@ describe("Wave 2 entity quality check calibrations", () => {
     expect(after.get(receiptPurchase.id)?.purchase_primary_evidence).toBe(
       "not_applicable",
     );
+
+    // A linked email satisfies purchase_primary_evidence, while a suggested link does not.
+    const emailPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: onlineVendor.id,
+      date: "2026-04-02",
+    });
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Buyer",
+      kind: "member",
+    });
+    const orderEmail = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: member.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-order-msg",
+      checksum: "a".repeat(64),
+      status: "completed",
+      subject: "Synthetic order confirmation",
+      sender: "orders@synthetic.example.test",
+    });
+    await unwrapDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: orderEmail.id,
+      purchaseId: emailPurchase.id,
+      kind: "suggested",
+    });
+    const suggestedCheck = (
+      await purchaseChecks.evaluate(ctx.db, [emailPurchase.id])
+    )[0]!.checks;
+    expect(suggestedCheck.purchase_primary_evidence).toBe("gap");
+    await unwrapDb(ctx.db)
+      .update(emailPurchaseLink)
+      .set({ kind: "linked" })
+      .where(eq(emailPurchaseLink.purchaseId, emailPurchase.id));
+    const linkedCheck = (
+      await purchaseChecks.evaluate(ctx.db, [emailPurchase.id])
+    )[0]!.checks;
+    expect(linkedCheck.purchase_primary_evidence).toBe("pass");
   });
 
   it("checks expense_purchase and expense_quantity_sign across purchases, returns, concessions, and discards", async () => {
@@ -454,6 +495,23 @@ describe("Wave 2 entity quality check calibrations", () => {
       "not_applicable",
     );
     expect(invResults.get(giftInv.id)?.inventory_source).toBe("not_applicable");
+
+    // Recording an acquiring expense on the Product satisfies inventory_source without pinning sourceExpenseId.
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic tracked purchase",
+        cost: 25,
+        productId: trackedProd.id,
+        lineKind: "principal",
+        productQuantity: 1,
+      }),
+      TEST_ACTOR,
+    );
+    const invAfterAcq = (
+      await inventoryChecks.evaluate(ctx.db, [trackedInv.id])
+    )[0]!.checks;
+    expect(invAfterAcq.inventory_source).toBe("pass");
 
     // Task lifecycle + Project end date + FinancialAccount provider + Cookbook product + Place geo + Vendor capture routing + Recipe servings.
     const badTask = await insertFieldsFixture(ctx.db, "task", {
