@@ -7229,9 +7229,14 @@ describe("non-agent host service authority", () => {
     }
   });
 
-  it.each([false, true])(
-    "checks the direct receipt order link again when the source changes (redirect %s)",
-    async (redirect) => {
+  it.each([
+    { redirect: false, multiple: false },
+    { redirect: true, multiple: false },
+    { redirect: false, multiple: true },
+    { redirect: true, multiple: true },
+  ])(
+    "checks the direct receipt order link again when the source changes (redirect $redirect, multiple $multiple)",
+    async ({ redirect, multiple }) => {
       const { party, account, vendor, env } = await paperAccount();
       const db = getDb(ctx.db);
       const orderId = "TEST-495";
@@ -7260,25 +7265,40 @@ describe("non-agent host service authority", () => {
         date: "2026-10-01",
         orderId,
       });
-      const mail = await linkedSources(
-        party.id,
-        order.id,
-        vendor.id,
+      const attachReceipt = async (
+        marker: string,
+        bodyText: string,
+        bodyHtml: string | null = null,
+      ) => {
+        const linked = await linkedSources(
+          party.id,
+          order.id,
+          vendor.id,
+          marker,
+          bodyText,
+          orderId,
+          bodyHtml,
+          "orders@paper.example",
+        );
+        await db
+          .update(emailTable)
+          .set({
+            classification: "related",
+            status: "completed",
+            orderKeys: [orderId],
+            mailKeysChecksum: "e".repeat(64),
+          })
+          .where(eq(emailTable.id, linked.emailId));
+        return linked;
+      };
+      const mail = await attachReceipt(
         "printed",
         redirect ? "" : url + "&ref_=receipt",
-        orderId,
         redirect ? `<a href="${opaqueUrl}">${orderId}</a>` : null,
-        "orders@paper.example",
       );
-      await db
-        .update(emailTable)
-        .set({
-          classification: "related",
-          status: "completed",
-          orderKeys: [orderId],
-          mailKeysChecksum: "e".repeat(64),
-        })
-        .where(eq(emailTable.id, mail.emailId));
+      const notice = multiple
+        ? await attachReceipt("notice", "Order " + orderId + " confirmed")
+        : null;
       const invoke = memberClient();
       const started = await withCfEnv(
         {
@@ -7322,12 +7342,21 @@ describe("non-agent host service authority", () => {
         });
       expect(await visit(url + "1")).toMatchObject({ status: "refused" });
       expect(await visit(url)).toMatchObject({ status: "queued" });
-      await db
-        .update(emailTable)
-        .set({ contentClearedAt: new Date() })
-        .where(eq(emailTable.id, mail.emailId));
-      expect(await context()).toMatchObject({ initialUrl: null });
-      expect(await visit(url)).toMatchObject({ status: "refused" });
+      for (const source of notice ? [notice, mail] : [mail]) {
+        expect(await context()).toMatchObject({ initialUrl: url });
+        await db
+          .update(emailTable)
+          .set({ contentClearedAt: new Date() })
+          .where(eq(emailTable.id, source.emailId));
+        expect(await context()).toMatchObject({ initialUrl: null });
+        expect(await visit(url)).toMatchObject({ status: "refused" });
+        if (source === notice) {
+          await db
+            .update(emailTable)
+            .set({ contentClearedAt: null })
+            .where(eq(emailTable.id, source.emailId));
+        }
+      }
       const instance = await resolveBrowserInstance(
         ctx.db,
         ctx.actor.userId,

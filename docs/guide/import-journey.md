@@ -267,13 +267,16 @@ blocks new reads. A missing or truncated receipt
 leaves the fact open. Reading it grants no authority to change an order.
 
 For a single online order with no starting page, Pi can open a direct
-order link printed on its receipt. The sender must identify the vendor.
+order link printed on a receipt. Cubby compares the pages identified by
+up to six matching receipts and skips orders with more. Each sender must
+identify the vendor. A shipping notice without a link can accompany a
+confirmation that supplies one.
 The page must carry the exact order number and use an already allowed
 store host. When the number labels a single order detail link, Cubby can
 request that link once without cookies and check the destination before
-Chrome opens it. Cubby skips cross-origin redirects and ambiguous matches. It
-checks the receipt again before Chrome visits the page and when Chrome
-returns evidence. The link alone cannot fill the saved order URL or
+Chrome opens it. Cubby skips cross-origin redirects and ambiguous matches.
+It checks the receipt set again before Chrome visits the page and when
+Chrome returns evidence. The link alone cannot fill the saved order URL or
 confirm delivery.
 
 During account reconciliation, a complete order detail can also reveal an

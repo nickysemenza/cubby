@@ -84,3 +84,29 @@ it("only requests one unambiguous store detail link labeled with the order numbe
   }
   expect(visits).toEqual([]);
 });
+
+it("compares destinations across receipts before requesting a redirect", async () => {
+  const links = [
+    { ...anchor, href: url + "&ref=shipped" },
+    { ...anchor, href: "https://other.example/click" },
+    anchor,
+  ];
+  const visits: string[] = [];
+  const resolve = async (link: URL) => {
+    visits.push(link.href);
+    return null;
+  };
+  expect(
+    await receiptOrderDestination(url, links, home, "ORD-23", resolve),
+  ).toBe(url);
+  expect(
+    await receiptOrderDestination(
+      detail,
+      links.slice(0, 2),
+      home,
+      "ORD-23",
+      resolve,
+    ),
+  ).toBeNull();
+  expect(visits).toEqual([]);
+});
