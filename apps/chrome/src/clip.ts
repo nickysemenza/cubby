@@ -232,19 +232,26 @@ async function orderFields(
   pageUrl: string,
   expectedGrantId?: string | null,
 ) {
-  const sources = inspection.lineEvidence.map((line) => line.imageSrc ?? null);
-  const images = new Set(sources.filter((src): src is string => Boolean(src)));
+  const images = new Set<string>();
+  const stageSources = async (
+    sources: readonly (string | null)[],
+  ): Promise<(string | null)[]> => {
+    for (const src of sources) if (src) images.add(src);
+    return sources.some(Boolean)
+      ? stageEachImage(
+          connection,
+          sources,
+          pageUrl,
+          MAX_LINE_IMAGES,
+          undefined,
+          expectedGrantId,
+        )
+      : sources.map(() => null);
+  };
   // Each line its own staged copy, even when lines share a thumbnail.
-  const staged = images.size
-    ? await stageEachImage(
-        connection,
-        sources,
-        pageUrl,
-        MAX_LINE_IMAGES,
-        undefined,
-        expectedGrantId,
-      )
-    : sources.map(() => null);
+  const staged = await stageSources(
+    inspection.lineEvidence.map((line) => line.imageSrc ?? null),
+  );
   const stagedByFullSrc = new Map<string, string[]>();
   const lineEvidence: LineEvidence[] = inspection.lineEvidence.map(
     ({ imageSrc, ...line }, index) => {
@@ -279,31 +286,11 @@ async function orderFields(
         const reusedKey = stagedByFullSrc.get(fullSrc)?.shift() ?? null;
         return { image, safe, fullSrc, reusedKey };
       })
-      .filter(
-        (
-          entry,
-        ): entry is {
-          image: (typeof rawDoc.images)[number];
-          safe: string;
-          fullSrc: string;
-          reusedKey: string | null;
-        } => entry !== null,
-      )
+      .filter((entry) => entry !== null)
       .slice(0, 60);
-    const missingSources = preparedImages.map((entry) =>
-      entry.reusedKey ? null : entry.fullSrc,
+    const extraStaged = await stageSources(
+      preparedImages.map((entry) => (entry.reusedKey ? null : entry.fullSrc)),
     );
-    const extraStaged = missingSources.some(Boolean)
-      ? await stageEachImage(
-          connection,
-          missingSources,
-          pageUrl,
-          MAX_LINE_IMAGES,
-          undefined,
-          expectedGrantId,
-        )
-      : missingSources.map(() => null);
-    for (const src of missingSources) if (src) images.add(src);
     const validImages = preparedImages.map((entry, index) => {
       const stagedMediaKey = entry.reusedKey ?? extraStaged[index] ?? null;
       return {
@@ -315,25 +302,22 @@ async function orderFields(
       };
     });
     const validImageIds = new Set(validImages.map((img) => img.id));
-    const validBlocks = rawDoc.blocks.slice(0, 160).map((block) => {
-      const linkIds = block.linkIds?.filter((id) => validLinkIds.has(id));
-      const imageIds = block.imageIds?.filter((id) => validImageIds.has(id));
-      return {
-        id: block.id,
-        text: block.text,
-        ...(block.groupId ? { groupId: block.groupId } : {}),
-        ...(linkIds?.length ? { linkIds } : {}),
-        ...(imageIds?.length ? { imageIds } : {}),
-        ...(block.collapsed ? { collapsed: true } : {}),
-      };
-    });
-    if (validBlocks.length) {
-      evidenceDoc = {
-        blocks: validBlocks,
-        links: validLinks,
-        images: validImages,
-      };
-    }
+    evidenceDoc = {
+      blocks: rawDoc.blocks.slice(0, 160).map((block) => {
+        const linkIds = block.linkIds?.filter((id) => validLinkIds.has(id));
+        const imageIds = block.imageIds?.filter((id) => validImageIds.has(id));
+        return {
+          id: block.id,
+          text: block.text,
+          ...(block.groupId ? { groupId: block.groupId } : {}),
+          ...(linkIds?.length ? { linkIds } : {}),
+          ...(imageIds?.length ? { imageIds } : {}),
+          ...(block.collapsed ? { collapsed: true } : {}),
+        };
+      }),
+      links: validLinks,
+      images: validImages,
+    };
   }
   const fingerprint = await receiptFingerprint(inspection);
   return {

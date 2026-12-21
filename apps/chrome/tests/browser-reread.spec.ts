@@ -2444,6 +2444,55 @@ test("Pi reads printed rows without building a second receipt", async ({
   expect((await read("investigation")).orderLines).toEqual([]);
 });
 
+test("investigation and evidence retain all collapsed details order lines on product-typed receipts", async ({
+  page,
+}) => {
+  const items = [1, 2, 3, 4];
+  await page.route("https://store.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head>
+        <meta property="og:type" content="product">
+        <title>Order #SYN-5409</title>
+      </head><body><main>
+        <h1>Order #SYN-5409</h1>
+        ${items
+          .map(
+            (n) =>
+              `<details><summary>Item ${n}</summary><div><a href="/products/cup${n}">Cup ${n}</a> Qty: 1 $15.00</div></details>`,
+          )
+          .join("")}
+      </main></body></html>`,
+    }),
+  );
+  await page.goto("https://store.example/orders/SYN-5409");
+  const read = (mode: "investigation" | "evidence") =>
+    page.evaluate(compactPageBundle, {
+      text: 24000,
+      recipeHtml: 0,
+      mode,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+
+  const investigation = await read("investigation");
+  expect(investigation.kind).toBe("product");
+  expect(investigation.orderLines).toEqual(
+    items.map((n) => ({ title: `Cup ${n}` })),
+  );
+  expect(investigation.evidenceDoc).toBeUndefined();
+
+  const evidence = await read("evidence");
+  expect(evidence.kind).toBe("product");
+  expect(evidence.orderLines).toEqual(
+    items.map((n) => ({
+      title: `Cup ${n}`,
+      quantity: 1,
+      amount: 15,
+      productUrl: `https://store.example/products/cup${n}`,
+    })),
+  );
+});
+
 test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
   page,
 }) => {

@@ -1704,10 +1704,7 @@ export function compactPageBundle(
     const galleryImage = (image: HTMLImageElement) =>
       readableImage(image) &&
       !image.closest(AD_OR_CHROME_IMAGE) &&
-      !insideRecommendationSection(image, false, {
-        stopAtMain: true,
-        h1Resets: true,
-      }) &&
+      !insideRecommendationSection(image, false, true) &&
       !isInSupportLinkCluster(image);
     const ranked: Array<{ image: HTMLImageElement; score: number }> = [];
     for (const image of domImages) {
@@ -2452,54 +2449,61 @@ export function compactPageBundle(
       (heading) => classifyHeading(heading, allowHidden) === "recommendation",
     );
 
-  /**
-   * Whether `element` sits under a recommendation heading in its own section.
-   * Walks up through `document.body`, scanning preceding siblings at each
-   * level so `<body>`-level headings are seen while headings sealed inside an
-   * earlier sibling `<section>`/`<article>`/`<aside>`/`<nav>` never bleed into
-   * the next section.
-   */
+  // Cache the nearest boundary up to and including each sibling. Null
+  // means this level has no boundary, so the parent still matters.
+  const sections = {
+    visible: new Map<Element, boolean | null>(),
+    collapsed: new Map<Element, boolean | null>(),
+    gallery: new Map<Element, boolean | null>(),
+  };
   const insideRecommendationSection = (
     element: Element,
-    allowHiddenHeadings = false,
-    options?: { stopAtMain?: boolean; h1Resets?: boolean },
+    allowHidden = false,
+    gallery = false,
   ): boolean => {
+    const cache = gallery
+      ? sections.gallery
+      : allowHidden
+        ? sections.collapsed
+        : sections.visible;
     let child: Element | null = element;
     for (
       let depth = 0;
-      child && child.parentElement && depth < 10;
+      child?.parentElement && depth < 10;
       depth++, child = child.parentElement
     ) {
-      if (options?.stopAtMain && child.matches("main")) break;
-      let sibling = child.previousElementSibling;
-      while (sibling) {
-        if (readableElement(sibling, allowHiddenHeadings)) {
-          if (sibling.matches("h1, h2, h3, h4")) {
-            const kind = classifyHeading(sibling, allowHiddenHeadings);
-            if (kind === "recommendation") return true;
-            if (kind === "order") return false;
-            if (options?.h1Resets && sibling.matches("h1")) return false;
-          } else if (!sibling.matches("section, article, aside, nav")) {
-            // Scan unsealed headings inside `sibling` backward until hitting a
-            // recommendation or order-section boundary (skipping product-card
-            // headings and neutral status headings like `<h4>In stock</h4>`).
-            const headings = [
-              ...sibling.querySelectorAll("h1, h2, h3, h4"),
-            ].filter((heading) => {
-              const sealed = heading.closest("section, article, aside, nav");
-              return !sealed || !sibling!.contains(sealed);
-            });
-            for (let i = headings.length - 1; i >= 0; i--) {
-              const heading = headings[i]!;
-              const kind = classifyHeading(heading, allowHiddenHeadings);
-              if (kind === "recommendation") return true;
-              if (kind === "order") return false;
-              if (options?.h1Resets && heading.matches("h1")) return false;
-            }
+      if (gallery && child.matches("main")) break;
+      const seen: Element[] = [];
+      let boundary: boolean | null = null;
+      for (
+        let sibling = child.previousElementSibling;
+        sibling;
+        sibling = sibling.previousElementSibling
+      ) {
+        const prior = cache.get(sibling);
+        if (prior !== undefined) {
+          boundary = prior;
+          break;
+        }
+        seen.push(sibling);
+        if (!readableElement(sibling, allowHidden)) continue;
+        const selector = "h1,h2,h3,h4";
+        const headings = sibling.matches(selector)
+          ? [sibling]
+          : [...sibling.querySelectorAll(selector)].reverse();
+        for (const heading of headings) {
+          const sealed = heading.closest("section,article,aside,nav");
+          if (sealed && sibling.contains(sealed)) continue;
+          const kind = classifyHeading(heading, allowHidden);
+          if (kind || (gallery && heading.matches("h1"))) {
+            boundary = kind === "recommendation";
+            break;
           }
         }
-        sibling = sibling.previousElementSibling;
+        if (boundary !== null) break;
       }
+      for (const node of seen) cache.set(node, boundary);
+      if (boundary !== null) return boundary;
       if (child.parentElement === document.body) break;
     }
     return false;
@@ -2578,16 +2582,10 @@ export function compactPageBundle(
     return fallback;
   };
 
-  type OrderCandidates = {
-    visibleCandidates: Set<Element>;
-    collapsedEntries: { element: Element; line: BundleLine }[];
-  };
-
-  /** Single pass of order-item candidate discovery shared by `orderLines` and `evidenceDoc`. */
-  const discoverOrderCandidates = (): OrderCandidates => {
-    const visibleCandidates = new Set<Element>(
-      [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000),
-    );
+  // A probe needs one item. Defer scanning links, images and collapsed
+  // panels until the preceding source of candidates is exhausted.
+  function* visibleRows() {
+    yield* [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000);
     const starts = [
       ...[...document.querySelectorAll<HTMLAnchorElement>("a[href]")].slice(
         0,
@@ -2604,7 +2602,43 @@ export function compactPageBundle(
       )
         continue;
       const card = orderCard(start);
-      if (card) visibleCandidates.add(card);
+      if (card) yield card;
+    }
+  }
+
+  // A card enclosing a row is not another item. Walk each shared ancestor
+  // once instead of comparing every pair of rows.
+  const innermost = (elements: Element[]) => {
+    const parents = new Set<Element>();
+    for (const element of elements) {
+      for (
+        let node = element.parentElement;
+        node && !parents.has(node);
+        node = node.parentElement
+      )
+        parents.add(node);
+    }
+    return elements.filter((element) => !parents.has(element));
+  };
+
+  const readItems = () => {
+    const rows = new Map<Element, BundleLine>();
+    const candidates = new Set<Element>();
+    for (const element of visibleRows()) {
+      if (candidates.has(element)) continue;
+      candidates.add(element);
+      if (
+        !visible(element) ||
+        element.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(element)
+      )
+        continue;
+      const text = elementText(element);
+      if (text.length > 1_500 || !/\d/u.test(text)) continue;
+      const line = readOrderLine(element);
+      if (!line) continue;
+      if (mode !== "evidence") return { orderLines: [line], evidence: null };
+      rows.set(element, line);
     }
     const root = document.querySelector("main") ?? document.body;
     const collapsed = new Set<Element>();
@@ -2622,47 +2656,13 @@ export function compactPageBundle(
       const card = orderCard(anchor, true);
       if (card) collapsed.add(card);
     }
-    const collapsedEntries = [];
     for (const element of collapsed) {
       const line = readOrderLine(element, true);
-      if (line) collapsedEntries.push({ element, line });
-    }
-    return { visibleCandidates, collapsedEntries };
-  };
-
-  // A card enclosing a row is not another item. Walk each shared ancestor
-  // once instead of comparing every pair of rows.
-  const innermost = (elements: Element[]) => {
-    const parents = new Set<Element>();
-    for (const element of elements) {
-      for (
-        let node = element.parentElement;
-        node && !parents.has(node);
-        node = node.parentElement
-      )
-        parents.add(node);
-    }
-    return elements.filter((element) => !parents.has(element));
-  };
-
-  const readOrderLines = (candidates: OrderCandidates | null): BundleLine[] => {
-    if (!candidates) return [];
-    const rows = new Map<Element, BundleLine>();
-    for (const element of candidates.visibleCandidates) {
-      if (
-        !visible(element) ||
-        element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element)
-      )
+      if (!line) {
+        collapsed.delete(element);
         continue;
-      const text = elementText(element);
-      if (text.length > 1_500 || !/\d/u.test(text)) continue;
-      const line = readOrderLine(element);
-      if (!line) continue;
-      if (mode !== "evidence") return [line];
-      rows.set(element, line);
-    }
-    for (const { element, line } of candidates.collapsedEntries) {
+      }
+      candidates.add(element);
       if (
         !rows.has(element) &&
         !insideRecommendationSection(element, true) &&
@@ -2670,24 +2670,19 @@ export function compactPageBundle(
       )
         rows.set(element, line);
     }
-    return innermost([...rows.keys()])
+    const orderLines = innermost([...rows.keys()])
       .slice(0, 100)
       .map((element) => rows.get(element)!);
+    const evidence =
+      mode === "evidence" ? readEvidenceDocument(candidates, collapsed) : null;
+    return { orderLines, evidence };
   };
 
   const collectEvidenceContainers = (
-    candidates: OrderCandidates,
+    allCandidates: Set<Element>,
+    collapsedContainerSet: Set<Element>,
   ): Element[] => {
-    // Collapsed containers require positive order-item evidence from
-    // `orderCard` (same-store product link + money + visible
-    // ancestor); generic hidden `<li>`/`<tr>` rows never qualify.
-    const collapsedContainerSet = new Set<Element>(
-      candidates.collapsedEntries.map(({ element }) => element),
-    );
-    const allCandidates = new Set<Element>([
-      ...candidates.visibleCandidates,
-      ...collapsedContainerSet,
-    ]);
+    // Hidden rows require a validated item card.
     const validContainers = [...allCandidates].filter((element) => {
       const isVisible = visible(element);
       if (!isVisible && !collapsedContainerSet.has(element)) return false;
@@ -2761,7 +2756,8 @@ export function compactPageBundle(
    * elements, and recommendation sections.
    */
   const readEvidenceDocument = (
-    candidates: OrderCandidates,
+    candidates: Set<Element>,
+    collapsed: Set<Element>,
   ): {
     doc: BundleEvidenceDoc;
     imageSources: Record<string, string>;
@@ -2770,7 +2766,7 @@ export function compactPageBundle(
     const MAX_BLOCKS = 160;
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
-    const itemContainers = collectEvidenceContainers(candidates);
+    const itemContainers = collectEvidenceContainers(candidates, collapsed);
     const itemContainerSet = new Set(itemContainers);
     const groupIds = new Map<Element, string>();
     const groupIdFor = (element: Element): string | undefined => {
@@ -3523,10 +3519,7 @@ export function compactPageBundle(
       if (
         !controlVisible(control) ||
         control.closest(AD_OR_CHROME_IMAGE) ||
-        insideRecommendationSection(control, false, {
-          stopAtMain: true,
-          h1Resets: true,
-        })
+        insideRecommendationSection(control, false, true)
       )
         continue;
       const label =
@@ -3604,10 +3597,9 @@ export function compactPageBundle(
         ))
     );
   };
-  const candidates = needsItems() ? discoverOrderCandidates() : null;
-  const evidence =
-    mode === "evidence" && candidates ? readEvidenceDocument(candidates) : null;
-  const orderLines = readOrderLines(candidates);
+  const { orderLines, evidence } = needsItems()
+    ? readItems()
+    : { orderLines: [], evidence: null };
 
   // Extract structured offer price for shopping memory price-delta checks.
   const extractPagePrice = (): { price?: number; currency?: string } => {
