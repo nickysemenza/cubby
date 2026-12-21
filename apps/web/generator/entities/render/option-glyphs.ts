@@ -107,6 +107,14 @@ const SYNC_ICON_MAPS = [
     type: "MealType",
     typeModule: "@cubby/schemas/meal-classification",
   },
+  {
+    entity: "run",
+    field: "purpose",
+    exportName: "RUN_PURPOSE_ICONS",
+    file: "run-purpose-icons.gen.ts",
+    type: "RunPurpose",
+    typeModule: "@cubby/schemas/run-fields",
+  },
 ] as const;
 
 /** `satisfies Record<…, Icon>` rejects a missing or extra value. */

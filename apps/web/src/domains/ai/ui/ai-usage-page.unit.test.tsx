@@ -11,6 +11,7 @@ import {
 
 import { entityPreviewQueryOptions } from "~/entity/entity-query";
 import { householdLocalDate } from "~/lib/household-date";
+import { formatCompactAiCost } from "~/lib/number-format";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
@@ -298,6 +299,19 @@ it("extrapolates per-run-type and per-1k-decision costs with cache-write fallbac
   expect(costs[1]?.estByRunPurpose.mail_import).toBeCloseTo(0.1725, 8);
   expect(costs[2]?.estByRunPurpose.mail_import).toBeUndefined();
   expect(costs[2]?.estPer1kDecisions).toBeCloseTo(0.084, 8);
+});
+
+it("formats compact AI costs to 2 decimals at/above a cent and 2 sig figs below a cent", () => {
+  expect(formatCompactAiCost(null)).toBe("unpriced");
+  expect(formatCompactAiCost(0)).toBe("$0");
+  expect(formatCompactAiCost(10)).toBe("$10");
+  expect(formatCompactAiCost(2.032772)).toBe("$2.03");
+  expect(formatCompactAiCost(0.203277)).toBe("$0.20");
+  expect(formatCompactAiCost(0.015743)).toBe("$0.02");
+  expect(formatCompactAiCost(0.007368)).toBe("$0.0074");
+  expect(formatCompactAiCost(0.001843)).toBe("$0.0018");
+  expect(formatCompactAiCost(0.000682)).toBe("$0.00068");
+  expect(formatCompactAiCost(0.000068)).toBe("$0.000068");
 });
 
 describe("AiUsageChart", () => {

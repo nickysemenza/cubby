@@ -169,16 +169,23 @@ it("extrapolates per-run-type and per-1k-decision costs for unused models", asyn
     expect(await screen.findByText("Estimated")).toBeVisible();
     expect(screen.getByText("Email import")).toBeVisible();
     expect(screen.getByText("1k decisions")).toBeVisible();
-    // Frontier model: (10k*1 + 5k*5 + 400k*0.05 + 60k*1.25)/1e6 = $0.1300 / run
-    const runCell = screen.getByText("$0.1300");
+    // Frontier model: (10k*1 + 5k*5 + 400k*0.05 + 60k*1.25)/1e6 = $0.1300 / run -> compact "$0.13" with exact tooltip
+    const runCell = screen.getByRole("button", { name: "Exact: $0.1300" });
+    expect(runCell).toHaveTextContent("$0.13");
     expect(runCell).toBeVisible();
     expect(runCell.closest("td")?.className).toContain("bg-chart-seq-5");
-    // Decision model: (2k*0.042)*1000/1e6 = $0.0840 / 1k decisions (cheapest -> pale heat bucket)
-    const decisionCell = screen.getAllByText("$0.0840")[0];
+    // Decision model: (2k*0.042)*1000/1e6 = $0.0840 / 1k decisions -> compact "$0.08" (cheapest -> pale heat bucket)
+    const decisionCell = screen.getAllByRole("button", {
+      name: "Exact: $0.0840",
+    })[0];
+    expect(decisionCell).toHaveTextContent("$0.08");
     expect(decisionCell).toBeVisible();
     expect(decisionCell?.closest("td")?.className).toContain("bg-chart-seq-2");
-    // Frontier model on 1k decisions: (2k*1 + 100*5)*1000/1e6 = $2.5000 (highest -> deepest heat bucket)
-    const frontierDecisionCell = screen.getByText("$2.5000");
+    // Frontier model on 1k decisions: (2k*1 + 100*5)*1000/1e6 = $2.5000 -> compact "$2.50" (highest -> deepest heat bucket)
+    const frontierDecisionCell = screen.getByRole("button", {
+      name: "Exact: $2.5000",
+    });
+    expect(frontierDecisionCell).toHaveTextContent("$2.50");
     expect(frontierDecisionCell).toBeVisible();
     expect(frontierDecisionCell.closest("td")?.className).toContain(
       "bg-chart-seq-5",

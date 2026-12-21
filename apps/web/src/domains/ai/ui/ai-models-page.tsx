@@ -10,13 +10,16 @@ import { groupBy } from "es-toolkit";
 import { useMemo, useState } from "react";
 
 import { AI_USAGE_DEFAULT_DAYS } from "~/domains/system/ui/infra-search";
+import { RUN_PURPOSE_ICONS } from "~/entity/generated/run-purpose-icons.gen";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import {
   formatAiCost,
   formatAiCostSubtotal,
+  formatCompactAiCost,
   formatCount,
   formatDecimal,
 } from "~/lib/number-format";
+import { CurrencyTooltip } from "~/ui/data-ink/currency-value";
 import {
   HEAT_CLASSES,
   heatBucket,
@@ -32,6 +35,13 @@ import {
 } from "~/ui/data-ink/matrix/relational-matrix";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { ProviderAnthropicIcon } from "~/ui/icons/provider-anthropic.gen";
+import { ProviderCloudflareIcon } from "~/ui/icons/provider-cloudflare.gen";
+import { ProviderGoogleIcon } from "~/ui/icons/provider-google.gen";
+import { ProviderOpenaiIcon } from "~/ui/icons/provider-openai.gen";
+import { ProviderTypesafeIcon } from "~/ui/icons/provider-typesafe.gen";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -224,6 +234,14 @@ const sources = {
   provider_list: "Provider list",
 } as const;
 
+const providerIcons: Partial<Record<string, Icon>> = {
+  openai: ProviderOpenaiIcon,
+  anthropic: ProviderAnthropicIcon,
+  "google-ai-studio": ProviderGoogleIcon,
+  cloudflare: ProviderCloudflareIcon,
+  typesafe: ProviderTypesafeIcon,
+};
+
 type MatrixGroup = "rates" | "estimated" | "measured";
 const GROUP_LABELS: Record<MatrixGroup, string> = {
   rates: "Rates / 1M",
@@ -243,6 +261,7 @@ type PricingColumnSpec =
   | { kind: "measured"; field: "standard" | "charged"; label: string };
 
 const HEAT_LEGEND_BUCKETS: readonly HeatBucket[] = [1, 2, 3, 4, 5];
+const COMPACT_COL_HEADER = "min-w-0 px-1.5";
 
 function tokenSummaryParts(profile: TokenProfile): string[] {
   const parts = [`${formatCount(Math.round(profile.inputTokens))} in`];
@@ -283,11 +302,24 @@ function priceCell(
       className: "text-muted-foreground",
     };
   }
-  const formatted = formatAiCost(value);
+  const compact = formatCompactAiCost(value);
+  const exact = formatAiCost(value);
+  const content =
+    compact !== exact ? (
+      <CurrencyTooltip
+        label={`Exact: ${exact}`}
+        details={`Exact: ${exact}`}
+        className="cursor-help underline decoration-current/35 decoration-dotted underline-offset-2"
+      >
+        {compact}
+      </CurrencyTooltip>
+    ) : (
+      compact
+    );
   return {
-    content: formatted,
+    content,
     numericValue: value,
-    exportText: formatted,
+    exportText: exact,
     heatBucket: value > 0 && columnMax > 0 ? heatBucket(value, columnMax) : 0,
   };
 }
@@ -307,18 +339,21 @@ function ModelComparisonMatrix({
         key: "inputPerMillion",
         groupKey: "rates",
         exportLabel: "Input / 1M",
+        headerClassName: COMPACT_COL_HEADER,
         data: { kind: "rate", field: "inputPerMillion", label: "Input" },
       },
       {
         key: "outputPerMillion",
         groupKey: "rates",
         exportLabel: "Output / 1M",
+        headerClassName: COMPACT_COL_HEADER,
         data: { kind: "rate", field: "outputPerMillion", label: "Output" },
       },
       {
         key: "estPer1kDecisions",
         groupKey: "estimated",
         exportLabel: "Est. / 1k decisions",
+        headerClassName: COMPACT_COL_HEADER,
         data: { kind: "estDecisions", label: "1k decisions" },
       },
     ];
@@ -328,6 +363,7 @@ function ModelComparisonMatrix({
         key: `estRun:${bench.purpose}`,
         groupKey: "estimated",
         exportLabel: `Est. / ${label}`,
+        headerClassName: COMPACT_COL_HEADER,
         data: { kind: "estRun", purpose: bench.purpose, label },
       });
     }
@@ -336,19 +372,22 @@ function ModelComparisonMatrix({
         key: "calls",
         groupKey: "measured",
         exportLabel: "Calls",
+        headerClassName: COMPACT_COL_HEADER,
         data: { kind: "calls", label: "Calls" },
       },
       {
         key: "standard",
         groupKey: "measured",
         exportLabel: "Standard / 1k",
-        data: { kind: "measured", field: "standard", label: "Standard / 1k" },
+        headerClassName: COMPACT_COL_HEADER,
+        data: { kind: "measured", field: "standard", label: "Std / 1k" },
       },
       {
         key: "charged",
         groupKey: "measured",
         exportLabel: "Charged / 1k",
-        data: { kind: "measured", field: "charged", label: "Charged / 1k" },
+        headerClassName: COMPACT_COL_HEADER,
+        data: { kind: "measured", field: "charged", label: "Chg / 1k" },
       },
     );
     return defs;
@@ -401,7 +440,7 @@ function ModelComparisonMatrix({
         key: "total",
         header: "Charged total",
         align: "right",
-        cellClassName: "font-mono text-xs tabular-nums whitespace-nowrap",
+        cellClassName: "font-mono text-2xs tabular-nums whitespace-nowrap",
         exportValue: ({ data: row }) => row.total ?? "",
         cell: ({ data: row }) =>
           row.total ? row.total : <span className={emptyCell}>—</span>,
@@ -410,7 +449,7 @@ function ModelComparisonMatrix({
         key: "pricingSource",
         header: "Rate source",
         align: "left",
-        cellClassName: "text-xs text-muted-foreground whitespace-nowrap",
+        cellClassName: "text-2xs text-muted-foreground whitespace-nowrap",
         exportValue: ({ data: row }) =>
           row.pricingSource ? sources[row.pricingSource] : "",
         cell: ({ data: row }) =>
@@ -432,10 +471,10 @@ function ModelComparisonMatrix({
       trailingColumns={trailingColumns}
       rowIndent={false}
       surface="card"
-      density="default"
+      density="compact"
       columnHeaderLayout="horizontal"
       hideValueMode
-      className="[--rm-row-w:14rem] sm:[--rm-row-w:17rem]"
+      className="[--rm-row-w:12.5rem] sm:[--rm-row-w:15rem]"
       caption="AI model prices and measured costs"
       emptyMessage="No models configured"
       getRowExportLabel={({ data: row }) => `${row.model} (${row.provider})`}
@@ -445,19 +484,28 @@ function ModelComparisonMatrix({
           roles[row.role],
           ...row.chatTiers,
         ].join(" · ");
+        const ProviderIcon = providerIcons[row.provider];
         return (
-          <div className="min-w-0">
-            <div
-              className="truncate font-medium text-foreground"
-              title={row.model}
-            >
-              {row.model}
-            </div>
-            <div
-              className="truncate text-2xs text-muted-foreground"
-              title={providerRole}
-            >
-              {providerRole}
+          <div className="flex min-w-0 items-center gap-2">
+            {ProviderIcon ? (
+              <ProviderIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            ) : null}
+            <div className="min-w-0">
+              <div
+                className="truncate font-medium text-foreground"
+                title={row.model}
+              >
+                {row.model}
+              </div>
+              <div
+                className="truncate text-2xs text-muted-foreground"
+                title={providerRole}
+              >
+                {providerRole}
+              </div>
             </div>
           </div>
         );
@@ -465,7 +513,33 @@ function ModelComparisonMatrix({
       renderGroupHeader={(groupKey) =>
         GROUP_LABELS[groupKey as MatrixGroup] ?? groupKey
       }
-      renderColumnHeader={(column) => column.data.label}
+      renderColumnHeader={(column) => {
+        const spec = column.data;
+        if (spec.kind === "estDecisions") {
+          return (
+            <span className="inline-flex items-center gap-1">
+              <AiIcon
+                aria-hidden="true"
+                className="size-3 shrink-0 opacity-75"
+              />
+              <span>{spec.label}</span>
+            </span>
+          );
+        }
+        if (spec.kind === "estRun") {
+          const PurposeIcon = RUN_PURPOSE_ICONS[spec.purpose];
+          return (
+            <span className="inline-flex items-center gap-1">
+              <PurposeIcon
+                aria-hidden="true"
+                className="size-3 shrink-0 opacity-75"
+              />
+              <span>{spec.label}</span>
+            </span>
+          );
+        }
+        return spec.label;
+      }}
       getCell={({ data: row }, column) => {
         const max = columnMax.get(column.key) ?? 0;
         const spec = column.data;
@@ -495,7 +569,7 @@ function ModelComparisonMatrix({
                   content: "No usage",
                   numericValue: 0,
                   exportText: "0",
-                  className: "font-sans text-xs text-muted-foreground",
+                  className: "font-sans text-2xs text-muted-foreground",
                 };
           case "measured":
             return priceCell(row.calls > 0, row[spec.field], max);
@@ -639,9 +713,8 @@ export function AiModelsPage() {
       <p className="text-sm text-muted-foreground">
         Rates are USD per million tokens. Estimated columns extrapolate standard
         list rates over measured average token shapes from the selected window
-        (per-run averages reflect retained runs). Compare the same operation to
-        see measured cost per 1,000 calls before and after credits. Failed calls
-        without usage are excluded.
+        (per-run averages reflect retained runs). Hover any rounded figure for
+        full precision. Failed calls without usage are excluded.
       </p>
       <QuerySection
         key={days}
