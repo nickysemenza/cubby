@@ -7,6 +7,7 @@ import { type RunId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
   mailboxClassification,
+  mailboxClassificationStage,
 } from "@cubby/schemas/mailbox-research";
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -17,6 +18,7 @@ import type { z } from "zod";
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
 import {
   emailMemberClassificationSql,
+  failedQuoteProofSql,
   emailAcceptedEvidenceSql,
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
@@ -56,12 +58,26 @@ import { receiptText } from "../policy/receipt-text";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
+const noReceiptExclusion = sql`
+ NOT coalesce(${arrayOverlaps(email.labelIds, [...EXCLUDED_GMAIL_LABELS])}, false)
+ AND "Email"."latestOutcome" IS DISTINCT FROM ${emailImportOutcome.enum.unrelated}
+ AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+`;
+
 const unboundReceipt = sql`
  NOT EXISTS (SELECT 1 FROM (${emailLinkDecisionsForEmailSql(sql`"Email".id`)}) link WHERE link.active)
  AND NOT EXISTS (${emailAcceptedEvidenceSql(true, "ignore")})
- AND NOT coalesce(${arrayOverlaps(email.labelIds, [...EXCLUDED_GMAIL_LABELS])}, false)
- AND "Email"."latestOutcome" IS DISTINCT FROM ${emailImportOutcome.enum.unrelated}
- AND (${emailMemberClassificationSql()}) IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+ AND ${noReceiptExclusion}
+`;
+
+// A failed model quote cannot undo a current source link. It cannot
+// authorize navigation or establish a link to an unseen order either.
+const linkedProofFailure = sql`
+ "Email".status=${emailStatus.enum.completed}
+ AND "Email".classification=${mailboxClassification.enum.uncertain}
+ AND "Email"."classificationStage"=${mailboxClassificationStage.enum.model}
+ AND ${failedQuoteProofSql(sql`"Email"."classificationReason"`)}
+ AND ${noReceiptExclusion}
 `;
 
 // Current observations can name an original directly or through the capture
@@ -106,7 +122,9 @@ export const repairReceiptSourcesSql = (
  JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
  JOIN "Purchase" p ON p.id=source."purchaseId"
  WHERE "Email"."ledgerPartyId"=${member.ledgerPartyId}
- AND "Email".classification=${mailboxClassification.enum.related} AND "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
+ AND ("Email".classification=${mailboxClassification.enum.related}
+      ${purpose === "read" ? sql`OR (${linkedProofFailure})` : sql``})
+ AND "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
  AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
  AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
 `;

@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/email-fields";
 import {
   mailboxClassification,
+  retainedMailClassificationWait,
   mailboxClassificationStage,
   emailStatus,
   BROAD_MAIL_DEFERRED_REASON,
@@ -28,6 +29,12 @@ import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/re
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+// Inline and retained classification use different reasons for the same failed proof.
+export const failedQuoteProofSql = (reason: SQL) => sql`${reason} IN (
+  ${retainedMailClassificationWait.invalid_evidence},
+  ${"Isolated classification exception: A quote could not be verified against this Email."}
+)`;
 
 const deferredHistoryStatuses = [
   emailStatus.enum.pending,
