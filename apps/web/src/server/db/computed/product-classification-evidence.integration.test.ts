@@ -55,6 +55,7 @@ describe("retained classification evidence", () => {
       { entityId: product.id, imageId: item.id, purpose: "item" },
       { entityId: product.id, imageId: label.id, purpose: "label" },
     ]);
+    expect(await getProductClassificationEvidence(ctx.db, product.id)).toBe("");
     const itemJobs = await persistImageProcessingSubmission(ctx.db, {
       id: item.shortcode,
       kinds: ["subject_lift"],
@@ -257,6 +258,18 @@ describe("retained classification evidence", () => {
         },
         {
           entityKind: "image",
+          entityId: photo.id,
+          feature: "image-description",
+          model: "synthetic",
+          promptVersion: "later",
+          createdAt: new Date(Date.now() + 1000),
+          inputFingerprint: JSON.stringify({
+            sourceContentHash: "a".repeat(64),
+          }),
+          result: { description: "  \n " },
+        },
+        {
+          entityKind: "image",
           entityId: label.id,
           feature: "image-description",
           model: "synthetic",
@@ -319,6 +332,6 @@ describe("retained classification evidence", () => {
     const changed = await getProductClassificationEvidence(ctx.db, product.id);
     expect(changed).not.toContain("Label confirms 100% cotton");
     expect(changed).not.toContain("Uncertain fabric lettering");
-    expect(changed).toContain("Blue jacket with long sleeves");
+    expect(changed).toBe("item: Blue jacket with long sleeves");
   });
 });
