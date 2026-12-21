@@ -12,6 +12,7 @@ import {
   deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
+import { fieldWorkStopped } from "~/domains/run/server/repo/execution-read";
 import {
   assertMutatedIdsWithinCaptured,
   finalizeShipmentRowsWriteGuard,
@@ -62,6 +63,7 @@ import { runProduce } from "~/server/ai/produce-ledger";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withEntityWrite } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -288,6 +290,12 @@ async function fieldQuestionAnswer(
   | { kind: "answered"; inputHash: string; output: FieldAnswer }
   | { kind: "skipped"; reason: string }
 > {
+  const owner = runId ? runEntityId.parse(runId) : null;
+  const stopped = {
+    kind: "skipped",
+    reason: "The requesting run was cancelled or retired",
+  } as const;
+  if (owner && (await fieldWorkStopped(db, owner))) return stopped;
   const feature = FIELD_SUGGESTION_FEATURE;
   const inputHash = await fieldPredictionHash(db, input);
   const stored = await readFieldAnswer(db, input, inputHash);
@@ -310,7 +318,9 @@ async function fieldQuestionAnswer(
         runId,
       );
     });
+    // A cancellation during inference must also stop fallback and delayed retries.
     if (produced.status === "failed") {
+      if (owner && (await fieldWorkStopped(db, owner))) return stopped;
       const wait = findFundingWait(produced.error);
       if (wait) {
         if (includedModel !== fieldPredictionModels.at(-1)) continue;
@@ -351,23 +361,33 @@ async function fieldQuestionAnswer(
     if (!produced.value)
       return { kind: "skipped", reason: "The field question is not ready" };
     const output = fieldAnswer.parse(produced.value.output);
-    const [saved] = await repositoryQueries(db)
-      .insert(answer)
-      .values({
-        inputHash,
-        feature: feature.feature,
-        producer: "model",
-        promptVersion: feature.promptVersion,
-        output,
-        model: produced.value.model ?? null,
-        tier: produced.value.tier ?? null,
-        costMicros: produced.costMicros,
-        runId,
-        field: input.field,
-        recordKey: recordScopeKey(input.entity, input.recordId),
-      })
-      .onConflictDoNothing()
-      .returning({ inputHash: answer.inputHash });
+    const { model, tier } = produced.value;
+    const save = async (tx: Database) => {
+      // Serialize publication with cancellation without holding a lock during inference.
+      if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
+      return repositoryQueries(tx)
+        .insert(answer)
+        .values({
+          inputHash,
+          feature: feature.feature,
+          producer: "model",
+          promptVersion: feature.promptVersion,
+          output,
+          model: model ?? null,
+          tier: tier ?? null,
+          costMicros: produced.costMicros,
+          runId,
+          field: input.field,
+          recordKey: recordScopeKey(input.entity, input.recordId),
+        })
+        .onConflictDoNothing()
+        .returning({ inputHash: answer.inputHash });
+    };
+    const receipt = owner
+      ? await withTransactionDatabase(db, save)
+      : await save(db);
+    if (!receipt) return stopped;
+    const [saved] = receipt;
     // A concurrent job can win the insert. Apply only the value its receipt names.
     if (!saved) {
       const winner = await readFieldAnswer(db, input, inputHash);
