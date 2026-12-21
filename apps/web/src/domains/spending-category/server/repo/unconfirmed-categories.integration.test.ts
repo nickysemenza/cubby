@@ -16,11 +16,14 @@ import { z } from "zod";
 import { HISTORY_CATEGORY_SUGGESTION_FEATURE } from "~/domains/expense/server/repo/expense-category-suggestion-sql";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { refreshExpenseContributions } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import {
+  expenseAttribution,
   financialTransaction,
+  purchase as purchaseTable,
   spendingCategory,
   vendor as vendorTable,
 } from "~/server/db/schema";
@@ -181,7 +184,8 @@ describe("unconfirmed categories by seller", () => {
         {
           vendor: { id: refunds.code, name: "Synthetic refunds" },
           expenseCount: 2,
-          amount: 180,
+          spent: 90,
+          back: 90,
           unsuggestedCount: 0,
           acceptAll: null,
           suggestions: expect.arrayContaining([
@@ -200,7 +204,8 @@ describe("unconfirmed categories by seller", () => {
         {
           vendor: { id: small.code, name: "Synthetic small" },
           expenseCount: 2,
-          amount: 25,
+          spent: 25,
+          back: 0,
           unsuggestedCount: 1,
           acceptAll: {
             spendingCategoryId: coffee.code,
@@ -224,7 +229,8 @@ describe("unconfirmed categories by seller", () => {
         expect.objectContaining({
           vendor: null,
           expenseCount: 1,
-          amount: 1,
+          spent: 1,
+          back: 0,
           acceptAll: null,
         }),
       ],
@@ -312,7 +318,7 @@ describe("unconfirmed categories by seller", () => {
       transaction: {
         description: 'Robin Example "Cabin"',
         category: "Transfer",
-        account: "Synthetic Venmo balance",
+        account: { id: balance.shortcode, name: "Synthetic Venmo balance" },
         notes: null,
       },
     });
@@ -327,12 +333,103 @@ describe("unconfirmed categories by seller", () => {
     // A card charge that names the app was not paid from its balance.
     expect(shown.get(card.code)).toMatchObject({
       paymentApp: null,
-      transaction: { account: "Synthetic checking" },
+      transaction: {
+        account: { id: checking.shortcode, name: "Synthetic checking" },
+      },
     });
     expect(shown.get(removed.code)).toMatchObject({
       paymentApp: null,
       transaction: null,
     });
+  });
+
+  it("shows who bought it, who it was for, and its project and outing", async () => {
+    const party = async (name: string, kind: "member" | "household") => {
+      const row = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: `Synthetic ${name}`,
+        kind,
+        activeFrom: kind === "household" ? "2020-01-01" : null,
+      });
+      return { row, ref: { id: row.shortcode, name: row.name } };
+    };
+    const robin = await party("Robin", "member");
+    const sam = await party("Sam", "member");
+    const household = await party("household", "household");
+    const deck = await insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic deck",
+    });
+    const garden = await insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic garden",
+    });
+    const trip = await insertFieldsFixture(ctx.db, "outing", {
+      name: "Synthetic trip",
+      startDate: "2026-09-01",
+    });
+    const shop = await seller("shop");
+    await getDb(ctx.db)
+      .update(purchaseTable)
+      .set({
+        purchaserOverrideId: robin.row.id,
+        defaultProjectId: deck.id,
+        defaultOutingId: trip.id,
+      })
+      .where(eq(purchaseTable.id, shop.purchaseId));
+    const inherits = await line(shop.purchaseId, 3000n);
+    const own = await line(shop.purchaseId, 2000n, { projectId: garden.id });
+    await getDb(ctx.db)
+      .insert(expenseAttribution)
+      .values(
+        [
+          { row: robin.row, weight: 30 },
+          { row: sam.row, weight: 70 },
+        ].map(({ row, weight }) => ({
+          expenseId: own.id,
+          role: "beneficiary" as const,
+          ledgerPartyId: row.id,
+          weight,
+        })),
+      );
+    const other = await seller("other");
+    const unknown = await line(other.purchaseId, 1000n);
+    await refreshExpenseContributions(ctx.db, [
+      inherits.id,
+      own.id,
+      unknown.id,
+    ]);
+
+    const { expenses } = await unconfirmedExpenses(ctx.db, {
+      vendorId: shop.code,
+    });
+    expect(expenses).toMatchObject([
+      {
+        id: inherits.code,
+        purchaser: robin.ref,
+        beneficiaries: [{ party: robin.ref, basis: "derived_from_purchaser" }],
+        project: { id: deck.shortcode, name: "Synthetic deck" },
+        outing: { id: trip.shortcode, name: "Synthetic trip" },
+      },
+      {
+        id: own.code,
+        purchaser: robin.ref,
+        beneficiaries: [
+          { party: sam.ref, basis: "recorded" },
+          { party: robin.ref, basis: "recorded" },
+        ],
+        project: { id: garden.shortcode, name: "Synthetic garden" },
+      },
+    ]);
+    // Nobody recorded who this was for, and the read has to say so.
+    const unattributed = await unconfirmedExpenses(ctx.db, {
+      vendorId: other.code,
+    });
+    expect(unattributed.expenses).toMatchObject([
+      {
+        purchaser: null,
+        beneficiaries: [{ party: household.ref, basis: "assumed_household" }],
+        project: null,
+        outing: null,
+      },
+    ]);
   });
 
   it("offers the winning answer's runner-up only while it can be chosen", async () => {
@@ -459,6 +556,11 @@ describe("unconfirmed categories by seller", () => {
     await line(shop.purchaseId, 101n, { lineKind: "tax" });
     await suggest(lines[0].id, coffee.id);
     await suggest(lines[1].id, coffee.id);
+    // Saving refreshes the shares, so start from refreshed ones.
+    await refreshExpenseContributions(
+      ctx.db,
+      lines.map(({ id }) => id),
+    );
     const read = () => unconfirmedExpenses(ctx.db, { vendorId: shop.code });
     const before = await read();
     const request = accept(before.seller);

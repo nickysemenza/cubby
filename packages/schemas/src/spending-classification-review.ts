@@ -1,8 +1,13 @@
 import { z } from "zod";
 
+import { expenseBeneficiaryPortion } from "./expense-beneficiaries";
 import {
   expenseShortcode,
+  financialAccountShortcode,
+  ledgerPartyShortcode,
+  outingShortcode,
   productShortcode,
+  projectShortcode,
   purchaseShortcode,
   productCategoryShortcode,
   spendingCategoryShortcode,
@@ -216,8 +221,10 @@ const unconfirmedSeller = z.object({
   /** Null groups the lines with no seller. */
   vendor: z.object({ id: vendorShortcode, name: z.string() }).nullable(),
   expenseCount: z.number().int().nonnegative(),
-  /** Charges and refunds both add to it. */
-  amount: z.number().nonnegative(),
+  /** Money out, before what came back. */
+  spent: z.number().nonnegative(),
+  /** Refunds and other money in, as a positive amount. */
+  back: z.number().nonnegative(),
   unsuggestedCount: z.number().int().nonnegative(),
   suggestions: z.array(
     z.object({
@@ -266,6 +273,10 @@ const suggestedCategory = z.object({
   name: z.string(),
   probability: z.number().nullable(),
 });
+const ledgerPartyRef = z.object({
+  id: ledgerPartyShortcode,
+  name: z.string(),
+});
 export const unconfirmedExpensesOut = z.object({
   /** Null when the seller has nothing left to confirm. */
   seller: unconfirmedSeller.nullable(),
@@ -277,6 +288,19 @@ export const unconfirmedExpensesOut = z.object({
       amount: z.number().nullable(),
       notes: z.string().nullable(),
       orderId: z.string().nullable(),
+      /** The order's effective buyer, null when unknown. */
+      purchaser: ledgerPartyRef.nullable(),
+      /** Who it was for, largest share first. A null party is a share nobody
+       * is recorded for; `basis` tells a recorded share from an assumed one. */
+      beneficiaries: z.array(
+        z.object({
+          party: ledgerPartyRef.nullable(),
+          basis: expenseBeneficiaryPortion.shape.basis,
+        }),
+      ),
+      /** Its own, else the order's default, as the expense list shows them. */
+      project: z.object({ id: projectShortcode, name: z.string() }).nullable(),
+      outing: z.object({ id: outingShortcode, name: z.string() }).nullable(),
       suggestion: suggestedCategory
         .extend({
           source: categorySuggestionSource,
@@ -289,7 +313,10 @@ export const unconfirmedExpensesOut = z.object({
         .object({
           description: z.string().nullable(),
           category: z.string().nullable(),
-          account: z.string(),
+          account: z.object({
+            id: financialAccountShortcode,
+            name: z.string(),
+          }),
           notes: z.string().nullable(),
         })
         .nullable(),

@@ -47,14 +47,9 @@ function findSpendingCategory(
   return null;
 }
 
-/**
- * A spending category supplies its emoji and full path to the shared identity.
- * A known `name` and
- * `emoji` stand in while the hierarchy loads or when it cannot be read.
- * Without an `id` (a review snapshot that kept only the name) the pill stays
- * unlinked.
- */
-export function SpendingCategoryLabel({
+/** A category's current name, parent path and emoji. A known `name` and `emoji`
+ * stand in while the hierarchy loads or when it cannot be read. */
+export function useSpendingCategoryIdentity({
   id,
   name,
   emoji,
@@ -68,12 +63,32 @@ export function SpendingCategoryLabel({
     () => (id && tree ? findSpendingCategory(tree, id) : null),
     [tree, id],
   );
-  const { leaf, parent } = categoryLeafParts(
-    resolved?.path ?? [],
-    name || id || "",
-  );
+  return {
+    ...categoryLeafParts(resolved?.path ?? [], name || id || ""),
+    emoji: resolved?.emoji ?? emoji,
+  };
+}
+
+/**
+ * A spending category supplies its emoji and full path to the shared identity.
+ * Without an `id` (a review snapshot that kept only the name) the pill stays
+ * unlinked.
+ */
+export function SpendingCategoryLabel({
+  id,
+  name,
+  emoji,
+}: {
+  id?: string | null;
+  name?: string | null;
+  emoji?: string | null;
+}) {
+  const {
+    leaf,
+    parent,
+    emoji: mark,
+  } = useSpendingCategoryIdentity({ id, name, emoji });
   if (!leaf) return <NoneValue />;
-  const mark = resolved?.emoji ?? emoji;
   return id ? (
     <EntityRefLink
       entity="spendingCategory"

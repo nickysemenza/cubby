@@ -73,6 +73,8 @@ interface UseTableConfigOptions<TData extends RowData> {
    */
   rowContentVersion?: unknown;
   valueChangeScope?: string;
+  /** All rows are loaded; see `CubbyTableMeta`. */
+  completeLocalData?: boolean;
   /** Group by choices the column header menus offer; see `CubbyTableMeta`. */
   grouping?: CubbyTableMeta["grouping"];
   sortFields?: CubbyTableMeta["sortFields"];
@@ -120,6 +122,7 @@ export function useTableConfig<TData extends RowData>({
   filterFields,
   rowContentVersion,
   valueChangeScope,
+  completeLocalData,
   grouping,
   sortFields,
   getSubRows,
@@ -227,6 +230,7 @@ export function useTableConfig<TData extends RowData>({
     if (valueChangeScope !== undefined) {
       Object.assign(meta, { valueChangeScope });
     }
+    if (completeLocalData) Object.assign(meta, { completeLocalData });
     if (grouping) {
       Object.assign(meta, { grouping });
     }
@@ -333,6 +337,7 @@ export function useTableConfig<TData extends RowData>({
     filterFields,
     rowContentVersion,
     valueChangeScope,
+    completeLocalData,
     grouping,
     sortFields,
     getRowId,
