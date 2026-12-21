@@ -1,5 +1,5 @@
 import { auditChannelSchema } from "@cubby/schemas/context";
-import { runEntityId, userId } from "@cubby/schemas/identifiers";
+import { runEntityId, userId } from "@cubby/schemas/identifier-fields";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
