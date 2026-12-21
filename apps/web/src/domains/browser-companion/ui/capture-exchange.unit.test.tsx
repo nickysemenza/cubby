@@ -44,7 +44,7 @@ it("distinguishes seeded pages from missing requests and unfinished reads", () =
 });
 
 it.each(["synthetic", "Run history"])(
-  "shows saved photo groups without fetching images in %s",
+  "omits legacy photo groups without positions while keeping raw saved reports inspectable in %s",
   (source) => {
     const { container } = render(
       <CaptureExchange
@@ -71,11 +71,12 @@ it.each(["synthetic", "Run history"])(
         }}
       />,
     );
-    fireEvent.click(screen.getByText("Photos by order"));
-    expect(screen.getByText("Order SYN-110")).toBeTruthy();
-    expect(screen.getByText(/Tea cup/)).toBeTruthy();
-    expect(screen.getByText(/Photo unavailable/)).toBeTruthy();
-    expect(screen.queryByText(/SYN-220/)).toBeNull();
+    expect(screen.queryByText("Photos by order")).toBeNull();
+    expect(screen.queryByText("Photos in page order")).toBeNull();
+    fireEvent.click(screen.getByText("From Chrome · saved report"));
+    expect(screen.getByText(/"imageRefs"/)).toBeTruthy();
+    expect(screen.getByText(/"SYN-110"/)).toBeTruthy();
+    expect(screen.getByText(/"Tea cup"/)).toBeTruthy();
     expect(container.querySelector("img")).toBeNull();
   },
 );
@@ -90,7 +91,13 @@ it.each(["Corpus", "Run history"])(
           request: null,
           response: {
             observation: {
-              visibleOrders: [{ orderId: "SYN-110", linkRef: "l1" }],
+              visibleOrders: [
+                {
+                  orderId: "SYN-110",
+                  linkRef: "l1",
+                  ...(source === "Run history" && { imageRefs: ["i2"] }),
+                },
+              ],
               links: [
                 {
                   ref: "l1",

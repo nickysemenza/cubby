@@ -182,33 +182,24 @@ export function scopeObservationLinks(
     );
     owner.set(href, owner.has(href) && owner.get(href) !== key ? null : key);
   }
-  // A photo can be displayed on several valid cards. If one disappears
-  // from scope, drop the hint everywhere rather than imply a unique match.
-  const photos = new Map<string, boolean>();
-  for (const { ref } of observation.images) photos.set(ref, !photos.has(ref));
-  const cards = observation.visibleOrders?.filter((row) => {
-    const key = browserOrderKey(row.orderId);
-    const href = allowed.get(row.linkRef);
-    if (
-      href !== undefined &&
-      destination.get(key) === href &&
-      owner.get(href) === key
-    )
-      return true;
-    for (const ref of row.imageRefs ?? []) photos.set(ref, false);
-    return false;
-  });
-  const sanitizedVisibleOrders = cards?.map(({ imageRefs, ...row }) => {
-    const refs = [...new Set(imageRefs)].filter((ref) => photos.get(ref));
-    return refs.length ? { ...row, imageRefs: refs } : row;
-  });
+  const sanitizedVisibleOrders = observation.visibleOrders?.flatMap(
+    ({ orderId, linkRef }) => {
+      const key = browserOrderKey(orderId);
+      const href = allowed.get(linkRef);
+      return href !== undefined &&
+        destination.get(key) === href &&
+        owner.get(href) === key
+        ? [{ orderId, linkRef }]
+        : [];
+    },
+  );
   return {
     ...observation,
     links: sanitizedLinks,
-    // A removed card can change the apparent owner of every later photo.
+    // A removed link or card can change the apparent owner of every later photo.
     ...(observation.positions &&
     (sanitizedLinks.length !== observation.links.length ||
-      cards?.length !== observation.visibleOrders?.length)
+      sanitizedVisibleOrders?.length !== observation.visibleOrders?.length)
       ? { positions: undefined }
       : {}),
     ...(sanitizedVisibleOrders

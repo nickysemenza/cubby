@@ -116,64 +116,71 @@ it("rejects a shared destination and every destination of an ambiguous reference
   ).toEqual([sibling]);
 });
 
-it("keeps only unambiguous photos from this observation, even when a rival link is denied", () => {
-  const photo = (ref: string) => ({
+const gallery = {
+  ...basePage,
+  links: [
+    ...basePage.links,
+    { ...basePage.links[0]!, ref: "l3", href: orderUrl3 },
+  ],
+  images: ["i1", "i2"].map((ref) => ({
     ref,
     src: "https://shop.example.test/" + ref + ".png",
     width: 120,
     height: 120,
     alt: "Mug",
-  });
-  const observation = browserCommandObservation.parse({
-    ...basePage,
-    positions: [
-      { offset: 0, ref: "l3" },
-      { offset: 0, ref: "i2" },
-    ],
-    images: ["i1", "i2", "i3", "i3", "i4"].map(photo),
-    links: [
-      ...basePage.links,
-      {
-        ...basePage.links[0],
-        ref: "l3",
-        href: "https://blocked.example.test/orders/1003",
-      },
-    ],
+  })),
+  positions: ["l1", "i1", "l3", "i2"].map((ref, i) => ({
+    ref,
+    offset: i * 10,
+  })),
+  visibleOrders: [first, sibling],
+};
+
+it("preserves the saved report while omitting old photo assignments from scoped reads", () => {
+  const raw = {
+    ...gallery,
     visibleOrders: [
-      { ...first, imageRefs: ["i1", "missing", "i2", "i3", "i1", "i4"] },
+      { ...first, imageRefs: ["i1", "i2"] },
       { ...sibling, imageRefs: ["i2"] },
     ],
-  });
-  expect(
-    scopeObservationLinks(observation, allowedOrigins, settings).positions,
-  ).toBeUndefined();
-  expect(
-    scopeObservationLinks(observation, allowedOrigins, settings).visibleOrders,
-  ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);
-  const shared = {
-    ...observation,
-    links: [
-      ...basePage.links,
-      { ...basePage.links[0]!, ref: "l3", href: orderUrl3 },
-    ],
   };
-  expect(
-    scopeObservationLinks(shared, allowedOrigins, settings).visibleOrders,
-  ).toEqual([
-    { ...first, imageRefs: ["i1", "i2", "i4"] },
-    { ...sibling, imageRefs: ["i2"] },
+  expect(browserCommandObservation.parse(raw)).toEqual(gallery);
+  expect(scopeObservationLinks(raw, allowedOrigins, settings)).toEqual(gallery);
+  expect(raw.visibleOrders.map((row) => row.imageRefs)).toEqual([
+    ["i1", "i2"],
+    ["i2"],
   ]);
+});
+
+it("keeps images but drops positions when filtering removes a link or order", () => {
+  const link = gallery.links[0]!;
+  const blocked = [
+    link,
+    { ...gallery.links[1]!, href: "https://blocked.example.test/orders/1003" },
+  ];
+  const check = (
+    page: BrowserCommandObservation,
+    orders?: (typeof first)[],
+  ) => {
+    const result = scopeObservationLinks(page, allowedOrigins, settings);
+    expect(result.images).toEqual(gallery.images);
+    expect(result.positions).toBeUndefined();
+    expect(result.visibleOrders).toEqual(orders);
+    return result.links;
+  };
+  check({ ...gallery, links: blocked }, [first]);
+  check({ ...gallery, links: blocked, visibleOrders: undefined });
+  check(
+    {
+      ...gallery,
+      visibleOrders: [first, sibling, { ...sibling, linkRef: "unknown" }],
+    },
+    [first],
+  );
   expect(
-    scopeObservationLinks(
-      {
-        ...shared,
-        visibleOrders: [
-          ...shared.visibleOrders!,
-          { ...sibling, linkRef: "unknown" },
-        ],
-      },
-      allowedOrigins,
-      settings,
-    ).visibleOrders,
-  ).toEqual([{ ...first, imageRefs: ["i1", "i4"] }]);
+    check(
+      { ...gallery, links: [...gallery.links, { ...link, href: orderUrl2 }] },
+      [sibling],
+    ),
+  ).toEqual([gallery.links[1]]);
 });
