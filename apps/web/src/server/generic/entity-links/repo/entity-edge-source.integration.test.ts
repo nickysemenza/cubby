@@ -15,6 +15,7 @@ import {
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  entityIdentity,
   imageSighting,
   purchase,
   sourceTransactionRecord,
@@ -457,5 +458,49 @@ describe("entity edge source", () => {
       seen.shortcode,
     );
     expect(orphans.items.map((entry) => entry.id)).toContain(unseen.shortcode);
+  });
+
+  it("checks polymorphic identity source edges and target liveness", async () => {
+    const [attachedShelf, detachedShelf] = await Promise.all([
+      createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Edge attached shelf" }),
+        TEST_ACTOR,
+      ),
+      createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Edge detached shelf" }),
+        TEST_ACTOR,
+      ),
+    ]);
+    await createOrReuseAttachedImage(
+      ctx.db,
+      {
+        key: `test/${crypto.randomUUID()}.jpg`,
+        filename: "attached.jpg",
+        contentType: "image/jpeg",
+        size: 10,
+      },
+      { entity: "location", id: attachedShelf.entityId },
+    );
+    const removedImage = await createOrReuseAttachedImage(
+      ctx.db,
+      {
+        key: `test/${crypto.randomUUID()}.jpg`,
+        filename: "detached.jpg",
+        contentType: "image/jpeg",
+        size: 10,
+      },
+      { entity: "location", id: detachedShelf.entityId },
+    );
+    await getDb(ctx.db)
+      .update(entityIdentity)
+      .set({ deletedAt: new Date() })
+      .where(eq(entityIdentity.id, removedImage.row.id));
+
+    const orphans = await findOrphanEntities(ctx.db, { limit: 200 });
+    const codes = orphans.items.map((entry) => entry.id);
+    expect(codes).not.toContain(attachedShelf.id);
+    expect(codes).toContain(detachedShelf.id);
   });
 });

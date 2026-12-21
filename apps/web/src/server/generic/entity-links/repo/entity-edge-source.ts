@@ -232,9 +232,7 @@ type EdgeFilter =
   | { side: "source"; id: string }
   | null;
 
-/** One `UNION ALL` arm; a filter is pushed into the arm so indexes apply. */
-const branchSql = (spec: EntityEdgeSpec, filter: EdgeFilter): SQL => {
-  const sourceId = sourceIdSql(spec);
+const edgeBaseConditions = (spec: EntityEdgeSpec, sourceId: SQL): SQL[] => {
   const conditions: SQL[] = [
     sql`s.${ident(spec.column)} IS NOT NULL`,
     sql`${sourceId} IS NOT NULL`,
@@ -242,6 +240,22 @@ const branchSql = (spec: EntityEdgeSpec, filter: EdgeFilter): SQL => {
   if (spec.softDeletable) conditions.push(sql`${notDeleted("s")}`);
   if (spec.scope)
     conditions.push(sql`s.${ident(spec.scope.column)} = ${spec.scope.value}`);
+  return conditions;
+};
+
+const viaJoinSql = (spec: EntityEdgeSpec): SQL[] =>
+  spec.source.kind === "via"
+    ? [
+        sql`JOIN ${ident(spec.source.viaTable)} v ON v."id" = s.${ident(spec.source.column)}${
+          spec.source.viaSoftDeletable ? sql` AND ${notDeleted("v")}` : sql``
+        }`,
+      ]
+    : [];
+
+/** One `UNION ALL` arm; a filter is pushed into the arm so indexes apply. */
+const branchSql = (spec: EntityEdgeSpec, filter: EdgeFilter): SQL => {
+  const sourceId = sourceIdSql(spec);
+  const conditions = edgeBaseConditions(spec, sourceId);
   if (filter?.side === "target")
     conditions.push(sql`s.${ident(spec.column)} = ${filter.id}::uuid`);
   if (filter?.side === "targets")
@@ -250,14 +264,7 @@ const branchSql = (spec: EntityEdgeSpec, filter: EdgeFilter): SQL => {
     );
   if (filter?.side === "source")
     conditions.push(sql`${sourceId} = ${filter.id}::uuid`);
-  const joins: SQL[] = [];
-  if (spec.source.kind === "via") {
-    joins.push(
-      sql`JOIN ${ident(spec.source.viaTable)} v ON v."id" = s.${ident(spec.source.column)}${
-        spec.source.viaSoftDeletable ? sql` AND ${notDeleted("v")}` : sql``
-      }`,
-    );
-  }
+  const joins = viaJoinSql(spec);
   if (spec.source.kind === "identity") {
     joins.push(
       sql`JOIN "Entity" owner_identity ON owner_identity."id" = s.${ident(spec.source.column)}`,
@@ -266,6 +273,53 @@ const branchSql = (spec: EntityEdgeSpec, filter: EdgeFilter): SQL => {
   return sql`SELECT ${spec.edgeKey}::text AS "edgeKey",
     ${sourceKindSql(spec)} AS "sourceKind", ${sourceId} AS "sourceId",
     ${spec.targetKind}::text AS "targetKind", s.${ident(spec.column)} AS "targetId"
+  FROM ${ident(spec.table)} s ${sql.join(joins, sql` `)}
+  WHERE ${sql.join(conditions, sql` AND `)}`;
+};
+
+/**
+ * Orphan-check target arm: joins `candidate` directly and checks only the
+ * opposite (source) endpoint's liveness in `Entity`.
+ */
+const orphanTargetBranchSql = (spec: EntityEdgeSpec): SQL => {
+  const sourceId = sourceIdSql(spec);
+  const conditions = [
+    ...edgeBaseConditions(spec, sourceId),
+    sql`EXISTS (SELECT 1 FROM "Entity" source_entity
+      WHERE source_entity."id" = ${sourceId} AND ${notDeleted("source_entity")})`,
+  ];
+  const joins = [
+    ...viaJoinSql(spec),
+    sql`JOIN candidate c ON c."id" = s.${ident(spec.column)} AND c."kind" = ${spec.targetKind}::text`,
+  ];
+  return sql`SELECT s.${ident(spec.column)} AS id
+  FROM ${ident(spec.table)} s ${sql.join(joins, sql` `)}
+  WHERE ${sql.join(conditions, sql` AND `)}`;
+};
+
+/**
+ * Orphan-check source arm: joins `candidate` directly (using `c."kind"` to
+ * exclude same-kind polymorphic edges without a separate `Entity` join) and
+ * checks only the opposite (target) endpoint's liveness in `Entity`.
+ */
+const orphanSourceBranchSql = (spec: EntityEdgeSpec): SQL => {
+  const sourceId = sourceIdSql(spec);
+  const conditions = [
+    ...edgeBaseConditions(spec, sourceId),
+    sql`EXISTS (SELECT 1 FROM "Entity" target_entity
+      WHERE target_entity."id" = s.${ident(spec.column)}
+        AND target_entity."kind" = ${spec.targetKind}::text
+        AND ${notDeleted("target_entity")})`,
+  ];
+  const candidateKindGuard =
+    spec.source.kind === "identity"
+      ? sql` AND c."kind" <> ${spec.targetKind}::text`
+      : sql``;
+  const joins = [
+    ...viaJoinSql(spec),
+    sql`JOIN candidate c ON c."id" = ${sourceId}${candidateKindGuard}`,
+  ];
+  return sql`SELECT ${sourceId} AS id
   FROM ${ident(spec.table)} s ${sql.join(joins, sql` `)}
   WHERE ${sql.join(conditions, sql` AND `)}`;
 };
@@ -686,40 +740,38 @@ export async function findOrphanEntities(
   const checkedKinds: ReadonlySet<ShortcodeEntity> = new Set(
     ORPHAN_CHECK_KINDS,
   );
-  const specs = ENTITY_EDGE_SPECS.filter(
-    (spec) =>
-      checkedKinds.has(spec.targetKind) ||
-      spec.source.kind === "identity" ||
-      checkedKinds.has(spec.source.sourceKind),
+  // Split target and source checks so each side scans only the specs that can
+  // match it, and drop statically same-kind edges (e.g. a location's parent)
+  // from the source side up front. Polymorphic `identity` sources stay in and
+  // guard `c."kind" <> targetKind` directly.
+  const targetSpecs = ENTITY_EDGE_SPECS.filter((spec) =>
+    checkedKinds.has(spec.targetKind),
   );
-  // Edges are checked only where they touch a candidate, and only for the
-  // other endpoint's liveness: joining every edge to both identities hashed
-  // the whole Entity table twice.
+  const sourceSpecs = ENTITY_EDGE_SPECS.filter(
+    (spec) =>
+      spec.source.kind === "identity" ||
+      (checkedKinds.has(spec.source.sourceKind) &&
+        spec.source.sourceKind !== spec.targetKind),
+  );
+  const connectedArms = [
+    ...targetSpecs.map(orphanTargetBranchSql),
+    ...sourceSpecs.map(orphanSourceBranchSql),
+  ];
+  const connectedSql =
+    connectedArms.length === 0
+      ? sql`SELECT NULL::uuid AS id WHERE false`
+      : sql.join(connectedArms, sql` UNION `);
+  // Push candidate joins and opposite-endpoint liveness checks into each arm
+  // and materialize the deduplicated connected IDs once for an anti-join.
   const result = await unwrapDb(db).execute(
     sql`
-    WITH edge AS (${edgeArmsSql(specs)}),
-    candidate AS MATERIALIZED (
+    WITH candidate AS MATERIALIZED (
       SELECT e."id", e."kind", e."shortcode", e."createdAt"
       FROM "Entity" e
       WHERE e."kind" IN (${kinds}) AND ${notDeleted("e")}
         AND e."shortcode" IS NOT NULL
     ),
-    connected AS (
-      SELECT edge."targetId" AS id FROM edge
-      JOIN candidate c ON c."id" = edge."targetId" AND c."kind" = edge."targetKind"
-      WHERE EXISTS (SELECT 1 FROM "Entity" source_entity
-        WHERE source_entity."id" = edge."sourceId" AND ${notDeleted("source_entity")})
-      UNION
-      -- A same-kind edge (a location's parent) counts only for its target: a
-      -- location that merely sits in the tree is still empty.
-      SELECT edge."sourceId" FROM edge
-      JOIN candidate c ON c."id" = edge."sourceId"
-      WHERE edge."sourceKind" <> edge."targetKind"
-        AND EXISTS (SELECT 1 FROM "Entity" target_entity
-          WHERE target_entity."id" = edge."targetId"
-            AND target_entity."kind" = edge."targetKind"
-            AND ${notDeleted("target_entity")})
-    ),
+    connected AS MATERIALIZED (${connectedSql}),
     orphan AS (
       SELECT c.* FROM candidate c
       WHERE NOT EXISTS (SELECT 1 FROM connected k WHERE k.id = c."id")

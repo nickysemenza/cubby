@@ -26,6 +26,7 @@ import { findIncompleteTransactionImports } from "~/server/generic/problems/repo
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
+import { buildIncompleteTransactionImportsSql } from "./incomplete-imports";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
@@ -441,5 +442,65 @@ describe("incomplete transaction imports", () => {
       transaction_import_coverage: "pass",
     });
     expect(await reported()).toEqual(["june-attempt", "short-chunk"]);
+  });
+
+  it("handles zero-row imports, zero-row retries, and empty scoped id lists", async () => {
+    const emptyWindow = coverage("2026-08-01", "2026-08-31");
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("empty-attempt", [], {
+        coverage: emptyWindow,
+        rowCountDeclared: 1,
+      }),
+      ctx.actor,
+    );
+    const [prior] = await getDb(ctx.db)
+      .select()
+      .from(transactionImport)
+      .where(eq(transactionImport.fingerprint, "empty-attempt"));
+    if (!prior) throw new Error("Expected empty attempt import");
+
+    const unscopedBefore = await getDb(ctx.db).execute<{
+      id: string;
+      rowCountStored: number;
+    }>(buildIncompleteTransactionImportsSql());
+    expect(
+      unscopedBefore.rows.find((entry) => entry.id === prior.id),
+    ).toMatchObject({ id: prior.id, rowCountStored: 0 });
+
+    const scopedBefore = await getDb(ctx.db).execute<{
+      id: string;
+      rowCountStored: number;
+    }>(buildIncompleteTransactionImportsSql([prior.id]));
+    expect(scopedBefore.rows).toMatchObject([
+      { id: prior.id, rowCountStored: 0 },
+    ]);
+
+    const emptyScoped = await getDb(ctx.db).execute<{ id: string }>(
+      buildIncompleteTransactionImportsSql([]),
+    );
+    expect(emptyScoped.rows).toEqual([]);
+
+    // A completed retry declaring 0 rows has no entry in `stored_counts`, so
+    // the LEFT JOIN + coalesce must still treat it as satisfying the window.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("empty-retry", [], {
+        coverage: emptyWindow,
+        rowCountDeclared: 0,
+        complete: true,
+      }),
+      ctx.actor,
+    );
+    expect(await reported()).toEqual([]);
+    const scopedAfter = await getDb(ctx.db).execute<{ id: string }>(
+      buildIncompleteTransactionImportsSql([prior.id]),
+    );
+    expect(scopedAfter.rows).toEqual([]);
+    expect(
+      await transactionImportChecks.evaluate(ctx.db, [prior.id]),
+    ).toMatchObject([
+      { id: prior.id, checks: { transaction_import_coverage: "pass" } },
+    ]);
   });
 });
