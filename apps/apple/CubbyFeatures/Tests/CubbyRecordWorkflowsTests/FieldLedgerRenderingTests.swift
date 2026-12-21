@@ -353,7 +353,7 @@ struct FieldLedgerRenderingTests {
                         ]),
                     ]),
                 ])))
-        return try #require(WhyThisValueView.resetPreviewSource(envelope))
+        return try #require(envelope.resetPreviewSource)
     }
 
     @Test func ledgerEntriesResolveDistinctSourceLinksStatusesAndNextOnReset() throws {

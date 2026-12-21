@@ -232,6 +232,11 @@ package struct EntityFieldControl: View {
         return "Use inherited on save · \(text)"
     }
 
+    /// A source's name, or its kind when the server sent none; never its shortcode.
+    private func sourceName(_ source: FieldEnvelope.Source) -> String {
+        source.name ?? source.entity.map { EntityCatalog[$0].linkedRecordLabel } ?? "another record"
+    }
+
     /// The control shows the stored choice, so the effective value is named here with its source.
     /// A plain Set here value with nothing to change needs no caption.
     private func resolutionCaption(_ envelope: FieldEnvelope, hasActions: Bool) -> String? {
@@ -245,9 +250,9 @@ package struct EntityFieldControl: View {
         case .inherit, .fallback:
             switch envelope.decision?.provenance {
             case .inherited(let source)?:
-                return "\(shown), inherited from \(source.name ?? source.entityID)"
+                return "\(shown), inherited from \(sourceName(source))"
             case .default(let source?)?:
-                return "\(shown), default from \(source.name ?? source.entityID)"
+                return "\(shown), default from \(sourceName(source))"
             default:
                 return shown
             }

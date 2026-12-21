@@ -484,11 +484,6 @@ package struct WhyThisValueView: View {
             run: run)
     }
 
-    /// Server-identified deciding source when resetting this field, when ready.
-    static func resetPreviewSource(_ envelope: FieldEnvelope) -> FieldEnvelope.Source? {
-        envelope.resetPreviewSource
-    }
-
     /// Filter out null source entries that only repeat the deciding inherited/default source.
     static func visibleSources(
         _ sources: [FieldExplanationSource], envelope: FieldEnvelope?
