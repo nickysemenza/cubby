@@ -22,6 +22,7 @@ import type {
   EditableEntity,
   EntityMutationPort,
 } from "~/entity/editing/types";
+import { isBrowserRoutedEntity } from "~/entity/entities";
 import { entityListFor } from "~/entity/entity-list";
 import {
   declaredListReadProjection,
@@ -445,9 +446,8 @@ function RelationStaticSkeleton({ rows }: { rows: number }) {
 /**
  * A relation section's body: the target entity's own list, scoped to this
  * record through the declared descriptor, over the shared list workbench so
- * the rows carry the target's registered row actions. No checkbox column or
- * toolbar (`selectable: false`, `toolbarMode="none"`) — a scoped ledger row
- * still gets its own `…` menu.
+ * the rows carry the target's registered row actions. A solo tab adds query
+ * controls and row inspection. Stacked sections keep the table and row menus.
  */
 export function EntityRelationTable(props: EntityRelationTableProps) {
   // Above the live table: its row-action hooks read the scope while it renders.
@@ -466,7 +466,10 @@ export function EntityRelationTable(props: EntityRelationTableProps) {
           />
         }
       >
-        <StreamedEntityRelationTable {...props} />
+        <StreamedEntityRelationTable
+          key={`${props.recordId}:${props.plan.relation}`}
+          {...props}
+        />
       </QuerySection>
     </RelationScopeContext.Provider>
   );
@@ -520,6 +523,10 @@ function LiveEntityRelationTable({
   // Alone on its own detail tab, the table fills the viewport; stacked on
   // Overview or All it keeps the compact cap.
   const fillViewport = useBand()?.solo === true;
+  const [includeDescendants, setIncludeDescendants] = useState(false);
+  const canIncludeDescendants = fillViewport && plan.subtree !== null;
+  const subtree = canIncludeDescendants && includeDescendants;
+  const inspectRows = fillViewport && isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
   const readProjection = useMemo(() => relationReadProjection(plan), [plan]);
@@ -552,9 +559,20 @@ function LiveEntityRelationTable({
   const scope = useMemo<RelationFilters>(
     () => ({
       [plan.filterKey]: recordId,
-      ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
+      ...(plan.subtree === null ? {} : { [plan.subtree]: subtree }),
     }),
-    [plan.filterKey, plan.subtree, recordId],
+    [plan.filterKey, plan.subtree, recordId, subtree],
+  );
+  const hiddenFilterColumns = useMemo(
+    () => [
+      plan.descriptorId,
+      ...getEntityFilters(queryClient, target)
+        .filter(({ columnId, field }) =>
+          Object.hasOwn(scope, field ?? columnId),
+        )
+        .map(({ columnId }) => columnId),
+    ],
+    [plan.descriptorId, queryClient, scope, target],
   );
   // The same inline scalar editing the target's own list page offers: a row
   // here is the target entity's record, so its update command applies as-is.
@@ -641,12 +659,15 @@ function LiveEntityRelationTable({
     scopeFilters: scope,
     columns,
     tableStateOptions,
-    hiddenFilterColumns: [plan.descriptorId],
+    hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,
     onGroupByChange: setGroupBy,
     // H2: never `includeCatalogActions: false` here — that would empty the
     // row `…` menu too. This only drops the checkbox column and bulk bar.
     selectable: false,
+    preview: inspectRows
+      ? { responsiveInspector: true, mobileBehavior: "sheet" }
+      : undefined,
   });
   const visibleIds = list.workbench.table
     .getRowModel()
@@ -686,27 +707,33 @@ function LiveEntityRelationTable({
   // Header filters narrow this table for the visit; the section stays the
   // record's relation, so its count, emptiness and table do not follow them.
   const filtered = list.workbench.table.state.columnFilters.length > 0;
-  const [unfilteredCount, setUnfilteredCount] = useState(list.totalCount);
-  if (!filtered && unfilteredCount !== list.totalCount)
-    setUnfilteredCount(list.totalCount);
-  useSectionCount(unfilteredCount);
-  // `list.totalCount` stays `undefined` until the first response lands (see
-  // `useEntityList`), so this only fires once the read genuinely resolves
-  // empty — never mid-fetch, and never on an error (which leaves it
-  // `undefined` too since the query never completes with data).
+  const [directCount, setDirectCount] = useState(list.totalCount);
+  if (
+    !filtered &&
+    !subtree &&
+    list.totalCount !== undefined &&
+    directCount !== list.totalCount
+  )
+    setDirectCount(list.totalCount);
+  useSectionCount(directCount);
+  // A solo tab keeps its tools when the direct relation is empty, so users
+  // can still include descendants. Stacked empty bands become ghost cells.
   const resolvedEmpty =
-    !list.workbench.error && !filtered && list.totalCount === 0;
+    !fillViewport &&
+    !list.workbench.error &&
+    !filtered &&
+    list.totalCount === 0;
   useSectionEmpty(resolvedEmpty);
   const moneyTotal = list.workbench.isLoading
     ? undefined
     : relationMoneyTotal(list.workbench.table);
   useSectionTotal(
-    filtered || moneyTotal === undefined
+    filtered || subtree || moneyTotal === undefined
       ? undefined
       : formatCurrency(moneyTotal),
   );
 
-  if (list.workbench.error && list.data.length === 0) {
+  if (!fillViewport && list.workbench.error && list.data.length === 0) {
     return (
       <ErrorDisplay
         title={title.toLocaleLowerCase()}
@@ -716,7 +743,7 @@ function LiveEntityRelationTable({
     );
   }
 
-  if (list.workbench.isLoading) {
+  if (!fillViewport && list.workbench.isLoading) {
     return (
       <RelationLoadingSkeleton
         table={list.workbench.table}
@@ -728,7 +755,7 @@ function LiveEntityRelationTable({
   // An empty section is one quiet row: its muted heading and "0". Only a
   // declared sentence (a journal's first-entry prompt, "not a kit yet")
   // earns a body line.
-  if (list.totalCount === 0 && !filtered) {
+  if (!fillViewport && list.totalCount === 0 && !filtered) {
     return emptyLabel === undefined ? null : (
       <RelationEmptyState emptyLabel={emptyLabel} />
     );
@@ -763,12 +790,17 @@ function LiveEntityRelationTable({
                 chipsTarget: null,
               }}
             >
-              <ListWorkbench
-                model={list.workbench}
-                mode="embedded"
-                toolbarMode="none"
-                ariaLabel={title}
+              <RelationWorkbench
+                list={list}
+                title={title}
+                inspectRows={inspectRows}
                 fillViewport={fillViewport}
+                emptyLabel={emptyLabel}
+                descendants={
+                  canIncludeDescendants
+                    ? { included: subtree, setIncluded: setIncludeDescendants }
+                    : undefined
+                }
               />
             </ListQueryProvider>
           </EvidenceContext.Provider>
@@ -795,5 +827,71 @@ function LiveEntityRelationTable({
         ) : null}
       </div>
     </RelationshipMovementProvider>
+  );
+}
+
+function RelationWorkbench({
+  list,
+  title,
+  inspectRows,
+  fillViewport,
+  emptyLabel,
+  descendants,
+}: {
+  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  title: string;
+  inspectRows: boolean;
+  fillViewport: boolean;
+  emptyLabel?: string;
+  descendants?: { included: boolean; setIncluded: (include: boolean) => void };
+}) {
+  const {
+    preview,
+    floatingInspector,
+    closePreview,
+    inspectorToggle,
+    onRowClick,
+    onRowHover,
+    onRowHoverEnd,
+  } = list.inspection;
+  const filtered = list.workbench.table.state.columnFilters.length > 0;
+  return (
+    <ListWorkbench<RelationRow>
+      model={list.workbench}
+      mode="embedded"
+      toolbarMode={fillViewport ? "internal" : "none"}
+      showColumnMenu={fillViewport}
+      ariaLabel={title}
+      fillViewport={fillViewport}
+      contextualStatus={
+        descendants ? (
+          <Button
+            size="sm"
+            variant={descendants.included ? "secondary" : "outline"}
+            aria-pressed={descendants.included}
+            onClick={() => descendants.setIncluded(!descendants.included)}
+          >
+            Include descendants
+          </Button>
+        ) : undefined
+      }
+      emptyState={
+        fillViewport && !filtered ? (
+          <RelationEmptyState emptyLabel={emptyLabel ?? "No related records"} />
+        ) : undefined
+      }
+      {...(inspectRows && {
+        onRowClick,
+        onRowHover,
+        onRowHoverEnd,
+        currentRowId: preview?.rowKey ?? preview?.id,
+        inspectorToggle,
+        inspector: {
+          title: preview?.name ?? title,
+          content: floatingInspector,
+          onClose: closePreview,
+        },
+      })}
+    />
   );
 }

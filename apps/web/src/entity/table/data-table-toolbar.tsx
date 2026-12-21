@@ -81,6 +81,7 @@ interface DataTableToolbarProps<TData extends RowData> {
   portalWorkbenchUtilities?: boolean;
   /** Embedded relationship ledgers keep query tools but omit page-owned views. */
   variant?: "page" | "embedded";
+  embeddedGroupLabel?: string;
   /**
    * Extra items appended to the page-mode `Actions ▾` menu, after a
    * separator — the caller's inspector toggle and grouped-list toggle, which
@@ -289,7 +290,13 @@ function SortMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
 }
 
 /** Group by over the table meta's choices; absent when it offers none. */
-function GroupMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
+function GroupMenu<TData extends RowData>({
+  table,
+  label = "Group",
+}: {
+  table: Table<TData>;
+  label?: string;
+}) {
   const grouping = table.options.meta?.grouping;
   if (!grouping?.choices.length) return null;
   const active = grouping.choices.find(
@@ -303,12 +310,12 @@ function GroupMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
             variant="outline"
             size="sm"
             className="h-(--input-height) text-sm"
-            aria-label={`Group: ${active?.label ?? "None"}`}
+            aria-label={`${label}: ${active?.label ?? "None"}`}
           />
         }
       >
         <RowsIcon className="size-3.5" />
-        {active?.label ?? "Group"}
+        {active?.label ?? label}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={() => grouping.onChange(null)}>
@@ -352,6 +359,7 @@ function QueryTierFieldset<TData extends RowData>({
   entity,
   isTransitioning,
   isPage,
+  embeddedGroupLabel,
   problemStatus,
   additionalContent,
   filterOptionHints,
@@ -364,6 +372,7 @@ function QueryTierFieldset<TData extends RowData>({
   entity?: Entity;
   isTransitioning: boolean;
   isPage: boolean;
+  embeddedGroupLabel?: string;
   actionsTarget: HTMLDivElement | null;
   tabsTarget: HTMLDivElement | null;
   problemStatus: ReactNode;
@@ -450,7 +459,7 @@ function QueryTierFieldset<TData extends RowData>({
         </div>
         {display}
         {isPage && <CopyViewLink />}
-        {!isPage && <GroupMenu table={table} />}
+        {!isPage && <GroupMenu table={table} label={embeddedGroupLabel} />}
         {isPage && tabsTarget
           ? createPortal(
               <SavedViewTabs table={table} entity={entity} />,
@@ -480,6 +489,7 @@ export function DataTableToolbar<TData extends RowData>({
   filterOptionHints,
   portalWorkbenchUtilities = false,
   variant = "page",
+  embeddedGroupLabel,
   actionsMenuExtra,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
@@ -513,6 +523,7 @@ export function DataTableToolbar<TData extends RowData>({
       entity={entity}
       isTransitioning={isTransitioning}
       isPage={isPage}
+      embeddedGroupLabel={embeddedGroupLabel}
       problemStatus={problemStatus}
       additionalContent={additionalContent}
       filterOptionHints={filterOptionHints}

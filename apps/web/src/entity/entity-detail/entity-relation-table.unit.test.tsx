@@ -26,6 +26,10 @@ import { entityList } from "~/integrations/tanstack-query/generated/domains/enti
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
+import {
+  BandContext,
+  SectionCountContext,
+} from "~/ui/data-ink/table/detail-section-state";
 const productListItem = getEntityListItemSchema("product");
 const purchaseListItem = getEntityListItemSchema("purchase");
 const taskListItem = getEntityListItemSchema("task");
@@ -273,6 +277,93 @@ describe("EntityRelationTable", () => {
     // Project → Tasks declares status grouping and newest-due-first order.
     expect(input?.sort).toEqual([{ orderBy: "dueDate", direction: "desc" }]);
     expect(input).toMatchObject({ groupBy: [{ key: "status" }] });
+  });
+
+  it("expands a solo location relation without changing its direct count or anchor", async () => {
+    harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
+    const plan = planFor("location", "inventory");
+    const inputs: EntityListInputByEntity["inventory"][] = [];
+    const counts: (number | undefined)[] = [];
+    const reportCount = (count: number | undefined) => counts.push(count);
+    const list = entityList.list.withTransport(async ({ input }) => {
+      const request = input as EntityListInputByEntity["inventory"];
+      inputs.push(request);
+      return {
+        selectedFields: input.fields,
+        items: [],
+        meta: {
+          hasNextPage: false,
+          pageIndex: 0,
+          pageSize: plan.pageSize,
+          totalCount: request.filters?.includeSubLocations ? 3 : 0,
+          sums: {},
+        },
+      };
+    });
+    const relation = (id: string) => (
+      <BandContext value={{ empty: false, count: undefined, solo: true }}>
+        <SectionCountContext value={reportCount}>
+          <EntityRelationTable
+            plan={plan}
+            recordId={id}
+            title="Inventory"
+            operations={{ list }}
+          />
+        </SectionCountContext>
+      </BandContext>
+    );
+    const root = testShortcode("location", "LOC-ROOT");
+    const child = testShortcode("location", "LOC-CHLD");
+    const { rerender } = render(relation(root), { wrapper: harness.wrapper });
+    const toggle = await screen.findByRole(
+      "button",
+      { name: "Include descendants" },
+      { timeout: 5_000 },
+    );
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(inputs.at(-1)?.filters).toMatchObject({
+      locationIdFilter: root,
+      includeSubLocations: false,
+    });
+    const tools = within(screen.getByRole("toolbar", { name: "Table tools" }));
+    expect(tools.getByRole("button", { name: /^Columns/ })).toBeVisible();
+    expect(tools.getByRole("button", { name: "Filters" })).toBeVisible();
+    expect(tools.getByRole("button", { name: "Compact" })).toBeVisible();
+    const breakdown = tools.getByRole("button", { name: "Breakdown: None" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(inputs.at(-1)?.filters).toMatchObject({
+        locationIdFilter: root,
+        includeSubLocations: true,
+      }),
+    );
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(counts.at(-1)).toBe(0);
+
+    fireEvent.click(breakdown);
+    const groupMenu = within(await screen.findByRole("menu"));
+    fireEvent.click(groupMenu.getByRole("menuitem", { name: /category/i }));
+    await waitFor(() =>
+      expect(inputs.at(-1)).toMatchObject({
+        filters: { locationIdFilter: root, includeSubLocations: true },
+        groupBy: [{ key: "category" }],
+      }),
+    );
+
+    rerender(relation(child));
+    await waitFor(() =>
+      expect(inputs.at(-1)?.filters).toMatchObject({
+        locationIdFilter: child,
+        includeSubLocations: false,
+      }),
+    );
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Include descendants" },
+        { timeout: 5_000 },
+      ),
+    ).toHaveAttribute("aria-pressed", "false");
   });
 
   // Regression: the embedded table used to build its columns with no

@@ -443,6 +443,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   externalToolbar,
   isTransitioning,
   embedded,
+  fillViewport,
   showColumnMenu,
 }: Pick<
   RTableProps<TItem>,
@@ -456,6 +457,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   | "bulkActionBar"
   | "bulkActionPreview"
   | "embedded"
+  | "fillViewport"
   | "showColumnMenu"
 > & {
   externalToolbar: boolean;
@@ -468,7 +470,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
-      {embedded ? null : <TableDensityToggle />}
+      {(!embedded || fillViewport) && <TableDensityToggle />}
       {embedded && inspectorToggle}
       {additionalToolbarContent}
       {embedded && nestToggle && <NestedListToggle toggle={nestToggle} />}
@@ -509,6 +511,7 @@ function DesktopTableToolbar<TItem extends RowData>({
       portalWorkbenchUtilities={externalToolbar}
       isTransitioning={isTransitioning}
       variant={embedded ? "embedded" : "page"}
+      embeddedGroupLabel={fillViewport ? "Breakdown" : undefined}
       className={embedded ? "px-2 py-1" : "px-4 py-1"}
     />
   );
@@ -1269,7 +1272,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       table={table}
       entity={entity}
       filterOptionHints={filterOptionHints}
-      inspectorToggle={embedded ? null : inspectorToggle}
+      inspectorToggle={embedded && !fillViewport ? null : inspectorToggle}
       additionalToolbarContent={additionalToolbarContent}
       nestToggle={nestToggle}
       actions={actions}
@@ -1278,6 +1281,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       externalToolbar={externalToolbar}
       isTransitioning={isTransitioning}
       embedded={embedded}
+      fillViewport={fillViewport}
       showColumnMenu={showColumnMenu}
     />
   ) : null;
