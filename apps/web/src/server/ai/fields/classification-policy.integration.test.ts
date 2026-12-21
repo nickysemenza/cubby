@@ -317,6 +317,7 @@ describe("reviewed linked finance category suggestions", () => {
       purchase,
       good,
       line,
+      account,
       charge,
       allocation,
       decisionPort,
@@ -578,6 +579,73 @@ describe("reviewed linked finance category suggestions", () => {
     }
   });
 
+  it("keeps only this receipt's signed share of a split refund", async () => {
+    const f = await fixture();
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: f.vendor.id,
+      date: "2026-09-02",
+    });
+    const refund = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: f.account.id,
+      kind: "refund",
+      status: "posted",
+      amount: moneyToMinor(-7.25),
+      rawDescription: "Fixture combined refund",
+      postedDate: "2026-09-03",
+    });
+    for (const [order, amount] of [
+      [f.purchase, -2.25],
+      [other, -5],
+    ] as const)
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: refund.id,
+        purchaseId: order.id,
+        amountMinor: moneyToMinor(amount),
+      });
+    await f.suggest();
+    const state = f.decisionPort.mock.calls.at(-1)![0].state;
+    expect(state).toContain("Fixture combined refund");
+    expect(state).toContain('"amount":-2.25');
+    expect(state).not.toContain('"amount":-5');
+    expect(state).not.toContain('"amount":-7.25');
+  });
+
+  it("includes other receipt items without copying categories or changing the target", async () => {
+    const f = await fixture();
+    const read = async () => {
+      const result = await f.suggest();
+      return {
+        fingerprint:
+          result.suggestions.spendingCategoryId?.financeReview?.fingerprint,
+        state: f.decisionPort.mock.calls.at(-1)![0].state,
+      };
+    };
+    const before = await read();
+    const sibling = await insertWithShortcode(ctx.db, "expense", {
+      lineKind: "principal",
+      name: "Fixture cotton scarf",
+      cost: 1250n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      purchaseId: f.purchase.id,
+      spendingCategoryId: f.explicit.id,
+    });
+    const after = await read();
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(after.state).toContain("Fixture cotton scarf");
+    expect(after.state).toContain('"cost":12.5');
+    expect(after.state).not.toContain(sibling.shortcode);
+    expect(after.state).not.toContain(f.explicit.name);
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { spendingCategoryId: null },
+      eq(expense.id, sibling.id),
+    );
+    expect(await read()).toEqual(after);
+  });
+
   it.each(["payment", "line", "product"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {
@@ -643,7 +711,7 @@ describe("reviewed linked finance category suggestions", () => {
           (message) =>
             message.kind === "field_fill" && message.entity !== "product",
         ),
-      ).toHaveLength(edit === "payment" ? 4 : 3);
+      ).toHaveLength(edit === "product" ? 3 : 4);
       expect(messages).toContainEqual({
         version: 4,
         kind: "field_fill",
@@ -653,7 +721,7 @@ describe("reviewed linked finance category suggestions", () => {
       });
       for (const [entity, recordId] of [
         ["expense", f.line.id],
-        ...(edit === "payment" ? [["expense", sibling.id]] : []),
+        ...(edit === "product" ? [] : [["expense", sibling.id]]),
         ["purchase", f.purchase.id],
       ]) {
         expect(messages).toContainEqual({

@@ -28,7 +28,6 @@ async function publish(db: Database, changes: Change[]) {
   const orders = new Set<string>();
   const lines = new Set<string>();
   const vendors = new Set<string>();
-  const includeLines = new Set<string>();
   const products = new Set<string>();
   const payments = new Set<string>();
   for (const change of changes) {
@@ -48,7 +47,6 @@ async function publish(db: Database, changes: Change[]) {
     if (change.vendorId) vendors.add(change.vendorId);
     if (!order) continue;
     orders.add(order);
-    if (change.entity !== "expense") includeLines.add(order);
   }
   if (payments.size) {
     const allocations = await repositoryQueries(db).execute<{
@@ -59,7 +57,6 @@ async function publish(db: Database, changes: Change[]) {
     `);
     for (const { purchaseId } of allocations.rows) {
       orders.add(purchaseId);
-      includeLines.add(purchaseId);
     }
   }
   if (orders.size) {
@@ -69,7 +66,6 @@ async function publish(db: Database, changes: Change[]) {
     }>(sql`
       SELECT p."vendorId", e.id AS "expenseId" FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
-        AND p.id = ANY(${uuidArrayParam([...includeLines])})
       WHERE p.id = ANY(${uuidArrayParam([...orders])}) AND ${notDeleted("p")}
     `);
     for (const row of related.rows) {
