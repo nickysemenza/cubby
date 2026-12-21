@@ -99,7 +99,8 @@ struct QualityExplanationView: View {
                     .foregroundStyle(CubbyTokens.foreground)
             } else if quality.counted > 0 {
                 let points = ScorePoints.text(ScorePoints.each(counted: quality.counted))
-                Text("\(quality.fraction ?? "") counted checks passed · each is worth \(points)")
+                let halved = breakdown.scoreHalved == true ? " · halved while essential check is open" : ""
+                Text("\(quality.fraction ?? "") counted checks passed · each is worth \(points)\(halved)")
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             } else {
                 Text("No check counts toward a score.").foregroundStyle(CubbyTokens.graphiteSecondary)

@@ -1,27 +1,37 @@
-import { and, sql } from "drizzle-orm";
+import { decisionChannel } from "@cubby/schemas/field-provenance";
+import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { and, sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
+} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { expense } from "~/server/db/schema";
+import { expense, purchase } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadExpenseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EXPENSE_QUALITY_RULES_VERSION = 3;
+const EXPENSE_QUALITY_RULES_VERSION = 4;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
  * (`expenseDerivedReadSql("categories")`, `expenseProductExpectedSql`,
- * `entityDisplayImagePresenceSql`).
+ * `purchaseItemizationExpectationSql`, `purchaseHasItemizationSql`,
+ * `liveWaiver`, `entityDisplayImagePresenceSql`).
  */
 const EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
   "deletedAt",
   "vendorId",
+  "orderId",
+  "itemizationExpectation",
   "spendingCategoryId",
   "spendingCategoryOrigin",
   "defaultProjectId",
@@ -30,15 +40,47 @@ const EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
 
 /**
  * Every physical SQL column of `"Vendor"` read by `loadExpenseQualityRecords`
- * (including `spendingProfile` and `defaultSpendingCategoryId` read by
- * `expenseSpendingCategoryChoiceSql` / `purchaseDefaultSpendingCategorySql`).
+ * (including `spendingProfile`, `defaultSpendingCategoryId`,
+ * `itemizationExpectation`, and `orderEvidence`).
  */
 const EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS = [
   "deletedAt",
   "name",
   "spendingProfile",
   "defaultSpendingCategoryId",
+  "itemizationExpectation",
+  "orderEvidence",
 ] as const;
+
+const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
+  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
+);
+
+/**
+ * Expense quality reads `Decision` only through `purchaseHasItemizationSql`
+ * (`acceptedOrdersBoundToSql` / `reimport-purchase` / `line-record:*` bindings).
+ * Ordinary field-assignment Decisions (e.g. `notes`, `displayLabel`,
+ * `defaultOutingId`) do not affect Expense quality.
+ */
+const expenseDecisionDirtyPredicate = (alias: string): SQL => {
+  const w = sql.identifier(alias);
+  return sql`(
+    ${w}.op <> ${sqlEnumConstant(derivedWriteOpSchema, derivedWriteOpSchema.enum.insert)}
+    OR ${w}."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
+    OR ${w}.previous IS NOT NULL
+    OR NOT EXISTS (SELECT 1 FROM "Decision" dq_dec WHERE dq_dec.id = ${w}."entityId")
+    OR EXISTS (
+      SELECT 1 FROM "Decision" dq_dec
+      WHERE dq_dec.id = ${w}."entityId"
+        AND dq_dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
+        AND (
+          (jsonb_typeof(dq_dec.value) = 'object' AND dq_dec.value ? 'purchaseId')
+          OR dq_dec.field = 'reimport-purchase'
+          OR dq_dec.slot LIKE 'line-record:%'
+        )
+    )
+  )`;
+};
 
 type ExpenseQualityRecord = Awaited<
   ReturnType<typeof loadExpenseQualityRecords>
@@ -55,6 +97,9 @@ export const expenseChecks = defineStoredEntityChecks({
     Purchase: EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS,
     Vendor: EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS,
   },
+  dirtyPredicates: {
+    Decision: expenseDecisionDirtyPredicate,
+  },
   checks: {
     expense_label: observed((r) => r.name.trim().length > 0),
     expense_receipt_role: when(
@@ -69,6 +114,17 @@ export const expenseChecks = defineStoredEntityChecks({
     expense_spending_category: when(
       (r) => !r.future,
       observed((r) => !r.categoryMissing),
+    ),
+    // Mirrors the order's `purchase_itemization` check for live, non-future
+    // principal lines. Any Purchase with a live Expense cannot be
+    // `awaitingOrderDetails` (that notice rule applies only to empty Purchases).
+    expense_itemization: when(
+      (r) =>
+        !r.future &&
+        r.lineKind === "principal" &&
+        r.purchaseItemizationExpected &&
+        !(r.purchaseItemizationWaived && !r.purchaseItemized),
+      observed((r) => r.productId !== null || r.purchaseItemized),
     ),
     // Only merchandise expected by the domain policy feeds the unit ledger.
     expense_quantity: when(
@@ -88,8 +144,14 @@ async function loadExpenseQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  const { expenseDerivedReadSql, expenseProductExpectedSql } =
-    await loadExpenseQualityCheckHooks();
+  const {
+    expenseDerivedReadSql,
+    expenseProductExpectedSql,
+    purchaseHasItemizationSql,
+    purchaseHasPrimaryDocumentSql,
+    purchaseItemizationExpectationSql,
+    liveWaiver,
+  } = await loadExpenseQualityCheckHooks();
   // Resolve allocations and inherited category policy for this page only. The
   // domain owners retain sibling weighting, rounding and ancestor precedence.
   const categories = sql`(SELECT "expenseId",
@@ -97,13 +159,14 @@ async function loadExpenseQualityRecords(
     FROM (${expenseDerivedReadSql("categories", {
       expenseIds: uuidArrayParam(ids),
     })}) category_share GROUP BY "expenseId") quality_category`;
-  return unwrapDb(db)
+  const rows = await unwrapDb(db)
     .select({
       id: expense.id,
       shortcode: expense.shortcode,
       name: expense.name,
       future: expense.future,
       lineKind: expense.lineKind,
+      purchaseId: expense.purchaseId,
       cost: expenseCostDollarsSql(),
       productQuantity: expense.productQuantity,
       productId: expense.productId,
@@ -119,4 +182,77 @@ async function loadExpenseQualityRecords(
         sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
       ),
     );
+
+  // Evaluate order-level itemization once per distinct Purchase referenced by
+  // live, non-future principal lines in this batch, reusing the same SQL
+  // predicates as `purchase_itemization` without inflating the Expense plan.
+  const targetPurchases = new Map<string, boolean>();
+  for (const row of rows) {
+    if (row.future || row.lineKind !== "principal" || !row.purchaseId) continue;
+    targetPurchases.set(
+      row.purchaseId,
+      (targetPurchases.get(row.purchaseId) ?? false) || row.productId === null,
+    );
+  }
+  const purchaseState = new Map<
+    string,
+    { expected: boolean; waived: boolean; itemized: boolean }
+  >();
+  if (targetPurchases.size > 0) {
+    const purchaseIds = [...targetPurchases.keys()];
+    const needsItemizationIds = purchaseIds.filter((id) =>
+      targetPurchases.get(id),
+    );
+    const required = sqlEnumConstant(
+      itemizationExpectation,
+      itemizationExpectation.enum.required,
+    );
+    const evaluated = await unwrapDb(db).execute<{
+      purchaseId: string;
+      expected: boolean;
+      waived: boolean;
+      itemized: boolean;
+    }>(
+      sql`SELECT "Purchase".id::text AS "purchaseId",
+          policy.expected,
+          policy.waived,
+          CASE
+            WHEN policy.expected
+              AND (${
+                needsItemizationIds.length > 0
+                  ? sql`"Purchase".id = ANY(${uuidArrayParam(needsItemizationIds)}) OR policy.waived`
+                  : sql`policy.waived`
+              })
+            THEN ${purchaseHasItemizationSql("Purchase")}
+            ELSE false
+          END AS itemized
+        FROM "Purchase"
+        CROSS JOIN LATERAL (
+          SELECT (${purchaseHasPrimaryDocumentSql("Purchase")}
+                  OR ${purchaseItemizationExpectationSql("Purchase")} = ${required}) AS expected,
+                 ${liveWaiver("purchase", "purchase_itemization", purchase)} AS waived
+        ) policy
+        WHERE ${notDeleted(purchase)}
+          AND "Purchase".id = ANY(${uuidArrayParam(purchaseIds)})`,
+      "objects",
+    );
+    for (const item of evaluated) {
+      purchaseState.set(item.purchaseId, {
+        expected: item.expected,
+        waived: item.waived,
+        itemized: item.itemized,
+      });
+    }
+  }
+  return rows.map((row) => {
+    const order = row.purchaseId
+      ? purchaseState.get(row.purchaseId)
+      : undefined;
+    return {
+      ...row,
+      purchaseItemizationExpected: order?.expected ?? false,
+      purchaseItemizationWaived: order?.waived ?? false,
+      purchaseItemized: order?.itemized ?? false,
+    };
+  });
 }

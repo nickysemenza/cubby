@@ -275,6 +275,8 @@ export const buildCapabilitiesSchemas = (
     kind: dataQualityCheckKind.optional().default("missing"),
     /** An `unscored` diagnostic alone never makes a record assessed. */
     scoring: z.enum(["weighted", "unscored"]).optional().default("weighted"),
+    /** While an essential assessed check is an open gap, the record's score is halved. */
+    essential: z.boolean().optional().default(false),
     exceptions: z.enum(exceptionPolicies).optional().default("inherit"),
     /** Result wording when the check is satisfied, never the name of a defect. */
     satisfiedLabel: nonEmptyString(),

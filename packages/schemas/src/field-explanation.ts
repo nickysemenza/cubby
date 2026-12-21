@@ -48,6 +48,8 @@ export const fieldExplanationInput = entityRefSchema.extend({
 export const qualityBreakdown = z.object({
   ...qualityCounts,
   status: dataQualityStatus,
+  /** True when an open essential assessed gap halved the displayed score. */
+  scoreHalved: z.boolean().optional(),
   weightedScore: z.number().nullable(),
   scoreCap: z.number().nullable(),
   /** Counted and passed checks for shipped native clients. */

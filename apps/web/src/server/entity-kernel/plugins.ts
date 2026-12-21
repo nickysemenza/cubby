@@ -554,12 +554,28 @@ export async function loadEmailQualityCheckHooks() {
 }
 
 export async function loadExpenseQualityCheckHooks() {
-  const [{ expenseDerivedReadSql }, { expenseProductExpectedSql }] =
-    await Promise.all([
-      import("~/domains/expense/server/repo/expense-derived-read"),
-      import("~/domains/purchase/server/repo/purchase-evidence-policy"),
-    ]);
-  return { expenseDerivedReadSql, expenseProductExpectedSql };
+  const [
+    { expenseDerivedReadSql },
+    {
+      expenseProductExpectedSql,
+      purchaseHasItemizationSql,
+      purchaseHasPrimaryDocumentSql,
+      purchaseItemizationExpectationSql,
+    },
+    { liveWaiver },
+  ] = await Promise.all([
+    import("~/domains/expense/server/repo/expense-derived-read"),
+    import("~/domains/purchase/server/repo/purchase-evidence-policy"),
+    import("~/server/generic/data-quality/repo/sql"),
+  ]);
+  return {
+    expenseDerivedReadSql,
+    expenseProductExpectedSql,
+    purchaseHasItemizationSql,
+    purchaseHasPrimaryDocumentSql,
+    purchaseItemizationExpectationSql,
+    liveWaiver,
+  };
 }
 
 export async function loadFinancialTransactionQualityCheckHooks() {

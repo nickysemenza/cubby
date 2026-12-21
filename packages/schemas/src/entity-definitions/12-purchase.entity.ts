@@ -2264,6 +2264,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "purchase_itemization",
+          essential: true,
           satisfiedLabel: "Itemized",
           placement: { section: "expenses" },
           facet: "ledger",

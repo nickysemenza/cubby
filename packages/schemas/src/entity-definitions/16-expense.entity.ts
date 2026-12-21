@@ -1712,6 +1712,8 @@ Rules:
             "deletedAt",
             "spendingProfile",
             "defaultSpendingCategoryId",
+            "itemizationExpectation",
+            "orderEvidence",
           ],
           path: [
             { table: "Purchase", from: "vendorId", to: "id" },
@@ -1726,7 +1728,11 @@ Rules:
         {
           table: "SpendingCategory",
           match: { id: "id" },
-          columns: ["deletedAt", "productExpectation"],
+          columns: [
+            "deletedAt",
+            "itemizationExpectation",
+            "productExpectation",
+          ],
           paths: [
             [
               { table: "Purchase", from: "spendingCategoryId", to: "id" },
@@ -1737,6 +1743,14 @@ Rules:
               { table: "Purchase", from: "vendorId", to: "id" },
               { table: "Expense", from: "purchaseId", to: "id" },
             ],
+            [
+              {
+                table: "Expense",
+                from: "spendingCategoryId",
+                to: "purchaseId",
+              },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
           ],
         },
         {
@@ -1744,6 +1758,10 @@ Rules:
           match: { purchaseId: "purchaseId" },
           columns: [
             "cost",
+            "costMinor",
+            "costType",
+            "economicRole",
+            "lineBasis",
             "lineKind",
             "productId",
             "projectId",
@@ -1751,6 +1769,98 @@ Rules:
             "trade",
             "future",
             "deletedAt",
+          ],
+        },
+        // Purchase-level itemization inputs (`expense_itemization`): primary
+        // receipts, itemization waivers, linked goods, and accepted receipt
+        // observations/reimports.
+        {
+          table: "EntityAttachment",
+          match: { entityId: "purchaseId" },
+          columns: ["deletedAt", "imageId", "documentKind"],
+          where: { entityKind: "purchase" },
+        },
+        {
+          table: "DataException",
+          match: { entityId: "purchaseId" },
+          where: { entityKind: "purchase", check: "purchase_itemization" },
+        },
+        {
+          table: "EntityExternalId",
+          match: { entityId: "purchaseId" },
+          where: { entityKind: "purchase" },
+        },
+        {
+          table: "EntityLink",
+          match: { fromEntityId: "purchaseId" },
+          where: { kind: "purchaseProduct" },
+        },
+        {
+          table: "Product",
+          match: { id: "id" },
+          columns: ["deletedAt"],
+          path: [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+            { table: "Expense", from: "purchaseId", to: "id" },
+          ],
+        },
+        {
+          table: "SourceOrderObservation",
+          match: { purchaseId: "id" },
+          path: [
+            {
+              table: "Entity",
+              from: "id",
+              to: "mergedIntoId",
+              recursive: { maxDepth: 1 },
+            },
+            { table: "Expense", from: "purchaseId", to: "id" },
+          ],
+        },
+        {
+          table: "SourceOrderObservation",
+          match: { id: "id" },
+          path: [
+            {
+              table: "Decision",
+              from: "value",
+              fromJsonKey: "observationId",
+              to: "value",
+              jsonKey: "purchaseId",
+              where: {
+                channel: "assignment",
+                field: "reimport-purchase",
+                kind: "set",
+              },
+            },
+            {
+              table: "Entity",
+              from: "id",
+              to: "mergedIntoId",
+              recursive: { maxDepth: 1 },
+            },
+            { table: "Expense", from: "purchaseId", to: "id" },
+          ],
+        },
+        {
+          table: "Decision",
+          match: { value: "id" },
+          json: { key: "purchaseId" },
+          where: { channel: "assignment" },
+          path: [
+            { table: "Purchase", from: "id", to: "id" },
+            {
+              table: "Entity",
+              from: "id",
+              to: "mergedIntoId",
+              recursive: { maxDepth: 1 },
+            },
+            { table: "Expense", from: "purchaseId", to: "id" },
           ],
         },
         {
@@ -1811,6 +1921,16 @@ Rules:
           label: "Spending category",
           message:
             "Expense has no spending category of its own or inherited from its Purchase.",
+        },
+        {
+          id: "expense_itemization",
+          essential: true,
+          satisfiedLabel: "Order itemized",
+          placement: { field: "purchaseId" },
+          facet: "ledger",
+          exceptions: "forbidden",
+          label: "Order items",
+          message: "This expense covers an order whose items are not recorded.",
         },
         {
           id: "expense_product_resolution",

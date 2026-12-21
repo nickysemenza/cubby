@@ -9,6 +9,8 @@ export type QualityTerm = {
   /** False for a diagnostic, which alone never makes a record assessed. */
   assessed: boolean;
   defect: boolean;
+  /** True when an open gap on this assessed check halves the record's score. */
+  essential?: boolean;
   state: "not_applicable" | "satisfied" | "gap" | "excepted";
 };
 
@@ -35,25 +37,34 @@ export function qualityCompleteness(terms: readonly QualityTerm[]) {
   let passed = 0;
   let missing = 0;
   let exempt = 0;
+  let essentialGap = false;
   for (const term of terms) {
     if (!term.assessed) continue;
     if (term.state === "satisfied") passed++;
-    if (term.state === "gap") missing++;
+    if (term.state === "gap") {
+      missing++;
+      if (term.essential) essentialGap = true;
+    }
     if (term.state === "excepted") exempt++;
   }
-  return { passed, missing, exempt, score: completenessScore(passed, missing) };
+  return {
+    passed,
+    missing,
+    exempt,
+    score: completenessScore(passed, missing, essentialGap),
+  };
 }
 
 export function completenessScore(
   passed: number,
   missing: number,
+  essentialGap = false,
 ): number | null {
   const counted = passed + missing;
-  return counted === 0
-    ? null
-    : missing === 0
-      ? 100
-      : Math.min(99, Math.round((100 * passed) / counted));
+  if (counted === 0) return null;
+  if (missing === 0) return 100;
+  const scale = essentialGap ? 50 : 100;
+  return Math.min(99, Math.round((scale * passed) / counted));
 }
 
 /** The one band rule; `scoreBandCondition` in the web repo spells it in SQL. */

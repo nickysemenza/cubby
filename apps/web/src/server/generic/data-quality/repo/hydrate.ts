@@ -119,9 +119,13 @@ export const buildQualityBreakdown = (
     activeExceptions,
   );
   const counts = qualityCompleteness(terms);
+  const scoreHalved = terms.some(
+    (term) => term.assessed && term.essential && term.state === "gap",
+  );
   return qualityBreakdown.parse({
     ...counts,
     status: qualityStatusOf(terms),
+    scoreHalved,
     weightedScore: null,
     scoreCap: null,
     expectedWeight: counts.passed + counts.missing,
