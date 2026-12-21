@@ -435,25 +435,42 @@ function reviewRow(
   expense: UnconfirmedExpense,
   seller: string | undefined,
 ): ReviewRow {
-  const { paymentApp, transaction, orderId, notes } = expense;
+  const { paymentApp, transaction, orderId, notes, possibleOrigin } = expense;
+  const repeatsSeller = (name: string) =>
+    seller !== undefined && fold(name) === fold(seller);
   const moneyIn = (expense.amount ?? 0) < 0;
   const { person, memo } = paymentApp ?? { person: null, memo: null };
   const name =
     memo ??
-    (seller && fold(expense.name) === fold(seller)
+    (repeatsSeller(expense.name)
       ? moneyIn
         ? "Refund"
         : "Purchase"
       : expense.name);
   const known = [name, person, memo, seller];
   const facts = person ? [`${moneyIn ? "From" : "To"} ${person}`] : [];
-  for (const text of [expense.name, transaction?.description, notes])
+  for (const text of [
+    expense.name,
+    transaction?.description,
+    transaction?.notes,
+    notes,
+  ])
     if (text && addsTo(known, text)) {
       facts.push(text);
       known.push(text);
     }
   if (orderId) facts.push(`Order ${orderId}`);
-  return { ...expense, name, facts };
+  return {
+    ...expense,
+    name,
+    facts,
+    possibleOrigin: possibleOrigin && {
+      ...possibleOrigin,
+      name: repeatsSeller(possibleOrigin.name)
+        ? "Purchase"
+        : possibleOrigin.name,
+    },
+  };
 }
 
 /** Read through context, so a decision never remounts the cell it is made in. */
@@ -473,29 +490,36 @@ function useReview() {
 
 function GuessButton({
   name,
-  detail,
+  source,
+  probability,
   pressed,
   onClick,
 }: {
   name: string;
-  detail: string;
+  /** Where the guess came from: beside it, or on hover where width is short. */
+  source?: string;
+  probability: number | null;
   pressed: boolean;
   onClick: () => void;
 }) {
   const { compact, disabled } = useReview();
+  const percent =
+    probability === null
+      ? null
+      : formatPercent(probability, { maximumFractionDigits: 0 });
   return (
     <Button
       size={compact ? "sm" : "xs"}
       className={cn("max-w-full min-w-0 shrink text-xs", compact && "h-11")}
       variant={pressed ? "default" : "outline"}
-      title={name}
+      title={source ? `${name}, from ${source}` : name}
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
     >
       <span className="truncate">{name}</span>
       <span className={cn("tabular-nums", !pressed && "text-muted-foreground")}>
-        {detail}
+        {[compact ? source : null, percent].filter(Boolean).join(" ")}
       </span>
     </Button>
   );
@@ -513,8 +537,6 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
       : null;
   const secondChosen =
     second !== null && chosen?.id === second?.spendingCategoryId;
-  const percent = (value: number | null) =>
-    value === null ? "" : formatPercent(value, { maximumFractionDigits: 0 });
   return (
     <fieldset
       aria-label={`Category for ${row.name}`}
@@ -526,7 +548,8 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
       {suggestion && (
         <GuessButton
           name={suggestion.name}
-          detail={`${SOURCE_LABELS[suggestion.source]} ${percent(suggestion.probability)}`.trim()}
+          source={SOURCE_LABELS[suggestion.source]}
+          probability={suggestion.probability}
           pressed={decision?.kind === "accept"}
           onClick={() =>
             decide(
@@ -541,7 +564,7 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
       {second && (
         <GuessButton
           name={second.name}
-          detail={percent(second.probability)}
+          probability={second.probability}
           pressed={secondChosen}
           onClick={() =>
             decide(
@@ -560,11 +583,11 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
           }
         />
       )}
-      <div className={compact ? "min-w-0 grow basis-40" : "w-36 shrink-0"}>
+      <div className={compact ? "min-w-0 grow basis-40" : "w-28 shrink-0"}>
         <EntityReferencePicker
           entity="spendingCategory"
           label={`Choose another category for ${row.name}`}
-          placeholder={suggestion ? "Other category" : "Choose category"}
+          placeholder={suggestion ? "Other" : "Choose"}
           value={secondChosen ? null : chosen}
           disabled={disabled}
           compact={!compact}
@@ -585,15 +608,13 @@ function CategoryChoice({ row }: { row: ReviewRow }) {
 function RowEvidence({ row }: { row: ReviewRow }) {
   const { compact, shows, decisionOn } = useReview();
   const { possibleOrigin: origin, transaction, date } = row;
-  const facts = compact
-    ? [
-        ...row.facts,
-        shows.bank && transaction?.category
-          ? `Bank says ${transaction.category}`
-          : null,
-        shows.account && transaction ? transaction.account : null,
-      ].filter((fact) => fact !== null)
-    : row.facts;
+  const facts = [
+    ...row.facts,
+    compact && shows.bank && transaction?.category
+      ? `Bank says ${transaction.category}`
+      : null,
+    shows.account && transaction ? transaction.account : null,
+  ].filter((fact) => fact !== null);
   return (
     <div
       className={cn(
@@ -670,8 +691,8 @@ const reviewColumns = (selectAll: boolean) =>
         id: "category",
         header: "Category",
         sortUndefined: "last",
-        minSize: 460,
-        meta: { className: "w-115" },
+        minSize: 550,
+        meta: { className: "w-[34.375rem]" },
         cell: ({ row }) => <CategoryChoice row={row.original} />,
       }),
     );
@@ -679,15 +700,6 @@ const reviewColumns = (selectAll: boolean) =>
       helper.accessor((row) => row.transaction?.category, {
         id: "bank",
         header: "Bank says",
-        enableSorting: false,
-        meta: { className: "w-36" },
-        cell: (info) => info.getValue() ?? <NoneValue />,
-      }),
-    );
-    add(
-      helper.accessor((row) => row.transaction?.account, {
-        id: "account",
-        header: "Paid with",
         enableSorting: false,
         meta: { className: "w-36" },
         cell: (info) => info.getValue() ?? <NoneValue />,
@@ -782,7 +794,6 @@ function ExpenseTable({
         date: !compact,
         category: !compact,
         bank: !compact && bank,
-        account: !compact && account,
       },
     },
     onSortingChange: (updater) =>
@@ -805,7 +816,12 @@ function ExpenseTable({
   });
   const openIds = new Set<string>(
     rows.flatMap((row) =>
-      compact || row.facts.length > 0 || row.possibleOrigin ? [row.id] : [],
+      compact ||
+      row.facts.length > 0 ||
+      row.possibleOrigin ||
+      (account && row.transaction)
+        ? [row.id]
+        : [],
     ),
   );
   const [sort] = sorting;
