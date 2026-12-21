@@ -30,6 +30,7 @@ export {
   decisionCurrentState,
 } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
+export { projectReportDraft } from "./tables/project-report";
 export { standingRule } from "./tables/standing-rules";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {

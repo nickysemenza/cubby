@@ -123,6 +123,8 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly detailEditOverride?: DetailEditOverride<DetailRecordOf<E>>;
       readonly recordOverview?: DetailSlot<E>;
       readonly detailSummary?: LazyEntitySummaryComponent<E>;
+      /** The summary draws its own cover in place of the shared masthead and figures. */
+      readonly detailSummaryCover?: true;
       readonly recordToolTab?: RecordToolTab<E>;
     }
   : {
@@ -132,6 +134,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly detailEditOverride?: undefined;
       readonly recordOverview?: undefined;
       readonly detailSummary?: undefined;
+      readonly detailSummaryCover?: undefined;
       readonly recordToolTab?: undefined;
     };
 
@@ -205,6 +208,7 @@ export interface AnyEntityWebPlugin {
   readonly detailEditOverride?: DetailEditOverride<never>;
   readonly recordOverview?: DetailSlot<never>;
   readonly detailSummary?: LazyEntitySummaryComponent<never>;
+  readonly detailSummaryCover?: true;
   readonly recordToolTab?: RecordToolTab<never>;
   readonly controlRenderers?: Readonly<
     Partial<

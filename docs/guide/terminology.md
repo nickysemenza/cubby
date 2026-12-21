@@ -258,6 +258,17 @@ The household project tracker is a self-contained module:
   consumption. Its scope is separate from
   [automatic Expense project routing](#inheritance-and-explicit-choices), which
   decides which Expenses default to it.
+- **Project report** — a Project's default Summary on the web: live ledger
+  figures for the Project and its sub-projects, drawn as one printable page.
+  It works from recorded spend alone. Two saved drafts add to it, each a
+  numbered revision in `ProjectReportDraft` that can be undone:
+  - **Phase outline** — the stages of the work, with dates, trades, photos and
+    who did it. A phase is part of the outline, not a record: Expenses and
+    Tasks never point at one. Phase costs are allocated from trades and dates,
+    so they are approximate where trade totals are exact.
+  - **Hands-off estimate** — what contractors would have charged for the same
+    work, researched outside Cubby and saved over MCP. It is never spend and
+    never the Project's own `costEstimate`, which is the household's budget.
 - **Task** — `task.projectId` is nullable by design; project-less top-level
   open tasks are the Inbox saved filter on `/tasks?view=list` (plus
   promote-to-project).

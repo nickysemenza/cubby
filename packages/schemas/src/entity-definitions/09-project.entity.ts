@@ -371,6 +371,25 @@ const { definition, readSchemas } = defineEntityModel({
           "Deleting a project detaches its linked outings rather than deleting them.",
       },
     }),
+    fkEdge({
+      column: "ProjectReportDraft.projectId",
+      from: "row:ProjectReportDraft",
+      to: "project",
+      ownership: { kind: "column", column: "ProjectReportDraft.projectId" },
+      toEnd: {
+        role: "metadata",
+        label: "report drafts",
+        description:
+          "Saved revisions of the project report's phase outline and hands-off estimate; meaningless without the project.",
+      },
+      order: 7,
+      onDelete: {
+        code: "soft-delete-report-drafts",
+        effect: "soft-delete",
+        description:
+          "The project's saved report outline and estimate are soft-deleted with it.",
+      },
+    }),
   ],
 
   names: { singular: "Project", plural: "Projects" },

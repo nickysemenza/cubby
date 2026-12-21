@@ -536,8 +536,13 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   layout,
   onOpenFullRecord,
   fullRecordLinks,
+  ownCover = false,
   children,
-}: EntitySummaryProps<E> & { children?: ReactNode }) {
+}: EntitySummaryProps<E> & {
+  /** The children draw the masthead and figures themselves. */
+  ownCover?: boolean;
+  children?: ReactNode;
+}) {
   const model = useSummaryModel(entity, record);
   const [heroFact, ...restFacts] = model.figures;
   const hero = heroFact ? toFigure(heroFact) : undefined;
@@ -578,8 +583,8 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     if (children != null)
       return (
         <>
-          {masthead}
-          {figures}
+          {ownCover ? null : masthead}
+          {ownCover ? null : figures}
           {children}
         </>
       );

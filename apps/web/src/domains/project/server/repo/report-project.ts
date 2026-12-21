@@ -212,7 +212,11 @@ export async function projectBudgetReport(
       kind: "note",
       text: `${formatCurrency(rateEstimatedSpend)} of this spend uses an estimated exchange rate and may change when the charge settles.`,
     });
-  if (projectsInScope > 1 || projectsCovered < projectsInScope) {
+  // With no estimate anywhere, the figures already say so.
+  if (
+    projectsCovered > 0 &&
+    (projectsInScope > 1 || projectsCovered < projectsInScope)
+  ) {
     blocks.push({
       kind: "note",
       text: `Estimate covers ${projectsCovered} of ${projectsInScope} projects in this subtree. A parent estimate includes its sub-projects, except any marked extra.`,

@@ -31,6 +31,7 @@ import type {
   ExpenseMonthlySummaryOut,
   Trade,
 } from "@cubby/schemas/project";
+import type { ProjectReportCell } from "@cubby/schemas/project-report";
 import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
 import { alias, type SelectedFields } from "drizzle-orm/pg-core";
 
@@ -302,6 +303,80 @@ export async function expenseAnalytics(
       vendorId: parseShortcodeFor("vendor", vendorShortcode),
     })),
   };
+}
+
+/**
+ * One row per Expense, trade and cost type under a filter set, each with its
+ * attributed net. Every breakdown of the project report folds from these rows,
+ * so they reconcile to `expenseAnalytics`'s `summary.net`.
+ */
+export async function expenseShareLines(
+  db: Database,
+  filters: ExpenseFilters,
+  prepared?: PreparedExpenseDerivedRead,
+): Promise<ProjectReportCell[]> {
+  const [context, guestBeneficiaryWeightsSql] = await Promise.all([
+    prepared
+      ? Promise.resolve(prepared)
+      : prepareExpenseDerivedRead(db, filters),
+    prepareGuestBeneficiaryExclusionWeightsSql(db),
+  ]);
+  const { rows } = await executeExpenseDerivedBatch(
+    db,
+    context,
+    (read) => {
+      const trade = sql<Trade | null>`allocation.trade`;
+      const costType = sql<CostType | null>`allocation."costType"`;
+      const date = sql<string | null>`${expense.date}::text`;
+      return {
+        rows: getDb(db)
+          .select({
+            expenseShortcode: expense.shortcode,
+            name: expense.name,
+            trade,
+            costType,
+            date,
+            planned: expense.future,
+            vendorShortcode: vendor.shortcode,
+            vendorName: vendor.name,
+            net: expenseShareAggregateFields().net,
+          })
+          .from(expense)
+          .innerJoin(
+            read.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .leftJoin(
+            chargeJoin,
+            and(eq(expense.purchaseId, chargeJoin.id), notDeleted(chargeJoin)),
+          )
+          .leftJoin(
+            vendor,
+            and(eq(chargeJoin.vendorId, vendor.id), notDeleted(vendor)),
+          )
+          .where(context.where)
+          .groupBy(
+            expense.shortcode,
+            expense.name,
+            trade,
+            costType,
+            date,
+            expense.future,
+            vendor.shortcode,
+            vendor.name,
+          ),
+      };
+    },
+    { guestBeneficiaryWeightsSql },
+  );
+  return rows.map(({ expenseShortcode, vendorShortcode, ...row }) => ({
+    ...row,
+    expenseId: parseShortcodeFor("expense", expenseShortcode),
+    vendorId:
+      vendorShortcode === null
+        ? null
+        : parseShortcodeFor("vendor", vendorShortcode),
+  }));
 }
 
 /** Project trade history from other principal lines only. */
