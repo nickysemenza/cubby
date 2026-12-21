@@ -686,12 +686,21 @@ function ExplanationHeader({
 function Interpretation({ data }: { data: FieldExplanationOutput }) {
   const { interpretation } = data;
   if (!interpretation) return null;
+  const showSummary =
+    !data.resolutionEvidence ||
+    interpretation.summary !== data.rule.description;
+  if (
+    !showSummary &&
+    !interpretation.caveats.length &&
+    !interpretation.nextSteps.length
+  )
+    return null;
   return (
     <div className="grid gap-1 text-xs leading-5">
       {!data.resolutionEvidence ? (
         <p className="font-medium">{interpretation.result}</p>
       ) : null}
-      <p>{interpretation.summary}</p>
+      {showSummary ? <p>{interpretation.summary}</p> : null}
       {!data.qualityBreakdown ? (
         <>
           {interpretation.caveats.map((caveat) => (
@@ -828,7 +837,7 @@ export function WhyValueContents({
           onClose={onClose}
         />
       )}
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3.5">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-2 p-3">
         {/* Layered fields lead with their current summary and full priority
           ledger; non-layered fields and pre-load states keep the 4-level
           chain, and a quality score leads with its checks. */}

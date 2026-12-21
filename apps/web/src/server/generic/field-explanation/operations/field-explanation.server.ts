@@ -929,11 +929,9 @@ export function explainInterpretation(
   const caveats = interpretation.caveats;
   const nextSteps = interpretation.nextSteps;
   const summary = interpretation.summary;
-  if (resolution) {
+  if (resolution?.mode === "inherit") {
     caveats.push(
-      resolution.mode === "inherit"
-        ? "This value follows its source and may change when that source changes."
-        : "The resolution evidence below shows the selected value and any available fallback.",
+      "This value follows its source and may change when that source changes.",
     );
   }
   if (boundedSources.truncated || resolutionEvidenceTruncated)

@@ -218,6 +218,7 @@ function DecidingOwnerLine({
     );
   if (provenance?.kind === "computed")
     return <span className={tone}>{fieldDecidingLine({ kind: "cubby" })}</span>;
+  if (outcome === "unset") return null;
   if (assignment?.kind === "inherit")
     return (
       <span className="text-muted-foreground">{FIELD_RELEASED_LABEL}</span>
@@ -266,13 +267,22 @@ export function FieldDecisionSummary({
     ? { result: resetPreview!.result }
     : envelope;
 
+  const setButton =
+    !readOnly && onSet && controls.kind === "editable" ? (
+      <Button variant="link" size="xs" onClick={onSet}>
+        Set value…
+      </Button>
+    ) : null;
   return (
     <section
       aria-label="Current value summary"
-      className="grid min-w-0 gap-2.5"
+      className="grid min-w-0 gap-1.5"
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-        <div className="grid min-w-0 gap-0.5" aria-live="polite">
+        <div
+          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5"
+          aria-live="polite"
+        >
           <div className="text-lg leading-tight font-semibold text-foreground-strong">
             <ResultValue
               envelope={displayedEnvelope}
@@ -307,6 +317,7 @@ export function FieldDecisionSummary({
             ) : null}
           </div>
         </div>
+        {!resetPreview ? setButton : null}
         {resetPreview && onToggleResetPreview ? (
           <Button
             type="button"
@@ -381,12 +392,8 @@ export function FieldDecisionSummary({
       ) : null}
 
       {!readOnly && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          {onSet && controls.kind === "editable" ? (
-            <Button variant="link" size="xs" onClick={onSet}>
-              Set value…
-            </Button>
-          ) : null}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
+          {resetPreview ? setButton : null}
           <FieldResolutionEntityActions
             entity={entity}
             id={id}

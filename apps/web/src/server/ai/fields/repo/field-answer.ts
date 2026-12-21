@@ -2,7 +2,7 @@
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { loadProductSuggestionContextById } from "~/domains/product/server/repo/product-suggestion-context";
@@ -10,6 +10,7 @@ import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { run } from "~/server/db/schema";
 import { answer } from "~/server/db/tables/field-provenance";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
@@ -174,6 +175,7 @@ export async function readFieldAnswer(
       inputHash: answer.inputHash,
       askId: answer.askId,
       at: answer.createdAt,
+      run: run.shortcode,
       model: answer.model,
       output: answer.output,
       feature: answer.feature,
@@ -183,6 +185,14 @@ export async function readFieldAnswer(
       field: answer.field,
     })
     .from(answer)
+    .leftJoin(
+      run,
+      and(
+        eq(run.id, answer.runId),
+        isNull(run.deletedAt),
+        isNull(run.retiredAt),
+      ),
+    )
     .where(
       inArray(
         answer.inputHash,
@@ -218,6 +228,7 @@ export async function readFieldAnswer(
         inputHash: row.inputHash,
         at: row.at,
         model: row.model,
+        run: row.run,
         output: output.data,
       };
   }

@@ -148,7 +148,7 @@ describe("derived field explanations against canonical records", () => {
       const explanation = await explainExpenseCategory(f.line);
       expect(explanation.resolutionEvidence?.chain.rows.at(-1)).toMatchObject({
         title: "Matching expense overrides",
-        state: { kind: "skipped", label: "No eligible matching override" },
+        state: { kind: "skipped", label: "No eligible match" },
       });
       const evidence = explanation.resolutionEvidence;
       const excluded = evidence?.chain.rows.findIndex(

@@ -44,6 +44,7 @@ const usedAnswer = z.object({
   id: z.string(),
   inputHash: z.string(),
   model: z.string().nullable(),
+  run: z.string().nullable(),
   at: z.coerce.date(),
   output: z.object({
     proposal: proposal.extend({ runnerUp: proposal.nullable() }).nullable(),
@@ -263,6 +264,7 @@ async function visibleGuess(
     suggestionId: answer.id,
     fingerprint: answer.inputHash,
     predictedAt: answer.at.toISOString(),
+    ...(answer.run ? { run: parseShortcodeFor("run", answer.run) } : {}),
     ...(answer.model ? { model: answer.model } : {}),
     value: resolvedValue,
     confidence: guess.confidence,

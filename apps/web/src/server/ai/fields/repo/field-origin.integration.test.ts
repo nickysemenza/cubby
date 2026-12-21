@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   insertFieldsFixture,
   setFieldsFixture,
@@ -16,6 +17,7 @@ import {
   product,
   purchase,
   spendingCategory,
+  run,
   vendor,
 } from "~/server/db/schema";
 import { answer, decision } from "~/server/db/tables/field-provenance";
@@ -50,6 +52,7 @@ interface ProposalSpec {
 }
 
 interface SeedAnswerOptions extends ProposalSpec {
+  runId?: string;
   inputHash?: string;
   hashKind?: "prediction" | "research";
   feature?: string;
@@ -205,6 +208,7 @@ describe("field-origin provenance and guess isolation", () => {
               options,
               options.outcome ?? (isResearch ? "research" : "pick"),
             ),
+            runId: options.runId,
             model: options.model ?? "gemini-decision-2",
             field,
             recordKey,
@@ -307,9 +311,15 @@ describe("field-origin provenance and guess isolation", () => {
     expect(await racing.guess()).toBeNull();
 
     // A valid current prediction wins over newer benchmark and stale rows.
-    await category.answer(pick(predicted, 0.91));
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const [owner] = await getDb(ctx.db)
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId));
+    await category.answer({ ...pick(predicted, 0.91), runId });
 
     const expectedGuess = {
+      run: owner!.shortcode,
       value: predicted.shortcode,
       model: "gemini-decision-2",
       confidence: 0.91,
@@ -319,6 +329,13 @@ describe("field-origin provenance and guess isolation", () => {
       holder: "open",
       guess: expectedGuess,
     });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ retiredAt: new Date() })
+      .where(eq(run.id, runId));
+    const retained = await category.guess();
+    expect(retained?.value).toEqual(predicted.shortcode);
+    expect(retained?.run).toBeUndefined();
   });
 
   it("rejects flat research answers on finance review fields without blocking fill-job predictions", async () => {

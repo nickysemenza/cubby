@@ -156,7 +156,13 @@ export function interpretFieldValue(
       value.length === 0 && emptyLabel
         ? emptyLabel
         : `${value.length} ${value.length === 1 ? "entry" : "entries"}`;
-  } else if (value === null && resolution?.mode !== "allocated") {
+  } else if (
+    value === null &&
+    !resolution &&
+    ["currency", "signedCurrency", "number", "percent"].includes(
+      field.display.format ?? "",
+    )
+  ) {
     interpretation.caveats.push(
       "No value was determined from the current inputs; this is not a numeric zero.",
     );
