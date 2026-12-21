@@ -29,9 +29,11 @@ const INACTIVE = {
 const stringValue = z.string().min(1);
 const NO_IDS: readonly string[] = [];
 
-type GuessRow = { id: string; confidence: number };
+type GuessRow = { id: string; confidence: number | null };
 
-const chip = (confidence: number) => {
+const chip = (confidence: number | null) => {
+  if (confidence === null)
+    return { text: "Review", spoken: "Cubby’s guess, review only" };
   const percent = `${Math.round(confidence * 100)}%`;
   return { text: percent, spoken: `Cubby's guess, ${percent} sure` };
 };
@@ -88,7 +90,7 @@ export function useFieldGuess(
     if (!guess || !winner) return [];
     const runnerUp = stringValue.safeParse(guess.runnerUp?.value).data;
     return [
-      { id: winner, confidence: guess.confidence },
+      { id: winner, confidence: guess.unscored ? null : guess.confidence },
       ...(runnerUp && guess.runnerUp && runnerUp !== winner
         ? [{ id: runnerUp, confidence: guess.runnerUp.confidence }]
         : []),

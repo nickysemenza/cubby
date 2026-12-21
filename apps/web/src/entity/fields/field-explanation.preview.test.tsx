@@ -1182,8 +1182,9 @@ it("shows a compact category ledger with the prediction's own run", async () => 
       guess: {
         ...base.origin?.guess,
         run,
-        model: "gemini-decision-2",
-        confidence: 0.69,
+        model: "Synthetic chat",
+        confidence: 0,
+        unscored: true,
       },
     },
     interpretation: {
@@ -1240,6 +1241,7 @@ it("shows a compact category ledger with the prediction's own run", async () => 
     expect(screen.getByText("Synthetic gardening")).toBeVisible(),
   );
   expect(screen.queryByText("Cubby decides this")).not.toBeInTheDocument();
+  expect(screen.queryByText("0% confidence")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "View run" })).toHaveAttribute(
     "href",
     expect.stringContaining(run),

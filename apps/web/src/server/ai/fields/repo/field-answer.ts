@@ -68,7 +68,10 @@ const proposalValue = z.object({
 
 export const fieldAnswer = z.object({
   proposal: proposalValue
-    .extend({ runnerUp: proposalValue.nullable() })
+    .extend({
+      confidence: proposalValue.shape.confidence.nullable(),
+      runnerUp: proposalValue.nullable(),
+    })
     .nullable(),
   /** Why there is or is not a proposal: `pick`, `none`, or a skip reason. */
   outcome: z.string(),

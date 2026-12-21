@@ -19,7 +19,7 @@ export type FieldValue = string | number | boolean | string[] | null;
 type FieldProposal = {
   value: string | string[];
   label: string | null;
-  confidence: number;
+  confidence: number | null;
   runnerUp: {
     value: string | string[];
     label: string | null;
@@ -89,6 +89,8 @@ export function decideField(input: FieldInputs): FieldVerdict {
       return keep("Cubby's answer is the stored value");
     if (input.apply === "offer")
       return keep("Cubby's answer waits in the picker");
+    if (proposal.confidence === null)
+      return keep("The model supplied no probability");
     if (proposal.confidence < AUTOMATIC_BAR)
       return keep("Cubby is not confident enough to act");
     if (input.apply === "review") return { kind: "review", proposal };

@@ -452,7 +452,7 @@ package struct WhyThisValueView: View {
         if let model = guess.model {
             metadata.append(model)
         }
-        if guess.confidence.isFinite, (0...1).contains(guess.confidence) {
+        if guess.unscored != true, guess.confidence.isFinite, (0...1).contains(guess.confidence) {
             metadata.append("\(Int((guess.confidence * 100).rounded()))% sure")
         }
         return ReviewPrediction(

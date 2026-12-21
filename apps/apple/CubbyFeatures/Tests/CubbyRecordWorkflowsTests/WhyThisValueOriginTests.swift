@@ -187,6 +187,16 @@ struct WhyThisValueOriginTests {
         #expect(!prediction.metadata.contains("11111111-1111-4111-8111-111111111111"))
     }
 
+    @Test func unscoredPredictionKeepsTheModelWithoutDisplayingZeroPercent() throws {
+        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
+        let guess = Self.sampleGuess(
+            value: .string("SPC-2"), confidence: 0,
+            extra: ["model": .string("Synthetic chat"), "unscored": .bool(true)])
+        let origin = try Self.decodeOrigin(holder: "open", apply: "review", guess: guess)
+        let prediction = try #require(WhyThisValueView.reviewPrediction(origin, field: field))
+        #expect(prediction.metadata == ["Synthetic chat"])
+    }
+
     @Test func reviewPredictionHidesRawIDsAndFormatsEnumLabels() throws {
         let refField = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
         let uuidValue = "22222222-2222-4222-8222-222222222222"

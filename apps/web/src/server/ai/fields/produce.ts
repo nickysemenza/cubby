@@ -15,7 +15,10 @@ import {
 import { fieldPlan } from "~/server/ai/fields/repo/plan";
 import { renderFieldPrecedents } from "~/server/ai/fields/repo/precedents";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
-import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import {
+  FIELD_SUGGESTION_FEATURE,
+  SELECTION_OVERFLOW_FEATURE,
+} from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db";
@@ -193,6 +196,9 @@ async function evaluateField(
     input.precedents,
   );
   const operation = `suggestFields.${prepared.entity}.${input.field}`;
+  // A structured overflow can use a different included model than the one
+  // named by the prepared question. Preserve the actual answering model.
+  let overflowModel: string | undefined;
   const captured = await withAiInputs(
     prepareOnly,
     () =>
@@ -211,6 +217,9 @@ async function evaluateField(
           applicationCache: false,
           decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
           funding: "included",
+          onAnswered: (answered) => {
+            overflowModel = answered;
+          },
           recordId: input.recordId,
           precedentText,
           resolveLabels,
@@ -241,6 +250,7 @@ async function evaluateField(
       ),
     );
   const model =
+    overflowModel ??
     [...inputs].reverse().find((call) => call.operation === operation)?.model ??
     null;
   const suggestion = evaluated.suggestions[input.field] ?? null;
@@ -274,7 +284,7 @@ async function evaluateField(
         ? {
             value: await storedValue(suggestion.value),
             label: suggestion.label,
-            confidence: suggestion.probability ?? 0,
+            confidence: suggestion.probability,
             runnerUp: suggestion.alternatives[0]
               ? {
                   value: await storedValue(suggestion.alternatives[0].value),
@@ -287,6 +297,8 @@ async function evaluateField(
   return {
     output: { proposal, outcome: outcomeName },
     model,
-    tier: FIELD_SUGGESTION_FEATURE.tier,
+    tier: overflowModel
+      ? SELECTION_OVERFLOW_FEATURE.tier
+      : FIELD_SUGGESTION_FEATURE.tier,
   };
 }

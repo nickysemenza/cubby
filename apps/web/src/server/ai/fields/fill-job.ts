@@ -51,6 +51,7 @@ import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
+  SELECTION_OVERFLOW_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
   RUN_SUMMARY_FEATURE,
 } from "~/server/ai/policy/features";
@@ -303,6 +304,7 @@ async function fieldQuestionAnswer(
   if (stored) return stored;
   for (const includedModel of fieldPredictionModels) {
     const question = { ...input, includedModel };
+    let overflow = false;
     const produced = await runProduce(async () => {
       if (ports.produce)
         return {
@@ -313,6 +315,11 @@ async function fieldQuestionAnswer(
       const [prepared] = await prepareFieldQuestions(db, [question]);
       if (!prepared || prepared.incomplete || !prepared.questions.length)
         return null;
+      // An oversized choice already uses the structured funding ladder.
+      // Changing the pinned decision model would repeat that same request.
+      overflow = prepared.questions.some(
+        (q) => q.feature === SELECTION_OVERFLOW_FEATURE.feature,
+      );
       return produceFieldAnswer(
         db,
         { ...question, questions: prepared.questions },
@@ -324,7 +331,8 @@ async function fieldQuestionAnswer(
       if (owner && (await fieldWorkStopped(db, owner))) return stopped;
       const wait = findFundingWait(produced.error);
       if (wait) {
-        if (includedModel !== fieldPredictionModels.at(-1)) continue;
+        if (!overflow && includedModel !== fieldPredictionModels.at(-1))
+          continue;
         await deferPrediction(
           wait,
           {
