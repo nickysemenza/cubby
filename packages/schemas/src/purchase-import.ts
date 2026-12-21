@@ -29,10 +29,6 @@ import {
   type PurchaseImportRunExecution,
 } from "./import-source";
 export { importSourceIdentity, importSourceKind } from "./import-source";
-import {
-  isIso4217FiatCurrency,
-  normalizeIso4217Currency,
-} from "./values/money";
 import { money, wholeCentAmount } from "./money";
 import {
   shipmentEvidence,
@@ -421,16 +417,6 @@ const quote = extractionQuote.describe(
 );
 const citedCandidate = extractedOrderCandidate
   .extend({
-    currency: z
-      .string()
-      .trim()
-      .toUpperCase()
-      .length(3)
-      .refine(
-        (code) => isIso4217FiatCurrency(code),
-        "currency must be an ISO-4217 fiat code (not points or loyalty units); use null when none is printed",
-      )
-      .nullable(),
     sourceReferences: orderSourceReferences
       .omit({ lines: true, payments: true })
       .strict(),
@@ -576,14 +562,9 @@ export type ImportExtractionModelOutput = z.infer<
 export function normalizeImportExtractionModelOutput(
   output: ImportExtractionModelOutput,
 ): ImportExtractionOutcome {
-  const rawCurrency = output.candidate?.currency ?? null;
-  const normalizedCurrency = normalizeIso4217Currency(rawCurrency);
-  const droppedNonFiatCurrency =
-    rawCurrency !== null && normalizedCurrency === null;
   const candidate = output.candidate
     ? extractedOrderCandidate.parse({
         ...output.candidate,
-        currency: normalizedCurrency,
         lines: output.candidate.lines.map((line) => {
           const normalized: ExtractedPurchaseLine = {
             title: line.title,
@@ -616,14 +597,6 @@ export function normalizeImportExtractionModelOutput(
       })
     : null;
   if (output.status === "ready" && candidate) {
-    if (droppedNonFiatCurrency) {
-      return {
-        status: "needs_review",
-        candidate,
-        reason: "missing_currency",
-        detail: `Extracted currency code "${rawCurrency}" is not an ISO-4217 fiat currency.`,
-      };
-    }
     return { status: "ready", candidate };
   }
   if (output.status === "needs_review" && candidate) {

@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  isSupportedForeignCurrency,
-  moneyToMinor,
-} from "@cubby/schemas/values/money";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 const CENT_EPSILON = 1e-7;
 
@@ -48,10 +45,7 @@ export const foreignCurrencyCode = z
   .trim()
   .toUpperCase()
   .regex(/^[A-Z]{3}$/u, "sourceCurrency must be a three-letter ISO-4217 code")
-  .refine(
-    (code) => isSupportedForeignCurrency(code),
-    "sourceCurrency must be a supported non-USD ISO-4217 fiat code",
-  );
+  .refine((code) => code !== "USD", "sourceCurrency must be non-USD");
 
 /** How a foreign amount's USD figure was reached. */
 export const fxStatusSchema = z.enum(["estimated", "settled", "manual"]);

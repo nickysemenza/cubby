@@ -2,10 +2,49 @@ import {
   isBrowserReviewHeld,
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
-import {
-  isSupportedForeignCurrency,
-  sourceMajorToMinor,
-} from "@cubby/schemas/values/money";
+import { sourceMajorToMinor } from "@cubby/schemas/values/money";
+
+/** ISO-4217 codes that are funds, metals or test codes, never a fiat price. */
+const NON_FIAT_CURRENCIES = new Set([
+  "XAG",
+  "XAU",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XPD",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+]);
+
+let knownCurrencies: ReadonlySet<string> | null | undefined;
+const isoCurrencies = (): ReadonlySet<string> | null => {
+  if (knownCurrencies === undefined) {
+    try {
+      knownCurrencies = new Set(Intl.supportedValuesOf("currency"));
+    } catch {
+      // SILENT: a runtime without ICU currency data falls back to the code shape.
+      knownCurrencies = null;
+    }
+  }
+  return knownCurrencies;
+};
+
+/**
+ * A non-USD ISO-4217 fiat code Cubby can store source amounts in and estimate
+ * through the reference-rate feed. Unrecognized or non-fiat codes stay
+ * blocked as `foreign_currency`.
+ */
+function isSupportedForeignCurrency(code: string | null): boolean {
+  if (code === null || code === "USD" || !/^[A-Z]{3}$/u.test(code))
+    return false;
+  if (NON_FIAT_CURRENCIES.has(code)) return false;
+  return isoCurrencies()?.has(code) ?? true;
+}
 
 /** A source-currency amount in minor units, or null when it is not exact. */
 export function sourceMinorOrNull(
