@@ -534,7 +534,7 @@ export function PendingImageUpload({
             }
           }}
           disabled={importing || uploading}
-          className="min-w-40 flex-1"
+          className="min-w-40 flex-1 basis-40"
         />
         <Button
           type="button"

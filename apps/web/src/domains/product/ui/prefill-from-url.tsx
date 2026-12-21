@@ -70,7 +70,7 @@ export function PrefillFromUrl({ form }: { form: UseFormReturn<FieldValues> }) {
             setUrl(event.target.value);
             setMessage("");
           }}
-          className="min-w-40 flex-1"
+          className="min-w-40 flex-1 basis-40"
         />
         <Button
           type="button"

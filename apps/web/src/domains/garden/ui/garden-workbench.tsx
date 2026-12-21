@@ -614,7 +614,10 @@ function GardenToolbar({
               }}
             />
           </ToolbarField>
-          <ToolbarField label="Crop" className="min-w-36 flex-1 sm:max-w-60">
+          <ToolbarField
+            label="Crop"
+            className="min-w-36 flex-1 basis-36 sm:max-w-60"
+          >
             <Picker
               label="Crop"
               options={CROP_OPTIONS}

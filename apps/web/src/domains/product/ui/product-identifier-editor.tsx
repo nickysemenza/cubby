@@ -721,7 +721,7 @@ export function ProductIdentifierEditor({
           <div className="flex flex-wrap items-center gap-2">
             <Input
               id={idOf("barcode")}
-              className="min-w-40 flex-1"
+              className="min-w-40 flex-1 basis-40"
               autoComplete="off"
               value={barcodeEntry}
               aria-invalid={entryError !== undefined}

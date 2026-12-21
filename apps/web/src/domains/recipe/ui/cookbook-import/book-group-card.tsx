@@ -215,7 +215,12 @@ export function BookGroupCard({
             Cancel import
           </Button>
         )}
-        <Row align="center" justify="end" gap="sm" className="flex-1 text-sm">
+        <Row
+          align="center"
+          justify="end"
+          gap="sm"
+          className="flex-1 basis-40 text-sm"
+        >
           {!book.expanded && book.runId ? (
             <CookbookRunPill runId={book.runId} />
           ) : null}

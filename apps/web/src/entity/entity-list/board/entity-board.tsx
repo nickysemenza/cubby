@@ -302,7 +302,7 @@ export function EntityBoard({
         onChange={handleChange}
         searchKey={primarySearch?.key}
         searchPlaceholder={primarySearch?.placeholder}
-        className="min-w-0 flex-1"
+        className="min-w-0 flex-1 basis-48"
       />
       {options.length > 1 && (
         <Picker

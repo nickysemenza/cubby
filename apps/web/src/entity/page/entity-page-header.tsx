@@ -477,7 +477,7 @@ export function ListPageHeader({
             // Phone: the view control wraps under the search.
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <div
-                className="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full"
+                className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 max-md:basis-full"
                 data-workbench-utilities
               />
               {controls && <div className="shrink-0">{controls}</div>}

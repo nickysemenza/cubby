@@ -63,7 +63,7 @@ export function Section({
       data-slot="section-heading"
       className="flex flex-wrap items-center gap-x-3 border-b border-hairline-soft pb-(--section-heading-pad)"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 basis-40 items-center gap-1.5">
         {title != null && (
           <Heading
             id={titleId}

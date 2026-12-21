@@ -866,7 +866,7 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
         {needs.error ? (
           <ErrorDisplay error={needs.error} title="Needs you" />
         ) : null}
-        <ol className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-0.5">
+        <ol className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-4 gap-y-0.5">
           {needs.items.map((item, index) => {
             const target = entitySchema.safeParse(item.entity);
             return (

@@ -76,7 +76,7 @@ export function ExceptionControls({
         data-ledger-expanded
         className="flex basis-full flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground"
       >
-        <div className="min-w-0 flex-1 leading-5">
+        <div className="min-w-0 flex-1 basis-40 leading-5">
           {check.exception.state === "stale"
             ? "Evidence changed since this exception was recorded: "
             : "Recorded as "}

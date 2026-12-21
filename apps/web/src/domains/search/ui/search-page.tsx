@@ -655,7 +655,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
             onSelect={handleScopeSelect}
             maxVisible={7}
             showOverflowMenu
-            className="-mx-2 flex-1 py-0.5"
+            className="-mx-2 flex-1 basis-64 py-0.5"
           />
 
           {hasQuery ? (

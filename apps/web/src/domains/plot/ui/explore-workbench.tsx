@@ -2070,7 +2070,7 @@ function MeasurePicker({
         className="w-[min(calc(100vw-2rem),48rem)] gap-0 overflow-hidden p-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <div className="relative min-w-0 flex-1 sm:max-w-80">
+          <div className="relative min-w-0 flex-1 basis-48 sm:max-w-80">
             <SearchIcon
               className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden="true"
