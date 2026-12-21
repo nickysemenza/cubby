@@ -153,6 +153,9 @@ function fieldRow(key: (typeof suggestFieldKeys)[number]): CatalogRow {
     ...(suggest.undecided === undefined
       ? {}
       : { undecided: suggest.undecided }),
+    ...(spec.kind === "reference" && spec.bestGuess
+      ? { bestGuess: true as const }
+      : {}),
     prompt: rendered(prompt),
   };
 }

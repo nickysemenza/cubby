@@ -674,6 +674,8 @@ const decisionCatalogRowSchema = z.object({
   fillOnly: z.boolean().optional(),
   /** A stored placeholder Cubby treats as empty, such as an enum's undecided default. */
   undecided: z.string().optional(),
+  /** When the model chooses `none`, fall back to the highest-ranked real choice as a low-confidence guess. */
+  bestGuess: z.literal(true).optional(),
   prompt: z.object({ subject: z.string(), input: z.json() }),
 });
 /** Saved answer coverage is a separate read so opening a decision never waits for totals. */
@@ -764,10 +766,12 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * `no_signal` (an unusable basis), `no_candidates` (an empty roster), or
  * `resolved` (inheritance already answers the field — see
  * `fieldResolutions`). `evaluated` means it answered: `pick` chose a
- * candidate (the proposal is in `suggestions`), `none` declined every
- * candidate (a fill target), withheld a pick under suggestion policy, or kept
- * every entry (a prune target). `failed` means the question has no usable
- * answer: `invalid_choice` (the model picked outside the offered roster twice)
+ * candidate (the proposal is in `suggestions`), `guess` chose `none` and the
+ * field's best-guess policy kept the highest-ranked real candidate at its own
+ * true probability with low confidence (never auto-applied), and `none`
+ * declined every candidate (a fill target), withheld a pick under suggestion
+ * policy, or kept every entry (a prune target). `failed` means the question has
+ * no usable answer: `invalid_choice` (the model picked outside the offered roster twice)
  * or `unknown_outcome` (an earlier send of the same question ended without a
  * recorded answer, so it is not sent again). Neither carries a proposal.
  */
@@ -795,11 +799,12 @@ const fieldSuggestionOutcomeSchema = z
       semanticUnavailable: optionalAiUnavailableSchema.optional(),
       reviewStatus: z.literal("rejected").optional(),
       suggestionId: suggestionChildHandle.optional(),
-      answer: z.enum(["pick", "none"]),
+      answer: z.enum(["pick", "guess", "none"]),
       confidence,
-      /** Calibrated probability of `answer` — the winner's for a pick, `none`'s
-       * for a decline. Null on the roster-overflow chat tier or a policy decline
-       * without a calibrated probability. */
+      /** Calibrated probability of `answer` — the winner's for a pick, the
+       * top real alternative's for a guess, or `none`'s for a decline. Null on
+       * the roster-overflow chat tier or a policy decline without a calibrated
+       * probability. */
       probability: z.number().min(0).max(1).nullable(),
       /** Ranked runners-up; for a decline, the closest calls. */
       alternatives: z.array(fieldSuggestionAlternativeSchema).default([]),

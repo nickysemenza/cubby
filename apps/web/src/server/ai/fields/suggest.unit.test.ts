@@ -14,8 +14,13 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
 import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";
 import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import { fieldDecisionRows } from "~/server/ai/policy/field-decisions";
 import { decideField } from "~/server/ai/policy/field-rules";
-import type { RawBasis } from "~/server/ai/policy/field-suggest";
+import {
+  FIELD_SUGGEST_DECISIONS,
+  type RawBasis,
+} from "~/server/ai/policy/field-suggest";
 import { runProduce } from "~/server/ai/produce-ledger";
 import * as usageModule from "~/server/ai/usage";
 import * as cfEnv from "~/server/cf-env";
@@ -27,6 +32,11 @@ import type {
   ReferenceSuggestSpec,
 } from "./registry";
 import { FIELD_SUGGEST_REGISTRY } from "./registry";
+import {
+  fieldAnswerHash,
+  fieldPredictionHash,
+  fieldPredictionModels,
+} from "./repo/field-answer";
 import { suggestFields } from "./suggest";
 
 const fakeDb = {} as Database;
@@ -1719,5 +1729,363 @@ describe("suggestFields with Clairic enum decision models", () => {
     expect(description).not.toContain("typesafe/jev");
     expect(description).not.toContain("@cf/cloudflare/clef");
     expect(description).not.toContain("classifier:gpt-6-luna");
+  });
+
+  it("keeps outcome none when Clairic returns null with no ranking on a bestGuess field", async () => {
+    vi.spyOn(usageModule, "recordFeatureUsage").mockResolvedValue(undefined);
+    stubWorkersAiEgress(() => null);
+    const categories = [
+      {
+        id: "CAT-AAAA",
+        name: "Groceries",
+        path: "Food > Groceries",
+        parentId: null,
+        groupOnly: false,
+      },
+      {
+        id: "CAT-BBBB",
+        name: "Dining",
+        path: "Food > Dining",
+        parentId: null,
+        groupOnly: false,
+      },
+    ];
+    const produced = await runProduce(async () => ({
+      output: await suggestFields(
+        fakeDb,
+        { runId: fixtureRunId },
+        {
+          basisMode: "provided",
+          entity: "expense",
+          targets: ["spendingCategoryId"],
+          basis: {
+            name: "Synthetic miscellaneous receipt",
+            lineKind: "principal",
+          },
+        },
+        {
+          applicationCache: false,
+          decisionModel: "@cf/cloudflare/clairic-flash",
+          resolveInheritance: async () => ({}),
+          classification: async () => true,
+          registry: {
+            "expense.spendingCategoryId": {
+              ...FIELD_SUGGEST_REGISTRY["expense.spendingCategoryId"],
+              roster: async () => categories,
+            },
+          },
+        },
+      ),
+    }));
+    if (produced.status === "failed") throw produced.error;
+    expect(produced.value.output.suggestions.spendingCategoryId).toBeNull();
+    expect(produced.value.output.outcomes?.spendingCategoryId).toEqual({
+      kind: "evaluated",
+      answer: "none",
+      confidence: "low",
+      probability: null,
+      alternatives: [],
+    });
+  });
+});
+
+describe("bestGuess spending category fallback", () => {
+  const categories = [
+    {
+      id: "CAT-AAAA",
+      name: "Groceries",
+      path: "Food > Groceries",
+      parentId: null,
+      groupOnly: false,
+      emoji: null,
+    },
+    {
+      id: "CAT-BBBB",
+      name: "Dining",
+      path: "Food > Dining",
+      parentId: null,
+      groupOnly: false,
+      emoji: null,
+    },
+    {
+      id: "CAT-CCCC",
+      name: "Household",
+      path: "Home > Household",
+      parentId: null,
+      groupOnly: false,
+      emoji: null,
+    },
+  ];
+
+  const categoryRegistryOverride = (
+    key:
+      | "expense.spendingCategoryId"
+      | "vendor.defaultSpendingCategoryId"
+      | "purchase.spendingCategoryId",
+  ) => ({
+    [key]: {
+      ...FIELD_SUGGEST_REGISTRY[key],
+      roster: async () => categories,
+    },
+  });
+
+  it("opts in only expense.spendingCategoryId and vendor.defaultSpendingCategoryId on policy", () => {
+    expect(
+      FIELD_SUGGEST_DECISIONS["expense.spendingCategoryId"].bestGuess,
+    ).toBe(true);
+    expect(
+      FIELD_SUGGEST_DECISIONS["vendor.defaultSpendingCategoryId"].bestGuess,
+    ).toBe(true);
+    expect(
+      FIELD_SUGGEST_DECISIONS["purchase.spendingCategoryId"].bestGuess,
+    ).toBeUndefined();
+    const rows = fieldDecisionRows();
+    expect(
+      rows.find((row) => row.key === "expense.spendingCategoryId")?.bestGuess,
+    ).toBe(true);
+    expect(
+      rows.find((row) => row.key === "vendor.defaultSpendingCategoryId")
+        ?.bestGuess,
+    ).toBe(true);
+    expect(
+      rows.find((row) => row.key === "purchase.spendingCategoryId")?.bestGuess,
+    ).toBeUndefined();
+  });
+
+  it.each<{
+    entity: "expense" | "vendor";
+    target: string;
+    key: "expense.spendingCategoryId" | "vendor.defaultSpendingCategoryId";
+    basis: Record<string, string | null>;
+  }>([
+    {
+      entity: "expense",
+      target: "spendingCategoryId",
+      key: "expense.spendingCategoryId",
+      basis: { name: "Synthetic corner market item", lineKind: "principal" },
+    },
+    {
+      entity: "vendor",
+      target: "defaultSpendingCategoryId",
+      key: "vendor.defaultSpendingCategoryId",
+      basis: { name: "Synthetic General Store" },
+    },
+  ])(
+    "turns none into a low-confidence guess with true probability for $key while still offering none",
+    async ({ entity, target, key, basis }) => {
+      const decisionPort = decisionPortNone({
+        c0: 0.25,
+        c1: 0.15,
+        c2: 0.05,
+        none: 0.55,
+      });
+      const result = fieldSuggestionsOut.parse(
+        await suggestFields(
+          fakeDb,
+          { runId: fixtureRunId },
+          { basisMode: "provided", entity, targets: [target], basis },
+          {
+            decisionPort,
+            classification: async () => true,
+            registry: categoryRegistryOverride(key),
+          },
+        ),
+      );
+      // `none` must remain offered so candidate probabilities are not renormalized.
+      const sent = vi.mocked(decisionPort).mock.calls[0]?.[0];
+      expect(sent?.questions.selection.criteria.none).toBeDefined();
+
+      expect(result.suggestions[target]).toEqual({
+        value: "CAT-AAAA",
+        label: "Groceries",
+        detail: "Food > Groceries",
+        confidence: "low",
+        probability: 0.25,
+        reasoning: "",
+        alternatives: [
+          {
+            value: "CAT-BBBB",
+            label: "Dining",
+            detail: "Food > Dining",
+            probability: 0.15,
+          },
+          {
+            value: "CAT-CCCC",
+            label: "Household",
+            detail: "Home > Household",
+            probability: 0.05,
+          },
+        ],
+        operation: "set",
+        removals: [],
+      });
+      expect(result.outcomes?.[target]).toEqual({
+        kind: "evaluated",
+        answer: "guess",
+        confidence: "low",
+        probability: 0.25,
+        alternatives: [
+          {
+            value: "CAT-BBBB",
+            label: "Dining",
+            detail: "Food > Dining",
+            probability: 0.15,
+          },
+          {
+            value: "CAT-CCCC",
+            label: "Household",
+            detail: "Home > Household",
+            probability: 0.05,
+          },
+        ],
+      });
+    },
+  );
+
+  it("keeps purchase.spendingCategoryId returning none when the model chooses none", async () => {
+    const decisionPort = decisionPortNone({
+      c0: 0.25,
+      c1: 0.15,
+      c2: 0.05,
+      none: 0.55,
+    });
+    const result = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        basisMode: "provided",
+        entity: "purchase",
+        targets: ["spendingCategoryId"],
+        basis: { displayLabel: "Synthetic mixed basket" },
+      },
+      {
+        decisionPort,
+        classification: async () => true,
+        registry: categoryRegistryOverride("purchase.spendingCategoryId"),
+      },
+    );
+    expect(result.suggestions.spendingCategoryId).toBeNull();
+    expect(result.outcomes?.spendingCategoryId).toEqual({
+      kind: "evaluated",
+      answer: "none",
+      confidence: "low",
+      probability: 0.55,
+      alternatives: [
+        {
+          value: "CAT-AAAA",
+          label: "Groceries",
+          detail: "Food > Groceries",
+          probability: 0.25,
+        },
+        {
+          value: "CAT-BBBB",
+          label: "Dining",
+          detail: "Food > Dining",
+          probability: 0.15,
+        },
+        {
+          value: "CAT-CCCC",
+          label: "Household",
+          detail: "Home > Household",
+          probability: 0.05,
+        },
+      ],
+    });
+  });
+
+  it("never lets decideField apply or queue a guess even on an auto field", () => {
+    expect(
+      decideField({
+        apply: "auto",
+        fillOnly: false,
+        current: null,
+        currentUndecided: true,
+        personHolds: false,
+        vetoed: [],
+        replaced: [],
+        outcome: "guess",
+        proposal: {
+          value: "CAT-AAAA",
+          label: "Groceries",
+          confidence: 0.99,
+          runnerUp: null,
+        },
+      }),
+    ).toEqual({
+      kind: "keep",
+      reason: "Cubby made a low-confidence best guess",
+    });
+  });
+
+  it("changes fieldPredictionHash only for expense.spendingCategoryId and vendor.defaultSpendingCategoryId", async () => {
+    const recordId = "00000000-0000-4000-8000-000000000099";
+    const semanticCategories = categories.map(
+      ({ emoji: _emoji, ...rest }) => rest,
+    );
+    const savedContext = fromPartial<
+      NonNullable<Parameters<typeof fieldPredictionHash>[1]["savedContext"]>
+    >({
+      subject: "Synthetic spending evidence",
+      categories,
+    });
+    const legacyHashFor = (entity: string, field: string) =>
+      fieldAnswerHash(
+        FIELD_SUGGESTION_FEATURE.feature,
+        FIELD_SUGGESTION_FEATURE.promptVersion,
+        {
+          entity,
+          field,
+          recordId,
+          models: fieldPredictionModels,
+          subject: "Synthetic spending evidence",
+          categories: semanticCategories,
+        },
+      );
+
+    const expenseHash = await fieldPredictionHash(fakeDb, {
+      entity: "expense",
+      field: "spendingCategoryId",
+      recordId,
+      row: {},
+      precedents: [],
+      savedContext,
+    });
+    const vendorCategoryHash = await fieldPredictionHash(fakeDb, {
+      entity: "vendor",
+      field: "defaultSpendingCategoryId",
+      recordId,
+      row: {},
+      precedents: [],
+      savedContext,
+    });
+    const purchaseHash = await fieldPredictionHash(fakeDb, {
+      entity: "purchase",
+      field: "spendingCategoryId",
+      recordId,
+      row: {},
+      precedents: [],
+      savedContext,
+    });
+    const vendorProfileHash = await fieldPredictionHash(fakeDb, {
+      entity: "vendor",
+      field: "spendingProfile",
+      recordId,
+      row: {},
+      precedents: [],
+      savedContext,
+    });
+
+    expect(expenseHash).not.toBe(
+      await legacyHashFor("expense", "spendingCategoryId"),
+    );
+    expect(vendorCategoryHash).not.toBe(
+      await legacyHashFor("vendor", "defaultSpendingCategoryId"),
+    );
+    expect(purchaseHash).toBe(
+      await legacyHashFor("purchase", "spendingCategoryId"),
+    );
+    expect(vendorProfileHash).toBe(
+      await legacyHashFor("vendor", "spendingProfile"),
+    );
   });
 });

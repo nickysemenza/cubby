@@ -35,7 +35,9 @@ import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/disp
 import {
   FIELD_RESEARCH_FEATURE,
   FIELD_RESEARCH_PROMPT_VERSION,
+  fieldAnswerHash,
   fieldPredictionHash,
+  fieldPredictionModels,
   fieldQuestionInput,
   fieldResearchHash,
 } from "./field-answer";
@@ -1050,5 +1052,163 @@ describe("field-origin provenance and guess isolation", () => {
         result: "skipped",
       }),
     ]);
+  });
+
+  it("re-asks saved none answers for bestGuess spending fields without re-asking purchase.spendingCategoryId", async () => {
+    const dining = await seedSpendingCategory("Synthetic dining");
+    const { merchant, order, line } = await seedExpenseFixture(
+      "Synthetic corner shop",
+      "Synthetic sundry item",
+      "2026-09-02",
+    );
+
+    const seedNone = async (
+      entity: FieldEntity,
+      recordId: string,
+      field: string,
+      inputHash: string,
+    ) => {
+      await getDb(ctx.db)
+        .insert(answer)
+        .values({
+          inputHash,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
+          producer: "model",
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
+          output: { proposal: null, outcome: "none" },
+          model: "gemini-decision-2",
+          field,
+          recordKey: recordScopeKey(entity, recordId),
+        });
+    };
+
+    const legacySemanticHash = async (
+      entity: FieldEntity,
+      recordId: string,
+      field: string,
+    ) => {
+      const { input } = await currentHashes(entity, recordId, field);
+      const savedContext = input.savedContext;
+      if (!savedContext || !("categories" in savedContext))
+        throw new Error(`Expected finance context for ${entity}.${field}`);
+      return fieldAnswerHash(
+        FIELD_SUGGESTION_FEATURE.feature,
+        FIELD_SUGGESTION_FEATURE.promptVersion,
+        {
+          entity,
+          field,
+          recordId,
+          models: fieldPredictionModels,
+          subject: savedContext.subject,
+          categories: savedContext.categories.map(
+            ({ emoji: _emoji, ...rest }) => rest,
+          ),
+        },
+      );
+    };
+
+    // Seed both legacy semantic and legacy withIcons "none" rows for expense.
+    const { input: expenseInput } = await currentHashes(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+    );
+    await seedNone(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+      await legacySemanticHash("expense", line.id, "spendingCategoryId"),
+    );
+    await seedNone(
+      "expense",
+      line.id,
+      "spendingCategoryId",
+      await fieldPredictionHash(ctx.db, expenseInput, "withIcons"),
+    );
+    await seedNone(
+      "vendor",
+      merchant.id,
+      "defaultSpendingCategoryId",
+      await legacySemanticHash(
+        "vendor",
+        merchant.id,
+        "defaultSpendingCategoryId",
+      ),
+    );
+    await seedNone(
+      "purchase",
+      order.id,
+      "spendingCategoryId",
+      await legacySemanticHash("purchase", order.id, "spendingCategoryId"),
+    );
+
+    const produceGuess = vi.fn(async () => ({
+      proposal: {
+        value: dining.id,
+        label: dining.name,
+        confidence: 0.25,
+        runnerUp: null,
+      },
+      outcome: "guess",
+    }));
+
+    const [expenseOutcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "expense", recordId: line.id, fields: ["spendingCategoryId"] },
+      { produce: produceGuess },
+    );
+    const [vendorOutcome] = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "vendor",
+        recordId: merchant.id,
+        fields: ["defaultSpendingCategoryId"],
+      },
+      { produce: produceGuess },
+    );
+    const [purchaseOutcome] = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "purchase",
+        recordId: order.id,
+        fields: ["spendingCategoryId"],
+      },
+      { produce: produceGuess },
+    );
+
+    // Expense and vendor were re-asked; purchase reused its saved none answer.
+    expect(produceGuess).toHaveBeenCalledTimes(2);
+    expect(expenseOutcome).toMatchObject({
+      field: "spendingCategoryId",
+      result: "kept",
+    });
+    expect(vendorOutcome).toMatchObject({
+      field: "defaultSpendingCategoryId",
+      result: "kept",
+    });
+    expect(purchaseOutcome).toMatchObject({
+      field: "spendingCategoryId",
+      result: "kept",
+    });
+
+    // Neither opted-in record column was written automatically.
+    const [savedExpense] = await getDb(ctx.db)
+      .select({ spendingCategoryId: expense.spendingCategoryId })
+      .from(expense)
+      .where(eq(expense.id, line.id));
+    expect(savedExpense?.spendingCategoryId).toBeNull();
+    const [savedVendor] = await getDb(ctx.db)
+      .select({ defaultSpendingCategoryId: vendor.defaultSpendingCategoryId })
+      .from(vendor)
+      .where(eq(vendor.id, merchant.id));
+    expect(savedVendor?.defaultSpendingCategoryId).toBeNull();
+
+    // The newly stored guess is readable via readFieldGuess with its low probability.
+    expect(
+      await readFieldGuess(ctx.db, "expense", line.id, "spendingCategoryId"),
+    ).toMatchObject({
+      value: dining.shortcode,
+      confidence: 0.25,
+    });
   });
 });

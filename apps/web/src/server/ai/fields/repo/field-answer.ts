@@ -8,6 +8,7 @@ import { z } from "zod";
 import { loadProductSuggestionContextById } from "~/domains/product/server/repo/product-suggestion-context";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson } from "~/server/ai/policy/field-rules";
+import { fieldSuggestDecisionFor } from "~/server/ai/policy/field-suggest";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
@@ -80,7 +81,7 @@ export const fieldAnswer = z.object({
       runnerUp: proposalValue.nullable(),
     })
     .nullable(),
-  /** Why there is or is not a proposal: `pick`, `none`, or a skip reason. */
+  /** Why there is or is not a proposal: `pick`, `guess`, `none`, or a skip reason. */
   outcome: z.string(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
@@ -156,15 +157,21 @@ export const fieldPredictionModels = [
   "classifier:gpt-6-luna",
 ] as const satisfies readonly SupportedDecisionModel[];
 
+function usesBestGuess(entity: string, field: string): boolean {
+  const decision = fieldSuggestDecisionFor(entity, field);
+  return decision?.kind === "reference" && decision.bestGuess === true;
+}
+
 export async function fieldPredictionHash(
   db: Database,
   input: FieldAskInput,
   catalog: "semantic" | "withIcons" = "semantic",
 ) {
   const feature = FIELD_SUGGESTION_FEATURE;
+  const bestGuess = usesBestGuess(input.entity, input.field);
   // The review fingerprint includes the current assignment. Predictions
   // depend only on what the model sees, including selectable category paths.
-  let basis: unknown;
+  let basis: Record<string, unknown>;
   if (input.itemization) {
     // Exactly what the model reads: a rename asks again, a merge that keeps
     // the same names does not.
@@ -216,6 +223,9 @@ export async function fieldPredictionHash(
   } else {
     basis = { ...input, models: fieldPredictionModels };
   }
+  if (bestGuess && catalog !== "withIcons") {
+    basis = { ...basis, bestGuess: true };
+  }
   return fieldAnswerHash(feature.feature, feature.promptVersion, basis);
 }
 
@@ -233,13 +243,15 @@ export async function readFieldAnswer(
   // The original expense sweep included icons in its key. Keep exact hits
   // readable until those inputs change, without replaying the sweep.
   const hashes = [predictionHash];
-  if (researchHash) hashes.push(researchHash);
-  else if (
+  const legacyWithIconsHash =
+    !researchHash &&
     input.entity === "expense" &&
     input.field === "spendingCategoryId" &&
     input.savedContext
-  )
-    hashes.push(await fieldPredictionHash(db, input, "withIcons"));
+      ? await fieldPredictionHash(db, input, "withIcons")
+      : null;
+  if (researchHash) hashes.push(researchHash);
+  else if (legacyWithIconsHash) hashes.push(legacyWithIconsHash);
   const rows = await repositoryQueries(db)
     .select({
       inputHash: answer.inputHash,
@@ -286,7 +298,15 @@ export async function readFieldAnswer(
     )
       continue;
     const output = fieldAnswer.safeParse(row.output);
-    if (output.success)
+    if (output.success) {
+      // Pre-bestGuess legacy keys can hold a "none" answer that the next sweep
+      // must re-ask so a best-guess proposal is saved instead.
+      if (
+        hash === legacyWithIconsHash &&
+        usesBestGuess(input.entity, input.field) &&
+        output.data.proposal === null
+      )
+        continue;
       return {
         kind: "answered" as const,
         id: row.askId ?? row.inputHash,
@@ -296,6 +316,7 @@ export async function readFieldAnswer(
         run: row.run,
         output: output.data,
       };
+    }
   }
   return rows.some((r) => r.inputHash === predictionHash)
     ? {

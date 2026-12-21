@@ -40,6 +40,8 @@ export type FieldInputs = {
   vetoed: readonly string[];
   /** Values this field held before a later write replaced them. */
   replaced: readonly string[];
+  /** Stored answer outcome (`pick`, `guess`, `none`, etc.). Guesses never apply. */
+  outcome?: string;
   proposal: FieldProposal | null;
 };
 
@@ -81,6 +83,8 @@ export function decideField(input: FieldInputs): FieldVerdict {
   const empty = input.currentUndecided || ruledOut;
   const verdict = ((): FieldVerdict => {
     const proposal = input.proposal;
+    if (input.outcome === "guess")
+      return keep("Cubby made a low-confidence best guess");
     if (!proposal || emptyFieldProposal(proposal.value))
       return keep("Cubby proposed no value");
     if (vetoed.has(valueKey(proposal.value)))
