@@ -218,11 +218,8 @@ function DecidingOwnerLine({
     );
   if (allocation?.replacesChain)
     return (
-      <span className="inline-flex flex-wrap items-center gap-x-1.5 font-normal text-muted-foreground">
+      <span className="font-normal text-muted-foreground">
         {allocation.follows}
-        <Badge variant={outcome === "mixed" ? "warning" : "outline"} size="xs">
-          {allocation.count}
-        </Badge>
       </span>
     );
   if (provenance?.kind === "allocated")
@@ -336,18 +333,32 @@ export function FieldDecisionSummary({
             ) : null}
           </div>
         </div>
-        {!resetPreview ? setButton : null}
-        {resetPreview && onToggleResetPreview ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            aria-pressed={showingPreview}
-            onClick={onToggleResetPreview}
-          >
-            {showingPreview ? "Exit preview" : "Preview reset"}
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5 empty:hidden">
+          {!showingPreview && allocation?.replacesChain ? (
+            <Badge
+              variant={
+                data?.resolutionEvidence?.outcome === "mixed"
+                  ? "warning"
+                  : "outline"
+              }
+              size="xs"
+            >
+              {allocation.count}
+            </Badge>
+          ) : null}
+          {!resetPreview ? setButton : null}
+          {resetPreview && onToggleResetPreview ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-pressed={showingPreview}
+              onClick={onToggleResetPreview}
+            >
+              {showingPreview ? "Exit preview" : "Preview reset"}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {allocation ? <AllocationShares shares={allocation.shares} /> : null}

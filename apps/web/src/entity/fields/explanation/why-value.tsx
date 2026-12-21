@@ -233,7 +233,10 @@ function sourceFacts(source: ExplanationSource): ExplanationValue {
 function UnassessedQualityExplanation({
   entity,
   id,
-}: Pick<WhyValueProps, "entity" | "id">) {
+  chrome = "popover",
+}: Pick<WhyValueProps, "entity" | "id"> & {
+  chrome?: "popover" | "drill" | "panel";
+}) {
   const metadata = useEntityMetadata(entity);
   const rule = metadata.fields.fields.find(
     (field) => field.key === "dataQuality",
@@ -241,9 +244,11 @@ function UnassessedQualityExplanation({
 
   return (
     <div className="grid min-w-0 gap-3 p-3 text-sm">
-      <PopoverTitle className="text-base font-semibold">
-        Data quality
-      </PopoverTitle>
+      {chrome === "popover" ? (
+        <PopoverTitle className="text-base font-semibold">
+          Data quality
+        </PopoverTitle>
+      ) : null}
       <section className="grid gap-2">
         <h3 className={sectionLabelClassName}>What this means</h3>
         <p className="text-lg font-semibold">Not assessed</p>
@@ -436,7 +441,7 @@ export function FieldInspectorPanel({
         </output>
       ) : null}
       {isUnassessedQuality(entity, field) ? (
-        <UnassessedQualityExplanation entity={entity} id={id} />
+        <UnassessedQualityExplanation entity={entity} id={id} chrome="panel" />
       ) : (
         <WhyValueContents
           key={`${entity}:${id}:${field}`}
@@ -515,7 +520,11 @@ export function WhyValue({
         key: `why:${entity}:${id}:${field}`,
         title: inspectorLabel(label),
         content: unassessed ? (
-          <UnassessedQualityExplanation entity={entity} id={id} />
+          <UnassessedQualityExplanation
+            entity={entity}
+            id={id}
+            chrome="drill"
+          />
         ) : (
           <WhyValueContents {...target} chrome="drill" />
         ),

@@ -674,8 +674,11 @@ function LedgerPriorityCell({
     source && !row.title.toLowerCase().includes(source.toLowerCase())
       ? source
       : null;
-  // The pill's mark already draws its record type.
-  const drawnByPill = Boolean(row.id) && primaryStep?.source === row.entity;
+  // The pill's mark already draws its record type (normalize snake_case vs camelCase).
+  const drawnByPill =
+    Boolean(row.id && row.entity && primaryStep?.source) &&
+    humanizeExplanationToken(primaryStep!.source).toLowerCase() ===
+      humanizeExplanationToken(row.entity!).toLowerCase();
   return (
     <div className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
       {!row.entity || !row.id || rowSourceName !== row.title ? (
