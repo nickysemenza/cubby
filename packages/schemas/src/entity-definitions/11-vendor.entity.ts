@@ -726,6 +726,14 @@ const { definition, readSchemas } = defineEntityModel({
 
       {
         key: "spendingProfile",
+        explanation: {
+          ruleId: "vendor.spending-profile",
+          description:
+            "The saved profile determines when expenses can inherit a vendor category. Predictions require review.",
+          sourceDependencies: [
+            { path: "spendingProfile", label: "Merchant context" },
+          ],
+        },
         column: {
           specialized: "enum:spendingProfile",
           defaultValue: "unspecified",
@@ -796,6 +804,14 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "defaultSpendingCategoryId",
+        explanation: {
+          ruleId: "vendor.default-spending-category",
+          description:
+            "Expenses can inherit the saved category when the merchant context allows it. Predictions require review.",
+          sourceDependencies: [
+            { path: "defaultSpendingCategoryId", label: "Spending category" },
+          ],
+        },
         column: true,
         description:
           'Preview with spendingClassification.preview (action "vendor"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',

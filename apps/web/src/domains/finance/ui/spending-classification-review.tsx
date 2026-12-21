@@ -24,6 +24,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useInspectorDraft } from "~/entity/fields/explanation/inspector-draft";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { useEntityMetadata } from "~/entity/metadata";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
@@ -364,7 +365,15 @@ function ClassificationReview({
       )}
       {request.action === "vendor" && (
         <div className="space-y-1 text-sm">
-          <span>Merchant context</span>
+          <div className="flex items-center gap-1">
+            Merchant context
+            <WhyValue
+              entity="vendor"
+              id={request.vendorId}
+              field="spendingProfile"
+              label="Merchant context"
+            />
+          </div>
           <SpendingProfilePicker
             inputId={profileId}
             value={request.spendingProfile}
@@ -393,21 +402,37 @@ function ClassificationReview({
         request.action !== "spendingCategoryMerge" &&
         (request.action !== "productCategory" ||
           request.spendingCategoryMode === "mapped") && (
-          <EntityReferencePicker
-            entity="spendingCategory"
-            label="Spending category"
-            value={category}
-            disabled={busy}
-            placeholder="Choose spending category"
-            setValue={(item) => {
-              setCategory(item);
-              setDraft(
-                request.action === "vendor"
-                  ? { ...request, defaultSpendingCategoryId: item?.id ?? null }
-                  : { ...request, spendingCategoryId: item?.id ?? null },
-              );
-            }}
-          />
+          <div className="space-y-1 text-sm">
+            {request.action === "vendor" && (
+              <div className="flex items-center gap-1">
+                Spending category
+                <WhyValue
+                  entity="vendor"
+                  id={request.vendorId}
+                  field="defaultSpendingCategoryId"
+                  label="Spending category"
+                />
+              </div>
+            )}
+            <EntityReferencePicker
+              entity="spendingCategory"
+              label="Spending category"
+              value={category}
+              disabled={busy}
+              placeholder="Choose spending category"
+              setValue={(item) => {
+                setCategory(item);
+                setDraft(
+                  request.action === "vendor"
+                    ? {
+                        ...request,
+                        defaultSpendingCategoryId: item?.id ?? null,
+                      }
+                    : { ...request, spendingCategoryId: item?.id ?? null },
+                );
+              }}
+            />
+          </div>
         )}
       <Button
         variant="outline"

@@ -17,6 +17,7 @@ import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { unwrapDb, getDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -224,6 +225,53 @@ describe("derived field explanations against canonical records", () => {
       observed,
     });
     expect(result.coverage?.omitted).toBe(0);
+  });
+
+  it("keeps vendor predictions separate from the saved profile and default on both surfaces", async () => {
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic hardware store",
+    });
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic hardware",
+    });
+    const fields = ["spendingProfile", "defaultSpendingCategoryId"];
+    await runFieldFillJob(
+      ctx.db,
+      { entity: "vendor", recordId: vendor.entityId, fields },
+      {
+        produce: async ({ field }) => ({
+          proposal: {
+            value:
+              field === "spendingProfile" ? "single_category" : category.id,
+            label: null,
+            confidence: 0.96,
+            runnerUp: null,
+          },
+          outcome: "synthetic",
+        }),
+      },
+    );
+    for (const surface of ["list", "detail"] as const)
+      for (const field of fields) {
+        const result = await explainField(context(), {
+          entityKind: "vendor",
+          entityId: parseShortcodeFor("vendor", vendor.output.id),
+          field,
+          surface,
+        });
+        expect(result.origin).toMatchObject({
+          apply: "review",
+          guess: {
+            value:
+              field === "spendingProfile"
+                ? "single_category"
+                : category.shortcode,
+          },
+        });
+        expect(fieldValueOf(result.envelope)).toBe(
+          field === "spendingProfile" ? "unspecified" : null,
+        );
+      }
   });
 
   it("refuses a field with no declared explanation as a bad request", async () => {
