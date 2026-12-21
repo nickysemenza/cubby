@@ -13653,6 +13653,28 @@ async function executeEnrichBankPurchase(
     };
   }
 
+  if (booking.lines.length === 0) {
+    await applyPurchaseEnrichment(tx, bankPurchaseRow, enrichment, actor, {
+      appendReceiptDateNote: booking.dateFromReceipt,
+      provenance: buildOrderProvenance(eventKey, observation.id),
+    });
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      bankPurchaseRow.id,
+      effectiveVendorId,
+    );
+    if (candidate.orderAliases?.length) {
+      await retainOrderAliases(tx, bankPurchaseRow.id, candidate.orderAliases);
+    }
+    return {
+      kind: "noop",
+      reason: "incomplete_order_linked",
+      purchaseId: bankPurchaseRow.id,
+      purchaseShortcode: bankPurchaseRow.shortcode,
+    };
+  }
+
   const settledMinor = sumMinor(grossAllocs.map((a) => a.amountMinor));
   const prepared = await prepareEnrichBankLumpBooking(tx, {
     booking,
@@ -14097,6 +14119,7 @@ function isIncompleteOrderBooking(
 ): boolean {
   return (
     !booking.policy.writesLines ||
+    booking.lines.length === 0 ||
     !booking.date ||
     (!booking.policy.unpriced && booking.totalMinor === null)
   );
