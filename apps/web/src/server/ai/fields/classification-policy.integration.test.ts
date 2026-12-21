@@ -297,7 +297,7 @@ describe("reviewed linked finance category suggestions", () => {
     });
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const suggest = (
-      entity: "purchase" | "expense" = "expense",
+      entity: "purchase" | "expense" | "vendor" = "expense",
       entityId: string = line.shortcode,
     ) =>
       suggestFields(
@@ -307,7 +307,10 @@ describe("reviewed linked finance category suggestions", () => {
           entity,
           entityId,
           basisMode: "provided",
-          targets: ["spendingCategoryId"],
+          targets:
+            entity === "vendor"
+              ? ["defaultSpendingCategoryId", "spendingProfile"]
+              : ["spendingCategoryId"],
           basis: { merchant: "Unsaved misleading restaurant" },
         }),
         { decisionPort },
@@ -449,6 +452,51 @@ describe("reviewed linked finance category suggestions", () => {
       expect((await read()).state).not.toContain("Revised bank descriptor");
     },
   );
+
+  it("withholds oversized receipts before interactive or background inference", async () => {
+    const f = await fixture();
+    await insertPurchaseEventRows(
+      ctx.db,
+      "expense",
+      Array.from({ length: 200 }, (_, n) => ({
+        purchaseId: f.purchase.id,
+        name: `Fixture item ${n}`,
+        date: "2026-09-01",
+        cost: moneyToMinor(1),
+        lineKind: "principal" as const,
+        costType: "materials" as const,
+        trade: "other" as const,
+      })),
+    );
+    const produce = vi.fn(async () => ({ proposal: null, outcome: "none" }));
+    for (const [entity, record, fields] of [
+      ["vendor", f.vendor, ["spendingProfile", "defaultSpendingCategoryId"]],
+      ["purchase", f.purchase, ["spendingCategoryId"]],
+      ["expense", f.line, ["spendingCategoryId"]],
+    ] as const) {
+      const result = await f.suggest(entity, record.shortcode);
+      const outcomes = await runFieldFillJob(
+        ctx.db,
+        { entity, recordId: record.id, fields },
+        { produce },
+      );
+      expect(outcomes).toHaveLength(fields.length);
+      for (const field of fields) {
+        expect(result.outcomes?.[field]).toMatchObject({
+          kind: "skipped",
+          reason: "evidence_limit",
+        });
+        expect(outcomes).toContainEqual({
+          field,
+          inputHash: null,
+          result: "skipped",
+          reason: expect.stringMatching(/evidence limit/i),
+        });
+      }
+    }
+    expect(produce).not.toHaveBeenCalled();
+    expect(f.decisionPort).not.toHaveBeenCalled();
+  });
 
   it.each(["vendor", "expense", "purchase"] as const)(
     "refreshes %s predictions under overrides without granting a finance write",

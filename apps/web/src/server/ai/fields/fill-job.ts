@@ -1,3 +1,4 @@
+import { evidenceLimitMessage } from "@cubby/schemas/ai";
 import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import {
@@ -633,6 +634,20 @@ export async function runFieldFillJob(
       )
     )
       continue;
+    if (
+      context &&
+      !isProductSavedContext(context) &&
+      context.truncated &&
+      financeReviewContext(plan.entity, field.key)
+    ) {
+      outcomes.push({
+        field: field.key,
+        inputHash: null,
+        result: "skipped",
+        reason: evidenceLimitMessage,
+      });
+      continue;
+    }
     const askInput = await fieldQuestionInput(
       db,
       plan,

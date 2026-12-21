@@ -143,6 +143,9 @@ export async function fieldPredictionHash(db: Database, input: FieldAskInput) {
         brandId: productContext.brandName,
       },
       precedents: input.precedents,
+      // Previous category prompts clipped notes and photo evidence even though
+      // their cache keys included the whole text.
+      productPromptRevision: 2,
       categories: productContext.taxonomy,
     };
   } else if (input.savedContext && !isProductSavedContext(input.savedContext)) {

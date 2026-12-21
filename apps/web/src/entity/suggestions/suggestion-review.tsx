@@ -1,3 +1,4 @@
+import { evidenceLimitMessage } from "@cubby/schemas/ai";
 import type {
   FieldSuggestion,
   FieldSuggestionOutcome,
@@ -216,6 +217,13 @@ export function SuggestionReview({
     pending,
     onDismiss,
   );
+  if (outcome?.kind === "skipped" && outcome.reason === "evidence_limit")
+    return (
+      <>
+        {children}
+        <Description size="xs">{evidenceLimitMessage}</Description>
+      </>
+    );
   if (outcome?.kind === "failed")
     return (
       <>

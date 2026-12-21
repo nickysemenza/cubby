@@ -663,7 +663,7 @@ describe("Product field review and correction", () => {
       name: "Synthetic storm anorak",
       brandId: brand.id,
       model: "STM-4",
-      notes: "Seam-sealed hood",
+      notes: "Waterproof. ".repeat(60) + "Seam-sealed hood",
       categoryId: current.id,
     });
     const photo = await createUploadedImageRecord(ctx.db, {
@@ -725,6 +725,7 @@ describe("Product field review and correction", () => {
       },
     );
     expect(savedChoiceInput).toBeDefined();
+    expect(JSON.stringify(savedChoiceInput)).toContain("Seam-sealed hood");
     expect(JSON.stringify(savedChoiceInput)).not.toContain("Taxonomy basis:");
     expect(JSON.stringify(savedChoiceInput)).not.toContain(current.shortcode);
     expect(JSON.stringify(savedChoiceInput)).toContain(

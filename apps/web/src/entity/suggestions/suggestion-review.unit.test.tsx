@@ -9,6 +9,7 @@ import {
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { FieldSuggestionHint } from "./field-suggestion-hint";
 import { SuggestionReview, SuggestionVisitProvider } from "./suggestion-review";
 
 afterEach(() => {
@@ -44,6 +45,20 @@ const removeSuggestion: FieldSuggestion = {
 };
 
 describe("inline suggestion review", () => {
+  it("explains an evidence limit without an apply action", () => {
+    render(
+      <FieldSuggestionHint
+        applied={false}
+        suggestion={null}
+        outcome={{ kind: "skipped", reason: "evidence_limit" }}
+      />,
+    );
+    expect(
+      screen.getByText(/linked records exceed the evidence limit/i),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it.each([false, true])(
     "keeps evidence collapsed until Review without hiding the actionable proposal (phone=%s)",
     async (phone) => {

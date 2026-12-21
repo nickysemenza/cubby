@@ -745,6 +745,7 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
 /**
  * What happened to one requested target, whether or not `suggestions[target]`
  * carries a proposal. `skipped` means the decision tier was never asked:
+ * `evidence_limit` (linked records exceed the evidence budget),
  * `no_signal` (an unusable basis), `no_candidates` (an empty roster), or
  * `resolved` (inheritance already answers the field — see
  * `fieldResolutions`). `evaluated` means it answered: `pick` chose a
@@ -761,7 +762,12 @@ const fieldSuggestionOutcomeSchema = z
       kind: z.literal("skipped"),
       semanticUnavailable: optionalAiUnavailableSchema.optional(),
       reviewStatus: z.literal("rejected").optional(),
-      reason: z.enum(["no_signal", "no_candidates", "resolved"]),
+      reason: z.enum([
+        "no_signal",
+        "no_candidates",
+        "resolved",
+        "evidence_limit",
+      ]),
     }),
     z.object({
       kind: z.literal("failed"),
@@ -789,20 +795,8 @@ export type FieldSuggestionOutcome = z.infer<
   typeof fieldSuggestionOutcomeSchema
 >;
 
-/** The most questions one settled read prepares; a list page batches up to it. */
-
-/**
- * A single-field `suggestFields` question a form already asked. A remembered
- * decline answers every record sharing the basis.
- */
-
-/**
- * While a question's basis, its field's decision policy and the decision
- * inputs prepared from saved data are unchanged, its remembered decline
- * (`none`) or `no_signal` outcome; otherwise null and the question is asked
- * live. A reopened question also names the `inputRevision` its live ask
- * carries, so a cached answer to the old inputs is never reused.
- */
+export const evidenceLimitMessage =
+  "Suggestion skipped because the linked records exceed the evidence limit.";
 
 /** Input for classifying one external identifier's `kind` from its shape and source. */
 export const externalIdKindSuggestionInput = z.object({
