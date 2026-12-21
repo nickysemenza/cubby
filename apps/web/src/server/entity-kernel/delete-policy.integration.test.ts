@@ -135,6 +135,7 @@ import {
   orderMailEvent,
   photoGroupProposal,
   photoRunImage,
+  projectReportDraft,
   sourceTransactionRecord,
   healthConnection,
   coachingProgram,
@@ -1768,6 +1769,16 @@ async function seedDeletePolicyStagingRows(
   await seedRunEvidenceRows(db, ids, runId);
   await seedOrderMailAttachment(db, ids);
   await seedImageProcessingRows(db, ids);
+  const projectId = await resolve("project", "PRJ-");
+  if (projectId)
+    await getDb(db)
+      .insert(projectReportDraft)
+      .values({
+        projectId,
+        kind: "outline",
+        revision: 1,
+        content: { lead: "Synthetic outline", phases: [] },
+      });
 }
 
 describe("entity delete policy — declared dispositions at the DB boundary", () => {
