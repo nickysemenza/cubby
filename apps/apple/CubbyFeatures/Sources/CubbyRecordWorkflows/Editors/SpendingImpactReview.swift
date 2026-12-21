@@ -64,7 +64,7 @@ package struct SpendingImpactReview: View {
                     }
                     Button(category?.title ?? "Choose category") { picker = true }
                     if canReset {
-                        Button("Clear assignment and use defaults") {
+                        Button("Preview reset to defaults") {
                             category = nil
                             resetReview()
                             Task { await preview() }
