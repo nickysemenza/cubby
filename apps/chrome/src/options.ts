@@ -1439,44 +1439,44 @@ async function renderEvidenceControls(
       state,
     );
     if (signal.aborted || version !== revision) return;
-    trackingControls.replaceChildren();
     trackingControls.hidden = !enabled.length && !packagesPaused;
-    if (!trackingControls.hidden) {
+    if (trackingControls.hidden) {
+      trackingControls.replaceChildren();
+    } else {
       const selected =
         enabled.map(carrierLabel).join(", ") || "No sites selected";
-      trackingControls.append(
-        element("span", {
-          className: "muted",
-          text: packagesPaused
-            ? "Package checks paused (" + selected + ")"
-            : "Selected sites · " + selected,
-        }),
-      );
-      const toggle = element("button", {
-        className: "secondary",
-        text: packagesPaused ? "Resume package checks" : "Pause package checks",
-      });
-      toggle.type = "button";
-      signal.addEventListener(
-        "abort",
-        () => {
-          toggle.disabled = true;
-        },
-        { once: true },
-      );
-      toggle.addEventListener(
-        "click",
-        () => {
+      const label =
+        trackingControls.querySelector("span") ??
+        element("span", { className: "muted" });
+      label.textContent = packagesPaused
+        ? "Package checks paused (" + selected + ")"
+        : "Selected sites · " + selected;
+      // Check now and storage events can refresh the page mid-press.
+      // Replace the button only when the grant or the action changes.
+      const action = packagesPaused
+        ? "Resume package checks"
+        : "Pause package checks";
+      if (trackingControls.querySelector("button")?.textContent !== action) {
+        const toggle = element("button", {
+          className: "secondary",
+          text: action,
+        });
+        toggle.type = "button";
+        toggle.addEventListener("click", () => {
+          if (
+            !toggle.isConnected ||
+            trackingSiteList.dataset.grant !== currentGrantId
+          )
+            return;
           toggle.disabled = true;
           void setParcelChecksPaused(currentGrantId, !packagesPaused)
             .then(() => render())
             .catch(() => {
-              toggle.disabled = signal.aborted;
+              toggle.disabled = false;
             });
-        },
-        { signal },
-      );
-      trackingControls.append(toggle);
+        });
+        trackingControls.replaceChildren(label, toggle);
+      }
     }
     // Keep keyboard focus across storage updates. Listeners stay with the
     // controls for this grant and disappear when its list is replaced.
