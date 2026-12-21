@@ -1165,6 +1165,7 @@ const { definition, readSchemas } = defineEntityModel({
           ordersListUrl: null,
           pagination: null,
           orderLinkPattern: null,
+          trackingUrlTemplate: null,
           notes: [],
         }),
       },

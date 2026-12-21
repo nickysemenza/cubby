@@ -8,7 +8,7 @@
  * extension version and the Chrome host permissions this profile actually
  * holds, so Cubby can show policy-versus-Chrome mismatches per browser.
  */
-import { browserCarrierOrigins } from "@cubby/schemas/browser-evidence";
+import type { BrowserHistoryProfile } from "@cubby/schemas/browser-evidence";
 import {
   extractUrlAsin,
   knownIndexHash,
@@ -20,10 +20,9 @@ import {
   type CaptureConfig,
   type HeartbeatRequest,
 } from "./api.ts";
-import { isDeniedUrl } from "./deny-list.ts";
+import { displayDomain, isDeniedUrl } from "./deny-list.ts";
 import {
-  carrierSites,
-  enabledCarriers,
+  enabledTrackingOrigins,
   parcelChecksPaused,
   evidencePaused,
   isAllowedCaptureOrigin,
@@ -34,7 +33,6 @@ import {
   writeConfig,
   type CachedConfig,
   type Connection,
-  type OrderEnrollment,
   type ExtensionState,
 } from "./state.ts";
 
@@ -251,12 +249,12 @@ async function checkAccess(
 export function orderCheckAccess(
   grantId: string,
   state: ExtensionState,
-  entry: OrderEnrollment,
+  entry: BrowserHistoryProfile,
 ) {
   return checkAccess(
     grantId,
     state,
-    "site" in entry ? entry.origin : entry.historyUrl,
+    entry.historyUrl,
     entry.accountIdentityDigest,
   );
 }
@@ -270,8 +268,8 @@ type ParcelSiteStatus =
   | "eligible";
 
 type CarrierEligibility = {
-  site: (typeof carrierSites)[number];
   origin: string;
+  label: string;
   status: ParcelSiteStatus;
 };
 
@@ -280,17 +278,23 @@ export async function carrierEligibility(
   state: ExtensionState,
 ) {
   const [enabled, packagesPaused] = await Promise.all([
-    enabledCarriers(grantId),
+    enabledTrackingOrigins(grantId),
     parcelChecksPaused(grantId),
   ]);
+  const siteMap = new Map<string, string>();
+  for (const site of state.config?.config.trackingSites ?? []) {
+    siteMap.set(site.origin, site.label);
+  }
+  for (const origin of enabled) {
+    if (!siteMap.has(origin)) siteMap.set(origin, displayDomain(origin));
+  }
   const entries: CarrierEligibility[] = [];
-  for (const site of carrierSites) {
-    const origin = browserCarrierOrigins[site];
+  for (const [origin, label] of siteMap) {
     let status: ParcelSiteStatus;
-    if (!enabled.includes(site)) status = "disabled";
+    if (!enabled.includes(origin)) status = "disabled";
     else if (packagesPaused) status = "package_paused";
     else status = await checkAccess(grantId, state, origin, origin);
-    entries.push({ site, origin, status });
+    entries.push({ origin, label, status });
   }
   return { enabled, packagesPaused, sites: entries };
 }

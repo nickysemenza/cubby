@@ -14,6 +14,7 @@ export const vendorAgentHints = z.object({
   ordersListUrl: z.url().nullable().default(null),
   pagination: z.string().max(1_000).nullable().default(null),
   orderLinkPattern: z.string().max(1_000).nullable().default(null),
+  trackingUrlTemplate: z.string().max(1_000).nullable().default(null),
   notes: z.array(z.string().max(1_000)).max(50).default([]),
 });
 

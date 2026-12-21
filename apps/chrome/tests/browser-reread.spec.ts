@@ -1735,7 +1735,10 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
     const { page, timers, visits, queue, setRunStatus, runner } =
       await setupRetainedRunWithExpiredBurst(harness, url);
     await harness.worker.evaluate(
-      (id) => chrome.storage.local.set({ [`parcelReview:${id}`]: ["usps"] }),
+      (id) =>
+        chrome.storage.local.set({
+          [`trackingOrigins:${id}`]: ["https://carrier.example"],
+        }),
       mock.config.grant.id,
     );
 

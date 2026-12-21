@@ -1,7 +1,4 @@
 import {
-  browserCarrierOrigins,
-  parcelCarrierName,
-  previousProfileSites,
   browserHistoryProfile,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-evidence";
@@ -64,11 +61,10 @@ import {
   verificationTabs,
   resumeCarrierChecks,
   consumeVerificationTab,
-  orderEnrollments,
+  orderHistoryProfiles,
   evidencePaused,
-  type OrderEnrollment,
   updateOrderHistoryProfile,
-  carrierSites,
+  setEnabledTrackingOrigins,
   setParcelChecksPaused,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
@@ -967,10 +963,6 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 
-function carrierLabel(site: keyof typeof browserCarrierOrigins) {
-  return parcelCarrierName(site) ?? displayDomain(browserCarrierOrigins[site]);
-}
-
 const orderHistoryPage = browserHistoryProfile.omit({
   accountIdentityDigest: true,
 });
@@ -987,10 +979,8 @@ function detectedOrderHistory(detected: Detected | null, url: string) {
 async function proveOrderHistory(
   info: PageInfo,
   grantId: string,
-  target:
-    | Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">
-    | { historyUrl: string; origin: string },
-  existing?: OrderEnrollment,
+  target: Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">,
+  existing?: BrowserHistoryProfile,
 ) {
   const rev = pageRevision;
   const tabId = info.tab.id;
@@ -1009,9 +999,7 @@ async function proveOrderHistory(
     return (
       page === info &&
       pageRevision === rev &&
-      ("origin" in target
-        ? URL.parse(info.url)?.origin === target.origin
-        : info.context?.vendorAccount?.shortcode === target.vendorAccount) &&
+      info.context?.vendorAccount?.shortcode === target.vendorAccount &&
       tab?.id === tabId &&
       tab?.url === target.historyUrl &&
       !tab.pendingUrl
@@ -1024,13 +1012,9 @@ async function proveOrderHistory(
     message.textContent = changed;
     return;
   }
-  const replace =
-    existing && "site" in existing && "vendorAccount" in target
-      ? existing
-      : undefined;
   const proofRequest = {
     kind: "enroll_order" as const,
-    ...(existing && !replace
+    ...(existing
       ? { accountIdentityDigest: existing.accountIdentityDigest }
       : {}),
   };
@@ -1038,9 +1022,7 @@ async function proveOrderHistory(
     target.historyUrl,
     proofRequest,
     false,
-    false,
     "",
-    false,
     isSharedCommercePage(target.historyUrl) ? target.historyUrl : null,
   ];
   const [proof] = await chrome.scripting
@@ -1062,23 +1044,17 @@ async function proveOrderHistory(
           : "Couldn’t verify the signed-in account.";
     return;
   }
-  const { identity: accountIdentityDigest, previousIdentity } = proof.result;
-  if (
-    existing &&
-    existing.accountIdentityDigest !== accountIdentityDigest &&
-    !(replace && previousIdentity === existing.accountIdentityDigest)
-  ) {
+  const { identity: accountIdentityDigest } = proof.result;
+  if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
     message.textContent = "Sign in to the original store account to resume.";
     return;
   }
   const profile =
-    existing && !replace
-      ? existing
-      : browserHistoryProfile.safeParse({
-          ...target,
-          accountIdentityDigest:
-            replace?.accountIdentityDigest ?? accountIdentityDigest,
-        }).data;
+    existing ??
+    browserHistoryProfile.safeParse({
+      ...target,
+      accountIdentityDigest,
+    }).data;
   if (!profile) {
     message.textContent = changed;
     return;
@@ -1087,32 +1063,30 @@ async function proveOrderHistory(
     message.textContent = changed;
     return;
   }
-  if ("vendorAccount" in target) {
-    const detected = await sendToWorker<Detected | null>({
-      type: "detect",
-      tabId,
-    });
-    if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
-      message.textContent = changed;
-      return;
-    }
-    const context = await cubby<PageContext>(state.connection, "context", {
-      body: contextRequest(detected),
-      expectedGrantId: grantId,
-    });
-    if (
-      !context.ok ||
-      context.body.vendorAccount?.shortcode !== target.vendorAccount
-    ) {
-      message.textContent =
-        "The Cubby account for this store could not be verified.";
-      return;
-    }
+  const detected = await sendToWorker<Detected | null>({
+    type: "detect",
+    tabId,
+  });
+  if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
+    message.textContent = changed;
+    return;
+  }
+  const context = await cubby<PageContext>(state.connection, "context", {
+    body: contextRequest(detected),
+    expectedGrantId: grantId,
+  });
+  if (
+    !context.ok ||
+    context.body.vendorAccount?.shortcode !== target.vendorAccount
+  ) {
+    message.textContent =
+      "The Cubby account for this store could not be verified.";
+    return;
   }
   const outcome = await updateOrderHistoryProfile(
     grantId,
     profile,
-    existing && !replace ? "resume" : "enroll",
+    existing ? "resume" : "enroll",
     async (current) => {
       if (!proof?.documentId || !(await unchanged(current))) return false;
       // Hydration can switch accounts without changing the active tab or URL.
@@ -1126,20 +1100,14 @@ async function proveOrderHistory(
       return (
         latest?.result?.kind === "profile" &&
         latest.result.identity === accountIdentityDigest &&
-        latest.result.previousIdentity === previousIdentity &&
         (await unchanged(await readState()))
       );
     },
-    replace ? accountIdentityDigest : previousIdentity,
-    replace,
   );
   message.textContent = {
-    busy: "A check is in progress. Try again when it finishes.",
-    updated: replace
-      ? "Order history saved. Your pause setting is unchanged."
-      : existing
-        ? "Account verified for eligible checks."
-        : "Order checks enabled.",
+    updated: existing
+      ? "Account verified for eligible checks."
+      : "Order checks enabled.",
     enrolled: "This account is already enrolled.",
     limit: "You can enable checks for up to 20 accounts.",
     changed,
@@ -1159,7 +1127,7 @@ async function renderOrderHistoryControls(
     byId("order-history-message").textContent = "";
     return;
   }
-  const profiles = await orderEnrollments(grantId);
+  const profiles = await orderHistoryProfiles(grantId);
   const access = await Promise.all(
     profiles.map(async (profile) => {
       const status = await orderCheckAccess(grantId, state, profile);
@@ -1236,42 +1204,16 @@ async function renderOrderHistoryControls(
             : "Order checks stopped for this account.";
       await render();
     };
-    const previous = "origin" in profile;
-    if (previous) {
-      row.append(
-        element("span", {
-          text: displayDomain(profile.origin) + " · Saved sign-in",
-        }),
-      );
-    } else {
-      const vendorName =
-        trustedAccount?.shortcode === profile.vendorAccount
-          ? trustedAccount.vendorName.trim()
-          : "";
-      row.append(
-        link(
-          profile.historyUrl,
-          (vendorName || displayDomain(profile.historyUrl)) + " order history",
-        ),
-      );
-    }
-    if (
-      previous &&
-      target &&
-      trustedInfo &&
-      new URL(target.historyUrl).origin === profile.origin &&
-      !profiles.some(
-        (entry) =>
-          "vendorAccount" in entry &&
-          entry.vendorAccount === target.vendorAccount,
-      )
-    ) {
-      row.append(
-        button("Use this order history", () =>
-          proveOrderHistory(trustedInfo, grantId, target, profile),
-        ),
-      );
-    }
+    const vendorName =
+      trustedAccount?.shortcode === profile.vendorAccount
+        ? trustedAccount.vendorName.trim()
+        : "";
+    row.append(
+      link(
+        profile.historyUrl,
+        (vendorName || displayDomain(profile.historyUrl)) + " order history",
+      ),
+    );
     const status = access[index]?.status;
     if (status === "denied" || status === "permission_missing") {
       row.append(
@@ -1285,25 +1227,8 @@ async function renderOrderHistoryControls(
     }
     if (access[index]?.paused) {
       row.append(element("span", { text: "Order checks paused" }));
-      if (previous && status === "verification_paused") {
-        row.append(
-          button("Verify this account", async () => {
-            if (!info || URL.parse(info.url)?.origin !== profile.origin) {
-              byId("order-history-message").textContent =
-                "Open the original signed-in store account to resume.";
-              return;
-            }
-            await proveOrderHistory(
-              info,
-              grantId,
-              { historyUrl: info.url, origin: profile.origin },
-              profile,
-            );
-          }),
-        );
-      } else if (
+      if (
         info &&
-        !previous &&
         status === "verification_paused" &&
         target?.historyUrl === profile.historyUrl &&
         target.vendorAccount === profile.vendorAccount
@@ -1315,7 +1240,7 @@ async function renderOrderHistoryControls(
         );
       }
     } else {
-      if (!previous && ready && status === "eligible") {
+      if (ready && status === "eligible") {
         row.append(
           button("Check this account", async () => {
             const status = byId("order-history-message");
@@ -1350,18 +1275,11 @@ async function renderOrderHistoryControls(
   if (
     info &&
     target &&
-    !profiles.some(
-      (entry) =>
-        "vendorAccount" in entry &&
-        entry.vendorAccount === target.vendorAccount,
-    )
+    !profiles.some((entry) => entry.vendorAccount === target.vendorAccount)
   ) {
     const sameStore = profiles.some(
       (entry) =>
-        ("origin" in entry
-          ? entry.origin
-          : new URL(entry.historyUrl).origin) ===
-        new URL(target.historyUrl).origin,
+        new URL(entry.historyUrl).origin === new URL(target.historyUrl).origin,
     );
     list.append(
       button(
@@ -1439,12 +1357,15 @@ async function renderEvidenceControls(
       state,
     );
     if (signal.aborted || version !== revision) return;
+    const labelByOrigin = new Map(sites.map((s) => [s.origin, s.label]));
     trackingControls.hidden = !enabled.length && !packagesPaused;
     if (trackingControls.hidden) {
       trackingControls.replaceChildren();
     } else {
       const selected =
-        enabled.map(carrierLabel).join(", ") || "No sites selected";
+        enabled
+          .map((origin) => labelByOrigin.get(origin) ?? displayDomain(origin))
+          .join(", ") || "No sites selected";
       const label =
         trackingControls.querySelector("span") ??
         element("span", { className: "muted" });
@@ -1480,34 +1401,57 @@ async function renderEvidenceControls(
     }
     // Keep keyboard focus across storage updates. Listeners stay with the
     // controls for this grant and disappear when its list is replaced.
-    for (const site of carrierSites) {
-      let box = trackingSiteList.querySelector<HTMLInputElement>(
-        `input[value="${site}"]`,
+    if (sites.length === 0) {
+      trackingSiteList.replaceChildren(
+        element("span", {
+          className: "muted",
+          text: "No tracking sites configured on your Vendors yet.",
+        }),
       );
-      if (!box) {
-        const label = element("label");
-        box = element("input");
-        box.type = "checkbox";
-        box.value = site;
-        box.addEventListener("change", () => {
-          const selected = Array.from(
-            trackingSiteList.querySelectorAll<HTMLInputElement>(
-              "input:checked",
-            ),
-            (input) => input.value,
-          );
-          if (trackingSiteList.dataset.grant === currentGrantId)
-            void chrome.storage.local.set({
-              ["parcelReview:" + currentGrantId]: selected,
-            });
-        });
-        label.append(box, " " + carrierLabel(site));
-        trackingSiteList.append(label);
+    } else {
+      for (const el of trackingSiteList.querySelectorAll("span.muted")) {
+        el.remove();
       }
-      box.checked = enabled.includes(site);
+      const activeOrigins = new Set(sites.map((s) => s.origin));
+      for (const input of trackingSiteList.querySelectorAll<HTMLInputElement>(
+        "input[type=checkbox]",
+      )) {
+        if (!activeOrigins.has(input.value)) {
+          input.closest("label")?.remove();
+        }
+      }
+      for (const { origin, label: siteLabel } of sites) {
+        let box = trackingSiteList.querySelector<HTMLInputElement>(
+          `input[value="${CSS.escape(origin)}"]`,
+        );
+        if (!box) {
+          const label = element("label");
+          box = element("input");
+          box.type = "checkbox";
+          box.value = origin;
+          box.addEventListener("change", () => {
+            const selected = Array.from(
+              trackingSiteList.querySelectorAll<HTMLInputElement>(
+                "input:checked",
+              ),
+              (input) => input.value,
+            );
+            if (trackingSiteList.dataset.grant === currentGrantId)
+              void setEnabledTrackingOrigins(currentGrantId, selected);
+          });
+          label.append(box, " " + siteLabel);
+          trackingSiteList.append(label);
+        } else {
+          const labelEl = box.closest("label");
+          if (labelEl && labelEl.textContent?.trim() !== siteLabel) {
+            labelEl.replaceChildren(box, " " + siteLabel);
+          }
+        }
+        box.checked = enabled.includes(origin);
+      }
     }
 
-    for (const { site, origin, status } of sites) {
+    for (const { origin, label: carrier, status } of sites) {
       if (
         status === "disabled" ||
         status === "package_paused" ||
@@ -1548,7 +1492,6 @@ async function renderEvidenceControls(
         },
         { signal },
       );
-      const carrier = carrierLabel(site);
       const notice = document.createElement("div");
       notice.append(
         element("strong", { text: carrier + " tracking paused" }),
@@ -1701,24 +1644,34 @@ function renderUpdater() {
     updaterStatus.stagedVersion &&
     updaterStatus.stagedVersion !== updaterStatus.runningVersion,
   );
-  banner.hidden = !hasStaged;
-  inlineReload.hidden = !hasStaged;
-  if (hasStaged) {
-    bannerText.textContent = `Update ${updaterStatus.stagedVersion} ready`;
+  const hasInstalledUpdate = Boolean(
+    updaterStatus.installedVersion &&
+    updaterStatus.installedVersion !== updaterStatus.runningVersion,
+  );
+  const canReload = hasStaged || hasInstalledUpdate;
+  const readyVersion = hasStaged
+    ? updaterStatus.stagedVersion
+    : updaterStatus.installedVersion;
+  banner.hidden = !canReload;
+  inlineReload.hidden = !canReload;
+  if (canReload) {
+    bannerText.textContent = `Update ${readyVersion} ready`;
   }
   bannerMsg.hidden = !updaterMessage;
   bannerMsg.textContent = updaterMessage ?? "";
   inlineMsg.hidden = !updaterMessage;
   inlineMsg.textContent = updaterMessage ?? "";
 
-  if (updaterStatus.status === "up_to_date") {
+  if (hasStaged) {
+    statusText.textContent = `Update ${updaterStatus.stagedVersion} staged`;
+  } else if (hasInstalledUpdate) {
+    statusText.textContent = `Update ${updaterStatus.installedVersion} ready to reload`;
+  } else if (updaterStatus.status === "up_to_date") {
     statusText.textContent = `Up to date (v${updaterStatus.runningVersion})`;
   } else if (updaterStatus.status === "held_local") {
     statusText.textContent = updaterStatus.latestKnownRelease
       ? `Release ${updaterStatus.latestKnownRelease} held by local build`
       : "Holding local build";
-  } else if (hasStaged) {
-    statusText.textContent = `Update ${updaterStatus.stagedVersion} staged`;
   } else {
     statusText.textContent = updaterStatus.latestKnownRelease
       ? `Latest: ${updaterStatus.latestKnownRelease}`
@@ -2931,8 +2884,8 @@ function renderDebugBody() {
               invalid_or_conflicting: "Invalid or conflicting markers",
               changed: "Account changed during read",
               origin: "Origin-bound profile",
-              legacy: "Legacy profile only",
-              both: "Origin-bound and legacy profiles",
+              config: "Configured account ID",
+              both: "Origin-bound and configured profiles",
             }[snap.accountProof],
           ] as [string, string],
         ]
@@ -3250,26 +3203,13 @@ function activityRow(
   meta.append(status);
   const grantId = state.config?.config.grant.id;
   const resumeParcel = record.entityShortcode;
-  // Older builds stored only a display domain and explanation for failed reads.
-  const retryCarrier =
-    record.retryCarrier !== undefined
-      ? record.retryCarrier
-      : (record.pausedCarrier ??
-        (record.detail.startsWith("Check stopped: ")
-          ? carrierSites.find((site) =>
-              record.title.startsWith(
-                displayDomain(browserCarrierOrigins[site]) + " · ",
-              ),
-            )
-          : undefined));
+  const retryOrigin = record.retryOrigin ?? null;
   if (
     grantId &&
     !state.paused &&
     resumeParcel &&
     record.key === "evidence:" + resumeParcel &&
-    (retryCarrier ||
-      (record.retryCarrier === undefined &&
-        record.detail.startsWith("Tracking paused.")))
+    retryOrigin
   ) {
     const retry = element("button", {
       className: "secondary",
@@ -3296,12 +3236,11 @@ function activityRow(
         grantId,
         current,
       );
-      // Older activity may lack a site. Only the server can resolve that Run.
-      const siteStatus = retryCarrier
-        ? sites.find((entry) => entry.site === retryCarrier)?.status
-        : undefined;
+      const siteStatus = sites.find(
+        (entry) => entry.origin === retryOrigin,
+      )?.status;
       const problem =
-        !enabled.length || siteStatus === "disabled"
+        !enabled.length || !siteStatus || siteStatus === "disabled"
           ? "disabled"
           : packagesPaused
             ? "package_paused"
@@ -6555,7 +6494,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
         (key) =>
           ["connection", "config", "paused", "activity"].includes(key) ||
           key.startsWith("orderHistoryProfiles:") ||
-          previousProfileSites.some((site) => key.startsWith(site + ":")) ||
+          key.startsWith("trackingOrigins:") ||
           key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),

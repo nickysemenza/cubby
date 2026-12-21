@@ -1,43 +1,81 @@
 import {
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
+  expandTrackingUrlTemplate,
+  parcelSourceDestination,
+  trackingTemplateOrigin,
   type BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
-describe("fixed browser evidence URLs", () => {
-  it("accepts an inbound postal ID only on the selected carrier", () => {
-    const target = {
-      kind: "carrier_tracking",
-      carrier: "usps",
-      trackingNumber: "AA123456789CA",
-    } as const;
-    expect(browserEvidenceDestination(target)?.origin).toBe(
-      "https://tools.usps.com",
+describe("data-driven browser evidence URLs", () => {
+  const templates = {
+    parcel: "https://track.parcel.example/track?id={trackingNumber}",
+    postal:
+      "https://tools.postal.example/go/TrackConfirmAction?tLabels={trackingNumber}",
+    express: "https://express.example/fedextrack/?trknbr={trackingNumber}",
+  } as const;
+
+  it("expands valid HTTPS tracking templates and rejects unsafe templates or tokens", () => {
+    expect(
+      expandTrackingUrlTemplate(templates.postal, "AA123456789CA")?.href,
+    ).toBe(
+      "https://tools.postal.example/go/TrackConfirmAction?tLabels=AA123456789CA",
     );
-    for (const carrier of ["ups", "fedex"] as const)
-      expect(browserEvidenceDestination({ ...target, carrier })).toBeNull();
-    for (const trackingNumber of [
-      "AA12345678CA",
-      "AA1234567891A",
-      "AA123456789CA#",
+    expect(trackingTemplateOrigin(templates.postal)).toBe(
+      "https://tools.postal.example",
+    );
+    for (const badTemplate of [
+      "http://tools.postal.example/track?id={trackingNumber}",
+      "https://user@tools.postal.example/track?id={trackingNumber}",
+      "https://tools.postal.example/track",
+      "https://tools.postal.example/track?a={trackingNumber}&b={trackingNumber}",
+      "https://tools.postal.example/track?id={trackingNumber}#frag",
+      "https://tools.postal.example/cancel/{trackingNumber}",
+      "https://tools.postal.example/%63ancel?id={trackingNumber}",
+      "https://tools.postal.example/track?action=cancel&id={trackingNumber}",
+      "https://tools.postal.example/track?next=https://other.example/&id={trackingNumber}",
+      "https://tools.postal.example/track?email=a@b.example&id={trackingNumber}",
+      "https://{trackingNumber}.postal.example/track",
     ])
       expect(
-        browserEvidenceDestination({ ...target, trackingNumber }),
+        expandTrackingUrlTemplate(badTemplate, "AA123456789CA"),
       ).toBeNull();
+
+    for (const badNumber of [
+      "short",
+      "not-a-number",
+      "AA123456789CA#",
+      "123456789012/cancel",
+    ])
+      expect(expandTrackingUrlTemplate(templates.postal, badNumber)).toBeNull();
   });
 
-  it("accepts a single literal tracking path within the selected origin", () => {
+  it("accepts a single literal tracking path or query within the template origin", () => {
     const trackingNumber = "AB123456789CA";
+    const destinationUrl = expandTrackingUrlTemplate(
+      templates.postal,
+      trackingNumber,
+    )!.href;
     const target = {
       kind: "carrier_tracking",
-      carrier: "usps",
+      destinationUrl,
       trackingNumber,
     } as const;
-    const url = "https://tools.usps.com/tracking/" + trackingNumber;
+    const url = "https://tools.postal.example/tracking/" + trackingNumber;
     const read = (sourceUrl: string) =>
       browserEvidenceDestination({ ...target, sourceUrl })?.href;
     expect(read(url)).toBe(url);
+    expect(
+      parcelSourceDestination(
+        destinationUrl,
+        trackingNumber,
+        "https://tools.postal.example/track?tracking_number=" + trackingNumber,
+      )?.href,
+    ).toBe(
+      "https://tools.postal.example/track?tracking_number=" + trackingNumber,
+    );
     for (const bad of [
       url + "#",
       url + "?",
@@ -56,82 +94,34 @@ describe("fixed browser evidence URLs", () => {
 
   it.each([
     [
-      "ups",
+      templates.parcel,
       "1Z0000000000000000",
-      "https://www.ups.com/track?tracknum=1Z0000000000000000",
+      "https://track.parcel.example/track?id=1Z0000000000000000",
     ],
     [
-      "usps",
+      templates.postal,
       "9400000000000000000000",
-      "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400000000000000000000",
+      "https://tools.postal.example/go/TrackConfirmAction?tLabels=9400000000000000000000",
     ],
     [
-      "fedex",
+      templates.express,
       "999000000001",
-      "https://www.fedex.com/fedextrack/?trknbr=999000000001",
+      "https://express.example/fedextrack/?trknbr=999000000001",
     ],
   ] as const)(
-    "starts %s at the official URL and restricts reads to its HTTPS origin",
-    (carrier, trackingNumber, url) => {
-      const target = {
-        kind: "carrier_tracking",
-        carrier,
+    "starts from the configured template URL and restricts reads to its HTTPS origin",
+    (template, trackingNumber, url) => {
+      const destinationUrl = expandTrackingUrlTemplate(
+        template,
         trackingNumber,
-      } as const;
+      )!.href;
+      expect(destinationUrl).toBe(url);
+      const target: BrowserEvidenceTarget = {
+        kind: "carrier_tracking",
+        destinationUrl,
+        trackingNumber,
+      };
       expect(browserEvidenceDestination(target)?.href).toBe(url);
-      expect(browserEvidenceUrlMatches(target, url)).toBe(true);
-      for (const changed of [
-        url.replace("https:", "http:"),
-        url.replace("https://", "https://user@"),
-        url.replace(/\.com/u, ".com.example.test"),
-        url.replace(".com/", ".com:8443/"),
-        "blob:" + url,
-      ]) {
-        expect(browserEvidenceUrlMatches(target, changed)).toBe(false);
-      }
-      expect(
-        browserEvidenceDestination({
-          ...target,
-          trackingNumber: "not-a-number",
-        }),
-      ).toBeNull();
-    },
-  );
-
-  it.each([
-    [
-      "ups",
-      "1Z0000000000000000",
-      "https://www.ups.com/track?loc=en_US&tracknum=1Z0000000000000000&requester=ST/",
-    ],
-    [
-      "usps",
-      "9400000000000000000000",
-      "https://tools.usps.com/tracking/9400000000000000000000",
-    ],
-    [
-      "usps",
-      "9400000000000000000000",
-      "https://tools.usps.com/tracking/?tLabels=9400000000000000000000",
-    ],
-    [
-      "fedex",
-      "999000000001",
-      "https://www.fedex.com/wtrk/track/?trknbr=999000000001",
-    ],
-    [
-      "fedex",
-      "999000000001",
-      "https://www.fedex.com/fedextrack/?trknbr=999000000001&trkqual=1234567890~999000000001~FX",
-    ],
-  ] as const)(
-    "allows %s to change its route without using the URL as parcel proof",
-    (carrier, trackingNumber, url) => {
-      const target = {
-        kind: "carrier_tracking",
-        carrier,
-        trackingNumber,
-      } as const;
       expect(browserEvidenceUrlMatches(target, url)).toBe(true);
       expect(
         browserEvidenceUrlMatches(
@@ -139,28 +129,37 @@ describe("fixed browser evidence URLs", () => {
           new URL("/new-route?opaque=1#status", url).href,
         ),
       ).toBe(true);
-      expect(
-        browserEvidenceUrlMatches(
-          target,
-          url.replace(".com/", ".com.example.test/"),
-        ),
-      ).toBe(false);
+      for (const changed of [
+        url.replace("https:", "http:"),
+        url.replace("https://", "https://user@"),
+        url.replace(/\.example/u, ".example.invalid"),
+        url.replace(".example/", ".example:8443/"),
+        "blob:" + url,
+      ]) {
+        expect(browserEvidenceUrlMatches(target, changed)).toBe(false);
+      }
     },
   );
 
-  it("requires the verified history page cursor and its unchanged filters", () => {
+  it("binds order history destinations strictly to the enrolled HTTPS origin", () => {
     const target: BrowserEvidenceTarget = {
       kind: "missing_order",
+      vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
+      history: { origin: "https://shop.example", key: "b".repeat(64) },
       accountIdentityDigest: "a".repeat(64),
-      orderNumber: "12-34567-89012",
-      page: 9,
+      orderNumber: "ORD-9001",
+      page: 2,
     };
     const url = browserEvidenceDestination(target)!;
-    expect(browserEvidenceUrlMatches(target, url.href)).toBe(true);
-    expect(browserEvidenceUrlMatches({ ...target, page: 10 }, url.href)).toBe(
+    expect(url.href).toBe("https://shop.example/");
+    expect(browserEvidenceUrlMatches(target, "https://shop.example/")).toBe(
+      true,
+    );
+    expect(browserEvidenceUrlMatches(target, "https://other.example/")).toBe(
       false,
     );
-    url.searchParams.set("filter", "unexpected");
-    expect(browserEvidenceUrlMatches(target, url.href)).toBe(false);
+    expect(
+      browserEvidenceUrlMatches(target, "https://shop.example/#hash"),
+    ).toBe(false);
   });
 });

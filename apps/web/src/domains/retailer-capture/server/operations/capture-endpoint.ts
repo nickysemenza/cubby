@@ -788,25 +788,40 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
+  const stripDeprecatedClaimKeys = (raw: unknown) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+    // Strip one-release legacy `*Profile` digest fields sent by pre-migration
+    // Chrome builds so `commands/next` still delivers Pi commands cleanly.
+    return Object.fromEntries(
+      Object.entries(raw as Record<string, unknown>).filter(
+        ([key]) => !/^[a-z]+Profile$/u.test(key),
+      ),
+    );
+  };
+  const compatEvidenceClaim = z.preprocess(
+    stripDeprecatedClaimKeys,
+    evidenceClaimRequest,
+  );
+  const compatPendingEvidenceClaim = z.preprocess(
+    stripDeprecatedClaimKeys,
+    evidenceClaimRequest.omit({ pendingOnly: true, resumeParcel: true }),
+  );
+
   const commandsNext = tokenPost(
     z
       .object({
         histories: evidenceClaimRequest.shape.histories,
+        trackingOrigins: evidenceClaimRequest.shape.trackingOrigins,
         parcelLinks: z.literal(true).optional(),
         parcelPaths: z.literal(true).optional(),
-        evidence: evidenceClaimRequest.optional(),
-        pendingEvidence: evidenceClaimRequest
-          .omit({ pendingOnly: true, resumeParcel: true })
-          .optional(),
-        receiptCharges: z.literal(true).optional(),
+        evidence: compatEvidenceClaim.optional(),
+        pendingEvidence: compatPendingEvidenceClaim.optional(),
         profilePause: z.literal(true).optional(),
         parcelReview: z.literal(true).optional(),
       })
       .optional(),
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
-      receiptPreview: z.literal(true).optional(),
-      receiptCharges: z.literal(true).optional(),
       profilePause: z.literal(true).optional(),
       parcelReview: z.literal(true).optional(),
     }),
@@ -844,6 +859,9 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         {
           ...evidence,
           ...(input?.histories && { histories: input.histories }),
+          ...(input?.trackingOrigins && {
+            trackingOrigins: input.trackingOrigins,
+          }),
           ...(input?.parcelLinks && {
             parcelLinks: input.parcelPaths
               ? ("paths" as const)
@@ -860,15 +878,11 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           response.claim?.target.kind === "carrier_tracking" && {
             parcelReview: true as const,
           }),
-        // Keep the strict v1 claim intact for installed clients.
         ...(response.action === "claim" &&
-        response.claim?.target.kind === "missing_order"
-          ? {
-              receiptPreview: true as const,
-              ...(input?.receiptCharges && { receiptCharges: true as const }),
-              ...(input?.profilePause &&
-                response.claim.automatic && { profilePause: true as const }),
-            }
+        response.claim?.target.kind === "missing_order" &&
+        input?.profilePause &&
+        response.claim.automatic
+          ? { profilePause: true as const }
           : {}),
       };
     },
@@ -901,12 +915,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           ),
         );
       const origin = request.headers.get("origin");
-      const isWorker = input.action === "check" || input.action === "report";
-      if (
-        isWorker
-          ? !origin?.startsWith("chrome-extension://")
-          : origin !== new URL(request.url).origin
-      )
+      if (!origin?.startsWith("chrome-extension://"))
         return Promise.resolve(
           refuse(
             "origin_forbidden",

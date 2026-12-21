@@ -20,23 +20,71 @@ import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
 import { connect, fireAlarm, launch } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
+const STORE_ORIGIN = "https://store.example";
+const STORE_HISTORY_URL = `${STORE_ORIGIN}/orders`;
+const STORE_VENDOR_ACCOUNT = "VACCT-SHP22" as Extract<
+  BrowserEvidenceTarget,
+  { kind: "missing_order" }
+>["vendorAccount"];
+const storeNav = (account = "fixture-buyer") =>
+  `<nav aria-label="My account" data-account-id="${account}"><a rel="me" href="/account/${account}">Account</a></nav>`;
+const storeIdentity = (account = "fixture-buyer") =>
+  sha256Hex(JSON.stringify([STORE_ORIGIN, `/account/${account}`]));
+const storeProfile = async (
+  identity?: string,
+  historyUrl = STORE_HISTORY_URL,
+) => ({
+  vendorAccount: STORE_VENDOR_ACCOUNT,
+  historyUrl,
+  accountIdentityDigest: identity ?? (await storeIdentity()),
+});
+const storeOrderTarget = async (
+  overrides: {
+    identity?: string;
+    orderNumber?: string;
+    page?: number;
+  } = {},
+) => ({
+  kind: "missing_order" as const,
+  accountIdentityDigest: overrides.identity ?? (await storeIdentity()),
+  vendorAccount: STORE_VENDOR_ACCOUNT,
+  history: {
+    origin: STORE_ORIGIN,
+    key: await sha256Hex(STORE_HISTORY_URL),
+  },
+  orderNumber: overrides.orderNumber ?? orderNumber,
+  page: overrides.page ?? 1,
+});
+
+const trackingDestination = (origin: string, trackingNumber: string) => ({
+  kind: "carrier_tracking" as const,
+  destinationUrl: `${origin}/track?id=${trackingNumber}`,
+  trackingNumber,
+});
+
+const DEFAULT_TRACKING_SITES = [
+  { origin: "https://www.ups.com", label: "UPS" },
+  { origin: "https://tools.usps.com", label: "USPS" },
+  { origin: "https://www.fedex.com", label: "FedEx" },
+];
 
 async function setup(
   target: BrowserEvidenceTarget,
   html: string,
   options: {
-    receiptPreview?: boolean;
     parcelReview?: boolean;
     legacy?: boolean;
     loseReport?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
+    enroll?: boolean;
   } = {},
 ) {
   const harness = await launch(options.restricted ? "restricted" : "consented");
   harness.mock.setConfig((config) => {
     config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    config.trackingSites = DEFAULT_TRACKING_SITES;
   });
   const claim: BrowserEvidenceClaim = {
     ...(options.automatic ? { automatic: true as const } : {}),
@@ -45,7 +93,46 @@ async function setup(
     expiresAt: new Date(Date.now() + 90_000).toISOString(),
     target,
   };
+  const grantId = harness.mock.config.grant.id;
   const origin = browserEvidenceDestination(target)!;
+  const expectedOrderUrl =
+    target.kind === "missing_order"
+      ? target.page === 1
+        ? STORE_HISTORY_URL
+        : `${STORE_HISTORY_URL}?page=${target.page}`
+      : undefined;
+  if (target.kind === "carrier_tracking" && options.enroll !== false) {
+    await harness.worker.evaluate(
+      async ([key, siteOrigin]) =>
+        chrome.storage.local.set({ [key]: [siteOrigin] }),
+      [`trackingOrigins:${grantId}`, origin.origin] as const,
+    );
+  }
+  if (target.kind === "missing_order" && options.enroll !== false) {
+    const profile = await storeProfile(target.accountIdentityDigest);
+    const seed: Record<string, unknown> = {
+      [`orderHistoryProfiles:${grantId}`]: [profile],
+    };
+    if (target.page > 1 && expectedOrderUrl) {
+      const fingerprint = await sha256Hex(
+        JSON.stringify([
+          grantId,
+          claim.run,
+          target.vendorAccount,
+          target.orderNumber,
+          target.accountIdentityDigest,
+          target.history.key,
+          target.page,
+          expectedOrderUrl,
+        ]),
+      );
+      seed.observedPages = { [fingerprint]: Date.now() + 60_000 };
+    }
+    await harness.worker.evaluate(
+      async (values) => chrome.storage.local.set(values),
+      seed,
+    );
+  }
   const visited: string[] = [];
   let visits = 0;
   await harness.context.route(
@@ -53,8 +140,10 @@ async function setup(
     (route) => {
       visited.push(route.request().url());
       visits += 1;
-      if (!browserEvidenceUrlMatches(target, route.request().url()))
-        return route.fulfill({ status: 404 });
+      const matched = expectedOrderUrl
+        ? route.request().url() === expectedOrderUrl
+        : browserEvidenceUrlMatches(target, route.request().url());
+      if (!matched) return route.fulfill({ status: 404 });
       return route.fulfill({ contentType: "text/html", body: html });
     },
   );
@@ -81,10 +170,9 @@ async function setup(
           if (options.loseReport) return null;
           return { action: "report", version: 1, accepted: true };
         default:
-          throw new Error(`Unexpected evidence action: ${request.action}`);
+          throw new Error(`Unexpected evidence action: ${String(request)}`);
       }
     },
-    options.receiptPreview,
     options.parcelReview,
     options.legacy,
   );
@@ -102,17 +190,13 @@ async function setup(
 }
 
 test("a same-address reload invalidates a background order observation", async () => {
-  const target = {
-    kind: "missing_order",
-    accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-    orderNumber,
-    page: 1,
-  } as const;
+  const target = await storeOrderTarget();
   const fixture = await setup(
     target,
-    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+    `${storeNav()}
     <main><h1>Purchase history</h1>
     <a href="/details?orderId=${orderNumber}">View order details</a></main>`,
+    { automatic: true },
   );
   try {
     // Reload the disposable tab after extraction but before Chrome delivers
@@ -161,25 +245,25 @@ test("a same-address reload invalidates a background order observation", async (
 
 for (const reference of ["same-origin", "paired"] as const)
   test(`bound retailer evidence observes only the exact requested order · ${reference}`, async () => {
-    const target = {
-      kind: "missing_order",
-      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-      orderNumber,
-      page: 9,
-    } as const;
+    const target = await storeOrderTarget({ page: 9 });
     const fixture = await setup(
       target,
       `
     <title>Purchase history</title>
-    <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
+    ${storeNav()}
     <main>
       <h1>Purchase history</h1>
-      ${reference === "same-origin" ? `<a href="/mye/myebay/orderdetails?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a></section></section>`}
+      ${reference === "same-origin" ? `<a href="/orders/details?orderId=${orderNumber}">View order details</a>` : `<section><h2>Orders</h2><section role="region"><div><span>Order number:</span><span>${orderNumber}</span></div><a href="https://vod.store.example/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a></section></section>`}
       <button>Buy this item again</button>
       <p>Synthetic private detail that should never be uploaded</p>
     </main>`,
+      { automatic: true },
     );
     try {
+      await fixture.harness.worker.evaluate(
+        (key) => chrome.storage.local.set({ [key]: Date.now() }),
+        `lastTracking:${fixture.harness.mock.config.grant.id}`,
+      );
       await fixture.start();
       await expect
         .poll(() => fixture.results)
@@ -212,17 +296,13 @@ for (const reference of ["same-origin", "paired"] as const)
 
 test("history scan limit leaves the missing order unresolved", async () => {
   const fixture = await setup(
-    {
-      kind: "missing_order",
-      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-      orderNumber,
-      page: BROWSER_EVIDENCE_MAX_PAGE,
-    },
-    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+    await storeOrderTarget({ page: BROWSER_EVIDENCE_MAX_PAGE }),
+    `${storeNav()}
      <main><h1>Purchase history</h1>
        <a href="/details?orderId=12-34567-89013">View order details</a>
-       <a rel="next" href="/older">Next</a>
+       <a rel="next" href="/orders?page=${BROWSER_EVIDENCE_MAX_PAGE + 1}">Next</a>
      </main>`,
+    { automatic: true },
   );
   try {
     await fixture.start();
@@ -424,17 +504,21 @@ test("defers updater activation during an evidence poll and observation", async 
   const observation = new Promise<void>((resolve) => {
     releaseObservation = resolve;
   });
-  const target = {
-    kind: "carrier_tracking",
-    carrier: "usps",
-    trackingNumber: "9400000000000000000000",
-  } as const;
+  const target = trackingDestination(
+    "https://tools.usps.com",
+    "9400000000000000000000",
+  );
   let polling = false;
   let observing = false;
   try {
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = DEFAULT_TRACKING_SITES;
     });
+    await harness.worker.evaluate(
+      (key) => chrome.storage.local.set({ [key]: ["https://tools.usps.com"] }),
+      `trackingOrigins:${harness.mock.config.grant.id}`,
+    );
     await harness.context.route(
       browserEvidenceDestination(target)!.href,
       async (route) => {
@@ -452,7 +536,7 @@ test("defers updater activation during an evidence poll and observation", async 
       if (request.action === "report")
         return { action: "report", version: 1, accepted: true };
       if (request.action !== "claim")
-        throw new Error(`Unexpected evidence action: ${request.action}`);
+        throw new Error(`Unexpected evidence action: ${String(request)}`);
       if (polling) return { action: "claim", version: 1, claim: null };
       polling = true;
       await poll;
@@ -508,19 +592,25 @@ for (const sameOrigin of [false, true]) {
     try {
       mock.setConfig((config) => {
         config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        config.trackingSites = DEFAULT_TRACKING_SITES;
       });
-      const firstTarget = {
-        kind: "carrier_tracking",
-        carrier: "usps",
-        trackingNumber: "9400000000000000000000",
-      } as const;
+      await harness.worker.evaluate(
+        (key) =>
+          chrome.storage.local.set({
+            [key]: ["https://tools.usps.com", "https://www.ups.com"],
+          }),
+        `trackingOrigins:${mock.config.grant.id}`,
+      );
+      const firstTarget = trackingDestination(
+        "https://tools.usps.com",
+        "9400000000000000000000",
+      );
       const secondTarget = sameOrigin
-        ? { ...firstTarget, trackingNumber: "9400000000000000000001" }
-        : {
-            kind: "carrier_tracking" as const,
-            carrier: "ups" as const,
-            trackingNumber: "1Z0000000000000000",
-          };
+        ? trackingDestination(
+            "https://tools.usps.com",
+            "9400000000000000000001",
+          )
+        : trackingDestination("https://www.ups.com", "1Z0000000000000000");
       const targets = [firstTarget, secondTarget];
       const claims: BrowserEvidenceClaim[] = targets.map((target, index) => ({
         target,
@@ -566,7 +656,7 @@ for (const sameOrigin of [false, true]) {
               reports.push(request.run);
             return { action: "report", version: 1, accepted: true };
           default:
-            throw new Error(`Unexpected evidence action: ${request.action}`);
+            throw new Error(`Unexpected evidence action: ${String(request)}`);
         }
       });
 
@@ -625,17 +715,13 @@ for (const sameOrigin of [false, true]) {
 
 test("refuses an account switch even when the exact order appears", async () => {
   const fixture = await setup(
-    {
-      kind: "missing_order",
-      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-      orderNumber,
-      page: 1,
-    },
+    await storeOrderTarget(),
     `
     <title>Purchase history</title>
-    <nav id="gh-ug"><a href="https://www.ebay.com/usr/someone-else">Profile</a></nav>
+    ${storeNav("someone-else")}
     <main><h1>Purchase history</h1>
-    <a href="/mye/myebay/orderdetails?orderId=${orderNumber}">View order details</a></main>`,
+    <a href="/orders/details?orderId=${orderNumber}">View order details</a></main>`,
+    { automatic: true },
   );
   try {
     await fixture.start();
@@ -653,9 +739,7 @@ for (const route of ["?number=", "/"])
     const trackingNumber = "1Z0000000000000000";
     const sourceUrl = "https://www.ups.com/tracking" + route + trackingNumber;
     const target = {
-      kind: "carrier_tracking",
-      carrier: "ups",
-      trackingNumber,
+      ...trackingDestination("https://www.ups.com", trackingNumber),
       sourceUrl,
     } as const;
     for (const invalid of [
@@ -711,11 +795,13 @@ for (const [carrier, trackingNumber] of [
   ["fedex", "999000000001"],
 ] as const) {
   test(`collects only matching ${carrier} tracking evidence for ${trackingNumber}`, async () => {
-    const target = {
-      kind: "carrier_tracking",
-      carrier,
-      trackingNumber,
-    } as const;
+    const origin =
+      carrier === "ups"
+        ? "https://www.ups.com"
+        : carrier === "usps"
+          ? "https://tools.usps.com"
+          : "https://www.fedex.com";
+    const target = trackingDestination(origin, trackingNumber);
     const canonical = browserEvidenceDestination(target)!;
     expect(
       browserEvidenceDestination({ ...target, sourceUrl: canonical.href }),
@@ -761,7 +847,7 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
   const trackingNumber = "9400000000000000000000";
   const finalUrl = "https://tools.usps.com/opaque?session=private#status";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<title>Tracking</title><script>history.replaceState(null, "", "${finalUrl}")</script><main>
       <p data-testid="tracking-number">${trackingNumber}</p>
       <ol data-testid="tracking-status"><li>Label created</li><li aria-current="step">On the way</li>
@@ -776,11 +862,9 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
           kind: "parcel_page",
           trackingNumber,
           excerpt: trackingNumber + "\nOn the way",
-          finalUrl: browserEvidenceDestination({
-            kind: "carrier_tracking",
-            carrier: "usps",
-            trackingNumber,
-          })!.origin,
+          finalUrl: browserEvidenceDestination(
+            trackingDestination("https://tools.usps.com", trackingNumber),
+          )!.origin,
         },
       ]);
     const [result] = fixture.results;
@@ -802,7 +886,7 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
 test("a separate progress list cannot resolve an unknown parcel status", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<main><p class="tracking-number">${trackingNumber}</p>
       <div class="delivery_status"><span class="status">Available for pickup</span></div>
       <ol><li aria-current="step">Delivered</li></ol></main>`,
@@ -819,11 +903,7 @@ test("a separate progress list cannot resolve an unknown parcel status", async (
 
 test("a server without parcel review cannot trigger a tracking visit", async () => {
   const fixture = await setup(
-    {
-      kind: "carrier_tracking",
-      carrier: "usps",
-      trackingNumber: "9400000000000000000000",
-    },
+    trackingDestination("https://tools.usps.com", "9400000000000000000000"),
     "<main>Delivered</main>",
     { parcelReview: false },
   );
@@ -840,11 +920,7 @@ test("a server without parcel review cannot trigger a tracking visit", async () 
 
 test("revocation after claim blocks the first external request", async () => {
   const fixture = await setup(
-    {
-      kind: "carrier_tracking",
-      carrier: "ups",
-      trackingNumber: "1Z0000000000000000",
-    },
+    trackingDestination("https://www.ups.com", "1Z0000000000000000"),
     "<title>Tracking</title>",
     { revokedBeforeNavigation: true },
   );
@@ -879,36 +955,31 @@ test("revocation after claim blocks the first external request", async () => {
 });
 
 test("an older order enrollment without host access stays local and is not advertised", async () => {
-  const digest = await sha256Hex("ebay:fixture-buyer");
+  const profile = await storeProfile();
   const fixture = await setup(
-    {
-      kind: "missing_order",
-      accountIdentityDigest: digest,
-      orderNumber,
-      page: 1,
-    },
+    await storeOrderTarget({ identity: profile.accountIdentityDigest }),
     "<main>Orders</main>",
-    { restricted: true, automatic: true },
+    { restricted: true, automatic: true, enroll: false },
   );
   try {
-    const key = "ebay:" + fixture.harness.mock.config.grant.id;
+    const key = "orderHistoryProfiles:" + fixture.harness.mock.config.grant.id;
     await fixture.harness.worker.evaluate(
       async (values) => chrome.storage.local.set(values),
-      { [key]: digest },
+      { [key]: [profile] },
     );
     await fixture.start();
     await expect
       .poll(() => fixture.requests.some((row) => row.action === "claim"))
       .toBe(true);
     const claims = fixture.requests.filter((row) => row.action === "claim");
-    expect(claims.every((row) => row.ebayProfile === undefined)).toBe(true);
+    expect(claims.every((row) => !row.histories?.length)).toBe(true);
     expect(fixture.visits()).toBe(0);
     expect(
       await fixture.harness.worker.evaluate(
         async (key) => (await chrome.storage.local.get(key))[key],
         key,
       ),
-    ).toBe(digest);
+    ).toEqual([profile]);
   } finally {
     await fixture.harness.cleanup();
   }
@@ -916,11 +987,7 @@ test("an older order enrollment without host access stays local and is not adver
 
 test("missing Chrome permission returns a manual fallback without opening the tracker", async () => {
   const fixture = await setup(
-    {
-      kind: "carrier_tracking",
-      carrier: "usps",
-      trackingNumber: "9400000000000000000000",
-    },
+    trackingDestination("https://tools.usps.com", "9400000000000000000000"),
     "<title>Tracking</title>",
     { restricted: true },
   );
@@ -935,17 +1002,18 @@ test("missing Chrome permission returns a manual fallback without opening the tr
   }
 });
 
-test("checks a single Amazon order with an exact signed-in profile", async () => {
-  const profile = "amzn1.account.SYNTHETIC1234";
-  const target = {
-    kind: "missing_order",
-    accountIdentityDigest: await sha256Hex("amazon:" + profile),
+test("checks a single store order with an exact signed-in config ID", async () => {
+  const customerId = "A1SYNTHETIC1234";
+  const target = await storeOrderTarget({
+    identity: await sha256Hex(
+      JSON.stringify([STORE_ORIGIN, "config", customerId]),
+    ),
     orderNumber: "123-1234567-1234567",
-    page: 1,
-  } as const;
+  });
   const fixture = await setup(
     target,
-    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Your Orders</h1><a href="/your-orders/order-details?orderID=${target.orderNumber}">Details</a></main>`,
+    `<script>window.__cfg = { customerId: "${customerId}" };</script><main><h1>Your Orders</h1><a href="/orders/details?orderId=${target.orderNumber}">Details</a></main>`,
+    { automatic: true },
   );
   try {
     await fixture.start();
@@ -966,133 +1034,6 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
   }
 });
 
-for (const variant of [
-  "legacy",
-  "bare sibling",
-  "plain",
-  "rollback",
-  "balanced",
-  "mismatch",
-  "currency",
-  "refund",
-  "fractional",
-  "duplicate",
-] as const) {
-  const receiptPreview = variant !== "legacy";
-  const adjusted = !["legacy", "plain", "bare sibling"].includes(variant);
-  const valid = variant === "balanced" || variant === "plain";
-  test("structured charge receipt · " + variant, async () => {
-    const target = {
-      kind: "missing_order",
-      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-      orderNumber,
-      page: 1,
-    } as const;
-    const order = {
-      "@context": "https://schema.org",
-      "@type": "Order",
-      orderNumber,
-      orderStatus: "OrderDelivered",
-      price: adjusted ? (variant === "mismatch" ? "26.71" : "26.70") : "24.70",
-      ...(adjusted && {
-        tax: variant === "fractional" ? "1.005" : "1.00",
-        shipping: {
-          "@type": "PriceSpecification",
-          price: "2.50",
-          priceCurrency: variant === "currency" ? "EUR" : "USD",
-        },
-        fee: 0.5,
-        discount: "2.00",
-        ...(variant === "refund" && { refund: "1.00" }),
-        ...(variant === "duplicate" && { shippingCost: "2.50" }),
-      }),
-      priceCurrency: "USD",
-      orderedItem: [
-        {
-          "@type": "OrderItem",
-          orderQuantity: 2,
-          orderedItem: { "@type": "Product", name: "Fixture Kettle" },
-          priceSpecification: {
-            "@type": "UnitPriceSpecification",
-            price: "12.35",
-            priceCurrency: "USD",
-          },
-        },
-      ],
-    };
-    const fixture = await setup(
-      target,
-      `
-    <title>Purchase history</title><script type="application/ld+json">${JSON.stringify(order)}</script>
-    <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
-    <main><h1>Purchase history</h1>
-      <a href="${variant === "bare sibling" ? "https://vod.ebay.com/vod/FetchOrderDetails" : "/mye/myebay/orderdetails"}?orderId=${orderNumber}">View order details</a>
-      <p>Private note</p>
-    </main>`,
-      { receiptPreview, legacy: variant === "rollback" },
-    );
-    try {
-      await fixture.start();
-      if (variant === "bare sibling") {
-        await expect
-          .poll(() => fixture.results)
-          .toEqual([{ kind: "refused", reason: "unavailable" }]);
-        expect(fixture.harness.mock.clips).toEqual([]);
-        return;
-      }
-      if (!valid) {
-        await expect
-          .poll(() => fixture.results)
-          .toMatchObject([{ kind: "missing_order", orderFound: true }]);
-        expect(fixture.results[0]).not.toHaveProperty("receipt");
-        return;
-      }
-      await expect
-        .poll(() => fixture.results)
-        .toMatchObject([
-          {
-            kind: "missing_order",
-            receipt: {
-              currency: "USD",
-              orderNumber,
-              totalMinor: adjusted ? 2670 : 2470,
-              ...(adjusted && {
-                chargesMinor: {
-                  tax: 100,
-                  shipping: 250,
-                  fee: 50,
-                  discount: 200,
-                },
-              }),
-              lines: [
-                { title: "Fixture Kettle", quantity: 2, unitMinor: 1235 },
-              ],
-            },
-          },
-        ]);
-      const panel = await fixture.harness.context.newPage();
-      await panel.goto(
-        "chrome-extension://" +
-          fixture.harness.extensionId +
-          "/options.html?surface=sidepanel",
-      );
-      await expect(
-        panel.getByText("2 × Fixture Kettle · $24.70"),
-      ).toBeVisible();
-      await expect(
-        panel.getByText("Preview only", { exact: true }),
-      ).toBeVisible();
-      if (adjusted)
-        await expect(
-          panel.getByText("Discount · −$2.00", { exact: true }),
-        ).toBeVisible();
-      expect(JSON.stringify(fixture.requests)).not.toContain("Private note");
-      expect(fixture.harness.mock.clips).toEqual([]);
-    } finally {
-      await fixture.harness.cleanup();
-    }
-  });
-}
 test("a pending-only poll still reaches Pi on Worker rollback", async () => {
   const harness = await launch("consented");
   try {
@@ -1100,11 +1041,11 @@ test("a pending-only poll still reaches Pi on Worker rollback", async () => {
     mock.setEvidence(
       () => ({ action: "claim", version: 1, claim: null }),
       false,
-      false,
       true,
     );
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = DEFAULT_TRACKING_SITES;
     });
     const page = await connect(harness);
     await expect
@@ -1136,7 +1077,8 @@ test("a pending-only poll still reaches Pi on Worker rollback", async () => {
       .toBe(1);
     const poll = mock.callsTo("commands/next")[polls]?.body;
     expect(poll).toMatchObject({
-      pendingEvidence: { action: "claim", version: 1, carriers: ["usps"] },
+      trackingOrigins: ["https://tools.usps.com"],
+      pendingEvidence: { action: "claim", version: 1 },
     });
     expect(poll).not.toHaveProperty("evidence");
   } finally {
@@ -1146,11 +1088,10 @@ test("a pending-only poll still reaches Pi on Worker rollback", async () => {
 
 for (const accepted of [false, true]) {
   test(`parcel retry counts an acknowledgement even without verification · ${accepted}`, async () => {
-    const target = {
-      kind: "carrier_tracking",
-      carrier: "ups",
-      trackingNumber: "1Z0000000000000000",
-    } as const;
+    const target = trackingDestination(
+      "https://www.ups.com",
+      "1Z0000000000000000",
+    );
     const harness = await launch("consented");
     try {
       harness.mock.setConfig((config) => {
@@ -1160,6 +1101,7 @@ for (const accepted of [false, true]) {
           startHour: hour,
           endHour: (hour + 2) % 24,
         };
+        config.trackingSites = DEFAULT_TRACKING_SITES;
       });
       await harness.context.route(
         browserEvidenceDestination(target)!.href,
@@ -1171,41 +1113,37 @@ for (const accepted of [false, true]) {
       );
       const { mock } = harness;
       let reported = false;
-      mock.setEvidence(
-        (request) => {
-          if (request.action === "claim")
-            return {
-              action: "claim",
+      mock.setEvidence((request) => {
+        if (request.action === "claim")
+          return {
+            action: "claim",
+            version: 1,
+            claim: request.resumeParcel
+              ? {
+                  run: request.resumeParcel,
+                  automatic: true,
+                  lease: crypto.randomUUID(),
+                  expiresAt: new Date(Date.now() + 90_000).toISOString(),
+                  target,
+                }
+              : null,
+          };
+        if (request.action === "check")
+          return { action: "check", version: 1, accepted: true };
+        expect(request).toMatchObject({
+          action: "report",
+          result: { kind: "parcel_page" },
+        });
+        reported = true;
+        return accepted
+          ? {
+              action: "report",
               version: 1,
-              claim: request.resumeParcel
-                ? {
-                    run: request.resumeParcel,
-                    automatic: true,
-                    lease: crypto.randomUUID(),
-                    expiresAt: new Date(Date.now() + 90_000).toISOString(),
-                    target,
-                  }
-                : null,
-            };
-          if (request.action === "check")
-            return { action: "check", version: 1, accepted: true };
-          expect(request).toMatchObject({
-            action: "report",
-            result: { kind: "parcel_page" },
-          });
-          reported = true;
-          return accepted
-            ? {
-                action: "report",
-                version: 1,
-                accepted: true,
-                verifiedStatus: null,
-              }
-            : null;
-        },
-        false,
-        true,
-      );
+              accepted: true,
+              verifiedStatus: null,
+            }
+          : null;
+      }, true);
       const page = await connect(harness);
       await page.locator("#tracking-sites summary").click();
       await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
@@ -1224,9 +1162,12 @@ for (const accepted of [false, true]) {
   });
 }
 
-test("Check now uses the saved carriers once inside the discovery interval", async () => {
+test("Check now uses the saved tracking origins once inside the discovery interval", async () => {
   const harness = await launch("consented");
   try {
+    harness.mock.setConfig((config) => {
+      config.trackingSites = DEFAULT_TRACKING_SITES;
+    });
     const requests: BrowserEvidenceRequest[] = [];
     harness.mock.setEvidence((request) => {
       requests.push(request);
@@ -1264,10 +1205,10 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
       "No new check started.",
     );
     expect(
-      requests.filter((r) => r.action === "claim" && r.carriers?.length),
+      requests.filter((r) => r.action === "claim" && r.trackingOrigins?.length),
     ).toEqual([]);
     // A storage refresh between pressing and releasing Resume must keep
-    // the same button, even when the last selected carrier changes.
+    // the same button, even when the last selected origin changes.
     await resume.focus();
     await page.keyboard.down("Space");
     await selected.evaluate((box: HTMLInputElement) => box.click());
@@ -1285,107 +1226,76 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
       "No new check started.",
     );
     expect(
-      requests.filter((r) => r.action === "claim" && r.carriers?.length),
+      requests.filter((r) => r.action === "claim" && r.trackingOrigins?.length),
     ).toEqual([
-      { action: "claim", version: 1, parcelLinks: "paths", carriers: ["usps"] },
+      {
+        action: "claim",
+        version: 1,
+        parcelLinks: "paths",
+        trackingOrigins: ["https://tools.usps.com"],
+      },
     ]);
   } finally {
     await harness.cleanup();
   }
 });
 
-for (const activity of [
-  {
-    title: "Tracking paused",
-    detail: "Tracking paused. Resume after verification.",
-    pausedCarrier: "ups",
-  },
-  {
-    title: "ups.com · Check stopped: History and facts are separated",
-    detail: "Check stopped: History and facts are separated",
-  },
-  {
-    title: "Updated explanation",
-    detail: "Different wording",
-    retryCarrier: "ups",
-  },
-])
-  test(`retry parcel targets only its Run for ${activity.title}`, async () => {
-    const harness = await launch("consented");
-    try {
-      const requests: BrowserEvidenceRequest[] = [];
-      harness.mock.setEvidence((request) => {
-        requests.push(request);
-        return { action: "claim", version: 1, claim: null };
-      });
-      const page = await connect(harness);
-      await page.evaluate(
-        async (entry) =>
-          chrome.storage.local.set({
-            "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
-            activity: [
-              {
-                key: "evidence:RUN-AAAA",
-                kind: "background",
-                at: new Date().toISOString(),
-                ...entry,
-                entityShortcode: "RUN-AAAA",
-                outcome: "needs_human",
-              },
-            ],
-          }),
-        activity,
-      );
-      await page.reload();
-      await page.locator("#history-heading").click();
-      await page.locator("#settings > summary").click();
-      const button = page.getByRole("button", { name: "Retry parcel" });
-      await button.click();
-      await expect(
-        page.getByText("Enable the carrier in settings after verification."),
-      ).toBeVisible();
-      await page.locator("#tracking-sites summary").click();
-      await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
-      if (activity.pausedCarrier) {
-        await page.evaluate(() =>
-          chrome.storage.local.set({
-            "parcelChecksPaused:00000000-0000-4000-8000-000000000001": true,
-            "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
-          }),
-        );
-        const resume = page.getByRole("button", {
-          name: "Resume package checks",
-        });
-        await expect(resume).toBeVisible();
-        await expect(page.locator("#tracking-pauses")).toBeHidden();
-        await button.click();
-        await expect(
-          page.getByText(
-            "Resume package checks in Capture settings before retrying.",
-          ),
-        ).toBeVisible();
-        await resume.click();
-        await page.getByRole("button", { name: "Resume ups.com" }).click();
-        await expect(page.locator("#tracking-pauses")).toBeHidden();
-      }
-      await button.click();
-      await expect
-        .poll(() =>
-          requests.filter((r) => r.action === "claim" && r.resumeParcel),
-        )
-        .toEqual([
+test("retry parcel targets only its Run for retryOrigin", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.setConfig((config) => {
+      config.trackingSites = DEFAULT_TRACKING_SITES;
+    });
+    const requests: BrowserEvidenceRequest[] = [];
+    harness.mock.setEvidence((request) => {
+      requests.push(request);
+      return { action: "claim", version: 1, claim: null };
+    });
+    const page = await connect(harness);
+    await page.evaluate(async () =>
+      chrome.storage.local.set({
+        activity: [
           {
-            action: "claim",
-            version: 1,
-            parcelLinks: "paths",
-            carriers: ["ups"],
-            resumeParcel: "RUN-AAAA",
+            key: "evidence:RUN-AAAA",
+            kind: "background",
+            at: new Date().toISOString(),
+            title: "Updated explanation",
+            detail: "Different wording",
+            retryOrigin: "https://www.ups.com",
+            entityShortcode: "RUN-AAAA",
+            outcome: "needs_human",
           },
-        ]);
-    } finally {
-      await harness.cleanup();
-    }
-  });
+        ],
+      }),
+    );
+    await page.reload();
+    await page.locator("#history-heading").click();
+    await page.locator("#settings > summary").click();
+    const button = page.getByRole("button", { name: "Retry parcel" });
+    await button.click();
+    await expect(
+      page.getByText("Enable the carrier in settings after verification."),
+    ).toBeVisible();
+    await page.locator("#tracking-sites summary").click();
+    await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+    await button.click();
+    await expect
+      .poll(() =>
+        requests.filter((r) => r.action === "claim" && r.resumeParcel),
+      )
+      .toEqual([
+        {
+          action: "claim",
+          version: 1,
+          parcelLinks: "paths",
+          trackingOrigins: ["https://www.ups.com"],
+          resumeParcel: "RUN-AAAA",
+        },
+      ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 for (const [issue, numbers] of [
   ["missing", []],
@@ -1394,11 +1304,7 @@ for (const [issue, numbers] of [
 ] as const) {
   test(`a redirected page with ${issue} parcel identity cannot report delivery`, async () => {
     const fixture = await setup(
-      {
-        kind: "carrier_tracking",
-        carrier: "usps",
-        trackingNumber: "9400000000000000000000",
-      },
+      trackingDestination("https://tools.usps.com", "9400000000000000000000"),
       `<script>history.replaceState(null,"","/tracking/?tLabels=9400000000000000000000")</script>
       <main>${numbers.map((number) => `<p data-testid="tracking-number">${number}</p>`).join("")}
       <p data-testid="tracking-status">Delivered</p></main>`,
@@ -1421,7 +1327,7 @@ for (const [route, reason] of [
   test(`separate parcel results on ${route} cannot prove delivery`, async () => {
     const trackingNumber = "9400000000000000000000";
     const fixture = await setup(
-      { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+      trackingDestination("https://tools.usps.com", trackingNumber),
       `<script>history.replaceState(null,"","${route}")</script><main>
       <div><span class="tracking-number">${trackingNumber}</span></div>
       <article>Other parcel<p data-testid="tracking-status">Delivered</p></article></main>`,
@@ -1447,7 +1353,7 @@ for (const [label, markup] of [
   test(`${label} stops evidence even beside an exact parcel`, async () => {
     const trackingNumber = "1Z0000000000000000";
     const fixture = await setup(
-      { kind: "carrier_tracking", carrier: "ups", trackingNumber },
+      trackingDestination("https://www.ups.com", trackingNumber),
       `<main><p>Tracking number: ${trackingNumber}</p><p>Delivered</p>${markup}</main>`,
       { parcelReview: true },
     );
@@ -1470,7 +1376,7 @@ for (const interactive of [false, true]) {
     async () => {
       const trackingNumber = "1Z0000000000000000";
       const fixture = await setup(
-        { kind: "carrier_tracking", carrier: "ups", trackingNumber },
+        trackingDestination("https://www.ups.com", trackingNumber),
         `<title>Tracking</title><main><div>Tracking number: ${trackingNumber}</div><div>Delivered</div></main>
        <div class="grecaptcha-badge"><iframe src="/recaptcha/api2/anchor?size=invisible"></iframe></div>
        ${interactive ? '<dialog open style="opacity:0"><iframe src="/recaptcha/api2/bframe"></iframe></dialog>' : ""}`,
@@ -1503,18 +1409,18 @@ for (const interactive of [false, true]) {
             page.evaluate(async () => {
               const { activity } = await chrome.storage.local.get("activity");
               return Array.isArray(activity)
-                ? activity[0]?.retryCarrier
+                ? activity[0]?.retryOrigin
                 : undefined;
             }),
           )
-          .toBe(interactive ? "ups" : null);
-        const key = "parcelReview:00000000-0000-4000-8000-000000000001";
+          .toBe(interactive ? "https://www.ups.com" : null);
+        const key = "trackingOrigins:00000000-0000-4000-8000-000000000001";
         expect(
           await page.evaluate(
             async (k) => (await chrome.storage.local.get(k))[k],
             key,
           ),
-        ).toEqual(["ups"]);
+        ).toEqual(["https://www.ups.com"]);
         await page.reload();
         const alert = page.locator("#tracking-pauses");
         if (interactive) {
@@ -1623,7 +1529,7 @@ for (const interactive of [false, true]) {
 test("Pi receives the visible parcel result without a carrier layout or surrounding account details", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<iframe hidden src="/captcha"></iframe><nav>Another shipment</nav><main><section><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><aside><a href="#events">Moving through the network</a></aside></section><footer>Account settings</footer></main>`,
     { parcelReview: true },
   );
@@ -1650,7 +1556,7 @@ test("Pi receives the visible parcel result without a carrier layout or surround
 test("a second formatted parcel number stops the excerpt before transmission", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<main><p>${trackingNumber}</p><section>1234 5678 9012 Delivered</section></main>`,
     { parcelReview: true },
   );
@@ -1668,7 +1574,7 @@ test("a committed parcel remains readable while an image is pending", async () =
   test.setTimeout(45000);
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<article><p>${trackingNumber}</p><p>Moving through the network</p><img src="/pending.png"></article>`,
     { parcelReview: true },
   );
@@ -1695,7 +1601,7 @@ test("a committed parcel remains readable while an image is pending", async () =
 test("tracking controls cannot pull in a private footer", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    trackingDestination("https://tools.usps.com", trackingNumber),
     `<main><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><footer>Private account details</footer></main>`,
     { parcelReview: true },
   );
@@ -1710,21 +1616,21 @@ test("tracking controls cannot pull in a private footer", async () => {
 });
 
 test("uses the signed-in order history without another visit or closing the member tab", async () => {
-  const profile = "amzn1.account.SYNTHETIC1234";
-  const target = {
-    kind: "missing_order",
-    accountIdentityDigest: await sha256Hex("amazon:" + profile),
+  const customerId = "A1SYNTHETIC1234";
+  const target = await storeOrderTarget({
+    identity: await sha256Hex(
+      JSON.stringify([STORE_ORIGIN, "config", customerId]),
+    ),
     orderNumber: "123-1234567-1234567",
-    page: 1,
-  } as const;
+  });
   const fixture = await setup(
     target,
-    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Your Orders</h1><a href="/your-orders/order-details?orderID=${target.orderNumber}">Details</a></main>`,
+    `<script>window.__cfg = { customerId: "${customerId}" };</script><main><h1>Your Orders</h1><a href="/orders/details?orderId=${target.orderNumber}">Details</a></main>`,
+    { automatic: true },
   );
   try {
     const page = await fixture.harness.context.newPage();
-    const url = "https://www.amazon.com/gp/css/order-history";
-    await page.goto(url + "?ref_=nav_orders_first");
+    await page.goto(STORE_HISTORY_URL);
     const visits = fixture.visits();
     await fixture.start();
     await expect
@@ -1739,7 +1645,7 @@ test("uses the signed-in order history without another visit or closing the memb
         },
       ]);
     expect(page.isClosed()).toBe(false);
-    expect(page.url()).toBe(url + "?ref_=nav_orders_first");
+    expect(page.url()).toBe(STORE_HISTORY_URL);
     expect(fixture.visits()).toBe(visits);
     for (const suffix of [
       "?page=2",
@@ -1747,7 +1653,9 @@ test("uses the signed-in order history without another visit or closing the memb
       "#history",
       "?ref_=a&ref_=b",
     ])
-      expect(browserEvidenceUrlMatches(target, url + suffix)).toBe(false);
+      expect(
+        browserEvidenceUrlMatches(target, STORE_HISTORY_URL + suffix),
+      ).toBe(false);
   } finally {
     await fixture.harness.cleanup();
   }
@@ -1755,24 +1663,20 @@ test("uses the signed-in order history without another visit or closing the memb
 
 for (const legacy of [false, true]) {
   test(`an order account mismatch stays paused after report loss · legacy ${legacy}`, async () => {
-    const digest = await sha256Hex("ebay:fixture-buyer");
+    const profile = await storeProfile();
+    const digest = profile.accountIdentityDigest;
     const fixture = await setup(
-      {
-        kind: "missing_order",
-        accountIdentityDigest: digest,
-        orderNumber,
-        page: 1,
-      },
-      '<nav id="gh-ug"><a href="/usr/another-buyer">Profile</a></nav><main><h1>Purchase history</h1></main>',
-      { automatic: true, legacy, loseReport: true },
+      await storeOrderTarget({ identity: digest }),
+      `${storeNav("another-buyer")}<main><h1>Purchase history</h1></main>`,
+      { automatic: true, legacy, loseReport: true, enroll: false },
     );
     try {
       const grant = fixture.harness.mock.config.grant.id;
-      const key = "ebay:" + grant;
+      const key = "orderHistoryProfiles:" + grant;
       const pause = "evidencePause:" + grant + ":" + digest;
       await fixture.harness.worker.evaluate(
         async (values) => chrome.storage.local.set(values),
-        { [key]: digest },
+        { [key]: [profile] },
       );
       await fixture.start();
       await expect
@@ -1793,7 +1697,7 @@ for (const legacy of [false, true]) {
           async (keys) => chrome.storage.local.get(keys),
           [key, pause],
         ),
-      ).toEqual({ [key]: digest, [pause]: true });
+      ).toEqual({ [key]: [profile], [pause]: true });
     } finally {
       await fixture.harness.cleanup();
     }
@@ -1801,26 +1705,29 @@ for (const legacy of [false, true]) {
 }
 
 test("an automatic history challenge stops further checks on that profile", async () => {
-  const digest = await sha256Hex("amazon:amzn1.account.SYNTHETIC1234");
+  const customerId = "A1SYNTHETIC1234";
+  const digest = await sha256Hex(
+    JSON.stringify([STORE_ORIGIN, "config", customerId]),
+  );
+  const profile = await storeProfile(digest);
   const fixture = await setup(
-    {
-      kind: "missing_order",
-      accountIdentityDigest: digest,
+    await storeOrderTarget({
+      identity: digest,
       orderNumber: "123-1234567-1234567",
-      page: 1,
-    },
+    }),
     "<title>Verify you are human</title>",
-    { automatic: true },
+    { automatic: true, enroll: false },
   );
   try {
-    const key = "amazon:00000000-0000-4000-8000-000000000001";
+    const key = "orderHistoryProfiles:00000000-0000-4000-8000-000000000001";
     const page = await fixture.harness.context.newPage();
     await page.goto(
       `chrome-extension://${fixture.harness.extensionId}/options.html`,
     );
     await page.evaluate(
-      async ({ key, digest }) => chrome.storage.local.set({ [key]: digest }),
-      { key, digest },
+      async ({ key, profile }) =>
+        chrome.storage.local.set({ [key]: [profile] }),
+      { key, profile },
     );
     await fixture.start();
     await expect
@@ -1836,18 +1743,18 @@ test("an automatic history challenge stops further checks on that profile", asyn
           key,
         ),
       )
-      .toBe(digest);
+      .toEqual([profile]);
     await page.reload();
-    await expect(
-      page.locator("#order-history-controls button").first(),
-    ).toHaveText("Verify this account");
+    await page.locator("#settings > summary").click();
+    await expect(page.locator("#order-history-controls")).toContainText(
+      "Order checks paused",
+    );
     const handoff = page.locator("#open-handoff button");
-    await expect(handoff).toHaveText("Open amazon.com");
+    await expect(handoff).toHaveText("Open store.example");
     const challenge = fixture.harness.context
       .pages()
-      .find((p) => p.url().startsWith("https://www.amazon.com/"));
+      .find((p) => p.url().startsWith(STORE_ORIGIN + "/"));
     expect(challenge).toBeDefined();
-    await page.locator("#settings > summary").click();
     await handoff.click();
     await expect
       .poll(() => challenge?.evaluate(() => document.visibilityState))
@@ -1881,7 +1788,7 @@ for (const ambiguous of [
     const split = ambiguous === "split" || ambiguous === "unrelated";
     const trackingNumber = "999000000001";
     const fixture = await setup(
-      { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+      trackingDestination("https://www.fedex.com", trackingNumber),
       `<header>Search for ${trackingNumber}</header><main id="summary" ${ambiguous === "late" ? "hidden" : ""}>
     ${ambiguous === "late" ? '<script>setTimeout(()=>document.getElementById("summary").hidden=false,2400)</script>' : ""}${split ? "<section>" : ""}<button aria-label="Copy tracking number">Copy</button>${split ? "</section><section>" : ""}<progress value="1" max="3"></progress><p>Label created On the way Delivered</p>
     ${ambiguous === "unrelated" ? "</section><section>Account" : ""}${ambiguous === "account" ? "<aside>" : ""}<button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content.cloneNode(true)); this.parentElement.hidden=true">View more details</button>
@@ -1914,7 +1821,7 @@ for (const ambiguous of [
 test("a repeated tracking number cannot widen a parcel result", async () => {
   const trackingNumber = "999000000001";
   const fixture = await setup(
-    { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+    trackingDestination("https://www.fedex.com", trackingNumber),
     `<main><div><b>${trackingNumber}</b><p>On the way</p></div><section>Other shipment delivered to private address</section><p>${trackingNumber}</p></main>`,
     { parcelReview: true },
   );
@@ -1940,7 +1847,7 @@ for (const layout of [desktopParcelDetails, dividedParcelDetails])
     async () => {
       const trackingNumber = "999000000001";
       const fixture = await setup(
-        { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+        trackingDestination("https://www.fedex.com", trackingNumber),
         parcelSummary(trackingNumber) +
           "<template>" +
           layout(trackingNumber) +
@@ -1966,11 +1873,10 @@ for (const layout of [desktopParcelDetails, dividedParcelDetails])
   );
 
 test("a sibling sign-in redirect stays available for member verification only", async () => {
-  const target = {
-    kind: "carrier_tracking",
-    carrier: "ups",
-    trackingNumber: "1Z0000000000000000",
-  } as const;
+  const target = trackingDestination(
+    "https://www.ups.com",
+    "1Z0000000000000000",
+  );
   const auth = "https://login.ups.com/login?session=synthetic-session";
   const fixture = await setup(
     target,
@@ -2081,7 +1987,8 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
     await expect
       .poll(() => polls().at(-1)?.body)
       .toMatchObject({
-        evidence: { action: "claim", carriers: ["usps"] },
+        trackingOrigins: ["https://tools.usps.com"],
+        evidence: { action: "claim" },
       });
   } finally {
     await harness.cleanup();
@@ -2172,8 +2079,13 @@ test("local check diagnostics explain the current grant without leaking parcel d
         ],
         ["evidencePause:00000000-0000-4000-8000-000000000001:" +
         "b".repeat(64)]: true,
-        "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
-        "ebay:other": "d".repeat(64),
+        "orderHistoryProfiles:other": [
+          {
+            vendorAccount: "VACCT-OTH22",
+            historyUrl: "https://other.example/orders",
+            accountIdentityDigest: "d".repeat(64),
+          },
+        ],
         "parcelReview:00000000-0000-4000-8000-000000000001": ["ups", "fedex"],
         "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
         "evidencePause:other:https://www.fedex.com": true,
@@ -2193,16 +2105,10 @@ test("local check diagnostics explain the current grant without leaking parcel d
             enrollment: "history",
             status: "verification_paused",
           },
-          {
-            origin: "https://www.amazon.com",
-            enrollment: "saved_sign_in",
-            status: "eligible",
-          },
         ],
         sites: expect.arrayContaining([
           { origin: "https://www.ups.com", status: "verification_paused" },
           { origin: "https://www.fedex.com", status: "eligible" },
-          { origin: "https://tools.usps.com", status: "disabled" },
         ]),
       },
     });
@@ -2261,79 +2167,16 @@ test("local check diagnostics distinguish missing site access from a denied site
   }
 });
 
-test("switching history cannot strand a claim or an active account read", async () => {
-  const harness = await launch("consented");
-  try {
-    const options = await connect(harness);
-    const grant = harness.mock.config.grant.id;
-    const result = await options.evaluate(async (grantId) => {
-      const local: typeof import("../src/state.ts") = await import(
-        chrome.runtime.getURL("state.js")
-      );
-      const digest = "c".repeat(64);
-      const key = "amazon:" + grantId;
-      await chrome.storage.local.set({ [key]: digest });
-      const [saved] = await local.orderEnrollments(grantId);
-      if (!saved || !("site" in saved))
-        throw new Error("Missing saved sign-in");
-      const target = {
-        vendorAccount:
-          "VACCT-SHP22" as import("@cubby/schemas/browser-repair").BrowserHistoryProfile["vendorAccount"],
-        historyUrl: saved.origin + "/orders",
-        accountIdentityDigest: digest,
-      };
-      const convert = () =>
-        local.updateOrderHistoryProfile(
-          grantId,
-          target,
-          "enroll",
-          async () => true,
-          digest,
-          saved,
-        );
-      const results = [];
-      for (const lock of [
-        local.RUNNER_LOCK,
-        local.evidenceScopeLock(saved.origin, digest),
-      ]) {
-        results.push(await navigator.locks.request(lock, convert));
-      }
-      const unchanged = await local.orderEnrollments(grantId);
-      await chrome.storage.local.remove(key);
-      results.push(await convert());
-      return {
-        results,
-        unchanged: JSON.stringify(unchanged) === JSON.stringify([saved]),
-        profiles: await local.orderHistoryProfiles(grantId),
-      };
-    }, grant);
-    expect(result).toEqual({
-      results: ["busy", "busy", "changed"],
-      unchanged: true,
-      profiles: [],
-    });
-  } finally {
-    await harness.cleanup();
-  }
-});
-
 test("scheduled poll drains multiple automatic parcels before recording lastTracking", async () => {
   const harness = await launch("consented");
   try {
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = DEFAULT_TRACKING_SITES;
     });
     const targets = [
-      {
-        kind: "carrier_tracking" as const,
-        carrier: "usps" as const,
-        trackingNumber: "9400000000000000000000",
-      },
-      {
-        kind: "carrier_tracking" as const,
-        carrier: "ups" as const,
-        trackingNumber: "1Z0000000000000000",
-      },
+      trackingDestination("https://tools.usps.com", "9400000000000000000000"),
+      trackingDestination("https://www.ups.com", "1Z0000000000000000"),
     ];
     for (const target of targets) {
       const url = browserEvidenceDestination(target)!.href;
@@ -2367,10 +2210,15 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
       .poll(() =>
         harness.worker.evaluate(
           async (key) => (await chrome.storage.local.get(key))[key],
-          `parcelReview:${grantId}`,
+          `trackingOrigins:${grantId}`,
         ),
       )
-      .toEqual(expect.arrayContaining(["usps", "ups"]));
+      .toEqual(
+        expect.arrayContaining([
+          "https://tools.usps.com",
+          "https://www.ups.com",
+        ]),
+      );
     await page.close();
     expect(await readLastTracking()).toBeUndefined();
 
@@ -2385,7 +2233,7 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
     }));
     const claimRequests: Array<{
       pendingOnly: boolean;
-      carriers: string[] | undefined;
+      trackingOrigins: string[] | undefined;
       offered: string | null;
       lastTrackingBefore: unknown;
     }> = [];
@@ -2397,16 +2245,19 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
         case "claim": {
           const lastTrackingBefore = await readLastTracking();
           const pendingOnly = request.pendingOnly === true;
+          const nextOrigin =
+            claims[0] && claims[0].target.kind === "carrier_tracking"
+              ? browserEvidenceDestination(claims[0].target)?.origin
+              : undefined;
           const next =
             !pendingOnly &&
-            claims[0] &&
-            claims[0].target.kind === "carrier_tracking" &&
-            request.carriers?.includes(claims[0].target.carrier)
+            nextOrigin &&
+            request.trackingOrigins?.includes(nextOrigin)
               ? claims.shift()!
               : null;
           claimRequests.push({
             pendingOnly,
-            carriers: request.carriers,
+            trackingOrigins: request.trackingOrigins,
             offered: next?.run ?? null,
             lastTrackingBefore,
           });
@@ -2430,7 +2281,7 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
           };
         }
         default:
-          throw new Error(`Unexpected evidence action: ${request.action}`);
+          throw new Error(`Unexpected evidence action: ${String(request)}`);
       }
     });
 
@@ -2446,7 +2297,10 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
     expect(claimRequests).toEqual(
       ["RUN-AAAA", "RUN-BBBB", null].map((offered) => ({
         pendingOnly: false,
-        carriers: expect.arrayContaining(["usps", "ups"]),
+        trackingOrigins: expect.arrayContaining([
+          "https://tools.usps.com",
+          "https://www.ups.com",
+        ]),
         offered,
         lastTrackingBefore: undefined,
       })),
@@ -2456,7 +2310,10 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
     await expect.poll(() => claimRequests.length).toBe(4);
     expect(claimRequests[3]).toEqual({
       pendingOnly: true,
-      carriers: expect.arrayContaining(["usps", "ups"]),
+      trackingOrigins: expect.arrayContaining([
+        "https://tools.usps.com",
+        "https://www.ups.com",
+      ]),
       offered: null,
       lastTrackingBefore: recordedAt,
     });
@@ -2471,6 +2328,7 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
   try {
     harness.mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = DEFAULT_TRACKING_SITES;
     });
 
     const page = await connect(harness);
@@ -2492,26 +2350,26 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
       .poll(() =>
         harness.worker.evaluate(
           async (key) => (await chrome.storage.local.get(key))[key],
-          `parcelReview:${grantId}`,
+          `trackingOrigins:${grantId}`,
         ),
       )
-      .toEqual(expect.arrayContaining(["usps"]));
+      .toEqual(expect.arrayContaining(["https://tools.usps.com"]));
     await page.close();
     expect(await readLastTracking()).toBeUndefined();
 
     let busy = true;
     const claimRequests: Array<{
       pendingOnly: boolean;
-      carriers: string[] | undefined;
+      trackingOrigins: string[] | undefined;
       busy: boolean;
     }> = [];
     harness.mock.setEvidence((request) => {
       if (request.action !== "claim")
-        throw new Error(`Unexpected evidence action: ${request.action}`);
+        throw new Error(`Unexpected evidence action: ${String(request)}`);
       const isBusy = busy;
       claimRequests.push({
         pendingOnly: request.pendingOnly === true,
-        carriers: request.carriers,
+        trackingOrigins: request.trackingOrigins,
         busy: isBusy,
       });
       return {
@@ -2526,7 +2384,7 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     await expect.poll(() => claimRequests.length).toBe(1);
     expect(claimRequests[0]).toEqual({
       pendingOnly: false,
-      carriers: ["usps"],
+      trackingOrigins: ["https://tools.usps.com"],
       busy: true,
     });
     expect(await readLastTracking()).toBeUndefined();
@@ -2538,7 +2396,7 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     const recordedAt = await readLastTracking();
     expect(claimRequests[1]).toEqual({
       pendingOnly: false,
-      carriers: ["usps"],
+      trackingOrigins: ["https://tools.usps.com"],
       busy: false,
     });
 
@@ -2546,7 +2404,7 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     await expect.poll(() => claimRequests.length).toBe(3);
     expect(claimRequests[2]).toEqual({
       pendingOnly: true,
-      carriers: ["usps"],
+      trackingOrigins: ["https://tools.usps.com"],
       busy: false,
     });
     expect(await readLastTracking()).toBe(recordedAt);

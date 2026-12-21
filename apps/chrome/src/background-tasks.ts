@@ -33,7 +33,6 @@ import {
   BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
   parcelIdentifierSource,
-  browserReceiptCharges,
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
@@ -99,16 +98,14 @@ import {
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
-  type orderProfile,
   RUNNER_LOCK,
   evidenceScopeLock,
-  orderEnrollments,
   orderHistoryProfiles,
   observedHistoryPages,
   rememberHistoryPage,
   evidencePauseKey,
   evidencePaused,
-  effectiveCarriers,
+  effectiveTrackingOrigins,
   appendActivity,
   readSession,
   readState,
@@ -1608,8 +1605,6 @@ type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
 
 type AgentCommandClaimResponse = BrowserAgentCommandClaimOut & {
   evidence?: unknown;
-  receiptPreview?: boolean;
-  receiptCharges?: boolean;
   profilePause?: boolean;
   parcelReview?: boolean;
 };
@@ -2412,26 +2407,20 @@ async function executeEvidenceClaim(
   slot: EvidenceSlot,
   selectedEvidence: boolean,
 ) {
-  const allowReceipt = capabilities.receiptPreview === true;
-  const allowReceiptCharges = capabilities.receiptCharges === true;
   const parcelReview = capabilities.parcelReview === true;
   const destination = browserEvidenceDestination(claim.target);
   if (!destination) return;
   const reportUrl = destination.href;
   const order = claim.target.kind === "missing_order" ? claim.target : null;
-  const legacyPaging =
-    !!order &&
-    !order.history &&
-    browserEvidenceDestination({ ...order, page: 2 }) !== null;
   const localProfile = async () =>
     (await orderHistoryProfiles(grantId)).find(
       (entry) =>
         entry.vendorAccount === order?.vendorAccount &&
         entry.accountIdentityDigest === order.accountIdentityDigest,
     );
-  const profile = order?.history ? await localProfile() : undefined;
+  const profile = order ? await localProfile() : undefined;
   if (
-    order?.history &&
+    order &&
     (!claim.automatic ||
       !profile ||
       new URL(profile.historyUrl).origin !== order.history.origin ||
@@ -2446,7 +2435,7 @@ async function executeEvidenceClaim(
         order?.vendorAccount,
         order?.orderNumber,
         order?.accountIdentityDigest,
-        order?.history?.key,
+        order?.history.key,
         page,
         link,
       ]),
@@ -2465,18 +2454,14 @@ async function executeEvidenceClaim(
       ? await observedPage(profile.historyUrl, order.page)
       : destination.href;
   const url = observed ?? destination.href;
+  if (
+    claim.target.kind === "carrier_tracking" &&
+    !(await effectiveTrackingOrigins(grantId)).includes(new URL(url).origin)
+  )
+    return;
   async function enrolled() {
-    if (!order) return false;
-    if (order.history)
-      return (
-        !!profile && (await localProfile())?.historyUrl === profile.historyUrl
-      );
-    return (await orderEnrollments(grantId)).some(
-      (entry) =>
-        "origin" in entry &&
-        entry.origin === new URL(url).origin &&
-        entry.accountIdentityDigest === order.accountIdentityDigest,
-    );
+    if (!order || !profile) return false;
+    return (await localProfile())?.historyUrl === profile.historyUrl;
   }
   const exactUrl = (candidate: string) =>
     profile
@@ -2497,10 +2482,11 @@ async function executeEvidenceClaim(
       (!claim.automatic ||
         pausedHere ||
         !(await evidencePaused(grantId, scope))) &&
-      ((!claim.automatic && !order?.history) ||
-        (order && (await enrolled())) ||
+      ((order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
-          (await effectiveCarriers(grantId)).includes(claim.target.carrier))) &&
+          (await effectiveTrackingOrigins(grantId)).includes(
+            new URL(url).origin,
+          ))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       (!claim.automatic ||
         selectedEvidence ||
@@ -2577,8 +2563,6 @@ async function executeEvidenceClaim(
     }
     outcome.acknowledged = true;
     if (!(await localGrant(paused))) return;
-    const receipt =
-      result.kind === "missing_order" ? result.receipt : undefined;
     // The server acknowledges the last page but retains a scan_limit refusal.
     const scanLimit =
       result.kind === "missing_order" &&
@@ -2615,9 +2599,7 @@ async function executeEvidenceClaim(
               : result.kind === "refused"
                 ? "Check stopped: " + (explanation ?? result.reason)
                 : result.orderFound
-                  ? receipt
-                    ? "Receipt preview"
-                    : "Order found"
+                  ? "Order found"
                   : scanLimit
                     ? "History scan limit reached. Order still unresolved."
                     : result.hasNextPage
@@ -2627,12 +2609,12 @@ async function executeEvidenceClaim(
       connection,
       {
         key: "evidence:" + claim.run,
-        retryCarrier:
+        retryOrigin:
           claim.automatic &&
           result.kind === "refused" &&
           (paused || result.reason === "unavailable") &&
           claim.target.kind === "carrier_tracking"
-            ? claim.target.carrier
+            ? new URL(url).origin
             : null,
         kind: "background",
         at: new Date().toISOString(),
@@ -2640,30 +2622,6 @@ async function executeEvidenceClaim(
         outcome: outcome.verified ? "saved" : "needs_human",
         detail,
         entityShortcode: claim.run,
-        ...(receipt
-          ? {
-              total: receipt.totalMinor / 100,
-              productCount: receipt.lines.length,
-              previews: [
-                ...receipt.lines.map((line) => ({
-                  title:
-                    line.quantity +
-                    " × " +
-                    line.title +
-                    " · $" +
-                    ((line.unitMinor * line.quantity) / 100).toFixed(2),
-                })),
-                ...browserReceiptCharges(receipt).map(({ label, amount }) => ({
-                  title:
-                    label +
-                    " · " +
-                    (amount < 0 ? "−" : "") +
-                    "$" +
-                    Math.abs(amount).toFixed(2),
-                })),
-              ],
-            }
-          : {}),
       },
       grantId,
     );
@@ -2940,10 +2898,8 @@ async function executeEvidenceClaim(
             args: [
               url,
               claim.target,
-              allowReceipt,
               !expanded && active === false && attempt < reads - 1,
               parcelIdentifierSource,
-              legacyPaging,
               profile && isSharedCommercePage(profile.historyUrl)
                 ? profile.historyUrl
                 : null,
@@ -3023,12 +2979,6 @@ async function executeEvidenceClaim(
           finalUrl: reportUrl,
           accountIdentityDigest: observation.identity,
           orderFound: observation.orderFound,
-          // A legacy preview cannot account for printed charges.
-          ...(allowReceipt &&
-          observation.receipt &&
-          (allowReceiptCharges || !observation.receipt.chargesMinor)
-            ? { receipt: observation.receipt }
-            : {}),
           hasNextPage: observation.nextPageUrl !== null,
           ...(claim.target.history &&
             observation.nextPageUrl &&
@@ -3060,43 +3010,33 @@ async function evidenceScope(
   state: ExtensionState,
   selected?: BrowserHistoryProfile,
 ) {
-  const previous: Partial<
-    Record<`${Parameters<typeof orderProfile>[1]}Profile`, string>
-  > = {};
   const histories = [];
   // Resolve the exact saved profile again on every page. A stale Settings
   // button cannot follow a changed enrollment or enable other origins.
-  const entries = selected
-    ? await orderHistoryProfiles(grantId)
-    : await orderEnrollments(grantId);
+  const entries = await orderHistoryProfiles(grantId);
   for (const entry of entries) {
     if (
       selected &&
-      ("site" in entry ||
-        entry.vendorAccount !== selected.vendorAccount ||
+      (entry.vendorAccount !== selected.vendorAccount ||
         entry.accountIdentityDigest !== selected.accountIdentityDigest ||
         entry.historyUrl !== selected.historyUrl)
     )
       continue;
-    const url = "site" in entry ? entry.origin : entry.historyUrl;
+    const url = entry.historyUrl;
     if ((await orderCheckAccess(grantId, state, entry)) !== "eligible")
       continue;
-    if ("site" in entry) {
-      previous[`${entry.site}Profile`] = entry.accountIdentityDigest;
-      continue;
-    }
     histories.push({
       vendorAccount: entry.vendorAccount,
       accountIdentityDigest: entry.accountIdentityDigest,
       history: { origin: new URL(url).origin, key: await sha256Hex(url) },
     });
   }
-  const carriers = selected
+  const trackingOrigins = selected
     ? []
     : (await carrierEligibility(grantId, state)).sites
         .filter((entry) => entry.status === "eligible")
-        .map((entry) => entry.site);
-  return { histories, carriers, previous };
+        .map((entry) => entry.origin);
+  return { histories, trackingOrigins };
 }
 
 function dispatchEvidence(
@@ -3166,12 +3106,7 @@ function evidencePoll(
   draining: boolean,
 ) {
   const authorized =
-    !!scope &&
-    Boolean(
-      scope.histories.length ||
-      scope.carriers.length ||
-      Object.keys(scope.previous).length,
-    );
+    !!scope && Boolean(scope.histories.length || scope.trackingOrigins.length);
   const discover = discoveryDue && authorized;
   const evidenceRequest = {
     version: BROWSER_EVIDENCE_VERSION,
@@ -3179,12 +3114,8 @@ function evidencePoll(
     ...(checkHistory
       ? { checkHistory: { ...checkHistory, resume: resumeHistory } }
       : resumeParcel
-        ? { resumeParcel, carriers: scope?.carriers }
-        : authorized &&
-          scope && {
-            carriers: scope.carriers,
-            ...scope.previous,
-          }),
+        ? { resumeParcel }
+        : {}),
   };
   const pendingOnly =
     !checkHistory && !resumeParcel && !discover && (authorized || draining);
@@ -3194,13 +3125,16 @@ function evidencePoll(
       parcelLinks: true,
       parcelPaths: true,
       parcelReview: true,
-      receiptCharges: true,
       profilePause: true,
-      // Older Workers ignore this outer field without losing Pi commands.
+      // Older Workers ignore these outer fields without losing Pi commands.
       ...(!checkHistory &&
         !resumeParcel &&
         scope?.histories.length && {
           histories: scope.histories,
+        }),
+      ...(!checkHistory &&
+        scope?.trackingOrigins.length && {
+          trackingOrigins: scope.trackingOrigins,
         }),
       // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
       ...(pendingOnly
@@ -3282,7 +3216,7 @@ export async function runAgentCommands(
             !isQuietHoursNow(current.config?.config.quietHours))
             ? await evidenceScope(grantId, current, history)
             : undefined;
-        if (resumeParcel && !scope?.carriers.length) return;
+        if (resumeParcel && !scope?.trackingOrigins.length) return;
         const checkHistory = history && scope?.histories[0];
         if (history && !checkHistory) return;
         const { discover, body } = evidencePoll(

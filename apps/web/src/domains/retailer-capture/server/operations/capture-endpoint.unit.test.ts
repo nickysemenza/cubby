@@ -757,6 +757,28 @@ describe("capture browser evidence protocol", () => {
           params: {},
         })
       ).status,
+    ).toBe(422);
+    expect(
+      (
+        await evidence.POST({
+          request: new Request(`${ORIGIN}/api/capture/evidence`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              origin: ORIGIN,
+              "content-type": "application/json",
+              [BROWSER_GRANT_HEADER]: GRANT_ID,
+            },
+            body: JSON.stringify({
+              action: "check",
+              version: 1,
+              run: "RUN-AAAA",
+              lease: GRANT_ID,
+            }),
+          }),
+          params: {},
+        })
+      ).status,
     ).toBe(403);
     expect(browserEvidence).toHaveBeenCalledTimes(1);
     claimAgentCommand.mockClear();
@@ -789,7 +811,9 @@ describe("capture browser evidence protocol", () => {
         expiresAt: new Date().toISOString(),
         target: {
           kind: "missing_order",
-          orderNumber: "12-34567-89012",
+          vendorAccount: parseShortcodeFor("vendorAccount", "VACCT-SHP22"),
+          history: { origin: "https://studio.example", key: "3".repeat(64) },
+          orderNumber: "ORD-9001",
           page: 1,
           accountIdentityDigest: "1".repeat(64),
         },
@@ -797,12 +821,19 @@ describe("capture browser evidence protocol", () => {
     } as const;
     browserEvidence.mockResolvedValueOnce(orderClaim);
     const order = await call(
-      { canonicalTracking: true, evidence: { action: "claim", version: 1 } },
+      {
+        evidence: { action: "claim", version: 1 },
+        trackingOrigins: ["https://track.carrier.example"],
+      },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
     );
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      { action: "claim", version: 1 },
+      {
+        action: "claim",
+        version: 1,
+        trackingOrigins: ["https://track.carrier.example"],
+      },
       undefined,
     );
     await call(
@@ -815,23 +846,25 @@ describe("capture browser evidence protocol", () => {
       true,
     );
     expect(order.body).toMatchObject({
-      receiptPreview: true,
       evidence: {
         action: "claim",
         claim: { target: { kind: "missing_order" } },
       },
     });
+    expect(order.body).not.toHaveProperty("receiptPreview");
     expect(order.body).not.toHaveProperty("receiptCharges");
     expect(order.body).not.toHaveProperty("profilePause");
 
+    // Pre-migration Chrome builds still send deprecated `*Profile` keys inside
+    // `evidence`; strip them at the boundary so `commands/next` never 422s.
     browserEvidence.mockResolvedValueOnce({
       ...orderClaim,
       claim: { ...orderClaim.claim, automatic: true },
     });
-    const pending = {
+    const legacyPending = {
       action: "claim",
       version: 1,
-      ebayProfile: "1".repeat(64),
+      legacyProfile: "1".repeat(64),
     };
     const histories = [
       {
@@ -859,7 +892,7 @@ describe("capture browser evidence protocol", () => {
     });
     const next = await call(
       {
-        pendingEvidence: pending,
+        pendingEvidence: legacyPending,
         histories,
         profilePause: true,
         receiptCharges: true,
@@ -870,13 +903,19 @@ describe("capture browser evidence protocol", () => {
     );
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      { ...pending, pendingOnly: true, histories, parcelLinks: "paths" },
+      {
+        action: "claim",
+        version: 1,
+        pendingOnly: true,
+        histories,
+        parcelLinks: "paths",
+      },
       undefined,
     );
     expect(next.body).toMatchObject({
-      receiptPreview: true,
       profilePause: true,
-      receiptCharges: true,
     });
+    expect(next.body).not.toHaveProperty("receiptPreview");
+    expect(next.body).not.toHaveProperty("receiptCharges");
   });
 });

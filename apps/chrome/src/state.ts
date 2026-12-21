@@ -1,7 +1,6 @@
 import {
-  browserCarrierOrigins,
   browserHistoryProfile,
-  previousProfileSites,
+  httpsOrigin,
   BROWSER_EVIDENCE_APPROVAL_MS,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-evidence";
@@ -46,8 +45,7 @@ export type Connection = {
 };
 
 export type ActivityRecord = {
-  retryCarrier?: (typeof carrierSites)[number] | null;
-  pausedCarrier?: (typeof carrierSites)[number]; // Pre-upgrade activity
+  retryOrigin?: string | null;
   /** `order:<host>:<order key>` for orders, otherwise a unique id. */
   key: string;
   kind: "order" | "clip" | "background";
@@ -709,16 +707,97 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
   }
 }
 
-export const carrierSites = Object.keys(
-  browserCarrierOrigins,
-) as readonly (keyof typeof browserCarrierOrigins)[];
-export async function enabledCarriers(grantId: string) {
-  const key = "parcelReview:" + grantId;
-  const value: unknown = (await chrome.storage.local.get(key))[key];
-  return carrierSites.filter(
-    (site) => Array.isArray(value) && value.includes(site),
-  );
+const MAX_TRACKING_ORIGINS = 20;
+const LEGACY_PARCEL_ORIGINS: Readonly<Record<string, string>> = Object.freeze({
+  ups: "https://www.ups.com",
+  usps: "https://tools.usps.com",
+  fedex: "https://www.fedex.com",
+});
+const trackingOriginsKey = (grantId: string) => "trackingOrigins:" + grantId;
+const legacyParcelReviewKey = (grantId: string) => "parcelReview:" + grantId;
+
+function parseTrackingOrigins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const item of raw) {
+    const parsed = httpsOrigin.safeParse(item);
+    if (parsed.success && !seen.has(parsed.data)) {
+      seen.add(parsed.data);
+      valid.push(parsed.data);
+      if (valid.length === MAX_TRACKING_ORIGINS) break;
+    }
+  }
+  return valid;
 }
+
+function mapLegacyParcelSlugs(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const mapped: string[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === "string" &&
+      Object.hasOwn(LEGACY_PARCEL_ORIGINS, item)
+    ) {
+      mapped.push(LEGACY_PARCEL_ORIGINS[item]!);
+    }
+  }
+  return mapped;
+}
+
+const LEGACY_PARCEL_ORIGIN_SET = new Set(Object.values(LEGACY_PARCEL_ORIGINS));
+
+function mergeLegacyTrackingOrigins(
+  current: readonly string[],
+  legacyRaw: unknown,
+): string[] {
+  // Replace only the three legacy origins with the legacy selection so a
+  // rollback -> uncheck -> upgrade never resurrects a revoked carrier.
+  const preserved = current.filter(
+    (origin) => !LEGACY_PARCEL_ORIGIN_SET.has(origin),
+  );
+  return parseTrackingOrigins([
+    ...preserved,
+    ...mapLegacyParcelSlugs(legacyRaw),
+  ]);
+}
+
+export async function enabledTrackingOrigins(
+  grantId: string,
+): Promise<string[]> {
+  const key = trackingOriginsKey(grantId);
+  const legacyKey = legacyParcelReviewKey(grantId);
+  const stored = await chrome.storage.local.get([key, legacyKey]);
+  const existing = parseTrackingOrigins(stored[key]);
+  if (!Array.isArray(stored[legacyKey])) return existing;
+  return writeInOrder(async () => {
+    const latest = await chrome.storage.local.get([key, legacyKey]);
+    const current = parseTrackingOrigins(latest[key]);
+    if (!Array.isArray(latest[legacyKey])) return current;
+    const migrated = mergeLegacyTrackingOrigins(current, latest[legacyKey]);
+    if (isActiveGrant(await readState(), null, grantId)) {
+      // Single atomic write clears legacy parcelReview to null alongside the
+      // migrated origin set so a mid-write crash cannot resurrect revoked origins.
+      await chrome.storage.local.set({ [key]: migrated, [legacyKey]: null });
+    }
+    return migrated;
+  });
+}
+
+export async function setEnabledTrackingOrigins(
+  grantId: string,
+  origins: readonly string[],
+): Promise<string[]> {
+  const next = parseTrackingOrigins(origins);
+  // Submit immediately in one atomic write so a rapid popup close or Check now
+  // cannot race the toggle or resurrect a cleared legacy parcelReview entry.
+  await chrome.storage.local.set({
+    [trackingOriginsKey(grantId)]: next,
+    [legacyParcelReviewKey(grantId)]: null,
+  });
+  return next;
+}
+
 const parcelChecksPausedKey = (grantId: string) =>
   "parcelChecksPaused:" + grantId;
 export async function parcelChecksPaused(grantId: string): Promise<boolean> {
@@ -735,52 +814,14 @@ export function setParcelChecksPaused(grantId: string, paused: boolean) {
       await chrome.storage.local.remove(key);
   });
 }
-export async function effectiveCarriers(
+export async function effectiveTrackingOrigins(
   grantId: string,
-): Promise<(typeof carrierSites)[number][]> {
-  return (await parcelChecksPaused(grantId)) ? [] : enabledCarriers(grantId);
+): Promise<string[]> {
+  return (await parcelChecksPaused(grantId))
+    ? []
+    : enabledTrackingOrigins(grantId);
 }
 
-export async function orderProfile(
-  grantId: string,
-  site: (typeof previousProfileSites)[number],
-) {
-  const key = site + ":" + grantId;
-  const value: unknown = (await chrome.storage.local.get(key))[key];
-  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
-    ? value
-    : undefined;
-}
-
-// Older grants contain only a digest. Never infer a history address or
-// Vendor Account for them, and never write a new entry in this format.
-type PreviousProfile = {
-  site: Parameters<typeof orderProfile>[1];
-  origin: string;
-  accountIdentityDigest: string;
-};
-export type OrderEnrollment = BrowserHistoryProfile | PreviousProfile;
-async function previousProfiles(grantId: string) {
-  const profiles: PreviousProfile[] = [];
-  for (const site of previousProfileSites) {
-    const digest = await orderProfile(grantId, site);
-    if (digest)
-      profiles.push({
-        site,
-        origin: "https://www." + site + ".com",
-        accountIdentityDigest: digest,
-      });
-  }
-  return profiles;
-}
-export async function orderEnrollments(
-  grantId: string,
-): Promise<OrderEnrollment[]> {
-  return [
-    ...(await orderHistoryProfiles(grantId)),
-    ...(await previousProfiles(grantId)),
-  ];
-}
 const MAX_ORDER_HISTORY_PROFILES = 20;
 // Only opaque, scoped fingerprints of visible page links survive a restart.
 // Never persist the link, its query, or the sought order in this cache.
@@ -849,116 +890,58 @@ export const RUNNER_LOCK = "cubby-runner";
 export const evidenceScopeLock = (origin: string, digest: string) =>
   `cubby-evidence:${origin}:${digest}`;
 
-// Claims read the current enrollment under RUNNER_LOCK, then hand off to
-// the profile lock. Never switch paths between claim and observation.
-function withIdleProfile<T>(profile: PreviousProfile, save: () => Promise<T>) {
-  return navigator.locks.request(
-    RUNNER_LOCK,
-    { ifAvailable: true },
-    (runner) => {
-      if (!runner) return "busy" as const;
-      return navigator.locks.request(
-        evidenceScopeLock(profile.origin, profile.accountIdentityDigest),
-        { ifAvailable: true },
-        (scope) => (scope ? save() : ("busy" as const)),
-      );
-    },
-  );
-}
-
 export function updateOrderHistoryProfile(
   grantId: string,
-  profile: OrderEnrollment,
+  profile: BrowserHistoryProfile,
   action: "enroll" | "pause" | "resume" | "revoke",
   validate?: (state: ExtensionState) => Promise<boolean>,
-  previousIdentity?: string,
-  replace?: PreviousProfile,
 ) {
-  const save = async (): Promise<
-    "changed" | "updated" | "limit" | "enrolled"
-  > => {
-    const stored = await orderHistoryProfiles(grantId);
-    const digest = profile.accountIdentityDigest;
-    const pauseKey = evidencePauseKey(grantId, digest);
-    const previous = "site" in profile;
-    if (replace && (previous || action !== "enroll")) return "changed";
-    const existing = previous
-      ? undefined
-      : stored.find((entry) => entry.vendorAccount === profile.vendorAccount);
-    if (previous) {
-      if (
-        action === "enroll" ||
-        (await orderProfile(grantId, profile.site)) !== digest
+  return writeInOrder(
+    async (): Promise<"changed" | "updated" | "limit" | "enrolled"> => {
+      const stored = await orderHistoryProfiles(grantId);
+      const digest = profile.accountIdentityDigest;
+      const pauseKey = evidencePauseKey(grantId, digest);
+      const existing = stored.find(
+        (entry) => entry.vendorAccount === profile.vendorAccount,
+      );
+      if (action === "enroll") {
+        if (!browserHistoryProfile.safeParse(profile).success) return "changed";
+        if (
+          existing ||
+          stored.some((entry) => entry.accountIdentityDigest === digest)
+        )
+          return "enrolled";
+        if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
+      } else if (
+        !existing ||
+        existing.historyUrl !== profile.historyUrl ||
+        existing.accountIdentityDigest !== digest
       )
         return "changed";
-    } else if (action === "enroll") {
-      if (!browserHistoryProfile.safeParse(profile).success) return "changed";
-      const legacy = await previousProfiles(grantId);
-      const original =
-        replace &&
-        legacy.find(
-          (entry) =>
-            entry.site === replace.site &&
-            entry.origin === new URL(profile.historyUrl).origin &&
-            entry.accountIdentityDigest === replace.accountIdentityDigest &&
-            digest === entry.accountIdentityDigest,
-        );
-      if (replace && !original) return "changed";
+      const state = await readState();
+      if (!isActiveGrant(state, null, grantId)) return "changed";
       if (
-        existing ||
-        [...stored, ...legacy.filter((entry) => entry !== original)].some(
-          (entry) =>
-            entry.accountIdentityDigest === digest ||
-            entry.accountIdentityDigest === previousIdentity,
-        )
+        (action === "enroll" || action === "resume") &&
+        (state.paused || !validate || !(await validate(state)))
       )
-        return "enrolled";
-      if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
-    } else if (
-      !existing ||
-      existing.historyUrl !== profile.historyUrl ||
-      existing.accountIdentityDigest !== digest
-    )
-      return "changed";
-    const state = await readState();
-    if (!isActiveGrant(state, null, grantId)) return "changed";
-    if (
-      (action === "enroll" || action === "resume") &&
-      (state.paused || !validate || !(await validate(state)))
-    )
-      return "changed";
-    const key = orderHistoryKey(grantId);
-    if (replace) {
-      // One storage update retires the old claim format. The original
-      // digest keeps both the pause and the verification handoff intact.
-      await chrome.storage.local.set({
-        [key]: [...stored, profile],
-        [replace.site + ":" + grantId]: null,
-      });
-      return "updated";
-    }
-    if (action !== "pause") await clearVerificationScope(grantId, digest);
-    if (action === "enroll") {
-      await chrome.storage.local.set({
-        [key]: [...stored, profile],
-        [pauseKey]: false,
-      });
-    } else if (action === "revoke") {
-      if (previous) {
-        await chrome.storage.local.remove(profile.site + ":" + grantId);
-      } else {
+        return "changed";
+      const key = orderHistoryKey(grantId);
+      if (action !== "pause") await clearVerificationScope(grantId, digest);
+      if (action === "enroll") {
+        await chrome.storage.local.set({
+          [key]: [...stored, profile],
+          [pauseKey]: false,
+        });
+      } else if (action === "revoke") {
         await chrome.storage.local.set({
           [key]: stored.filter((entry) => entry !== existing),
         });
+        await chrome.storage.local.remove(pauseKey);
+      } else {
+        await chrome.storage.local.set({ [pauseKey]: action === "pause" });
       }
-      await chrome.storage.local.remove(pauseKey);
-    } else {
-      await chrome.storage.local.set({ [pauseKey]: action === "pause" });
-    }
-    return "updated";
-  };
-  return writeInOrder(async () =>
-    replace ? withIdleProfile(replace, save) : save(),
+      return "updated";
+    },
   );
 }
 

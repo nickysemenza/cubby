@@ -270,6 +270,7 @@ describe("complete connected record tables", () => {
           ordersListUrl: null,
           pagination: null,
           orderLinkPattern: null,
+          trackingUrlTemplate: null,
           notes: [],
         },
         notes: null,

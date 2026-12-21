@@ -114,7 +114,6 @@ export type MockCubby = {
       | BrowserEvidenceResponse
       | null
       | Promise<BrowserEvidenceResponse | null>,
-    receiptPreview?: boolean,
     parcelReview?: boolean,
     legacy?: boolean,
   ): void;
@@ -217,7 +216,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     runCount: 0,
   };
   let origin = "";
-  let receiptPreview = false;
   let parcelReview = false;
   let legacyEvidence = false;
   const recordingDir = process.env["CUBBY_CAPTURE_RECORD_DIR"];
@@ -616,6 +614,12 @@ export async function startMockCubby(): Promise<MockCubby> {
               poll.histories,
             ),
           }),
+        ...(!legacyEvidence &&
+          "trackingOrigins" in poll && {
+            trackingOrigins: evidenceClaimRequest.shape.trackingOrigins.parse(
+              poll.trackingOrigins,
+            ),
+          }),
       });
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
         send(200, {
@@ -629,11 +633,6 @@ export async function startMockCubby(): Promise<MockCubby> {
             answer.claim.target.kind === "missing_order" && {
               profilePause: true,
             }),
-          ...(receiptPreview && { receiptPreview: true }),
-          ...(receiptPreview &&
-            !legacyEvidence &&
-            "receiptCharges" in poll &&
-            poll.receiptCharges === true && { receiptCharges: true }),
           ...(parcelReview &&
             "parcelReview" in poll &&
             poll.parcelReview === true &&
@@ -901,10 +900,9 @@ export async function startMockCubby(): Promise<MockCubby> {
       state.calls.filter((call) => call.path === "/api/capture/" + path),
     commands,
     results,
-    setEvidence(handler, support = false, review = true, legacy = false) {
+    setEvidence(handler, review = true, legacy = false) {
       legacyEvidence = legacy;
       parcelReview = review;
-      receiptPreview = support;
       handleEvidence = handler;
     },
     get uploads() {

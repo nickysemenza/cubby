@@ -4,7 +4,6 @@ import { expect, test, type Page } from "@playwright/test";
 import { readEvidenceDocument } from "../src/background-evidence.ts";
 
 const orderNumber = "12-34567-89012";
-const amazonOrderNumber = "123-4567890-1234567";
 const item = {
   "@type": "OrderItem",
   orderQuantity: 2,
@@ -29,9 +28,8 @@ async function read(
   page: Page,
   json: unknown,
   options: {
-    allowReceipt?: boolean;
     account?: string;
-    retailer?: "amazon" | "ebay";
+    identityMode?: "nav" | "config";
     linkQuery?: string;
     href?: string;
     label?: string;
@@ -43,23 +41,25 @@ async function read(
     mainHtml?: string;
   } = {},
 ) {
-  const amazon = options.retailer === "amazon";
-  const number = amazon ? amazonOrderNumber : orderNumber;
-  const account = amazon ? "amzn1.account.FIXTURE1234" : "fixture-buyer";
-  const identity = await sha256Hex(`${amazon ? "amazon" : "ebay"}:${account}`);
-  const origin = amazon ? "https://www.amazon.com" : "https://www.ebay.com";
-  const url = `${origin}${amazon ? "/your-orders/orders" : "/mye/myebay/purchase"}`;
-  const detail = amazon
-    ? `/your-orders/order-details?orderID=${number}`
-    : `/mye/myebay/orderdetails?orderId=${number}`;
-  const profile = amazon ? "/gp/profile/" : "/usr/";
+  const number = orderNumber;
+  const origin = "https://store.example";
+  const url = `${origin}/orders`;
+  const detail = `/orders/details?orderId=${number}`;
+  const isConfig = options.identityMode === "config";
+  const account = isConfig ? "A1FIXTURE234" : "fixture-buyer";
+  const identity = await sha256Hex(
+    isConfig
+      ? JSON.stringify([origin, "config", account])
+      : JSON.stringify([origin, `/account/${account}`]),
+  );
+  const accountMarkup = isConfig
+    ? `<script>window.__cfg = { customerId: "${options.account ?? account}" };</script>`
+    : `<nav aria-label="My account" data-account-id="${options.account ?? account}"><a rel="me" href="/account/${options.account ?? account}">Account</a></nav>`;
   const body = `<!doctype html><title>Orders</title>
     ${options.checkpoint ? '<form action="/checkpoint/continue"></form>' : ""}
     <script type="application/ld+json">${JSON.stringify(json).replaceAll("<", "\\u003c")}</script>
-    <nav id="${amazon ? "nav-al-your-account" : "gh-ug"}">
-      <a href="${profile}${options.account ?? account}">Profile</a>
-    </nav>
-    <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
+    ${accountMarkup}
+    <main><h1>Orders</h1>
       ${options.period ? `<select><option selected>${options.period}</option></select>` : ""}
       ${
         options.mainHtml ??
@@ -80,14 +80,12 @@ async function read(
       {
         kind: "missing_order",
         accountIdentityDigest: identity,
-        ...((options.enrolledNext || options.period) && {
-          history: { origin, key: await sha256Hex(url) },
-          vendorAccount: "VACCT-2ABC",
-        }),
+        history: { origin, key: await sha256Hex(url) },
+        vendorAccount: "VACCT-2ABC",
         orderNumber: number,
         page: 1,
       },
-    )}, ${options.allowReceipt}, false, undefined, false, null, ${JSON.stringify(options.orderDomain)})`,
+    )}, false, undefined, null, ${JSON.stringify(options.orderDomain ?? null)})`,
   );
   return {
     result,
@@ -95,56 +93,13 @@ async function read(
   };
 }
 
-for (const retailer of ["amazon", "ebay"] as const) {
-  test(`projects the exact ${retailer} receipt and omits private fields`, async ({
-    page,
-  }) => {
-    const number = retailer === "amazon" ? amazonOrderNumber : orderNumber;
-    const json = {
-      "@context": order["@context"],
-      "@graph": [
-        { ...order, orderNumber: "00-00000-00000" },
-        {
-          ...order,
-          orderNumber: number,
-          customer: { name: "Fixture Customer" },
-          billingAddress: { streetAddress: "123 Fixture Avenue" },
-          accountId: "private-fixture-account",
-        },
-      ],
-    };
-    const { result, found } = await read(page, json, {
-      retailer,
-      allowReceipt: true,
-    });
-    expect(result).toEqual({
-      ...found,
-      receipt: {
-        orderNumber: number,
-        currency: "USD",
-        totalMinor: 2470,
-        lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
-      },
-    });
-  });
-}
-
 test("identical links still identify one order", async ({ page }) => {
-  const { result } = await read(page, order, {
-    allowReceipt: true,
-    repeated: true,
-  });
-  expect(result).toMatchObject({ receipt: { totalMinor: 2470 } });
-});
-
-test("omits receipt by default", async ({ page }) => {
-  const { result, found } = await read(page, order);
+  const { result, found } = await read(page, order, { repeated: true });
   expect(result).toEqual(found);
 });
 
 test("refuses an account mismatch", async ({ page }) => {
   const { result } = await read(page, order, {
-    allowReceipt: true,
     account: "another-fixture-buyer",
   });
   expect(result).toEqual({ kind: "refused", reason: "identity" });
@@ -158,18 +113,18 @@ for (const [label, href, found] of [
   ],
   [
     "conflicting order keys",
-    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&order_id=OTHER",
+    "/orders/details?orderId=" + orderNumber + "&order_id=OTHER",
     false,
   ],
   ["a return action", "/account/orders/return?orderId=" + orderNumber, false],
   [
     "a foreign link",
-    "https://store.example/orders/details?orderId=" + orderNumber,
+    "https://other.example/orders/details?orderId=" + orderNumber,
     false,
   ],
   [
     "an action parameter",
-    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&action=delete",
+    "/orders/details?orderId=" + orderNumber + "&action=delete",
     false,
   ],
 ] as const) {
@@ -187,10 +142,7 @@ for (const [label, href, found] of [
 test("refuses a misleading action label on an exact order link", async ({
   page,
 }) => {
-  const { result } = await read(page, order, {
-    label: "Buy again",
-    allowReceipt: true,
-  });
+  const { result } = await read(page, order, { label: "Buy again" });
   expect(result).toEqual({ kind: "refused", reason: "unavailable" });
 });
 
@@ -198,20 +150,21 @@ test("refuses order proof for duplicated order ID query parameters", async ({
   page,
 }) => {
   const { result } = await read(page, order, {
-    allowReceipt: true,
     linkQuery: "&orderId=00-00000-00000",
   });
   expect(result).toEqual({ kind: "refused", reason: "unavailable" });
 });
 
-test("cross-origin eBay VOD links require a paired sibling reference and never project receipts", async ({
+test("cross-origin paired links require a paired sibling reference", async ({
   page,
 }) => {
-  const vodHref = `https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}`;
+  const vodHref = `https://vod.store.example/vod/FetchOrderDetails?orderId=${orderNumber}`;
   const paired = (number: string, href = vodHref) =>
     `<section role="region"><div><span>Order number:</span><span>${number}</span></div><a href="${href}">View order details</a></section>`;
-  const inspect = (mainHtml: string, orderDomain: string | null = "ebay.com") =>
-    read(page, order, { allowReceipt: true, mainHtml, orderDomain });
+  const inspect = (
+    mainHtml: string,
+    orderDomain: string | null = "store.example",
+  ) => read(page, order, { mainHtml, orderDomain });
   const hit = await inspect(paired(orderNumber));
   expect(hit.result).toEqual(hit.found);
   const refusal = { kind: "refused", reason: "unavailable" };
@@ -225,84 +178,11 @@ test("cross-origin eBay VOD links require a paired sibling reference and never p
     expect((await inspect(html)).result, html).toEqual(refusal);
 });
 
-const unsupported = {
-  "other order": { ...order, orderNumber: "00-00000-00000" },
-  "conflicting records": [order, { ...order, price: "22.00" }],
-  "postal details": {
-    ...order,
-    orderedItem: [
-      {
-        ...item,
-        orderedItem: { ...item.orderedItem, name: "Label for PO Box 42" },
-      },
-    ],
-  },
-  "conflicting order inside an item list": [
-    order,
-    { itemListElement: [{ item: { ...order, price: "30.00" } }] },
-  ],
-  "conflicting order below five levels": [
-    order,
-    [[[[[{ ...order, price: "30.00" }]]]]],
-  ],
-  "duplicate records": [order, order],
-  "redefined schema context": {
-    ...order,
-    "@context": { Order: "https://example.test/Order" },
-  },
-  "duplicate lines": { ...order, price: "49.40", orderedItem: [item, item] },
-  "missing quantity": {
-    ...order,
-    orderedItem: [{ ...item, orderQuantity: undefined }],
-  },
-  "missing explicit unit price": {
-    ...order,
-    orderedItem: [{ ...item, priceSpecification: undefined }],
-  },
-  "unreconciled total": { ...order, price: "24.71" },
-  "non-USD price": { ...order, priceCurrency: "CAD" },
-  "ambiguous status": { ...order, orderStatus: undefined },
-  "line cancellation": {
-    ...order,
-    orderedItem: [{ ...item, orderItemStatus: "OrderCancelled" }],
-  },
-  "refund evidence": { ...order, refundAmount: "1.00" },
-  "discount evidence": { ...order, discount: "1.00" },
-  "injected markup in title": {
-    ...order,
-    orderedItem: [
-      {
-        ...item,
-        orderedItem: { ...item.orderedItem, name: "</script><b>Fixture</b>" },
-      },
-    ],
-  },
-  "private data in title": {
-    ...order,
-    orderedItem: [
-      {
-        ...item,
-        orderedItem: {
-          ...item.orderedItem,
-          name: "Fixture buyer@example.test",
-        },
-      },
-    ],
-  },
-};
-
-for (const [name, json] of Object.entries(unsupported)) {
-  test(`omits receipt for ${name}`, async ({ page }) => {
-    const { result, found } = await read(page, json, { allowReceipt: true });
-    expect(result).toEqual(found);
-  });
-}
-
-test("stops at an Amazon checkpoint even with an exact order link", async ({
+test("stops at a store checkpoint even with an exact order link", async ({
   page,
 }) => {
   const { result } = await read(page, order, {
-    retailer: "amazon",
+    identityMode: "config",
     checkpoint: true,
   });
   expect(result).toEqual({
@@ -312,35 +192,40 @@ test("stops at an Amazon checkpoint even with an exact order link", async ({
   });
 });
 
-test("an order outside the visible Amazon history does not disprove identity", async ({
+test("an order outside the visible store history does not disprove identity", async ({
   page,
 }) => {
-  const { result } = await read(page, order, {
-    retailer: "amazon",
+  const { result, found } = await read(page, order, {
+    identityMode: "config",
     linkQuery: "0",
   });
-  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(result).toEqual({
+    kind: "order",
+    identity: found.identity,
+    orderFound: false,
+    nextPageUrl: null,
+  });
 });
 
 test("an enrolled index can continue through a visible next link on a known host", async ({
   page,
 }) => {
   const { result } = await read(page, order, {
-    retailer: "amazon",
+    identityMode: "config",
     linkQuery: "0",
     enrolledNext: true,
   });
   expect(result).toMatchObject({
     kind: "order",
     orderFound: false,
-    nextPageUrl: "https://www.amazon.com/your-orders/orders?page=2",
+    nextPageUrl: "https://store.example/orders?page=2",
   });
 });
 
 test("an enrolled history distinguishes a selected period from all time", async ({
   page,
 }) => {
-  const options = { retailer: "amazon", linkQuery: "0" } as const;
+  const options = { identityMode: "config", linkQuery: "0" } as const;
   expect(
     (await read(page, order, { ...options, period: "Past 3 months" })).result,
   ).toEqual({ kind: "refused", reason: "unavailable" });
@@ -905,43 +790,6 @@ test("an enrolled labelled-menu digest survives a move to microdata", async ({
   expect(await read(saved)).toEqual({ kind: "refused", reason: "identity" });
 });
 
-test("microdata keeps the previous store namespace digest", async ({
-  page,
-}) => {
-  const origin = "https://www.ebay.com";
-  const previous =
-    '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
-  const { read, show, target } = await accountPage(
-    page,
-    origin,
-    previous + person(),
-  );
-  const legacy = await sha256Hex("ebay:customer-42");
-  const identity = await accountDigest(origin);
-  expect(await read({ kind: "enroll_order" })).toEqual({
-    kind: "profile",
-    identity,
-    previousIdentity: legacy,
-  });
-  expect(
-    await read({ ...target, accountIdentityDigest: legacy }),
-  ).toMatchObject({ kind: "order", identity: legacy, orderFound: true });
-  for (const markup of [
-    previous + person("customer-99"),
-    previous.replace("customer-42", "customer-99") + person(),
-  ]) {
-    await show(markup);
-    expect(await read({ kind: "enroll_order" })).toEqual({
-      kind: "refused",
-      reason: "identity",
-    });
-    expect(await read({ ...target, accountIdentityDigest: legacy })).toEqual({
-      kind: "refused",
-      reason: "identity",
-    });
-  }
-});
-
 test("printed order references on sibling hosts prove only a hit in a single nested history", async ({
   page,
 }) => {
@@ -989,7 +837,7 @@ test("printed order references on sibling hosts prove only a hit in a single nes
       main.innerHTML = body;
     }, html);
     return page.evaluate(
-      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},true,false,undefined,false,null,${JSON.stringify(domain)})`,
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)},true,undefined,null,${JSON.stringify(domain)})`,
     );
   };
   expect(await readBlock(history)).toEqual({

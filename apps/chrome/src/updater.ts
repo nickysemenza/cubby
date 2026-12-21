@@ -169,7 +169,18 @@ export async function tryActivateStagedUpdate(
         const result = await callHost(
           resetToRelease ? "reset_to_release" : "activate",
         );
-        if (!result?.ok || result.status !== "activated") {
+        const diskUpdateReady =
+          !resetToRelease &&
+          result?.ok &&
+          result.status === "nothing_staged" &&
+          Boolean(
+            result.installedVersion &&
+            result.installedVersion !== result.runningVersion,
+          );
+        if (
+          !result?.ok ||
+          (result.status !== "activated" && !diskUpdateReady)
+        ) {
           return {
             ok: false,
             message: result?.message ?? "Could not activate update.",
