@@ -10,6 +10,7 @@ import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatCount, formatPercent } from "~/lib/number-format";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -52,12 +53,14 @@ type CoverageMetricKey = Exclude<keyof DecisionCoverage, "key" | "total">;
 
 const COVERAGE_METRICS: readonly {
   key: CoverageMetricKey;
+  fill?: string;
   label: string;
   size: number;
   description: string;
 }[] = [
   {
     key: "suggested",
+    fill: "bg-info",
     label: "Suggested",
     size: 86,
     description:
@@ -65,6 +68,7 @@ const COVERAGE_METRICS: readonly {
   },
   {
     key: "accepted",
+    fill: "bg-positive",
     label: "Accepted",
     size: 84,
     description: "Explicit linked acceptance only.",
@@ -77,6 +81,7 @@ const COVERAGE_METRICS: readonly {
   },
   {
     key: "stale",
+    fill: "bg-warning-ink",
     label: "Stale prompt",
     size: 98,
     description:
@@ -147,10 +152,12 @@ function BasisFieldList({
 }
 
 function CoverageCell({
+  detail = false,
   row,
   metric,
 }: {
   row: DecisionCatalogTableRow;
+  detail?: boolean;
   metric: (typeof COVERAGE_METRICS)[number];
 }) {
   if (!isFieldDecision(row)) {
@@ -163,6 +170,8 @@ function CoverageCell({
   const coverage = row.coverage;
   const count = coverage?.[metric.key];
   if (!coverage || count == null) {
+    if (detail)
+      return <span className="text-muted-foreground">Unavailable</span>;
     return (
       <span
         className="text-muted-foreground"
@@ -174,6 +183,7 @@ function CoverageCell({
   }
   if (coverage.total <= 0) {
     const ratioText = `${formatCount(count)} of 0`;
+    if (detail) return <span>{ratioText}</span>;
     return (
       <span
         className="text-muted-foreground tabular-nums"
@@ -183,15 +193,37 @@ function CoverageCell({
       </span>
     );
   }
-  const pct = formatPercent(count / coverage.total);
+  const pct =
+    count > 0 && count * 1000 < coverage.total
+      ? "<0.1%"
+      : formatPercent(count / coverage.total);
   const ratioText = `${formatCount(count)} of ${formatCount(coverage.total)}`;
   return (
     <span
-      className="tabular-nums"
+      className={
+        detail
+          ? "inline-flex items-center gap-2 tabular-nums"
+          : "inline-flex w-full items-center justify-end gap-1.5 whitespace-nowrap tabular-nums"
+      }
       title={`${metric.label}: ${pct} (${ratioText}). ${metric.description}`}
     >
-      {pct}
-      <span className="sr-only"> ({ratioText})</span>
+      <MeterBar
+        value={count}
+        max={coverage.total}
+        size="xs"
+        className={detail ? "w-16 shrink-0" : "max-w-10 min-w-6 flex-1"}
+        fillClassName={metric.fill ?? "bg-muted-foreground/65"}
+      />
+      {detail ? (
+        <span>
+          {pct} ({ratioText})
+        </span>
+      ) : (
+        <span>
+          {pct}
+          <span className="sr-only"> ({ratioText})</span>
+        </span>
+      )}
     </span>
   );
 }
@@ -395,24 +427,12 @@ function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
           <Facts
             layout="list"
             className="mt-1.5 text-xs"
-            facts={COVERAGE_METRICS.map((metric) => {
-              const count = coverage[metric.key];
-              const value =
-                count === null ? (
-                  <span className="text-muted-foreground">Unavailable</span>
-                ) : coverage.total <= 0 ? (
-                  <span>{formatCount(count)} of 0</span>
-                ) : (
-                  `${formatPercent(count / coverage.total)} (${formatCount(count)} of ${formatCount(coverage.total)})`
-                );
-              return {
-                id: metric.key,
-                label: metric.label,
-                className: "tabular-nums",
-                value,
-                caption: metric.description,
-              };
-            })}
+            facts={COVERAGE_METRICS.map((metric) => ({
+              id: metric.key,
+              label: metric.label,
+              value: <CoverageCell row={row} metric={metric} detail />,
+              caption: metric.description,
+            }))}
           />
         </section>
       ) : null}

@@ -157,9 +157,14 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
     const inspector = screen.getByRole("complementary", {
       name: "Decision detail",
     });
-    expect(
-      within(inspector).getByRole("heading", { name: "Coverage" }),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        within(inspector).getByRole("heading", { name: "Coverage" }),
+      ).toBeVisible(),
+    );
+    expect(inspector.querySelectorAll('[data-slot="meter-bar"]')).toHaveLength(
+      5,
+    );
     expect(
       within(inspector).getByText(/100 live records\. Metrics can overlap\./),
     ).toBeVisible();
