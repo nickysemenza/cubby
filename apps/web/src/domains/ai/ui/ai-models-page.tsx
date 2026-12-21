@@ -5,11 +5,11 @@ import type {
 } from "@cubby/schemas/ai";
 import { RUN_PURPOSE_LABEL, type RunPurpose } from "@cubby/schemas/run-fields";
 import { useSuspenseQueries } from "@tanstack/react-query";
+import { cn } from "cn";
 import { groupBy } from "es-toolkit";
 import { useMemo, useState } from "react";
 
 import { AI_USAGE_DEFAULT_DAYS } from "~/domains/system/ui/infra-search";
-import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import {
   formatAiCost,
@@ -18,20 +18,25 @@ import {
   formatDecimal,
 } from "~/lib/number-format";
 import {
-  createCubbyColumnCollection,
-  createCubbyColumnHelper,
-} from "~/ui/data-ink/table/table-features";
+  HEAT_CLASSES,
+  heatBucket,
+  type HeatBucket,
+} from "~/ui/data-ink/heat-scale";
+import { emptyCell } from "~/ui/data-ink/matrix-chrome";
+import type { FlattenedMatrixRow } from "~/ui/data-ink/matrix/matrix-tree";
+import {
+  RelationalMatrix,
+  type RelationalMatrixCell,
+  type RelationalMatrixColumn,
+  type RelationalMatrixTrailingColumn,
+} from "~/ui/data-ink/matrix/relational-matrix";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import {
-  usageTotals,
-  useUsageTable,
-  USAGE_WINDOW_OPTIONS,
-} from "./ai-usage-page";
+import { usageTotals, USAGE_WINDOW_OPTIONS } from "./ai-usage-page";
 
 interface TokenProfile {
   inputTokens: number;
@@ -219,6 +224,26 @@ const sources = {
   provider_list: "Provider list",
 } as const;
 
+type MatrixGroup = "rates" | "estimated" | "measured";
+const GROUP_LABELS: Record<MatrixGroup, string> = {
+  rates: "Rates / 1M",
+  estimated: "Estimated",
+  measured: "Measured",
+};
+
+type PricingColumnSpec =
+  | {
+      kind: "rate";
+      field: "inputPerMillion" | "outputPerMillion";
+      label: string;
+    }
+  | { kind: "estDecisions"; label: string }
+  | { kind: "estRun"; purpose: RunPurpose; label: string }
+  | { kind: "calls"; label: string }
+  | { kind: "measured"; field: "standard" | "charged"; label: string };
+
+const HEAT_LEGEND_BUCKETS: readonly HeatBucket[] = [1, 2, 3, 4, 5];
+
 function tokenSummaryParts(profile: TokenProfile): string[] {
   const parts = [`${formatCount(Math.round(profile.inputTokens))} in`];
   if (profile.cacheReadTokens >= 1) {
@@ -237,114 +262,37 @@ function tokenSummaryParts(profile: TokenProfile): string[] {
   return parts;
 }
 
-function buildColumns(
-  runBenchmarks: readonly AiRunUsageBenchmarkRow[],
-  hasDecisions: boolean,
-) {
-  const helper = createCubbyColumnHelper<ModelRow>();
-  return createCubbyColumnCollection<ModelRow>((add) => {
-    add(
-      helper.accessor("model", {
-        header: "Model",
-        size: 225,
-        meta: { entityColumnRole: "identity" },
-        cell: ({ getValue }) => (
-          <span className="font-medium">{getValue()}</span>
-        ),
-      }),
-    );
-    add(
-      helper.accessor(
-        (row) => [row.provider, roles[row.role], ...row.chatTiers].join(" · "),
-        {
-          id: "providerRole",
-          header: "Provider · Role",
-          size: 200,
-        },
-      ),
-    );
-    for (const [key, header] of [
-      ["inputPerMillion", "Input / 1M"],
-      ["outputPerMillion", "Output / 1M"],
-    ] as const)
-      add(
-        helper.accessor(key, {
-          header,
-          size: 108,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatAiCost(getValue()),
-        }),
-      );
-    add(
-      helper.accessor("estPer1kDecisions", {
-        header: "Est. / 1k decisions",
-        size: 152,
-        meta: { numeric: true },
-        cell: ({ getValue, row }) =>
-          hasDecisions &&
-          (row.original.role === "decision" || row.original.role === "chat")
-            ? formatAiCost(getValue())
-            : "—",
-      }),
-    );
-    for (const bench of runBenchmarks) {
-      const label = RUN_PURPOSE_LABEL[bench.purpose];
-      add(
-        helper.accessor((row) => row.estByRunPurpose[bench.purpose] ?? null, {
-          id: `estRun:${bench.purpose}`,
-          header: `Est. / ${label}`,
-          size: 152,
-          meta: { numeric: true },
-          cell: ({ getValue, row }) =>
-            row.original.role === "chat" ? formatAiCost(getValue()) : "—",
-        }),
-      );
-    }
-    add(
-      helper.accessor("calls", {
-        header: "Calls",
-        size: 102,
-        meta: { numeric: true },
-        cell: ({ getValue }) =>
-          getValue() ? formatCount(getValue()) : "No usage",
-      }),
-    );
-    for (const [key, header] of [
-      ["standard", "Standard / 1k"],
-      ["charged", "Charged / 1k"],
-    ] as const)
-      add(
-        helper.accessor(key, {
-          header,
-          size: 130,
-          meta: { numeric: true },
-          cell: ({ getValue, row }) =>
-            row.original.calls ? formatAiCost(getValue()) : "—",
-        }),
-      );
-    add(
-      helper.accessor("total", {
-        header: "Charged total",
-        size: 142,
-        enableSorting: false,
-        meta: { numeric: true },
-        cell: ({ getValue }) => getValue() ?? "—",
-      }),
-    );
-    add(
-      helper.accessor("pricingSource", {
-        header: "Rate source",
-        size: 132,
-        cell: ({ row }) =>
-          row.original.pricingSource
-            ? sources[row.original.pricingSource]
-            : "—",
-      }),
-    );
-  });
+function priceCell(
+  applicable: boolean,
+  value: number | null,
+  columnMax: number,
+): RelationalMatrixCell {
+  if (!applicable) {
+    return {
+      content: "—",
+      numericValue: null,
+      exportText: "",
+      className: emptyCell,
+    };
+  }
+  if (value == null) {
+    return {
+      content: "unpriced",
+      numericValue: null,
+      exportText: "unpriced",
+      className: "text-muted-foreground",
+    };
+  }
+  const formatted = formatAiCost(value);
+  return {
+    content: formatted,
+    numericValue: value,
+    exportText: formatted,
+    heatBucket: value > 0 && columnMax > 0 ? heatBucket(value, columnMax) : 0,
+  };
 }
 
-function ModelComparisonTable({
+function ModelComparisonMatrix({
   data,
   runBenchmarks,
   hasDecisions,
@@ -353,24 +301,206 @@ function ModelComparisonTable({
   runBenchmarks: readonly AiRunUsageBenchmarkRow[];
   hasDecisions: boolean;
 }) {
-  const columns = useMemo(
-    () => buildColumns(runBenchmarks, hasDecisions),
-    [runBenchmarks, hasDecisions],
+  const columns = useMemo<RelationalMatrixColumn<PricingColumnSpec>[]>(() => {
+    const defs: RelationalMatrixColumn<PricingColumnSpec>[] = [
+      {
+        key: "inputPerMillion",
+        groupKey: "rates",
+        exportLabel: "Input / 1M",
+        data: { kind: "rate", field: "inputPerMillion", label: "Input" },
+      },
+      {
+        key: "outputPerMillion",
+        groupKey: "rates",
+        exportLabel: "Output / 1M",
+        data: { kind: "rate", field: "outputPerMillion", label: "Output" },
+      },
+      {
+        key: "estPer1kDecisions",
+        groupKey: "estimated",
+        exportLabel: "Est. / 1k decisions",
+        data: { kind: "estDecisions", label: "1k decisions" },
+      },
+    ];
+    for (const bench of runBenchmarks) {
+      const label = RUN_PURPOSE_LABEL[bench.purpose];
+      defs.push({
+        key: `estRun:${bench.purpose}`,
+        groupKey: "estimated",
+        exportLabel: `Est. / ${label}`,
+        data: { kind: "estRun", purpose: bench.purpose, label },
+      });
+    }
+    defs.push(
+      {
+        key: "calls",
+        groupKey: "measured",
+        exportLabel: "Calls",
+        data: { kind: "calls", label: "Calls" },
+      },
+      {
+        key: "standard",
+        groupKey: "measured",
+        exportLabel: "Standard / 1k",
+        data: { kind: "measured", field: "standard", label: "Standard / 1k" },
+      },
+      {
+        key: "charged",
+        groupKey: "measured",
+        exportLabel: "Charged / 1k",
+        data: { kind: "measured", field: "charged", label: "Charged / 1k" },
+      },
+    );
+    return defs;
+  }, [runBenchmarks]);
+
+  const columnMax = useMemo(() => {
+    const maxByKey = new Map<string, number>();
+    const bump = (key: string, value: number | null | undefined) => {
+      if (value != null && Number.isFinite(value) && value > 0) {
+        const prev = maxByKey.get(key) ?? 0;
+        if (value > prev) maxByKey.set(key, value);
+      }
+    };
+    for (const row of data) {
+      bump("inputPerMillion", row.inputPerMillion);
+      bump("outputPerMillion", row.outputPerMillion);
+      if (hasDecisions && (row.role === "decision" || row.role === "chat")) {
+        bump("estPer1kDecisions", row.estPer1kDecisions);
+      }
+      if (row.role === "chat") {
+        for (const bench of runBenchmarks) {
+          bump(`estRun:${bench.purpose}`, row.estByRunPurpose[bench.purpose]);
+        }
+      }
+      if (row.calls > 0) {
+        bump("standard", row.standard);
+        bump("charged", row.charged);
+      }
+    }
+    return maxByKey;
+  }, [data, hasDecisions, runBenchmarks]);
+
+  const rows = useMemo<FlattenedMatrixRow<ModelRow>[]>(
+    () =>
+      data.map((row) => ({
+        id: `${row.provider}/${row.model}`,
+        depth: 0,
+        hasChildren: false,
+        expanded: false,
+        matched: true,
+        childCount: 0,
+        data: row,
+      })),
+    [data],
   );
-  const table = useUsageTable({
-    data,
-    columns,
-    getRowId: (row) => row.provider + "/" + row.model,
-    enableSorting: true,
-  });
+
+  const trailingColumns = useMemo<RelationalMatrixTrailingColumn<ModelRow>[]>(
+    () => [
+      {
+        key: "total",
+        header: "Charged total",
+        align: "right",
+        cellClassName: "font-mono text-xs tabular-nums whitespace-nowrap",
+        exportValue: ({ data: row }) => row.total ?? "",
+        cell: ({ data: row }) =>
+          row.total ? row.total : <span className={emptyCell}>—</span>,
+      },
+      {
+        key: "pricingSource",
+        header: "Rate source",
+        align: "left",
+        cellClassName: "text-xs text-muted-foreground whitespace-nowrap",
+        exportValue: ({ data: row }) =>
+          row.pricingSource ? sources[row.pricingSource] : "",
+        cell: ({ data: row }) =>
+          row.pricingSource ? (
+            sources[row.pricingSource]
+          ) : (
+            <span className={emptyCell}>—</span>
+          ),
+      },
+    ],
+    [],
+  );
+
   return (
-    <RTable
-      table={table}
-      ariaLabel="AI model prices and measured costs"
-      embedded
-      showColumnMenu
-      withoutImages="Rows are model rates."
-      emptyState="No models configured"
+    <RelationalMatrix
+      cornerLabel="Model"
+      rows={rows}
+      columns={columns}
+      trailingColumns={trailingColumns}
+      rowIndent={false}
+      surface="card"
+      density="default"
+      columnHeaderLayout="horizontal"
+      hideValueMode
+      className="[--rm-row-w:14rem] sm:[--rm-row-w:17rem]"
+      caption="AI model prices and measured costs"
+      emptyMessage="No models configured"
+      getRowExportLabel={({ data: row }) => `${row.model} (${row.provider})`}
+      renderRowHeader={({ data: row }) => {
+        const providerRole = [
+          row.provider,
+          roles[row.role],
+          ...row.chatTiers,
+        ].join(" · ");
+        return (
+          <div className="min-w-0">
+            <div
+              className="truncate font-medium text-foreground"
+              title={row.model}
+            >
+              {row.model}
+            </div>
+            <div
+              className="truncate text-2xs text-muted-foreground"
+              title={providerRole}
+            >
+              {providerRole}
+            </div>
+          </div>
+        );
+      }}
+      renderGroupHeader={(groupKey) =>
+        GROUP_LABELS[groupKey as MatrixGroup] ?? groupKey
+      }
+      renderColumnHeader={(column) => column.data.label}
+      getCell={({ data: row }, column) => {
+        const max = columnMax.get(column.key) ?? 0;
+        const spec = column.data;
+        switch (spec.kind) {
+          case "rate":
+            return priceCell(true, row[spec.field], max);
+          case "estDecisions":
+            return priceCell(
+              hasDecisions && (row.role === "decision" || row.role === "chat"),
+              row.estPer1kDecisions,
+              max,
+            );
+          case "estRun":
+            return priceCell(
+              row.role === "chat",
+              row.estByRunPurpose[spec.purpose] ?? null,
+              max,
+            );
+          case "calls":
+            return row.calls > 0
+              ? {
+                  content: formatCount(row.calls),
+                  numericValue: row.calls,
+                  exportText: String(row.calls),
+                }
+              : {
+                  content: "No usage",
+                  numericValue: 0,
+                  exportText: "0",
+                  className: "font-sans text-xs text-muted-foreground",
+                };
+          case "measured":
+            return priceCell(row.calls > 0, row[spec.field], max);
+        }
+      }}
     />
   );
 }
@@ -407,24 +537,42 @@ function ModelComparison({ days }: { days: number }) {
       ),
     [catalog.data.items, summary.data.items, operation, benchmarks.data.items],
   );
-  const tableKey = benchmarks.data.items.map((item) => item.purpose).join(",");
   return (
     <Stack gap="sm">
-      <Picker
-        label="Operation"
-        options={choices}
-        value={operation}
-        onValueChange={(next) => setOperation(next ?? "")}
-        className="w-full max-w-sm"
-      />
+      <Row align="center" justify="between" wrap gap="sm">
+        <Picker
+          label="Operation"
+          options={choices}
+          value={operation}
+          onValueChange={(next) => setOperation(next ?? "")}
+          className="w-full max-w-sm"
+        />
+        <div
+          aria-label="Price heat scale: shaded per column from lower to higher"
+          className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+        >
+          <span>Lower</span>
+          <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+            {HEAT_LEGEND_BUCKETS.map((bucket) => (
+              <span
+                key={bucket}
+                className={cn(
+                  "inline-block size-3 rounded-xs border border-hairline-soft",
+                  HEAT_CLASSES[bucket],
+                )}
+              />
+            ))}
+          </span>
+          <span>Higher · per column</span>
+        </div>
+      </Row>
       {!catalog.data.catalogAvailable ? (
         <output className="text-sm">
           The live price catalog is unavailable. Missing rates are marked
           unpriced.
         </output>
       ) : null}
-      <ModelComparisonTable
-        key={tableKey}
+      <ModelComparisonMatrix
         data={data}
         runBenchmarks={benchmarks.data.items}
         hasDecisions={decisions !== null}
