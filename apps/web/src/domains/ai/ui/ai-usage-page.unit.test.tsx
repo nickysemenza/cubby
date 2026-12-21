@@ -14,7 +14,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
-import { modelCosts } from "./ai-models-page";
+import { extrapolateModelCost, modelCosts } from "./ai-models-page";
 import { AiUsageChart } from "./ai-usage-chart";
 import { aiUsageSummaryRowId, UsageEntityLink } from "./ai-usage-page";
 
@@ -182,6 +182,122 @@ it("compares like operations using priced calls and distinguishes credits from m
     charged: null,
     total: expect.stringContaining("unpriced"),
   });
+});
+
+it("extrapolates per-run-type and per-1k-decision costs with cache-write fallback and context tiers", () => {
+  const row = usageFixture();
+  const openaiFrontier: AiModelPricingItem = {
+    model: "gpt-6.1-terra",
+    provider: "openai",
+    role: "chat",
+    inputPerMillion: 1,
+    outputPerMillion: 5,
+    cacheReadPerMillion: 0.05,
+    cacheWritePerMillion: 1.25,
+    tiers: [
+      {
+        inputTokensAbove: 272_000,
+        inputPerMillion: 2,
+        outputPerMillion: 7.5,
+        cacheReadPerMillion: 0.1,
+        cacheWritePerMillion: 2.5,
+      },
+    ],
+    pricingSource: "pi_sdk",
+    chatTiers: ["standard"],
+    vision: null,
+    neuronsPerMillionInputTokens: null,
+  };
+  const geminiFrontier: AiModelPricingItem = {
+    ...openaiFrontier,
+    model: "gemini-4-hydrogen",
+    provider: "google-ai-studio",
+    inputPerMillion: 1.5,
+    outputPerMillion: 7.5,
+    cacheReadPerMillion: 0.075,
+    cacheWritePerMillion: 0,
+    tiers: [],
+  };
+  const decision: AiModelPricingItem = {
+    model: "typesafe/jev",
+    provider: "typesafe",
+    role: "decision",
+    inputPerMillion: 0.042,
+    outputPerMillion: 0,
+    cacheReadPerMillion: 0,
+    cacheWritePerMillion: null,
+    tiers: [],
+    pricingSource: "models.dev",
+    chatTiers: [],
+    vision: false,
+    neuronsPerMillionInputTokens: null,
+  };
+
+  // Gemini cacheWritePerMillion === 0 bills cache-write tokens at input rate, not free.
+  expect(
+    extrapolateModelCost(
+      geminiFrontier,
+      {
+        inputTokens: 10_000,
+        outputTokens: 5_000,
+        cacheReadTokens: 400_000,
+        cacheWriteTokens: 60_000,
+      },
+      47_000,
+    ),
+  ).toBeCloseTo(
+    (10_000 * 1.5 + 5_000 * 7.5 + 400_000 * 0.075 + 60_000 * 1.5) / 1_000_000,
+    8,
+  );
+
+  // Per-call prompt above 272k activates the high-context tier.
+  expect(
+    extrapolateModelCost(
+      openaiFrontier,
+      {
+        inputTokens: 300_000,
+        outputTokens: 1_000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+      300_000,
+    ),
+  ).toBeCloseTo((300_000 * 2 + 1_000 * 7.5) / 1_000_000, 8);
+
+  const costs = modelCosts(
+    [openaiFrontier, geminiFrontier, decision],
+    [
+      {
+        ...row,
+        provider: decision.provider,
+        model: decision.model,
+        operation: "suggestFields.product.brandId",
+        count: 10,
+        failedWithoutUsageCount: 0,
+        inputTokens: 20_000,
+        outputTokens: 1_000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    ],
+    "",
+    [
+      {
+        purpose: "mail_import",
+        runs: 2,
+        calls: 20,
+        inputTokens: 20_000,
+        outputTokens: 10_000,
+        cacheReadTokens: 800_000,
+        cacheWriteTokens: 120_000,
+      },
+    ],
+  );
+  expect(costs[0]?.estByRunPurpose.mail_import).toBeCloseTo(0.13, 8);
+  expect(costs[0]?.estPer1kDecisions).toBeCloseTo(2.5, 8);
+  expect(costs[1]?.estByRunPurpose.mail_import).toBeCloseTo(0.1725, 8);
+  expect(costs[2]?.estByRunPurpose.mail_import).toBeUndefined();
+  expect(costs[2]?.estPer1kDecisions).toBeCloseTo(0.084, 8);
 });
 
 describe("AiUsageChart", () => {
