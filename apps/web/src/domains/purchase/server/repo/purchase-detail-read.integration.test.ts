@@ -18,8 +18,11 @@ import {
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
+import { getDb } from "~/server/db/helpers/core";
 import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
+import { emailPurchaseLink, entityAttachment } from "~/server/db/schema";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
@@ -266,5 +269,297 @@ describe("purchaseScaffold coalesced detail hydration", () => {
     expect(narrowRows).toHaveLength(1);
     expect(narrowRows[0]?.reconciliation).toBe("match");
     expect(narrowMetrics.queryCount).toBeLessThanOrEqual(4);
+  });
+
+  it("hydrates narrow multi-group projections without joins or wrong-row correlation", async () => {
+    const req = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const db = getDb(ctx.db);
+    const vendorInternalId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Narrow Vendor",
+    );
+    const vendor = await readVendorById(ctx.db, vendorInternalId);
+    const carrierInternalId = await findOrCreateVendor(
+      ctx.db,
+      "Synthetic Narrow Carrier",
+    );
+    const carrier = await readVendorById(ctx.db, carrierInternalId);
+    const { entityId: memberId, output: member } = await createRepoEntity(
+      ctx,
+      "ledgerParty",
+      { name: "Synthetic Narrow Member", kind: "member", notes: null },
+    );
+
+    const targetProduct = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Target Product" }),
+      req.actorContext,
+    );
+    const otherProduct = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Other Product" }),
+      req.actorContext,
+    );
+
+    const { entityId: targetUuid, output: targetPurchase } =
+      await createRepoEntity(ctx, "purchase", {
+        vendorId: vendor.id,
+        purchaserOverrideId: member.id,
+        date: "2026-03-10",
+        orderId: "NARROW-A",
+        statedTotal: 20,
+      });
+    const { entityId: otherUuid, output: otherPurchase } =
+      await createRepoEntity(ctx, "purchase", {
+        vendorId: vendor.id,
+        purchaserOverrideId: member.id,
+        date: "2026-03-11",
+        orderId: "NARROW-B",
+        statedTotal: 30,
+      });
+
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Target Line",
+        date: "2026-03-10",
+        cost: 20,
+        purchaseId: targetPurchase.id,
+        productId: targetProduct.id,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic Other Line",
+        date: "2026-03-11",
+        cost: 30,
+        purchaseId: otherPurchase.id,
+        productId: otherProduct.id,
+      }),
+    );
+
+    const targetShipment = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/narrow-a",
+          externalKey: "narrow-parcel-a",
+          capturedAt: new Date().toISOString(),
+          content: "Delivered.",
+        },
+        purchaseId: parseShortcodeFor("purchase", targetPurchase.id),
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "narrow-ship-a",
+            distinctPackageEvidence: null,
+            carrierId: parseShortcodeFor("vendor", carrier.id),
+            carrierName: "Synthetic Narrow Carrier",
+            trackingNumber: "NARROW-TRK-A",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "delivered-a",
+                kind: "delivered",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-03-12" },
+                rawStatus: "Delivered",
+                location: "Porch",
+                carrierId: parseShortcodeFor("vendor", carrier.id),
+                carrierName: "Synthetic Narrow Carrier",
+                trackingNumber: "NARROW-TRK-A",
+              },
+            ],
+          },
+        ],
+      },
+      req.actorContext,
+    );
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/narrow-b",
+          externalKey: "narrow-parcel-b",
+          capturedAt: new Date().toISOString(),
+          content: "In transit.",
+        },
+        purchaseId: parseShortcodeFor("purchase", otherPurchase.id),
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "narrow-ship-b",
+            distinctPackageEvidence: null,
+            carrierId: parseShortcodeFor("vendor", carrier.id),
+            carrierName: "Synthetic Narrow Carrier",
+            trackingNumber: "NARROW-TRK-B",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "transit-b",
+                kind: "in_transit",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-03-12" },
+                rawStatus: "In transit",
+                location: "Hub",
+                carrierId: parseShortcodeFor("vendor", carrier.id),
+                carrierName: "Synthetic Narrow Carrier",
+                trackingNumber: "NARROW-TRK-B",
+              },
+            ],
+          },
+        ],
+      },
+      req.actorContext,
+    );
+
+    const targetEmail = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: memberId,
+      mailboxId: "synthetic-mailbox",
+      messageId: "narrow-msg-a",
+      checksum: "a".repeat(64),
+      subject: "Synthetic Order A Receipt",
+      classification: "related",
+      status: "completed",
+    });
+    const otherEmail = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: memberId,
+      mailboxId: "synthetic-mailbox",
+      messageId: "narrow-msg-b",
+      checksum: "b".repeat(64),
+      subject: "Synthetic Order B Receipt",
+      classification: "related",
+      status: "completed",
+    });
+    await db.insert(emailPurchaseLink).values([
+      {
+        emailId: targetEmail.id,
+        purchaseId: targetUuid,
+        kind: "linked",
+        source: "import",
+        ownerEligible: true,
+      },
+      {
+        emailId: otherEmail.id,
+        purchaseId: otherUuid,
+        kind: "linked",
+        source: "import",
+        ownerEligible: true,
+      },
+    ]);
+
+    const targetImage = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic/narrow-a.pdf",
+      filename: "narrow-a.pdf",
+      contentType: "application/pdf",
+      size: 120,
+      status: "UPLOADED",
+    });
+    const otherImage = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic/narrow-b.pdf",
+      filename: "narrow-b.pdf",
+      contentType: "application/pdf",
+      size: 120,
+      status: "UPLOADED",
+    });
+    await db.insert(entityAttachment).values([
+      {
+        entityId: targetUuid,
+        entityKind: "purchase",
+        imageId: targetImage.id,
+      },
+      {
+        entityId: otherUuid,
+        entityKind: "purchase",
+        imageId: otherImage.id,
+      },
+    ]);
+
+    const targetId = parseEntityId("purchase", targetUuid);
+    const [
+      expectedProducts,
+      expectedShipments,
+      expectedEmails,
+      expectedDelivery,
+    ] = await Promise.all([
+      loadProductsByPurchaseIds(ctx.db, [targetId]),
+      loadShipmentsByPurchaseIds(ctx.db, [targetId]),
+      loadEmailsByPurchaseIds(ctx.db, [targetId]),
+      loadPurchaseEffectiveDeliveryStatuses(ctx.db, [targetId]),
+    ]);
+
+    // Multi-group projections without aggregates/financials/purchaser/categories
+    // run loadPurchaseHydrationRows as a single-table SELECT from "Purchase".
+    const { data: pseRows } = await purchaseScaffold.getByIds(
+      ctx.db,
+      [targetId],
+      selectedListProjection(purchaseRepositoryReadSchema, [
+        "products",
+        "shipments",
+        "emails",
+      ]),
+    );
+    expect(pseRows).toHaveLength(1);
+    expect(expectedProducts.get(targetId)?.map((p) => p.id)).toEqual([
+      targetProduct.id,
+    ]);
+    expect(pseRows[0]?.products).toEqual(expectedProducts.get(targetId));
+    expect(expectedShipments.get(targetId)?.map((s) => s.id)).toEqual(
+      targetShipment.shipmentIds,
+    );
+    expect(pseRows[0]?.shipments).toEqual(expectedShipments.get(targetId));
+    expect(expectedEmails.get(targetId)?.map((e) => e.id)).toEqual([
+      parseShortcodeFor("email", targetEmail.shortcode),
+    ]);
+    expect(pseRows[0]?.emails).toEqual(expectedEmails.get(targetId));
+
+    // Isolate shipments + effectiveDeliveryStatus without products/emails/images
+    // so an ambiguous-"id" failure cannot mask silent s."purchaseId" = s.id self-matching.
+    const { data: shipDeliveryRows } = await purchaseScaffold.getByIds(
+      ctx.db,
+      [targetId],
+      selectedListProjection(purchaseRepositoryReadSchema, [
+        "shipments",
+        "effectiveDeliveryStatus",
+      ]),
+    );
+    expect(shipDeliveryRows).toHaveLength(1);
+    expect(shipDeliveryRows[0]?.shipments).toEqual(
+      expectedShipments.get(targetId),
+    );
+    expect(shipDeliveryRows[0]?.effectiveDeliveryStatus).toBe(
+      expectedDelivery.get(targetId),
+    );
+    expect(shipDeliveryRows[0]?.effectiveDeliveryStatus).toBe("delivered");
+
+    const { data: imgDeliveryRows } = await purchaseScaffold.getByIds(
+      ctx.db,
+      [targetId],
+      selectedListProjection(purchaseRepositoryReadSchema, [
+        "images",
+        "effectiveDeliveryStatus",
+      ]),
+    );
+    expect(imgDeliveryRows).toHaveLength(1);
+    expect(imgDeliveryRows[0]?.images).toEqual([
+      expect.objectContaining({
+        id: parseShortcodeFor("image", targetImage.shortcode),
+      }),
+    ]);
+    expect(imgDeliveryRows[0]?.effectiveDeliveryStatus).toBe(
+      expectedDelivery.get(targetId),
+    );
+    expect(imgDeliveryRows[0]?.effectiveDeliveryStatus).toBe("delivered");
   });
 });

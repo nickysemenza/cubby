@@ -816,14 +816,14 @@ const purchaseProductsJsonSql = () => sql<unknown>`COALESCE((
     SELECT 0 AS src, e."createdAt", e.id, p.shortcode, p.name
     FROM "Expense" e
     INNER JOIN "Product" p ON p.id = e."productId" AND ${notDeleted("p")}
-    WHERE e."purchaseId" = ${purchase.id} AND ${notDeleted("e")}
+    WHERE e."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("e")}
     UNION ALL
     SELECT 1 AS src, el."createdAt", el.id, p.shortcode, p.name
     FROM "EntityLink" el
     INNER JOIN "Product" p ON p.id = el."toEntityId" AND ${notDeleted("p")}
     WHERE el.kind = 'purchaseProduct'
       AND ${notDeleted("el")}
-      AND el."fromEntityId" = ${purchase.id}
+      AND el."fromEntityId" = ${outer(purchase.id)}
   ) t
 ), '[]'::json)`;
 
@@ -833,7 +833,7 @@ const purchaseShipmentsJsonSql = () => sql<unknown>`COALESCE((
     ORDER BY s."createdAt" ASC, s.id ASC
   )
   FROM "Shipment" s
-  WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+  WHERE s."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("s")}
 ), '[]'::json)`;
 
 const purchaseEmailsJsonSql = () => sql<unknown>`COALESCE((
@@ -845,12 +845,12 @@ const purchaseEmailsJsonSql = () => sql<unknown>`COALESCE((
     FROM "EmailPurchaseLink" epl
     INNER JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
     LEFT JOIN "VendorAccount" account
-      ON account.id = ${purchase.vendorAccountId} AND ${notDeleted("account")}
-    WHERE epl."purchaseId" = ${purchase.id}
-      AND ${purchase.deletedAt} IS NULL
+      ON account.id = ${outer(purchase.vendorAccountId)} AND ${notDeleted("account")}
+    WHERE epl."purchaseId" = ${outer(purchase.id)}
+      AND ${outer(purchase.deletedAt)} IS NULL
       AND ${boundEmailLinkSql()}
       AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`${purchase.purchaserOverrideId}`,
+        purchaserOverrideId: outer(purchase.purchaserOverrideId),
         accountPartyId: sql`account."ledgerPartyId"`,
         partyId: sql`e."ledgerPartyId"`,
       })}
@@ -871,7 +871,7 @@ const purchaseImagesJsonSql = () => sql<unknown>`COALESCE((
   )
   FROM "EntityAttachment" ea
   INNER JOIN "Image" img ON ea."imageId" = img.id
-  WHERE ea."entityId" = ${purchase.id}
+  WHERE ea."entityId" = ${outer(purchase.id)}
     AND ${notDeleted("ea")}
     AND ${notDeleted("img")}
 ), '[]'::json)`;
@@ -909,7 +909,7 @@ const purchaseDeliveryStatesJsonSql = () => sql<unknown>`COALESCE((
   FROM (
     SELECT s.id
     FROM "Shipment" s
-    WHERE s."purchaseId" = ${purchase.id}
+    WHERE s."purchaseId" = ${outer(purchase.id)}
       AND ${notDeleted("s")}
       AND s.purpose <> ${shipmentPurpose.enum.return}
     UNION
@@ -922,7 +922,7 @@ const purchaseDeliveryStatesJsonSql = () => sql<unknown>`COALESCE((
       ON s.id = o."shipmentId"
       AND ${notDeleted("s")}
       AND s.purpose <> ${shipmentPurpose.enum.return}
-    WHERE so."linkedPurchaseId" = ${purchase.id}
+    WHERE so."linkedPurchaseId" = ${outer(purchase.id)}
       AND ${notDeleted("so")}
   ) d
   INNER JOIN "Shipment" s ON s.id = d.id AND ${notDeleted("s")}
@@ -1059,7 +1059,7 @@ const loadPurchaseHydrationRows = async (
             settleableExpenseTotal: purchaseSettleableExpenseTotal,
             settleableUnpricedExpenseCount:
               purchaseSettleableUnpricedExpenseCount,
-            awaitingOrderDetails: awaitingOrderDetailsSql(sql`${purchase.id}`),
+            awaitingOrderDetails: awaitingOrderDetailsSql(outer(purchase.id)),
           }
         : {}),
       ...(financialSubquery
@@ -1076,8 +1076,8 @@ const loadPurchaseHydrationRows = async (
             finPostedRefundTotal: financialSubquery.postedRefundTotal,
             hasShippedObservation: sql<boolean>`EXISTS (
               SELECT 1 FROM "SourceOrderObservation" obs
-              WHERE obs."purchaseId" = ${purchase.id}
-                AND obs."vendorId" = ${purchase.vendorId}
+              WHERE obs."purchaseId" = ${outer(purchase.id)}
+                AND obs."vendorId" = ${outer(purchase.vendorId)}
                 AND obs.extraction->'candidate'->>'sourceEvent' = ${mailEvent.enum.shipped}
             )`,
           }
@@ -2915,7 +2915,7 @@ export const splitExpense = async (
       const [charge] = await tx
         .select({
           sourceCurrency: purchase.sourceCurrency,
-          hasPostedCharge: sql<boolean>`${hasPostedSettlementCharge(sql`${purchase.id}`)}`,
+          hasPostedCharge: sql<boolean>`${hasPostedSettlementCharge(outer(purchase.id))}`,
         })
         .from(purchase)
         .where(and(eq(purchase.id, chargeId), notDeleted(purchase)))
