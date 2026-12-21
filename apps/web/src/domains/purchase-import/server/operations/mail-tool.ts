@@ -30,6 +30,7 @@ import {
   mailState,
   mailboxClassification,
   mailboxClassificationStage,
+  type MailAttachmentOriginal,
   type MailEvent,
   type MailMessageRef,
   type MailReadInput,
@@ -947,13 +948,9 @@ export async function readMail(
         attachmentRef: requested.id,
       })
     : undefined;
-  const pdfMarkdown =
-    loadedOriginal?.mimeType === "application/pdf"
-      ? await convertPdfToMarkdown(
-          Buffer.from(loadedOriginal.dataBase64, "base64"),
-          loadedOriginal.filename,
-        )
-      : null;
+  const pdfMarkdown = loadedOriginal
+    ? await convertMailAttachmentPdfToMarkdown(loadedOriginal)
+    : null;
   const original = loadedOriginal
     ? {
         ...loadedOriginal,
@@ -983,6 +980,37 @@ export async function readMail(
     ...(await associationsForMail(db, mail, message)),
   });
   return fitMailRead(read, admitted);
+}
+
+function convertMailAttachmentPdfToMarkdown(
+  original: Pick<
+    MailAttachmentOriginal,
+    "mimeType" | "dataBase64" | "filename"
+  >,
+) {
+  return original.mimeType === "application/pdf"
+    ? convertPdfToMarkdown(
+        Buffer.from(original.dataBase64, "base64"),
+        original.filename,
+      )
+    : Promise.resolve(null);
+}
+
+/** Load a retained PDF attachment by verified checksum and convert it to markdown. */
+export async function loadMailAttachmentPdfMarkdown(
+  db: Database,
+  input: {
+    orderMailId: string;
+    attachmentRef: string;
+    expectedChecksum: string;
+    expectedObjectKey: string;
+  },
+) {
+  const original = await loadMailAttachmentOriginal(db, {
+    ...input,
+    expectedMimeType: "application/pdf",
+  });
+  return convertMailAttachmentPdfToMarkdown(original);
 }
 
 /** Retained evidence files become Purchase documents; printable labels stay with the Email. */

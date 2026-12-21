@@ -11,7 +11,7 @@ import {
 import type { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
@@ -26,6 +26,7 @@ import {
   hydrateRetainedMailRows,
   resolveOrderMailContent,
 } from "~/domains/mail/server/repo/retained-mail";
+import { normalizedAttachmentMimeType } from "~/domains/purchase-import/server/repo/gmail/attachment-original";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
@@ -40,7 +41,7 @@ import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase } from "~/server/db/schema";
+import { image, orderMailAttachment, purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { htmlWasm } from "~/server/wasm-html";
 
@@ -55,7 +56,7 @@ import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 export const repairReceiptSourcesSql = (
   requested: SQL,
   member: CaptureMember,
-) => sql` SELECT source."purchaseId",source."emailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
+) => sql` SELECT source."purchaseId",source."emailId",m.id AS "orderMailId","Email".shortcode,"Email".checksum,m."contentObjectKey"
  FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}) source
  JOIN "Email" ON "Email".id=source."emailId"
  JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
@@ -174,6 +175,62 @@ export async function observedReceiptSources(
   return matches;
 }
 
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+
+type RepairReceiptPdfTarget = {
+  orderMailId: string;
+  attachmentRef: string;
+  expectedChecksum: string;
+  expectedObjectKey: string;
+};
+
+type RepairReceiptSource = {
+  emailId?: string;
+  orderMailId?: string;
+  checksum: string;
+  contentObjectKey: string;
+  pdfs?: { checksum: string }[];
+  pdf?: RepairReceiptPdfTarget;
+};
+
+async function retainedOrderMailPdfs(
+  db: Database,
+  orderMailId: string,
+): Promise<RepairReceiptPdfTarget[]> {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: orderMailAttachment.id,
+      mimeType: orderMailAttachment.mimeType,
+      checksum: orderMailAttachment.checksum,
+      pendingObjectKey: orderMailAttachment.pendingObjectKey,
+      imageKey: image.key,
+    })
+    .from(orderMailAttachment)
+    .leftJoin(
+      image,
+      and(eq(image.id, orderMailAttachment.imageId), notDeleted(image)),
+    )
+    .where(eq(orderMailAttachment.orderMailId, orderMailId))
+    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
+  return rows.flatMap((row) => {
+    const objectKey = row.pendingObjectKey || row.imageKey;
+    if (
+      !objectKey ||
+      normalizedAttachmentMimeType(row.mimeType) !== "application/pdf" ||
+      !SHA256_HEX.test(row.checksum)
+    )
+      return [];
+    return [
+      {
+        orderMailId,
+        attachmentRef: row.id,
+        expectedChecksum: row.checksum,
+        expectedObjectKey: objectKey,
+      },
+    ];
+  });
+}
+
 export async function repairReceiptSource(
   db: Database,
   member: CaptureMember,
@@ -181,8 +238,15 @@ export async function repairReceiptSource(
   request: z.output<typeof repairReceiptRequest>,
   runId: RunId,
   generation: string,
-) {
-  const { purchaseShortcode, emailShortcode, continuation } = request;
+  phase: "before" | "after",
+): Promise<RepairReceiptSource> {
+  const { purchaseShortcode, emailShortcode, continuation, pdfChecksum } =
+    request;
+  if (pdfChecksum && (!purchaseShortcode || continuation))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This receipt PDF is unavailable for the current repair.",
+    );
   if (!purchaseShortcode) {
     const [match] =
       target.targetKind === "vendor_account" && request.orderId
@@ -213,10 +277,12 @@ export async function repairReceiptSource(
   // both sides of the retained Mail pointer on every continuation.
   const row = (
     await repositoryQueries(db).execute<{
+      emailId: string;
+      orderMailId: string;
       checksum: string;
       contentObjectKey: string;
     }>(sql`
- SELECT receipt.checksum,receipt."contentObjectKey"
+ SELECT receipt."emailId",receipt."orderMailId",receipt.checksum,receipt."contentObjectKey"
  FROM (${repairReceiptSourcesSql(requested, member)}) receipt
  WHERE receipt.shortcode=${emailShortcode}
  `)
@@ -226,23 +292,58 @@ export async function repairReceiptSource(
       "RUN_CONTROL_REFUSED",
       "This receipt is unavailable for the current repair.",
     );
-  return row;
+  if (continuation || (!pdfChecksum && phase === "before")) return row;
+  const retainedPdfs = await retainedOrderMailPdfs(db, row.orderMailId);
+  if (pdfChecksum) {
+    const pdf = retainedPdfs.find(
+      (entry) => entry.expectedChecksum === pdfChecksum,
+    );
+    if (!pdf)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "This receipt PDF is unavailable for the current repair.",
+      );
+    return { ...row, pdf };
+  }
+  const pdfs = [
+    ...new Set(retainedPdfs.map((entry) => entry.expectedChecksum)),
+  ].map((checksum) => ({ checksum }));
+  return { ...row, ...(pdfs.length ? { pdfs } : {}) };
 }
 
 // Release the Run lock for object storage. A cancellation, grant revocation
 // or new dispatch during the read must take effect before returning text.
 export async function readRepairReceipt(
   request: z.output<typeof repairReceiptRequest>,
-  source: () => Promise<
-    Awaited<ReturnType<typeof repairReceiptSource>> & { dispatch: string }
-  >,
+  source: (
+    phase: "before" | "after",
+  ) => Promise<RepairReceiptSource & { dispatch: string }>,
+  readPdfMarkdown: (
+    pdf: RepairReceiptPdfTarget,
+  ) => Promise<{ markdown: string } | null>,
 ) {
-  const { purchaseShortcode, emailShortcode, continuation } = request;
-  const row = await source();
-  const content = await resolveOrderMailContent({
-    contentObjectKey: row.contentObjectKey,
-    headers: null,
-  });
+  const { purchaseShortcode, emailShortcode, continuation, pdfChecksum } =
+    request;
+  const row = await source("before");
+  const content = row.pdf
+    ? await readPdfMarkdown(row.pdf).then(
+        (result) => ({
+          snippet: null,
+          bodyText: result?.markdown ?? null,
+          bodyHtml: null,
+        }),
+        (cause: unknown) => {
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "This receipt PDF is unavailable for the current repair.",
+            cause,
+          );
+        },
+      )
+    : await resolveOrderMailContent({
+        contentObjectKey: row.contentObjectKey,
+        headers: null,
+      });
   const {
     bodyText,
     compacted,
@@ -253,17 +354,37 @@ export async function readRepairReceipt(
   } = mailReadContent(content, {
     byteOffset: continuation?.byteOffset,
   });
-  const current = await source();
+  const current = await source("after");
+  const pdfs = current.pdfs ?? [];
   if (
-    !bodyText ||
+    (!bodyText && !pdfs.length && !pdfChecksum) ||
     current.dispatch !== row.dispatch ||
+    current.emailId !== row.emailId ||
+    current.orderMailId !== row.orderMailId ||
     current.checksum !== row.checksum ||
-    current.contentObjectKey !== row.contentObjectKey
+    current.contentObjectKey !== row.contentObjectKey ||
+    current.pdf?.attachmentRef !== row.pdf?.attachmentRef ||
+    current.pdf?.expectedObjectKey !== row.pdf?.expectedObjectKey
   )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "This receipt is unavailable for the current repair.",
     );
+  if (pdfChecksum) {
+    if (!bodyText || !row.pdf)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "This receipt PDF has no readable text.",
+      );
+    return {
+      purchaseShortcode,
+      emailShortcode,
+      checksum: row.checksum,
+      pdfChecksum,
+      text: bodyText,
+      truncated,
+    };
+  }
   // Keep the label and row together without exposing image URLs to repairs.
   const context = continuation
     ? []
@@ -275,14 +396,16 @@ export async function readRepairReceipt(
         .filter(({ alt, rowText }) => alt || rowText);
   return {
     ...(context.length && { images: context }),
+    ...(pdfs.length && { pdfs }),
     ...(purchaseShortcode
       ? { purchaseShortcode }
       : { orderId: request.orderId }),
     emailShortcode,
     checksum: row.checksum,
     // Continuations use byte offsets in the original read view.
-    text:
-      compacted || continuation || truncated
+    text: !bodyText
+      ? ""
+      : compacted || continuation || truncated
         ? bodyText
         : receiptText(bodyText, content.bodyHtml),
     truncated: truncated || imagesOmitted > 0,

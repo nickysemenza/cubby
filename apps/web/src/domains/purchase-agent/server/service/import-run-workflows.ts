@@ -71,7 +71,7 @@ citations. Cubby applies the member’s policy.
    Compare linked payments, mail subjects, Shop orders, shipment scans and
    every line item before fetching more. Check each linked Product’s gaps,
    including explicit links and parcel contents without an expense.
-   savedEvidence.receipts contains complete receipt reads when present. Use them
+   savedEvidence.receipts contains complete email bodies when present. Use them
    directly and skip repeat reads unless the evidence changes.
    For refresh_all, read every linked receipt with receiptAvailable=true
    in scope, regardless of subject. Report any you couldn't read.
@@ -79,6 +79,8 @@ citations. Cubby applies the member’s policy.
    Batch independent reads with Promise.allSettled.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the order’s shortcode and emails[].shortcode. Keep both on continuation.
+   For relevant invoices in pdfs, repeat the linked read with pdfChecksum set
+   to the attachment checksum, without continuation. Check each PDF on refresh_all.
    In that same script, return short excerpts around all requested fields for
    each Email. Collapse whitespace first. Keep values intact across line breaks
    and decimal points. A period in a price is not a sentence boundary.
