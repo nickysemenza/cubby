@@ -626,6 +626,7 @@ export function BulkEditDialogBody({
             entity={entity as ShortcodeEntity}
             mode="edit"
             staticBasis={suggestionStaticBasis}
+            record={singleItem}
             fieldKeys={fieldKeys}
           >
             <BulkEditFields

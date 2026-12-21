@@ -326,7 +326,12 @@ function resolveTargetSpecs(
     const key = `${input.entity}.${target}`;
     const spec =
       ports?.registry?.[key] ??
-      fieldSuggestSpecFor(input.entity, target, context?.categories);
+      fieldSuggestSpecFor(
+        input.entity,
+        target,
+        context?.categories,
+        input.entityId,
+      );
     if (!spec) {
       throw createAppError(
         "SUGGEST_FIELD_UNKNOWN",
