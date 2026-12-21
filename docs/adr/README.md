@@ -49,3 +49,4 @@ live contract details in place.
 | [0036](0036-direct-domain-reconciliation-and-machinery-retirement.md) | Direct domain reconciliation and machinery retirement                              |
 | [0037](0037-vite-task.md)                                             | Share CI results and Worker builds through Vite Task                               |
 | [0038](0038-outings-artists-places-and-rankings.md)                   | Outings, Artists, Places, and pairwise rankings                                    |
+| [0039](0039-tiered-entity-quality-scoring.md)                         | Tiered record quality scoring with unpadded defect gates                           |

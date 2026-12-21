@@ -1042,3 +1042,19 @@ _Avoid_: enrichment run, sweep
 **Research notes**:
 Ordinary editable notes retaining useful links, record shortcodes, excerpts and observation or variant context. Notes do not certify a current field value; inherited values remain dynamic.
 _Avoid_: citation status, verified field
+
+**Quality tier**:
+The weight and severity of an assessed check: **essential** (`3×`, halves the score while open), **core** (`2×`), or **polish** (`1×`).
+_Avoid_: priority, importance level, severity bucket
+
+**Defect**:
+A broken invariant or unresolved **Needs you** conflict on a record. A passing defect never adds points to a completeness score; an open defect forces the `defect` band and caps any numeric score below `100`.
+_Avoid_: hard error, critical gap
+
+**Complete (`100`)**:
+A record with at least one assessed check, zero open gaps, zero open **Defects**, and zero accepted exceptions. A record satisfied only with an accepted exception caps at `99` (`complete_with_exceptions`).
+_Avoid_: perfect, clean
+
+**Order evidence policy**:
+A vendor's declared source of purchase detail: `online_account` (retrievable online history or email), `receipt_only` (paper receipts the household expects to keep, such as hardware or contractors), or `not_expected` (no document expected, including stores whose paper receipts are routinely discarded).
+_Avoid_: receipt policy, capture mode
