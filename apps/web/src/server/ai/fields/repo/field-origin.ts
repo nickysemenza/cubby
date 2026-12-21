@@ -31,7 +31,7 @@ import {
 } from "./field-answer";
 import {
   classificationColumnsFor,
-  isFieldAllowedForRow,
+  createRowClassificationGate,
 } from "./field-classification";
 import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
@@ -239,7 +239,8 @@ async function visibleGuess(
     (!independent && String(value ?? "") === guess.value)
   )
     return null;
-  if (!(await isFieldAllowedForRow(db, entity, stored, field))) return null;
+  if (!(await createRowClassificationGate(db, entity, stored)(field)))
+    return null;
   const vetoes = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT DISTINCT ON (d.slot) d.kind, d.value FROM "Decision" d
     WHERE d.channel = ${VETO} AND d.subject = ${recordScopeKey(entity, recordId)}

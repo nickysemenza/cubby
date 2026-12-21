@@ -8,6 +8,7 @@ import {
   declaredPoliciesGoverning,
 } from "@cubby/schemas/classification-field-policy";
 import { type ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import { basisValueOf } from "@cubby/schemas/field-suggestion";
 import { entityIdSchema, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 
@@ -22,17 +23,6 @@ import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import type { ShortcodeTable } from "~/server/generic/shortcode/repo/shortcode-tables";
 
 import type { FieldsRow } from "./plan";
-
-function basisStringValue(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  )
-    return String(value);
-  return JSON.stringify(value);
-}
 
 /** Stored row columns needed to evaluate declared classification policies on `field`. */
 export function classificationColumnsFor(
@@ -104,7 +94,7 @@ export function createRowClassificationGate(
       const reference = classificationReference(id);
       if (reference === null) {
         const rootKey = policy.readPath.split(".")[0] ?? policy.column;
-        basis[rootKey] = basisStringValue(row[policy.column] ?? row[rootKey]);
+        basis[rootKey] = basisValueOf(row[policy.column] ?? row[rootKey]);
         continue;
       }
       basis[reference] = await getRefShortcode(policy.owner, reference);
@@ -112,14 +102,4 @@ export function createRowClassificationGate(
     const admits = await getClassification();
     return admits({ entity, field, basis });
   };
-}
-
-/** Single-field convenience wrapper for stored row classification checks. */
-export function isFieldAllowedForRow(
-  db: Database,
-  entity: ShortcodeEntity,
-  row: FieldsRow,
-  field: string,
-): Promise<boolean> {
-  return createRowClassificationGate(db, entity, row)(field);
 }
