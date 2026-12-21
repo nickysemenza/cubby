@@ -1,21 +1,31 @@
+import {
+  shopDeliveryStatusLabel,
+  shopDeliveryStatusTone,
+} from "@cubby/schemas/shop-fields";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
-import { copyTextWithToast } from "~/lib/clipboard";
-import { formatTimestamp } from "~/lib/date-format";
+import {
+  formatCalendarDay,
+  formatInstant,
+  formatRelative,
+} from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import {
   currencyMinorDigits,
   formatCount,
   formatCurrency,
 } from "~/lib/number-format";
-import { Button } from "~/ui/primitives/button";
+import { Badge } from "~/ui/primitives/badge";
+import { PayloadBlock } from "~/ui/primitives/code-block";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -116,28 +126,43 @@ const formatShopMoney = (
   return `${formatted} ${currency}`;
 };
 
-const formatStamp = (value: string | null | undefined) => {
-  if (!value) return null;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : formatTimestamp(parsed);
-};
+function ShopStatus({
+  status,
+  carrier,
+}: {
+  status: string;
+  carrier?: string | null;
+}) {
+  const tone = shopDeliveryStatusTone(status);
+  return (
+    <Badge
+      variant={tone}
+      size="sm"
+      className="h-auto min-h-4.5 max-w-full whitespace-normal"
+    >
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+      <span className="min-w-0 wrap-anywhere">
+        {carrier ? `${carrier} · ` : null}
+        {shopDeliveryStatusLabel(status)}
+      </span>
+    </Badge>
+  );
+}
 
-const fulfillmentHeading = (
-  event: z.infer<typeof fulfillmentEventSchema>,
-): string => {
-  if (event.carrier) return event.carrier;
-  if (event.tracking_number) return "Shipment";
-  const normalized = (event.status ?? event.type ?? "").toLowerCase();
-  if (normalized === "preparing" || normalized === "processing")
-    return "Unshipped";
-  return "Fulfillment";
-};
+function fulfillmentDate(value: string | null | undefined) {
+  if (!value) return null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? formatCalendarDay(value, "weekdayMonthDay")
+    : formatInstant(value, "weekdayMonthDay");
+  return date === "Invalid Date" || date === value ? null : date;
+}
 
 export function ShopOrderPayload({
   record,
 }: {
   record: DetailRecordOf<"shopOrder">;
 }) {
+  const now = useDisplayNow();
   const query = useQuery(shop.orderPayload.queryOptions({ id: record.id }));
 
   if (query.isPending) return <StatusText>Loading Shop snapshot…</StatusText>;
@@ -155,8 +180,19 @@ export function ShopOrderPayload({
   const currency = parsed?.currency ?? record.currency;
   const lineItems = parsed?.line_items ?? [];
   const events = parsed?.fulfillment?.events ?? [];
-  const expectations = parsed?.fulfillment?.expectations ?? [];
+  const expectations = (parsed?.fulfillment?.expectations ?? []).map(
+    (entry) => ({
+      ...entry,
+      eta: fulfillmentDate(entry.estimated_fulfillment_time),
+    }),
+  );
+  const primaryExpectation = expectations.find((entry) => entry.eta);
   const jsonText = JSON.stringify(rawPayload, null, 2);
+  const jsonBytes = new TextEncoder().encode(jsonText).byteLength;
+  const jsonSize =
+    jsonBytes < 1000
+      ? `${formatCount(jsonBytes)} B`
+      : `${formatCount(jsonBytes / 1000, 1)} KB`;
 
   const productByVariant = new Map(
     variantProducts.map((entry) => [entry.variantId, entry] as const),
@@ -174,10 +210,10 @@ export function ShopOrderPayload({
     <Stack gap="md">
       {lineItems.length > 0 && (
         <Stack gap="xs">
-          <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Line items ({lineItems.length})
-          </div>
-          <div className="divide-y divide-border rounded-md border border-border">
+          <Eyebrow as="h3">
+            Line items ({formatCount(lineItems.length)})
+          </Eyebrow>
+          <div className="divide-y divide-border border-t border-border">
             {lineItems.map((entry, index) => {
               const title = entry.item?.title || `Item ${index + 1}`;
               const image = safeImageUrl(entry.item?.image_url);
@@ -201,7 +237,7 @@ export function ShopOrderPayload({
               return (
                 <div
                   key={entry.id ?? `${title}-${index}`}
-                  className="flex items-start gap-3 p-3"
+                  className="flex items-start gap-2 py-2"
                 >
                   {image && (
                     <img
@@ -211,22 +247,27 @@ export function ShopOrderPayload({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium">{title}</div>
-                    <Row
-                      align="center"
-                      gap="sm"
-                      wrap
-                      className="mt-1 text-xs text-muted-foreground"
-                    >
-                      {qtyTotal !== null && (
-                        <span>
-                          Qty {qtyTotal}
-                          {qtyFulfilled !== null && qtyFulfilled !== qtyTotal
-                            ? ` (${qtyFulfilled} fulfilled)`
-                            : ""}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 text-sm font-medium wrap-anywhere">
+                        {title}
+                      </span>
+                      {totalMinor !== null && (
+                        <span className="shrink-0 text-right font-mono text-xs tabular-nums">
+                          {formatShopMoney(totalMinor, currency)}
                         </span>
                       )}
-                      {entry.status && <span>{entry.status}</span>}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      {qtyTotal !== null && (
+                        <span className="tabular-nums">
+                          Qty {formatCount(qtyTotal)}
+                          {qtyFulfilled !== null && qtyFulfilled !== qtyTotal
+                            ? ` (${formatCount(qtyFulfilled)} fulfilled)`
+                            : ""}
+                          {entry.status && <span aria-hidden> ·</span>}
+                        </span>
+                      )}
+                      {entry.status && <ShopStatus status={entry.status} />}
                       {productId && (
                         <EntityRefLink entity="product" id={productId} />
                       )}
@@ -244,17 +285,12 @@ export function ShopOrderPayload({
                         <span>Conflicting variant</span>
                       )}
                       {variantId && (
-                        <span className="font-mono text-[11px]">
+                        <span className="font-mono text-2xs wrap-anywhere">
                           {variantId}
                         </span>
                       )}
-                    </Row>
-                  </div>
-                  {totalMinor !== null && (
-                    <div className="shrink-0 text-right text-sm font-medium tabular-nums">
-                      {formatShopMoney(totalMinor, currency)}
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}
@@ -264,87 +300,100 @@ export function ShopOrderPayload({
 
       {(events.length > 0 || expectations.length > 0) && (
         <Stack gap="xs">
-          <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Fulfillment
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Eyebrow as="h3">Fulfillment</Eyebrow>
+            {primaryExpectation && (
+              <Badge variant="secondary" size="sm">
+                Arrives {primaryExpectation.eta}
+              </Badge>
+            )}
           </div>
-          <div className="divide-y divide-border rounded-md border border-border">
+          <div className="divide-y divide-border border-t border-border">
             {events.map((event, index) => {
               const link = safeExternalUrl(event.tracking_url);
-              const when = formatStamp(event.occurred_at);
+              const when = event.occurred_at
+                ? formatInstant(event.occurred_at, "monthDayTime")
+                : null;
               const key = trackingKey(event.tracking_number);
               const shipmentCode = key
                 ? shipmentByTracking.get(key)
                 : undefined;
-              const eventItems = (event.line_items ?? []).map((ref) => ({
-                id: ref.id,
-                title: lineItemById.get(ref.id) ?? ref.id,
-                quantity: ref.quantity ?? null,
-              }));
+              const status =
+                event.status?.trim() || event.type?.trim() || "Fulfillment";
               return (
                 <div
                   key={event.id ?? `event-${index}`}
-                  className="flex flex-wrap items-start justify-between gap-2 p-3 text-sm"
+                  className="space-y-1 py-2"
                 >
-                  <Stack gap="xs" className="min-w-0 flex-1">
-                    <Row align="center" gap="sm" wrap>
-                      <span className="font-medium">
-                        {fulfillmentHeading(event)}
-                      </span>
-                      {(event.type || event.status) && (
-                        <span className="text-xs text-muted-foreground">
-                          {event.type ?? event.status}
-                        </span>
-                      )}
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                    <ShopStatus
+                      status={status}
+                      carrier={shipmentCode ? null : event.carrier}
+                    />
+                    {event.occurred_at && when !== "Invalid Date" && (
+                      <time
+                        dateTime={event.occurred_at}
+                        title={[
+                          formatInstant(event.occurred_at, "timestampExact"),
+                          now == null
+                            ? null
+                            : formatRelative(event.occurred_at, now),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        className="ml-auto shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+                      >
+                        {when}
+                      </time>
+                    )}
+                  </div>
+                  {shipmentCode ||
+                  link ||
+                  event.tracking_number ||
+                  event.line_items?.length ? (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                       {shipmentCode && (
                         <EntityRefLink entity="shipment" id={shipmentCode} />
                       )}
-                    </Row>
-                    {event.tracking_number &&
-                      (link ? (
-                        <a
+                      {link ? (
+                        <ExternalLinkText
                           href={link}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-mono text-xs text-muted-foreground underline"
+                          className="min-w-0 font-mono text-2xs wrap-anywhere"
                         >
-                          {event.tracking_number}
-                        </a>
-                      ) : (
-                        <span className="font-mono text-xs text-muted-foreground">
+                          {event.tracking_number || "Track shipment"}
+                        </ExternalLinkText>
+                      ) : event.tracking_number ? (
+                        <span className="font-mono text-2xs wrap-anywhere">
                           {event.tracking_number}
                         </span>
+                      ) : null}
+                      {event.line_items?.map((ref) => (
+                        <span key={ref.id} className="wrap-anywhere">
+                          {lineItemById.get(ref.id) ?? ref.id}
+                          {ref.quantity != null
+                            ? ` × ${formatCount(ref.quantity)}`
+                            : ""}
+                        </span>
                       ))}
-                    {eventItems.length > 0 && (
-                      <ul className="space-y-0.5 text-xs text-muted-foreground">
-                        {eventItems.map((item) => (
-                          <li key={item.id}>
-                            {item.title}
-                            {item.quantity !== null
-                              ? ` × ${item.quantity}`
-                              : ""}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </Stack>
-                  {when && (
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {when}
-                    </span>
-                  )}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
-            {expectations.map((item, index) => {
-              const eta = formatStamp(item.estimated_fulfillment_time);
-              if (!item.description && !eta) return null;
+            {expectations.map((entry, index) => {
+              const eta = entry === primaryExpectation ? null : entry.eta;
+              if (!entry.description && !eta) return null;
               return (
                 <div
-                  key={item.id ?? `expectation-${index}`}
-                  className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs text-muted-foreground"
+                  key={entry.id ?? `expectation-${index}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-muted-foreground"
                 >
-                  <span>{item.description ?? "Estimated delivery"}</span>
-                  {eta && <span className="tabular-nums">{eta}</span>}
+                  <span>{entry.description ?? "Estimated delivery"}</span>
+                  {eta && (
+                    <span className="font-mono text-2xs tabular-nums">
+                      {eta}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -352,23 +401,8 @@ export function ShopOrderPayload({
         </Stack>
       )}
 
-      <Disclosure
-        trace
-        summary="Raw Shop JSON"
-        aside={
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => void copyTextWithToast(jsonText, "Shop JSON")}
-          >
-            Copy JSON
-          </Button>
-        }
-      >
-        <pre className="max-h-96 overflow-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-xs break-words whitespace-pre-wrap">
-          {jsonText}
-        </pre>
+      <Disclosure trace summary="Raw Shop JSON" meta={jsonSize}>
+        <PayloadBlock label="Shop JSON" value={jsonText} />
       </Disclosure>
     </Stack>
   );

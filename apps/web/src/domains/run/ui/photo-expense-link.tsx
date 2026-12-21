@@ -83,7 +83,7 @@ export function ExpenseLinkReview({
               key={line.expenseId}
               className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
             >
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 grow basis-48">
                 <p className="font-medium">
                   <EntityRefLink
                     entity="expense"

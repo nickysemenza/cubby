@@ -164,7 +164,7 @@ function HighlightFilterBar({
       className="border-hairline-strong bg-fill-1/60 px-4 py-2.5"
     >
       <Row align="center" justify="between" gap="sm" className="flex-wrap">
-        <Stack gap="tight" className="min-w-0 flex-1 text-xs">
+        <Stack gap="tight" className="min-w-0 grow basis-48 text-xs">
           <Row gap="xs" align="center" className="flex-wrap">
             <span className="font-medium text-foreground-strong">
               Highlighted:
@@ -366,7 +366,7 @@ function TimingReportHeader({
     >
       <Stack gap="sm">
         <Row align="start" justify="between" gap="sm" className="flex-wrap">
-          <Stack gap="xs" className="min-w-0 flex-1">
+          <Stack gap="xs" className="min-w-0 grow basis-48">
             <Row gap="xs" align="center" className="flex-wrap">
               <h2 className="text-base font-semibold tracking-tight text-foreground-strong">
                 How long did orders take to arrive?

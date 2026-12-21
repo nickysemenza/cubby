@@ -89,7 +89,7 @@ const ReceiveLine: FC<{
   const productId = fieldValueOf(line.fields.productId);
   return (
     <Row align="center" justify="between" gap="sm" wrap className="py-1.5">
-      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
+      <span className="flex min-w-0 grow basis-48 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
         {line.name !== line.productName ? line.name : null}
         {productId ? (
           <EntityRefLink

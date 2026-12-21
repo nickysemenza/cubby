@@ -159,7 +159,7 @@ function ShipmentExploreEvidenceContent({
         className="border-hairline-strong bg-fill-1/50 px-4 py-3"
       >
         <Row align="start" justify="between" gap="sm" className="flex-wrap">
-          <Stack gap="tight" className="min-w-0 flex-1">
+          <Stack gap="tight" className="min-w-0 grow basis-48">
             <Row gap="xs" align="center" className="flex-wrap">
               <h2 className="text-sm font-semibold text-foreground-strong">
                 Transferred shipping evidence
@@ -312,7 +312,7 @@ export function ShipmentExploreEvidence({
         className="border-hairline-strong bg-fill-1/50 px-4 py-3"
       >
         <Row align="center" justify="between" gap="sm" className="flex-wrap">
-          <Row gap="xs" align="center" className="min-w-0 flex-1">
+          <Row gap="xs" align="center" className="min-w-0 grow basis-48">
             <WarningIcon
               aria-hidden="true"
               className="text-warning-foreground size-4 shrink-0"

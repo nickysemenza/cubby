@@ -1,4 +1,9 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import {
+  buildNutrition,
+  withMacros,
+  type MeasureEstimate,
+} from "@cubby/schemas/nutrition";
 import { recipeTopLevel, type SectionIngredient } from "@cubby/schemas/recipe";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
 import { expect, it } from "vite-plus/test";
@@ -19,6 +24,7 @@ import {
   getIngredientName,
   getRecipeNutritionBasis,
   getServingBasis,
+  recipeMacroSegments,
 } from "./recipe-utils";
 import { formatYield } from "./recipe-yield";
 
@@ -358,6 +364,47 @@ it("getServingBasis prefers servings and labels yield units", () => {
       servingBasisFixture({ ...base, yield: { value: 1, unit: "loaf" } }),
     ),
   ).toBe(null);
+});
+
+it("shows partial macro figures with one coverage segment", () => {
+  const partial = (lower: number): MeasureEstimate => ({
+    status: "partial",
+    lower,
+    upper: null,
+    coverage: {
+      covered: 1,
+      total: 1,
+      alternativesCovered: 13,
+      alternativesTotal: 33,
+    },
+  });
+  const estimates = withMacros({
+    cost: partial(4),
+    nutrition: buildNutrition((key) => {
+      const amounts = { kcal: 146, protein: 4, fat: 10, carbs: 12 };
+      return key in amounts
+        ? partial(amounts[key as keyof typeof amounts])
+        : { status: "unavailable", reason: "no_data" };
+    }),
+  });
+  expect(
+    recipeMacroSegments(
+      {
+        estimates,
+        price: 4,
+        nutrients: {},
+        weight: 0,
+        totalIngredients: 1,
+        missingByType: { price: [], weight: [], nutrients: [] },
+        diagnostics: [],
+      },
+      { divisor: 2, noun: "serving" },
+      { includeCost: false },
+    ),
+  ).toEqual({
+    basisLabel: "per serving",
+    parts: ["73+ kcal", "2+ g P", "5+ g F", "6+ g C", "coverage 13/33"],
+  });
 });
 
 type RecipeOut = DetailRecordOf<"recipe">;

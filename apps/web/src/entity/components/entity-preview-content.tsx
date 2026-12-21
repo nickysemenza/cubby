@@ -370,7 +370,7 @@ function manifestPreviewCard<E extends ManifestPreviewEntity>(
       />
     ),
     name,
-    tag: entity,
+    tag: presentation.singular,
     source: previewSource(entity, data),
     identity: chipField
       ? (heroChipLabel(queryClient, entity, data, chipField) ?? undefined)
@@ -414,7 +414,7 @@ function toUsdaCard(
       <EntityIcon entity="usda-food" size={14} />
     ),
     name: data.foodInfo.description || "Unnamed Food",
-    tag: "usda",
+    tag: entities["usda-food"].label,
     identity: dataType ? (
       <>
         <UsdaDataTypeDot dataType={dataType} />
