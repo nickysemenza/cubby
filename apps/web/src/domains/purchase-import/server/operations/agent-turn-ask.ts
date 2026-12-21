@@ -10,6 +10,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
 import { WorkDeferredError } from "~/server/errors/work-errors";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import {
   memoryCheckpoint,
   withModelActivity,
@@ -28,11 +29,11 @@ const agentTurnAsk = {
   label: PURCHASE_AGENT_TURN_FEATURE,
   producer: "model" as const,
   hosted: true,
-  promptVersion: "1",
+  promptVersion: "2",
   input: z.object({
     runId: z.uuid(),
     generation: z.string(),
-    request: z.json(),
+    requestHash: z.string().regex(/^[0-9a-f]{64}$/u),
   }),
   output: agentTurnResponse,
   policy: {},
@@ -64,7 +65,7 @@ export async function runAgentTurn(
   send: () => Promise<Response>,
   fence: () => Promise<void>,
 ): Promise<Response> {
-  const { runId, generation, request } = input;
+  const { runId, generation } = input;
   const kind = {
     ...agentTurnAsk,
     produce: async () => {
@@ -117,17 +118,20 @@ export async function runAgentTurn(
   };
   try {
     const bytes =
-      request &&
-      typeof request === "object" &&
-      "body" in request &&
-      typeof request.body === "string"
-        ? Buffer.byteLength(request.body)
+      input.request &&
+      typeof input.request === "object" &&
+      "body" in input.request &&
+      typeof input.request.body === "string"
+        ? Buffer.byteLength(input.request.body)
         : 0;
+    // Hash before calling withDirectAnswer so buildAnswerEnvelope/jsonSnapshot
+    // never clones or retains the multi-MB request body across the model fetch.
+    const requestHash = await sha256CanonicalJson(input.request);
     const answer = await withModelActivity(bytes, () =>
       withDirectAnswer(
         db,
         kind,
-        { runId, generation, request },
+        { runId, generation, requestHash },
         { runId: runEntityId.parse(runId) },
       ),
     );

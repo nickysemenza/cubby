@@ -59,7 +59,6 @@ import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
 import { piTracing, type PiTracing } from "agents/observability/pi";
 import { z } from "zod";
 
-import { sleep } from "~/lib/retry";
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
 import {
   chatAttemptOutcome,
@@ -122,6 +121,7 @@ import { readCodeExtension } from "./read-code";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
 import { readRunTracing, recordWorkerTrace } from "./run-tracing";
 import { renderSignal } from "./signals";
+import { createSnapshotStream } from "./snapshot-stream";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 import {
   continueMailImportOnYield,
@@ -1868,38 +1868,15 @@ export class PurchaseImportRunAgent
     // so the smallest window keeps the watch's own copy small. Taking it
     // before the first read means a commit between the two still sends a frame.
     const watch = await root.watch(context, { min: 1 });
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      void watch.stop();
-    };
-    const first = await frame().catch((error: unknown) => {
-      close();
-      throw error;
-    });
-    request.signal.addEventListener("abort", close);
     return eventStream(
-      new ReadableStream({
-        start: (controller) => {
-          controller.enqueue(first);
-          // The watch runs one listener call at a time and folds commits made
-          // meanwhile into the next call, so frames never overlap and the
-          // last one reads the final state.
-          watch.start(async () => {
-            await sleep(250);
-            if (closed) return;
-            try {
-              const next = await frame();
-              if (!closed) controller.enqueue(next);
-            } catch (error) {
-              this.report(error);
-              close();
-              controller.close();
-            }
-          });
+      createSnapshotStream({
+        watch,
+        frame,
+        signal: request.signal,
+        activeModelTurns: this.agentEnv.activeModelTurns,
+        onError: (error) => {
+          this.report(error);
         },
-        cancel: close,
       }),
     );
   }

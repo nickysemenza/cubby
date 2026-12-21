@@ -41,6 +41,7 @@ import {
   releaseCronGateSlot,
 } from "~/server/machinery/cron-gate/client";
 import {
+  isolateActivity,
   memoryCheckpoint,
   withWorkerInvocation,
 } from "~/server/observability/isolate-activity";
@@ -265,6 +266,7 @@ function purchaseAgentEnvironment(
     unreportedReason,
     settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
     activeWorkerTrace,
+    activeModelTurns: () => isolateActivity().activeModelTurns,
     memoryCheckpoint,
     ...(env.OTLP && { otlpExporter: env.OTLP }),
   };
