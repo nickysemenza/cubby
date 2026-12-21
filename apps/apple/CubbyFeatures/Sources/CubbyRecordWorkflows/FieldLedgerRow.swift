@@ -254,12 +254,14 @@ struct FieldLedgerRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             RecordReferenceLink(ref: reference, showsMark: true)
                                 .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         RecordReferenceLink(ref: reference, style: .chip).fixedSize()
                         RecordReferenceLink(ref: reference, showsMark: true)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.callout)
                 }
@@ -271,10 +273,12 @@ struct FieldLedgerRow: View {
             if let branch {
                 RecordReferenceLink(ref: branch, showsMark: true)
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let externalLink {
                 Link(externalLink.label, destination: externalLink.url)
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .help(externalLink.hint ?? externalLink.label)
             }
             if !badges.isEmpty {
@@ -353,8 +357,7 @@ private struct LedgerRowColumnsLayout: Layout {
             ?? (layout.rank.width
                 + (subviews.count > 1 ? spacing + layout.source.width : 0)
                 + (layout.trailing.map { spacing + $0.width } ?? 0))
-        let totalHeight = max(layout.rank.height, layout.source.height, layout.trailing?.height ?? 0)
-        return CGSize(width: totalWidth, height: totalHeight)
+        return CGSize(width: totalWidth, height: layout.totalHeight)
     }
 
     func placeSubviews(
@@ -362,32 +365,22 @@ private struct LedgerRowColumnsLayout: Layout {
     ) {
         guard !subviews.isEmpty else { return }
         let layout = measure(width: bounds.width, subviews: subviews)
-        let proposals: [ProposedViewSize] = [
-            ProposedViewSize(width: layout.rank.width, height: layout.rank.height),
-            subviews.count > 1
-                ? ProposedViewSize(width: layout.source.width, height: layout.source.height) : nil,
-            subviews.count > 2
-                ? layout.trailing.map { ProposedViewSize(width: $0.width, height: $0.height) } : nil,
-        ].compactMap { $0 }
-        let baselines = zip(subviews, proposals).map { subview, size in
-            subview.dimensions(in: size)[.firstTextBaseline]
-        }
-        let anchor = baselines.filter { $0.isFinite && $0 > 0 }.max() ?? 0
-        func yOffset(_ index: Int) -> CGFloat {
-            guard anchor > 0, index < baselines.count, baselines[index].isFinite, baselines[index] > 0
-            else { return bounds.minY }
-            return bounds.minY + (anchor - baselines[index])
-        }
         var x = bounds.minX
-        subviews[0].place(at: CGPoint(x: x, y: yOffset(0)), proposal: proposals[0])
+        subviews[0].place(
+            at: CGPoint(x: x, y: bounds.minY + layout.yOffsets[0]),
+            proposal: layout.proposals[0])
         x += layout.rank.width
         if subviews.count > 1 {
             x += spacing
-            subviews[1].place(at: CGPoint(x: x, y: yOffset(1)), proposal: proposals[1])
+            subviews[1].place(
+                at: CGPoint(x: x, y: bounds.minY + layout.yOffsets[1]),
+                proposal: layout.proposals[1])
         }
         if subviews.count > 2, let trailing = layout.trailing {
             let trailingX = max(x + layout.source.width + spacing, bounds.maxX - trailing.width)
-            subviews[2].place(at: CGPoint(x: trailingX, y: yOffset(2)), proposal: proposals[2])
+            subviews[2].place(
+                at: CGPoint(x: trailingX, y: bounds.minY + layout.yOffsets[2]),
+                proposal: layout.proposals[2])
         }
     }
 
@@ -395,30 +388,56 @@ private struct LedgerRowColumnsLayout: Layout {
         let rank: CGSize
         let source: CGSize
         let trailing: CGSize?
+        let proposals: [ProposedViewSize]
+        let yOffsets: [CGFloat]
+        let totalHeight: CGFloat
     }
 
     private func measure(width: CGFloat?, subviews: Subviews) -> Measured {
         let rank = subviews[0].sizeThatFits(.unspecified)
-        guard subviews.count > 1 else {
-            return Measured(rank: rank, source: .zero, trailing: nil)
+        let source: CGSize
+        let trailing: CGSize?
+        if subviews.count == 1 {
+            source = .zero
+            trailing = nil
+        } else if let width {
+            let afterRank = max(0, width - rank.width - spacing)
+            if subviews.count == 2 {
+                source = subviews[1].sizeThatFits(ProposedViewSize(width: afterRank, height: nil))
+                trailing = nil
+            } else {
+                let trailingCap = max(0, (afterRank - spacing) * maxTrailingFraction)
+                let idealTrailing = subviews[2].sizeThatFits(.unspecified)
+                let trailingWidth = min(idealTrailing.width, trailingCap)
+                let measuredTrailing = subviews[2].sizeThatFits(
+                    ProposedViewSize(width: trailingWidth, height: nil))
+                let sourceWidth = max(0, afterRank - spacing - measuredTrailing.width)
+                source = subviews[1].sizeThatFits(ProposedViewSize(width: sourceWidth, height: nil))
+                trailing = measuredTrailing
+            }
+        } else {
+            source = subviews[1].sizeThatFits(.unspecified)
+            trailing = subviews.count > 2 ? subviews[2].sizeThatFits(.unspecified) : nil
         }
-        guard let width else {
-            let source = subviews[1].sizeThatFits(.unspecified)
-            let trailing = subviews.count > 2 ? subviews[2].sizeThatFits(.unspecified) : nil
-            return Measured(rank: rank, source: source, trailing: trailing)
+
+        let sizes: [CGSize] = [
+            rank,
+            subviews.count > 1 ? source : nil,
+            subviews.count > 2 ? trailing : nil,
+        ].compactMap { $0 }
+        let proposals = sizes.map { ProposedViewSize(width: $0.width, height: $0.height) }
+        let baselines = zip(subviews, proposals).map { subview, size in
+            subview.dimensions(in: size)[.firstTextBaseline]
         }
-        let afterRank = max(0, width - rank.width - spacing)
-        if subviews.count == 2 {
-            let source = subviews[1].sizeThatFits(ProposedViewSize(width: afterRank, height: nil))
-            return Measured(rank: rank, source: source, trailing: nil)
+        let anchor = baselines.filter { $0.isFinite && $0 > 0 }.max() ?? 0
+        let yOffsets = baselines.map { baseline -> CGFloat in
+            guard anchor > 0, baseline.isFinite, baseline > 0 else { return 0 }
+            return anchor - baseline
         }
-        let trailingCap = max(0, (afterRank - spacing) * maxTrailingFraction)
-        let idealTrailing = subviews[2].sizeThatFits(.unspecified)
-        let trailingWidth = min(idealTrailing.width, trailingCap)
-        let trailing = subviews[2].sizeThatFits(ProposedViewSize(width: trailingWidth, height: nil))
-        let sourceWidth = max(0, afterRank - spacing - trailing.width)
-        let source = subviews[1].sizeThatFits(ProposedViewSize(width: sourceWidth, height: nil))
-        return Measured(rank: rank, source: source, trailing: trailing)
+        let totalHeight = zip(sizes, yOffsets).map { $0.height + $1 }.max() ?? 0
+        return Measured(
+            rank: rank, source: source, trailing: trailing,
+            proposals: proposals, yOffsets: yOffsets, totalHeight: totalHeight)
     }
 }
 

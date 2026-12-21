@@ -1,3 +1,4 @@
+import CoreGraphics
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
@@ -465,15 +466,59 @@ struct FieldLedgerRenderingTests {
 
     // MARK: - Headless Visual Geometry
 
+    /// Concrete Sunroom Hybrid `Canvas` colors matching `apps/apple/App/Assets.xcassets/Canvas.colorset`.
+    /// SwiftPM test runs do not bundle the app asset catalog, so painting this behind `CubbyTokens.canvas`
+    /// keeps headless PNG previews opaque and legible on their intended light/dark background.
+    private static func previewCanvasColor(for scheme: ColorScheme) -> Color {
+        switch scheme {
+        case .dark:
+            Color(.sRGB, red: 0.06274509803921569, green: 0.06666666666666667, blue: 0.06274509803921569)
+        default:
+            Color(.sRGB, red: 0.9568627450980393, green: 0.9529411764705882, blue: 0.9372549019607843)
+        }
+    }
+
+    private static func previewSurfaceColor(for scheme: ColorScheme) -> Color {
+        switch scheme {
+        case .dark:
+            Color(.sRGB, red: 0.10980392156862745, green: 0.11372549019607843, blue: 0.10588235294117647)
+        default:
+            Color(.sRGB, red: 1, green: 1, blue: 1)
+        }
+    }
+
+    private static func cornerPixel(of image: CGImage) -> (alpha: UInt8, luminance: Double)? {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard
+            let context = CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let r = Double(pixel[0]) / 255
+        let g = Double(pixel[1]) / 255
+        let b = Double(pixel[2]) / 255
+        return (pixel[3], 0.2126 * r + 0.7152 * g + 0.0722 * b)
+    }
+
     @Test(arguments: [CGFloat(248), CGFloat(308), CGFloat(343), CGFloat(448)])
     func compactUnsetCategoryLedgerFitsTightlyAcrossDockedPhoneAndPopoverWidths(width: CGFloat) throws {
         let evidence = try Self.unsetCategoryEvidence()
         let view = FieldResolutionLedgerView(evidence: evidence, subjectKey: "expense")
             .frame(width: width)
             .background(CubbyTokens.surface)
+            .background(Self.previewSurfaceColor(for: .light))
             .environment(AppModel.preview(signedIn: true))
 
-        let image = try #require(ImageRenderer(content: view).cgImage)
+        let renderer = ImageRenderer(content: view)
+        renderer.isOpaque = true
+        let image = try #require(renderer.cgImage)
         #expect(image.width == Int(width))
         // 5 compact rows without wasted dash column stay tight (even at 248pt docked min).
         #expect(image.height > 100)
@@ -520,15 +565,24 @@ struct FieldLedgerRenderingTests {
             .padding(CubbyTokens.Space.md)
             .frame(width: width)
             .background(CubbyTokens.canvas)
+            .background(Self.previewCanvasColor(for: scheme))
             .environment(AppModel.preview(signedIn: true))
             .environment(\.colorScheme, scheme)
             .environment(\.dynamicTypeSize, typeSize)
 
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
+            renderer.isOpaque = true
             let image = try #require(renderer.cgImage)
             #expect(image.width == Int(width * renderer.scale))
             #expect(image.height > 0)
+            let corner = try #require(Self.cornerPixel(of: image))
+            #expect(corner.alpha == 255)
+            if scheme == .dark {
+                #expect(corner.luminance < 0.15)
+            } else {
+                #expect(corner.luminance > 0.85)
+            }
             heights[name] = image.height
             Attachment.record(image, named: "\(name).png", as: .png)
         }
@@ -538,5 +592,52 @@ struct FieldLedgerRenderingTests {
             try #require(heights["category-docked-248-light"]) > #require(
                 heights["category-popover-448-light"]))
         #expect(try #require(heights["category-a11y-343"]) > #require(heights["category-phone-343-dark"]))
+    }
+
+    @Test func ledgerRowBaselineAlignmentAccountsForTrailingVerticalShift() throws {
+        // When source renders as a chip (deeper firstTextBaseline than a multi-line trailing stack),
+        // the row height must include the trailing column's downward baseline shift so it never
+        // overflows into facts or dividers below.
+        let evidence = try Self.categoryLedgerEvidence()
+        let nextSource = try Self.resetPreviewSource(
+            entityKind: "purchase", entityID: "PUR-4K7M", name: "Synthetic spring order")
+        let entries = FieldLedgerEntry.entries(
+            block: evidence.chain, steps: evidence.steps, nextSource: nextSource)
+        let purchaseRef = try #require(entries[3].reference)
+
+        let singleLineTrailing = FieldLedgerRow(
+            rank: 1,
+            title: "Purchase default",
+            reference: purchaseRef,
+            showsTitleBesideReference: true,
+            status: .overridden,
+            statusLabel: "Evaluated",
+            value: "Gardening"
+        )
+        .frame(width: 448)
+        .background(Self.previewCanvasColor(for: .light))
+        .environment(AppModel.preview(signedIn: true))
+
+        let multiLineTrailing = FieldLedgerRow(
+            rank: 1,
+            title: "Purchase default",
+            reference: purchaseRef,
+            showsTitleBesideReference: true,
+            status: .overridden,
+            statusLabel: "Evaluated · overridden",
+            value: "Synthetic gardening",
+            isNextOnReset: true
+        )
+        .frame(width: 448)
+        .background(Self.previewCanvasColor(for: .light))
+        .environment(AppModel.preview(signedIn: true))
+
+        let singleRenderer = ImageRenderer(content: singleLineTrailing)
+        singleRenderer.isOpaque = true
+        let multiRenderer = ImageRenderer(content: multiLineTrailing)
+        multiRenderer.isOpaque = true
+        let singleHeight = try #require(singleRenderer.cgImage).height
+        let multiHeight = try #require(multiRenderer.cgImage).height
+        #expect(multiHeight > singleHeight)
     }
 }
