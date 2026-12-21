@@ -233,8 +233,8 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 In a local Chrome fixture, the homepage feed changed while the menu stayed put.
 Capture returned visible links after one quiet interval and marked the page unsettled.
-A changing link, a hidden menu or a busy feed prevented that shortcut. A catalog
-quantity range alone no longer identifies an order. An explicit order number still does.
+A changing link, a hidden menu or a busy feed prevented that shortcut.
+Capture ignored “Order 5-12 boxes” and recognized “Order ID 5-12”.
 
 Local MCP history showed a findings-only Run once per target, even with two proposals.
 Changing the Purchase owner or replacing the Product Run generation hid the stale result.
