@@ -494,6 +494,166 @@ for (const replaced of [false, true]) {
   );
 }
 
+test("uses baked running version and reloads on deferred already-activated disk updates", async () => {
+  const harness = await launch("consented", {
+    updater: true,
+    nativeProbe: true,
+    extensionVersion: "2.71.0",
+  });
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    // Simulate an on-disk manifest.json swap while the 2.71.0 service worker
+    // is still running in memory.
+    await harness.worker.evaluate(() => {
+      const original = chrome.runtime.getManifest();
+      Object.defineProperty(chrome.runtime, "getManifest", {
+        configurable: true,
+        value: () => ({ ...original, version: "99.0.0.1" }),
+      });
+    });
+
+    const options = await connect(harness);
+    await options.close();
+
+    expect(
+      (
+        harness.mock.callsTo("heartbeat")[0]?.body as {
+          extensionVersion?: string;
+        }
+      )?.extensionVersion,
+    ).toBe("2.71.0");
+    await expect(nativeProbe(harness, "ping")).resolves.toMatchObject({
+      ok: true,
+      data: { version: "2.71.0" },
+    });
+
+    await harness.worker.evaluate(async () => {
+      await chrome.alarms.clear("cubby-tasks");
+      await chrome.storage.session.set({
+        activeRuns: [
+          {
+            runShortcode: "RUN-BBBB",
+            runUrl: "https://cubby.example/runs/RUN-BBBB",
+            targetLabel: "Synthetic active run",
+            startedAt: Date.now(),
+          },
+        ],
+      });
+      const state = globalThis as typeof globalThis & {
+        __diskUpdateCalls?: Array<{ host: string; cmd: string }>;
+        __diskUpdateReloads?: number;
+      };
+      state.__diskUpdateCalls = [];
+      state.__diskUpdateReloads = 0;
+      Object.defineProperty(chrome.runtime, "reload", {
+        configurable: true,
+        value: () => {
+          state.__diskUpdateReloads = (state.__diskUpdateReloads ?? 0) + 1;
+        },
+      });
+      Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+        configurable: true,
+        value: (
+          host: string,
+          request: { cmd: string },
+          done: (value: unknown) => void,
+        ) => {
+          state.__diskUpdateCalls!.push({ host, cmd: request.cmd });
+          done({
+            ok: true,
+            status: "nothing_staged",
+            installedVersion: "99.0.0.1",
+          });
+        },
+      });
+    });
+
+    const nativeCalls = () =>
+      harness.worker.evaluate(
+        () =>
+          (
+            globalThis as typeof globalThis & {
+              __diskUpdateCalls?: Array<{ host: string; cmd: string }>;
+            }
+          ).__diskUpdateCalls ?? [],
+      );
+    const reloadCount = () =>
+      harness.worker.evaluate(
+        () =>
+          (
+            globalThis as typeof globalThis & {
+              __diskUpdateReloads?: number;
+            }
+          ).__diskUpdateReloads ?? 0,
+      );
+
+    await fireAlarm(harness, "cubby-config");
+    await expect
+      .poll(async () => (await nativeCalls()).map((call) => call.cmd))
+      .toContain("check");
+    await expect
+      .poll(() => nativeProbe(harness))
+      .toMatchObject({
+        data: {
+          deferredUpdate: {
+            version: "99.0.0.1",
+            reason: "Waiting for active work to finish.",
+          },
+        },
+      });
+    expect((await nativeCalls()).map((call) => call.cmd)).toEqual(["check"]);
+    expect(await reloadCount()).toBe(0);
+
+    await harness.worker.evaluate(async () => {
+      await chrome.storage.session.remove([
+        "activeRuns",
+        "activeRun",
+        "selectedRunShortcode",
+      ]);
+    });
+
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(reloadCount).toBe(1);
+    await expect
+      .poll(() => nativeProbe(harness))
+      .not.toHaveProperty("data.deferredUpdate");
+    const calls = await nativeCalls();
+    expect(
+      calls.every((call) => call.host === "com.cubby.capture.updater"),
+    ).toBe(true);
+    expect(calls.map((call) => call.cmd)).toEqual([
+      "check",
+      "status",
+      "activate",
+    ]);
+
+    // A subsequent automatic check with the same unchanged running version must
+    // not enter a reload loop (e.g., when loaded from local dist/ instead of Extension/).
+    await fireAlarm(harness, "cubby-config");
+    await expect
+      .poll(async () => (await nativeCalls()).map((call) => call.cmd))
+      .toEqual(["check", "status", "activate", "check"]);
+    expect(await reloadCount()).toBe(1);
+
+    // The explicit manual Reload action still works even after the automatic
+    // one-shot attempt was recorded.
+    const manualPage = await harness.context.newPage();
+    await manualPage.goto(
+      `chrome-extension://${harness.extensionId}/options.html`,
+    );
+    const manualResult = await manualPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "updater-activate" }),
+    );
+    await manualPage.close();
+    expect(manualResult).toMatchObject({ ok: true });
+    expect(await reloadCount()).toBe(2);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("defers updater activation during an evidence poll and observation", async () => {
   const harness = await launch("consented", { updater: true });
   let releasePoll!: () => void;

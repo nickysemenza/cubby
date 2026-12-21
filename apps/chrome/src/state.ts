@@ -27,7 +27,19 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
  * origin — zero stored tokens, zero connection codes.
  */
 import type { CaptureConfig, Stage } from "./api.ts";
-import { ALLOW_LOCAL_ORIGINS, CAPTURE_ORIGINS } from "./capture-origins.ts";
+import {
+  ALLOW_LOCAL_ORIGINS,
+  CAPTURE_ORIGINS,
+  EXTENSION_VERSION,
+} from "./capture-origins.ts";
+
+/**
+ * Returns the extension version baked into this running bundle, falling back
+ * to `chrome.runtime.getManifest().version` when unbuilt.
+ */
+export function runningExtensionVersion(): string {
+  return EXTENSION_VERSION || chrome.runtime.getManifest().version;
+}
 
 export type Connection = {
   origin: string;

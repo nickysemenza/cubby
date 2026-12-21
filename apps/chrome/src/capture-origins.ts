@@ -13,3 +13,9 @@ export const BROWSER_TARGET: "chrome" | "safari" = "chrome";
 export const BROWSER_NAME: "Chrome" | "Safari" = "Chrome";
 /** Whether the native macOS auto-updater host is enabled (true only in release and `sync` builds). */
 export const UPDATER_ENABLED = false;
+/**
+ * The extension version baked into this bundle by `scripts/build.ts`, so an
+ * in-memory worker still reports its running version after files on disk swap.
+ * Empty in source; falls back to `chrome.runtime.getManifest().version`.
+ */
+export const EXTENSION_VERSION = "";

@@ -1062,7 +1062,7 @@ async function computeOrderListDiff(
         (!only.state.itemized ||
           only.state.unlinkedItemCount > 0 ||
           only.state.missingCoverCount > 0 ||
-          only.state.openGapCount > 0)
+          only.state.repairableGapCount > 0)
       ) {
         gapCount++;
         if (gapShortcodes.length < 20) gapShortcodes.push(only.shortcode);

@@ -102,6 +102,7 @@ import {
   readState,
   recordPassiveFingerprint,
   rotateBrowserInstallation,
+  runningExtensionVersion,
   sameConnection,
   selectActiveRun,
   upsertActiveRun,
@@ -1134,7 +1135,7 @@ async function handleBridgeCommand(
     payload && typeof payload === "object"
       ? (payload as Record<string, unknown>)
       : {};
-  const manifestVersion = chrome.runtime.getManifest().version;
+  const runningVersion = runningExtensionVersion();
 
   switch (command) {
     case "nudgeSync": {
@@ -1177,7 +1178,7 @@ async function handleBridgeCommand(
           ok: true,
           data: {
             installed: true,
-            version: manifestVersion,
+            version: runningVersion,
             connected: false,
             origin: null,
             grantId: null,
@@ -1192,7 +1193,7 @@ async function handleBridgeCommand(
         ok: true,
         data: {
           installed: true,
-          version: manifestVersion,
+          version: runningVersion,
           connected: active,
           origin: state.connection?.origin ?? null,
           grantId: config?.grant.id ?? null,
