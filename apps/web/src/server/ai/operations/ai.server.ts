@@ -27,6 +27,7 @@ import {
   listAiUsageFilterOptions,
   listRecentAiUsage,
   summarizeAiUsage,
+  summarizeRunUsageBenchmarks,
 } from "~/server/ai/repo/ai-usage";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
@@ -189,6 +190,9 @@ export const aiHandlers = implementOperationDomain(aiContract, {
     items: await summarizeAiUsage(context.db, input.days, input.groupBy),
   }),
   modelPricing: () => listAiModelPricing(),
+  runUsageBenchmarks: async (context, input) => ({
+    items: await summarizeRunUsageBenchmarks(context.db, input.days),
+  }),
 });
 
 export const aiStreamHandlers = implementSubscriptionDomain(aiStreamsContract, {

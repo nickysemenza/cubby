@@ -1,4 +1,5 @@
 import {
+  type AiRunUsageBenchmarkRow,
   type AiUsageRecentFilters,
   type AiUsageRecentInput,
 } from "@cubby/schemas/ai";
@@ -8,15 +9,22 @@ import {
   imageProcessingJobKind,
 } from "@cubby/schemas/image-processing";
 import { photoRunProcessor } from "@cubby/schemas/photo-run-input";
+import { runPurpose } from "@cubby/schemas/run-fields";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { type AiCostEvidence } from "@cubby/schemas/values/ai/pricing";
 import {
   type AnyColumn,
   type SQL,
   and,
+  asc,
   desc,
   eq,
+  gte,
   ilike,
+  inArray,
+  isNull,
   lt,
+  not,
   or,
   sql,
 } from "drizzle-orm";
@@ -35,7 +43,7 @@ import {
   householdDayRangeConditions,
   uuidArrayParam,
 } from "~/server/db/helpers/query";
-import { aiUsage, aiUsageDailyRollup } from "~/server/db/schema";
+import { aiUsage, aiUsageDailyRollup, run } from "~/server/db/schema";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 import {
@@ -399,6 +407,57 @@ export async function summarizeAiUsage(
         },
       }),
     );
+}
+
+/**
+ * Frontier-model token totals and run/call counts grouped by `Run.purpose`
+ * over retained raw `AiUsage` rows within the window. Used to extrapolate
+ * estimated per-run cost across every declared Frontier model.
+ */
+export async function summarizeRunUsageBenchmarks(
+  db: Database,
+  days: number,
+): Promise<AiRunUsageBenchmarkRow[]> {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const runCount = sql<number>`count(distinct ${aiUsage.runId})::int`;
+  const rows = await getDb(db)
+    .select({
+      purpose: run.purpose,
+      runs: runCount,
+      calls: sql<number>`count(*)::int`,
+      inputTokens: sql<number>`coalesce(sum(${aiUsage.inputTokens}), 0)::bigint`,
+      outputTokens: sql<number>`coalesce(sum(${aiUsage.outputTokens}), 0)::bigint`,
+      cacheReadTokens: sql<number>`coalesce(sum(${aiUsage.cacheReadTokens}), 0)::bigint`,
+      cacheWriteTokens: sql<number>`coalesce(sum(${aiUsage.cacheWriteTokens}), 0)::bigint`,
+    })
+    .from(aiUsage)
+    .innerJoin(run, eq(aiUsage.runId, run.id))
+    .where(
+      and(
+        gte(aiUsage.createdAt, since),
+        isNull(run.deletedAt),
+        inArray(aiUsage.model, [...supportedChatModelSchema.options]),
+        not(failedWithoutUsage),
+      ),
+    )
+    .groupBy(run.purpose)
+    .orderBy(desc(runCount), asc(run.purpose));
+
+  return rows.flatMap((row) => {
+    const parsed = runPurpose.safeParse(row.purpose);
+    if (!parsed.success || row.runs <= 0 || row.calls <= 0) return [];
+    return [
+      {
+        purpose: parsed.data,
+        runs: Number(row.runs),
+        calls: Number(row.calls),
+        inputTokens: Number(row.inputTokens),
+        outputTokens: Number(row.outputTokens),
+        cacheReadTokens: Number(row.cacheReadTokens),
+        cacheWriteTokens: Number(row.cacheWriteTokens),
+      },
+    ];
+  });
 }
 
 const runUsageCursor = jsonCursor(

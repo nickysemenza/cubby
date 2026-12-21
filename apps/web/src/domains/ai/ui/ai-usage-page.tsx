@@ -82,6 +82,8 @@ type UsageTotals = Pick<
   AiUsageSummaryRow,
   | "inputTokens"
   | "outputTokens"
+  | "cacheReadTokens"
+  | "cacheWriteTokens"
   | "chargedCost"
   | "standardCost"
   | "chargedUnpricedCount"
@@ -137,6 +139,8 @@ export function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
       calls: totals.calls + row.count,
       inputTokens: totals.inputTokens + row.inputTokens,
       outputTokens: totals.outputTokens + row.outputTokens,
+      cacheReadTokens: totals.cacheReadTokens + row.cacheReadTokens,
+      cacheWriteTokens: totals.cacheWriteTokens + row.cacheWriteTokens,
       chargedCost: totals.chargedCost + row.chargedCost,
       standardCost: totals.standardCost + row.standardCost,
       chargedUnpricedCount:
@@ -158,6 +162,8 @@ export function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
       calls: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       chargedCost: 0,
       standardCost: 0,
       chargedUnpricedCount: 0,

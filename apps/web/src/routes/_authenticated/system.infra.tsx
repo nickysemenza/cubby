@@ -31,9 +31,14 @@ export const Route = createFileRoute("/_authenticated/system/infra")({
         void queryClient.prefetchQuery(
           ai.usageSummary.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
         );
-        if (deps.view === "models")
+        if (deps.view === "models") {
           void queryClient.prefetchQuery(ai.modelPricing.queryOptions({}));
-        else void queryClient.prefetchQuery(aiFunding.status.queryOptions({}));
+          void queryClient.prefetchQuery(
+            ai.runUsageBenchmarks.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
+          );
+        } else {
+          void queryClient.prefetchQuery(aiFunding.status.queryOptions({}));
+        }
         return;
       case "decisions":
         void queryClient.prefetchQuery(

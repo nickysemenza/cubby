@@ -1,3 +1,4 @@
+import { runPurpose } from "./activity-fields";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { aiCallCostFields, aiCostSummaryFields } from "./ai-cost";
 import { HIGH_CONFIDENCE_PROBABILITY } from "./ai-evaluation";
@@ -513,6 +514,27 @@ export const aiModelPricingOut = z.object({
 });
 export type AiModelPricingItem = z.infer<typeof aiModelPricingItemSchema>;
 export type AiModelPricingOut = z.infer<typeof aiModelPricingOut>;
+
+export const aiRunUsageBenchmarksInput = z.object({
+  days: z.number().int().min(1).max(90).default(7),
+});
+
+const aiRunUsageBenchmarkRowSchema = z.object({
+  purpose: runPurpose,
+  runs: z.number().int().positive(),
+  calls: z.number().int().positive(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+});
+
+export const aiRunUsageBenchmarksOut = z.object({
+  items: z.array(aiRunUsageBenchmarkRowSchema),
+});
+export type AiRunUsageBenchmarkRow = z.infer<
+  typeof aiRunUsageBenchmarkRowSchema
+>;
 
 const suggestionPurchaseEvidenceSchema = z
   .object({
