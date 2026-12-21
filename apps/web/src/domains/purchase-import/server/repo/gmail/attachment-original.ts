@@ -28,10 +28,20 @@ const readOriginal: MailAttachmentReader = async (key, maxBytes) => {
   return readResponseWithLimit(response, maxBytes);
 };
 
+export function normalizedAttachmentMimeType(mimeType: string) {
+  return mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
 /** The reference is admitted against its parent source before any object read. */
 export async function loadMailAttachmentOriginal(
   db: Database,
-  input: { orderMailId: string; attachmentRef: string },
+  input: {
+    orderMailId: string;
+    attachmentRef: string;
+    expectedChecksum?: string;
+    expectedMimeType?: string;
+    expectedObjectKey?: string;
+  },
   read: MailAttachmentReader = readOriginal,
 ): Promise<MailAttachmentOriginal> {
   const [source] = await getDb(db)
@@ -53,17 +63,23 @@ export async function loadMailAttachmentOriginal(
       "Attachment reference does not belong to this retained mail source.",
     );
   const { attachment } = source;
-  const mimeType =
-    attachment.mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const mimeType = normalizedAttachmentMimeType(attachment.mimeType);
   const generic =
     mimeType === "application/octet-stream" ||
     mimeType === "application/binary";
   const supported = mailAttachmentOriginal.shape.mimeType.safeParse(mimeType);
+  if (input.expectedMimeType && mimeType !== input.expectedMimeType)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Original attachment MIME type does not match the requested format.",
+    );
   if (!supported.success && !generic)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Original attachment reads support images and PDFs; this file requires another document reader.",
     );
+  if (input.expectedChecksum && attachment.checksum !== input.expectedChecksum)
+    throw new Error("Attachment original checksum changed.");
   const descriptor = mailAttachmentOriginal
     .omit({ dataBase64: true, mimeType: true })
     .parse({
@@ -71,11 +87,13 @@ export async function loadMailAttachmentOriginal(
       filename: attachment.filename,
       checksum: attachment.checksum,
     });
-  const key = attachment.pendingObjectKey ?? source.imageKey;
+  const key = attachment.pendingObjectKey || source.imageKey;
   if (!key)
     throw new Error(
       "Attachment original is unavailable; no readable bytes were retained.",
     );
+  if (input.expectedObjectKey && key !== input.expectedObjectKey)
+    throw new Error("Attachment original object changed.");
   const bytes = await read(key, MAIL_ATTACHMENT_MAX_BYTES);
   if (bytes.byteLength > MAIL_ATTACHMENT_MAX_BYTES)
     throw new Error(
@@ -102,6 +120,7 @@ export async function loadMailAttachmentOriginal(
     orderMailId: input.orderMailId,
     attachmentRef: attachment.id,
     checksum: attachment.checksum,
+    expectedMimeType: input.expectedMimeType,
   });
   return mailAttachmentOriginal.parse({
     ...descriptor,
@@ -112,10 +131,18 @@ export async function loadMailAttachmentOriginal(
 
 async function assertMailAttachmentOriginal(
   db: Database,
-  input: { orderMailId: string; attachmentRef: string; checksum: string },
+  input: {
+    orderMailId: string;
+    attachmentRef: string;
+    checksum: string;
+    expectedMimeType?: string;
+  },
 ) {
   const [source] = await getDb(db)
-    .select({ checksum: orderMailAttachment.checksum })
+    .select({
+      checksum: orderMailAttachment.checksum,
+      mimeType: orderMailAttachment.mimeType,
+    })
     .from(orderMailAttachment)
     .where(
       and(
@@ -125,7 +152,12 @@ async function assertMailAttachmentOriginal(
     )
     .for("share")
     .limit(1);
-  if (!source || source.checksum !== input.checksum)
+  if (
+    !source ||
+    source.checksum !== input.checksum ||
+    (input.expectedMimeType &&
+      normalizedAttachmentMimeType(source.mimeType) !== input.expectedMimeType)
+  )
     throw new Error(
       "Retained mail attachment original changed or no longer belongs to this source.",
     );

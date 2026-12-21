@@ -16,8 +16,12 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import type { repairContextSelection } from "@cubby/schemas/purchase-agent-services";
+import {
+  repairReceiptResult,
+  type repairContextSelection,
+} from "@cubby/schemas/purchase-agent-services";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
@@ -96,6 +100,7 @@ import { shopOrderFixture } from "~/domains/shop/server/policy/order.fixtures";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import * as conversion from "~/server/ai/markdown-conversion";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import * as mediaStore from "~/server/clients/s3";
@@ -115,6 +120,7 @@ import {
   expenseContribution,
   sourceOrderObservation,
   entityLink,
+  orderMailAttachment,
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
@@ -6235,10 +6241,10 @@ describe("non-agent host service authority", () => {
       () => "synthetic-model",
       "purchase_repair",
     );
-    const read = () =>
+    const read = (extra = {}) =>
       invoke("run_read", {
         action,
-        input,
+        input: { ...input, ...extra },
         _runExecution: {
           runId: owned.id,
           generation,
@@ -6258,6 +6264,7 @@ describe("non-agent host service authority", () => {
       owned,
       db,
       order,
+      mail,
       source,
       generation,
       invoke,
@@ -7696,6 +7703,197 @@ describe("non-agent host service authority", () => {
       .where(eq(emailTable.id, source.id));
     expect((await availability())[source.shortcode]).toBe(false);
     expect((await direct()).isError).toBe(true);
+  });
+
+  it("lists retained PDF checksums on linked unnumbered receipts and reads PDF Markdown without leaking raw attachments", async () => {
+    const body = "";
+    const {
+      vendor,
+      account,
+      party,
+      owned,
+      db,
+      order,
+      mail,
+      source,
+      generation,
+      invoke,
+      input,
+      read,
+      direct,
+    } = await receiptFixture("SYN-495", body);
+    const pdfBytes = new TextEncoder().encode(
+      "%PDF-1.4\n% synthetic invoice\n%%EOF\n",
+    );
+    const pdfChecksum = await sha256Hex(pdfBytes);
+    const pdfBase64 = Buffer.from(pdfBytes).toString("base64");
+    const pdfMarkdown =
+      "# Synthetic Invoice\nNet USD 15.00\nTax USD 2.25\nTotal USD 17.25";
+    const providerAttachmentId = "synthetic-private-att-id";
+    const pendingObjectKey = "order-mail-attachment/synthetic-receipt-pdf";
+    const [attachment] = await db
+      .insert(orderMailAttachment)
+      .values({
+        orderMailId: mail.id,
+        providerAttachmentId,
+        filename: "private-invoice.pdf",
+        mimeType: "application/pdf",
+        checksum: pdfChecksum,
+        pendingObjectKey,
+      })
+      .returning();
+    if (!attachment) throw Error("Missing synthetic PDF attachment");
+
+    const imageBytes = new TextEncoder().encode("synthetic-png-bytes");
+    await db.insert(orderMailAttachment).values({
+      orderMailId: mail.id,
+      providerAttachmentId: "synthetic-private-img-id",
+      filename: "logo.png",
+      mimeType: "image/png",
+      checksum: await sha256Hex(imageBytes),
+      pendingObjectKey: "order-mail-attachment/synthetic-receipt-logo",
+    });
+
+    const foreignParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other party",
+    });
+    const siblingOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId: null,
+    });
+    const otherPdf = async (
+      owner: LedgerPartyId,
+      purchase: PurchaseId,
+      marker: string,
+    ) => {
+      const other = await linkedSources(
+        owner,
+        purchase,
+        vendor.id,
+        marker,
+        body,
+        null,
+      );
+      const [email] = await db
+        .update(emailTable)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(emailTable.id, other.emailId))
+        .returning();
+      if (!email) throw Error("Missing receipt");
+      const checksum = await sha256Hex(new TextEncoder().encode(marker));
+      await db.insert(orderMailAttachment).values({
+        orderMailId: other.id,
+        providerAttachmentId: marker,
+        filename: "invoice.pdf",
+        mimeType: "application/pdf",
+        checksum,
+        pendingObjectKey: "order-mail-attachment/" + marker,
+      });
+      return { emailShortcode: email.shortcode, pdfChecksum: checksum };
+    };
+    const foreign = await otherPdf(foreignParty.id, order.id, "foreign-pdf");
+    const sibling = await otherPdf(party.id, siblingOrder.id, "sibling-pdf");
+    const refused = ["0".repeat(64), foreign.pdfChecksum, sibling.pdfChecksum];
+    using storage = vi
+      .spyOn(mediaStore, "getS3Object")
+      .mockImplementation(async (key) => {
+        if (key !== pendingObjectKey) throw Error("Unexpected attachment read");
+        return new Response(pdfBytes);
+      });
+    using toMarkdown = vi
+      .spyOn(conversion, "convertPdfToMarkdown")
+      .mockResolvedValue({
+        markdown: pdfMarkdown,
+        tokens: 24,
+      });
+
+    const assertNoRawLeak = (serialized: string) => {
+      expect(serialized).not.toContain(providerAttachmentId);
+      expect(serialized).not.toContain(attachment.id);
+      expect(serialized).not.toContain(pendingObjectKey);
+      expect(serialized).not.toContain("%PDF-1.4");
+      expect(serialized).not.toContain(pdfBase64);
+    };
+
+    for (const fetchReceipt of [direct, read]) {
+      const firstPage = repairReceiptResult.parse(
+        (await fetchReceipt()).structuredContent,
+      );
+      expect(firstPage).toMatchObject({
+        ...input,
+        checksum: source.checksum,
+        text: body,
+        pdfs: [{ checksum: pdfChecksum }],
+        truncated: false,
+      });
+      expect(firstPage.pdfChecksum).toBeUndefined();
+      assertNoRawLeak(JSON.stringify(firstPage));
+    }
+    expect(toMarkdown).not.toHaveBeenCalled();
+
+    for (const fetchReceipt of [direct, read]) {
+      const pdfPage = repairReceiptResult.parse(
+        (await fetchReceipt({ pdfChecksum })).structuredContent,
+      );
+      expect(pdfPage).toMatchObject({
+        ...input,
+        checksum: source.checksum,
+        pdfChecksum,
+        text: pdfMarkdown,
+        truncated: false,
+      });
+      assertNoRawLeak(JSON.stringify(pdfPage));
+    }
+    expect(toMarkdown).toHaveBeenCalled();
+
+    storage.mockClear();
+    for (const fetchReceipt of [direct, read]) {
+      for (const pdfChecksum of refused)
+        expect((await fetchReceipt({ pdfChecksum })).isError).toBe(true);
+      expect((await fetchReceipt(foreign)).isError).toBe(true);
+    }
+    expect(storage).not.toHaveBeenCalled();
+
+    const dir = await mkdtemp(join(tmpdir(), "pi-receipt-pdf-"));
+    try {
+      const scriptOut = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `const first = await tools.mcp__cubby__run_read({action:"repair_receipt",input:${JSON.stringify(input)}});
+         const checksum = first.pdfs?.[0]?.checksum;
+         const pdf = await tools.mcp__cubby__run_read({action:"repair_receipt",input:{...${JSON.stringify(input)},pdfChecksum:checksum}});
+         const results = await Promise.allSettled(${JSON.stringify(refused)}.map(pdfChecksum =>
+           tools.mcp__cubby__run_read({action:"repair_receipt",input:{...${JSON.stringify(input)},pdfChecksum}})));
+         text("pdf:" + pdf.pdfChecksum);
+         text("refused:" + results.map(r => r.status).join(","));
+         text(pdf.text);`,
+      );
+      expect(scriptOut).toContain("pdf:" + pdfChecksum);
+      expect(scriptOut).toContain("# Synthetic Invoice");
+      expect(scriptOut).toContain("Total USD 17.25");
+      expect(scriptOut).toContain("refused:rejected,rejected,rejected");
+      assertNoRawLeak(scriptOut);
+      expect(storage).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    toMarkdown.mockResolvedValueOnce(null);
+    expect((await direct({ pdfChecksum })).isError).toBe(true);
+    toMarkdown.mockImplementationOnce(async () => {
+      await db
+        .delete(orderMailAttachment)
+        .where(eq(orderMailAttachment.id, attachment.id));
+      return { markdown: pdfMarkdown, tokens: 24 };
+    });
+    const stale = await direct({ pdfChecksum });
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale)).not.toContain(pdfMarkdown);
   });
 
   it("keeps an unnumbered purchase in full scans without treating linked sources as an order match", async () => {

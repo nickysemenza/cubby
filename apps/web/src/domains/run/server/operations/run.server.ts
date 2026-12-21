@@ -11,6 +11,7 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
+import { loadMailAttachmentPdfMarkdown } from "~/domains/purchase-import/server/operations/mail-tool";
 import {
   previewImportUndo,
   undoImport,
@@ -429,26 +430,31 @@ export const runHandlers = implementOperationDomain(runContract, {
     };
   },
   repairReceipt: async (context, { runId, ...request }) =>
-    readRepairReceipt(request, () =>
-      withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-        const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
-        if (!dispatch || !active || active.input.targetKind === "product")
-          throw createAppError(
-            "RUN_CONTROL_REFUSED",
-            "An active private order repair is required.",
-          );
-        return {
-          dispatch,
-          ...(await repairReceiptSource(
-            tx,
-            active.member,
-            active.input,
-            request,
-            id,
+    readRepairReceipt(
+      request,
+      (phase) =>
+        withPrivateRepair(context, runId, async (tx, id, dispatch) => {
+          const active =
+            dispatch && (await loadActivePurchaseRepairRun(tx, id));
+          if (!dispatch || !active || active.input.targetKind === "product")
+            throw createAppError(
+              "RUN_CONTROL_REFUSED",
+              "An active private order repair is required.",
+            );
+          return {
             dispatch,
-          )),
-        };
-      }),
+            ...(await repairReceiptSource(
+              tx,
+              active.member,
+              active.input,
+              request,
+              id,
+              dispatch,
+              phase,
+            )),
+          };
+        }),
+      (pdf) => loadMailAttachmentPdfMarkdown(context.db, pdf),
     ),
   repairProducts: async (context, { runId, items }) =>
     withPrivateRepair(context, runId, (tx, id) =>

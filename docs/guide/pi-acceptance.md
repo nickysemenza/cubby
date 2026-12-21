@@ -334,6 +334,15 @@ Keep only synthetic details here. Keep private case identifiers, exact household
 
 J3, J5 · Compare the distinct available receipts on all in-scope purchases with the successful reads and citations. Include a shipment notice whose subject omits the order number. Refresh all should check it even when another Email already proves the order total. Count unread receipts separately from failed reads. Fill gaps can select sources by relevance. A repair script can now make eight reads, up from four. It still runs at most three at once within 20 seconds and 1 MiB of results. The catalog test checks the instructions only. Verify actual calls and findings in the Run transcript.
 
+### Attached invoices
+
+J1, J3, J5 · Use a linked receipt whose body omits the total and whose PDF
+shows net, tax and gross. Start with the Purchase alone. Check that Pi finds
+the attachment from the receipt, reads it with the same Purchase and Email
+and cites the printed figures once. Compare direct tools and Code Mode.
+A stale link, failed conversion or missing document must leave the question
+open. Score discovery separately from extracting a supplied table.
+
 ### Grouped browser reads · `c1b99ab62d`
 
 J3–J5 · [Pi Durable harness](../../apps/web/src/domains/purchase-agent/server/service/browser-group.unit.test.ts) passed three synthetic cases. One model tool call requested four URLs including a duplicate. The first page woke a parked child by signal. The successful case visited three distinct listings. The other two stopped after the second page on a challenge or refused grant. The browser service and model are fixtures. Verify a real model selects the group, the installed browser visits only authorized pages and the final outcome matches single reads before claiming a speed or coverage win.

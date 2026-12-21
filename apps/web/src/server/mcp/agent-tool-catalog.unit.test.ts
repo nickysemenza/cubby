@@ -2,6 +2,7 @@ import {
   CUBBY_MCP_MUTATION_ACTIONS,
   CUBBY_MCP_SCRIPT_READS,
 } from "@cubby/schemas/mcp-tools";
+import { repairReceiptRequest } from "@cubby/schemas/purchase-agent-services";
 import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -145,12 +146,28 @@ describe("agent tool catalog", () => {
     expect(photo).not.toContain("commit_group");
   });
 
+  it("keeps a PDF read on the linked receipt and separate from body paging", () => {
+    const pdfChecksum = "a".repeat(64);
+    const input = { emailShortcode: "EML-22222", pdfChecksum };
+    const linked = { ...input, purchaseShortcode: "PUR-22222" };
+    expect(repairReceiptRequest.parse(linked)).toEqual(linked);
+    expect(
+      repairReceiptRequest.safeParse({ ...input, orderId: "order-1" }).success,
+    ).toBe(false);
+    expect(
+      repairReceiptRequest.safeParse({
+        ...linked,
+        continuation: { checksum: "b".repeat(64), byteOffset: 100 },
+      }).success,
+    ).toBe(false);
+  });
+
   it("publishes only private context and catalog matches to a repair Run and its scripts", () => {
     const tools = purchaseAgentToolCatalog("purchase_repair");
     expect(tools.map(({ name }) => name)).toEqual(["run_read"]);
     expect(tools[0]?.description).toContain("- repair_context:");
     expect(tools[0]?.description).toContain("- repair_products:");
-    expect(tools[0]?.description).toContain("- repair_receipt:");
+    expect(tools[0]?.description).toMatch(/- repair_receipt:.*pdfChecksum/);
     expect(tools[0]?.description).toContain("- repair_shop:");
     expect(tools[0]?.description).toContain("- repair_image:");
     for (const purpose of [
