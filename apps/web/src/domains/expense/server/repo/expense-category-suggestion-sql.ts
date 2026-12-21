@@ -78,14 +78,25 @@ export const mergedCategorySql = (value: SQL): SQL => sql`(
  * wins, with ties broken in favour of history. A category no line can be
  * assigned to, or one a person vetoed for the line, is not offered; both sides
  * of the veto follow merges, so merging a category cannot undo it.
+ *
+ * When `asOf` is true, `lines` selects `("expenseId", "asOf")` and evaluates
+ * the winning suggestion using answers created strictly before `"asOf"`,
+ * without excluding vetoed categories (rejecting a suggestion and choosing
+ * another category counts as reviewed and changed). Existing callers omit
+ * `asOf` and keep their exact query unchanged.
  */
 export function savedCategorySuggestionsSql(
-  /** Selects the `expenseId` of each line to read. */
+  /** Selects the `expenseId` (and `"asOf"` when `asOf: true`) of each line to read. */
   lines: SQL,
   {
     catalog = sql`"SpendingCategory"`,
     redirect = (value) => value,
-  }: { catalog?: SQL; redirect?: (value: SQL) => SQL } = {},
+    asOf = false,
+  }: {
+    catalog?: SQL;
+    redirect?: (value: SQL) => SQL;
+    asOf?: boolean;
+  } = {},
 ): SQL {
   const canonical = (value: SQL) => redirect(mergedCategorySql(value));
   const confidence = sql`latest.output->'proposal'->'confidence'`;
@@ -103,17 +114,21 @@ export function savedCategorySuggestionsSql(
       SELECT DISTINCT ON (line."expenseId", a.producer)
         line."expenseId", a."recordKey", a.producer, a.output
       FROM (${lines}) line
-      JOIN "Answer" a ON a."recordKey" = 'expense:' || line."expenseId"::text AND ${categoryAnswerSql}
+      JOIN "Answer" a ON a."recordKey" = 'expense:' || line."expenseId"::text AND ${categoryAnswerSql}${asOf ? sql` AND a."createdAt" < line."asOf"` : sql``}
       ORDER BY line."expenseId", a.producer, a."createdAt" DESC NULLS LAST, a."inputHash" DESC
     ) latest
     JOIN ${catalog} category ON category.id = ${canonical(sql`(latest.output->'proposal'->>'value')`)}
       AND ${notDeleted("category")} AND NOT category."groupOnly"
-    WHERE ${suppliesCategorySql(sql`latest.output`, sql`latest.producer`)}
+    WHERE ${suppliesCategorySql(sql`latest.output`, sql`latest.producer`)}${
+      asOf
+        ? sql``
+        : sql`
       AND NOT EXISTS (
         SELECT 1 FROM "DecisionCurrentState" veto
         WHERE veto.channel = ${vetoChannel} AND veto.field = 'spendingCategoryId'
           AND veto.subject = latest."recordKey" AND veto.kind = ${vetoed}
-          AND ${canonical(sql`(veto.value #>> '{}')`)} = category.id)
+          AND ${canonical(sql`(veto.value #>> '{}')`)} = category.id)`
+    }
     ORDER BY latest."expenseId",
       (latest.producer = ${modelProducer} AND latest.output->>'outcome' = ${picked}) DESC,
       COALESCE(${numericConfidence}, 0) DESC,
