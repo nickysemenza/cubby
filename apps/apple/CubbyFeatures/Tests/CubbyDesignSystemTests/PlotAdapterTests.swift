@@ -94,6 +94,23 @@ struct PlotAdapterTests {
             try JSONDecoder().decode(PlotQueryOutput.self, from: Data(json.utf8)), negativeKeys: ["awake"])
     }
 
+    @Test func unmatchedBankAmountsStayOutsideTheChartUntilReconciled() throws {
+        var output = try JSONDecoder().decode(PlotQueryOutput.self, from: Data(Self.output.utf8))
+        let original = PlotAdapter.frame(output)
+        #expect(PlotAdapter.unmatchedSpendingNote(output) == nil)
+        for (count, cents, expected) in [
+            (1, -215, "1 unmatched bank transaction · −$2.15 net · excluded from spending"),
+            (2, 0, "2 unmatched bank transactions · $0 net · excluded from spending"),
+            (0, 0, nil),
+        ] {
+            let json = #"{"count":\#(count),"netCents":\#(cents)}"#
+            output.unmatchedSpending = try JSONDecoder().decode(
+                PlotQueryOutputUnmatchedSpending.self, from: Data(json.utf8))
+            #expect(PlotAdapter.unmatchedSpendingNote(output) == expected)
+            #expect(PlotAdapter.frame(output) == original)
+        }
+    }
+
     @Test func lanesKeepTheirBucketsStyleAndPartialTail() throws {
         let frame = try frame()
         #expect(frame.bucketIDs == ["2026-10", "2026-11", "2026-12"])
