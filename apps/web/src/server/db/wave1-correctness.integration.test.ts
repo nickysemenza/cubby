@@ -491,10 +491,10 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
   });
 
   describe("Single-column shipment.seller invalidation (#5293)", () => {
-    it("invalidates unlinked incoming Amazon Parcel shipment seller on single-column Email and capture edits", async () => {
+    it("invalidates unlinked incoming provider shipment seller on single-column Email and capture edits", async () => {
       const db = ctx.db;
       const q = getDb(db);
-      const orderNumber = "111-2222222-3333333";
+      const orderNumber = "SYN-ORDER-11111";
 
       const partyA = await insertWithShortcode(db, "ledgerParty", {
         name: "Synthetic Member A",
@@ -505,20 +505,22 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         name: "Synthetic Member B",
         kind: "member",
       });
-      const amazon = await insertWithShortcode(db, "vendor", {
-        name: "Synthetic Amazon",
-        website: "https://www.amazon.com",
+      const seller = await insertWithShortcode(db, "vendor", {
+        name: "Synthetic Store",
+        website: "https://store.example",
+        orderEmailSenders: ["orders@store.example"],
+        orderEmailSenderPolicies: { "orders@store.example": "confirmed" },
       });
 
       const matched = await insertWithShortcode(db, "shipment", {
-        name: "Synthetic Parcel Amazon",
+        name: "Synthetic Provider Order",
         purpose: "incoming",
         orderId: orderNumber,
       });
       const unrelated = await insertWithShortcode(db, "shipment", {
-        name: "Synthetic Unrelated Parcel",
+        name: "Synthetic Unrelated Order",
         purpose: "incoming",
-        orderId: "999-8888888-7777777",
+        orderId: "SYN-ORDER-99999",
       });
 
       const sourceKey = `syn:parcel:${randomUUID()}`;
@@ -529,11 +531,11 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
           source: {
             kind: "carrier_api",
             provider: "parcel",
-            carrierCode: "amzlus",
+            carrierCode: "ups",
             trackingNumber: orderNumber,
             externalAccountKey: `parcel:${partyA.id}`,
             capturedAt: "2026-06-10T10:00:00.000Z",
-            content: "Synthetic Parcel API payload",
+            content: "Synthetic provider API payload",
           },
           checksum: "syn-parcel-chk",
           actorUserId: ctx.actor.userId,
@@ -582,9 +584,9 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       const receipt = await insertWithShortcode(db, "email", {
         ledgerPartyId: partyA.id,
         mailboxId: "synthetic-mb",
-        messageId: `syn-amz-${randomUUID()}`,
-        sender: "Amazon.com <auto-confirm@amazon.com>",
-        subject: "Your Amazon.com order",
+        messageId: `syn-store-${randomUUID()}`,
+        sender: "Synthetic Store <orders@store.example>",
+        subject: "Your synthetic order",
         receivedAt: new Date("2026-06-09T10:00:00Z"),
         checksum: "chk-valid",
         mailKeysChecksum: "chk-valid",
@@ -605,8 +607,8 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
 
       await drainDerivedRefreshFrontier(db);
       expect(await readSeller(matched.id)).toEqual({
-        stored: amazon.id,
-        live: amazon.id,
+        stored: seller.id,
+        live: seller.id,
       });
       expect((await readSeller(unrelated.id)).stored).toBeNull();
 
@@ -625,14 +627,14 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
 
       await withRawPg(ctx.databaseUrl, (client) =>
         client.query(
-          `UPDATE "Email" SET sender = 'auto-confirm@amazon.com' WHERE id = $1::uuid`,
+          `UPDATE "Email" SET sender = 'orders@store.example' WHERE id = $1::uuid`,
           [receipt.id],
         ),
       );
       await drainDerivedRefreshFrontier(db);
       expect(await readSeller(matched.id)).toEqual({
-        stored: amazon.id,
-        live: amazon.id,
+        stored: seller.id,
+        live: seller.id,
       });
 
       // 2. Mutate ONLY Email.checksum (without touching mailKeysChecksum) -> clears; restore -> resolves.
@@ -656,8 +658,8 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       );
       await drainDerivedRefreshFrontier(db);
       expect(await readSeller(matched.id)).toEqual({
-        stored: amazon.id,
-        live: amazon.id,
+        stored: seller.id,
+        live: seller.id,
       });
 
       // 3. Mutate ONLY Email.ledgerPartyId -> clears; restore -> resolves.
@@ -681,8 +683,8 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       );
       await drainDerivedRefreshFrontier(db);
       expect(await readSeller(matched.id)).toEqual({
-        stored: amazon.id,
-        live: amazon.id,
+        stored: seller.id,
+        live: seller.id,
       });
 
       // 4. Mutate ONLY ShipmentSourceCapture.source -> clears.
@@ -692,11 +694,11 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
           source: {
             kind: "carrier_api",
             provider: "parcel",
-            carrierCode: "amzlus",
+            carrierCode: "ups",
             trackingNumber: orderNumber,
             externalAccountKey: `parcel:${partyB.id}`,
             capturedAt: "2026-06-10T10:00:00.000Z",
-            content: "Synthetic Parcel API payload",
+            content: "Synthetic provider API payload",
           },
         })
         .where(eq(shipmentSourceCapture.id, capture!.id));
@@ -707,11 +709,11 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       });
     });
 
-    it("invalidates peer unlinked incoming shipments when a FedEx proof capture searchText changes", async () => {
+    it("invalidates peer unlinked incoming shipments when an SMS proof capture searchText changes", async () => {
       const db = ctx.db;
       const q = getDb(db);
       const carrier = await insertWithShortcode(db, "vendor", {
-        name: "Synthetic FedEx Carrier",
+        name: "Synthetic Carrier",
       });
       const seller = await insertWithShortcode(db, "vendor", {
         name: "Acme Goods",
@@ -725,18 +727,18 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         vendorId: seller.id,
         date: "2026-06-02",
       });
-      const attachFedexSms = async (
+      const attachSms = async (
         tracking: string,
         purchaseId: PurchaseId | null,
       ) => {
         const sh = await insertWithShortcode(db, "shipment", {
-          name: `FedEx ${tracking}`,
+          name: `SMS ${tracking}`,
           carrierId: carrier.id,
           purpose: "incoming",
           ...(purchaseId ? { purchaseId } : {}),
         });
         const sourceKey = `syn:sms:${tracking}`;
-        const searchText = `FEDEX:APACKAGEFROMACMEGOODSWASDELIVEREDFEDEX.COM/T/${tracking}/`;
+        const searchText = `NOTICE:APACKAGEFROMACMEGOODSWASDELIVERED${tracking}`;
         const [cap] = await q
           .insert(shipmentSourceCapture)
           .values({
@@ -744,10 +746,10 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
             source: {
               kind: "sms_message",
               externalKey: `msg-${tracking}`,
-              sender: "46339",
+              sender: "10001",
               sentAt: { kind: "date", value: "2026-06-10" },
               capturedAt: "2026-06-10T10:00:00.000Z",
-              content: `FedEx: A package from ACME GOODS was delivered fedex.com/t/${tracking}/`,
+              content: `Notice: A package from ACME GOODS was delivered ${tracking}`,
             },
             checksum: `chk-${tracking}`,
             actorUserId: ctx.actor.userId,
@@ -799,9 +801,9 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         return { sh, cap: cap! };
       };
 
-      const proof1 = await attachFedexSms("100000000001", p1.id);
-      await attachFedexSms("100000000002", p2.id);
-      const peer = await attachFedexSms("100000000003", null);
+      const proof1 = await attachSms("100000000001", p1.id);
+      await attachSms("100000000002", p2.id);
+      const peer = await attachSms("100000000003", null);
 
       const readSeller = async (id: ShipmentId) => {
         const [row] = await q
@@ -820,7 +822,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         live: seller.id,
       });
 
-      // Edit proof1's capture searchText so FedEx proof drops below 2 purchases!
+      // Edit proof1's capture searchText so SMS proof drops below 2 purchases!
       await q
         .update(shipmentSourceCapture)
         .set({ searchText: "UNRELATEDTEXT" })
@@ -836,8 +838,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       await q
         .update(shipmentSourceCapture)
         .set({
-          searchText:
-            "FEDEX:APACKAGEFROMACMEGOODSWASDELIVEREDFEDEX.COM/T/100000000001/",
+          searchText: "NOTICE:APACKAGEFROMACMEGOODSWASDELIVERED100000000001",
         })
         .where(eq(shipmentSourceCapture.id, proof1.cap.id));
       await drainDerivedRefreshFrontier(db);
@@ -846,7 +847,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         live: seller.id,
       });
 
-      // Supersede proof1's FedEx observation with a non-FedEx observation without editing the FedEx capture or bridge row!
+      // Supersede proof1's SMS observation with an unrelated observation without editing the SMS capture or bridge row!
       const [obsRow] = await q
         .select({
           id: shipmentObservation.id,
@@ -855,20 +856,20 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         .from(shipmentObservation)
         .where(eq(shipmentObservation.shipmentId, proof1.sh.id))
         .limit(1);
-      const nonFedexSourceKey = `syn:other:${randomUUID()}`;
+      const otherSourceKey = `syn:other:${randomUUID()}`;
       const [otherCap] = await q
         .insert(shipmentSourceCapture)
         .values({
-          sourceKey: nonFedexSourceKey,
+          sourceKey: otherSourceKey,
           source: {
             kind: "sms_message",
-            externalKey: "msg-non-fedex-replacement",
+            externalKey: "msg-other-replacement",
             sender: "99999",
             sentAt: { kind: "date", value: "2026-06-10" },
             capturedAt: "2026-06-10T11:00:00.000Z",
-            content: "Non-FedEx replacement event",
+            content: "Other carrier replacement event",
           },
-          checksum: "chk-non-fedex-replacement",
+          checksum: "chk-other-replacement",
           actorUserId: ctx.actor.userId,
           searchText: "OTHERCARRIEREVENT",
         })
@@ -878,7 +879,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         .values({
           shipmentId: proof1.sh.id,
           sourceCaptureId: otherCap!.id,
-          sourceKey: nonFedexSourceKey,
+          sourceKey: otherSourceKey,
           sourcePackageId: obsRow!.sourcePackageId,
           occurrenceKey: "occ-replacement-1",
           fingerprint: "fp-replacement-1",

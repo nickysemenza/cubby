@@ -1034,43 +1034,38 @@ describe("Shipment retained evidence", () => {
   it.each([
     ["Orders <orders@store.example>", "Your order shipped", true],
     ["member@store.example", "Your order shipped", true],
-    [
-      "auto-confirm@amazon.com",
-      "Your stuff arrived: Get your pickup code",
-      true,
-    ],
-    ["auto-confirm@amazon.com", "Amazon@Example: 1 package has arrived", true],
-    ["auto-confirm@amazon.com", "Your order is confirmed", false],
+    ["arrivals@store.example", "Package arrived", true],
     ["orders@store.example", "Carrier update", false],
     ["orders@store.example", "Your shipping label is ready", false],
     ["learned@store.example", "No accepted receipt", false],
     ["learned@store.example", "Accepted receipt", true],
     ["orders@store.example", "Competing receipt", false],
     ["orders@store.example", "Different tracking number", false],
+    ["shipping@store.example", "Order key match without tracking", true],
+    ["shipping@store.example", "Multi-order mismatch without tracking", false],
+    ["shipping@store.example", "Trackingless and orderless notice", true],
     ["excluded@store.example", "Your order shipped", false],
-    ['"Store" <shipment-tracking@amazon.com>', "Items shipped", true],
-    [
-      "track@packagetrackr.com",
-      "Packagetrackr: Update [Pending] of Amazon.com order of items",
-      true,
-    ],
-    ["shipment-tracking@amazon.com.example", "Items shipped", false],
-    ["track@packagetrackr.com", "Update via Amazon Shipping", false],
+    ['"Store" <shipping@store.example>', "Items shipped", true],
+    ["shipping@store.example.test", "Items shipped", false],
   ] as const)(
     "resolves merchant evidence independently of order and carrier for %s %s",
     async (sender, subject, match) => {
       const world = await memberImportWorld(ctx.db, ctx.actor);
       const merchant = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Store",
-        website: "https://amazon.com",
+        website: "https://store.example",
         orderEmailSenders: [
           "orders@store.example",
           "member@store.example",
+          "shipping@store.example",
+          "arrivals@store.example",
           "learned@store.example",
           "excluded@store.example",
         ],
         orderEmailSenderPolicies: {
           "orders@store.example": "confirmed",
+          "shipping@store.example": "confirmed",
+          "arrivals@store.example": "confirmed",
           "learned@store.example": "learned",
           "excluded@store.example": "excluded",
         },
@@ -1114,6 +1109,11 @@ describe("Shipment retained evidence", () => {
           ],
         });
       }
+      const noTrackingInBody =
+        subject === "Different tracking number" ||
+        subject === "Order key match without tracking" ||
+        subject === "Multi-order mismatch without tracking";
+      const isTrackingless = subject === "Trackingless and orderless notice";
       const messageId = "synthetic-multi-order";
       const checksum = await sha256Hex(messageId);
       await retainedMailFixture(ctx.db, {
@@ -1122,15 +1122,44 @@ describe("Shipment retained evidence", () => {
         sender,
         subject,
         checksum,
-        bodyText:
-          subject === "Different tracking number"
-            ? "Tracking OTHER-PACKAGE."
+        bodyText: noTrackingInBody
+          ? "Tracking OTHER-PACKAGE."
+          : isTrackingless
+            ? "Your synthetic order is on the way."
             : "Orders 000-0000001-0000001 and 000-0000002-0000002 shipped. Tracking EXAMPLE-MULTI.",
       });
+      if (subject === "Order key match without tracking") {
+        await getDb(ctx.db)
+          .update(email)
+          .set({ orderKeys: ["SYN-ORDER-MATCH"], mailKeysChecksum: checksum })
+          .where(eq(email.messageId, messageId));
+      } else if (subject === "Multi-order mismatch without tracking") {
+        await getDb(ctx.db)
+          .update(email)
+          .set({
+            orderKeys: ["SYN-ORDER-A", "SYN-ORDER-B"],
+            mailKeysChecksum: checksum,
+          })
+          .where(eq(email.messageId, messageId));
+      }
       const [message] = await getDb(ctx.db)
         .select()
         .from(email)
         .where(eq(email.messageId, messageId));
+      const submittedPacket: ShipmentEvidence = isTrackingless
+        ? {
+            ...packet("EXAMPLE-MULTI"),
+            trackingNumber: null,
+            sourceShipmentKey: "synthetic-trackingless",
+            distinctPackageEvidence: "synthetic-trackingless-package",
+            observations: [
+              {
+                ...packet("EXAMPLE-MULTI").observations[0]!,
+                trackingNumber: null,
+              },
+            ],
+          }
+        : packet("EXAMPLE-MULTI");
       const result = await recordShipmentEvidence(
         ctx.db,
         {
@@ -1140,10 +1169,23 @@ describe("Shipment retained evidence", () => {
             checksum,
           },
           purchaseId: null,
-          shipments: [packet("EXAMPLE-MULTI")],
+          shipments: [submittedPacket],
         },
         ctx.actor,
       );
+      if (subject === "Order key match without tracking") {
+        await updateShipmentWhere(
+          ctx.db,
+          { orderId: "SYN-ORDER-MATCH" },
+          eq(shipment.shortcode, result.shipmentIds[0]!),
+        );
+      } else if (subject === "Multi-order mismatch without tracking") {
+        await updateShipmentWhere(
+          ctx.db,
+          { orderId: "SYN-ORDER-OTHER" },
+          eq(shipment.shortcode, result.shipmentIds[0]!),
+        );
+      }
       if (subject === "Carrier update")
         await setCarrierFixture(result.shipmentIds[0]!, merchant.id);
       const read = await shipmentScaffold.get(ctx.db, result.shipmentIds, [
@@ -1192,6 +1234,59 @@ describe("Shipment retained evidence", () => {
       ]);
     },
   );
+
+  it("resolves tracking_page host matching a unique non-carrier Vendor website", async () => {
+    const merchant = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Store",
+      website: "https://store.example",
+    });
+    const recordPage = async (url: string, tracking: string) =>
+      (
+        await recordShipmentEvidence(
+          ctx.db,
+          {
+            source: {
+              kind: "tracking_page",
+              url,
+              externalKey: `page-${tracking}`,
+              capturedAt: "2026-06-06T09:00:00Z",
+              content: `Synthetic tracking details for ${tracking}.`,
+            },
+            purchaseId: null,
+            shipments: [packet(tracking)],
+          },
+          ctx.actor,
+        )
+      ).shipmentIds;
+    const readVendor = async (ids: string[]) =>
+      (await shipmentScaffold.get(ctx.db, ids, ["id", "vendorId"])).data[0]
+        ?.vendorId ?? null;
+
+    const uniqueIds = await recordPage(
+      "https://www.store.example/track/pkg",
+      "EXAMPLE-PAGE-1",
+    );
+    expect(await readVendor(uniqueIds)).toBe(merchant.shortcode);
+
+    // Competing Vendor with the same host drops unique-host attribution.
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Competing Store",
+      website: "https://www.store.example/shop",
+    });
+    expect(await readVendor(uniqueIds)).toBeNull();
+
+    // Carrier Vendor website never resolves as seller.
+    const carrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Carrier",
+      website: "https://carrier.example",
+    });
+    const carrierIds = await recordPage(
+      "https://carrier.example/track/pkg",
+      "EXAMPLE-PAGE-2",
+    );
+    await setCarrierFixture(carrierIds[0]!, carrier.id);
+    expect(await readVendor(carrierIds)).toBeNull();
+  });
 
   // An early shipping notice keeps its order number; the Purchase that later
   // holds that order holds the Shipment, while a second candidate holds it back.
@@ -2001,13 +2096,18 @@ describe("Shipment retained evidence", () => {
     },
   );
 
-  it("requires a current single-order confirmation from the Parcel owner before displaying a seller", async () => {
+  it("requires a current single-order confirmation from the provider owner before displaying a seller", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const seller = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic marketplace",
-      website: "https://amazon.com",
+      name: "Synthetic Store",
+      website: "https://store.example",
+      orderEmailSenders: ["orders@store.example", "excluded@store.example"],
+      orderEmailSenderPolicies: {
+        "orders@store.example": "confirmed",
+        "excluded@store.example": "excluded",
+      },
     });
-    const orderId = "000-0000001-0000002";
+    const orderId = "SYN-ORDER-0001";
     const result = await recordShipmentEvidence(
       ctx.db,
       {
@@ -2015,7 +2115,7 @@ describe("Shipment retained evidence", () => {
           kind: "carrier_api",
           provider: "parcel",
           externalAccountKey: `parcel:${world.party.id}`,
-          carrierCode: "amzlus",
+          carrierCode: "ups",
           trackingNumber: orderId,
           capturedAt: "2026-06-04T00:00:00Z",
           content: orderId,
@@ -2045,7 +2145,7 @@ describe("Shipment retained evidence", () => {
       ledgerPartyId: world.party.id,
       messageId,
       checksum,
-      sender: '"Marketplace" <auto-confirm@amazon.com>',
+      sender: '"Synthetic Store" <orders@store.example>',
       bodyText: orderId,
     });
     const keys = async (orderKeys: string[], mailKeysChecksum = checksum) => {
@@ -2058,7 +2158,7 @@ describe("Shipment retained evidence", () => {
     expect(await keys([orderId], "a".repeat(64))).toMatchObject({
       vendorId: null,
     });
-    expect(await keys([orderId, "000-0000001-0000003"])).toMatchObject({
+    expect(await keys([orderId, "SYN-ORDER-0002"])).toMatchObject({
       vendorId: null,
     });
     expect(await keys([orderId])).toMatchObject({
@@ -2074,6 +2174,232 @@ describe("Shipment retained evidence", () => {
       .set({ ledgerPartyId: other.id })
       .where(eq(email.messageId, messageId));
     expect(await read()).toMatchObject({ vendorId: null });
+
+    // Verify unlisted sender and excluded sender receipts do not resolve.
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [], mailKeysChecksum: checksum })
+      .where(eq(email.messageId, messageId));
+    const unlistedId = "synthetic-order-unlisted";
+    const unlistedChecksum = await sha256Hex(unlistedId);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: unlistedId,
+      checksum: unlistedChecksum,
+      sender: '"Unlisted" <unlisted@store.example>',
+      bodyText: orderId,
+    });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [orderId], mailKeysChecksum: unlistedChecksum })
+      .where(eq(email.messageId, unlistedId));
+    expect(await read()).toMatchObject({ vendorId: null });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [], mailKeysChecksum: unlistedChecksum })
+      .where(eq(email.messageId, unlistedId));
+
+    const excludedId = "synthetic-order-excluded";
+    const excludedChecksum = await sha256Hex(excludedId);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: excludedId,
+      checksum: excludedChecksum,
+      sender: '"Excluded" <excluded@store.example>',
+      bodyText: orderId,
+    });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [orderId], mailKeysChecksum: excludedChecksum })
+      .where(eq(email.messageId, excludedId));
+    expect(await read()).toMatchObject({ vendorId: null });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [], mailKeysChecksum: excludedChecksum })
+      .where(eq(email.messageId, excludedId));
+
+    // Restore owner on the confirmed receipt and verify competing receipt and short orderId.
+    await getDb(ctx.db)
+      .update(email)
+      .set({
+        ledgerPartyId: world.party.id,
+        orderKeys: [orderId],
+        mailKeysChecksum: checksum,
+      })
+      .where(eq(email.messageId, messageId));
+    expect(await read()).toMatchObject({ vendorId: seller.shortcode });
+
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Second Synthetic Store",
+      orderEmailSenders: ["orders@second.example"],
+      orderEmailSenderPolicies: { "orders@second.example": "confirmed" },
+    });
+    const competingId = "synthetic-order-competing";
+    const competingChecksum = await sha256Hex(competingId);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: competingId,
+      checksum: competingChecksum,
+      sender: "orders@second.example",
+      bodyText: orderId,
+    });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [orderId], mailKeysChecksum: competingChecksum })
+      .where(eq(email.messageId, competingId));
+    expect(await read()).toMatchObject({ vendorId: null });
+
+    // Clean up competing receipt and verify orderId shorter than 8 never matches.
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: [], mailKeysChecksum: competingChecksum })
+      .where(eq(email.messageId, competingId));
+    expect(await read()).toMatchObject({ vendorId: seller.shortcode });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ orderKeys: ["SYN-001"], mailKeysChecksum: checksum })
+      .where(eq(email.messageId, messageId));
+    await updateShipmentWhere(
+      ctx.db,
+      { orderId: "SYN-001" },
+      eq(shipment.shortcode, result.shipmentIds[0]!),
+    );
+    expect(await read()).toMatchObject({ vendorId: null });
+  });
+
+  it("resolves non-order-sender relay emails via order corroboration and learned mentions", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const store = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Store",
+      website: "https://store.example",
+      orderEmailSenders: ["orders@store.example"],
+      orderEmailSenderPolicies: { "orders@store.example": "confirmed" },
+    });
+    const recordRelay = async (
+      messageId: string,
+      subject: string,
+      bodyText: string,
+      tracking: string,
+      purchaseId?: typeof store.id | null,
+      orderKeys?: string[],
+      orderId?: string,
+    ) => {
+      const checksum = await sha256Hex(messageId);
+      await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        messageId,
+        checksum,
+        sender: "relay@tracker.example",
+        subject,
+        bodyText,
+      });
+      if (orderKeys) {
+        await getDb(ctx.db)
+          .update(email)
+          .set({ orderKeys, mailKeysChecksum: checksum })
+          .where(eq(email.messageId, messageId));
+      }
+      const [message] = await getDb(ctx.db)
+        .select()
+        .from(email)
+        .where(eq(email.messageId, messageId));
+      const purchase = purchaseId
+        ? await insertWithShortcode(ctx.db, "purchase", {
+            vendorId: purchaseId,
+          })
+        : null;
+      const { shipmentIds } = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", message!.shortcode),
+            checksum,
+          },
+          purchaseId: purchase
+            ? parseShortcodeFor("purchase", purchase.shortcode)
+            : null,
+          shipments: [packet(tracking)],
+        },
+        ctx.actor,
+      );
+      if (orderId) {
+        await updateShipmentWhere(
+          ctx.db,
+          { orderId },
+          eq(shipment.shortcode, shipmentIds[0]!),
+        );
+      }
+      return shipmentIds;
+    };
+    const readVendor = async (ids: string[]) =>
+      (await shipmentScaffold.get(ctx.db, ids, ["id", "vendorId"])).data[0]
+        ?.vendorId ?? null;
+
+    // R3: relay email with an order ref resolves once single-order receipt exists.
+    const corroboratedIds = await recordRelay(
+      "relay-order-ref",
+      "Tracking update",
+      "Parcel update RELAY-ORDER-01 for SYN-RELAY-0001.",
+      "RELAY-ORDER-01",
+      null,
+      ["SYN-RELAY-0001"],
+      "SYN-RELAY-0001",
+    );
+    expect(await readVendor(corroboratedIds)).toBeNull();
+    const receiptId = "relay-order-receipt";
+    const receiptChecksum = await sha256Hex(receiptId);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: receiptId,
+      checksum: receiptChecksum,
+      sender: "orders@store.example",
+      bodyText: "Order SYN-RELAY-0001 confirmed.",
+    });
+    await getDb(ctx.db)
+      .update(email)
+      .set({
+        orderKeys: ["SYN-RELAY-0001"],
+        mailKeysChecksum: receiptChecksum,
+      })
+      .where(eq(email.messageId, receiptId));
+    expect(await readVendor(corroboratedIds)).toBe(store.shortcode);
+
+    // R4b: learned mention resolves unlinked relay email, while carrier token blocks it.
+    await recordRelay(
+      "relay-learn-1",
+      "Tracker update of Store order",
+      "Tracking RELAY-LEARN-01.",
+      "RELAY-LEARN-01",
+      store.id,
+    );
+    const learnedIds = await recordRelay(
+      "relay-target",
+      "Tracker update of Store order",
+      "Tracking RELAY-TARGET-01.",
+      "RELAY-TARGET-01",
+    );
+    expect(await readVendor(learnedIds)).toBeNull();
+    await recordRelay(
+      "relay-learn-2",
+      "Tracker update of Store order",
+      "Tracking RELAY-LEARN-02.",
+      "RELAY-LEARN-02",
+      store.id,
+    );
+    expect(await readVendor(learnedIds)).toBe(store.shortcode);
+
+    const carrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Store Shipping",
+    });
+    const blockedIds = await recordRelay(
+      "relay-carrier-blocked",
+      "Update via Store Shipping",
+      "Tracking RELAY-CARRIER-01.",
+      "RELAY-CARRIER-01",
+    );
+    await setCarrierFixture(blockedIds[0]!, carrier.id);
+    expect(await readVendor(blockedIds)).toBeNull();
   });
 
   it("learns tracking-specific retail SMS labels from independent purchases and drops disputed labels", async () => {
@@ -2085,7 +2411,8 @@ describe("Shipment retained evidence", () => {
       number: string,
       vendorId?: typeof seller.id,
       tracking = number,
-      sender = "46339",
+      sender = "10001",
+      label = "Example.test",
     ) => {
       const purchase = vendorId
         ? await insertWithShortcode(ctx.db, "purchase", { vendorId })
@@ -2100,7 +2427,7 @@ describe("Shipment retained evidence", () => {
             fileName: "example.txt",
             sentAt: { kind: "instant", value: "2026-06-03T09:05:00Z" },
             capturedAt: "2026-06-06T09:00:00Z",
-            content: `FedEx: A package from Example.test was delivered. fedex.com/t/${tracking}/en_US`,
+            content: `Notice: A package from ${label} was delivered. tracker.example/t/${tracking}/en_US`,
           },
           purchaseId: purchase
             ? parseShortcodeFor("purchase", purchase.shortcode)
@@ -2133,15 +2460,103 @@ describe("Shipment retained evidence", () => {
     expect(
       await read(await record("100000000006", undefined, undefined, "unknown")),
     ).toMatchObject({ vendorId: null });
+    const multiPacketResult = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "sms_export",
+          sender: "10001",
+          externalKey: "100000000007-multi",
+          fileName: "example.txt",
+          sentAt: { kind: "instant", value: "2026-06-03T09:05:00Z" },
+          capturedAt: "2026-06-06T09:00:00Z",
+          content:
+            "Notice: A package from Example.test was delivered. tracker.example/t/100000000007/en_US tracker.example/t/100000000008/en_US",
+        },
+        purchaseId: null,
+        shipments: [packet("100000000007"), packet("100000000008")],
+      },
+      ctx.actor,
+    );
+    expect(await read(multiPacketResult.shipmentIds)).toMatchObject({
+      vendorId: null,
+    });
+
+    // Nested-name case: "Example" vs "Example Outlet" both learned -> longest match wins.
+    const outlet = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Example Outlet",
+      website: "https://www.outlet.example.test/",
+    });
+    await record(
+      "100000000010",
+      outlet.id,
+      "100000000010",
+      "10001",
+      "Example Outlet",
+    );
+    await record(
+      "100000000011",
+      outlet.id,
+      "100000000011",
+      "10001",
+      "Example Outlet",
+    );
     expect(
       await read(
         await record(
-          "100000000007",
+          "100000000012",
           undefined,
-          "100000000007/en_US fedex.com/t/100000000008",
+          "100000000012",
+          "10001",
+          "Example Outlet",
         ),
       ),
-    ).toMatchObject({ vendorId: null });
+    ).toMatchObject({ vendorId: outlet.shortcode, purchaseId: null });
+    expect(
+      await read(
+        await record(
+          "100000000013",
+          undefined,
+          "100000000013",
+          "10001",
+          "Example.test",
+        ),
+      ),
+    ).toMatchObject({ vendorId: seller.shortcode, purchaseId: null });
+
+    // Seller matching the Shipment's carrierId resolves to null.
+    const selfCarrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Self Carrier",
+      website: "https://selfcarrier.example.test/",
+    });
+    await record(
+      "100000000014",
+      selfCarrier.id,
+      "100000000014",
+      "10001",
+      "Self Carrier",
+    );
+    await record(
+      "100000000015",
+      selfCarrier.id,
+      "100000000015",
+      "10001",
+      "Self Carrier",
+    );
+    const selfIds = await record(
+      "100000000016",
+      undefined,
+      "100000000016",
+      "10001",
+      "Self Carrier",
+    );
+    expect(await read(selfIds)).toMatchObject({
+      vendorId: selfCarrier.shortcode,
+    });
+    await setCarrierFixture(selfIds[0]!, selfCarrier.id);
+    expect(await read(selfIds)).toMatchObject({ vendorId: null });
+
+    // Dispute drops the learned token.
     await record(
       "100000000009",
       (await insertWithShortcode(ctx.db, "vendor", { name: "Other" })).id,

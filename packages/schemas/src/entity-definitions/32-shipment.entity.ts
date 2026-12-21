@@ -750,9 +750,9 @@ const { definition, readSchemas } = defineEntityModel({
             columns: ["shipmentId", "sourceCaptureId", "supersededById"],
           },
           {
-            // Superseding or reassigning a FedEx proof observation on a
-            // purchase-linked shipment can establish or revoke seller proof for
-            // peer unlinked incoming shipments.
+            // Superseding or reassigning an SMS and relay-email notice proof
+            // observation on a purchase-linked shipment can establish or revoke
+            // seller proof for peer unlinked incoming shipments.
             table: "ShipmentObservation",
             match: { id: "id" },
             columns: ["shipmentId", "supersededById"],
@@ -784,7 +784,15 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "Email",
             match: { id: "id" },
-            columns: ["sender", "subject", "checksum", "deletedAt"],
+            columns: [
+              "sender",
+              "subject",
+              "checksum",
+              "orderKeys",
+              "mailKeysChecksum",
+              "ledgerPartyId",
+              "deletedAt",
+            ],
             path: [
               { table: "ShipmentSourceCapture", from: "emailId", to: "id" },
               {
@@ -822,9 +830,10 @@ const { definition, readSchemas } = defineEntityModel({
             ],
           },
           {
-            // FedEx SMS proof aggregates across purchase-linked shipments; edits to
-            // searchText/source can establish or revoke seller proof for peer unlinked
-            // incoming shipments, not just the capture's own shipment.
+            // SMS and relay-email notice proof aggregates across purchase-linked
+            // shipments; edits to searchText/source can establish or revoke seller
+            // proof for peer unlinked incoming shipments, not just the capture's
+            // own shipment.
             table: "ShipmentSourceCapture",
             match: { id: "id" },
             columns: ["searchText", "source"],
