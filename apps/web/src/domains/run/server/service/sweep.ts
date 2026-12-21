@@ -334,10 +334,14 @@ export async function refreshTaxonomyPredictions(
   const slots = fieldTargets().flatMap(({ entity, fields }) =>
     fields.flatMap((field) => {
       const catalog = predictionCatalog(entity, field);
-      return catalog &&
-        job.catalogs.includes(catalog) &&
-        fieldPlan(entity, field)?.field.apply === "review"
-        ? [{ entity, field }]
+      if (!catalog || fieldPlan(entity, field)?.field.apply !== "review")
+        return [];
+      if (job.catalogs.includes(catalog))
+        return [{ entity, field, linkedOnly: false }];
+      // A product mapping can change spending evidence without changing the spending choices.
+      return catalog === "spendingCategory" &&
+        job.catalogs.includes("linkedSpending")
+        ? [{ entity, field, linkedOnly: true }]
         : [];
     }),
   );

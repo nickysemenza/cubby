@@ -211,9 +211,9 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
     version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
     kind: z.literal("taxonomy_refresh"),
     catalogs: z
-      .array(z.enum(["productCategory", "spendingCategory"]))
+      .array(z.enum(["productCategory", "spendingCategory", "linkedSpending"]))
       .min(1)
-      .max(2),
+      .max(3),
     userId,
     channel: auditChannelSchema,
     parentRunId: runEntityId.nullable(),

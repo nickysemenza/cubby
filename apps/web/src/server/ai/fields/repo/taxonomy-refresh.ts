@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import { answerProducer } from "@cubby/schemas/field-provenance";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
@@ -23,6 +24,14 @@ const inputs = {
     "sortOrder",
   ],
   spendingCategory: ["name", "parentId", "groupOnly"],
+  linkedSpending: [
+    "name",
+    "parentId",
+    "feature",
+    "emoji",
+    "spendingCategoryMode",
+    "spendingCategoryId",
+  ],
 } as const;
 
 type Catalog = keyof typeof inputs;
@@ -38,13 +47,17 @@ export async function refreshChangedTaxonomies(
   for (const { entityKind, action, changes } of entries) {
     if (entityKind !== "productCategory" && entityKind !== "spendingCategory")
       continue;
+    const affects = (catalog: Catalog) =>
+      action !== "update" ||
+      !changes ||
+      inputs[catalog].some((key) => Object.hasOwn(changes, key));
+    if (affects(entityKind)) items.push(entityKind);
     if (
-      action === "update" &&
-      changes &&
-      !inputs[entityKind].some((key) => Object.hasOwn(changes, key))
+      entityKind === "productCategory" &&
+      action !== "create" &&
+      affects("linkedSpending")
     )
-      continue;
-    items.push(entityKind);
+      items.push("linkedSpending");
   }
   if (!items.length || !getBackgroundQueue()) return;
   await runAfterCommit(db, {
@@ -69,7 +82,7 @@ export async function refreshChangedTaxonomies(
 
 export async function previousCategoryAnswers(
   db: Database,
-  slots: readonly { entity: string; field: string }[],
+  slots: readonly { entity: string; field: string; linkedOnly: boolean }[],
 ) {
   if (!slots.length) return [];
   const { rows } = await repositoryQueries(db).execute<{
@@ -78,11 +91,19 @@ export async function previousCategoryAnswers(
     ids: string[];
   }>(sql`
     SELECT e.kind AS entity, a.field, array_agg(DISTINCT e.shortcode ORDER BY e.shortcode) AS ids
-    FROM jsonb_to_recordset(${JSON.stringify(slots)}::jsonb) AS slot(entity text, field text)
+    FROM jsonb_to_recordset(${JSON.stringify(slots)}::jsonb) AS slot(entity text, field text, "linkedOnly" boolean)
     JOIN "Entity" e ON e.kind=slot.entity
     JOIN "Answer" a ON a.field=slot.field AND a."recordKey" = e.kind || ':' || e.id
     WHERE ${notDeleted("e")}
       AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model}
+      AND (NOT slot."linkedOnly" OR (e.kind,e.id) IN (
+        SELECT subject.kind,subject.id
+        FROM "Expense" line
+        JOIN "Product" g ON g.id=line."productId" AND ${notDeleted("g")}
+        LEFT JOIN "Purchase" p ON p.id=line."purchaseId" AND ${notDeleted("p")}
+        CROSS JOIN LATERAL (VALUES (${entitySchema.enum.expense}::text,line.id),(${entitySchema.enum.purchase}::text,p.id),(${entitySchema.enum.vendor}::text,p."vendorId")) subject(kind,id)
+        WHERE ${notDeleted("line")} AND g."categoryId" IS NOT NULL
+      ))
     GROUP BY e.kind, a.field ORDER BY e.kind, a.field`);
   return rows;
 }
