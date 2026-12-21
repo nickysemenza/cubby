@@ -83,7 +83,6 @@ struct EntityBulkEditPreviewTests {
 
     @Test func resetPreviewShowsReadyInheritedAndStaleFallbacks() throws {
         let field = try Self.resettableEnumField()
-        let preview = EntityBulkEditPreview()
 
         let liveRow = Self.row(
             id: "PUR-AAAA",
@@ -204,19 +203,16 @@ struct EntityBulkEditPreviewTests {
             )
         )
 
-        preview.seed(
-            fieldKey: field.key,
+        let items = EntityBulkEditPreview.items(
+            field, body: ["itemizationExpectation": .null],
+            ids: [liveRow.id, staleRow.id, alreadyInherited.id],
+            of: EntityCatalog[.purchase],
             rows: [
                 liveRow.id: liveRow,
                 staleRow.id: staleRow,
                 alreadyInherited.id: alreadyInherited,
-            ])
-
-        let items = try #require(
-            preview.items(
-                field, body: ["itemizationExpectation": .null],
-                ids: [liveRow.id, staleRow.id, alreadyInherited.id],
-                of: EntityCatalog[.purchase], pickedTitles: [:]))
+            ],
+            pickedTitles: [:])
         #expect(items.count == 3)
 
         #expect(items[0].effect == .changed)
@@ -231,7 +227,6 @@ struct EntityBulkEditPreviewTests {
 
     @Test func resetPreviewReportsUnknownWhenFallbackUnavailable() throws {
         let field = try Self.resettableEnumField()
-        let preview = EntityBulkEditPreview()
 
         let notLoaded = Self.row(
             id: "PUR-1111",
@@ -324,25 +319,21 @@ struct EntityBulkEditPreviewTests {
             ]
         )
 
-        preview.seed(
-            fieldKey: field.key,
+        let items = EntityBulkEditPreview.items(
+            field, body: ["itemizationExpectation": .null],
+            ids: [notLoaded.id, missingResult.id, unsupportedPreview.id, plainRow.id],
+            of: EntityCatalog[.purchase],
             rows: [
                 notLoaded.id: notLoaded,
                 missingResult.id: missingResult,
                 unsupportedPreview.id: unsupportedPreview,
                 plainRow.id: plainRow,
-            ])
-
-        let items = try #require(
-            preview.items(
-                field, body: ["itemizationExpectation": .null],
-                ids: [notLoaded.id, missingResult.id, unsupportedPreview.id, plainRow.id],
-                of: EntityCatalog[.purchase], pickedTitles: [:]))
+            ],
+            pickedTitles: [:])
         #expect(items.count == 4)
 
         for item in items {
-            #expect(item.effect == .unknown)
-            #expect(!item.showsNotCompared)
+            #expect(item.effect == .unknownFallback)
             #expect(item.from == "Expected")
             #expect(item.to.hasPrefix(FieldEnvelopePresentation.resetLabel))
             #expect(!item.to.contains("Not set"))
@@ -353,9 +344,115 @@ struct EntityBulkEditPreviewTests {
         #expect(items[3].to.contains("Fallback unknown"))
     }
 
+    @Test func resetPreviewUsesEntityLabelInsteadOfRawSourceIDWhenUntitled() throws {
+        let field = try Self.resettableEnumField()
+
+        let knownUntitled = Self.row(
+            id: "PUR-5555",
+            title: "Known Entity Source",
+            raw: Self.envelopeRaw(
+                id: "PUR-5555",
+                title: "Known Entity Source",
+                fieldKey: field.key,
+                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
+                controls: [
+                    "kind": "editable",
+                    "canSetNone": false,
+                    "canConfirm": false,
+                    "reset": [
+                        "kind": "available",
+                        "preview": [
+                            "kind": "ready",
+                            "result": [
+                                "kind": "live",
+                                "decision": [
+                                    "outcome": ["kind": "value", "value": "not_expected"],
+                                    "provenance": [
+                                        "kind": "inherited",
+                                        "source": [
+                                            "entityKind": "vendor",
+                                            "entityId": "VND-9999",
+                                            "name": .null,
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                result: [
+                    "kind": "live",
+                    "decision": [
+                        "outcome": ["kind": "value", "value": "required"],
+                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
+                    ],
+                ]
+            )
+        )
+
+        let unknownUntitled = Self.row(
+            id: "PUR-6666",
+            title: "Unknown Entity Source",
+            raw: Self.envelopeRaw(
+                id: "PUR-6666",
+                title: "Unknown Entity Source",
+                fieldKey: field.key,
+                assignment: ["kind": "value", "value": "required", "ownership": ["kind": "record"]],
+                controls: [
+                    "kind": "editable",
+                    "canSetNone": false,
+                    "canConfirm": false,
+                    "reset": [
+                        "kind": "available",
+                        "preview": [
+                            "kind": "ready",
+                            "result": [
+                                "kind": "live",
+                                "decision": [
+                                    "outcome": ["kind": "value", "value": "not_expected"],
+                                    "provenance": [
+                                        "kind": "default",
+                                        "source": [
+                                            "entityKind": "future_source",
+                                            "entityId": "FUT-9999",
+                                            "name": "",
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                result: [
+                    "kind": "live",
+                    "decision": [
+                        "outcome": ["kind": "value", "value": "required"],
+                        "provenance": ["kind": "own", "ownership": ["kind": "record"]],
+                    ],
+                ]
+            )
+        )
+
+        let items = EntityBulkEditPreview.items(
+            field, body: ["itemizationExpectation": .null],
+            ids: [knownUntitled.id, unknownUntitled.id],
+            of: EntityCatalog[.purchase],
+            rows: [
+                knownUntitled.id: knownUntitled,
+                unknownUntitled.id: unknownUntitled,
+            ],
+            pickedTitles: [:])
+        #expect(items.count == 2)
+        #expect(items[0].effect == .changed)
+        #expect(items[0].to == "Not expected (from Linked vendor)")
+        #expect(!items[0].to.contains("VND-9999"))
+        #expect(items[1].effect == .changed)
+        #expect(items[1].to == "Not expected (from another record)")
+        #expect(!items[1].to.contains("FUT-9999"))
+    }
+
     @Test func referenceIDsIncludeResetPreviewTargets() throws {
         let field = try Self.companionResetField()
-        let preview = EntityBulkEditPreview()
 
         let taskRow = Self.row(
             id: "TSK-AAAA",
@@ -400,9 +497,9 @@ struct EntityBulkEditPreviewTests {
             )
         )
 
-        preview.seed(fieldKey: field.key, rows: [taskRow.id: taskRow])
-        let ids = preview.referenceIDs(
-            field, body: ["assigneeMode": "inherit", "assigneeId": .null])
+        let ids = EntityBulkEditPreview.referenceIDs(
+            field, body: ["assigneeMode": "inherit", "assigneeId": .null],
+            rows: [taskRow.id: taskRow])
         #expect(ids.contains("LPY-AAAA"))
         #expect(ids.contains("LPY-BBBB"))
     }

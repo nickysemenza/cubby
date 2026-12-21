@@ -486,10 +486,7 @@ package struct WhyThisValueView: View {
 
     /// Server-identified deciding source when resetting this field, when ready.
     static func resetPreviewSource(_ envelope: FieldEnvelope) -> FieldEnvelope.Source? {
-        switch envelope.resetPreview?.decision?.provenance {
-        case .inherited(let source)?, .default(let source?)?: source
-        default: nil
-        }
+        envelope.resetPreviewSource
     }
 
     /// Filter out null source entries that only repeat the deciding inherited/default source.
@@ -563,7 +560,7 @@ package struct WhyThisValueView: View {
     private func sourceEvidence(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?) -> some View
     {
         let evidence = resolutionEvidence(in: explanation)
-        let nextSource = envelope.flatMap(Self.resetPreviewSource)
+        let nextSource = envelope?.resetPreviewSource
         if explanation.qualityBreakdown == nil {
             if let envelope {
                 explainedResult(envelope, origin: explanation.origin, evidence: evidence)
@@ -789,7 +786,7 @@ package struct WhyThisValueView: View {
     /// saved override is redundant; otherwise the value is still updating.
     private func resetPreview(_ envelope: FieldEnvelope) -> some View {
         let isRedundant = envelope.state(field: field).tone == .redundant
-        let source = Self.resetPreviewSource(envelope)
+        let source = envelope.resetPreviewSource
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if isRedundant {
                 Text("Redundant override.")

@@ -12,26 +12,13 @@ import SwiftUI
 @MainActor @Observable
 final class EntityBulkEditPreview {
     struct Item: Identifiable, Hashable {
-        enum Effect: Hashable { case changed, unchanged, unknown }
+        enum Effect: Hashable { case changed, unchanged, notCompared, unknownFallback }
 
         let id: String
         let title: String
         let from: String
         let to: String
         let effect: Effect
-        let showsNotCompared: Bool
-
-        init(
-            id: String, title: String, from: String, to: String, effect: Effect,
-            showsNotCompared: Bool = true
-        ) {
-            self.id = id
-            self.title = title
-            self.from = from
-            self.to = to
-            self.effect = effect
-            self.showsNotCompared = showsNotCompared
-        }
     }
 
     /// Whether `body` resets `field` to follow its declared source rather than writing an explicit
@@ -50,22 +37,6 @@ final class EntityBulkEditPreview {
             guard value == .null else { return false }
         }
         return true
-    }
-
-    /// Server-identified deciding source when resetting this field, when ready.
-    static func resetPreviewSource(_ envelope: FieldEnvelope) -> FieldEnvelope.Source? {
-        switch envelope.resetPreview?.decision?.provenance {
-        case .inherited(let source)?, .default(let source?)?: source
-        default: nil
-        }
-    }
-
-    /// Loads rows directly for tests without going through the network.
-    func seed(fieldKey: String, rows: [String: EntityRow]) {
-        self.fieldKey = fieldKey
-        self.rows = rows
-        self.failure = nil
-        self.isLoading = false
     }
 
     /// The field `rows` was read for; another field's values are never compared.
@@ -117,7 +88,14 @@ final class EntityBulkEditPreview {
 
     /// Every record the old and new values link to, so the preview can name them.
     func referenceIDs(_ field: FieldDescriptor, body: [String: JSONValue]) -> [String] {
-        guard let reference = field.reference, fieldKey == field.key else { return [] }
+        guard fieldKey == field.key else { return [] }
+        return Self.referenceIDs(field, body: body, rows: rows)
+    }
+
+    static func referenceIDs(
+        _ field: FieldDescriptor, body: [String: JSONValue], rows: [String: EntityRow]
+    ) -> [String] {
+        guard let reference = field.reference else { return [] }
         var ids: Set<String> = []
         if reference.multiple {
             ids.formUnion(Self.patch(body[field.key]).compactMap { Self.identity($0.item) })
@@ -144,16 +122,26 @@ final class EntityBulkEditPreview {
         pickedTitles: [String: String]
     ) -> [Item]? {
         guard fieldKey == field.key else { return nil }
+        return Self.items(
+            field, body: body, ids: ids, of: descriptor, rows: rows, pickedTitles: pickedTitles,
+            names: names)
+    }
+
+    static func items(
+        _ field: FieldDescriptor, body: [String: JSONValue], ids: [String], of descriptor: EntityDescriptor,
+        rows: [String: EntityRow], pickedTitles: [String: String],
+        names: RecordSelectionResolver = RecordSelectionResolver()
+    ) -> [Item] {
         let name = { (id: String) -> String in
             guard let target = field.reference?.entity else { return id }
-            if self.names.rows[id] == nil, let picked = pickedTitles[id] { return picked }
-            return self.names.title(id, descriptor: EntityCatalog[target])
+            if names.rows[id] == nil, let picked = pickedTitles[id] { return picked }
+            return names.title(id, descriptor: EntityCatalog[target])
         }
         return ids.map { id in
             guard let row = rows[id] else {
                 return Item(
                     id: id, title: "Unavailable \(descriptor.singular.lowercased())",
-                    from: "Current value unavailable", to: "", effect: .unknown)
+                    from: "Current value unavailable", to: "", effect: .notCompared)
             }
             let title = row.title == row.id ? "Unnamed \(descriptor.singular.lowercased())" : row.title
             let envelope = FieldEnvelope.of(row.raw, field: field)
@@ -168,11 +156,14 @@ final class EntityBulkEditPreview {
                 FieldEnvelopePresentation.readValue(in: row.raw, field: field, surface: "list"),
                 field: field, envelope: envelope, name: name)
             let isReset = Self.isReset(field: field, body: body)
-            let to = isReset ? FieldEnvelopePresentation.resetLabel : text(
-                body[field.key], field: field, envelope: nil, name: name)
+            let to =
+                isReset
+                ? FieldEnvelopePresentation.resetLabel
+                : text(
+                    body[field.key], field: field, envelope: nil, name: name)
             guard let stored else {
                 return Item(
-                    id: id, title: title, from: "Current value unavailable", to: to, effect: .unknown)
+                    id: id, title: title, from: "Current value unavailable", to: to, effect: .notCompared)
             }
             let same: Bool
             if isReset, case .inherit? = envelope?.assignment {
@@ -188,7 +179,7 @@ final class EntityBulkEditPreview {
             if isReset {
                 return resetItem(
                     id: id, title: title, from: from, same: same, field: field, envelope: envelope,
-                    name: name)
+                    name: name, pickedTitles: pickedTitles, names: names)
             }
             return Item(
                 id: id, title: title, from: from, to: !same && from == to ? "New value" : to,
@@ -196,34 +187,28 @@ final class EntityBulkEditPreview {
         }
     }
 
-    private func resetItem(
+    private static func resetItem(
         id: String, title: String, from: String, same: Bool, field: FieldDescriptor,
-        envelope: FieldEnvelope?, name: (String) -> String
+        envelope: FieldEnvelope?, name: (String) -> String,
+        pickedTitles: [String: String], names: RecordSelectionResolver
     ) -> Item {
         if same {
             return Item(id: id, title: title, from: from, to: from, effect: .unchanged)
         }
         let resetLabel = FieldEnvelopePresentation.resetLabel
-        guard let envelope else {
-            return Item(
-                id: id, title: title, from: from, to: "\(resetLabel) · Fallback unknown",
-                effect: .unknown, showsNotCompared: false)
+        func unknown(_ detail: String) -> Item {
+            Item(
+                id: id, title: title, from: from, to: "\(resetLabel) · \(detail)",
+                effect: .unknownFallback)
         }
+        guard let envelope else { return unknown("Fallback unknown") }
         switch envelope.controls {
         case .editable(_, _, .available(.ready(let preview))):
             switch preview {
-            case .missing:
-                return Item(
-                    id: id, title: title, from: from,
-                    to: "\(resetLabel) · \(FieldEnvelope.missingLabel)", effect: .unknown,
-                    showsNotCompared: false)
-            case .unsupported(let kind):
-                return Item(
-                    id: id, title: title, from: from,
-                    to: "\(resetLabel) · Unsupported result: \(kind)", effect: .unknown,
-                    showsNotCompared: false)
+            case .missing, .unsupported:
+                return unknown(FieldEnvelope.label(for: preview, field: field))
             case .live, .cached:
-                let source = Self.resetPreviewSource(envelope)
+                let source = envelope.resetPreviewSource
                 let fallbackText = resetResultText(preview, source: source, field: field, name: name)
                 let isStale: Bool = {
                     if case .cached(_, _, .stale) = preview { return true }
@@ -231,12 +216,9 @@ final class EntityBulkEditPreview {
                 }()
                 var qualifiers: [String] = []
                 if let source {
-                    let sourceLabel: String = {
-                        if let name = source.name, !name.isEmpty { return name }
-                        if source.entity == field.reference?.entity { return name(source.entityID) }
-                        return source.entityID
-                    }()
-                    qualifiers.append("from \(sourceLabel)")
+                    qualifiers.append(
+                        "from \(sourceLabel(source, field: field, pickedTitles: pickedTitles, names: names))"
+                    )
                 }
                 if isStale {
                     qualifiers.append(FieldEnvelopePresentation.staleLabel)
@@ -249,29 +231,41 @@ final class EntityBulkEditPreview {
                     to: from == to ? "\(resetLabel) (\(to))" : to, effect: .changed)
             }
         case .editable(_, _, .available(.notLoaded)):
-            return Item(
-                id: id, title: title, from: from,
-                to: "\(resetLabel) · Fallback unknown (not loaded)", effect: .unknown,
-                showsNotCompared: false)
+            return unknown("Fallback unknown (not loaded)")
         case .editable(_, _, .available(.unsupported(let kind))):
-            return Item(
-                id: id, title: title, from: from,
-                to: "\(resetLabel) · Unsupported preview: \(kind)", effect: .unknown,
-                showsNotCompared: false)
+            return unknown("Unsupported preview: \(kind)")
         case .editable(_, _, .unsupported(let kind)), .readonly(.unsupported(let kind)),
             .unsupported(let kind):
-            return Item(
-                id: id, title: title, from: from,
-                to: "\(resetLabel) · Unsupported controls: \(kind)", effect: .unknown,
-                showsNotCompared: false)
+            return unknown("Unsupported controls: \(kind)")
         case .editable(_, _, .unavailable), .readonly:
-            return Item(
-                id: id, title: title, from: from, to: "\(resetLabel) · Fallback unknown",
-                effect: .unknown, showsNotCompared: false)
+            return unknown("Fallback unknown")
         }
     }
 
-    private func resetResultText(
+    private static func sourceLabel(
+        _ source: FieldEnvelope.Source, field: FieldDescriptor,
+        pickedTitles: [String: String], names: RecordSelectionResolver
+    ) -> String {
+        if let name = source.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if source.entity == field.reference?.entity {
+            if let row = names.rows[source.entityID] {
+                let trimmed = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if row.title != source.entityID, !trimmed.isEmpty { return row.title }
+            } else if let picked = pickedTitles[source.entityID]?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !picked.isEmpty
+            {
+                return picked
+            }
+        }
+        if let entity = source.entity {
+            return EntityCatalog[entity].linkedRecordLabel
+        }
+        return "another record"
+    }
+
+    private static func resetResultText(
         _ preview: FieldEnvelope.Result, source: FieldEnvelope.Source?, field: FieldDescriptor,
         name: (String) -> String
     ) -> String {
@@ -290,7 +284,7 @@ final class EntityBulkEditPreview {
     }
 
     /// An add/remove patch: only items the record lacks are added and only ones it holds leave.
-    private func patched(
+    private static func patched(
         id: String, title: String, field: FieldDescriptor, stored: JSONValue?, body: [String: JSONValue],
         name: (String) -> String
     ) -> Item {
@@ -300,7 +294,7 @@ final class EntityBulkEditPreview {
         case .null?: held = []
         default:
             return Item(
-                id: id, title: title, from: "Current value unavailable", to: "", effect: .unknown)
+                id: id, title: title, from: "Current value unavailable", to: "", effect: .notCompared)
         }
         func label(_ item: JSONValue) -> String {
             let value = Self.identity(item) ?? ""
@@ -357,7 +351,7 @@ final class EntityBulkEditPreview {
         }
     }
 
-    private func text(
+    private static func text(
         _ value: JSONValue?, field: FieldDescriptor, envelope: FieldEnvelope?, name: (String) -> String
     ) -> String {
         let shown: String?
@@ -596,7 +590,9 @@ struct EntityBulkEditSheet: View {
     /// "9 of 12" once every record's current value is known, else the whole selection.
     private func scope(_ items: [EntityBulkEditPreview.Item]?) -> String {
         let total = ValueFormat.count(model.ids.count)
-        guard let items, !items.contains(where: { $0.effect == .unknown }) else { return total }
+        guard let items,
+            !items.contains(where: { $0.effect == .notCompared || $0.effect == .unknownFallback })
+        else { return total }
         let changed = items.count { $0.effect == .changed }
         return changed == items.count ? total : "\(ValueFormat.count(changed)) of \(total)"
     }
@@ -614,11 +610,10 @@ struct EntityBulkEditSheet: View {
             } else if let items {
                 let isReset = EntityBulkEditPreview.isReset(field: field, body: body)
                 let changed =
-                    items.filter { $0.effect == .unknown } + items.filter { $0.effect == .changed }
+                    items.filter { $0.effect == .notCompared || $0.effect == .unknownFallback }
+                    + items.filter { $0.effect == .changed }
                 let unchanged = items.filter { $0.effect == .unchanged }
-                let unknownFallbacks =
-                    isReset
-                    ? items.filter { $0.effect == .unknown && !$0.showsNotCompared }.count : 0
+                let unknownFallbacks = items.count { $0.effect == .unknownFallback }
                 if unknownFallbacks > 0 {
                     Label(
                         unknownFallbacks == changed.count
@@ -681,14 +676,12 @@ struct EntityBulkEditSheet: View {
                     Text(item.from)
                 case .changed:
                     Text("\(item.from) → \(Text(item.to).foregroundStyle(CubbyTokens.foreground))")
-                case .unknown:
+                case .notCompared:
                     Label(
-                        item.to.isEmpty
-                            ? item.from
-                            : item.showsNotCompared
-                                ? "\(item.from) → \(item.to), not compared"
-                                : "\(item.from) → \(item.to)",
+                        item.to.isEmpty ? item.from : "\(item.from) → \(item.to), not compared",
                         icon: .warning)
+                case .unknownFallback:
+                    Label("\(item.from) → \(item.to)", icon: .warning)
                 }
             }
             .font(.caption)
@@ -705,11 +698,8 @@ struct EntityBulkEditSheet: View {
     private func spoken(_ item: EntityBulkEditPreview.Item) -> String {
         switch item.effect {
         case .unchanged: "Unchanged, \(item.from)"
-        case .changed: "Changes from \(item.from) to \(item.to)"
-        case .unknown:
-            item.showsNotCompared
-                ? "\(item.from), not compared"
-                : item.to.isEmpty ? item.from : "Changes from \(item.from) to \(item.to)"
+        case .changed, .unknownFallback: "Changes from \(item.from) to \(item.to)"
+        case .notCompared: "\(item.from), not compared"
         }
     }
 }
