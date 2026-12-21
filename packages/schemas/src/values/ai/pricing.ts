@@ -19,9 +19,8 @@ import {
 
 /**
  * AI model prices, read live from models.dev through its official client.
- * Cubby declares no rates: each declared model is priced by the catalog row
- * under its `catalogProvider` and exact id, and a model the catalog does not
- * price stays unpriced (`null`), never free. Pricing is usage telemetry, so a
+ * Match the exact provider and model. A missing price stays unknown unless
+ * a verified provider list rate is available. Pricing is usage telemetry, so a
  * catalog failure leaves telemetry unpriced. Paid admission quotes separately
  * refuse unknown prices or token bounds rather than authorizing an unknown cost.
  */
@@ -30,7 +29,7 @@ import {
 interface AiModelPrice {
   provider: AiProvider;
   cost: ModelCost | null;
-  fallback?: boolean;
+  fallback?: "provider_list";
   limit: Model["limit"] | null;
 }
 
@@ -39,26 +38,25 @@ export const WORKERS_AI_DAILY_INCLUDED_NEURONS = 10_000;
 /** Cloudflare Workers AI paid overage rate ($0.011 per 1,000 neurons). */
 export const WORKERS_AI_USD_PER_NEURON = 0.011 / 1_000;
 
-/**
- * Verified Workers AI list rates (USD per 1M tokens) for newly released
- * `@cf/cloudflare/*` models not yet listed in models.dev. Live catalog rows
- * always take precedence when present.
- */
-const WORKERS_AI_FALLBACK_COSTS: Partial<Record<AiModelId, ModelCost>> = {
+/** USD per million tokens, only when the exact provider catalog row lacks rates. */
+const PROVIDER_LIST_COSTS: Partial<Record<AiModelId, ModelCost>> = {
+  // https://aistudio.google.com/docs/pricing#gemini-decision-2
+  "gemini-decision-1": { input: 0.1, output: 0 },
+  "gemini-decision-2": { input: 0.1, output: 0 },
   "@cf/cloudflare/clef-flash": { input: 0.038, output: 0 },
   "@cf/cloudflare/clairic-flash": { input: 0.1, output: 0 },
   "@cf/cloudflare/clairic": { input: 0.24, output: 0 },
 };
 
-/** Each declared model's row under its own catalog provider, with verified Workers AI fallbacks. */
+/** Each declared model's row under its own catalog provider, with verified provider fallbacks. */
 export function projectAiModelPricing(providers: ProviderMap) {
   return mapRecord(recordKeys(AI_MODELS), (id): AiModelPrice => {
     const catalogModel = providers[AI_MODELS[id].catalogProvider]?.models[id];
     return {
       provider: AI_MODELS[id].provider,
-      cost: catalogModel?.cost ?? WORKERS_AI_FALLBACK_COSTS[id] ?? null,
-      ...(!catalogModel?.cost && WORKERS_AI_FALLBACK_COSTS[id]
-        ? { fallback: true }
+      cost: catalogModel?.cost ?? PROVIDER_LIST_COSTS[id] ?? null,
+      ...(!catalogModel?.cost && PROVIDER_LIST_COSTS[id]
+        ? { fallback: "provider_list" as const }
         : {}),
       limit: catalogModel?.limit ?? null,
     };
@@ -355,7 +353,9 @@ const costProvenance = z.object({
     "historical_recorded",
     "reconstructed",
   ]),
-  pricingSource: z.enum(["models.dev", "pi_sdk", "caller"]).optional(),
+  pricingSource: z
+    .enum(["models.dev", "pi_sdk", "provider_list", "caller"])
+    .optional(),
   pricingSnapshot: z
     .object({
       provider: z.string(),
@@ -479,7 +479,7 @@ export function priceAiUsage(
     amount,
     evidence: {
       source: "estimate" as const,
-      pricingSource: "models.dev" as const,
+      pricingSource: price.fallback ?? ("models.dev" as const),
       pricingSnapshot: {
         provider,
         model,

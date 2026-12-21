@@ -69,7 +69,7 @@ function mapRates(
  * - Chat models and OpenAI Decisions read `pi_sdk` first (`usage.ts` keeps
  *   their SDK rate snapshots); they stay priced even when `models.dev` is down.
  * - All other active models read the live `models.dev` snapshot (including
- *   verified Workers AI fallbacks when the catalog responds without them).
+ *   verified provider list rates when the catalog responds without them).
  * Missing, non-finite, or negative rates become `null`, never `0`.
  */
 export function buildAiModelPricingOut(
@@ -93,9 +93,7 @@ export function buildAiModelPricingOut(
         ? null
         : piCost
           ? "pi_sdk"
-          : catalogRow?.fallback
-            ? "workers_ai_fallback"
-            : "models.dev";
+          : (catalogRow?.fallback ?? "models.dev");
     const chatModel = supportedChatModelSchema.safeParse(id);
     items.push({
       model: id,

@@ -496,9 +496,7 @@ const aiModelPricingItemSchema = z.object({
   /** Context-size pricing tiers (e.g. >272k or >100k prompt tokens). */
   tiers: z.array(aiModelPricingTierSchema),
   /** Where the returned rates came from; null when unpriced. */
-  pricingSource: z
-    .enum(["pi_sdk", "models.dev", "workers_ai_fallback"])
-    .nullable(),
+  pricingSource: z.enum(["pi_sdk", "models.dev", "provider_list"]).nullable(),
   /** Chat tiers mapped to this model (e.g. fast, standard, quality). */
   chatTiers: z.array(z.enum(["fast", "standard", "quality"])),
   /** Decision/extraction models that accept images; null for non-decision/extraction roles. */

@@ -202,7 +202,7 @@ export const aiContract = defineContract(
       exposure: "capability",
       note: "Infra Models tab pricing catalog",
       description:
-        "Read standard USD token rates from Cubby's model registry and runtime pricing sources (pi-ai SDK catalog for chat and OpenAI Decisions, live models.dev catalog with verified Workers AI fallbacks for other active models). Missing rates are null, never zero; explicit zero output rates indicate input-only models.",
+        "Read standard USD token rates from Cubby's model registry and runtime pricing sources (pi-ai SDK catalog for chat and OpenAI Decisions, live models.dev catalog with verified provider list rates for other active models). Missing rates are null, never zero; explicit zero output rates indicate input-only models.",
       input: aiModelPricingInput,
       output: aiModelPricingOut,
       cache: { tags: [["ai", "pricing"]] },

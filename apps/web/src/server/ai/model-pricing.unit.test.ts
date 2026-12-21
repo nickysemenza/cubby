@@ -62,15 +62,15 @@ describe("ai.modelPricing", () => {
       role: "decision",
       inputPerMillion: 0.038,
       outputPerMillion: 0,
-      pricingSource: "workers_ai_fallback",
+      pricingSource: "provider_list",
       neuronsPerMillionInputTokens: 3_455,
     });
     expect(byModel.get("gemini-decision-1")).toMatchObject({
       provider: "google-ai-studio",
       role: "decision",
-      inputPerMillion: null,
-      outputPerMillion: null,
-      pricingSource: null,
+      inputPerMillion: 0.1,
+      outputPerMillion: 0,
+      pricingSource: "provider_list",
     });
   });
 
@@ -98,6 +98,7 @@ describe("ai.modelPricing", () => {
   it("sanitizes invalid or negative rates to null rather than zero", () => {
     const pricing = projectAiModelPricing({});
     pricing["typesafe/jev"].cost = { input: Number.NaN, output: -1 };
+    delete pricing["gemini-decision-2"].fallback;
     pricing["gemini-decision-2"].cost = {
       input: 0.5,
       output: 0,
