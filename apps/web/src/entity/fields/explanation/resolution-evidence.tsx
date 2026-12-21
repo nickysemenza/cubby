@@ -802,13 +802,13 @@ function LedgerValueCell({
   const isBlocked = status === "blocked";
   const isPreviewTarget = isNextOnReset && previewingReset;
   const valueClassName = cn(
-    "font-medium",
+    "min-w-0 truncate font-medium",
     isPassedOver(status) && "text-muted-foreground",
     (isUsed || isPreviewTarget) && "font-semibold text-positive",
   );
   return (
-    <div className="col-start-3 row-start-1 grid max-w-[52cqi] min-w-0 text-right [overflow-wrap:anywhere]">
-      <div className="flex min-w-0 flex-wrap items-baseline justify-end gap-x-1.5">
+    <div className="col-start-3 row-start-1 grid max-w-[52cqi] min-w-0 text-right">
+      <div className="flex min-w-0 items-baseline justify-end gap-x-1.5">
         {category ? (
           <EntityRefLink
             entity={category.type}
@@ -818,14 +818,14 @@ function LedgerValueCell({
             className={valueClassName}
           />
         ) : row.trailing ? (
-          <span className={valueClassName}>
+          <span className={valueClassName} title={row.trailing}>
             <ShortcodeProse>{row.trailing}</ShortcodeProse>
           </span>
         ) : null}
         {statusLabel ? (
           <span
             className={cn(
-              "text-[11px] leading-snug",
+              "shrink-0 text-[11px] leading-snug whitespace-nowrap",
               isUsed
                 ? "font-semibold text-positive"
                 : isBlocked
