@@ -615,10 +615,14 @@ describe("field-origin provenance and guess isolation", () => {
     const merchant = await seedVendor("Synthetic Corner Market");
     const profile = fieldTarget("vendor", merchant.id, "spendingProfile");
 
-    await profile.answer({
+    const placeholder = {
       value: "unspecified",
       label: "Unspecified",
       confidence: 0.95,
+    };
+    await profile.answer(placeholder);
+    expect(await profile.runFill(placeholder)).toMatchObject({
+      result: "kept",
     });
 
     expect(await profile.guess()).toBeNull();
