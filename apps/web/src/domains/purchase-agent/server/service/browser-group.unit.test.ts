@@ -867,7 +867,7 @@ it("projects only complete inspection rows and drops evidence on account drift",
   expect(rows()).toBeUndefined();
 });
 
-it("settles a resumed browser read with its page details in one result", async () => {
+it("settles a resumed read and reuses its authorized section without another visit", async () => {
   const commandId = crypto.randomUUID();
   const observation = {
     url: first,
@@ -875,8 +875,10 @@ it("settles a resumed browser read with its page details in one result", async (
     origin: new URL(first).origin,
     title: "Kettle Listing",
     kind: "product" as const,
-    headings: [],
-    text: "Synthetic kettle",
+    headings: ["Specifications"],
+    text: "Intro ".repeat(1500) + "\nSpecifications\nCapacity: 1.2L",
+    observedAt: "2026-01-15T12:00:00.000Z",
+    truncated: false,
     images: [],
     links: [],
     tables: [],
@@ -890,19 +892,21 @@ it("settles a resumed browser read with its page details in one result", async (
     pageRef: "p1",
   };
 
-  const browserRead = browserRepairExtension({
-    services: () =>
-      fromPartial({
-        readBrowserCommand: vi.fn().mockResolvedValue({
-          status: "completed",
-          commandId,
-          observation,
-        }),
-      }),
-    generationFor: async () => "fixture",
+  const readBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "completed", commandId, observation });
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "refused", reason: "Visit limit" });
+  let generation = "fixture";
+  const tools = browserRepairExtension({
+    services: () => fromPartial({ readBrowserCommand, enqueueBrowserCommand }),
+    generationFor: async () => generation,
     loadContext: vi.fn(),
-  }).tools?.find((tool) => tool.name === "browser_read");
-  if (!browserRead) throw Error("Missing browser_read tool");
+  }).tools;
+  const browserRead = tools?.find((tool) => tool.name === "browser_read");
+  const reread = tools?.find((tool) => tool.name === "browser_reread");
+  if (!browserRead || !reread) throw Error("Missing browser tools");
   const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
   const detailsSpy = vi.fn();
   const wakeApi = fromPartial<ToolExecutionApi>({
@@ -929,4 +933,33 @@ it("settles a resumed browser read with its page details in one result", async (
   );
   expect(detailsSpy).not.toHaveBeenCalled();
   expect(direct).toMatchObject({ details: expectedDetails });
+
+  const section = (sectionHint?: string) =>
+    reread.execute(
+      { pageRef: "p1", sectionHint, reason: "Check capacity" },
+      fromPartial<ToolExecutionApi>({
+        taskId: 2,
+        snapshot: vi.fn().mockResolvedValue(doc),
+        memo: vi.fn().mockResolvedValueOnce({ commandId: crypto.randomUUID() }),
+      }),
+      context,
+    );
+  readBrowserCommand.mockClear();
+  const result = await section("Specifications");
+  expect(readBrowserCommand).toHaveBeenCalledWith({ commandId });
+  expect(JSON.stringify(result)).toContain("Capacity: 1.2L");
+  expect(doc.pageOrder).toEqual(["p1"]);
+  readBrowserCommand.mockResolvedValueOnce({
+    status: "cancelled",
+    observation: null,
+  });
+  expect(await section("Specifications")).toMatchObject({ isError: true });
+  expect(enqueueBrowserCommand).not.toHaveBeenCalled();
+
+  await section("Warranty");
+  await section();
+  generation = "next";
+  await section("Specifications");
+  expect(readBrowserCommand).toHaveBeenCalledTimes(3);
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(3);
 });
