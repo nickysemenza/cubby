@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  BROWSER_READ_BATCH_SIZE,
   type PurchaseRepairRunInput,
   startPurchaseRepairInput,
 } from "@cubby/schemas/browser-repair";
@@ -6226,7 +6227,9 @@ describe("non-agent host service authority", () => {
       return image;
     };
     const image = await stage();
-    const second = await stage();
+    const photos = [image];
+    while (photos.length < BROWSER_READ_BATCH_SIZE) photos.push(await stage());
+    const second = photos[1]!;
     const stagedMediaKey = image.shortcode;
     const storage = vi
       .spyOn(mediaStore, "getS3ObjectRange")
@@ -6272,24 +6275,14 @@ describe("non-agent host service authority", () => {
         tables: [],
         identifiers: {},
         links: [],
-        images: [
-          {
-            ref: "i1",
-            alt: "Synthetic",
-            src: home + "photo.png",
-            width: 24,
-            height: 24,
-            stagedMediaKey,
-          },
-          {
-            ref: "i2",
-            alt: "Other",
-            src: home + "other.png",
-            width: 24,
-            height: 24,
-            stagedMediaKey: second.shortcode,
-          },
-        ],
+        images: photos.map((photo, index) => ({
+          ref: `i${index + 1}`,
+          alt: "Synthetic",
+          src: `${home}photo-${index}.png`,
+          width: 24,
+          height: 24,
+          stagedMediaKey: photo.shortcode,
+        })),
         challenge: { detected: false },
         truncated: false,
         observedAt: new Date().toISOString(),
@@ -6319,19 +6312,17 @@ describe("non-agent host service authority", () => {
     expect((await read("read:limit")).isError).toBe(true);
     expect(storage).not.toHaveBeenCalled();
     await changeSize(size);
-    const result = await read("read:photo");
+    const keys = photos.map((photo) => photo.shortcode).reverse();
+    const result = await read("read:photo", keys);
     expect(result.structuredContent).toMatchObject({
-      stagedPhotos: [
-        { attachmentId: second.shortcode, dataBase64: otherPhoto },
-        {
-          attachmentId: stagedMediaKey,
-          mimeType: "image/png",
-          dataBase64: firstPhoto,
-        },
-      ],
+      stagedPhotos: keys.map((attachmentId) => ({
+        attachmentId,
+        mimeType: "image/png",
+        dataBase64: attachmentId === stagedMediaKey ? firstPhoto : otherPhoto,
+      })),
     });
     expect(JSON.stringify(result.content)).not.toContain(firstPhoto);
-    expect(storage).toHaveBeenCalledTimes(2);
+    expect(storage).toHaveBeenCalledTimes(keys.length);
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const verifier = vi
       .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
@@ -8739,7 +8730,7 @@ describe("non-agent host service authority", () => {
     async (captureCase) => {
       const { readFile } = await import("node:fs/promises");
       const { isAbsolute } = await import("node:path");
-      const { browserCommandObservation, BROWSER_READ_BATCH_SIZE } =
+      const { browserCommandObservation } =
         await import("@cubby/schemas/browser-repair");
       const { investigateFixture } =
         await import("tooling/ai/browser-investigation");

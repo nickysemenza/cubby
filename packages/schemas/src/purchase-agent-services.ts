@@ -27,6 +27,7 @@ import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
+  BROWSER_READ_BATCH_SIZE,
   browserCommandKind,
   browserCommandObservation,
   browserCommandStatus,
@@ -581,20 +582,18 @@ const stagedPhoto = mailAttachmentOriginal.safeExtend({
   attachmentId: imageShortcode,
   mimeType: z.enum(["image/webp", "image/jpeg", "image/png"]),
 });
-// One read fits the coordinator's four held attachment slots.
-const photoLimit = 4;
 export const repairImageRequest = z.strictObject({
   stagedMediaKeys: z
     .array(imageShortcode)
     .min(1)
-    .max(photoLimit)
+    .max(BROWSER_READ_BATCH_SIZE)
     .refine(
       (keys) => new Set(keys).size === keys.length,
       "Use each staged photo once.",
     ),
 });
 export const repairImageResult = z.strictObject({
-  stagedPhotos: z.array(stagedPhoto).min(1).max(photoLimit),
+  stagedPhotos: z.array(stagedPhoto).min(1).max(BROWSER_READ_BATCH_SIZE),
 });
 export function repairImageText(result: z.infer<typeof repairImageResult>) {
   return JSON.stringify({
