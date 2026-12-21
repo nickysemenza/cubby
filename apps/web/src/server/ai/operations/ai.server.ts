@@ -18,6 +18,8 @@ import { suggestUsdaFood } from "~/server/ai/enrichment/usda-match";
 import { estimateMealFood } from "~/server/ai/estimate-meal-food";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { suggestExternalIdKind } from "~/server/ai/external-id-kind";
+import { readDecisionCoverage } from "~/server/ai/fields/repo/decision-coverage";
+import { readDecisionRedundancy } from "~/server/ai/fields/repo/decision-redundancy";
 import { suggestFields } from "~/server/ai/fields/suggest";
 import { readFundingWaits } from "~/server/ai/funding-wait";
 import { listAiModelPricing } from "~/server/ai/model-pricing";
@@ -173,6 +175,16 @@ export const aiHandlers = implementOperationDomain(aiContract, {
   applyFinanceCategorySuggestion: (context, input) =>
     applyFinanceCategorySuggestion(context, input),
   decisionCatalog: async () => decisionCatalogRows(),
+  decisionCoverage: async (context) => {
+    const [coverage, redundant] = await Promise.all([
+      readDecisionCoverage(context.db),
+      readDecisionRedundancy(context.db),
+    ]);
+    return coverage.map((row) => ({
+      ...row,
+      redundant: redundant[row.key] ?? null,
+    }));
+  },
   // Both presentations share the page run grouping and authoritative inference.
   suggestFields: (context, input) => inferFieldSuggestions(context, input),
   suggestExternalIdKind: async (context, input) =>

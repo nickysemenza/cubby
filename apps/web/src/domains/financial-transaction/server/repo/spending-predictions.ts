@@ -4,6 +4,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
 import { expenseRepeatPeersSql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { categoryPrecedentPeers } from "~/server/ai/fields/repo/precedents";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
@@ -26,6 +27,8 @@ type Change = {
     | "image";
   confirmed?: boolean;
   renamed?: boolean;
+  repointed?: boolean;
+  selfCovered?: boolean;
   id: string;
   purchaseId?: string | null;
   vendorId?: string | null;
@@ -37,9 +40,14 @@ type Change = {
  * several edited lines. Read its relationships once, outside the money lock. */
 async function publish(db: Database, changes: Change[]) {
   const orders = new Set<string>();
+  const repointedOrders = new Set<string>();
   const lines = new Set<string>();
+  const removedLines = new Set<string>();
   const vendors = new Set<string>();
+  const explicitVendors = new Set<string>();
+  const coveredVendors = new Set<string>();
   const products = new Set<string>();
+  const repointedBrandProducts = new Set<string>();
   const sellers = new Set<string>();
   const brands = new Set<string>();
   const categoryTargets = new Set<string>();
@@ -55,12 +63,21 @@ async function publish(db: Database, changes: Change[]) {
       continue;
     }
     if (change.entity === "vendor") {
+      if (change.selfCovered) {
+        coveredVendors.add(change.id);
+        continue;
+      }
       sellers.add(change.id);
       if (change.renamed) brands.add(change.id);
       continue;
     }
     if (change.entity === "product") {
-      products.add(change.id);
+      if (change.repointed) {
+        categoryTargets.add(change.id);
+        repointedBrandProducts.add(change.id);
+      } else {
+        products.add(change.id);
+      }
       continue;
     }
     if (change.entity === "sourceTransactionRecord") {
@@ -74,18 +91,19 @@ async function publish(db: Database, changes: Change[]) {
     const order = change.entity === "purchase" ? change.id : change.purchaseId;
     if (change.entity === "expense") {
       if (change.correction) corrections.add(change.id);
-      if (change.removed) lines.delete(change.id);
-      else lines.add(change.id);
+      if (change.removed) {
+        lines.delete(change.id);
+        removedLines.add(change.id);
+      } else {
+        removedLines.delete(change.id);
+        lines.add(change.id);
+      }
     }
-    if (change.vendorId) vendors.add(change.vendorId);
+    if (change.vendorId) explicitVendors.add(change.vendorId);
     if (!order) continue;
     orders.add(order);
-  }
-  if (corrections.size) {
-    const peers = await repositoryQueries(db).execute<{ id: string }>(
-      expenseRepeatPeersSql([...corrections]),
-    );
-    for (const peer of peers.rows) lines.add(peer.id);
+    if (change.entity === "purchase" && change.repointed)
+      repointedOrders.add(order);
   }
   if (statements.size) {
     const linked = await repositoryQueries(db).execute<{ id: string }>(sql`
@@ -118,15 +136,23 @@ async function publish(db: Database, changes: Change[]) {
       purchaseId: string;
       vendorId: string | null;
       expenseId: string | null;
+      unlinkedOverride: boolean;
     }>(sql`
-      SELECT p.id AS "purchaseId", p."vendorId", e.id AS "expenseId" FROM "Purchase" p
+      SELECT p.id AS "purchaseId", p."vendorId", e.id AS "expenseId",
+        (e.id IS NOT NULL AND e."productId" IS NULL AND e."spendingCategoryId" IS NOT NULL) AS "unlinkedOverride"
+      FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
       WHERE (p.id = ANY(${uuidArrayParam([...orders])}) OR p."vendorId" = ANY(${uuidArrayParam([...sellers])})) AND ${notDeleted("p")}
     `);
+    orders.clear();
     for (const row of related.rows) {
       orders.add(row.purchaseId);
-      if (row.expenseId) lines.add(row.expenseId);
-      if (row.vendorId && !sellers.has(row.vendorId)) vendors.add(row.vendorId);
+      if (row.expenseId) {
+        lines.add(row.expenseId);
+        if (repointedOrders.has(row.purchaseId) && row.unlinkedOverride)
+          corrections.add(row.expenseId);
+      }
+      if (row.vendorId) vendors.add(row.vendorId);
     }
   }
   // Product facts feed the linked line, its order and the seller's profile.
@@ -146,11 +172,7 @@ async function publish(db: Database, changes: Change[]) {
       lines.add(row.expenseId);
       orders.add(row.purchaseId);
       // Vendor profiles include product facts but omit the brand.
-      if (
-        row.vendorId &&
-        products.has(row.productId) &&
-        !sellers.has(row.vendorId)
-      )
+      if (row.vendorId && products.has(row.productId))
         vendors.add(row.vendorId);
     }
   }
@@ -168,30 +190,59 @@ async function publish(db: Database, changes: Change[]) {
     `);
     for (const { id } of related.rows) categoryTargets.add(id);
   }
+  // Moved products with person-held categories add new brand precedents for
+  // keeper products that already have category predictions, without changing
+  // those keeper products' linked purchase/expense brand evidence.
+  for (const { id } of await categoryPrecedentPeers(
+    db,
+    [...repointedBrandProducts].map((productId) => ({ productId })),
+  ))
+    categoryTargets.add(id);
+  if (corrections.size) {
+    const peers = await repositoryQueries(db).execute<{ id: string }>(
+      expenseRepeatPeersSql([...corrections]),
+    );
+    for (const peer of peers.rows) lines.add(peer.id);
+  }
+  for (const id of removedLines) lines.delete(id);
+  for (const id of sellers) {
+    vendors.delete(id);
+    explicitVendors.delete(id);
+  }
+  for (const id of coveredVendors) {
+    vendors.delete(id);
+    explicitVendors.delete(id);
+  }
+  if (explicitVendors.size) {
+    const live = await repositoryQueries(db).execute<{ id: string }>(sql`
+      SELECT v.id FROM "Vendor" v
+      WHERE v.id = ANY(${uuidArrayParam([...explicitVendors])}) AND ${notDeleted("v")}
+    `);
+    for (const row of live.rows) vendors.add(row.id);
+  }
   const targets = {
     purchase: orders,
     expense: lines,
     vendor: vendors,
     product: categoryTargets,
   };
-  await enqueueBackgroundJobs(
-    Object.entries(targets).flatMap(([entity, ids]) =>
-      [...ids].map((recordId) => ({
-        version: 4 as const,
-        kind: "field_fill" as const,
-        entity,
-        recordId,
-        fields:
-          entity === "product"
-            ? ["categoryId"]
-            : [
-                ...financeReviewFields(
-                  entity === "vendor" ? "vendor" : "finance",
-                ),
-              ],
-      })),
-    ),
+  const jobs = Object.entries(targets).flatMap(([entity, ids]) =>
+    [...ids].map((recordId) => ({
+      version: 4 as const,
+      kind: "field_fill" as const,
+      entity,
+      recordId,
+      fields:
+        entity === "product"
+          ? ["categoryId"]
+          : [
+              ...financeReviewFields(
+                entity === "vendor" ? "vendor" : "finance",
+              ),
+            ],
+    })),
   );
+  if (jobs.length) await enqueueBackgroundJobs(jobs);
 }
 
 async function schedule(db: Database | DrizzleTransaction, items: Change[]) {
@@ -300,6 +351,32 @@ export async function refreshPaidPurchases(
   );
 }
 
+/** Repointed purchases bring their lines and unlinked overrides to a new seller. */
+export async function refreshRepointedPurchases(
+  tx: DrizzleTransaction,
+  ids: readonly string[],
+) {
+  await schedule(
+    tx,
+    ids.map((id) => ({ entity: "purchase", id, repointed: true })),
+  );
+}
+
+/** Repointed brand products change their own brand evidence and can add brand precedents. */
+export async function refreshRepointedBrandProducts(
+  tx: DrizzleTransaction,
+  ids: readonly string[],
+) {
+  await schedule(
+    tx,
+    ids.map((id) => ({
+      entity: "product",
+      id,
+      repointed: true,
+    })),
+  );
+}
+
 export async function refreshLinkedEvidence(
   tx: Database,
   entity: "product" | "vendor",
@@ -310,6 +387,8 @@ export async function refreshLinkedEvidence(
     const renamed = changedFields.includes("name");
     if (renamed || changedFields.includes("notes"))
       await schedule(tx, [{ entity, id, renamed }]);
+    else if (changedFields.includes("website"))
+      await schedule(tx, [{ entity, id, selfCovered: true }]);
     return;
   }
   if (

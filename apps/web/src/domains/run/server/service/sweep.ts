@@ -33,7 +33,6 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 import { currentRunExecution } from "~/server/workflows/runs/execution";
-import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
 import { runFieldAnswerCount } from "../repo/run-field-answers";
@@ -66,7 +65,8 @@ export async function startSweep(
     (input.trigger !== "manual" || !actor.userId)
   )
     throw new Error("Reconciliation requires a member-started Sweep");
-  const runId = await ensureRun(db, actor, {
+  // ensureRun schedules the first page after commit.
+  return ensureRun(db, actor, {
     purpose: "sweep",
     trigger: input.trigger,
     status: "running",
@@ -74,8 +74,6 @@ export async function startSweep(
     cause: input.cause,
     input: sweepRunInput.parse({ kind: "sweep", families: input.families }),
   });
-  await launchWorkflowRun(db, { runId, purpose: "sweep" });
-  return runId;
 }
 
 /** Count matching records before answer reuse, without starting a run. */
@@ -123,6 +121,8 @@ function fieldTargets(
   const byEntity = new Map<string, string[]>();
   for (const key of suggestFieldKeys) {
     const [entity = "", field = ""] = key.split(".");
+    // A broad sweep must not opt in fields that require an explicit target.
+    if (fieldPlan(entity, field)?.field.scoped) continue;
     byEntity.set(entity, [...(byEntity.get(entity) ?? []), field]);
   }
   return [...byEntity].map(([entity, fields]) => ({

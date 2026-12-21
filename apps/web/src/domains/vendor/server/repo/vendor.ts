@@ -50,6 +50,10 @@ import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
+import {
+  refreshRepointedBrandProducts,
+  refreshRepointedPurchases,
+} from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { reapUnreferencedImages } from "~/domains/image/server/repo/image";
 import { displayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { repointVendorIdentifierSources } from "~/domains/product/server/repo/product-identifier-source";
@@ -1977,19 +1981,31 @@ export const mergeVendors = async (
       keepId,
       loserIds: losers,
       liveOnly: true,
-      overrides: (
-        await DECLARED_EDGE_MERGE_HOOKS.vendor({
-          tx,
-          keepId,
-          losers,
-          actor,
-          plan,
-          carriedLogo,
-          onAccountFold: (value) => {
-            accountFold = value;
-          },
-        })
-      ).overrides,
+      overrides: {
+        ...(
+          await DECLARED_EDGE_MERGE_HOOKS.vendor({
+            tx,
+            keepId,
+            losers,
+            actor,
+            plan,
+            carriedLogo,
+            onAccountFold: (value) => {
+              accountFold = value;
+            },
+          })
+        ).overrides,
+        "Product.brandId": async (innerTx) => {
+          const movedProducts = await repointEdge(
+            innerTx,
+            "vendor",
+            "Product.brandId",
+            { from: losers, to: keepId, liveOnly: true },
+          );
+          if (movedProducts.length)
+            await refreshRepointedBrandProducts(innerTx, movedProducts);
+        },
+      },
     });
 
     await repointShipmentCarrierReferences(tx, keepId, losers, actor);
@@ -2121,13 +2137,14 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
       // Everything still live moves to the keeper. The doomed charges are
       // already soft-deleted, so `liveOnly` keeps this from re-introducing
       // the collision the fold just resolved.
-      await repointEdge(tx, "vendor", "Purchase.vendorId", {
+      const moved = await repointEdge(tx, "vendor", "Purchase.vendorId", {
         from: losers,
         to: keepId,
         liveOnly: true,
       });
       // The keeper's food context and default now classify these lines.
       await validateProductPolicy(tx, { vendorId: keepId });
+      await refreshRepointedPurchases(tx, moved);
     },
     moveIdentifierSources: () =>
       repointVendorIdentifierSources(tx, { keepId, loserIds: losers }),

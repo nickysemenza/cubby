@@ -111,6 +111,9 @@ export async function startReclassifyRun(
     {
       clientKey,
       purpose: mode === "relevance" ? "mail_reclassify" : "background",
+      // Search and member reruns explicitly launch after preparation. Only
+      // the retained daily roster relies on ensureRun for its initial wake.
+      execution: retained === true,
       trigger: retained ? "scheduled" : "manual",
       status: "running",
       progress:

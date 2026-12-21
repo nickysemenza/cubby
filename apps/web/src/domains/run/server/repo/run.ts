@@ -82,7 +82,7 @@ import {
   type RunPhraseContext,
 } from "../run-phrases";
 import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
-import { listRunStepsForRuns } from "./run-step";
+import { readRunStepsForRuns } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,
   listRunTargetOutcomes,
@@ -170,7 +170,7 @@ const runRead = {
       ),
     );
     const steps = bind.batch(async ({ db, rows }) => {
-      const loaded = await listRunStepsForRuns(
+      const loaded = await readRunStepsForRuns(
         db,
         rows
           .filter((row) => usesStepWorkProgress(runPurpose.parse(row.purpose)))
@@ -773,7 +773,7 @@ const runWallTime = (row: Pick<RunRow, "startedAt" | "endedAt">) =>
 /** The step ledger's phases, else the live work samples, else none. */
 function runWorkProgressOf(
   row: RunRow,
-  byRun: ReadonlyMap<string, Awaited<ReturnType<typeof listRunStepsForRuns>>>,
+  byRun: ReadonlyMap<string, Awaited<ReturnType<typeof readRunStepsForRuns>>>,
   now: Date,
   waitingOn?: RunWaitingOn,
 ) {

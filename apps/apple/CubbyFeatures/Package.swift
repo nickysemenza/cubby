@@ -222,6 +222,7 @@ let package = Package(
             name: "CubbyRecordWorkflowsTests",
             dependencies: [
                 "CubbyRecordWorkflows",
+                "CubbyAppCore",
                 "CubbyDesignSystem",
                 .product(name: "CubbyKit", package: "CubbyKit"),
             ],

@@ -1,4 +1,6 @@
 import { eq } from "drizzle-orm";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,7 +14,14 @@ import {
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb } from "~/server/db/helpers/core";
-import { expense, product, purchase, run, vendor } from "~/server/db/schema";
+import {
+  expense,
+  product,
+  productCategory,
+  purchase,
+  run,
+  vendor,
+} from "~/server/db/schema";
 import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -30,6 +39,7 @@ import {
   fieldQuestionInput,
   fieldResearchHash,
 } from "./field-answer";
+import { createRowClassificationGate } from "./field-classification";
 import { describeFieldOrigin, readFieldGuess } from "./field-origin";
 import { fieldPlan } from "./plan";
 import { recordScopeKey } from "./provenance-keys";
@@ -835,5 +845,210 @@ describe("field-origin provenance and guess isolation", () => {
       eq(purchase.id, order.id),
     );
     expect(await purchaseCat.guess()).toEqual(purchaseGuess);
+  });
+
+  it("hides cached product.ingredientId guesses and skips fill after category ancestry leaves food", async () => {
+    const db = getDb(ctx.db);
+    const grainChild = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic grains",
+      parentId: taxonomyId("food"),
+      feature: null,
+    });
+    const rice = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic rice",
+    });
+    const item = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic grain bag",
+      categoryId: grainChild.id,
+    });
+    const ingredient = fieldTarget("product", item.id, "ingredientId");
+
+    // Eligible under inherited food feature: fill caches a review proposal and origin shows it.
+    const initial = await ingredient.runFill(pick(rice, 0.94));
+    expect(initial).toMatchObject({
+      field: "ingredientId",
+      result: "review",
+      inputHash: expect.any(String),
+    });
+    expect(await ingredient.guess()).toMatchObject({
+      value: rice.shortcode,
+      confidence: 0.94,
+    });
+    expect(await ingredient.origin()).toMatchObject({
+      holder: "open",
+      guess: { value: rice.shortcode },
+    });
+
+    // Reparent the category under tools without changing product.categoryId.
+    await db
+      .update(productCategory)
+      .set({ parentId: taxonomyId("tools") })
+      .where(eq(productCategory.id, grainChild.id));
+
+    expect(await ingredient.guess()).toBeNull();
+    expect(await ingredient.origin()).toMatchObject({
+      holder: "open",
+      guess: null,
+    });
+
+    const produce = vi.fn(async () => proposalOutput(pick(rice, 0.94)));
+    const [skipped] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: item.id, fields: ["ingredientId"] },
+      { produce },
+    );
+    expect(produce).not.toHaveBeenCalled();
+    expect(skipped).toMatchObject({
+      field: "ingredientId",
+      inputHash: null,
+      result: "skipped",
+    });
+
+    // Existing member assignment provenance remains intact when category leaves food.
+    await db
+      .update(product)
+      .set({ ingredientId: rice.id })
+      .where(eq(product.id, item.id));
+    await ingredient.decide({
+      channel: "assignment",
+      kind: "set",
+      value: rice.id,
+      at: new Date(Date.now() + 10_000),
+    });
+    expect(await ingredient.origin()).toMatchObject({
+      holder: "person",
+      writer: { kind: "member" },
+      guess: null,
+    });
+  });
+
+  it("hides cached product.growsPlantId guesses and skips fill after category feature leaves planting", async () => {
+    const db = getDb(ctx.db);
+    const plantingId = taxonomyId("planting");
+    const basil = await insertFieldsFixture(ctx.db, "plant", {
+      name: "Synthetic basil",
+    });
+    const packet = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic basil seeds",
+      categoryId: plantingId,
+    });
+    const growsPlant = fieldTarget("product", packet.id, "growsPlantId");
+
+    const initial = await growsPlant.runFill(pick(basil, 0.92));
+    expect(initial).toMatchObject({
+      field: "growsPlantId",
+      result: "review",
+      inputHash: expect.any(String),
+    });
+    expect(await growsPlant.guess()).toMatchObject({
+      value: basil.shortcode,
+      confidence: 0.92,
+    });
+
+    // Clear the category's feature without changing product.categoryId.
+    await db
+      .update(productCategory)
+      .set({ feature: null })
+      .where(eq(productCategory.id, plantingId));
+
+    expect(await growsPlant.guess()).toBeNull();
+    expect(await growsPlant.origin()).toMatchObject({
+      holder: "open",
+      guess: null,
+    });
+
+    const produce = vi.fn(async () => proposalOutput(pick(basil, 0.92)));
+    const [skipped] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: packet.id, fields: ["growsPlantId"] },
+      { produce },
+    );
+    expect(produce).not.toHaveBeenCalled();
+    expect(skipped).toMatchObject({
+      field: "growsPlantId",
+      inputHash: null,
+      result: "skipped",
+    });
+  });
+
+  it("memoizes category classification reads across product fields in one fill job", async () => {
+    const foodCat = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic produce",
+      parentId: taxonomyId("food"),
+      feature: null,
+    });
+    const rice = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic jasmine rice",
+    });
+    const item = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic food item",
+      categoryId: foodCat.id,
+    });
+
+    // Checking both ingredientId and growsPlantId shares one shortcode + one feature read.
+    const gate = createRowClassificationGate(ctx.db, "product", {
+      categoryId: foodCat.id,
+    });
+    const decisions = await expectStatementBudget(
+      async () => [
+        await gate("ingredientId"),
+        await gate("growsPlantId"),
+        await gate("ingredientId"),
+      ],
+      { statements: 2, parameters: 2 },
+    );
+    expect(decisions).toEqual([true, false, true]);
+
+    // In one fill job, food runs ingredientId and skips growsPlantId without calling produce for it.
+    const produce = vi.fn(async () => proposalOutput(pick(rice, 0.95)));
+    const outcomes = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "product",
+        recordId: item.id,
+        fields: ["ingredientId", "growsPlantId"],
+      },
+      { produce },
+    );
+    expect(produce).toHaveBeenCalledTimes(1);
+    expect(outcomes).toEqual([
+      expect.objectContaining({
+        field: "ingredientId",
+        result: "review",
+      }),
+      expect.objectContaining({
+        field: "growsPlantId",
+        inputHash: null,
+        result: "skipped",
+      }),
+    ]);
+
+    // Unclassified product skips both fields without calling produce or querying category tables.
+    const unclassified = await seedProduct("Synthetic mystery box");
+    const unclassifiedProduce = vi.fn(async () =>
+      proposalOutput(pick(rice, 0.95)),
+    );
+    const unclassifiedOutcomes = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "product",
+        recordId: unclassified.id,
+        fields: ["ingredientId", "growsPlantId"],
+      },
+      { produce: unclassifiedProduce },
+    );
+    expect(unclassifiedProduce).not.toHaveBeenCalled();
+    expect(unclassifiedOutcomes).toEqual([
+      expect.objectContaining({
+        field: "ingredientId",
+        inputHash: null,
+        result: "skipped",
+      }),
+      expect.objectContaining({
+        field: "growsPlantId",
+        inputHash: null,
+        result: "skipped",
+      }),
+    ]);
   });
 });

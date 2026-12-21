@@ -759,8 +759,15 @@ struct FieldsSectionView: View {
                 }
             }
         } else if field.detailRenderer == .expenseSpendingCategory {
-            ExpenseSpendingCategoryView(row: row)
-            SpendingImpactReview(expense: row).id(row.id)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                LabeledContent {
+                    ExpenseSpendingCategoryView(row: row)
+                } label: {
+                    FieldExplanationLabel(
+                        field: field, subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+                }
+                SpendingImpactReview(expense: row).id(row.id)
+            }
         } else if field.detailRenderer == .recipeSource,
             let source = RecipeSourcePresentation.parse(row.raw.recordValue(field.key))
         {

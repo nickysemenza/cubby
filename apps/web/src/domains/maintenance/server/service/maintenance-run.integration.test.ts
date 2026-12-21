@@ -230,6 +230,15 @@ describe("maintenance Run", () => {
       .from(run)
       .where(eq(run.purpose, "maintenance"));
     expect(passes).toHaveLength(1);
+    expect(
+      queue.messages.filter(
+        (message) =>
+          "kind" in message &&
+          message.kind === "run_step" &&
+          message.purpose === "maintenance",
+      ),
+    ).toHaveLength(1);
+
     const coordinatorBinding = vi
       .spyOn(cfEnv, "getPurchaseImportRunAgentNamespace")
       .mockImplementation(() => {

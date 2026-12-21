@@ -108,4 +108,21 @@ struct SourceStackTests {
         #expect(levels.map(\.target?.id) == [nil, "PRD-4K7M"])
         #expect(Set(levels.map(\.id)).count == 2)
     }
+
+    @Test func displayLabelPrefersServerLabelAndOmitsSteplessContext() {
+        #expect(
+            SourceStackLevel.Status.overridden.displayLabel(
+                serverLabel: "Evaluated · overridden", hasStep: true)
+                == "Evaluated · overridden")
+        #expect(
+            SourceStackLevel.Status.overridden.displayLabel(serverLabel: nil, hasStep: true) == "Overridden")
+        #expect(
+            SourceStackLevel.Status.blocked.displayLabel(serverLabel: "Blocks fallback", hasStep: true)
+                == "Blocks fallback")
+        #expect(SourceStackLevel.Status.context.displayLabel(serverLabel: nil, hasStep: true) == "Context")
+        #expect(SourceStackLevel.Status.context.displayLabel(serverLabel: nil, hasStep: false) == nil)
+        #expect(
+            SourceStackLevel.Status.context.displayLabel(serverLabel: "Price sample", hasStep: false)
+                == "Price sample")
+    }
 }

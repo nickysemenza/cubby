@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
@@ -226,11 +227,117 @@ struct WhyThisValueOriginTests {
             prediction: .init(
                 heading: "Review prediction",
                 displayValue: .text("Groceries"),
-                metadata: ["Dec 20", "gpt-5-mini", "92% sure"])
+                metadata: ["Dec 20", "gpt-5-mini", "92% sure"],
+                run: "RUN-4K7M")
         )
         .frame(width: 320)
+        .environment(AppModel.preview(signedIn: true))
         let image = try #require(ImageRenderer(content: card).cgImage)
         #expect(image.width == 320)
         #expect(image.height > 0)
+    }
+
+    @Test func reviewPredictionIncludesValidatedRunLinkAndPolicyHeading() throws {
+        let field = try #require(EntityCatalog[.expense].field("spendingCategoryId"))
+        let validGuess = Self.sampleGuess(
+            value: .string("SPC-2"),
+            confidence: 0,
+            extra: [
+                "model": .string("Synthetic chat"),
+                "unscored": .bool(true),
+                "run": .string("RUN-4K7M"),
+            ])
+        let reviewOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: validGuess)
+        let review = try #require(WhyThisValueView.reviewPrediction(reviewOrigin, field: field))
+        #expect(review.heading == "Review prediction")
+        #expect(review.run == "RUN-4K7M")
+        #expect(review.metadata == ["Synthetic chat"])
+
+        let offerOrigin = try Self.decodeOrigin(holder: "open", apply: "offer", guess: validGuess)
+        let offer = try #require(WhyThisValueView.reviewPrediction(offerOrigin, field: field))
+        #expect(offer.heading == "Prediction")
+        #expect(offer.run == "RUN-4K7M")
+
+        let invalidRunGuess = Self.sampleGuess(
+            value: .string("SPC-2"),
+            confidence: 0.9,
+            extra: ["run": .string("EXP-4K7M")])
+        let invalidOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: invalidRunGuess)
+        let invalid = try #require(WhyThisValueView.reviewPrediction(invalidOrigin, field: field))
+        #expect(invalid.run == nil)
+    }
+
+    @Test func originLineSuppressesNotSetWhenEnvelopeResolvedByInheritance() throws {
+        let guess = Self.sampleGuess()
+        let openOrigin = try Self.decodeOrigin(holder: "open", apply: "review", guess: guess)
+        let inherited = try #require(
+            FieldEnvelope(
+                .object([
+                    "current": .object([
+                        "assignment": .object(["kind": .string("inherit")]),
+                        "controls": .object([
+                            "kind": .string("editable"),
+                            "canSetNone": .bool(false),
+                            "canConfirm": .bool(false),
+                            "reset": .object(["kind": .string("unavailable")]),
+                        ]),
+                    ]),
+                    "result": .object([
+                        "kind": .string("live"),
+                        "decision": .object([
+                            "outcome": .object(["kind": .string("value"), "value": .string("SPC-1")]),
+                            "provenance": .object([
+                                "kind": .string("inherited"),
+                                "source": .object([
+                                    "entityKind": .string("purchase"),
+                                    "entityId": .string("PUR-4K7M"),
+                                    "name": .string("Synthetic order"),
+                                ]),
+                            ]),
+                        ]),
+                    ]),
+                ])))
+        #expect(WhyThisValueView.originLine(openOrigin, envelope: inherited) == nil)
+        let empty = try Self.emptyEnvelope()
+        #expect(
+            WhyThisValueView.originLine(openOrigin, envelope: empty)
+                == "Not set. Predictions wait for review.")
+    }
+
+    @Test func authorityChoicesSuppressDuplicateReleaseWhenResetIsAvailable() throws {
+        let resettable = try #require(
+            FieldEnvelope(
+                .object([
+                    "current": .object([
+                        "assignment": .object([
+                            "kind": .string("value"),
+                            "value": .string("plumbing"),
+                            "ownership": .object(["kind": .string("record")]),
+                        ]),
+                        "controls": .object([
+                            "kind": .string("editable"),
+                            "canSetNone": .bool(false),
+                            "canConfirm": .bool(false),
+                            "reset": .object([
+                                "kind": .string("available"),
+                                "preview": .object(["kind": .string("not_loaded")]),
+                            ]),
+                        ]),
+                    ]),
+                    "result": .object([
+                        "kind": .string("live"),
+                        "decision": .object([
+                            "outcome": .object(["kind": .string("value"), "value": .string("plumbing")]),
+                            "provenance": .object([
+                                "kind": .string("own"),
+                                "ownership": .object(["kind": .string("record")]),
+                            ]),
+                        ]),
+                    ]),
+                ])))
+        let autoPerson = try Self.decodeOrigin(holder: "person", apply: "auto")
+        #expect(
+            WhyThisValueView.authorityChoices(for: autoPerson, entity: .expense, envelope: resettable).isEmpty
+        )
     }
 }

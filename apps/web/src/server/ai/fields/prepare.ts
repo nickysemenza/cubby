@@ -23,6 +23,7 @@ import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-reso
 import { buildCrudServices } from "~/server/http/request-context";
 
 import { independentCategory } from "./repo/field-answer";
+import type { ItemizationEvidence } from "./repo/itemization-evidence";
 import type { SavedSuggestionContext } from "./repo/saved-context";
 
 const systemContext = (db: Database): EntityKernelContext => ({
@@ -68,6 +69,7 @@ export async function prepareSavedFields(
     recordId: string;
     field: string;
     savedContext?: SavedSuggestionContext;
+    itemization?: ItemizationEvidence;
   }[],
 ): Promise<(PreparedField | null)[]> {
   const result: (PreparedField | null)[] = inputs.map(() => null);
@@ -84,8 +86,10 @@ export async function prepareSavedFields(
     if (!request) continue;
     // Spending review already read the saved record and linked evidence.
     // Project only its independent facts, without resolving the override again.
-    if (input.savedContext) {
-      const { basis, publicId } = input.savedContext;
+    // An itemization review likewise carries its evidence, without its answer.
+    const saved = input.savedContext ?? input.itemization;
+    if (saved) {
+      const { basis, publicId } = saved;
       result[index] = { entity: request.entity, publicId, basis };
       continue;
     }

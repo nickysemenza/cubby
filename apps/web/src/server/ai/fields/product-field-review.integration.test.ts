@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { updateProductCategory } from "~/domains/product-category/server/repo/product-category";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
 import type { DecisionPort } from "~/server/ai/decision-model";
@@ -723,6 +724,169 @@ describe("Product field review and correction", () => {
           .filter((m) => m.version === 4 && m.kind === "taxonomy_refresh")
           .at(-1),
       ).toMatchObject({ catalogs: ["linkedSpending"] });
+    } finally {
+      queue.restore();
+    }
+  });
+
+  it("rechecks prior category answers when a brand sibling's precedent changes", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Alpine",
+    });
+    const otherBrand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Summit",
+    });
+    const shells = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic shells",
+    });
+    const fleece = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic fleece",
+    });
+    const add = (name: string, brandId: typeof brand.id | null) =>
+      insertFieldsFixture(ctx.db, "product", { name, brandId });
+    const source = await add("Synthetic source", brand.id);
+    const peer = await add("Synthetic peer", brand.id);
+    const otherPeer = await add("Synthetic other peer", otherBrand.id);
+    const unbranded = await add("Synthetic unbranded", null);
+    await add("Synthetic peer without an answer", brand.id);
+    const produce = vi.fn(async () => ({ proposal: null, outcome: "none" }));
+    const predict = async (recordId: string) => {
+      const [outcome] = await runFieldFillJob(
+        ctx.db,
+        { entity: "product", recordId, fields: ["categoryId"] },
+        { produce },
+      );
+      return outcome?.inputHash;
+    };
+    for (const { id } of [source, peer, otherPeer, unbranded])
+      await predict(id);
+
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const edit = (data: Parameters<typeof updateProduct>[2], db = ctx.db) =>
+      updateProduct(db, source.id, data, ctx.actor);
+    const queue = captureBackgroundQueue();
+    // Siblings are asked about their category only. An edited Product's own
+    // basis refresh names no fields and is not under test here.
+    const requeued = () =>
+      queue.messages
+        .splice(0)
+        .flatMap((m) =>
+          m.version === 4 && m.kind === "field_fill" && m.fields
+            ? [{ recordId: m.recordId, fields: m.fields }]
+            : [],
+        )
+        .sort((a, b) => a.recordId.localeCompare(b.recordId));
+    const categoryJobs = (...rows: { id: string }[]) =>
+      rows
+        .map(({ id }) => ({ recordId: id, fields: ["categoryId"] }))
+        .sort((a, b) => a.recordId.localeCompare(b.recordId));
+    try {
+      // Without a held category, the source is nobody's precedent.
+      await edit({ name: "Synthetic renamed source" });
+      expect(requeued()).toEqual([]);
+
+      const before = await predict(peer.id);
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await edit({ categoryId: shells.id }, tx);
+          throw new Error("Discard category edit");
+        }),
+      ).rejects.toThrow("Discard category edit");
+      expect(requeued()).toEqual([]);
+      expect(await predict(peer.id)).toBe(before);
+
+      // Two edits in one transaction ask each sibling once.
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await edit({ categoryId: shells.id }, tx);
+        await edit({ categoryId: fleece.id }, tx);
+      });
+      expect(requeued()).toEqual(categoryJobs(peer));
+      const calls = produce.mock.calls.length;
+      expect(await predict(peer.id)).not.toBe(before);
+      expect(produce).toHaveBeenCalledTimes(calls + 1);
+      // The refreshed answer neither writes the sibling nor asks about others.
+      const [stored] = await getDb(ctx.db)
+        .select()
+        .from(product)
+        .where(eq(product.id, peer.id));
+      expect(stored?.categoryId).toBeNull();
+      expect(requeued()).toEqual([]);
+
+      await edit({ name: "Synthetic precedent" });
+      expect(requeued()).toEqual(categoryJobs(peer));
+
+      await edit({ brandId: otherBrand.shortcode });
+      expect(requeued()).toEqual(categoryJobs(peer, otherPeer));
+
+      await edit({ categoryId: null });
+      expect(requeued()).toEqual(categoryJobs(otherPeer));
+      await edit({ name: "Synthetic released source" });
+      expect(requeued()).toEqual([]);
+
+      // Keeping, or undoing, a category Cubby wrote decides it as well.
+      for (const action of ["keep", "clear"]) {
+        const written = await add(`Synthetic ${action}`, otherBrand.id);
+        await getDb(ctx.db)
+          .update(product)
+          .set({ categoryId: shells.id })
+          .where(eq(product.id, written.id));
+        const [receipt] = await getDb(ctx.db)
+          .insert(auditLog)
+          .values({
+            entityKind: "product",
+            entityId: written.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            channel: "system",
+            createdAt: sql`clock_timestamp()`,
+            changes: { categoryId: { from: fleece.id, to: shells.id } },
+            provenance: {
+              scope: {
+                kind: FIELDS_SCOPE,
+                key: recordScopeKey("product", written.id),
+              },
+              version: 7,
+              inputs: [],
+            },
+          })
+          .returning();
+        requeued();
+        expect(
+          await request("fieldAuthority.apply", {
+            entity: "product",
+            id: written.shortcode,
+            field: "categoryId",
+            action,
+            suggestionId: encodeAuditCursor(receipt!),
+          }),
+        ).toMatchObject({ ok: true });
+        expect(requeued()).toEqual(categoryJobs(source, otherPeer));
+      }
+
+      await edit({ categoryId: shells.id });
+      requeued();
+      await executeEntity(context, {
+        action: "delete",
+        entity: "product",
+        ids: [source.shortcode],
+      });
+      expect(requeued()).toEqual(categoryJobs(otherPeer));
+
+      // A merge can hand a held category its first brand.
+      const keeper = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic keeper",
+        categoryId: shells.id,
+      });
+      const duplicate = await add("Synthetic duplicate", otherBrand.id);
+      requeued();
+      await executeEntity(context, {
+        action: "merge",
+        entity: "product",
+        data: { keepId: keeper.shortcode, mergeIds: [duplicate.shortcode] },
+      });
+      expect(requeued()).toEqual(categoryJobs(otherPeer));
     } finally {
       queue.restore();
     }

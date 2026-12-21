@@ -676,6 +676,21 @@ const decisionCatalogRowSchema = z.object({
   undecided: z.string().optional(),
   prompt: z.object({ subject: z.string(), input: z.json() }),
 });
+/** Saved answer coverage is a separate read so opening a decision never waits for totals. */
+export const decisionCoverageOut = z.array(
+  z.object({
+    key: z.string(),
+    total: z.number().int().nonnegative(),
+    suggested: z.number().int().nonnegative(),
+    accepted: z.number().int().nonnegative().nullable(),
+    redundant: z.number().int().nonnegative().nullable(),
+    stale: z.number().int().nonnegative().nullable(),
+    tbd: z.number().int().nonnegative(),
+    abstained: z.number().int().nonnegative(),
+  }),
+);
+export type DecisionCoverage = z.infer<typeof decisionCoverageOut>[number];
+
 export const decisionCatalogOut = z.array(decisionCatalogRowSchema);
 export type DecisionCatalogRow = z.infer<typeof decisionCatalogRowSchema>;
 /**

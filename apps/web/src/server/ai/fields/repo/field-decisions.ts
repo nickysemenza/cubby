@@ -34,6 +34,7 @@ import {
   type FieldsChanges,
   type FieldsRow,
 } from "./plan";
+import { refreshCategoryPrecedents } from "./prediction-refresh";
 import { recordScopeKey } from "./provenance-keys";
 
 const log = createLogger("field-decisions");
@@ -179,6 +180,13 @@ export async function settleFieldEdits(
   }
 
   await recordFieldEdits(db, actor, plan, recordId, edits);
+  if (
+    plan.entity === "product" &&
+    edits.some((edit) => edit.field === "categoryId")
+  )
+    await refreshCategoryPrecedents(db, [
+      { productId: recordId, decided: true },
+    ]);
   if (
     mode === "update" &&
     (plan.entity === "product" || plan.entity === "vendor")

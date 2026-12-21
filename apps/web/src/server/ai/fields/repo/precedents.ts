@@ -12,6 +12,7 @@ import {
   type ShortcodeEntity,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
+import { answerProducer } from "@cubby/schemas/field-provenance";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -21,6 +22,8 @@ import {
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -174,4 +177,38 @@ export async function fieldPrecedents(
     entityFieldByKey(entity, field)?.reference?.entity,
   ).data;
   return renderFieldPrecedents(db, reference ?? null, rows);
+}
+
+export type PrecedentChange = {
+  productId: string;
+  /** The brand a move left; the current one is read after commit. */
+  priorBrandId?: string;
+  /** The category decision itself changed, so it may no longer be held. */
+  decided?: boolean;
+};
+
+/** Read the prior answers affected by a change in brand examples. */
+export async function categoryPrecedentPeers(
+  db: Database,
+  changes: PrecedentChange[],
+) {
+  if (!changes.length) return [];
+  const decided = changes.flatMap((change) =>
+    change.decided ? [change.productId] : [],
+  );
+  const { rows } = await repositoryQueries(db).execute<{
+    id: string;
+  }>(sql`
+          SELECT DISTINCT peer.id
+          FROM jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS change("productId" uuid, "priorBrandId" uuid)
+          JOIN "Product" source ON source.id = change."productId"
+          JOIN "Product" peer ON peer."brandId" IN (source."brandId", change."priorBrandId")
+            AND peer.id <> source.id AND ${notDeleted("peer")}
+          WHERE (source.id = ANY(${uuidArrayParam(decided)})
+              OR ${personHeldAtSql("product", "categoryId", sql`source.id`)} IS NOT NULL)
+            AND EXISTS (
+              SELECT FROM "Answer" a
+              WHERE a."recordKey" = ${"product:"} || peer.id AND a.field = ${"categoryId"}
+                AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model})`);
+  return rows;
 }

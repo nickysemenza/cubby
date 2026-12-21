@@ -592,6 +592,17 @@ export const effectiveExpenseSpendingCategoriesSql = (
   draft?: ExpenseSpendingCategoryResolutionDraft,
 ): SQL => sql`${expenseSpendingCategoryChoiceSql("e", draft, false, source)}
   SELECT "expenseId", category_id AS "spendingCategoryId" FROM chosen`;
+/** Count resettable overrides using the same batched choices as expense reports. */
+export const redundantExpenseCategoriesSql = (): SQL => sql`(
+  ${expenseSpendingCategoryChoiceSql(
+    "e",
+    undefined,
+    false,
+    sql`(SELECT * FROM "Expense" line WHERE ${notDeleted("line")} AND line."spendingCategoryId" IS NOT NULL)`,
+  )}
+  SELECT count(*)::int FROM chosen WHERE override_id = fallback_id
+)`;
+
 export const fallbackExpenseSpendingCategorySql = (alias: string): SQL =>
   sql`(${expenseSpendingCategoryChoiceSql(alias, undefined, true)} SELECT category_id FROM chosen)`;
 export const parseExpenseCategoryResolution = (

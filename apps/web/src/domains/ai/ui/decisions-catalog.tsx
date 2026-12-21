@@ -1,15 +1,16 @@
-import type { DecisionCatalogRow } from "@cubby/schemas/ai";
+import type { DecisionCatalogRow, DecisionCoverage } from "@cubby/schemas/ai";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { enumIconSchema } from "@cubby/schemas/values/enum-palette";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -31,6 +32,7 @@ import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -43,15 +45,74 @@ registerAttributeIcons({
   ai: AiIcon,
 });
 
-const helper = createCubbyColumnHelper<DecisionCatalogRow>();
-const decisionRowId = (row: DecisionCatalogRow) => row.key;
-const decisionScope = (row: DecisionCatalogRow) =>
+type DecisionCatalogTableRow = DecisionCatalogRow & {
+  coverage?: DecisionCoverage;
+};
+
+type CoverageMetricKey = Exclude<keyof DecisionCoverage, "key" | "total">;
+
+const COVERAGE_METRICS: readonly {
+  key: CoverageMetricKey;
+  fill?: string;
+  label: string;
+  size: number;
+  description: string;
+}[] = [
+  {
+    key: "suggested",
+    fill: "bg-info",
+    label: "Suggested",
+    size: 86,
+    description:
+      "The latest saved answer suggested a value. It may be out of date.",
+  },
+  {
+    key: "accepted",
+    fill: "bg-positive",
+    label: "Accepted",
+    size: 84,
+    description: "Explicit linked acceptance only.",
+  },
+  {
+    key: "redundant",
+    label: "Redundant",
+    size: 88,
+    description: "Direct override equals effective fallback.",
+  },
+  {
+    key: "stale",
+    fill: "bg-warning-ink",
+    label: "Stale prompt",
+    size: 98,
+    description:
+      "The latest answer used a different prompt version. This does not detect evidence changes.",
+  },
+  {
+    key: "tbd",
+    label: "TBD",
+    size: 72,
+    description: "No saved answer yet.",
+  },
+  {
+    key: "abstained",
+    label: "Abstained",
+    size: 88,
+    description: "Latest answer returned no pick.",
+  },
+];
+
+const isFieldDecision = (row: DecisionCatalogRow) =>
+  row.entity !== null && row.field !== null;
+
+const helper = createCubbyColumnHelper<DecisionCatalogTableRow>();
+const decisionRowId = (row: DecisionCatalogTableRow) => row.key;
+const decisionScope = (row: DecisionCatalogTableRow) =>
   row.entity ? entityRoster[row.entity].singular : "Feature";
 
 const catalogQuery = () => ai.decisionCatalog.queryOptions(undefined);
 
 const decisionSearch = {
-  text: (row: DecisionCatalogRow) =>
+  text: (row: DecisionCatalogTableRow) =>
     `${row.label} ${row.key} ${decisionScope(row)} ${row.model} ${row.feature}`,
   placeholder: "Search decisions, entities, models…",
 };
@@ -90,14 +151,91 @@ function BasisFieldList({
   );
 }
 
-const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
+function CoverageCell({
+  detail = false,
+  row,
+  metric,
+}: {
+  row: DecisionCatalogTableRow;
+  detail?: boolean;
+  metric: (typeof COVERAGE_METRICS)[number];
+}) {
+  if (!isFieldDecision(row)) {
+    return (
+      <span className="text-muted-foreground" title="Not a field decision">
+        —<span className="sr-only"> Not applicable</span>
+      </span>
+    );
+  }
+  const coverage = row.coverage;
+  const count = coverage?.[metric.key];
+  if (!coverage || count == null) {
+    if (detail)
+      return <span className="text-muted-foreground">Unavailable</span>;
+    return (
+      <span
+        className="text-muted-foreground"
+        title={`${metric.label}: unavailable`}
+      >
+        —<span className="sr-only"> {metric.label} unavailable</span>
+      </span>
+    );
+  }
+  if (coverage.total <= 0) {
+    const ratioText = `${formatCount(count)} of 0`;
+    if (detail) return <span>{ratioText}</span>;
+    return (
+      <span
+        className="text-muted-foreground tabular-nums"
+        title={`${metric.label}: ${ratioText} live records. ${metric.description}`}
+      >
+        —<span className="sr-only"> ({ratioText})</span>
+      </span>
+    );
+  }
+  const pct =
+    count > 0 && count * 1000 < coverage.total
+      ? "<0.1%"
+      : formatPercent(count / coverage.total);
+  const ratioText = `${formatCount(count)} of ${formatCount(coverage.total)}`;
+  return (
+    <span
+      className={
+        detail
+          ? "inline-flex items-center gap-2 tabular-nums"
+          : "inline-flex w-full items-center justify-end gap-1.5 whitespace-nowrap tabular-nums"
+      }
+      title={`${metric.label}: ${pct} (${ratioText}). ${metric.description}`}
+    >
+      <MeterBar
+        value={count}
+        max={coverage.total}
+        size="xs"
+        className={detail ? "w-16 shrink-0" : "max-w-10 min-w-6 flex-1"}
+        fillClassName={metric.fill ?? "bg-muted-foreground/65"}
+      />
+      {detail ? (
+        <span>
+          {pct} ({ratioText})
+        </span>
+      ) : (
+        <span>
+          {pct}
+          <span className="sr-only"> ({ratioText})</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
   (add) => {
     add(
       helper.accessor((row) => row.label, {
         id: "decision",
         header: "Decision",
         size: 220,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           entityColumnRole: "identity",
         }),
         cell: ({ row }) => (
@@ -110,7 +248,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "scope",
         header: "Entity",
         size: 128,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Entity",
           valueKind: "enum",
         }),
@@ -133,7 +271,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "choiceKind",
         header: "Mode",
         size: 110,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Mode",
           valueKind: "enum",
         }),
@@ -151,7 +289,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         id: "basis",
         header: "Basis",
         size: 220,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Basis",
           prose: true,
         }),
@@ -167,7 +305,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
         header: "Options",
         size: 80,
         sortDescFirst: true,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Options",
           numeric: true,
         }),
@@ -177,12 +315,43 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
             : formatCount(row.original.options.length),
       }),
     );
+    for (const metric of COVERAGE_METRICS) {
+      add(
+        helper.accessor(
+          (row) => {
+            if (
+              !isFieldDecision(row) ||
+              !row.coverage ||
+              row.coverage.total <= 0
+            ) {
+              return undefined;
+            }
+            const count = row.coverage[metric.key];
+            return count === null ? undefined : count / row.coverage.total;
+          },
+          {
+            id: `coverage_${metric.key}`,
+            header: metric.label,
+            size: metric.size,
+            sortDescFirst: true,
+            sortUndefined: "last",
+            meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
+              menuLabel: metric.label,
+              numeric: true,
+            }),
+            cell: ({ row }) => (
+              <CoverageCell row={row.original} metric={metric} />
+            ),
+          },
+        ),
+      );
+    }
     add(
       helper.accessor((row) => row.model, {
         id: "model",
         header: "Model",
         size: 160,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
+        meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
           menuLabel: "Model",
           prose: true,
         }),
@@ -196,7 +365,7 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
   },
 );
 
-const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
+const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogTableRow>[] =
   [
     {
       key: "entity",
@@ -235,7 +404,8 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
     },
   ];
 
-function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
+function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
+  const coverage = isFieldDecision(row) ? row.coverage : undefined;
   return (
     <Stack gap="md" className="text-sm">
       {row.description ? <p>{row.description}</p> : null}
@@ -247,6 +417,25 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
             ? " · guess only"
             : ""}
       </Description>
+      {coverage ? (
+        <section>
+          <h3 className="text-sm font-medium">Coverage</h3>
+          <Description size="xs" className="mt-0.5 text-muted-foreground">
+            {formatCount(coverage.total)} live{" "}
+            {coverage.total === 1 ? "record" : "records"}. Metrics can overlap.
+          </Description>
+          <Facts
+            layout="list"
+            className="mt-1.5 text-xs"
+            facts={COVERAGE_METRICS.map((metric) => ({
+              id: metric.key,
+              label: metric.label,
+              value: <CoverageCell row={row} metric={metric} detail />,
+              caption: metric.description,
+            }))}
+          />
+        </section>
+      ) : null}
       {row.basis.length > 0 ? (
         <section>
           <h3 className="text-sm font-medium">Basis</h3>
@@ -314,8 +503,8 @@ export function DecisionsCatalog({
   return (
     <Stack gap="sm">
       <Description size="xs" className="text-muted-foreground">
-        Jev and Clef return no reasoning, so each decision shows what the model
-        reads.
+        Coverage uses all live records for each field. Select a decision to see
+        counts and what the model reads.
       </Description>
       <QuerySection
         title="AI decisions"
@@ -335,10 +524,16 @@ function DecisionsTable({
   onSelect: (key: string | undefined) => void;
 }) {
   const catalog = useSuspenseQuery(catalogQuery());
-  const rows = useMemo(
-    () => catalog.data.toSorted((a, b) => a.label.localeCompare(b.label)),
-    [catalog.data],
-  );
+  const coverage = useQuery({
+    ...ai.decisionCoverage.queryOptions(undefined),
+    staleTime: 60_000,
+  });
+  const rows = useMemo<DecisionCatalogTableRow[]>(() => {
+    const byKey = new Map(coverage.data?.map((item) => [item.key, item]));
+    return catalog.data
+      .toSorted((a, b) => a.label.localeCompare(b.label))
+      .map((row) => ({ ...row, coverage: byKey.get(row.key) }));
+  }, [catalog.data, coverage.data]);
   // Load entity attribute icon chunks for basis fields across mixed entities.
   useEffect(() => {
     const entities = new Set<Entity>();
@@ -367,41 +562,52 @@ function DecisionsTable({
     if (index >= 0 && next) onSelect(next.key);
   };
   return (
-    <FloatingInspectorLayout
-      title={current?.label ?? "Decision"}
-      selection={currentRowBox}
-      onClose={() => onSelect(undefined)}
-      panel={
-        current ? (
-          <SidePanel
-            label="Decision detail"
-            eyebrow="AI decision"
-            title={current.label}
-            code={current.key}
-            onClose={() => onSelect(undefined)}
-            onPrev={() => step(-1)}
-            onNext={() => step(1)}
-          >
-            <div className="p-3">
-              <DecisionDetail row={current} />
-            </div>
-          </SidePanel>
-        ) : null
-      }
-    >
-      <RTable
-        table={table}
-        embedded
-        ariaLabel="Decisions"
-        withoutImages="Rows are decision families, not records."
-        error={catalog.error}
-        groupConfig={grouping.groupConfig}
-        additionalToolbarContent={grouping.control}
-        onRowClick={(row) => onSelect(row.original.key)}
-        currentRowId={selected}
-        emptyState="No decision matches that search."
-      />
-    </FloatingInspectorLayout>
+    <>
+      {coverage.isError ? (
+        <ErrorDisplay
+          title="field coverage"
+          error={coverage.error}
+          onRetry={() => void coverage.refetch()}
+        />
+      ) : coverage.isPending ? (
+        <output>Loading field coverage…</output>
+      ) : null}
+      <FloatingInspectorLayout
+        title={current?.label ?? "Decision"}
+        selection={currentRowBox}
+        onClose={() => onSelect(undefined)}
+        panel={
+          current ? (
+            <SidePanel
+              label="Decision detail"
+              eyebrow="AI decision"
+              title={current.label}
+              code={current.key}
+              onClose={() => onSelect(undefined)}
+              onPrev={() => step(-1)}
+              onNext={() => step(1)}
+            >
+              <div className="p-3">
+                <DecisionDetail row={current} />
+              </div>
+            </SidePanel>
+          ) : null
+        }
+      >
+        <RTable
+          table={table}
+          embedded
+          ariaLabel="Decisions"
+          withoutImages="Rows are decision families, not records."
+          error={catalog.error}
+          groupConfig={grouping.groupConfig}
+          additionalToolbarContent={grouping.control}
+          onRowClick={(row) => onSelect(row.original.key)}
+          currentRowId={selected}
+          emptyState="No decision matches that search."
+        />
+      </FloatingInspectorLayout>
+    </>
   );
 }
 

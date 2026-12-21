@@ -533,6 +533,71 @@ describe("reviewed linked finance category suggestions", () => {
     },
   );
 
+  it("dispatches one category review per purchase and line after the receipt commits", async () => {
+    const { vendor, category } = await fixture();
+    const queue = captureBackgroundQueue();
+    const jobs = () =>
+      queue.messages.filter((m) => "kind" in m && m.kind === "field_fill");
+    try {
+      const { order, line } = await withTransactionDatabase(
+        ctx.db,
+        async (tx) => {
+          const [order] = await insertPurchaseEventRows(tx, "purchase", {
+            vendorId: vendor.id,
+            date: "2026-09-02",
+          });
+          if (!order) throw new Error("Missing synthetic order");
+          const [line] = await insertPurchaseEventRows(tx, "expense", {
+            purchaseId: order.id,
+            date: "2026-09-02",
+            name: "Synthetic rain jacket",
+            cost: moneyToMinor(42),
+            lineKind: "principal",
+            costType: "materials",
+            trade: "other",
+          });
+          if (!line) throw new Error("Missing synthetic line");
+          expect(jobs()).toEqual([]);
+          return { order, line };
+        },
+      );
+      const field = "spendingCategoryId";
+      const produce = vi.fn(async () => ({
+        proposal: {
+          value: category.id,
+          label: category.name,
+          confidence: 1,
+          runnerUp: null,
+        },
+        outcome: "pick",
+      }));
+      for (const [entity, recordId] of [
+        ["purchase", order.id],
+        ["expense", line.id],
+      ] as const) {
+        const matching = jobs().filter(
+          (m) =>
+            m.entity === entity &&
+            m.recordId === recordId &&
+            m.fields?.includes(field),
+        );
+        expect(matching).toHaveLength(1);
+        const job = matching[0];
+        if (!job) throw new Error("Missing review job");
+        const run = () => runFieldFillJob(ctx.db, job, { produce });
+        const [review] = await run();
+        expect(review).toMatchObject({ field, result: "review" });
+        expect(await run()).toEqual([review]);
+        expect(
+          await readFieldGuess(ctx.db, entity, recordId, field),
+        ).toMatchObject({ value: category.shortcode });
+      }
+      expect(produce).toHaveBeenCalledTimes(2);
+    } finally {
+      queue.restore();
+    }
+  });
+
   it("withholds oversized receipts before interactive or background inference", async () => {
     const f = await fixture();
     await insertPurchaseEventRows(

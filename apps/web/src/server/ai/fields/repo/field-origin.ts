@@ -27,8 +27,12 @@ import {
   fieldPredictionHash,
   readFieldAnswer,
   fieldQuestionInput,
-  independentCategory,
+  independentPrediction,
 } from "./field-answer";
+import {
+  classificationColumnsFor,
+  createRowClassificationGate,
+} from "./field-classification";
 import { assignmentKind, fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
 
@@ -79,10 +83,13 @@ async function readFieldState(
       plan.entity,
       [recordId],
       [
-        ...plan.field.basis,
-        field,
-        "shortcode",
-        ...(plan.entity.hasDeletedAt ? ["deletedAt"] : []),
+        ...new Set([
+          ...plan.field.basis,
+          ...classificationColumnsFor(entity, field),
+          field,
+          "shortcode",
+          ...(plan.entity.hasDeletedAt ? ["deletedAt"] : []),
+        ]),
       ],
     ),
   ]);
@@ -108,6 +115,7 @@ async function readFieldState(
     plan,
     assignment,
     answer,
+    stored,
     value: stored[field] ?? null,
   };
 }
@@ -193,7 +201,7 @@ async function livePublicShortcodes(
   );
 }
 
-/** Independent category answers remain inspectable under an override. */
+/** Independent answers remain inspectable under an override. */
 export async function readFieldGuess(
   db: Database,
   entity: ShortcodeEntity,
@@ -210,11 +218,12 @@ const vetoRow = z.object({
 });
 
 async function visibleGuess(
-  db: RepositoryQueryInput,
+  db: Database,
   state: NonNullable<Awaited<ReturnType<typeof readFieldState>>>,
 ): Promise<FieldGuess | null> {
-  const { entity, recordId, field, assignment, answer, value, plan } = state;
-  const independent = independentCategory(entity, field);
+  const { entity, recordId, field, assignment, answer, stored, value, plan } =
+    state;
+  const independent = independentPrediction(entity, field);
   if (!independent && assignment && assignment.kind !== "release") return null;
   if (
     !independent &&
@@ -229,6 +238,8 @@ async function visibleGuess(
     undecidedFieldValue(entity, field, guess.value) ||
     (!independent && String(value ?? "") === guess.value)
   )
+    return null;
+  if (!(await createRowClassificationGate(db, entity, stored)(field)))
     return null;
   const vetoes = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT DISTINCT ON (d.slot) d.kind, d.value FROM "Decision" d
@@ -311,7 +322,7 @@ export async function describeFieldOrigin(
       confidence: null,
       keptAt:
         assignment.actorKind === "member" &&
-        !independentCategory(entity, field) &&
+        !independentPrediction(entity, field) &&
         (plan.field.apply === "auto" || assignment.proposalHash !== null) &&
         answer?.output.proposal &&
         answer.output.proposal.value === String(value ?? "") &&
@@ -330,7 +341,7 @@ export async function describeFieldOrigin(
       released: false,
     };
   const open = undecidedFieldValue(entity, field, value);
-  if (!open && independentCategory(entity, field))
+  if (!open && independentPrediction(entity, field))
     return {
       ...base,
       holder: "person",

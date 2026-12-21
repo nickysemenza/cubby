@@ -43,7 +43,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
 
-import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
+import { readRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
 
 /** First-phase samples can start after a deployment; the older ledger remains authoritative. */
 export function stepWorkSamples(step: RunStepRow) {
@@ -396,7 +396,7 @@ export async function getRunWorkProgress(
       : null);
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
-    countSourceOf(purpose) === "steps" ? await listRunSteps(db, owner.id) : [];
+    countSourceOf(purpose) === "steps" ? await readRunSteps(db, owner.id) : [];
   const stepProgress = readRunStepWorkProgress(
     steps,
     status,

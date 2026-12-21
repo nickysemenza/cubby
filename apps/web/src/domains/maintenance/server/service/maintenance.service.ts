@@ -78,7 +78,7 @@ export async function launchMaintenanceRun(
     };
   }
   if (admitted.status === null) {
-    await launchWorkflowRun(db, { runId: admitted.id, purpose: "maintenance" });
+    // New passes already schedule their first page through ensureRun.
     const out = await launchedPass(db, admitted);
     return { ...out, existing: false };
   }

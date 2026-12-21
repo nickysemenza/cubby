@@ -28,12 +28,10 @@ package struct ExpenseSpendingCategoryView: View {
     package var body: some View {
         if let envelope = FieldEnvelope.of(row.raw, key: "spendingCategoryId") {
             if case .missing = envelope.result {
-                LabeledContent(
-                    "Spending category",
-                    value:
-                        EntityCatalog[.expense].field("spendingCategoryId").map {
-                            envelope.emptyLabel(field: $0)
-                        }
+                Text(
+                    EntityCatalog[.expense].field("spendingCategoryId").map {
+                        envelope.emptyLabel(field: $0)
+                    }
                         ?? FieldEnvelope.missingLabel)
             } else if !envelope.unsupportedKinds.isEmpty {
                 Text("Unsupported spending category: \(envelope.unsupportedKinds.joined(separator: ", "))")
@@ -54,27 +52,28 @@ package struct ExpenseSpendingCategoryView: View {
 
     @ViewBuilder private func allocationRows(_ allocations: SpendingCategoryAllocations) -> some View {
         if allocations.isEmpty {
-            LabeledContent("Spending category", value: "Unclassified")
+            Text("Unclassified")
         } else {
-            ForEach(Array(allocations.enumerated()), id: \.offset) { _, allocation in
-                LabeledContent {
-                    if let amount = allocation.amount {
-                        Text(amount.usdColumn).monospacedDigit()
-                    } else {
-                        Text("Unpriced").foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
+                ForEach(Array(allocations.enumerated()), id: \.offset) { _, allocation in
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        if let id = allocation.spendingCategoryId {
+                            RecordReferenceLink(
+                                ref: RecordReference(
+                                    entity: .spendingCategory, id: id, title: allocation.spendingCategoryName),
+                                hasMenu: false)
+                        } else {
+                            Text("Unclassified")
+                        }
+                        if let amount = allocation.amount {
+                            Text(amount.usdColumn).monospacedDigit()
+                        } else {
+                            Text("Unpriced").foregroundStyle(.secondary)
+                        }
                     }
-                } label: {
-                    if let id = allocation.spendingCategoryId {
-                        RecordReferenceLink(
-                            ref: RecordReference(
-                                entity: .spendingCategory, id: id, title: allocation.spendingCategoryName),
-                            hasMenu: false)
-                    } else {
-                        Text("Unclassified")
+                    if allocation.incomplete {
+                        Text("Classification is incomplete").font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                if allocation.incomplete {
-                    Text("Classification is incomplete").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

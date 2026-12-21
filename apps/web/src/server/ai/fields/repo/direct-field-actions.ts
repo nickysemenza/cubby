@@ -44,6 +44,7 @@ import {
 import { appendDecisions } from "./append-decisions";
 import { assignmentsInForce } from "./field-decisions";
 import { fieldPlan } from "./plan";
+import { refreshCategoryPrecedents } from "./prediction-refresh";
 import { FIELDS_SCOPE, recordScopeKey } from "./provenance-keys";
 
 type Input = z.output<typeof fieldAuthorityActionInput>;
@@ -131,7 +132,8 @@ export async function applyDirectFieldAuthorityAction(
   const plan = fieldPlan(input.entity, input.field);
   if (financeReviewContext(input.entity, input.field))
     throw new Error("Use spending review to change this field");
-  if (!plan)
+  // A money record's itemization changes only through its own writer.
+  if (!plan || plan.field.scoped)
     throw new Error(`${input.entity}.${input.field} is not a suggested field`);
   const recordId = await resolveLiveShortcode(db, input.id, input.entity);
   if (!recordId) throw new Error(`Record not found: ${input.id}`);
@@ -194,6 +196,11 @@ export async function applyDirectFieldAuthorityAction(
           proposalHash: audited?.proposalHash,
         },
       ]);
+      // Keeping Cubby's category makes it a person's without an entity edit.
+      if (input.entity === "product" && input.field === "categoryId")
+        await refreshCategoryPrecedents(tx, [
+          { productId: recordId, decided: true },
+        ]);
       return "person";
     }
 
