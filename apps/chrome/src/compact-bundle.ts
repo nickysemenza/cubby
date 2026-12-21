@@ -98,11 +98,10 @@ export type BundleOrderRow = {
 
 /** Structural provenance measured locally for deterministic passive receipt decisions. */
 type BundlePassiveContext = {
-  headings: string[];
   primaryOrderIds: string[];
   multiRecordView: boolean;
   orderGrid?: boolean;
-  coherentReceiptRegion: boolean;
+  hasTotalLine: boolean;
   hasTransactionContext: boolean;
 };
 
@@ -3733,9 +3732,18 @@ export function compactPageBundle(
     // Count structural multi-record rows across the whole document so a page
     // without `<main>` whose rows are `<article>` elements cannot collapse
     // `primaryRoot` to just the first article.
-    const gridRows = document.querySelectorAll(
+    let gridRows = 0;
+    for (const row of document.querySelectorAll(
       '[role="grid"] [role="row"], [role="listbox"] [role="option"], [role="feed"] [role="article"], [role="feed"] article',
-    ).length;
+    )) {
+      // Closed autocomplete menus can contain many preloaded suggestions.
+      if (
+        row.matches('[role="search"] [role="listbox"] [role="option"]') &&
+        !rendered(row)
+      )
+        continue;
+      if (++gridRows === 5) break;
+    }
     const primaryText = primaryRoot
       ? clean(
           (primaryRoot instanceof HTMLElement
@@ -3781,19 +3789,12 @@ export function compactPageBundle(
       lines.some((line) =>
         /^(?:order\s+|grand\s+)?total\b/iu.test(line.trim()),
       );
-    const coherentReceiptRegion =
-      !multiRecordView &&
-      primaryOrderIds.length === 1 &&
-      ((orderLines.length > 0 && hasTotalLine) ||
-        (hasTotalLine && (hasTransactionCue || hasReceiptTotals)) ||
-        (orderLines.length > 0 && hasTransactionCue));
 
     return {
-      headings: headings.slice(0, 12),
       primaryOrderIds,
       multiRecordView,
       ...(!isInboxTitle && gridRows >= 5 ? { orderGrid: true } : {}),
-      coherentReceiptRegion,
+      hasTotalLine,
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
     };
   };

@@ -14,6 +14,7 @@ import {
   popupFor,
   quiet,
   SECOND_ORDER,
+  THIRD_ORDER,
   visit,
   type Harness,
 } from "./harness.ts";
@@ -757,6 +758,67 @@ test("split-line order heading + #id captures passively, and non-semantic suppor
     ]);
     // Explicit `/each` unit price with quantity > 1 must report `unitPrice`, not `amount`.
     expect(lines[0]?.amount).toBeUndefined();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("passive capture never auto-uploads off-main order ids, invoice-split receipts, or PENDING JSON-LD without printed totals/items", async () => {
+  test.setTimeout(60_000);
+  const harness = await launch("consented");
+  try {
+    const cases = [
+      {
+        name: "order id only in aside paragraph",
+        url: orderUrl(SECOND_ORDER),
+        html: `<!doctype html><html><head><title>Order Summary - Shop Example</title></head><body>
+          <main>
+            <h1>Order confirmed</h1>
+            <p>Placed on January 15, 2026</p>
+            <p>Order Total: $40.10</p>
+          </main>
+          <aside><p>Order #${SECOND_ORDER}</p></aside>
+        </body></html>`,
+      },
+      {
+        name: "primary order plus separate invoice id in main",
+        url: orderUrl(FIRST_ORDER),
+        html: (await orderPage(FIRST_ORDER)).replace(
+          `<h1>Order #${FIRST_ORDER}</h1>`,
+          `<h1>Order #${FIRST_ORDER}</h1><p>Invoice #SYN-99402</p>`,
+        ),
+      },
+      {
+        name: "JSON-LD orderNumber PENDING and price without printed total or items",
+        url: orderUrl(THIRD_ORDER),
+        html: `<!doctype html><html><head>
+          <title>Order #${THIRD_ORDER} - Shop Example</title>
+          <script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"PENDING","price":"40.10","priceCurrency":"USD"}</script>
+        </head><body>
+          <main>
+            <h1>Order #${THIRD_ORDER}</h1>
+            <p>Order confirmed</p>
+          </main>
+        </body></html>`,
+      },
+    ];
+    const options = await connect(harness);
+    for (const scenario of cases) {
+      await harness.serve(scenario.url, scenario.html);
+      const tab = await visit(harness, scenario.url);
+      await expect
+        .poll(async () => {
+          const detected = await message<{
+            passiveDecision?: { action: string };
+          } | null>(options, scenario.url, { type: "detect" });
+          return detected?.passiveDecision?.action ?? "";
+        })
+        .toMatch(/^(?:suggest|ignore)$/u);
+      await quiet(2_500);
+      expect(passiveClips(harness), scenario.name).toHaveLength(0);
+      expect(harness.mock.clips, scenario.name).toHaveLength(0);
+      await tab.close();
+    }
   } finally {
     await harness.cleanup();
   }

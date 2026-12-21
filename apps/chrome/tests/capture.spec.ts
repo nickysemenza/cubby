@@ -221,6 +221,33 @@ test("any non-denied store's order page is sent once with its order number, loca
   }
 });
 
+test("only visible search suggestions count as records on a receipt", async () => {
+  const harness = await launch("consented");
+  try {
+    await connect(harness);
+    const receipt = await orderPage(FIRST_ORDER);
+    const suggestions = '<div role="option">Suggestion</div>'.repeat(6);
+    for (const hidden of [false, true]) {
+      const url = `${ACCOUNT}/orders/${hidden ? "8172986007799" : "8172986007798"}`;
+      await harness.serve(
+        url,
+        receipt.replace(
+          "<body>",
+          `<body><form role="search"><div role="listbox" ${hidden ? "hidden" : ""}>${suggestions}</div></form>`,
+        ),
+      );
+      await visit(harness, url);
+      if (!hidden) {
+        await quiet();
+        expect(passiveClips(harness)).toHaveLength(0);
+      }
+    }
+    await expect.poll(() => passiveClips(harness).length).toBe(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a page naming two different orders is never captured passively", async () => {
   const harness = await launch("consented");
   try {
