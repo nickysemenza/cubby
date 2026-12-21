@@ -41,6 +41,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import * as fieldDecisions from "~/server/ai/fields/repo/field-decisions";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -58,6 +59,7 @@ import {
   product,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1744,5 +1746,750 @@ describe("vendor repository — mergeVendors", () => {
       website: "https://synthetic-carried.example",
       notes: "Synthetic carried note",
     });
+  });
+
+  it("refreshes repointed purchase, expense, exact repeat peer and surviving vendor predictions after commit only", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic merge grocery",
+    });
+    const otherCategory = await insertWithShortcode(
+      ctx.db,
+      "spendingCategory",
+      {
+        name: "Synthetic merge supplies",
+      },
+    );
+    const keeper = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic refresh keeper",
+      website: null,
+      notes: null,
+    });
+    const loser = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic refresh donor",
+      website: null,
+      notes: null,
+    });
+    const unrelated = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic unrelated merchant",
+      website: null,
+      notes: null,
+    });
+    const sharedProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic shared hand soap",
+    });
+
+    const keeperPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: keeper.entityId,
+      date: "2026-09-01",
+    });
+    const keeperPeerExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: keeperPurchase.id,
+      name: "Synthetic organic oat milk",
+      cost: 650n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    const keeperOtherExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: keeperPurchase.id,
+      name: "Synthetic paper towels",
+      cost: 1200n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    const loserPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: loser.entityId,
+      date: "2026-09-02",
+    });
+    const loserOverrideExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: loserPurchase.id,
+      name: "Synthetic organic oat milk",
+      cost: 650n,
+      date: "2026-09-02",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      spendingCategoryId: category.id,
+    });
+    const loserPlainExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: loserPurchase.id,
+      name: "Synthetic fresh pears",
+      cost: 425n,
+      date: "2026-09-02",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    const loserLinkedOverrideExpense = await insertWithShortcode(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: loserPurchase.id,
+        productId: sharedProduct.id,
+        name: "Synthetic shared hand soap",
+        cost: 800n,
+        date: "2026-09-02",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        spendingCategoryId: otherCategory.id,
+      },
+    );
+
+    const unrelatedPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: unrelated.entityId,
+      date: "2026-09-03",
+    });
+    const unrelatedSameNameExpense = await insertWithShortcode(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: unrelatedPurchase.id,
+        name: "Synthetic organic oat milk",
+        cost: 650n,
+        date: "2026-09-03",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+      },
+    );
+    const unrelatedLinkedExpense = await insertWithShortcode(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: unrelatedPurchase.id,
+        productId: sharedProduct.id,
+        name: "Synthetic shared hand soap",
+        cost: 800n,
+        date: "2026-09-03",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+      },
+    );
+
+    const messages: Array<{
+      version?: number;
+      kind: string;
+      entity?: string;
+      recordId?: string;
+      fields?: string[];
+    }> = [];
+    let beforeRollbackCount = -1;
+    const runMerge = (rollback: boolean) =>
+      withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (
+              batch: Iterable<{
+                body: {
+                  version?: number;
+                  kind: string;
+                  entity?: string;
+                  recordId?: string;
+                  fields?: string[];
+                };
+              }>,
+            ) => {
+              for (const { body } of batch)
+                if (body.kind === "field_fill") messages.push(body);
+            },
+          },
+        }),
+        () =>
+          rollback
+            ? withTransactionDatabase(ctx.db, async (tx) => {
+                await mergeVendors(
+                  tx,
+                  { keepId: keeper.output.id, mergeIds: [loser.output.id] },
+                  ctx.actor,
+                );
+                beforeRollbackCount = messages.length;
+                throw new Error("Rollback vendor merge");
+              })
+            : mergeVendors(
+                ctx.db,
+                { keepId: keeper.output.id, mergeIds: [loser.output.id] },
+                ctx.actor,
+              ),
+      );
+
+    // Rolled-back merge must drop all queued prediction refreshes.
+    await expect(runMerge(true)).rejects.toThrow("Rollback vendor merge");
+    expect(beforeRollbackCount).toBe(0);
+    expect(messages).toEqual([]);
+
+    const classificationDecisionsBefore = await getDb(ctx.db)
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          sql`${decision.field} IN ('spendingCategoryId', 'spendingProfile', 'defaultSpendingCategoryId')`,
+        ),
+      );
+
+    await runMerge(false);
+
+    const expected = [
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "purchase",
+        recordId: loserPurchase.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: loserOverrideExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: loserPlainExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: loserLinkedOverrideExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: keeperPeerExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "vendor",
+        recordId: keeper.entityId,
+        fields: ["spendingProfile", "defaultSpendingCategoryId"],
+      },
+    ];
+    expect(messages).toHaveLength(expected.length);
+    for (const item of expected) expect(messages).toContainEqual(item);
+
+    // Unrelated vendor, non-repointed keeper purchase/other line, and retired loser stay excluded.
+    const queuedIds = new Set(messages.map((m) => m.recordId));
+    expect(queuedIds.has(unrelated.entityId)).toBe(false);
+    expect(queuedIds.has(unrelatedPurchase.id)).toBe(false);
+    expect(queuedIds.has(unrelatedSameNameExpense.id)).toBe(false);
+    expect(queuedIds.has(unrelatedLinkedExpense.id)).toBe(false);
+    expect(queuedIds.has(keeperPurchase.id)).toBe(false);
+    expect(queuedIds.has(keeperOtherExpense.id)).toBe(false);
+    expect(queuedIds.has(loser.entityId)).toBe(false);
+
+    // Review-only refresh: no real assignments or classification authority decisions written.
+    const classificationDecisionsAfter = await getDb(ctx.db)
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          sql`${decision.field} IN ('spendingCategoryId', 'spendingProfile', 'defaultSpendingCategoryId')`,
+        ),
+      );
+    expect(classificationDecisionsAfter).toHaveLength(
+      classificationDecisionsBefore.length,
+    );
+    const [keeperRow] = await getDb(ctx.db)
+      .select({
+        spendingProfile: vendor.spendingProfile,
+        defaultSpendingCategoryId: vendor.defaultSpendingCategoryId,
+      })
+      .from(vendor)
+      .where(eq(vendor.id, keeper.entityId));
+    expect(keeperRow).toEqual({
+      spendingProfile: "unspecified",
+      defaultSpendingCategoryId: null,
+    });
+    const [repointedPurchaseRow] = await getDb(ctx.db)
+      .select({ spendingCategoryId: purchase.spendingCategoryId })
+      .from(purchase)
+      .where(eq(purchase.id, loserPurchase.id));
+    expect(repointedPurchaseRow?.spendingCategoryId).toBeNull();
+    const expenseCategories = await getDb(ctx.db)
+      .select({
+        id: expense.id,
+        spendingCategoryId: expense.spendingCategoryId,
+      })
+      .from(expense)
+      .where(
+        sql`${expense.id} IN (${keeperPeerExpense.id}, ${loserOverrideExpense.id}, ${loserPlainExpense.id})`,
+      );
+    expect(
+      new Map(expenseCategories.map((row) => [row.id, row.spendingCategoryId])),
+    ).toEqual(
+      new Map([
+        [keeperPeerExpense.id, null],
+        [loserOverrideExpense.id, category.id],
+        [loserPlainExpense.id, null],
+      ]),
+    );
+  });
+
+  it("avoids duplicate field_fill dispatch when merging carries basis fields or folds shared orders", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic dedupe category",
+    });
+
+    // Case 1: carried website (no notes) + repointed purchase -> single vendor field_fill.
+    const keeperSite = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic site keeper",
+      website: null,
+      notes: null,
+    });
+    const donorSite = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic site donor",
+      website: "https://synthetic-site-only.example",
+      notes: null,
+    });
+    const donorSitePurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: donorSite.entityId,
+      date: "2026-09-05",
+    });
+    const donorSiteExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: donorSitePurchase.id,
+      name: "Synthetic site soap",
+      cost: 500n,
+      date: "2026-09-05",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    // Case 2: same-order fold (Rule A: unitemized keeper shell + itemized donor)
+    // with unlinked override moved onto keeper survivor + exact repeat peer.
+    const keeperFold = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic fold keeper",
+      website: null,
+      notes: null,
+    });
+    const donorFold = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic fold donor",
+      website: null,
+      notes: null,
+    });
+    const keeperFoldSurvivor = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: keeperFold.entityId,
+      orderId: "SYN-FOLD-PEER-1",
+      statedTotal: 1800n,
+      date: "2026-09-06",
+    });
+    const donorFoldAbsorbed = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: donorFold.entityId,
+      orderId: "SYN-FOLD-PEER-1",
+      statedTotal: 1800n,
+      date: "2026-09-06",
+    });
+    const donorFoldOverride = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: donorFoldAbsorbed.id,
+      name: "Synthetic espresso beans",
+      cost: 1800n,
+      date: "2026-09-06",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      spendingCategoryId: category.id,
+    });
+    const keeperFoldPeerPurchase = await insertWithShortcode(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: keeperFold.entityId,
+        date: "2026-09-07",
+      },
+    );
+    const keeperFoldPeerExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: keeperFoldPeerPurchase.id,
+      name: "Synthetic espresso beans",
+      cost: 1800n,
+      date: "2026-09-07",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    const captureMerge = async (
+      input: Parameters<typeof mergeVendors>[1],
+    ): Promise<
+      Array<{
+        version?: number;
+        kind: string;
+        entity?: string;
+        recordId?: string;
+        fields?: string[];
+      }>
+    > => {
+      const captured: Array<{
+        version?: number;
+        kind: string;
+        entity?: string;
+        recordId?: string;
+        fields?: string[];
+      }> = [];
+      await withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (
+              batch: Iterable<{
+                body: {
+                  version?: number;
+                  kind: string;
+                  entity?: string;
+                  recordId?: string;
+                  fields?: string[];
+                };
+              }>,
+            ) => {
+              for (const { body } of batch)
+                if (body.kind === "field_fill") captured.push(body);
+            },
+          },
+        }),
+        () => mergeVendors(ctx.db, input, ctx.actor),
+      );
+      return captured;
+    };
+
+    const siteMessages = await captureMerge({
+      keepId: keeperSite.output.id,
+      mergeIds: [donorSite.output.id],
+    });
+    expect(
+      siteMessages.filter(
+        (m) => m.entity === "vendor" && m.recordId === keeperSite.entityId,
+      ),
+    ).toEqual([
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "vendor",
+        recordId: keeperSite.entityId,
+      },
+    ]);
+    expect(siteMessages).toHaveLength(3);
+    expect(siteMessages).toContainEqual({
+      version: 4,
+      kind: "field_fill",
+      entity: "purchase",
+      recordId: donorSitePurchase.id,
+      fields: ["spendingCategoryId"],
+    });
+    expect(siteMessages).toContainEqual({
+      version: 4,
+      kind: "field_fill",
+      entity: "expense",
+      recordId: donorSiteExpense.id,
+      fields: ["spendingCategoryId"],
+    });
+
+    const foldMessages = await captureMerge({
+      keepId: keeperFold.output.id,
+      mergeIds: [donorFold.output.id],
+      orderChoices: [
+        {
+          survivor: keeperFoldSurvivor.shortcode,
+          absorbed: donorFoldAbsorbed.shortcode,
+          choice: "same",
+        },
+      ],
+    });
+    const expectedFold = [
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "purchase",
+        recordId: keeperFoldSurvivor.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: donorFoldOverride.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: keeperFoldPeerExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "vendor",
+        recordId: keeperFold.entityId,
+        fields: ["spendingProfile", "defaultSpendingCategoryId"],
+      },
+    ];
+    expect(foldMessages).toHaveLength(expectedFold.length);
+    for (const item of expectedFold) expect(foldMessages).toContainEqual(item);
+    expect(foldMessages.map((m) => m.recordId)).not.toContain(
+      donorFoldAbsorbed.id,
+    );
+    expect(foldMessages.map((m) => m.recordId)).not.toContain(
+      donorFold.entityId,
+    );
+    expect(foldMessages.map((m) => m.recordId)).not.toContain(
+      keeperFoldPeerPurchase.id,
+    );
+  });
+
+  it("refreshes repointed brand products and keeper products with prior category answers when brand precedents change", async () => {
+    const productCat = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic outerwear",
+    });
+    const keeper = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Alpine Keep",
+      website: null,
+      notes: null,
+    });
+    const loserWithPrecedent = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Alpine Precedent Donor",
+      website: null,
+      notes: null,
+    });
+    const loserNoPrecedent = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Alpine Plain Donor",
+      website: null,
+      notes: null,
+    });
+    const unrelatedBrand = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Unrelated Brand",
+      website: null,
+      notes: null,
+    });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Gear Seller",
+      website: null,
+      notes: null,
+    });
+
+    const keeperWithPrior = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic alpine vest",
+      brandId: keeper.entityId,
+    });
+    const keeperWithoutPrior = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic alpine cap",
+      brandId: keeper.entityId,
+    });
+    const unrelatedWithPrior = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic unrelated vest",
+      brandId: unrelatedBrand.entityId,
+    });
+    for (const target of [keeperWithPrior, unrelatedWithPrior])
+      await runFieldFillJob(
+        ctx.db,
+        { entity: "product", recordId: target.id, fields: ["categoryId"] },
+        { produce: async () => ({ proposal: null, outcome: "none" }) },
+      );
+
+    // Keeper product's own purchase/expense should NOT refresh when only precedents change.
+    const keeperProductPurchase = await insertWithShortcode(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: seller.entityId,
+        date: "2026-09-09",
+      },
+    );
+    const keeperProductExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: keeperProductPurchase.id,
+      productId: keeperWithPrior.id,
+      name: "Synthetic alpine vest line",
+      cost: 7500n,
+      date: "2026-09-09",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    // Loser product WITH NO person-held category precedent.
+    const plainMovedProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic alpine gloves",
+      brandId: loserNoPrecedent.entityId,
+    });
+
+    // Loser product WITH a person-held category precedent + linked purchase/expense.
+    const precedentMovedProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic alpine jacket",
+      brandId: loserWithPrecedent.entityId,
+    });
+    await updateProduct(
+      ctx.db,
+      precedentMovedProduct.id,
+      { categoryId: productCat.id },
+      ctx.actor,
+    );
+    const movedProductPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.entityId,
+      date: "2026-09-10",
+    });
+    const movedProductExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: movedProductPurchase.id,
+      productId: precedentMovedProduct.id,
+      name: "Synthetic alpine jacket line",
+      cost: 15000n,
+      date: "2026-09-10",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+
+    let brandBeforeRollbackCount = -1;
+    const captureMerge = async (mergeId: VendorShortcode, rollback = false) => {
+      const captured: Array<{
+        version?: number;
+        kind: string;
+        entity?: string;
+        recordId?: string;
+        fields?: string[];
+      }> = [];
+      await withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (
+              batch: Iterable<{
+                body: {
+                  version?: number;
+                  kind: string;
+                  entity?: string;
+                  recordId?: string;
+                  fields?: string[];
+                };
+              }>,
+            ) => {
+              for (const { body } of batch)
+                if (body.kind === "field_fill") captured.push(body);
+            },
+          },
+        }),
+        () =>
+          rollback
+            ? withTransactionDatabase(ctx.db, async (tx) => {
+                await mergeVendors(
+                  tx,
+                  { keepId: keeper.output.id, mergeIds: [mergeId] },
+                  ctx.actor,
+                );
+                brandBeforeRollbackCount = captured.length;
+                throw new Error("Rollback brand merge");
+              })
+            : mergeVendors(
+                ctx.db,
+                { keepId: keeper.output.id, mergeIds: [mergeId] },
+                ctx.actor,
+              ),
+      );
+      return captured;
+    };
+
+    // Merging a donor whose moved product has NO category precedent refreshes only the moved product.
+    const plainMessages = await captureMerge(loserNoPrecedent.output.id);
+    expect(plainMessages).toEqual([
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "product",
+        recordId: plainMovedProduct.id,
+        fields: ["categoryId"],
+      },
+    ]);
+
+    // Rollback drops queued refreshes for precedent-bearing moved products too.
+    await expect(
+      captureMerge(loserWithPrecedent.output.id, true),
+    ).rejects.toThrow("Rollback brand merge");
+    expect(brandBeforeRollbackCount).toBe(0);
+
+    const decisionsBefore = await getDb(ctx.db)
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          eq(decision.slot, "categoryId"),
+        ),
+      );
+
+    // Merging a donor with a person-held category precedent refreshes:
+    // - the moved product and its linked purchase/expense (brandName changed)
+    // - keeper products that already had a prior category answer (brand precedents changed)
+    // while excluding keeper products without prior answers, keeper products' expenses,
+    // unrelated brands, and the seller's vendor profile.
+    const precedentMessages = await captureMerge(loserWithPrecedent.output.id);
+    const expected = [
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "product",
+        recordId: precedentMovedProduct.id,
+        fields: ["categoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "product",
+        recordId: keeperWithPrior.id,
+        fields: ["categoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "expense",
+        recordId: movedProductExpense.id,
+        fields: ["spendingCategoryId"],
+      },
+      {
+        version: 4,
+        kind: "field_fill",
+        entity: "purchase",
+        recordId: movedProductPurchase.id,
+        fields: ["spendingCategoryId"],
+      },
+    ];
+    expect(precedentMessages).toHaveLength(expected.length);
+    for (const item of expected) expect(precedentMessages).toContainEqual(item);
+
+    const queuedIds = new Set(precedentMessages.map((m) => m.recordId));
+    expect(queuedIds.has(keeperWithoutPrior.id)).toBe(false);
+    expect(queuedIds.has(unrelatedWithPrior.id)).toBe(false);
+    expect(queuedIds.has(keeperProductPurchase.id)).toBe(false);
+    expect(queuedIds.has(keeperProductExpense.id)).toBe(false);
+    expect(queuedIds.has(seller.entityId)).toBe(false);
+    expect(queuedIds.has(keeper.entityId)).toBe(false);
+
+    // Review-only: keeper product's categoryId and categoryId assignment decisions stay untouched.
+    const [keeperProductRow] = await getDb(ctx.db)
+      .select({ categoryId: product.categoryId })
+      .from(product)
+      .where(eq(product.id, keeperWithPrior.id));
+    expect(keeperProductRow?.categoryId).toBeNull();
+    const decisionsAfter = await getDb(ctx.db)
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          eq(decision.slot, "categoryId"),
+        ),
+      );
+    expect(decisionsAfter).toHaveLength(decisionsBefore.length);
   });
 });
