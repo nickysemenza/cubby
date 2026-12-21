@@ -1,0 +1,18 @@
+import { cn } from "cn";
+export const Layout = ({ dynamic }: { dynamic: string }) => (
+  <div className={cn("sm:grid-cols-2", "has-[>svg]:md:grid-cols-[auto_1fr]")}>
+    <div className="lg:grid-cols-3 xl:grid-cols-4 @md:grid-cols-2" />
+    <div className="flex flex-wrap">
+      <div className="flex-1" />
+      <div className="flex-1 basis-32" />
+      <div className={`flex-1`} />
+      <div className="flex-auto" />
+      <div><div className="flex-1" /></div>
+      <div className={dynamic} />
+    </div>
+    <div className="flex-nowrap"><div className="flex-1" /></div>
+    <div className="grid @sm:grid-cols-2 @lg:grid-cols-3 grid-cols-[repeat(auto-fit,minmax(0,1fr))]" />
+    <div title="md:grid-cols-2" className="[--layout:sm:grid-cols-2]" />
+    <div className="group-hover:xl:grid-cols-4!" />
+  </div>
+);

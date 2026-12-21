@@ -23,6 +23,7 @@ import {
   requireSoftDeleteFilterRule,
 } from "./rules/liveness.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
+import { noFlexWrapZeroBasisRule } from "./rules/no-flex-wrap-zero-basis.ts";
 import { noInlineDisplayFormatRule } from "./rules/no-inline-display-format.ts";
 import { noRawEnumLiteralInSqlRule } from "./rules/no-raw-enum-literal-in-sql.ts";
 import { noSwallowedCatchRule } from "./rules/no-swallowed-catch.ts";
@@ -48,6 +49,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
     "no-dual-y-axis": noDualYAxisRule,
     "no-flat-rqb-query": noFlatRqbQueryRule,
+    "no-flex-wrap-zero-basis": noFlexWrapZeroBasisRule,
     "no-inline-display-format": noInlineDisplayFormatRule,
     "no-native-number-date-input": noNativeNumberDateInputRule,
     "no-pie-chart": noPieChartRule,
