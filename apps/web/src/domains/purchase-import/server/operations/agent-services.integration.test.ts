@@ -914,7 +914,7 @@ describe("non-agent host service authority", () => {
     expect(await start(second.shortcode)).not.toBe(id);
   });
 
-  it("uses only a current member order line to recover a listing for a private repair", async () => {
+  async function assertCurrentOrderLineListingRecovery(suffix: string) {
     const { owned, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const db = getDb(ctx.db);
@@ -946,7 +946,8 @@ describe("non-agent host service authority", () => {
       purchaseId: order.id,
     });
     const code = "00012345600012";
-    const url = "https://shop.example.com/items/" + code;
+    const slug = suffix ? "porcelain-cup-in-blue-12-ounces" : "items";
+    const url = `https://shop.example.com/${slug}/${code}${suffix}`;
     const source = "vendor-" + vendor.id;
     await db
       .insert(externalSource)
@@ -1254,6 +1255,12 @@ describe("non-agent host service authority", () => {
         .from(expense)
         .where(eq(expense.id, unlinked.id)),
     ).toEqual([{ id: null }]);
+    for (const wrong of [
+      url.replace(slug, "another"),
+      suffix ? url.slice(0, -suffix.length) : `${url}.html`,
+    ]) {
+      expect(await read("read", wrong)).toMatchObject({ status: "refused" });
+    }
     const firstVisit = await read();
     expect(firstVisit).toMatchObject({ status: "queued" });
     const connect = async () => {
@@ -1552,7 +1559,12 @@ describe("non-agent host service authority", () => {
       .where(eq(run.id, owned.id));
     expect((await page()).isError).toBe(true);
     expect((await start()).isError).toBe(true);
-  }, 60000);
+  }
+  it.each(["", ".html"])(
+    "uses only a current member order line to recover a listing for a private repair (%s)",
+    assertCurrentOrderLineListingRecovery,
+    60000,
+  );
   it("checks an older product URL directly without granting another member's link", async () => {
     const { owned, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

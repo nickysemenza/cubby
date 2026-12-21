@@ -22,6 +22,14 @@ import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
 
+function listingCode(url: URL) {
+  return (
+    /^\/[a-z0-9_-]+\/([a-z0-9_-]{4,48})(?:\.html)?$/iu.exec(
+      url.pathname,
+    )?.[1] ?? null
+  );
+}
+
 /** A seller-scoped search hint. Navigation still requires the bound order line below. */
 export function sellerListingCode(website: string | null, url: string | null) {
   if (!website || !url || verifiedPageUrl(url) !== url) return null;
@@ -34,10 +42,7 @@ export function sellerListingCode(website: string | null, url: string | null) {
     normalizeBrowserDomain(parsed.hostname) !== host
   )
     return null;
-  const path = /^\/[a-z-]{1,24}\/([A-Za-z0-9_-]{4,48})$/iu.exec(
-    parsed.pathname,
-  );
-  return path?.[1] ?? null;
+  return listingCode(parsed);
 }
 
 // The saved line, its current Expense and the live catalog identifier must agree.
@@ -138,10 +143,7 @@ export async function orderListings(
         sql`binding->>'lineIndex' ~ '^[0-9]+$'`,
         sql`${url} is not null`,
         requestedUrl
-          ? eq(
-              identifier.externalId,
-              new URL(requestedUrl).pathname.split("/").at(-1) ?? "",
-            )
+          ? eq(identifier.externalId, listingCode(new URL(requestedUrl)) ?? "")
           : undefined,
       ),
     );
