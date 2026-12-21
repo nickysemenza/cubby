@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { Icon } from "~/ui/icon";
 import { ResetIcon } from "~/ui/icons/reset.gen";
 
@@ -152,6 +153,7 @@ export function FilterPills({
       {(spec.options ?? []).map((option) => {
         const shown = state.visible.has(option.value);
         const Glyph = icons?.[option.value];
+        const optionGlyph = optionGlyphName(option.glyph);
         return (
           <button
             key={option.value}
@@ -203,6 +205,12 @@ export function FilterPills({
               renderPrefix(option.value)
             ) : Glyph ? (
               <Glyph className="size-3 shrink-0" aria-hidden />
+            ) : optionGlyph ? (
+              <OptionGlyph
+                name={optionGlyph}
+                color={shown ? option.color : undefined}
+                className="size-3 shrink-0"
+              />
             ) : null}
             <span className={cn(prefixOnly && "sr-only")}>{option.label}</span>
             {renderSuffix?.(option.value)}

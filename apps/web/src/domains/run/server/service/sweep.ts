@@ -13,8 +13,10 @@ import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import { resolveDeviceIdForInstall } from "~/domains/device/server/repo/device-participation";
-import { settleFieldAnswerEffects } from "~/server/ai/fields/repo/answer-effects";
-import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
+import {
+  canFillInBackground,
+  fieldsPlanOf,
+} from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import {
   resolveEntityIdentity,
@@ -159,13 +161,6 @@ const fieldRosterCursorSchema = z.union([
   }),
 ]);
 
-const fieldEvaluateCursorSchema = z
-  .object({
-    field: z.string(),
-    recordId: z.string(),
-  })
-  .nullable();
-
 const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   count: async ({ db, run }) => ({
     total: await familyInputCount.field(db, scopeOf(run, "field")),
@@ -218,40 +213,15 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
-    // The roster queued each record's `fields` job; their Answers are already stored.
+    // Queue delivery is asynchronous. Cached answers and funding delays
+    // make the difference between dispatches and inserts an invalid backlog.
     const completed = await runFieldAnswerCount(db, run.id);
-    const failed = 0;
-    const skipped = 0;
-    const pending = 0;
-    let effects:
-      | Awaited<
-          ReturnType<
-            typeof import("~/server/ai/fields/repo/answer-effects").settleFieldAnswerEffects
-          >
-        >
-      | undefined;
-    if (pending === 0) {
-      const cursor = fieldEvaluateCursorSchema.parse(step.cursor ?? null);
-      effects = await settleFieldAnswerEffects(
-        db,
-        run.id,
-        buildActorContext(run.actorUserId, run.channel, { runId: run.id }),
-        { cursor },
-      );
-    }
-    const settlingMore = Boolean(effects?.more);
     return {
       kind: "progress",
       absolute: true,
-      delta: {
-        done: completed - step.done,
-        failed: failed - step.failed,
-        skipped: skipped - step.skipped,
-      },
-      tallies: { answers: completed, pending },
-      cursor: settlingMore ? effects?.cursor : null,
-      ...(settlingMore ? { action: "Applying field answer effects" } : {}),
-      done: !settlingMore,
+      delta: { done: completed - step.done },
+      tallies: { answers: completed },
+      done: true,
     };
   },
 };
@@ -323,7 +293,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
         }
         if (
           ("kind" in item && item.kind !== "fields") ||
-          !fieldsPlanOf(target.entity)
+          !fieldsPlanOf(target.entity)?.fields.some(canFillInBackground)
         ) {
           skipped++;
           continue;
@@ -336,13 +306,14 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
         const applied = seen.size - checkpoint.seen.length;
         if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
           break page;
-        await enqueueBackgroundJob({
+        const queued = await enqueueBackgroundJob({
           version: BACKGROUND_JOB_MESSAGE_VERSION,
           kind: "field_fill",
           entity: target.entity,
           recordId: target.id,
           runId: run.id,
         });
+        if (!queued) throw new Error("The field sweep queue is unavailable");
         seen.add(id);
       } catch (error) {
         if (index === checkpoint.index && seen.size === checkpoint.seen.length)

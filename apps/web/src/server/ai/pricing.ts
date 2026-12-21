@@ -47,3 +47,8 @@ export async function snapshotAiUsagePrice(
 ) {
   return priceAiUsage(await pricing.current(), provider, model, usage);
 }
+
+/** Current live models.dev pricing snapshot paired with per-model rate provenance. */
+export async function currentAiModelPricingSnapshot() {
+  return pricing.current();
+}

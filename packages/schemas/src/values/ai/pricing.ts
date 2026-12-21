@@ -30,6 +30,7 @@ import {
 interface AiModelPrice {
   provider: AiProvider;
   cost: ModelCost | null;
+  fallback?: boolean;
   limit: Model["limit"] | null;
 }
 
@@ -56,6 +57,9 @@ export function projectAiModelPricing(providers: ProviderMap) {
     return {
       provider: AI_MODELS[id].provider,
       cost: catalogModel?.cost ?? WORKERS_AI_FALLBACK_COSTS[id] ?? null,
+      ...(!catalogModel?.cost && WORKERS_AI_FALLBACK_COSTS[id]
+        ? { fallback: true }
+        : {}),
       limit: catalogModel?.limit ?? null,
     };
   });

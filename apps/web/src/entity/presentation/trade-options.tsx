@@ -2,6 +2,7 @@ import { type Trade, TRADE_LABELS } from "@cubby/schemas/task-fields";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -38,17 +39,7 @@ export function TradeIcon({
 }
 
 export function tradeOptions(queryClient: QueryClient): PickerOption[] {
-  return tradeRoster(queryClient).map((option) => ({
-    value: option.value,
-    label: option.label,
-    icon: (
-      <OptionGlyph
-        name={optionGlyphName(option.glyph) ?? "shapes"}
-        weight="regular"
-        className="size-3.5"
-      />
-    ),
-  }));
+  return fieldEnumOptions(queryClient, "task", "trade");
 }
 
 export function useTradeOptions(): PickerOption[] {

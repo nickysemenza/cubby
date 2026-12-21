@@ -60,6 +60,7 @@ export function AttributeIcon({
     // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
     <Glyph
       aria-hidden="true"
+      data-attribute-icon={name}
       className={cn("size-3.5 shrink-0 text-muted-foreground", className)}
     />
   );

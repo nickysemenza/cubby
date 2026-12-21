@@ -7,8 +7,8 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 
-async function readExecutionRun(db: Database, runId: RunId) {
-  const [current] = await unwrapDb(db)
+async function readExecutionRun(db: Database, runId: RunId, lock = false) {
+  const query = unwrapDb(db)
     .select({
       status: run.status,
       endedAt: run.endedAt,
@@ -21,6 +21,7 @@ async function readExecutionRun(db: Database, runId: RunId) {
     .from(run)
     .where(and(eq(run.id, runId), notDeleted(run)))
     .limit(1);
+  const [current] = await (lock ? query.for("share") : query);
   return current;
 }
 
@@ -43,6 +44,24 @@ export async function assertRunExecutable(db: Database, runId: RunId) {
   return assertExecutableRun(await readExecutionRun(db, runId));
 }
 
+function cancelled(owner: Awaited<ReturnType<typeof readExecutionRun>>) {
+  return (
+    owner?.status === "cancelled" ||
+    owner?.failureCode === "user_cancelled" ||
+    owner?.failureCode === "dispatch_aborted"
+  );
+}
+
+/** A sweep can finish dispatching before its last queued answer arrives. */
+export async function fieldWorkStopped(
+  db: Database,
+  runId: RunId,
+  lock = false,
+) {
+  const owner = await readExecutionRun(db, runId, lock);
+  return !owner || !!owner.retiredAt || cancelled(owner);
+}
+
 /** Upload work keeps its requester fence after the Run stops. */
 export async function readImageWorkRequester(
   db: Database,
@@ -50,10 +69,7 @@ export async function readImageWorkRequester(
 ) {
   const owner = runId ? await readExecutionRun(db, runId) : undefined;
   return {
-    cancelled:
-      owner?.status === "cancelled" ||
-      owner?.failureCode === "user_cancelled" ||
-      owner?.failureCode === "dispatch_aborted",
+    cancelled: cancelled(owner),
     activeRunId: owner?.status === "running" && !owner.retiredAt ? runId : null,
     memberStarted: Boolean(owner && isMemberStartedRun(owner)),
   };

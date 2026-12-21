@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { loadFinanceSuggestionContext } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   insertFieldsFixture,
@@ -606,6 +607,55 @@ describe("field-origin provenance and guess isolation", () => {
     });
 
     expect(await profile.guess()).toBeNull();
+  });
+
+  it("refreshes an expense guess on matching corrections without learning its own override", async () => {
+    const first = await seedSpendingCategory("Synthetic groceries");
+    const second = await seedSpendingCategory("Synthetic dining");
+    const { merchant, line } = await seedExpenseFixture(
+      "Synthetic shop",
+      "Synthetic noodle bowl",
+      "2026-09-02",
+    );
+    const target = fieldTarget("expense", line.id, "spendingCategoryId");
+    const context = () =>
+      loadFinanceSuggestionContext(ctx.db, "expense", line.shortcode);
+    const sibling = async (category: typeof first.id) => {
+      const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: merchant.id,
+        date: "2026-09-01",
+      });
+      return insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: purchase.id,
+        name: "Synthetic NOODLE-bowl",
+        spendingCategoryId: category,
+        date: "2026-09-01",
+        cost: 1500n,
+        costType: "materials",
+        lineKind: "principal",
+      });
+    };
+    await target.runFill(pick(second));
+    const before = await context();
+    await sibling(first.id);
+    const after = await context();
+    expect(after.subject).toContain(first.name);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(await target.guess()).toBeNull();
+    await target.runFill(pick(first));
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { spendingCategoryId: second.id },
+      eq(expense.id, line.id),
+    );
+    expect((await context()).subject).toBe(after.subject);
+    expect(await target.guess()).toMatchObject({ value: first.shortcode });
+    await sibling(second.id);
+    const conflict = await context();
+    expect(conflict.subject).toContain(first.name);
+    expect(conflict.subject).toContain(second.name);
+    expect(await target.guess()).toBeNull();
   });
 
   it("preserves finance category predictions across overrides, veto release, explain, and invalidates on rename", async () => {

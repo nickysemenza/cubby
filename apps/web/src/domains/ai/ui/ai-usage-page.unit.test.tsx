@@ -1,4 +1,4 @@
-import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
+import type { AiUsageSummaryRow, AiModelPricingItem } from "@cubby/schemas/ai";
 import { fireEvent, render, screen } from "@testing-library/react";
 import {
   afterEach,
@@ -14,6 +14,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
+import { modelCosts } from "./ai-models-page";
 import { AiUsageChart } from "./ai-usage-chart";
 import { aiUsageSummaryRowId, UsageEntityLink } from "./ai-usage-page";
 
@@ -99,49 +100,93 @@ it("keeps distinct SQL job groups separate in the table row model", () => {
   expect(new Set(ids).size).toBe(2);
 });
 
+function usageFixture(): AiUsageSummaryRow {
+  const today = householdLocalDate();
+  return {
+    day: today,
+    feature: "receipt-parse",
+    provider: "openai",
+    model: "gpt-5",
+    transport: "gateway",
+    operation: "receipt.parse",
+    jobKind: null,
+    jobId: null,
+    cacheStatus: null,
+    applicationCacheStatus: null,
+    count: 4,
+    inputTokens: 12_000,
+    outputTokens: 1_500,
+    cacheReadTokens: 8_000,
+    cacheWriteTokens: 0,
+    durationMs: 2_400,
+    chargedCost: 0.42,
+    standardCost: 0.75,
+    chargedUnpricedCount: 0,
+    standardUnpricedCount: 0,
+    failedWithoutUsageCount: 0,
+    standardCostSplit: {
+      input: 0.45,
+      cacheWrite: 0,
+      cacheRead: 0.1,
+      output: 0.2,
+      unsplitCost: 0,
+      unsplitCount: 0,
+    },
+    savings: 0.33,
+    savingsByReason: {
+      plan: 0.2,
+      subscriberCredit: 0,
+      cache: 0.13,
+      discount: 0,
+    },
+    comparedCalls: 4,
+  };
+}
+
+it("compares like operations using priced calls and distinguishes credits from missing prices", () => {
+  const row = usageFixture();
+  const rate: AiModelPricingItem = {
+    model: row.model,
+    provider: row.provider,
+    role: "chat",
+    inputPerMillion: 1,
+    cacheReadPerMillion: null,
+    cacheWritePerMillion: null,
+    tiers: [],
+    pricingSource: "pi_sdk",
+    chatTiers: [],
+    vision: null,
+    neuronsPerMillionInputTokens: null,
+    outputPerMillion: 2,
+  };
+  const costs = modelCosts(
+    [rate, { ...rate, provider: "other" }],
+    [
+      { ...row, count: 5, failedWithoutUsageCount: 1, chargedCost: 0 },
+      { ...row, operation: "other" },
+    ],
+    row.operation,
+  );
+  expect(costs[0]).toMatchObject({ calls: 4, standard: 187.5, charged: 0 });
+  expect(costs[1]).toMatchObject({
+    calls: 0,
+    standard: null,
+    charged: null,
+    total: null,
+  });
+  expect(
+    modelCosts([rate], [row, { ...row, chargedUnpricedCount: 1 }])[0],
+  ).toMatchObject({
+    calls: 8,
+    standard: 187.5,
+    charged: null,
+    total: expect.stringContaining("unpriced"),
+  });
+});
+
 describe("AiUsageChart", () => {
   it("renders rounded gapped stacked bars, hero KPI readout, and inline legend in charged and standard modes", () => {
-    const today = householdLocalDate();
-    const row: AiUsageSummaryRow = {
-      day: today,
-      feature: "receipt-parse",
-      provider: "openai",
-      model: "gpt-5",
-      transport: "gateway",
-      operation: "receipt.parse",
-      jobKind: null,
-      jobId: null,
-      cacheStatus: null,
-      applicationCacheStatus: null,
-      count: 4,
-      inputTokens: 12_000,
-      outputTokens: 1_500,
-      cacheReadTokens: 8_000,
-      cacheWriteTokens: 0,
-      durationMs: 2_400,
-      chargedCost: 0.42,
-      standardCost: 0.75,
-      chargedUnpricedCount: 0,
-      standardUnpricedCount: 0,
-      failedWithoutUsageCount: 0,
-      standardCostSplit: {
-        input: 0.45,
-        cacheWrite: 0,
-        cacheRead: 0.1,
-        output: 0.2,
-        unsplitCost: 0,
-        unsplitCount: 0,
-      },
-      savings: 0.33,
-      savingsByReason: {
-        plan: 0.2,
-        subscriberCredit: 0,
-        cache: 0.13,
-        discount: 0,
-      },
-      comparedCalls: 4,
-    };
-
+    const row = usageFixture();
     const chartSpy = vi.spyOn(echart, "EChart");
     const onSelect = vi.fn();
     try {

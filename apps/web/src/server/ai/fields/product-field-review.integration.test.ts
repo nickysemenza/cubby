@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
@@ -15,6 +16,7 @@ import {
   image,
   product,
   productCategory,
+  run as runTable,
   vendor,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -217,6 +219,52 @@ describe("Product field review and correction", () => {
       },
     );
     expect(calls).toBe(1);
+  });
+
+  it.each([
+    "before delivery",
+    "during production",
+    "during funding refusal",
+    "after completion",
+  ])("respects the sweep owner %s", async (timing) => {
+    const { show } = await fixture();
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const stop = async (completed = false) => {
+      await getDb(ctx.db)
+        .update(runTable)
+        .set(
+          completed
+            ? { status: "completed" }
+            : { status: "cancelled", failureCode: "user_cancelled" },
+        )
+        .where(eq(runTable.id, runId));
+    };
+    if (timing === "before delivery") await stop();
+    if (timing === "after completion") await stop(true);
+    const enqueue = vi.fn(async () => true);
+    const produce = vi.fn(async () => {
+      if (timing === "during production" || timing === "during funding refusal")
+        await stop();
+      if (timing === "during funding refusal")
+        throw new GatewayProviderStopError("funding", 402, "Exhausted");
+      return { proposal: null, outcome: "none" };
+    });
+    const [outcome] = await runFieldFillJob(
+      ctx.db,
+      { entity: "product", recordId: show.id, fields: ["categoryId"], runId },
+      { enqueue, produce },
+    );
+    expect(produce).toHaveBeenCalledTimes(timing === "before delivery" ? 0 : 1);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await runFieldAnswerCount(ctx.db, runId)).toBe(
+      timing === "after completion" ? 1 : 0,
+    );
+    const completed = { inputHash: expect.any(String) };
+    expect(outcome).toMatchObject(
+      timing === "after completion"
+        ? completed
+        : { result: "skipped", inputHash: null },
+    );
   });
 
   it("returns transient failures to the queue without caching an empty answer", async () => {

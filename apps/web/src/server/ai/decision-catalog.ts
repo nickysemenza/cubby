@@ -5,8 +5,10 @@
  * real record.
  */
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
+import { entityFieldByKey } from "@cubby/schemas/entity-fields";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import { extractedPurchaseLine } from "@cubby/schemas/purchase-import";
+import type { EnumIcon, EnumRole } from "@cubby/schemas/values/enum-palette";
 
 import { externalIdKindSubject } from "~/server/ai/external-id-kind";
 import {
@@ -47,6 +49,78 @@ type Option = DecisionCatalogRow["options"][number];
 
 const plainOptions = (values: readonly string[]): Option[] =>
   values.map((value) => ({ value, label: value, description: null }));
+
+type FieldModelEntity = Parameters<typeof entityFieldByKey>[0];
+
+type DeclaredOptionMeta = Readonly<{
+  value: string;
+  label: string;
+  description?: string;
+  glyph?: EnumIcon;
+  color?: string;
+  role?: EnumRole;
+}>;
+
+function fieldOptionLookup(
+  entity: FieldModelEntity,
+  field: string,
+): ReadonlyMap<string, DeclaredOptionMeta> {
+  const options: readonly DeclaredOptionMeta[] =
+    entityFieldByKey(entity, field)?.control?.options ?? [];
+  return new Map(options.map((option) => [option.value, option]));
+}
+
+function canonicalFieldOptions(
+  entity: FieldModelEntity,
+  field: string,
+  values: readonly string[],
+): Option[] {
+  const declared = fieldOptionLookup(entity, field);
+  return values.map((value) => {
+    const option = declared.get(value);
+    return {
+      value,
+      label: option?.label ?? value,
+      description: option?.description ?? null,
+      ...(option?.glyph ? { glyph: option.glyph } : {}),
+      ...(option?.color ? { color: option.color } : {}),
+      ...(option?.role ? { role: option.role } : {}),
+    };
+  });
+}
+
+/**
+ * Attaches compiled field and option icon metadata to each field decision row
+ * for the Decisions catalog. Kept here rather than in `fieldDecisionRows()` so
+ * visual icon edits never alter `refresh-manifest.ts` policy fingerprints.
+ */
+function withCatalogIcons(row: CatalogRow): CatalogRow {
+  const entity = row.entity;
+  if (!entity) return row;
+  const basis = row.basis.map((item) => {
+    const icon = entityFieldByKey(entity, item.key)?.icon;
+    return icon ? { ...item, icon } : item;
+  });
+  if (row.choiceKind !== "enum" || !row.field || row.options.length === 0) {
+    return { ...row, basis };
+  }
+  const declared = fieldOptionLookup(entity, row.field);
+  return {
+    ...row,
+    basis,
+    options: row.options.map((option) => {
+      const meta = declared.get(option.value);
+      return meta
+        ? {
+            ...option,
+            ...(meta.glyph ? { glyph: meta.glyph } : {}),
+            ...(meta.color ? { color: meta.color } : {}),
+            ...(meta.role ? { role: meta.role } : {}),
+          }
+        : option;
+    }),
+  };
+}
 
 function featureRow(
   key: string,
@@ -97,7 +171,12 @@ function featureRows(): CatalogRow[] {
         "One purchase-import line decision",
         spec,
         spec.prompt(syntheticLine),
-        { options: plainOptions(spec.choices) },
+        {
+          options:
+            stage === "role"
+              ? canonicalFieldOptions("expense", "lineKind", spec.choices)
+              : plainOptions(spec.choices),
+        },
       ),
   );
   return [
@@ -269,5 +348,5 @@ function featureRows(): CatalogRow[] {
 
 /** The catalog: pure, so its coverage is unit-tested. */
 export function decisionCatalogRows(): CatalogRow[] {
-  return [...fieldDecisionRows(), ...featureRows()];
+  return [...fieldDecisionRows().map(withCatalogIcons), ...featureRows()];
 }

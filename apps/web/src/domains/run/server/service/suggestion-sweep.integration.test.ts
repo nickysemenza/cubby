@@ -12,6 +12,23 @@ import { kernelCtx } from "./suggestion-sweep.fixtures";
 describe("Field sweep dispatch", () => {
   const ctx = withTestDb();
 
+  it("skips a selection without any fillable field", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const page = await rosterSuggestionTargetsPage(
+      ctx.db,
+      runId,
+      { entity: "product", fields: ["shortcode"], filters: {} },
+      kernelCtx(ctx),
+      0,
+    );
+    expect(page).toEqual({
+      queued: 0,
+      rowsSeen: 0,
+      totalCount: 0,
+      hasMore: false,
+    });
+  });
+
   it("counts only distinct questions accepted by the queue", async () => {
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic flask",
@@ -23,7 +40,7 @@ describe("Field sweep dispatch", () => {
         runId,
         {
           entity: "product",
-          fields: ["categoryId", "categoryId"],
+          fields: ["categoryId", "categoryId", "shortcode"],
           filters: { ids: [product.shortcode] },
         },
         kernelCtx(ctx),

@@ -12,12 +12,14 @@ import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 import { TRADE_LABELS } from "@cubby/schemas/project";
 import { type Trade, tradeSchema } from "@cubby/schemas/task-fields";
-import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { ReviewedBeneficiariesField } from "~/entity/editing/ledger-attributions-field";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { useEntityMetadata } from "~/entity/metadata";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { Picker } from "~/entity/picker/picker";
 import { WithVendorShortcodeSearch } from "~/entity/picker/with-vendor-search";
@@ -34,14 +36,10 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-const CREDIT_PURPOSE_OPTIONS: readonly PickerOption[] = [
+const CREDIT_PURPOSE_LABELS = [
   { value: "vendor", label: "Vendor refund or proceeds" },
   { value: "reimbursement", label: "Friend reimbursement" },
-];
-
-const COST_TYPE_OPTIONS: readonly PickerOption[] = costTypeValues.map(
-  (value) => ({ value, label: COST_TYPE_LABELS[value] }),
-);
+] as const;
 
 function expectsBookingReview(transaction: FinancialTransactionOut) {
   const effectiveTransactionCoverage = fieldValueOf(
@@ -161,7 +159,25 @@ export function FinancialBookingReview({
 }: {
   transaction: FinancialTransactionOut;
 }) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("expense");
   const tradeOptions = useTradeOptions();
+  const costTypeOptions = useMemo(
+    () => fieldEnumOptions(queryClient, "expense", "costType"),
+    [queryClient],
+  );
+  const creditPurposeOptions = useMemo<PickerOption[]>(() => {
+    const byValue = new Map(
+      fieldEnumOptions(queryClient, "expense", "economicRole").map((option) => [
+        option.value,
+        option,
+      ]),
+    );
+    return CREDIT_PURPOSE_LABELS.map(({ value, label }) => {
+      const canonical = byValue.get(value);
+      return canonical ? { ...canonical, label } : { value, label };
+    });
+  }, [queryClient]);
   const [category, setCategory] = useState<ComboboxItem<
     ShortcodeFor<"spendingCategory">
   > | null>(null);
@@ -276,7 +292,7 @@ export function FinancialBookingReview({
         <Picker
           mode="choose"
           label="Cost type"
-          options={COST_TYPE_OPTIONS}
+          options={costTypeOptions}
           value={costType}
           onValueChange={(next) => {
             const match = costTypeValues.find((value) => value === next);
@@ -298,7 +314,7 @@ export function FinancialBookingReview({
         <Picker
           mode="choose"
           label="Credit purpose"
-          options={CREDIT_PURPOSE_OPTIONS}
+          options={creditPurposeOptions}
           value={role}
           onValueChange={(next) => {
             setRole(next === "reimbursement" ? "reimbursement" : "vendor");

@@ -128,6 +128,7 @@ describe("Expense category resolution", () => {
       category: typeof f.gifts.id | null,
       productId: typeof f.product.id | null = null,
       cost = 100n,
+      offsetsExpenseId: typeof f.expense.id | null = null,
     ) =>
       insertWithShortcode(ctx.db, "expense", {
         name,
@@ -136,6 +137,7 @@ describe("Expense category resolution", () => {
         purchaseId: f.purchase.id,
         date: "2026-09-01",
         cost,
+        offsetsExpenseId,
         costType: "materials",
         lineKind: "principal",
       });
@@ -145,6 +147,20 @@ describe("Expense category resolution", () => {
     const same = await line(" STEEL   BOLT 1.5 mm ", null);
     const different = await line("Steel bolt 15 mm", null);
     const refund = await line("Steel bolt 1.5 mm", f.gifts.id, null, -100n);
+    const productRefund = await line(
+      "Returned item",
+      f.electronics.id,
+      f.product.id,
+      -100n,
+    );
+    const offset = await line(
+      "Reversal",
+      f.electronics.id,
+      f.product.id,
+      100n,
+      productRefund.id,
+    );
+    const productSample = await line("Free sample", null, f.product.id, 0n);
     const noCharge = await line("Steel bolt 1.5 mm", null, null, 0n);
     await line("POS PURCHASE", f.electronics.id);
     const generic = await line("pos purchase", null);
@@ -183,7 +199,17 @@ describe("Expense category resolution", () => {
       sourceCode: label.shortcode,
       spendingCategoryId: f.clothing.id,
     });
-    for (const row of [label, different, generic, vendorOnly, refund, noCharge])
+    for (const row of [
+      label,
+      different,
+      generic,
+      vendorOnly,
+      refund,
+      noCharge,
+      productRefund,
+      offset,
+      productSample,
+    ])
       expect(initial.has(row.id)).toBe(false);
     expect((await matches([first.id, second.id])).has(f.expense.id)).toBe(
       false,

@@ -206,6 +206,66 @@ const locationTypeGlyphs = {
   furniture: "furniture",
 } satisfies Record<(typeof locationTypeValues)[number], Glyph>;
 
+const expenseLineKindGlyphs = {
+  unclassified: "unknown",
+  principal: "purchases",
+  tax: "tax",
+  shipping: "logistics",
+  discount: "discount",
+  fee: "fee",
+  tip: "tip",
+  other_adjustment: "adjust",
+} satisfies Record<(typeof expenseLineKindValues)[number], Glyph>;
+
+const expenseLineBasisGlyphs = {
+  item_line: "list",
+  allocation: "split",
+} satisfies Record<(typeof expenseLineBasisValues)[number], Glyph>;
+
+const costTypeGlyphs = {
+  materials: "item",
+  tools: "tools",
+  services: "services",
+} satisfies Record<(typeof costTypeValues)[number], Glyph>;
+
+const mealTypeGlyphs = {
+  breakfast: "breakfast",
+  brunch: "brunch",
+  lunch: "lunch",
+  snack: "snack",
+  dinner: "dinner",
+  dessert: "dessert",
+} satisfies Record<(typeof mealTypeValues)[number], Glyph>;
+
+const mealKindGlyphs = {
+  cooked: "recipe",
+  leftovers: "history",
+  eating_out: "food",
+  takeout: "purchases",
+  other: "other",
+} satisfies Record<(typeof mealKindValues)[number], Glyph>;
+
+const projectKindGlyphs = {
+  furniture: "furniture",
+  workshop: "tools",
+  household: "household",
+  residence: "house",
+  renovation: "construction",
+  garden: "garden",
+  trip: "travel",
+} satisfies Record<(typeof projectKindValues)[number], Glyph>;
+
+const ledgerPartyKindGlyphs = {
+  member: "person",
+  guest: "account",
+  household: "people",
+} satisfies Record<(typeof ledgerPartyKindValues)[number], Glyph>;
+
+const productKindGlyphs = {
+  consumable: "shoppingList",
+  durable: "tools",
+} satisfies Record<(typeof productKindValues)[number], Glyph>;
+
 const expenseLineKindDescriptions = {
   unclassified: "Receipt role is unresolved and needs review",
   principal: "The main item or service purchased",
@@ -252,31 +312,40 @@ export const selectControlOptions = {
         ? ("domain-garden" as const)
         : option.color,
   })),
-  mealType: labeled(
-    mealTypeValues,
-    MEAL_TYPE_LABELS,
-    {
-      role: "category",
-      color: "domain-cook",
-      glyph: "food",
-    },
-    meal_typeDescriptions,
+  mealType: withGlyphs(
+    labeled(
+      mealTypeValues,
+      MEAL_TYPE_LABELS,
+      {
+        role: "category",
+        color: "domain-cook",
+        glyph: "food",
+      },
+      meal_typeDescriptions,
+    ),
+    mealTypeGlyphs,
   ),
-  mealKind: labeled(
-    mealKindValues,
-    MEAL_KIND_LABELS,
-    {
-      role: "category",
-      color: "domain-cook",
-      glyph: "food",
-    },
-    meal_kindDescriptions,
+  mealKind: withGlyphs(
+    labeled(
+      mealKindValues,
+      MEAL_KIND_LABELS,
+      {
+        role: "category",
+        color: "domain-cook",
+        glyph: "food",
+      },
+      meal_kindDescriptions,
+    ),
+    mealKindGlyphs,
   ),
-  ledgerPartyKind: labeled(ledgerPartyKindValues, LEDGER_PARTY_KIND_LABELS, {
-    role: "category",
-    color: "domain-finance",
-    glyph: "people",
-  }),
+  ledgerPartyKind: withGlyphs(
+    labeled(ledgerPartyKindValues, LEDGER_PARTY_KIND_LABELS, {
+      role: "category",
+      color: "domain-finance",
+      glyph: "people",
+    }),
+    ledgerPartyKindGlyphs,
+  ),
   projectStatus: labeled(projectStatusValues, PROJECT_STATUS_LABELS, {
     planning: { stage: "waiting", role: "status", color: "neutral-status" },
     not_started: { stage: "waiting", role: "status", color: "neutral-status" },
@@ -288,19 +357,22 @@ export const selectControlOptions = {
     },
     done: { stage: "done", role: "status", color: "positive", closed: true },
   }),
-  projectKind: labeled(
-    projectKindValues,
-    {
-      furniture: "Furniture",
-      workshop: "Workshop",
-      household: "Household",
-      residence: "Residence",
-      renovation: "Renovation",
-      garden: "Garden",
-      trip: "Trip",
-    },
-    { role: "category", color: "domain-house", glyph: "project" },
-    project_kindDescriptions,
+  projectKind: withGlyphs(
+    labeled(
+      projectKindValues,
+      {
+        furniture: "Furniture",
+        workshop: "Workshop",
+        household: "Household",
+        residence: "Residence",
+        renovation: "Renovation",
+        garden: "Garden",
+        trip: "Trip",
+      },
+      { role: "category", color: "domain-house", glyph: "project" },
+      project_kindDescriptions,
+    ),
+    projectKindGlyphs,
   ),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {
     not_started: {
@@ -333,11 +405,14 @@ export const selectControlOptions = {
         ? ("domain-garden" as const)
         : option.color,
   })),
-  productKind: labeled(productKindValues, PRODUCT_KIND_LABELS, {
-    role: "category",
-    color: "domain-pantry",
-    glyph: "item",
-  }),
+  productKind: withGlyphs(
+    labeled(productKindValues, PRODUCT_KIND_LABELS, {
+      role: "category",
+      color: "domain-pantry",
+      glyph: "item",
+    }),
+    productKindGlyphs,
+  ),
   productPackageForm: labeled(
     productPackageFormValues,
     PRODUCT_PACKAGE_FORM_LABELS,
@@ -347,29 +422,38 @@ export const selectControlOptions = {
       glyph: "item",
     },
   ),
-  expenseLineKind: labeled(
-    expenseLineKindValues,
-    EXPENSE_LINE_KIND_LABELS,
-    {
+  expenseLineKind: withGlyphs(
+    labeled(
+      expenseLineKindValues,
+      EXPENSE_LINE_KIND_LABELS,
+      {
+        role: "category",
+        color: "domain-finance",
+        glyph: "receipt",
+      },
+      expenseLineKindDescriptions,
+    ),
+    expenseLineKindGlyphs,
+  ),
+  expenseLineBasis: withGlyphs(
+    labeled(expenseLineBasisValues, EXPENSE_LINE_BASIS_LABELS, {
       role: "category",
       color: "domain-finance",
-      glyph: "receipt",
-    },
-    expenseLineKindDescriptions,
+      glyph: "list",
+    }),
+    expenseLineBasisGlyphs,
   ),
-  expenseLineBasis: labeled(expenseLineBasisValues, EXPENSE_LINE_BASIS_LABELS, {
-    role: "category",
-    color: "domain-finance",
-    glyph: "list",
-  }),
-  costType: labeled(
-    costTypeValues,
-    COST_TYPE_LABELS,
-    {
-      role: "category",
-      color: "domain-house",
-      glyph: "tools",
-    },
-    cost_typeDescriptions,
+  costType: withGlyphs(
+    labeled(
+      costTypeValues,
+      COST_TYPE_LABELS,
+      {
+        role: "category",
+        color: "domain-house",
+        glyph: "tools",
+      },
+      cost_typeDescriptions,
+    ),
+    costTypeGlyphs,
   ),
 } as const;

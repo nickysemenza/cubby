@@ -462,6 +462,7 @@ const { definition, readSchemas } = defineEntityModel({
               description:
                 "Restaurant meals, event tickets, rides and donations never link a Product",
               color: "neutral-status",
+              glyph: "blocked",
             },
           ],
         },

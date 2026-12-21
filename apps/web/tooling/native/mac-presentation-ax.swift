@@ -106,7 +106,7 @@ switch arguments[1] {
 case "press":
     let buttons = descendants(containers[0]) {
         attribute($0, kAXIdentifierAttribute) as? String == arguments[5]
-            && attribute($0, kAXRoleAttribute) as? String == kAXButtonRole
+            && [kAXButtonRole, kAXPopUpButtonRole].contains(attribute($0, kAXRoleAttribute) as? String ?? "")
             && attribute($0, kAXEnabledAttribute) as? Bool != false
     }
     guard buttons.count == 1 else {

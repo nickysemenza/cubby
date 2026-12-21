@@ -1,9 +1,12 @@
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
+import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { enumIconSchema } from "@cubby/schemas/values/enum-palette";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
+import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatCount } from "~/lib/number-format";
@@ -17,8 +20,12 @@ import {
   useLocalGrouping,
 } from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
-import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { Facts } from "~/ui/domain/facts";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { AiIcon } from "~/ui/icons/ai.gen";
 import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -48,6 +55,40 @@ const decisionSearch = {
     `${row.label} ${row.key} ${decisionScope(row)} ${row.model} ${row.feature}`,
   placeholder: "Search decisions, entities, models…",
 };
+
+function BasisFieldList({
+  items,
+  compact = false,
+}: {
+  items: DecisionCatalogRow["basis"];
+  compact?: boolean;
+}) {
+  return (
+    <span
+      className={
+        compact
+          ? "inline-flex max-w-full min-w-0 flex-nowrap items-center gap-2.5 overflow-hidden whitespace-nowrap"
+          : "mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"
+      }
+    >
+      {items.map((item) => (
+        <span
+          key={item.key}
+          data-basis-field={item.key}
+          className="inline-flex shrink-0 items-center gap-1"
+        >
+          {item.icon ? (
+            <AttributeIcon
+              name={enumIconSchema.parse(item.icon)}
+              className={compact ? "size-3" : "size-3.5"}
+            />
+          ) : null}
+          <span>{item.label}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
   (add) => {
@@ -114,6 +155,10 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogRow>(
           menuLabel: "Basis",
           prose: true,
         }),
+        cell: ({ row }) =>
+          row.original.basis.length > 0 ? (
+            <BasisFieldList items={row.original.basis} compact />
+          ) : null,
       }),
     );
     add(
@@ -205,7 +250,7 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
       {row.basis.length > 0 ? (
         <section>
           <h3 className="text-sm font-medium">Basis</h3>
-          <p>{row.basis.map((item) => item.label).join(", ")}</p>
+          <BasisFieldList items={row.basis} />
         </section>
       ) : null}
       <section>
@@ -222,11 +267,21 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
           <Facts
             layout="list"
             className="text-xs"
-            facts={row.options.map((option) => ({
-              id: option.value,
-              label: option.label,
-              value: option.description ?? option.value,
-            }))}
+            facts={row.options.map((option) => {
+              const glyph = optionGlyphName(option.glyph);
+              return {
+                id: option.value,
+                label: option.label,
+                icon: glyph ? (
+                  <OptionGlyph
+                    name={glyph}
+                    color={option.color}
+                    className="size-3.5"
+                  />
+                ) : undefined,
+                value: option.description ?? option.value,
+              };
+            })}
           />
         )}
       </section>
@@ -284,6 +339,14 @@ function DecisionsTable({
     () => catalog.data.toSorted((a, b) => a.label.localeCompare(b.label)),
     [catalog.data],
   );
+  // Load entity attribute icon chunks for basis fields across mixed entities.
+  useEffect(() => {
+    const entities = new Set<Entity>();
+    for (const row of rows) {
+      if (row.entity && row.basis.length > 0) entities.add(row.entity);
+    }
+    for (const entity of entities) void loadEntityAttributeIcons(entity);
+  }, [rows]);
   const table = useLocalTable({
     rows,
     columns: decisionColumns,
