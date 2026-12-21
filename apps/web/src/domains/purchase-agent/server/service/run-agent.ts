@@ -1267,7 +1267,6 @@ export class PurchaseImportRunAgent
         browserRepairExtension({
           ...options,
           checkpoint,
-          includedOnly: this.readState(STATE_KEYS.includedOnly) === "1",
           initialInspection: initialInspectionHook({
             root: async (ctx) => (await this.harness.pi()).root(ctx),
             generation: (taskId) =>
@@ -1530,7 +1529,6 @@ export class PurchaseImportRunAgent
         thinkingLevel: manifest.effort,
         instructions: workflowForRun(identity.purpose, identity.runId, {
           escalation: escalation.active,
-          includedOnly: this.readState(STATE_KEYS.includedOnly) === "1",
           publicProductResearch:
             this.readState(STATE_KEYS.publicProductResearch) === "1",
           readCode: Boolean(this.agentEnv.readCodeSandbox),

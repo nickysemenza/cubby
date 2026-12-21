@@ -53,6 +53,8 @@ export interface GatewayCallOptions
       GatewayFetchRoutes,
       "beforePaidRequest" | "beforePlanRequest" | "funding" | "flex"
     > {
+  /** Recheck a private Run for every credit or connected plan attempt. */
+  beforeIncludedRequest?: () => Promise<void>;
   metadata: GatewayMetadata;
   collectPayload?: boolean;
   skipCache?: boolean;
@@ -191,6 +193,7 @@ export function gatewayFetch(
     beforePlanRequest: (request) =>
       admission(async () => {
         await assertWorkflowCurrent();
+        await opts.beforeIncludedRequest?.();
         return (await opts.beforePlanRequest?.(request)) ?? null;
       }),
     // Credits have no budget, but a workflow that lost its Job still must not
@@ -198,6 +201,7 @@ export function gatewayFetch(
     beforeCreditRequest: () =>
       admission(async () => {
         await assertWorkflowCurrent();
+        await opts.beforeIncludedRequest?.();
       }),
     testPeer: () => {
       const testGateway = getTestAiGateway();

@@ -1100,7 +1100,7 @@ export function initialInspectionHook(input: {
     beforeRequest: async ({ messages }, api, context) => {
       const index = messages.findIndex((message) => message.role !== "system");
       const first = messages[index];
-      if (first?.role !== "user" || typeof first.content !== "string") return;
+      if (first?.role !== "user") return;
       const generation = input.generation(String(api.taskId));
       if (!generation) return;
       const root = await input.root(context);
@@ -1137,16 +1137,21 @@ export function initialInspectionHook(input: {
         }, context);
       }
       if (saved?.generation !== generation) return;
+      // Keep photo blocks in order. Only the provider sees the extra evidence.
+      const content =
+        typeof first.content === "string"
+          ? `{"request":${JSON.stringify(first.content)},"savedEvidence":${saved.json}}`
+          : [
+              ...first.content,
+              {
+                type: "text" as const,
+                text: `{"savedEvidence":${saved.json}}`,
+              },
+            ];
       return {
         messages: [
           ...messages.slice(0, index),
-          {
-            ...first,
-            content: JSON.stringify({
-              request: first.content,
-              savedEvidence: JSON.parse(saved.json),
-            }),
-          },
+          { ...first, content },
           ...messages.slice(index + 1),
         ],
       };
@@ -1156,7 +1161,6 @@ export function initialInspectionHook(input: {
 
 export function browserRepairExtension(input: {
   checkpoint?: (stage: string, counts?: Record<string, number>) => void;
-  includedOnly?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
   loadContext: (
@@ -1339,7 +1343,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "verify_staged_image",
         description:
-          "Verify each cover with Clef before proposing it. Pass productShortcode for an inspected Product or expectedProduct for a new Product.",
+          "Verify each cover before proposing it. Pass productShortcode for an inspected Product or expectedProduct for a new Product.",
         parameters: verifyStagedImageSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
@@ -1830,10 +1834,6 @@ export function browserRepairExtension(input: {
           return applyApproved(parsed.proposalId, generation, api, context);
         },
       }),
-      // Cover checks are cached per Run. An included-only Run cannot fund
-      // the first check, so there is no earlier verdict for it to reuse.
-    ].filter(
-      (tool) => !input.includedOnly || tool.name !== "verify_staged_image",
-    ),
+    ],
   });
 }

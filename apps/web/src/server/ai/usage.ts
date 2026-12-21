@@ -74,7 +74,7 @@ const productionAiUsagePort: AiUsagePort = {
 /** What one call site supplies about *this* call. */
 export interface AiRunContext<T = unknown> extends Pick<
   GatewayCallOptions,
-  "beforePaidRequest" | "beforePlanRequest"
+  "beforePaidRequest" | "beforePlanRequest" | "beforeIncludedRequest"
 > {
   /**
    * Where the `AiUsage` row is written. Omit to run without usage accounting
@@ -163,6 +163,7 @@ export function askUsage<T>(
       : ctx.attributedRunId,
     ...(detached && {
       interactive: false,
+      beforeIncludedRequest: undefined,
       beforePaidRequest: undefined,
       beforePlanRequest: undefined,
     }),

@@ -8,7 +8,10 @@ import {
   STANDARD_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import type { AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessageEventStream,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   AssistantEntry,
@@ -221,7 +224,7 @@ export async function investigateFixture(
         > & { generation: string; count: number };
       },
   listings: Listings,
-  prompt: string,
+  prompt: UserMessage["content"],
   load: (
     selection: typeof repairContextSelection._input,
   ) => Promise<typeof purchaseRepairContextMcpResult._output>,

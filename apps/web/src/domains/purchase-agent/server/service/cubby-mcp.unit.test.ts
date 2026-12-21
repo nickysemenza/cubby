@@ -1406,21 +1406,6 @@ it("parks on the shared browser command and its original deadline", async () => 
   );
 });
 
-it("keeps private repair tools except paid cover verification on included funding", () => {
-  const names = (includedOnly: boolean) =>
-    browserRepairExtension({
-      includedOnly,
-      services: () => fromPartial({}),
-      generationFor: async () => "fixture",
-      loadContext: vi.fn(),
-    }).tools?.map((tool) => tool.name);
-  const ordinary = names(false);
-  expect(ordinary).toContain("verify_staged_image");
-  expect(names(true)).toEqual(
-    ordinary?.filter((name) => name !== "verify_staged_image"),
-  );
-});
-
 it.each(["inspection", "Code Mode"])(
   "verifies a cover with the exact catalog name after %s and a later page",
   async (source) => {

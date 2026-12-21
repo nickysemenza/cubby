@@ -72,6 +72,7 @@ import {
   decideBrowserRepairProposal,
   applyBrowserRepairProposal,
   undoBrowserRepairProposal,
+  verifyStagedImageForRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import {
   readCaptureExchange,
@@ -343,6 +344,10 @@ describe("non-agent host service authority", () => {
       result,
     );
     expect(classify).toHaveBeenCalledTimes(9);
+    const included = { ...input, verifier: "included-test" };
+    await verifyCoverOnce(ctx.db, included, classify);
+    await verifyCoverOnce(ctx.db, included, classify);
+    expect(classify).toHaveBeenCalledTimes(10);
   });
 
   it("only wakes Pi when the member URL fits the current browser scope", async () => {
@@ -6196,13 +6201,18 @@ describe("non-agent host service authority", () => {
     );
     if (instance.kind !== "active") throw Error("Missing browser");
     const grantId = instance.grant.id;
+    const firstPhoto =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMIAAAAUgBR9yHZtwAAAABJRU5ErkJggg==";
+    const otherPhoto =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNYAAAAogCh3I2xzAAAAABJRU5ErkJggg==";
+    const size = Buffer.from(firstPhoto, "base64").length;
     const stage = async () => {
       const key = crypto.randomUUID();
       const image = await createPendingImageRecord(ctx.db, {
         key,
-        filename: "photo.webp",
-        size: 3,
-        contentType: "image/webp",
+        filename: "photo.png",
+        size: size,
+        contentType: "image/png",
       });
 
       await db.insert(browserMediaReservation).values({
@@ -6210,8 +6220,8 @@ describe("non-agent host service authority", () => {
         grantId,
         userId: ctx.actor.userId,
         ledgerPartyId: party.id,
-        contentType: "image/webp",
-        byteLength: 3,
+        contentType: "image/png",
+        byteLength: size,
       });
       return image;
     };
@@ -6221,7 +6231,10 @@ describe("non-agent host service authority", () => {
     const storage = vi
       .spyOn(mediaStore, "getS3ObjectRange")
       .mockImplementation(
-        async (id) => new Response(id === image.key ? "ABC" : "DEF"),
+        async (id) =>
+          new Response(
+            Buffer.from(id === image.key ? firstPhoto : otherPhoto, "base64"),
+          ),
       );
     const action = "repair_image";
     const read = (
@@ -6263,7 +6276,7 @@ describe("non-agent host service authority", () => {
           {
             ref: "i1",
             alt: "Synthetic",
-            src: home + "photo.webp",
+            src: home + "photo.png",
             width: 24,
             height: 24,
             stagedMediaKey,
@@ -6271,7 +6284,7 @@ describe("non-agent host service authority", () => {
           {
             ref: "i2",
             alt: "Other",
-            src: home + "other.webp",
+            src: home + "other.png",
             width: 24,
             height: 24,
             stagedMediaKey: second.shortcode,
@@ -6305,42 +6318,84 @@ describe("non-agent host service authority", () => {
     await changeSize(3 * 1024 * 1024);
     expect((await read("read:limit")).isError).toBe(true);
     expect(storage).not.toHaveBeenCalled();
-    await changeSize(3);
+    await changeSize(size);
     const result = await read("read:photo");
     expect(result.structuredContent).toMatchObject({
       stagedPhotos: [
-        { attachmentId: second.shortcode, dataBase64: "REVG" },
+        { attachmentId: second.shortcode, dataBase64: otherPhoto },
         {
           attachmentId: stagedMediaKey,
-          mimeType: "image/webp",
-          dataBase64: "QUJD",
+          mimeType: "image/png",
+          dataBase64: firstPhoto,
         },
       ],
     });
-    expect(JSON.stringify(result.content)).not.toContain("QUJD");
+    expect(JSON.stringify(result.content)).not.toContain(firstPhoto);
     expect(storage).toHaveBeenCalledTimes(2);
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const verifier = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({ verdict: "product_photo" });
+    try {
+      const verify = () =>
+        verifyStagedImageForRun(ctx.db, owned.id, {
+          stagedMediaKey,
+          expectedProduct: "Cup",
+        });
+      storage.mockResolvedValueOnce(new Response(new Uint8Array(size)));
+      await expect(verify()).rejects.toThrow(/supported image/);
+      expect(verifier).not.toHaveBeenCalled();
+      await expect(verify()).resolves.toMatchObject({
+        verdict: "product_photo",
+        confidence: null,
+      });
+      await verify();
+      expect(verifier).toHaveBeenCalledTimes(1);
+      const [, request, usage] = verifier.mock.calls[0]!;
+      expect(JSON.stringify(request)).toContain(firstPhoto);
+      expect(usage?.funding).toBe("included");
+      expect(usage?.beforePaidRequest).toBeDefined();
+      await expect(usage.beforeIncludedRequest!()).resolves.toBeUndefined();
+      await setTarget(null);
+      await expect(usage.beforeIncludedRequest!()).rejects.toThrow(
+        "outside the current browser scope",
+      );
+      await setTarget(grantId);
+      storage.mockImplementationOnce(async () => {
+        await setTarget(null);
+        return new Response(Buffer.from(firstPhoto, "base64"));
+      });
+      await expect(verify()).rejects.toThrow(
+        "outside the current browser scope",
+      );
+      await setTarget(grantId);
+    } finally {
+      verifier.mockRestore();
+    }
     const direct = await member("run_read", {
       action,
       input: { runId: owned.shortcode, stagedMediaKeys: [stagedMediaKey] },
     });
     expect(direct.content).toContainEqual({
       type: "image",
-      data: "QUJD",
-      mimeType: "image/webp",
+      data: firstPhoto,
+      mimeType: "image/png",
     });
-    storage.mockResolvedValueOnce(new Response("ABC", { status: 206 }));
+    storage.mockResolvedValueOnce(
+      new Response(Buffer.from(firstPhoto, "base64"), { status: 206 }),
+    );
     expect((await read("read:oversized")).isError).toBe(true);
     storage.mockImplementationOnce(async () => {
       await db
         .update(browserMediaReservation)
         .set({ consumedAt: new Date() })
         .where(eq(browserMediaReservation.imageId, image.id));
-      return new Response("ABC");
+      return new Response(Buffer.from(firstPhoto, "base64"));
     });
     const stale = await read("read:consumed");
     expect(stale.isError).toBe(true);
     expect(stale.structuredContent).toBeUndefined();
-    expect(storage).toHaveBeenCalledTimes(7);
+    expect(storage).toHaveBeenCalledTimes(11);
   });
 
   it("returns matching Shop evidence only while the repair dispatch stays current", async () => {
@@ -10120,9 +10175,21 @@ describe("non-agent host service authority", () => {
       includedOnly: true,
       reconciliation: { mode: "fill_gaps" },
     } as const;
+    const { assertCoordinatorSend } =
+      await import("../service/execution-transport");
     const purchaseInput = { purchaseShortcode: order.shortcode, ...limited };
     const purchase = await start(purchaseInput);
     const host = runServicesFor(bindings, testExecutionCtx, purchase.runId);
+    await expect(
+      assertCoordinatorSend(
+        ctx.db,
+        parseEntityId("run", purchase.runId),
+        "included_cover",
+      ),
+    ).resolves.toBeUndefined();
+    await expect(host.admitInference("included_search")).rejects.toThrow(
+      "only allows included",
+    );
     const scope = await host.loadScope();
     expect(scope.includedOnly).toBe(true);
     expect(scope.publicProductResearch).toBeUndefined();
@@ -10153,6 +10220,13 @@ describe("non-agent host service authority", () => {
     expect(normal.runId).not.toBe(purchase.runId);
     const normalHost = runServicesFor(bindings, testExecutionCtx, normal.runId);
     expect((await normalHost.loadScope()).includedOnly).toBeUndefined();
+    await expect(
+      assertCoordinatorSend(
+        ctx.db,
+        parseEntityId("run", normal.runId),
+        "included_cover",
+      ),
+    ).rejects.toThrow("private included");
     await expect(normalHost.admitInference("paid")).resolves.toBeUndefined();
 
     const vendorRun = await start({

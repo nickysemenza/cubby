@@ -188,6 +188,28 @@ describe("gatewayFetch transport selection", () => {
     expect(runs).toHaveLength(0);
   });
 
+  it.each(["subscription", "openai_credit"] as const)(
+    "checks Run access before sending via %s",
+    async (funding) => {
+      const { runs, infer } = bindingWithPlan(true);
+      const beforeIncludedRequest = vi.fn(async () => {
+        throw new Error("Run cancelled");
+      });
+      await expect(
+        gatewayFetch("openai", { metadata, funding, beforeIncludedRequest })(
+          `${gatewayBaseURL("openai")}/responses`,
+          {
+            method: "POST",
+            body: JSON.stringify({ model: "gpt-6.1-sol", input: [] }),
+          },
+        ),
+      ).rejects.toThrow("Run cancelled");
+      expect(beforeIncludedRequest).toHaveBeenCalledOnce();
+      expect(infer).not.toHaveBeenCalled();
+      expect(runs).toHaveLength(0);
+    },
+  );
+
   it("requires the connected subscription instead of falling back to paid API", async () => {
     const { runs, infer } = bindingWithPlan(false);
     const options = { metadata, funding: "subscription" as const };

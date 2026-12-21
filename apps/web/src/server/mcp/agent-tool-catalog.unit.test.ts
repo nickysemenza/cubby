@@ -74,57 +74,44 @@ describe("agent tool catalog", () => {
   });
 
   it("separates refresh coverage from Product link eligibility", () => {
-    for (const includedOnly of [true, false]) {
-      const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
-        includedOnly,
-      });
-      expect(instructions).toMatch(
-        /refresh_all, read every linked receipt with receiptAvailable=true/,
-      );
-      expect(instructions).toContain(
-        "refresh_all, read every distinct listing",
-      );
-      expect(instructions).toContain("even when `productExpected` is false");
-      expect(instructions).toContain(
-        "Propose Product links only when `productExpected` is true",
-      );
-      expect(instructions).toContain("compact settlementStatus coverage");
-      expect(instructions).toContain(
-        "grouped by verdict for distinct in-scope Purchases reviewed",
-      );
-      expect(instructions).toContain("Count each Purchase once across pages");
-      expect(instructions).toContain("include every verdict present");
-      expect(instructions).toContain(
-        '(including match, not only exceptions or "reconciled")',
-      );
-      expect(instructions).toContain(
-        "Treat unknown or omitted settlementStatus as unknown, not unpaid",
-      );
-      expect(instructions).toContain("Never infer who paid");
-      expect(instructions).toContain("Report unmatched orders separately");
-      expect(instructions).toContain(
-        "Never claim a proposed change was saved or applied",
-      );
-      expect(instructions).not.toContain("apply automatically");
-    }
+    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
+    expect(instructions).toMatch(
+      /refresh_all, read every linked receipt with receiptAvailable=true/,
+    );
+    expect(instructions).toContain("refresh_all, read every distinct listing");
+    expect(instructions).toContain("even when `productExpected` is false");
+    expect(instructions).toContain(
+      "Propose Product links only when `productExpected` is true",
+    );
+    expect(instructions).toContain("compact settlementStatus coverage");
+    expect(instructions).toContain(
+      "grouped by verdict for distinct in-scope Purchases reviewed",
+    );
+    expect(instructions).toContain("Count each Purchase once across pages");
+    expect(instructions).toContain("include every verdict present");
+    expect(instructions).toContain(
+      '(including match, not only exceptions or "reconciled")',
+    );
+    expect(instructions).toContain(
+      "Treat unknown or omitted settlementStatus as unknown, not unpaid",
+    );
+    expect(instructions).toContain("Never infer who paid");
+    expect(instructions).toContain("Report unmatched orders separately");
+    expect(instructions).toContain(
+      "Never claim a proposed change was saved or applied",
+    );
+    expect(instructions).not.toContain("apply automatically");
   });
 
-  it("asks for cover checks only when the verifier is available", () => {
-    const repair = (options: {
-      includedOnly?: boolean;
-      publicProductResearch?: boolean;
-    }) => workflowForRun("purchase_repair", "RUN-TEST", options).instructions;
-    const included = repair({ includedOnly: true });
-    expect(included).toContain("Leave missing covers unresolved");
-    expect(included).not.toMatch(
-      /verify_staged_image|attach_product_cover|Clef/,
-    );
-    expect(included).toContain("record_browser_evidence");
-    expect(repair({})).toContain("when Clef returns `product_photo`");
-    expect(repair({})).toContain("verify_staged_image");
+  it("requires verified covers only in private repair", () => {
+    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
+    expect(instructions).toContain("verify_staged_image");
+    expect(instructions).toContain("verified `product_photo`");
     expect(
-      repair({ includedOnly: true, publicProductResearch: true }),
-    ).not.toContain("Clef");
+      workflowForRun("purchase_repair", "RUN-TEST", {
+        publicProductResearch: true,
+      }).instructions,
+    ).not.toMatch(/verify_staged_image|attach_product_cover/);
   });
 
   it("keeps hosted instructions consistent with member-only actions", () => {

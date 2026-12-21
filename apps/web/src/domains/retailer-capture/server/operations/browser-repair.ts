@@ -68,7 +68,6 @@ import {
   verifyStagedImageInput,
   type PurchaseRepairContextResult,
   type repairContextSelection,
-  type repairImageResult,
   type searchRepairProductCandidatesResult,
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -102,6 +101,7 @@ import { z } from "zod";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { calculateFinancialReconciliation } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
+import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import {
   bindStagedImageUpload,
   linkBoundImageUpload,
@@ -145,7 +145,11 @@ import {
 } from "~/domains/vendor/server/repo/product-brand";
 import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
-import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
+import {
+  INCLUDED_COVER_FEATURE,
+  BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
+} from "~/server/ai/policy/features";
+import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import {
   deleteS3Object,
@@ -2100,9 +2104,9 @@ async function loadOrderContext(
   };
 }
 
-// ---- Clef visual verification for staged cover images --------------------
+// ---- Visual verification for staged cover images --------------------
 
-const CLEF_MAX_BYTES = 4 * 1024 * 1024;
+const COVER_MAX_BYTES = 4 * 1024 * 1024;
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -2113,40 +2117,14 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function classifyStagedImageWithClef(options: {
-  db: Database;
-  runId: RunId;
-  stagedMediaKey: ImageShortcode;
+type CoverCheck = NonNullable<Awaited<ReturnType<typeof readCover>>> & {
   expectedProduct: string;
-  bytes: Uint8Array;
-  contentType: string;
-}): Promise<z.infer<typeof verifyStagedImageResult>> {
-  const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
-    options.contentType === "image/png"
-      ? "image/png"
-      : options.contentType === "image/jpeg"
-        ? "image/jpeg"
-        : options.contentType === "image/webp"
-          ? "image/webp"
-          : null;
-  if (!clefMime || options.bytes.byteLength > CLEF_MAX_BYTES) {
-    return {
-      stagedMediaKey: options.stagedMediaKey,
-      verdict: "unusable",
-      confidence: 1,
-      model: "deterministic-guard",
-    };
-  }
+};
 
-  const prompt = {
-    subject: `Expected product: ${options.expectedProduct}`,
-    rules:
-      "Classify the attached image for use as a catalog cover photo for the expected product. Choose `product_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_product` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo graphic, shipping badge, or UI banner. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.",
-    choices: coverChoices,
-  };
-  const images = [
-    { content_type: clefMime, base64: bytesToBase64(options.bytes) },
-  ];
+async function classifyStagedImage(
+  options: CoverCheck,
+): Promise<z.infer<typeof verifyStagedImageResult>> {
+  const { mimeType, dataBase64: base64 } = options.photo;
   const usage = {
     db: options.db,
     runId: options.runId,
@@ -2155,6 +2133,48 @@ async function classifyStagedImageWithClef(options: {
     beforePaidRequest: () =>
       assertCoordinatorSend(options.db, options.runId, "paid"),
   };
+  if (options.includedOnly) {
+    const admit = async () => {
+      await options.recheck();
+      await assertCoordinatorSend(options.db, options.runId, "included_cover");
+    };
+    let model: string = INCLUDED_COVER_FEATURE.model;
+    const result = await runStructuredFeature(
+      INCLUDED_COVER_FEATURE,
+      INCLUDED_COVER_FEATURE.request(options.expectedProduct, mimeType, base64),
+      {
+        ...usage,
+        funding: "included",
+        beforeIncludedRequest: admit,
+        interactive: true,
+        minTier: "standard",
+        // verifyCoverOnce owns the durable verdict for these exact bytes.
+        ownAsk: true,
+        onAnswered: (answered) => {
+          model = answered;
+        },
+      },
+    ).catch(async () => {
+      await admit();
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        "Cover verification unavailable. Leave this cover unresolved and continue with other evidence.",
+      );
+    });
+    return {
+      stagedMediaKey: options.stagedMediaKey,
+      verdict: result.verdict,
+      model,
+      confidence: null,
+    };
+  }
+  const prompt = {
+    subject: `Expected product: ${options.expectedProduct}`,
+    rules:
+      "Classify the attached image for use as a catalog cover photo for the expected product. Choose `product_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_product` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo graphic, shipping badge, or UI banner. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.",
+    choices: coverChoices,
+  };
+  const images = [{ content_type: mimeType, base64 }];
   const choice = await coverChoice((model) =>
     runDecisionChoice({
       feature: BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
@@ -2167,18 +2187,20 @@ async function classifyStagedImageWithClef(options: {
   return { stagedMediaKey: options.stagedMediaKey, ...choice };
 }
 
-async function classifyStagedImageCached(args: {
-  db: Database;
-  runId: RunId;
-  stagedMediaKey: ImageShortcode;
-  expectedProduct: string;
-  bytes: Uint8Array;
-  digest?: string;
-  contentType: string;
-}): Promise<z.infer<typeof verifyStagedImageResult>> {
-  const digest = args.digest ?? (await sha256Hex(args.bytes));
-  return verifyCoverOnce(args.db, { ...args, digest }, () =>
-    classifyStagedImageWithClef(args),
+async function classifyStagedImageCached(args: CoverCheck) {
+  return verifyCoverOnce(
+    args.db,
+    {
+      runId: args.runId,
+      stagedMediaKey: args.stagedMediaKey,
+      expectedProduct: args.expectedProduct,
+      digest: args.photo.checksum,
+      contentType: args.photo.mimeType,
+      verifier: args.includedOnly
+        ? INCLUDED_COVER_FEATURE.promptVersion
+        : undefined,
+    },
+    () => classifyStagedImage(args),
   );
 }
 
@@ -2190,6 +2212,7 @@ async function observedImageReservations(
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (
     !loaded ||
+    loaded.input.kind !== "purchase_repair" ||
     loaded.run.status !== "running" ||
     !loaded.run.dispatchEventId
   ) {
@@ -2228,6 +2251,8 @@ async function observedImageReservations(
     .where(
       and(
         inArray(browserMediaReservation.imageId, [...ids.values()]),
+        eq(browserCompanionGrant.userId, loaded.member.userId),
+        eq(browserCompanionGrant.ledgerPartyId, loaded.member.ledgerPartyId),
         eq(browserMediaReservation.userId, loaded.member.userId),
         eq(browserMediaReservation.ledgerPartyId, loaded.member.ledgerPartyId),
         isNull(browserMediaReservation.consumedAt),
@@ -2235,40 +2260,21 @@ async function observedImageReservations(
         notDeleted(imageTable),
       ),
     );
-  const rows = keys.map((key) => {
+  const includedOnly =
+    "includedOnly" in loaded.input && loaded.input.includedOnly === true;
+  const checked = new Set<string>();
+  const sources = [];
+  for (const key of keys) {
     const row = reservations.find((r) => r.imageId === ids.get(key));
     if (!row)
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
         `Staged media ${key} has no live member reservation.`,
       );
-    return { ...row, attachmentId: key };
-  });
-  return { rows, loaded, pages, generation };
-}
-
-export async function repairImageSources(
-  db: Database,
-  runId: RunId,
-  dispatch: string | null,
-  keys: readonly ImageShortcode[],
-) {
-  const { rows, loaded, pages, generation } = await observedImageReservations(
-    db,
-    runId,
-    keys,
-  );
-  const checked = new Set<string>();
-  const sources = [];
-  for (const row of rows) {
     const page = pages.find((p) =>
-      p.observation?.images.some(
-        (image) => image.stagedMediaKey === row.attachmentId,
-      ),
+      p.observation?.images.some((image) => image.stagedMediaKey === key),
     );
     if (
-      !dispatch ||
-      generation !== dispatch ||
       page?.targetGrantId !== row.grantId ||
       (loaded.input.targetGrantId &&
         loaded.input.targetGrantId !== row.grantId) ||
@@ -2281,14 +2287,32 @@ export async function repairImageSources(
         "The photo is outside the current browser scope.",
       );
     checked.add(page.id);
-    sources.push({ ...row, generation, pageId: page.id });
+    sources.push({
+      ...row,
+      attachmentId: key,
+      generation,
+      pageId: page.id,
+      includedOnly,
+    });
   }
+  return sources;
+}
+
+export async function repairImageSources(
+  db: Database,
+  runId: RunId,
+  dispatch: string | null,
+  keys: readonly ImageShortcode[],
+) {
+  const sources = await observedImageReservations(db, runId, keys);
+  if (!dispatch || sources.some((row) => row.generation !== dispatch))
+    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
   return sources;
 }
 
 async function fetchRepairPhoto(
   row: Awaited<ReturnType<typeof repairImageSources>>[number],
-): Promise<z.infer<typeof repairImageResult>["stagedPhotos"][number]> {
+) {
   const mimeType = row.contentType;
   if (
     mimeType !== "image/png" &&
@@ -2315,9 +2339,9 @@ async function fetchRepairPhoto(
     attachmentId: row.attachmentId,
     filename: row.attachmentId + "." + mimeType.slice(6),
     mimeType,
-    checksum: await sha256Hex(bytes),
+    checksum: (await inspectImageFile(bytes, mimeType)).sha256,
     dataBase64: bytesToBase64(bytes),
-  };
+  } as const;
 }
 
 // Validate the entire selection before storage I/O and again after the slowest
@@ -2344,11 +2368,40 @@ export async function readRepairImages(
   return { stagedPhotos };
 }
 
-/**
- * Visually classify a Run-staged image using Cloudflare Workers AI Clef
- * (`@cf/cloudflare/clef-flash` with `@cf/cloudflare/clef` fallback) so Pi
- * never proposes store logos, promo banners, or unrelated products as covers.
- */
+// Both verification and proposal binding use the same bounded photo read.
+// Check the live grant, page, funding and reservation again after storage I/O.
+async function readCover(
+  db: Database,
+  runId: RunId,
+  stagedMediaKey: ImageShortcode,
+  generation?: string,
+) {
+  const [row] = await observedImageReservations(db, runId, [stagedMediaKey]);
+  if (!row || (generation && generation !== row.generation))
+    throw createAppError("RUN_CONTROL_REFUSED", "Run generation is stale.");
+  if (row.byteLength <= 0 || row.byteLength > COVER_MAX_BYTES) return null;
+  const photo = await fetchRepairPhoto(row);
+  const recheck = async () => {
+    const [current] = await repairImageSources(db, runId, row.generation, [
+      stagedMediaKey,
+    ]);
+    if (!current || canonicalJson(current) !== canonicalJson(row))
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The staged photo changed during the read.",
+      );
+  };
+  await recheck();
+  return {
+    db,
+    runId,
+    stagedMediaKey,
+    photo,
+    includedOnly: row.includedOnly,
+    recheck,
+  };
+}
+
 export async function verifyStagedImageForRun(
   db: Database,
   runId: RunId,
@@ -2356,45 +2409,22 @@ export async function verifyStagedImageForRun(
 ): Promise<z.infer<typeof verifyStagedImageResult>> {
   const input = verifyStagedImageInput.parse(rawInput);
   const parsedKey = imageShortcode.safeParse(input.stagedMediaKey);
-  if (!parsedKey.success) {
+  if (!parsedKey.success)
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
       "Invalid stagedMediaKey.",
     );
-  }
-  const { rows } = await observedImageReservations(db, runId, [parsedKey.data]);
-  const row = rows[0]!;
-  if (row.byteLength > CLEF_MAX_BYTES) {
+  const cover = await readCover(db, runId, parsedKey.data);
+  if (!cover)
     return {
       stagedMediaKey: parsedKey.data,
       verdict: "unusable",
       confidence: 1,
       model: "deterministic-guard",
     };
-  }
-  const objectRes = await getS3Object(row.key);
-  if (!objectRes.ok) {
-    throw createAppError(
-      "OPERATION_KIND_UNSUPPORTED",
-      `Staged media ${parsedKey.data} bytes could not be read.`,
-    );
-  }
-  const bytes = new Uint8Array(await objectRes.arrayBuffer());
-  if (bytes.byteLength !== row.byteLength) {
-    return {
-      stagedMediaKey: parsedKey.data,
-      verdict: "unusable",
-      confidence: 1,
-      model: "deterministic-guard",
-    };
-  }
   return classifyStagedImageCached({
-    db,
-    runId,
-    stagedMediaKey: parsedKey.data,
+    ...cover,
     expectedProduct: input.expectedProduct,
-    bytes,
-    contentType: row.contentType,
   });
 }
 
@@ -3816,14 +3846,13 @@ export async function saveBrowserRepairProposal(
   );
 
   // Bind the exact SHA-256 content digest of every referenced staged image AND
-  // enforce Clef visual product verification against those exact bytes before
+  // enforce independent visual product verification against those exact bytes before
   // computing proposalHash so unverified, mismatched, or swapped images cannot
   // be proposed or applied.
   const stagedMediaDigests = await computeStagedMediaDigests(
     db,
     runId,
-    loaded.member,
-    stagedEvidence,
+    input.generation,
     input.proposal.actions,
   );
   const reviewed = await checkImportOffers(
@@ -4862,15 +4891,14 @@ async function validateMissingOrderFindings(
 
 /**
  * Compute exact SHA-256 digests of every staged image referenced by a proposal
- * AND enforce Clef visual product verification against those exact bytes
+ * AND enforce independent visual product verification against those exact bytes
  * (verifying Run provenance, member ownership, unconsumed reservation, live
  * grant, and `product_photo` classification for the intended product).
  */
 async function computeStagedMediaDigests(
   db: Database,
   runId: RunId,
-  member: CaptureMember,
-  stagedEvidence: ReadonlyMap<string, string>,
+  generation: string,
   actions: readonly BrowserRepairAction[],
 ): Promise<Record<string, string>> {
   const attachProductCodes = new Set<string>();
@@ -4892,7 +4920,7 @@ async function computeStagedMediaDigests(
         ),
       );
     for (const row of rows) {
-      productNameByCode.set(row.shortcode, row.name);
+      productNameByCode.set(row.shortcode, row.name.trim());
     }
     for (const code of attachProductCodes) {
       if (!productNameByCode.has(code)) {
@@ -4937,79 +4965,17 @@ async function computeStagedMediaDigests(
   }
 
   const digests: Record<string, string> = {};
-  const stagedIds = await resolveLiveShortcodes(
-    db,
-    [...expectedProductsByKey.keys()],
-    "image",
-  );
   for (const [uploadId, expectedProducts] of expectedProductsByKey) {
-    if (!stagedEvidence.has(uploadId)) {
+    const cover = await readCover(db, runId, uploadId, generation);
+    if (!cover)
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${uploadId} was not observed in this Run.`,
+        "Cover exceeds the image size limit.",
       );
-    }
-    const resolvedUuid = stagedIds.get(uploadId);
-    if (!resolvedUuid) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${uploadId} is no longer available.`,
-      );
-    }
-    const imageId = parseEntityId("image", resolvedUuid);
-    const [row] = await repositoryQueries(db)
-      .select({
-        key: imageTable.key,
-        contentType: browserMediaReservation.contentType,
-        byteLength: browserMediaReservation.byteLength,
-      })
-      .from(browserMediaReservation)
-      .innerJoin(imageTable, eq(imageTable.id, browserMediaReservation.imageId))
-      .innerJoin(
-        browserCompanionGrant,
-        eq(browserCompanionGrant.id, browserMediaReservation.grantId),
-      )
-      .where(
-        and(
-          eq(browserMediaReservation.imageId, imageId),
-          eq(browserMediaReservation.userId, member.userId),
-          eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
-          isNull(browserMediaReservation.consumedAt),
-          isNull(browserCompanionGrant.revokedAt),
-          notDeleted(imageTable),
-        ),
-      )
-      .limit(1);
-    if (!row) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${uploadId} has no live member reservation.`,
-      );
-    }
-    const objectRes = await getS3Object(row.key);
-    if (!objectRes.ok) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${uploadId} bytes could not be read.`,
-      );
-    }
-    const bytes = new Uint8Array(await objectRes.arrayBuffer());
-    if (bytes.byteLength !== row.byteLength) {
-      throw createAppError(
-        "OPERATION_KIND_UNSUPPORTED",
-        `Staged media ${uploadId} size does not match reservation.`,
-      );
-    }
-    const digest = await sha256Hex(bytes);
     for (const expectedProduct of expectedProducts) {
       const verification = await classifyStagedImageCached({
-        db,
-        runId,
-        stagedMediaKey: uploadId,
+        ...cover,
         expectedProduct,
-        bytes,
-        digest,
-        contentType: row.contentType,
       });
       if (verification.verdict !== "product_photo") {
         throw createAppError(
@@ -5018,7 +4984,7 @@ async function computeStagedMediaDigests(
         );
       }
     }
-    digests[uploadId] = digest;
+    digests[uploadId] = cover.photo.checksum;
   }
   return digests;
 }

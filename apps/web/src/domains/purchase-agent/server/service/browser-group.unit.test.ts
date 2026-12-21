@@ -237,9 +237,10 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
   },
 );
 
-it.each(["browser_follow", "browser_read", "group"])(
+it.each(["browser_follow", "browser_read", "group", "photos"])(
   "uses the scoped initial page via %s and drops it on the next dispatch",
-  async (tool) => {
+  async (variant) => {
+    const tool = variant === "photos" ? "browser_follow" : variant;
     const faux = fauxProvider();
     const models = createModels();
     models.setProvider(faux.provider);
@@ -388,13 +389,25 @@ it.each(["browser_follow", "browser_read", "group"])(
         { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
         context,
       );
-      const run = async (content: string) =>
+      const photos = [
+        { type: "text" as const, text: "Inspect listings" },
+        { type: "image" as const, mimeType: "image/jpeg", data: "cGhvdG8=" },
+      ];
+      const run = async (content: string | typeof photos) =>
         (
           await (
             await root.submit({ type: "input", content }, context)
           ).wait(context)
         ).status;
-      expect(await run("Inspect listings")).toBe("done");
+      expect(
+        await run(variant === "photos" ? photos : "Inspect listings"),
+      ).toBe("done");
+      for (const turn of seen.slice(0, 2)) {
+        expect(turn.match(/cGhvdG8=/g) ?? []).toHaveLength(
+          variant === "photos" ? 1 : 0,
+        );
+        expect(turn).toContain("Inspect listings");
+      }
       expect(reads).toEqual(["first"]);
       expect(seen[0]).toContain("Tab marker");
       const presentation = seen[0]!.replaceAll("\\", "");
