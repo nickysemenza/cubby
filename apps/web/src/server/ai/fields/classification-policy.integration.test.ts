@@ -3,7 +3,7 @@ import {
   financeCategoryApplyInput,
   type FieldSuggestionsInput,
 } from "@cubby/schemas/ai";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { Trade } from "@cubby/schemas/project";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -46,6 +46,8 @@ import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   expense,
+  externalSource,
+  sourceTransactionRecord,
   financialTransaction,
   product,
   purchase as purchaseTable,
@@ -54,6 +56,7 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture,
@@ -1056,6 +1059,88 @@ describe("reviewed linked finance category suggestions", () => {
       applyFinanceCategorySuggestion(f.context, current),
     ).rejects.toThrow(/imported category/);
     expect(await readReview()).toEqual(current);
+  });
+
+  it("adds only distinct current statement facts to the purchase and expense prompts", async () => {
+    const f = await fixture();
+    const read = async () =>
+      Promise.all([
+        loadFinanceSuggestionContext(ctx.db, "expense", f.line.shortcode),
+        loadFinanceSuggestionContext(ctx.db, "purchase", f.purchase.shortcode),
+      ]);
+    const before = await read();
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "Synthetic statement",
+      fingerprint: "fixture-statement",
+    });
+    const id = parseEntityId("sourceTransactionRecord", crypto.randomUUID());
+    await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id,
+      eventId: id,
+      currentObservationId: id,
+      source: "monarch",
+      batchId: batch.id,
+      identityScope: "monarch:fixture",
+      identityKind: "provider",
+      providerIdentity: "fixture-owner",
+      accountId: f.account.id,
+      accountDescriptor: "Synthetic wallet",
+      statementDate: "2026-09-01",
+      amount: 2999n,
+      providerAmount: 2999n,
+      rawDescription: " FIXTURE APPAREL CHECKOUT ",
+      providerNotes: "Synthetic uniform order",
+      sourceCategory: "Uniforms",
+      providerStatus: "posted",
+      factFingerprint: "fixture-head",
+      acceptedTransactionId: f.charge.id,
+    });
+    for (const context of await read()) {
+      expect(context.subject).toContain("Synthetic uniform order");
+      expect(context.subject).toContain("Uniforms");
+      expect(context.subject).not.toContain("FIXTURE APPAREL CHECKOUT");
+      expect(context.subject).not.toContain(id);
+    }
+    const queue = captureBackgroundQueue();
+    try {
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx)
+          .update(sourceTransactionRecord)
+          .set({
+            disposition: "ignored",
+            dispositionReason: "not_modeled",
+            dispositionNote: "Synthetic ignored evidence",
+          })
+          .where(eq(sourceTransactionRecord.id, id));
+        await logAuditEntry(tx, ctx.actor, {
+          entityKind: "sourceTransactionRecord",
+          entityId: id,
+          action: "update",
+          changes: { disposition: { from: "open", to: "ignored" } },
+        });
+        expect(queue.messages).not.toContainEqual(
+          expect.objectContaining({ kind: "field_fill" }),
+        );
+      });
+      expect(queue.messages).toContainEqual(
+        expect.objectContaining({
+          kind: "field_fill",
+          entity: "expense",
+          recordId: f.line.id,
+          fields: ["spendingCategoryId"],
+        }),
+      );
+    } finally {
+      queue.restore();
+    }
+    expect((await read()).map((c) => c.subject)).toEqual(
+      before.map((c) => c.subject),
+    );
   });
 
   it("rechecks only prior spending answers for the edited vendor after commit", async () => {

@@ -19,6 +19,7 @@ const log = createLogger("spending-predictions");
 type Change = {
   entity:
     | PurchaseEventTable
+    | "sourceTransactionRecord"
     | "financialTransaction"
     | "product"
     | "vendor"
@@ -44,6 +45,7 @@ async function publish(db: Database, changes: Change[]) {
   const categoryTargets = new Set<string>();
   const images = new Set<string>();
   const confirmations = new Set<string>();
+  const statements = new Set<string>();
   const payments = new Set<string>();
   const corrections = new Set<string>();
   for (const change of changes) {
@@ -59,6 +61,10 @@ async function publish(db: Database, changes: Change[]) {
     }
     if (change.entity === "product") {
       products.add(change.id);
+      continue;
+    }
+    if (change.entity === "sourceTransactionRecord") {
+      statements.add(change.id);
       continue;
     }
     if (change.entity === "financialTransaction") {
@@ -80,6 +86,14 @@ async function publish(db: Database, changes: Change[]) {
       expenseRepeatPeersSql([...corrections]),
     );
     for (const peer of peers.rows) lines.add(peer.id);
+  }
+  if (statements.size) {
+    const linked = await repositoryQueries(db).execute<{ id: string }>(sql`
+      SELECT DISTINCT owner."acceptedTransactionId" AS id
+      FROM "SourceTransactionRecord" r JOIN "SourceTransactionRecord" owner ON owner.id=r."eventId"
+      WHERE r.id=ANY(${uuidArrayParam([...statements])}) AND owner."acceptedTransactionId" IS NOT NULL
+        AND ${notDeleted("owner")} AND ${notDeleted("r")}`);
+    for (const row of linked.rows) payments.add(row.id);
   }
   if (payments.size) {
     const allocations = await repositoryQueries(db).execute<{
@@ -264,8 +278,16 @@ export async function enqueueSpendingPredictions(
   ]);
 }
 
-export async function refreshPaymentEvidence(tx: Database, id: string) {
-  await schedule(tx, [{ entity: "financialTransaction", id }]);
+/** Bank edits, reconciliation and import share the same after-commit evidence refresh.
+ * A moved statement affects both the previous and the new payment. */
+export async function refreshPaymentEvidence(
+  tx: Database | DrizzleTransaction,
+  items: {
+    entity: "sourceTransactionRecord" | "financialTransaction";
+    id: string;
+  }[],
+) {
+  await schedule(tx, items);
 }
 
 export async function refreshPaidPurchases(
