@@ -17,7 +17,7 @@ const models = [FAST_VISION_DECISION_MODEL, VISION_DECISION_MODEL] as const;
 export async function coverChoice(
   choose: (
     model: (typeof models)[number],
-  ) => Promise<{ selectedIndex: number | null; probability: number }>,
+  ) => Promise<{ selectedIndex: number | null; probability: number | null }>,
 ) {
   for (const model of models) {
     try {
@@ -26,7 +26,7 @@ export async function coverChoice(
         result.selectedIndex === null
           ? undefined
           : coverChoices[result.selectedIndex];
-      if (!verdict) break;
+      if (!verdict || result.probability === null) break;
       if (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65)
         continue;
       return { verdict, confidence: result.probability, model };

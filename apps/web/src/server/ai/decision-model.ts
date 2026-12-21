@@ -1,7 +1,8 @@
 /**
  * The decision-tier runner: closed-set questions placed with Jev (text),
- * Clef (images), OpenAI Decisions or Gemini Decisions
- * through shared egress. The chat-tier counterpart is `run-feature.ts`.
+ * Clef (images), Clairic / Clairic Flash (enum extraction), OpenAI Decisions
+ * or Gemini Decisions through shared egress. The chat-tier counterpart is
+ * `run-feature.ts`.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -9,10 +10,12 @@ import { type Confidence, decisionConfidence } from "@cubby/schemas/ai";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
   getDecisionModelConfig,
+  isExtractionModel,
   providerFor,
   DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
+  type SupportedExtractionModel,
   type DecisionGatewayProvider,
 } from "@cubby/schemas/values/ai/models";
 import {
@@ -65,6 +68,7 @@ import {
 } from "~/server/ai/usage";
 import { call, runEffect, Thrown, traced } from "~/server/lib/effect-runtime";
 
+import { buildClairicRequest, runClairicExtraction } from "./clairic-model";
 import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
 import {
   DECISION_CONTEXT_BYTE_LIMIT,
@@ -116,8 +120,13 @@ export interface DecisionChoiceResponse {
 export interface DecisionChoiceResult {
   selectedIndex: number | null;
   confidence: Confidence;
-  /** The decision model's calibrated probability for the selected choice, before bucketing. */
-  probability: number;
+  /**
+   * The decision model's calibrated probability for the selected choice,
+   * before bucketing. Null when the model supplies no calibrated choice
+   * distribution (e.g. Workers AI Clairic enum extraction), so downstream
+   * automation refuses to auto-apply it.
+   */
+  probability: number | null;
   /**
    * Every candidate's calibrated probability, desc by probability, `none`
    * excluded — the winner is `ranked[0]` (barring a probability tie). A
@@ -125,6 +134,14 @@ export interface DecisionChoiceResult {
    */
   ranked: { index: number; probability: number }[];
 }
+
+type NativeDecisionModel = Exclude<
+  SupportedDecisionModel,
+  SupportedExtractionModel
+>;
+type NativeDecisionFeature = Omit<AiDecisionFeature, "model"> & {
+  model: NativeDecisionModel;
+};
 
 /**
  * The one seam tests fake: the model answer for an input, not the transport.
@@ -413,7 +430,7 @@ function readClassifierResult(
 function requestDecision(
   input: DecisionQuestionsInput,
   ctx: AiRunContext,
-  feature: AiDecisionFeature,
+  feature: NativeDecisionFeature,
   applicationCacheStatus: ApplicationCacheStatus,
 ): Promise<DecisionQuestionsResponse> {
   const startedAt = performance.now();
@@ -451,7 +468,7 @@ const geminiAnswers = z.object({
 /** pi-ai has no Gemini Decisions adapter. Keep the gateway, retries, token
  * accounting and validation shared with the other classifiers. */
 async function classifyGemini(
-  model: SupportedDecisionModel,
+  model: NativeDecisionModel,
   context: ClassifierContext,
   send: typeof fetch,
   signal: AbortSignal,
@@ -493,7 +510,7 @@ async function sendDecisionRequest(
     startedAt: number;
   },
   ctx: AiRunContext,
-  feature: AiDecisionFeature,
+  feature: NativeDecisionFeature,
   applicationCacheStatus: ApplicationCacheStatus,
 ): Promise<DecisionQuestionsResponse> {
   const { context, rawImages, imagesFirst, questionKeys, startedAt } = request;
@@ -739,7 +756,11 @@ export class DecisionChoiceViolationError extends Error {
 function readChoice(
   response: DecisionQuestionsResponse,
   input: DecisionChoiceInput,
-): { violation: string } | Omit<DecisionChoiceResult, "confidence"> {
+):
+  | { violation: string }
+  | (Omit<DecisionChoiceResult, "confidence" | "probability"> & {
+      probability: number;
+    }) {
   const answer = response.answers.selection;
   if (!answer) return { violation: "omitted the selection question" };
   const offered = new Set(Object.keys(input.questions.selection.criteria));
@@ -917,7 +938,8 @@ export function decisionModelFor(
   input = buildChoiceInput(args),
 ): SupportedDecisionModel {
   // Media requires vision even with a text-only override; an explicit vision
-  // override (Clef, Clef Flash, or Luna Decisions) or vision feature model stays pinned.
+  // override (Clef, Clef Flash, Clairic, Clairic Flash, or Luna Decisions) or
+  // vision feature model stays pinned.
   if (input.images?.length) {
     if (args.decisionModel && getDecisionModelConfig(args.decisionModel).vision)
       return args.decisionModel;
@@ -928,6 +950,72 @@ export function decisionModelFor(
   return (
     args.decisionModel ?? (args.port ? args.feature.model : DECISION_MODEL)
   );
+}
+
+function buildClairicEnumFields(
+  args: Pick<DecisionChoiceArgs, "choices" | "rules">,
+) {
+  return {
+    selection: {
+      type: "enum" as const,
+      enum: [...args.choices],
+      instructions: args.rules,
+      nullable: true,
+    },
+  };
+}
+
+async function runClairicEnumDecision(
+  args: DecisionChoiceArgs,
+  model: SupportedExtractionModel,
+  pending?: {
+    batch: DecisionRequestBatch;
+    cache: AiResponseCacheBatch;
+    index: number;
+    usageGroup: number;
+  },
+): Promise<DecisionChoiceResult> {
+  // Release any wave slots immediately: Clairic uses its own extraction runner
+  // and response cache rather than DecisionRequestBatch's multi-question envelope.
+  pending?.cache.ready(pending.index);
+  pending?.batch.ready(pending.index);
+  if (args.port) {
+    throw new Error(`Clairic enum model ${model} does not use DecisionPort.`);
+  }
+  const extraction = await runClairicExtraction({
+    feature: {
+      feature: args.feature.feature,
+      promptVersion: args.feature.promptVersion,
+      cache: args.feature.cache,
+      ...(args.feature.collectPayload !== undefined
+        ? { collectPayload: args.feature.collectPayload }
+        : {}),
+      tier: "extraction",
+      model,
+    },
+    state: args.subject,
+    fields: buildClairicEnumFields(args),
+    images: args.images,
+    usage: args.usage,
+    model,
+    onTokenUsage: args.onTokenUsage,
+  });
+  const picked = extraction.answers.selection.value;
+  const selectedIndex = picked === null ? null : args.choices.indexOf(picked);
+  if (selectedIndex !== null && selectedIndex < 0) {
+    throw new Error(
+      `Clairic returned a choice not present in the offered enum: "${picked}".`,
+    );
+  }
+  // Clairic reports autoregressive sequence confidence rather than a calibrated
+  // closed-set distribution; leave probability null and confidence low so
+  // picks stay review-only and never auto-qualify.
+  return {
+    selectedIndex,
+    confidence: "low",
+    probability: null,
+    ranked: [],
+  };
 }
 
 async function runDecisionChoiceInternal(
@@ -962,7 +1050,7 @@ async function runDecisionChoiceInternal(
     const result = z
       .object({
         selectedIndex: z.number().int().nonnegative().nullable(),
-        probability: z.number().finite().min(0).max(1),
+        probability: z.number().finite().min(0).max(1).nullable(),
         ranked: z.array(
           z.object({
             index: z.number().int().nonnegative(),
@@ -980,15 +1068,34 @@ async function runDecisionChoiceInternal(
     if (result.ranked.some(({ index }) => index >= args.choices.length)) {
       throw new Error("The decision model cached an unknown ranked choice.");
     }
-    return { ...result, confidence: decisionConfidence(result.probability) };
+    return {
+      ...result,
+      confidence:
+        result.probability === null
+          ? "low"
+          : decisionConfidence(result.probability),
+    };
   };
-  const feature = { ...args.feature, model: decisionModelFor(args, input) };
-  await captureAiInput(feature, args.usage.operation, input);
+  const model = decisionModelFor(args, input);
+  const extractionModel = isExtractionModel(model) ? model : null;
+  const feature = { ...args.feature, model };
+  const capturedInput = extractionModel
+    ? buildClairicRequest({
+        state: args.subject,
+        fields: buildClairicEnumFields(args),
+        images: args.images,
+      })
+    : input;
+  await captureAiInput(
+    extractionModel ? { ...feature, tier: "extraction" } : feature,
+    args.usage.operation,
+    capturedInput,
+  );
   if (preparingAiInputs())
     return {
       selectedIndex: null,
       confidence: "low",
-      probability: 0,
+      probability: null,
       ranked: [],
     };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
@@ -1008,7 +1115,7 @@ async function runDecisionChoiceInternal(
           return {
             output: { value: z.json().parse(value), model: feature.model },
             model: feature.model,
-            tier: feature.tier,
+            tier: extractionModel ? "extraction" : feature.tier,
           };
         },
       },
@@ -1033,13 +1140,21 @@ async function runDecisionChoiceInternal(
     );
     return validate(result.value);
   }
+  if (extractionModel) {
+    return runClairicEnumDecision(args, extractionModel, pending);
+  }
+  const nativeFeature: NativeDecisionFeature = {
+    ...args.feature,
+    // SAFETY: `extractionModel` already returned for `role: "extraction"` models.
+    model: model as NativeDecisionModel,
+  };
   if (
     input.images?.length &&
-    getDecisionModelConfig(feature.model).gatewayProvider === "workers-ai"
+    getDecisionModelConfig(nativeFeature.model).gatewayProvider === "workers-ai"
   ) {
-    const selector = getDecisionModelConfig(feature.model).selector;
+    const selector = getDecisionModelConfig(nativeFeature.model).selector;
     const body = JSON.stringify({
-      model: feature.model,
+      model: nativeFeature.model,
       input: { ...input, model: selector },
     });
     if (new TextEncoder().encode(body).byteLength > 13 * MIB) {
@@ -1048,13 +1163,15 @@ async function runDecisionChoiceInternal(
   }
   return withAiResponseCache({
     enabled:
-      feature.cache && args.usage.applicationCache !== false && !args.port,
+      nativeFeature.cache &&
+      args.usage.applicationCache !== false &&
+      !args.port,
     batch: pending ? { batch: pending.cache, index: pending.index } : undefined,
     force: args.usage.force,
     keyInput: {
-      feature: feature.feature,
-      model: feature.model,
-      promptVersion: feature.promptVersion,
+      feature: nativeFeature.feature,
+      model: nativeFeature.model,
+      promptVersion: nativeFeature.promptVersion,
       input,
     },
     validate,
@@ -1062,7 +1179,7 @@ async function runDecisionChoiceInternal(
     onHit: (durationMs, avoidedUsage) => {
       pending?.batch.ready(pending.index);
       return recordApplicationCacheHit(
-        feature,
+        nativeFeature,
         args.usage,
         durationMs,
         avoidedUsage,
@@ -1077,13 +1194,13 @@ async function runDecisionChoiceInternal(
           ? pending.batch
               .request(
                 pending.index,
-                JSON.stringify([feature, pending.usageGroup]),
+                JSON.stringify([nativeFeature, pending.usageGroup]),
                 input,
                 (questions) =>
                   requestDecision(
                     questions,
                     args.usage,
-                    feature,
+                    nativeFeature,
                     applicationCacheStatus,
                   ),
               )
@@ -1094,7 +1211,7 @@ async function runDecisionChoiceInternal(
           : requestDecision(
               input,
               args.usage,
-              feature,
+              nativeFeature,
               applicationCacheStatus,
             ));
       const reportTokens = (usage: DecisionChoiceResponse["usage"]) =>
@@ -1120,7 +1237,7 @@ async function runDecisionChoiceInternal(
           : requestDecision(
               input,
               { ...args.usage, force: true },
-              feature,
+              nativeFeature,
               applicationCacheStatus,
             ));
         reportTokens(retried.usage);

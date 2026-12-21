@@ -132,7 +132,7 @@ const productionCookbookAiTransportPorts: CookbookAiTransportPorts = {
 };
 
 function shouldEscalateTextDecision(result: DecisionChoiceResult): boolean {
-  if (result.selectedIndex === null) return true;
+  if (result.selectedIndex === null || result.probability === null) return true;
   return (
     result.probability >= COOKBOOK_TEXT_ESCALATION_MIN_PROBABILITY &&
     result.probability <= COOKBOOK_TEXT_ESCALATION_MAX_PROBABILITY

@@ -1,5 +1,6 @@
 /** Model calls produce cached Answers directly; transports own no application cache. */
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { isExtractionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import type {
@@ -79,7 +80,7 @@ export const modelAsks = modelAskDeclarations.map((feature) => ({
       return {
         output: { value: z.json().parse(value), model: input.model },
         model: input.model,
-        tier: feature.tier,
+        tier: isExtractionModel(input.model) ? "extraction" : feature.tier,
       };
     }
     if (!("schema" in feature))

@@ -1332,3 +1332,265 @@ describe("shared-image decision batches", () => {
     expect(media).toContainEqual(null);
   });
 });
+
+describe("Clairic enum decision path", () => {
+  it("keeps Clairic models selectable for decisions while preserving extraction role and existing defaults", async () => {
+    const {
+      AI_MODELS,
+      DECISION_MODEL,
+      VISION_DECISION_MODEL,
+      supportedDecisionModelSchema,
+      workersAiDecisionModelSchema,
+    } = await import("@cubby/schemas/values/ai/models");
+    const { fieldSuggestionsInput } = await import("@cubby/schemas/ai");
+    const { decisionModelFor } = await import("./decision-model");
+
+    for (const model of [
+      "@cf/cloudflare/clairic-flash",
+      "@cf/cloudflare/clairic",
+    ] as const) {
+      expect(AI_MODELS[model].role).toBe("extraction");
+      expect(supportedDecisionModelSchema.safeParse(model).success).toBe(true);
+      expect(workersAiDecisionModelSchema.safeParse(model).success).toBe(false);
+      expect(
+        fieldSuggestionsInput.safeParse({
+          basisMode: "provided",
+          entity: "expense",
+          targets: ["spendingCategoryId"],
+          basis: { name: "Synthetic item" },
+          decisionModel: model,
+        }).success,
+      ).toBe(true);
+      expect(
+        decisionModelFor({
+          feature: FIELD_SUGGESTION_FEATURE,
+          subject: "Synthetic photo item",
+          rules: "Choose one.",
+          choices: ["Alpha", "Beta"],
+          images: ["data:image/png;base64,AAAA"],
+          decisionModel: model,
+        }),
+      ).toBe(model);
+    }
+
+    // Defaults remain unchanged when decisionModel is omitted.
+    expect(
+      decisionModelFor({
+        feature: FIELD_SUGGESTION_FEATURE,
+        subject: "Synthetic text item",
+        rules: "Choose one.",
+        choices: ["Alpha", "Beta"],
+      }),
+    ).toBe(DECISION_MODEL);
+    expect(
+      decisionModelFor({
+        feature: FIELD_SUGGESTION_FEATURE,
+        subject: "Synthetic image item",
+        rules: "Choose one.",
+        choices: ["Alpha", "Beta"],
+        images: ["data:image/png;base64,AAAA"],
+      }),
+    ).toBe(VISION_DECISION_MODEL);
+  });
+
+  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+    "routes %s via enum extraction without Clef dispatch or fabricated confidence",
+    async (decisionModel) => {
+      resetDecisionTransport();
+      const { runDecisionChoice: request, runDecisionChoices } =
+        await import("./decision-model");
+      const sent: { model: string; input: Record<string, unknown> }[] = [];
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        const payload = JSON.parse(String(init?.body)) as {
+          model: string;
+          input: Record<string, unknown>;
+        };
+        sent.push(payload);
+        const state = String(payload.input.state);
+        const value = state.includes("abstain")
+          ? null
+          : state.includes("high-p-null")
+            ? "Home > Tools"
+            : "Food > Pantry";
+        const pNull =
+          value === null ? 0.78 : state.includes("high-p-null") ? 0.65 : 0.01;
+        return Response.json({
+          result: {
+            model:
+              decisionModel === "@cf/cloudflare/clairic"
+                ? "clairic-27b"
+                : "clairic-flash",
+            answers: {
+              selection: {
+                type: "enum",
+                value,
+                valid: true,
+                complete: true,
+                p_null: pNull,
+                confidence: value === null ? pNull : 0.99,
+              },
+            },
+            usage: { input_tokens: 340, output_tokens: 7 },
+          },
+        });
+      });
+
+      const onTokenUsage = vi.fn();
+      const picked = await request({
+        ...base,
+        decisionModel,
+        subject: "Synthetic pantry jar",
+        rules: "Choose one synthetic category.",
+        choices: ["Home > Tools", "Food > Pantry"],
+        images: ["data:image/png;base64,AAAA"],
+        onTokenUsage,
+      });
+
+      expect(picked).toEqual({
+        selectedIndex: 1,
+        confidence: "low",
+        probability: null,
+        ranked: [],
+      });
+      expect(onTokenUsage).toHaveBeenCalledWith({
+        inputTokens: 340,
+        outputTokens: 7,
+      });
+      expect(sent[0]).toEqual({
+        model: decisionModel,
+        input: {
+          state: "Synthetic pantry jar",
+          images: ["data:image/png;base64,AAAA"],
+          fields: {
+            selection: {
+              type: "enum",
+              enum: ["Home > Tools", "Food > Pantry"],
+              instructions: "Choose one synthetic category.",
+              nullable: true,
+            },
+          },
+        },
+      });
+      expect(sent[0]?.model).not.toContain("clef");
+      expect(sent[0]?.input).not.toHaveProperty("questions");
+
+      // Null and high p_null answers abstain with null probability and low confidence.
+      const [abstained, thresholded] = await runDecisionChoices([
+        {
+          ...base,
+          decisionModel,
+          subject: "Synthetic abstain case",
+          rules: "Choose one synthetic category.",
+          choices: ["Home > Tools", "Food > Pantry"],
+        },
+        {
+          ...base,
+          decisionModel,
+          subject: "Synthetic high-p-null case",
+          rules: "Choose one synthetic category.",
+          choices: ["Home > Tools", "Food > Pantry"],
+        },
+      ]);
+      expect(abstained).toEqual({
+        selectedIndex: null,
+        confidence: "low",
+        probability: null,
+        ranked: [],
+      });
+      expect(thresholded).toEqual({
+        selectedIndex: null,
+        confidence: "low",
+        probability: null,
+        ranked: [],
+      });
+    },
+  );
+
+  it.each(["@cf/cloudflare/clairic-flash", "@cf/cloudflare/clairic"] as const)(
+    "refuses included-only %s before gateway transmission and reuses extraction response cache",
+    async (decisionModel) => {
+      resetDecisionTransport();
+      const send = vi.fn(async () =>
+        Response.json({
+          result: {
+            answers: {
+              selection: {
+                type: "enum",
+                value: "Beta",
+                valid: true,
+                complete: true,
+                p_null: 0.01,
+                confidence: 0.96,
+              },
+            },
+            usage: { input_tokens: 150, output_tokens: 4 },
+          },
+        }),
+      );
+      vi.stubGlobal("fetch", send);
+      const { runDecisionChoice: request } = await import("./decision-model");
+
+      await expect(
+        request({
+          ...base,
+          decisionModel,
+          choices: ["Alpha", "Beta"],
+          usage: { ...base.usage, funding: "included" },
+        }),
+      ).rejects.toMatchObject({ reason: "ai_funding_window" });
+      expect(send).not.toHaveBeenCalled();
+
+      const cachedInput = {
+        ...base,
+        feature: FIELD_SUGGESTION_FEATURE,
+        decisionModel,
+        subject: `Synthetic cached clairic ${crypto.randomUUID()}`,
+        choices: ["Alpha", "Beta"],
+      };
+      const first = await request(cachedInput);
+      const second = await request(cachedInput);
+      expect(first).toEqual({
+        selectedIndex: 1,
+        confidence: "low",
+        probability: null,
+        ranked: [],
+      });
+      expect(second).toEqual(first);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("rejects out-of-enum Clairic answers and refuses DecisionPort with Clairic", async () => {
+    resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        answers: {
+          selection: {
+            type: "enum",
+            value: "Outside Choice",
+            valid: true,
+            p_null: 0.01,
+            confidence: 0.99,
+          },
+        },
+      }),
+    );
+    await expect(
+      request({
+        ...base,
+        decisionModel: "@cf/cloudflare/clairic-flash",
+        choices: ["Alpha", "Beta"],
+      }),
+    ).rejects.toThrow(/Clairic returned/);
+
+    await expect(
+      request({
+        ...base,
+        decisionModel: "@cf/cloudflare/clairic-flash",
+        choices: ["Alpha", "Beta"],
+        port: decisionPortFor("c0", { c0: 0.9, none: 0.1 }),
+      }),
+    ).rejects.toThrow(/does not use DecisionPort/);
+  });
+});

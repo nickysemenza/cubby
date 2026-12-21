@@ -196,7 +196,8 @@ export async function classifyBrowserClipPage(
         operation: "browser_clip.classify_page",
       },
     });
-    if (decision.selectedIndex === null) return null;
+    if (decision.selectedIndex === null || decision.probability === null)
+      return null;
     const pageKind = BROWSER_CLIP_PAGE_CLASSES[decision.selectedIndex];
     if (!pageKind) return null;
     return { pageKind, confidence: decision.probability };
@@ -232,7 +233,8 @@ export async function classifyOrderRefundSignal(
     const verdict = REFUND_SIGNAL_CHOICES[decision.selectedIndex] ?? null;
     if (
       verdict === "boilerplate_policy" &&
-      decision.probability < REFUND_BOILERPLATE_MIN_CONFIDENCE
+      (decision.probability === null ||
+        decision.probability < REFUND_BOILERPLATE_MIN_CONFIDENCE)
     ) {
       return "actual_order_event";
     }
@@ -394,7 +396,10 @@ export async function pickBestStagedHeroImage(options: {
           result.selectedIndex !== null
             ? (HERO_IMAGE_VERDICTS[result.selectedIndex] ?? "unusable")
             : "unusable";
-        if (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65) {
+        if (
+          result.probability === null ||
+          (model === FAST_VISION_DECISION_MODEL && result.probability < 0.65)
+        ) {
           continue;
         }
         verdictsObtained += 1;

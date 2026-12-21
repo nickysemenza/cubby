@@ -594,4 +594,178 @@ describe("clairic-model", () => {
       fields: { title: { type: "text" } },
     });
   });
+
+  it("extracts enum fields, enforces membership, applies p_null threshold, and reports compute-only token usage", async () => {
+    const port: ClairicPort = vi.fn(async ({ request }) => {
+      const choice = request.state.includes("abstain")
+        ? null
+        : request.state.includes("uncertain")
+          ? "Home > Hardware"
+          : "Food > Pantry";
+      const pNull =
+        choice === null
+          ? 0.8
+          : request.state.includes("uncertain")
+            ? 0.6
+            : 0.01;
+      return {
+        body: {
+          result: {
+            model: "clairic-flash",
+            answers: {
+              selection: {
+                type: "enum",
+                value: choice,
+                valid: true,
+                complete: true,
+                p_null: pNull,
+                confidence: choice === null ? pNull : 0.98,
+              },
+            },
+            usage: { input_tokens: 210, output_tokens: 5 },
+          },
+        },
+      };
+    });
+
+    const choices = ["Food > Pantry", "Home > Hardware"] as const;
+    const onTokenUsage = vi.fn();
+
+    const picked = await runClairicExtraction({
+      feature: SYNTHETIC_FEATURE,
+      state: "Synthetic dry pasta box",
+      fields: {
+        selection: {
+          type: "enum",
+          enum: choices,
+          instructions: "Choose one synthetic category.",
+          nullable: true,
+        },
+      },
+      usage: { operation: "syntheticEnumExtract" },
+      onTokenUsage,
+      port,
+    });
+    expect(picked.answers.selection).toMatchObject({
+      value: "Food > Pantry",
+      confidence: 0.98,
+      pNull: 0.01,
+      valid: true,
+      complete: true,
+    });
+    expect(onTokenUsage).toHaveBeenCalledWith({
+      inputTokens: 210,
+      outputTokens: 5,
+    });
+
+    const abstained = await runClairicExtraction({
+      feature: SYNTHETIC_FEATURE,
+      state: "Synthetic abstain item",
+      fields: {
+        selection: {
+          type: "enum",
+          enum: choices,
+          instructions: "Choose one synthetic category.",
+          nullable: true,
+        },
+      },
+      usage: { operation: "syntheticEnumExtract" },
+      port,
+    });
+    expect(abstained.answers.selection.value).toBeNull();
+
+    const thresholded = await runClairicExtraction({
+      feature: SYNTHETIC_FEATURE,
+      state: "Synthetic uncertain item",
+      fields: {
+        selection: {
+          type: "enum",
+          enum: choices,
+          instructions: "Choose one synthetic category.",
+          nullable: true,
+        },
+      },
+      usage: { operation: "syntheticEnumExtract" },
+      port,
+    });
+    expect(thresholded.answers.selection.value).toBeNull();
+  });
+
+  it("rejects invalid enum definitions, out-of-enum answers, and valid:false enum answers", async () => {
+    const port: ClairicPort = vi.fn();
+    await expect(
+      runClairicExtraction({
+        feature: SYNTHETIC_FEATURE,
+        state: "Synthetic state",
+        fields: {
+          selection: { type: "enum", enum: [], nullable: true },
+        },
+        usage: { operation: "syntheticEnumInvalid" },
+        port,
+      }),
+    ).rejects.toThrow(/requires at least one choice/);
+
+    await expect(
+      runClairicExtraction({
+        feature: SYNTHETIC_FEATURE,
+        state: "Synthetic state",
+        fields: {
+          selection: { type: "enum", enum: ["A", "A"], nullable: true },
+        },
+        usage: { operation: "syntheticEnumDuplicate" },
+        port,
+      }),
+    ).rejects.toThrow(/requires unique choices/);
+    expect(port).not.toHaveBeenCalled();
+
+    const outsidePort: ClairicPort = vi.fn(async () => ({
+      body: {
+        answers: {
+          selection: {
+            type: "enum",
+            value: "Invented Category",
+            p_null: 0.02,
+            confidence: 0.99,
+            valid: true,
+          },
+        },
+      },
+    }));
+    await expect(
+      runClairicExtraction({
+        feature: SYNTHETIC_FEATURE,
+        state: "Synthetic state",
+        fields: {
+          selection: { type: "enum", enum: ["Alpha", "Beta"], nullable: true },
+        },
+        usage: { operation: "syntheticEnumOutside" },
+        port: outsidePort,
+      }),
+    ).rejects.toThrow(/incompatible value for enum field "selection"/);
+
+    const invalidFlagPort: ClairicPort = vi.fn(async () => ({
+      body: {
+        answers: {
+          selection: {
+            type: "enum",
+            value: "Alpha",
+            p_null: 0.02,
+            confidence: 0.99,
+            valid: false,
+          },
+        },
+      },
+    }));
+    await expect(
+      runClairicExtraction({
+        feature: SYNTHETIC_FEATURE,
+        state: "Synthetic state",
+        fields: {
+          selection: { type: "enum", enum: ["Alpha", "Beta"], nullable: true },
+        },
+        usage: { operation: "syntheticEnumInvalidFlag" },
+        port: invalidFlagPort,
+      }),
+    ).rejects.toThrow(/invalid value for enum field "selection"/);
+  });
 });

@@ -53,7 +53,16 @@ export async function productionCandidateChoice(
       },
     };
     model = decisionModelFor(question);
-    return runDecisionChoice(question);
+    const result = await runDecisionChoice(question);
+    if (result.probability === null) {
+      return {
+        selectedIndex: null,
+        confidence: "low",
+        probability: 0,
+        ranked: [],
+      };
+    }
+    return { ...result, probability: result.probability };
   };
   return {
     choose,

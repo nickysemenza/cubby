@@ -102,7 +102,7 @@ export interface UnifiedRecipeImportOptions {
   classifyPage?: (
     input: RecipePageGateInput,
     ctx: AiRunContext,
-  ) => Promise<{ choice: RecipePageGateChoice; probability: number }>;
+  ) => Promise<{ choice: RecipePageGateChoice; probability: number | null }>;
   /** Test seam for fast (`gpt-6-luna`) structured extraction. */
   extractStructured?: (
     request: AiChatRequest,
