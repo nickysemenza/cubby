@@ -155,8 +155,8 @@ describe("declared option glyphs", () => {
     ];
     expect(
       names.filter((name) => {
-        const spec: { phosphor?: string; sfSymbol?: string } = ICONS[name];
-        return !spec.phosphor || !spec.sfSymbol;
+        const spec: { iconify?: string; sfSymbol?: string } = ICONS[name];
+        return !spec.iconify || !spec.sfSymbol;
       }),
     ).toEqual([]);
   });

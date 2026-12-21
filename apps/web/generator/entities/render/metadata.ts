@@ -8,8 +8,7 @@ import {
   assertCrossPlatformIcon,
   entityIconName,
   iconExportName,
-  phosphorGlyph,
-  phosphorModule,
+  iconImportPath,
 } from "../../icons.ts";
 import { z } from "zod";
 import { compileRelatedViews } from "./related-views.ts";
@@ -1352,8 +1351,8 @@ export const renderEntityMetadataArtifacts = (
     // Keyed by icon name; each entity's glyph loads eagerly with the shell.
     artifact("apps/web/src/entity/generated/entity-icon-data.gen.ts", {
       imports: browserIcons.map((name) => ({
-        from: phosphorModule(phosphorGlyph(name)),
-        names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
+        from: iconImportPath(name),
+        names: [iconExportName(name)],
       })),
       consts: [
         {
@@ -1407,8 +1406,8 @@ export const renderEntityMetadataArtifacts = (
           imports: [
             { from: "~/ui/icon", names: ["Icon"], typeOnly: true },
             ...coreAttributeIcons.map((name) => ({
-              from: phosphorModule(phosphorGlyph(name)),
-              names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
+              from: iconImportPath(name),
+              names: [iconExportName(name)],
             })),
           ],
           consts: [
@@ -1443,8 +1442,8 @@ export const renderEntityMetadataArtifacts = (
           imports: [
             { from: "~/ui/icon", names: ["Icon"], typeOnly: true },
             ...names.map((name) => ({
-              from: phosphorModule(phosphorGlyph(name)),
-              names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
+              from: iconImportPath(name),
+              names: [iconExportName(name)],
             })),
           ],
           consts: [

@@ -28,7 +28,7 @@ type PropertyBan = Extract<
 const ICON_IMPORTS: ImportBans = {
   patterns: [
     {
-      regex: "^@phosphor-icons/",
+      regex: "^@(?:phosphor-icons|iconify(?:-json)?)/",
       message:
         "Import `~/ui/icons/<name>.gen` (add the name to packages/schemas/src/values/icons.ts and run `pnpm generate`), or the `Icon` types from `~/ui/icon`.",
     },
@@ -1072,16 +1072,11 @@ export default defineConfig({
         },
       },
       {
-        // The semantic icon registry is the only importer of the glyph library.
-        files: [
-          "apps/web/src/ui/icon.ts",
-          "apps/web/src/ui/icons/*.gen.ts",
-          "apps/web/src/ui/domain/option-glyphs.gen.ts",
-          "apps/web/src/entity/generated/entity-icon-data.gen.ts",
-        ],
+        // Only the icon generator reads Iconify icon sets; web code imports `~/ui/icons/*.gen`.
+        files: ["apps/web/generator/icons.ts"],
         rules: {
           "no-restricted-imports": restrictImports(
-            WEB_SOURCE_IMPORTS,
+            SOURCE_IMPORTS,
             ICON_IMPORTS,
           ),
         },

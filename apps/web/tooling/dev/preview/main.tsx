@@ -36,7 +36,6 @@ import {
   type PreviewEntity,
   type PreviewState,
 } from "./fixtures";
-import { IconProvider } from "~/ui/icon";
 
 installFeatures();
 
@@ -75,13 +74,11 @@ function openPreview(entity: PreviewEntity, state: PreviewState) {
 
 const rootRoute = createRootRoute({
   component: () => (
-    <IconProvider>
-      <Provider queryClient={queryClient}>
-        <Outlet />
-        <Toaster />
-        <ErrorDetailsDialogHost />
-      </Provider>
-    </IconProvider>
+    <Provider queryClient={queryClient}>
+      <Outlet />
+      <Toaster />
+      <ErrorDetailsDialogHost />
+    </Provider>
   ),
 });
 

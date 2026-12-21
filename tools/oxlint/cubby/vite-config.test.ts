@@ -19,7 +19,10 @@ const PROPERTIES = "eslint/no-restricted-properties";
 const GLOBALS = "eslint/no-restricted-globals";
 
 const importBans: Record<string, (options: Options) => boolean> = {
-  icon: (o) => !!o.patterns?.some((p) => p.regex === "^@phosphor-icons/"),
+  icon: (o) =>
+    !!o.patterns?.some(
+      (p) => p.regex === "^@(?:phosphor-icons|iconify(?:-json)?)/",
+    ),
   dialog: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
   testOnly: (o) => !!o.patterns?.some((p) => p.regex?.includes("vitest")),
@@ -86,13 +89,7 @@ const importCases: Record<string, string[]> = {
     "web",
     "picker",
   ],
-  "apps/web/src/ui/icons/search.gen.ts": [
-    "dialog",
-    "testOnly",
-    "pgPool",
-    "web",
-    "picker",
-  ],
+  "apps/web/generator/icons.ts": ["dialog", "testOnly", "pgPool"],
   "packages/schemas/src/entity-definitions/product.entity.ts": source,
   "apps/web/src/server/db/helpers/query.unit.test.ts": [...always, "seed"],
   "apps/web/tooling/dev/worker.ts": [...always, "pgPool", "seed"],
@@ -158,7 +155,7 @@ test("only the owning modules drop the icon or dialog bans", () => {
     if (!(IMPORTS in rules)) continue;
     const [, options] = rules[IMPORTS] as [string, Options];
     const missing = always.filter((name) => !importBans[name]!(options));
-    const owner = files.includes("apps/web/src/ui/icon.ts")
+    const owner = files.includes("apps/web/generator/icons.ts")
       ? ["icon"]
       : files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
           files.includes("apps/web/src/ui/surfaces/overlay.tsx")

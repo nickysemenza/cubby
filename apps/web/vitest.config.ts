@@ -276,7 +276,6 @@ export default defineConfig({
                     // discovering them mid-test reloads the tab and loses assertions.
                     include: [
                       "@hookform/resolvers/zod",
-                      ...browser.iconDependencies,
                       "@tanstack/react-virtual",
                       "echarts/charts",
                       "echarts/components",

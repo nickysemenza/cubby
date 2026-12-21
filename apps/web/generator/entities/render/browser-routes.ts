@@ -31,13 +31,13 @@ const renderIndexPageImpl = (entity: RoutedEntity): string => {
     entity.route.create === "dialog"
       ? `<CreateDialogAction request={captureRequest(${JSON.stringify(entity.key)})} />`
       : entity.route.create === "page"
-        ? `<Button render={<Link to=${JSON.stringify(`/${basePath}/new`)} />} nativeButton={false}><PlusIcon />New</Button>`
+        ? `<Button render={<Link to=${JSON.stringify(`/${basePath}/new`)} />} nativeButton={false}><AddIcon />New</Button>`
         : null;
   const imports = [
     ...(entity.route.create === "page"
       ? [
           'import { Link } from "@tanstack/react-router";',
-          'import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";',
+          'import { AddIcon } from "~/ui/icons/add.gen";',
           'import { Button } from "~/ui/primitives/button";',
         ]
       : []),

@@ -17,7 +17,6 @@
       "ignoreDependencies": [
         // Filtered Apple builds run the web generator without apps/web/node_modules.
         "@faker-js/faker",
-        "@phosphor-icons/react",
         "cf",
         "drizzle-orm"
       ]
@@ -41,7 +40,7 @@
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
         // One generated leaf per web glyph. Consumers import only what they render.
-        "src/ui/icons/*.gen.ts!",
+        "src/ui/icons/*.gen.tsx!",
         // Loaded dynamically per entity in src/entity/metadata-loader.ts.
         "src/entity/generated/attribute-icon-data.*.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
