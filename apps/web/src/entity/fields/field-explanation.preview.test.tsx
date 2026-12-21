@@ -1256,3 +1256,257 @@ it("shows a compact category ledger with the prediction's own run", async () => 
       expect(row.getBoundingClientRect().height).toBeLessThan(38);
   });
 });
+
+/** Two purchase items that settle on different categories through their products. */
+function buildMixedCategoryExplanation() {
+  const contributorNames = [
+    "Synthetic variety snack assortment with an unusually long catalogue title for wrapping",
+    "Synthetic garage shelf bracket pair, galvanised, with mounting hardware included",
+  ];
+  const ladder = (offset: number, category: string, value: string) => {
+    const rows = [
+      { title: "This expense", id: null },
+      { title: `Synthetic leaf ${offset}`, id: `PCT-${offset}K7M` },
+      { title: `Synthetic branch ${offset}`, id: `PCT-${offset}P2N` },
+      { title: `Synthetic root ${offset}`, id: `PCT-${offset}R3T` },
+    ].map((row, index) => ({
+      title: row.title,
+      ref: row.id
+        ? {
+            entityKind: "productCategory" as const,
+            entityId: testShortcode("productCategory", row.id),
+          }
+        : null,
+      used: index === 3,
+    }));
+    return {
+      rows: rows.map((row) => ({
+        entity: row.ref?.entityKind ?? null,
+        id: row.ref?.entityId ?? null,
+        title: row.title,
+        trailing: row.used ? value : null,
+        state: row.used
+          ? { kind: "done", label: "Used" }
+          : { kind: "skipped", label: "Not set" },
+        lines: [],
+      })),
+      steps: rows.map((row, index) => ({
+        source: row.ref?.entityKind ?? "self",
+        reason: row.used ? "assigned" : "not_set",
+        effect: row.used ? "used" : "fallback",
+        // The server's rows start with the contributor's own summary.
+        rowIndex: index + 1,
+        observed: [
+          {
+            label: row.title,
+            entity: row.ref,
+            value: row.ref
+              ? {
+                  mode: row.used ? "mapped" : "inherit",
+                  category: row.used ? category : null,
+                }
+              : null,
+          },
+        ],
+      })),
+    };
+  };
+  const contributors = [
+    ladder(1, spendingCategoryId, "Synthetic landscaping"),
+    ladder(2, fallbackCategoryId, "Synthetic gardening"),
+  ].map(({ rows, steps }, index) => ({
+    chain: {
+      kind: "records",
+      presentation: "timeline",
+      title: contributorNames[index],
+      empty: "Nothing to inherit from",
+      rows: [
+        {
+          entity: "expense",
+          id: testShortcode("expense", `EXP-${index + 1}K7M`),
+          title: contributorNames[index],
+          trailing: rows.at(-1)?.trailing,
+          lines: [{ text: `$${index + 10}; positive allocation basis` }],
+        },
+        ...rows,
+      ],
+    },
+    steps,
+  }));
+  const data = fieldExplanationOutput.parse({
+    subject: { entityKind: "expense", entityId: expenseId },
+    field: "spendingCategoryId",
+    label: "Spending category",
+    envelope: {
+      current: {
+        assignment: null,
+        controls: { kind: "readonly", reason: "allocated" },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "empty", reason: "mixed" },
+          provenance: { kind: "allocated" },
+        },
+      },
+    },
+    evaluatedAt: "2026-12-19T12:00:00Z",
+    rule: {
+      id: "expense.effective-spending-category",
+      revision: 2,
+      description: "Synthetic layered spending category precedence.",
+    },
+    sources: [
+      ...[spendingCategoryId, fallbackCategoryId].map((entityId, index) => ({
+        label: "Category share",
+        entity: { entityKind: "spendingCategory", entityId },
+        value: { amount: index + 10, basis: "positive", incomplete: false },
+      })),
+      {
+        label: "Unclassified share",
+        entity: null,
+        value: { amount: null, basis: "unclassified", incomplete: true },
+      },
+    ],
+    resolutionEvidence: {
+      chain: {
+        kind: "records",
+        presentation: "timeline",
+        rows: [],
+        empty: "Follows contributing items",
+        footer: "2 allocation shares",
+      },
+      contributors,
+      fallbackSource: null,
+      outcome: "mixed",
+    },
+    truncated: false,
+    actions: [],
+  });
+  return { data, contributorNames };
+}
+
+for (const [width, theme] of [
+  [1366, "light"],
+  [360, "dark"],
+] as const) {
+  it(`leads a mixed category with its shares and keeps contributor rows to one line at ${width}px in ${theme} mode`, async () => {
+    await page.viewport(width, 900);
+    const root = document.documentElement;
+    const original = root.getAttribute("data-theme");
+    root.dataset.theme = theme;
+    try {
+      harness = createBrowserTestHarness();
+      const { data, contributorNames } = buildMixedCategoryExplanation();
+      serveCategoryLedger(data);
+      render(
+        <WhyValue
+          entity="expense"
+          id={expenseId}
+          field="spendingCategoryId"
+          label="Spending category"
+          resolution={data.envelope}
+        />,
+        { wrapper: harness.wrapper },
+      );
+      await userEvent.click(
+        screen.getByRole("button", {
+          name: /how spending category is determined/i,
+        }),
+      );
+      const panel = await screen.findByRole(
+        width < 768 ? "dialog" : "complementary",
+        width < 768 ? {} : { name: "How Spending category is determined" },
+      );
+      const ui = within(panel);
+
+      // The shares lead, one line each, and are not repeated as evidence.
+      const shares = within(
+        await ui.findByRole("list", { name: "Allocation shares" }),
+      ).getAllByRole("listitem");
+      expect(shares).toHaveLength(3);
+      await waitFor(() =>
+        expect(
+          within(shares[0]!).getByRole("link", {
+            name: "Synthetic landscaping",
+          }),
+        ).toBeVisible(),
+      );
+      expect(shares[0]).toHaveTextContent("$10· Positive");
+      expect(shares[0]).not.toHaveTextContent("Incomplete");
+      expect(shares[2]).toHaveTextContent(
+        "UnclassifiedUnpriced· UnclassifiedIncomplete",
+      );
+      for (const share of shares)
+        expect(share.getBoundingClientRect().height).toBeLessThan(30);
+      expect(ui.queryByText("Evidence")).not.toBeInTheDocument();
+      expect(ui.queryByText("Category share")).not.toBeInTheDocument();
+      expect(ui.getAllByText("Mixed")).toHaveLength(1);
+      expect(ui.getByText("Follows 2 contributing items")).toBeVisible();
+      expect(
+        ui.queryByText("All sources in priority order"),
+      ).not.toBeInTheDocument();
+
+      // Each contributor is named once, in its heading, above its own ladder.
+      const ledgers = [
+        ...panel.querySelectorAll<HTMLElement>("[data-contributor-ledger]"),
+      ];
+      expect(ledgers).toHaveLength(2);
+      for (const [index, ledger] of ledgers.entries()) {
+        const name = contributorNames[index]!;
+        expect(within(ledger).getAllByText(name)).toHaveLength(1);
+        const heading = within(ledger).getByRole("heading", { name });
+        expect(within(heading).getByRole("link")).toBeVisible();
+        expect(heading.getBoundingClientRect().height).toBeLessThan(30);
+        // One line, or a caption line under the title on a phone.
+        expect(
+          ledger
+            .querySelector("[data-contributor-header]")!
+            .getBoundingClientRect().height,
+        ).toBeLessThan(width < 768 ? 45 : 30);
+        expect(ledger).toHaveTextContent(
+          `$${index + 10}; positive allocation basis`,
+        );
+        const rows = [
+          ...ledger.querySelectorAll<HTMLElement>("li[data-ledger-row]"),
+        ];
+        expect(rows.map((row) => row.dataset.ledgerRow)).toEqual([
+          "1",
+          "2",
+          "3",
+          "4",
+        ]);
+        expect(rows.map((row) => row.dataset.rowStatus)).toEqual([
+          "fallback",
+          "fallback",
+          "fallback",
+          "used",
+        ]);
+        expect(
+          rows.map(
+            (row) => row.querySelector("[data-row-mode]")?.textContent ?? null,
+          ),
+        ).toEqual([null, "inherit", "inherit", "mapped"]);
+        expect(rows[3]).toHaveTextContent("✓ Used");
+        expect(
+          within(rows[3]!).getByRole("link", {
+            name: ["Synthetic landscaping", "Synthetic gardening"][index],
+          }),
+        ).toBeVisible();
+        for (const row of rows)
+          expect(row.getBoundingClientRect().height).toBeLessThan(40);
+        expect(ledger.querySelector("dl")).toBeNull();
+        expect(ledger.scrollWidth).toBeLessThanOrEqual(ledger.clientWidth);
+      }
+
+      // Nothing pushes the panel or the page sideways.
+      expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+      for (const scroller of panel.querySelectorAll(".overflow-y-auto"))
+        expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth);
+      expect(root.scrollWidth).toBeLessThanOrEqual(width);
+    } finally {
+      if (original === null) root.removeAttribute("data-theme");
+      else root.setAttribute("data-theme", original);
+    }
+  });
+}
