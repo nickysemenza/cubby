@@ -606,6 +606,36 @@ describe("Product field review and correction", () => {
       { entity: "product", recordId: productRow.id, fields: ["categoryId"] },
       { produce: async () => ({ proposal: null, outcome: "none" }) },
     );
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic seller",
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-01-01",
+    });
+    const item = (productId: typeof productRow.id | null) =>
+      insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: order.id,
+        productId,
+        name: "Synthetic item",
+        date: "2026-01-01",
+        lineKind: "principal",
+        cost: 200n,
+        costType: "materials",
+        trade: "other",
+      });
+    const linked = await item(productRow.id);
+    const unrelated = await item(null);
+    for (const line of [linked, unrelated])
+      await runFieldFillJob(
+        ctx.db,
+        {
+          entity: "expense",
+          recordId: line.id,
+          fields: ["spendingCategoryId"],
+        },
+        { produce: async () => ({ proposal: null, outcome: "none" }) },
+      );
     const queue = captureBackgroundQueue();
     try {
       const edit = (rollback: boolean) =>
@@ -659,6 +689,11 @@ describe("Product field review and correction", () => {
                 scope: {
                   targets: [
                     {
+                      entity: "expense",
+                      fields: ["spendingCategoryId"],
+                      filters: { ids: [linked.shortcode] },
+                    },
+                    {
                       entity: "product",
                       fields: ["categoryId"],
                       filters: { ids: [productRow.shortcode] },
@@ -673,6 +708,21 @@ describe("Product field review and correction", () => {
       expect(
         queue.messages.some((m) => m.version === 4 && m.kind === "run_step"),
       ).toBe(true);
+
+      const unused = await insertFieldsFixture(ctx.db, "productCategory", {
+        name: "Synthetic empty group",
+      });
+      await updateProductCategory(
+        ctx.db,
+        unused.shortcode,
+        { spendingCategoryMode: "blocked" },
+        ctx.actor,
+      );
+      expect(
+        queue.messages
+          .filter((m) => m.version === 4 && m.kind === "taxonomy_refresh")
+          .at(-1),
+      ).toMatchObject({ catalogs: ["linkedSpending"] });
     } finally {
       queue.restore();
     }
