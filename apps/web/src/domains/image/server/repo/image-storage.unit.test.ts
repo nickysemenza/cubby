@@ -1146,16 +1146,17 @@ describe("Browser Companion uploads", () => {
 
   it("stages every upload at its own key, same-named PDFs included", async () => {
     const { service, storage } = setup();
-    const stage = () =>
-      service.stageBrowserUpload(database, {
-        filename: "receipt.pdf",
-        contentType: "application/pdf",
-        size: 1_024,
-      });
-    const first = await stage();
-    const second = await stage();
+    const pdf = {
+      filename: "receipt.pdf",
+      contentType: "application/pdf" as const,
+      byteLength: 1_024,
+    };
+    const batch = await service.stageBrowserUploads(database, [pdf, pdf]);
+    const [first, second] = batch;
+    if (!first || !second) throw Error("Missing staged files");
+    expect(storage.pendingBatches).toEqual([2]);
     expect(first.key).not.toBe(second.key);
-    for (const staged of [first, second])
+    for (const staged of batch)
       expect(staged.key).toMatch(
         /^cubby\/documents\/browser-companion\/receipt-[0-9a-f-]{36}\.pdf$/u,
       );
