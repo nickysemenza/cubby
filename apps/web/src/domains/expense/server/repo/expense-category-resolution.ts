@@ -253,11 +253,12 @@ export function expenseCategoryRepeatsSql(
       THEN "vendorId"::text || ':' || description END AS key
     FROM items
   ), examples AS (
-    SELECT k.key,c.id AS category,min(k.shortcode) AS first,max(k.shortcode) AS last
+    SELECT k.key,c.id AS category,c.shortcode AS code,min(k.shortcode) AS first,max(k.shortcode) AS last
     FROM keyed k JOIN ${spendingCategoryCatalogSql(draft)} c ON c.id=k.category AND ${notDeleted("c")}
-    WHERE k.key IS NOT NULL GROUP BY k.key,c.id
+    WHERE k.key IS NOT NULL GROUP BY k.key,c.id,c.shortcode
   )
   SELECT target.id AS "expenseId", count(*) AS "categoryCount",
+    array_agg(ex.code ORDER BY ex.code) AS "categoryCodes",
     CASE WHEN count(*)=1 THEN min(ex.category::text)::uuid END AS "spendingCategoryId",
     CASE WHEN count(*)=1 THEN min(CASE WHEN ex.first=target.shortcode THEN ex.last ELSE ex.first END) END AS "sourceCode"
   FROM keyed target JOIN examples ex ON target.key=ex.key

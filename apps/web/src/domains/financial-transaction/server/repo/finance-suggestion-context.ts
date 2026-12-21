@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   type ExpenseSpendingCategoryResolutionDraft,
   expenseSpendingCategoryResolutionSql,
+  expenseCategoryRepeatsSql,
   parseExpenseCategoryResolution,
   spendingClassificationRevision,
 } from "~/domains/expense/server/repo/expense-category-resolution";
@@ -165,14 +166,27 @@ export async function loadFinanceSuggestionContext(
   const shortcode = parseShortcodeFor(entity, entityId);
   const id = await resolveOrThrow(db, entity, shortcode);
   const database = unwrapDb(db);
-  const rootRows = z.array(z.object({ data: evidenceRow })).parse(
-    await database.execute(
-      sql`
-    SELECT to_jsonb(saved) AS data FROM ${sql.identifier(financeTables[entity])} saved WHERE id = ${id} AND ${notDeleted("saved")}
+  // The inspector and the prediction use the same self-excluding matches.
+  // Only category paths enter the prompt, never another receipt's identifiers.
+  const repeatCodes =
+    entity === "expense"
+      ? sql`(SELECT to_jsonb(r."categoryCodes") FROM (${expenseCategoryRepeatsSql(undefined, sql`saved.id`)}) r)`
+      : sql`NULL`;
+  const rootRows = z
+    .array(
+      z.object({
+        data: evidenceRow,
+        repeatCodes: z.array(z.string()).nullable(),
+      }),
+    )
+    .parse(
+      await database.execute(
+        sql`
+    SELECT to_jsonb(saved) AS data, ${repeatCodes} AS "repeatCodes" FROM ${sql.identifier(financeTables[entity])} saved WHERE id = ${id} AND ${notDeleted("saved")}
   `,
-      "objects",
-    ),
-  );
+        "objects",
+      ),
+    );
   const row = rootRows[0]?.data;
   if (!row || (entity === "financialTransaction" && row.status === "void"))
     throw createAppError(
@@ -272,7 +286,9 @@ export async function loadFinanceSuggestionContext(
       : [];
   const truncated =
     purchases.length > 100 || lines.length > 200 || allocations.length > 100;
+  const matches = rootRows[0]?.repeatCodes;
   const evidence = {
+    ...(matches?.length ? { matchingOverrides: matches } : {}),
     savedRecord: root,
     categoryAllocations,
     purchases: purchases.slice(0, 100),
@@ -286,6 +302,14 @@ export async function loadFinanceSuggestionContext(
   // The revision fences apply on household classification policy; the
   // prompt shows its effect on these lines, never the hash itself.
   const subject = JSON.stringify({
+    ...(matches?.length
+      ? {
+          matchingExpenseExamples: matches.map((code) =>
+            categoryPath.get(code),
+          ),
+          conflictingExamples: matches.length > 1,
+        }
+      : {}),
     savedRecord: promptRow(root, evidenceIds.root),
     categoryAllocations: rowsSchema
       .parse(categoryAllocations)
