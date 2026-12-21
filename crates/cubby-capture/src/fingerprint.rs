@@ -1,5 +1,5 @@
 //! The receipt fingerprint: one SHA-256 over the facts a receipt is made of,
-//! the same in the service worker and on the Cubby server.
+//! computed from normalized priced-group evidence without positional IDs.
 
 use crate::classify::PageInspection;
 use crate::js;
@@ -12,16 +12,11 @@ use sha2::{Digest, Sha256};
 pub type FingerprintInput = PageInspection;
 
 /// A deterministic SHA-256 hex digest of the receipt facts: the store host,
-/// normalized order number, each line's title, quantity, amount, product link
-/// and photo (origin and path), the total, every refund, return,
-/// cancellation, adjustment or status line, and every JSON-LD Order's status,
-/// payment and price facts. The same receipt read twice gives the same
-/// fingerprint; another store, a changed line or photo, a new refund or a new
-/// status (printed or only in JSON-LD) does not. `None` without an order id.
-///
-/// The digested text is exactly the extension's former
-/// `JSON.stringify({host, order, lines, total, status, orders})`, so
-/// fingerprints stay stable across the move to Rust.
+/// normalized order number, each priced item group's normalized text, product
+/// links and bare image URLs (in page order, never hashing positional `b#`/`g#`/`L#`/`I#`
+/// IDs), the total, every refund, return, cancellation, adjustment or status
+/// line, and every JSON-LD Order's status, payment and price facts.
+/// `None` without an order id.
 pub fn receipt_fingerprint(input: &FingerprintInput) -> Option<String> {
     let order_id = input.order_id.as_deref()?;
     let optional_string =
@@ -31,31 +26,37 @@ pub fn receipt_fingerprint(input: &FingerprintInput) -> Option<String> {
             .and_then(serde_json::Number::from_f64)
             .map_or(Value::Null, Value::Number)
     };
-    let lines: Vec<Value> = input
-        .line_evidence
+    let items: Vec<Value> = input
+        .item_facts
         .iter()
-        .map(|line| {
-            let mut row = vec![
-                Value::String(js::collapse(&line.title.to_lowercase())),
-                optional_number(line.quantity),
-                optional_number(line.amount),
-                optional_string(line.product_url.as_deref()),
-                optional_string(line.image_url.as_deref()),
-            ];
-            if line.unit_price.is_some() {
-                row.push(optional_number(line.unit_price));
-            }
-            Value::Array(row)
+        .map(|item| {
+            Value::Array(vec![
+                Value::String(js::collapse(&item.text.to_lowercase())),
+                Value::Array(
+                    item.links
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+                Value::Array(
+                    item.images
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ])
         })
         .collect();
-    let mut facts = String::from("{\"host\":");
+    let mut facts = String::from("{\"v\":3,\"host\":");
     facts.push_str(&js::stringify(&optional_string(
         input.store_host.as_deref(),
     )));
     facts.push_str(",\"order\":");
     js::write_string(&normalize_order_key(order_id), &mut facts);
-    facts.push_str(",\"lines\":");
-    facts.push_str(&js::stringify(&Value::Array(lines)));
+    facts.push_str(",\"items\":");
+    facts.push_str(&js::stringify(&Value::Array(items)));
     facts.push_str(",\"total\":");
     facts.push_str(&js::stringify(&optional_number(input.total)));
     facts.push_str(",\"status\":");
@@ -77,6 +78,7 @@ pub fn receipt_fingerprint(input: &FingerprintInput) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classify::{PageBundle, inspect_page_bundle};
     use serde_json::json;
 
     fn inspection(value: Value) -> PageInspection {
@@ -88,7 +90,11 @@ mod tests {
             "kind": "order",
             "orderId": "#syn-1001",
             "storeHost": "shop.example",
-            "lineEvidence": [{"title": "Widget  Deluxe", "quantity": 2, "amount": 21.25, "imageSrc": "ignored"}],
+            "itemFacts": [{
+                "text": "widget deluxe qty 2 $21.25",
+                "links": ["https://shop.example/p/widget"],
+                "images": []
+            }],
             "total": 42.5,
             "statusCues": ["delivered"],
             "orderFacts": [[["@type", "order"]]]
@@ -96,38 +102,69 @@ mod tests {
     }
 
     #[test]
-    fn matches_the_extension_digest() {
-        // sha256 of the exact text JavaScript's JSON.stringify produced:
-        // {"host":"shop.example","order":"SYN-1001","lines":[["widget deluxe",2,21.25,null,null]],"total":42.5,"status":["delivered"],"orders":[[["@type","order"]]]}
-        let expected: String = Sha256::digest(
-            br#"{"host":"shop.example","order":"SYN-1001","lines":[["widget deluxe",2,21.25,null,null]],"total":42.5,"status":["delivered"],"orders":[[["@type","order"]]]}"#,
-        )
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-        assert_eq!(
-            receipt_fingerprint(&inspection(base())).as_deref(),
-            Some(expected.as_str())
-        );
-    }
-
-    #[test]
-    fn unit_price_reallocation_changes_fingerprint() {
+    fn price_reallocation_changes_fingerprint() {
         let mut first = base();
-        first["lineEvidence"] = json!([
-            {"title": "Item A", "quantity": 2, "unitPrice": 2.0},
-            {"title": "Item B", "quantity": 2, "unitPrice": 4.0}
+        first["itemFacts"] = json!([
+            {"text": "item a qty 2 $2.00 each", "links": [], "images": []},
+            {"text": "item b qty 2 $4.00 each", "links": [], "images": []}
         ]);
         first["total"] = json!(12.0);
         let mut second = first.clone();
-        second["lineEvidence"] = json!([
-            {"title": "Item A", "quantity": 2, "unitPrice": 3.0},
-            {"title": "Item B", "quantity": 2, "unitPrice": 3.0}
+        second["itemFacts"] = json!([
+            {"text": "item a qty 2 $3.00 each", "links": [], "images": []},
+            {"text": "item b qty 2 $3.00 each", "links": [], "images": []}
         ]);
         assert_ne!(
             receipt_fingerprint(&inspection(first)),
             receipt_fingerprint(&inspection(second))
         );
+    }
+
+    #[test]
+    fn renumbering_block_ids_and_adding_banner_keeps_fingerprint_stable() {
+        let clean_bundle: PageBundle = serde_json::from_value(json!({
+            "pageUrl": "https://shop.example/orders/SYN-1001",
+            "title": "Order #SYN-1001",
+            "lines": ["Order #SYN-1001", "Total: $21.25"],
+            "hasItemRow": true,
+            "evidenceDoc": {
+                "blocks": [{
+                    "text": "Widget Deluxe $21.25 Delivered 2 hours ago",
+                    "groupId": "g1",
+                    "linkIds": ["L1"],
+                    "imageIds": ["I1"],
+                    "priced": true
+                }],
+                "links": [{"id": "L1", "href": "https://shop.example/p/10001", "groupId": "g1"}],
+                "images": [{"id": "I1", "url": "https://cdn.shop.example/w.jpg", "groupId": "g1"}]
+            }
+        }))
+        .unwrap();
+        let shifted_bundle: PageBundle = serde_json::from_value(json!({
+            "pageUrl": "https://shop.example/orders/SYN-1001",
+            "title": "Order #SYN-1001",
+            "lines": ["Order #SYN-1001", "Total: $21.25"],
+            "hasItemRow": true,
+            "evidenceDoc": {
+                "blocks": [
+                    {"text": "Holiday banner save 10%", "groupId": "g1", "priced": false},
+                    {
+                        "text": "Widget Deluxe $21.25 Delivered 5 hours ago",
+                        "groupId": "g9",
+                        "linkIds": ["L9"],
+                        "imageIds": ["I9"],
+                        "priced": true
+                    }
+                ],
+                "links": [{"id": "L9", "href": "https://shop.example/p/10001", "groupId": "g9"}],
+                "images": [{"id": "I9", "url": "https://cdn.shop.example/w.jpg", "groupId": "g9"}]
+            }
+        }))
+        .unwrap();
+        let a = inspect_page_bundle(&clean_bundle);
+        let b = inspect_page_bundle(&shifted_bundle);
+        assert_eq!(a, b);
+        assert_eq!(receipt_fingerprint(&a), receipt_fingerprint(&b));
     }
 
     #[test]
@@ -154,8 +191,11 @@ mod tests {
             );
         }
         let mut photo = base();
-        photo["lineEvidence"][0]["imageUrl"] = json!("https://cdn.shop.example/w.jpg");
+        photo["itemFacts"][0]["images"] = json!(["https://cdn.shop.example/w.jpg"]);
         assert_ne!(receipt_fingerprint(&inspection(photo)).unwrap(), first);
+        let mut link = base();
+        link["itemFacts"][0]["links"] = json!(["https://shop.example/p/other"]);
+        assert_ne!(receipt_fingerprint(&inspection(link)).unwrap(), first);
     }
 
     #[test]

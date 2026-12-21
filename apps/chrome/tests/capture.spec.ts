@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { expect, test } from "@playwright/test";
 
+import { compactPageBundle } from "../src/compact-bundle.ts";
 import { hasBlockingUpdateView } from "../src/updater.ts";
 
 import {
@@ -133,27 +134,30 @@ test("any non-denied store's order page is sent once with its order number, loca
       // The opaque path is a locator, never mistaken for the order number.
       orderLocatorUrl: ORDER_URL,
       receiptFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
-      lineEvidence: [
-        {
-          title: "Synthetic Mug",
-          variant: "Large / Blue",
-          quantity: 2,
-          amount: 24,
-          sku: "SYN-MUG-L",
-          productUrl: `${ACCOUNT}/products/synthetic-mug?variant=40001`,
-          imageUrl: "https://cdn.shop.example/files/mug.png",
-          stagedMediaKey: expect.stringMatching(/^IMG-/u),
-        },
-        {
-          title: "Synthetic Tea Tin",
-          quantity: 1,
-          amount: 8.5,
-          productUrl: `${ACCOUNT}/products/synthetic-tea`,
-          imageUrl: "https://cdn.shop.example/files/tea.png",
-          stagedMediaKey: expect.stringMatching(/^IMG-/u),
-        },
-      ],
     });
+    expect(clip!.lineEvidence).toBeUndefined();
+    expect(clip!.evidenceDoc).toBeDefined();
+    expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
+      `${ACCOUNT}/products/synthetic-mug?variant=40001`,
+      `${ACCOUNT}/products/synthetic-tea`,
+    ]);
+    expect(clip!.evidenceDoc!.images).toEqual([
+      expect.objectContaining({
+        url: "https://cdn.shop.example/files/mug.png",
+        stagedMediaKey: expect.stringMatching(/^IMG-/u),
+      }),
+      expect.objectContaining({
+        url: "https://cdn.shop.example/files/tea.png",
+        stagedMediaKey: expect.stringMatching(/^IMG-/u),
+      }),
+    ]);
+    expect(
+      clip!.evidenceDoc!.blocks.some(
+        (block) =>
+          block.text.includes("Synthetic Mug") &&
+          block.text.includes("SYN-MUG-L"),
+      ),
+    ).toBe(true);
     const sent = JSON.stringify(clip);
     for (const leaked of ["SECRET", "SIGNED", "utm_source"])
       expect(sent).not.toContain(leaked);
@@ -161,9 +165,9 @@ test("any non-denied store's order page is sent once with its order number, loca
     // for the order number.
     expect(clip!.orderId).not.toMatch(/^1Z|^\d{20,}$/u);
     // Each line's own thumbnail was staged from its full URL.
-    for (const line of clip!.lineEvidence ?? [])
+    for (const img of clip!.evidenceDoc!.images)
       expect(
-        harness.mock.uploads.get(line.stagedMediaKey!)?.bytes,
+        harness.mock.uploads.get(img.stagedMediaKey!)?.bytes,
       ).toBeGreaterThan(0);
     await expect
       .poll(async () => (await storedActivity(harness))[0])
@@ -481,7 +485,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                 <p>Order Total: $35.00</p>
                 <div class="shipment-expanded">
                   <div class="order-item">
-                    <a href="/products/kettle?variant=black">Synthetic Kettle</a>
+                    <a href="/products/kettle-10042?variant=black&context=grid">Synthetic Kettle</a>
                     <span>$20.00</span>
                   </div>
                 </div>
@@ -529,27 +533,55 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       }),
     );
 
-    await visit(harness, spaUrl);
+    const page = await visit(harness, spaUrl);
     await expect
       .poll(() => passiveClips(harness).length, { timeout: 10_000 })
       .toBe(1);
     const [clip] = passiveClips(harness);
+    const kettleHref = `${ACCOUNT}/products/kettle-10042?variant=black`;
+    const mugHref = `${ACCOUNT}/products/mug?variant=blue`;
     expect(clip!.orderId).toBe("SYN-701234");
-    expect(clip!.lineEvidence?.map((line) => line.title)).toEqual([
-      "Synthetic Kettle",
-      "Synthetic Mug",
-    ]);
+    expect(clip!.lineEvidence).toBeUndefined();
     expect(clip!.evidenceDoc).toBeDefined();
+    const kettleLink = clip!.evidenceDoc!.links.find(
+      (link) => link.href === kettleHref,
+    );
+    expect(kettleLink).toMatchObject({
+      href: kettleHref,
+      text: "Synthetic Kettle",
+      groupId: expect.stringMatching(/^g\d+$/u),
+    });
+    const kettleBlocks = clip!.evidenceDoc!.blocks.filter((block) =>
+      block.text.includes("Synthetic Kettle"),
+    );
+    expect(kettleBlocks).toHaveLength(1);
+    expect(kettleBlocks[0]).toMatchObject({
+      groupId: kettleLink!.groupId,
+      linkIds: [kettleLink!.id],
+    });
     expect(
-      clip!.evidenceDoc!.blocks.some(
-        (block) =>
-          block.text.includes("Synthetic Mug") && block.collapsed === true,
-      ),
-    ).toBe(true);
+      clip!
+        .evidenceDoc!.blocks.filter((block) =>
+          block.linkIds?.includes(kettleLink!.id),
+        )
+        .map((block) => block.id),
+    ).toEqual([kettleBlocks[0]!.id]);
+    const mugBlock = clip!.evidenceDoc!.blocks.find(
+      (block) =>
+        block.text.includes("Synthetic Mug") && block.collapsed === true,
+    );
+    expect(mugBlock).toBeDefined();
+    expect(mugBlock!.groupId).toBeDefined();
+    expect(mugBlock!.groupId).not.toBe(kettleLink!.groupId);
+    expect(mugBlock!.linkIds).not.toContain(kettleLink!.id);
     expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
-      `${ACCOUNT}/products/kettle?variant=black`,
-      `${ACCOUNT}/products/mug?variant=blue`,
+      kettleHref,
+      mugHref,
     ]);
+    for (const link of clip!.evidenceDoc!.links) {
+      expect(link.href).not.toContain("context=");
+      expect(link.href).not.toContain("grid");
+    }
     expect(
       clip!.evidenceDoc!.blocks.some(
         (block) =>
@@ -567,9 +599,214 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
           block.text.includes("HIDDEN_LI_SECRET"),
       ),
     ).toBe(false);
+
+    // Navigation still rejects links that drop non-tracking query parameters.
+    const bundle = await page.evaluate(compactPageBundle, {
+      text: 24_000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(bundle.links.map((link) => link.href)).not.toContain(kettleHref);
+    expect(
+      bundle.links.some((link) => link.href.includes("/products/kettle-10042")),
+    ).toBe(false);
+    for (const link of bundle.links) {
+      expect(link.href).not.toContain("context=");
+    }
   } finally {
     await harness.cleanup();
   }
+});
+
+test("evidenceDoc prevents query-only link conflation and preserves intact item-card groups", async ({
+  page,
+}) => {
+  const url = `${ACCOUNT}/orders/SYN-884210`;
+  await page.route(url, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: `<!doctype html><html><head><title>Order #SYN-884210</title></head><body>
+        <main>
+          <h1>Order #SYN-884210</h1>
+          <p>Placed December 15, 2026</p>
+          <div class="order-item" id="stable">
+            <a href="/gp/product/SYN0001234?storefrontMode=fresh&view=compact&ref_=ord_hz">Synthetic Roasting Pan</a>
+            <span>$30.25</span>
+          </div>
+          <div class="order-item" id="query-a">
+            <a href="/products/item?id=123">Query Item One</a>
+            <span>$10.00</span>
+          </div>
+          <div class="order-item" id="query-b">
+            <a href="/products/item?id=456">Query Item Two</a>
+            <span>$12.00</span>
+          </div>
+          <div class="order-item" id="itemid">
+            <a href="/p/1000123?itemId=555">Path Plus ItemId</a>
+            <span>$14.00</span>
+          </div>
+          <div class="order-item" id="spaced-variant">
+            <a href="/products/cup-10042?variant=red%20large">Spaced Variant Cup</a>
+            <span>$16.00</span>
+          </div>
+          <div class="order-item" id="slug-only">
+            <a href="/products/kettle?variant=black&context=grid">Slug Only Kettle</a>
+            <span>$18.00</span>
+          </div>
+          <div class="order-item" id="collide-a">
+            <a href="/p/9000123?slot=alpha">Colliding A</a>
+            <span>$19.00</span>
+          </div>
+          <div class="order-item" id="flank-bravo">
+            <a href="/p/stainless_steel_water_bottle_32oz">Bravo Water Bottle</a>
+            <span>$20.00</span>
+          </div>
+          <div class="order-item" id="collide-a2">
+            <a href="/p/9000123?slot=alpha">Colliding A2</a>
+            <span>$19.50</span>
+          </div>
+          <div class="order-item" id="collide-b">
+            <a href="/p/9000123?slot=beta">Colliding B</a>
+            <span>$21.00</span>
+          </div>
+          <div class="order-item" id="flank-delta">
+            <a href="/product/organicstrawberries1lb.html">Delta Strawberries</a>
+            <span>$6.50</span>
+          </div>
+          <div class="order-item" id="clean-collide-a">
+            <a href="/p/8000123">Clean Collide A</a>
+            <span>$11.00</span>
+          </div>
+          <div class="order-item" id="clean-collide-b">
+            <a href="/p/8000123?slot=beta">Clean Collide B</a>
+            <span>$11.50</span>
+          </div>
+          <div class="tracking-card">
+            <a href="/products/french-press?ref=order_image">
+              <img src="https://cdn.shop.example/press.jpg" width="80" height="80" alt="French Press" />
+            </a>
+            <a href="/products/french-press?ref=order_title">Synthetic French Press</a>
+            <span>$38.00</span>
+          </div>
+          <div class="order-item" id="attr-list">
+            <a href="/products/linen-shirt-20045">Synthetic Linen Shirt</a>
+            <ul><li>Color: Blue</li><li>Size: Medium</li></ul>
+            <span>$32.00</span>
+          </div>
+          <form id="reorder-form">
+            <div class="order-item" id="form-card">
+              <a href="/products/board-30099">Dry Erase Message Board</a>
+              <span>$24.00</span>
+            </div>
+          </form>
+          <div class="order-item" id="img-a">
+            <img src="https://cdn.shop.example/thumb.jpg?color=red" width="80" height="80" alt="Red Mug" />
+            <span>Red Mug $9.00</span>
+          </div>
+          <div class="order-item" id="img-b">
+            <img src="https://cdn.shop.example/thumb.jpg?color=blue" width="80" height="80" alt="Blue Mug" />
+            <span>Blue Mug $9.50</span>
+          </div>
+        </main>
+      </body></html>`,
+    }),
+  );
+  await page.goto(url);
+  const bundle = await page.evaluate(compactPageBundle, {
+    text: 24_000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.hasItemRow).toBe(true);
+  const links = bundle.evidenceDoc?.links ?? [];
+  const hrefs = links.map((link) => link.href);
+  // Stable-path product link with non-identity query metadata is recovered.
+  expect(hrefs).toContain(`${ACCOUNT}/gp/product/SYN0001234`);
+  // Attribute-list card, form-wrapped card, "Dry Erase Message Board",
+  // underscore/.html product slugs, and tracking-param multi-anchor card keep links.
+  expect(hrefs).toContain(`${ACCOUNT}/products/linen-shirt-20045`);
+  expect(hrefs).toContain(`${ACCOUNT}/products/board-30099`);
+  expect(hrefs).toContain(`${ACCOUNT}/p/stainless_steel_water_bottle_32oz`);
+  expect(hrefs).toContain(`${ACCOUNT}/product/organicstrawberries1lb.html`);
+  expect(hrefs).toContain(`${ACCOUNT}/products/french-press`);
+  // Monotonic link IDs: flanking cards around a removed collision never duplicate IDs.
+  const linkIds = links.map((link) => link.id);
+  expect(new Set(linkIds).size).toBe(linkIds.length);
+  const bravoLink = links.find((l) =>
+    l.href.endsWith("/p/stainless_steel_water_bottle_32oz"),
+  );
+  const deltaLink = links.find((l) =>
+    l.href.endsWith("/product/organicstrawberries1lb.html"),
+  );
+  expect(bravoLink!.id).not.toBe(deltaLink!.id);
+  const bravoBlock = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
+    b.text.includes("Bravo Water Bottle"),
+  );
+  const deltaBlock = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
+    b.text.includes("Delta Strawberries"),
+  );
+  expect(bravoBlock?.linkIds).toEqual([bravoLink!.id]);
+  expect(deltaBlock?.linkIds).toEqual([deltaLink!.id]);
+  // Query-only, path+itemId, spaced variant, generic slug+extra param,
+  // 3-group collisions, and clean+lossy collisions are ALL rejected.
+  for (const rejected of [
+    "/products/item",
+    "/p/1000123",
+    "/products/cup-10042",
+    "/products/kettle",
+    "/p/9000123",
+    "/p/8000123",
+  ]) {
+    expect(hrefs.some((href) => href.includes(rejected))).toBe(false);
+  }
+  // Tracking params (?ref=order_image vs ?ref=order_title) stay one intact card.
+  const pressBlocks = (bundle.evidenceDoc?.blocks ?? []).filter((block) =>
+    block.text.includes("Synthetic French Press"),
+  );
+  expect(pressBlocks).toHaveLength(1);
+  expect(pressBlocks[0]?.groupId).toBeDefined();
+  expect(pressBlocks[0]?.imageIds?.length).toBe(1);
+  expect(pressBlocks[0]?.linkIds?.length).toBe(1);
+  // Attribute-list card stays one priced group instead of fragmenting into <li> children.
+  const shirtBlocks = (bundle.evidenceDoc?.blocks ?? []).filter((block) =>
+    block.text.includes("Synthetic Linen Shirt"),
+  );
+  expect(shirtBlocks).toHaveLength(1);
+  expect(shirtBlocks[0]?.text).toContain("Color: Blue");
+  expect(shirtBlocks[0]?.linkIds?.length).toBe(1);
+  // Query-differentiated thumbnails keep distinct image entries and sources.
+  expect(bundle.evidenceDoc?.images).toHaveLength(3);
+  expect(Object.values(bundle.evidenceImageSources ?? {}).sort()).toEqual([
+    "https://cdn.shop.example/press.jpg",
+    "https://cdn.shop.example/thumb.jpg?color=blue",
+    "https://cdn.shop.example/thumb.jpg?color=red",
+  ]);
+
+  // Probe mode still reports hasItemRow without a printed total, while address-only lists do not.
+  const probe = await page.evaluate(compactPageBundle, {
+    text: 0,
+    recipeHtml: 0,
+    mode: "probe" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(probe.hasItemRow).toBe(true);
+
+  await page.evaluate(() => {
+    document.querySelector("main")!.innerHTML = `
+      <h1>Order #SYN-884210</h1>
+      <ul><li>123 Main St</li><li>Arrives Tuesday</li></ul>
+    `;
+  });
+  const addressProbe = await page.evaluate(compactPageBundle, {
+    text: 0,
+    recipeHtml: 0,
+    mode: "probe" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(addressProbe.hasItemRow).toBe(false);
 });
 
 test("the sole toolbar popup can reload itself without ignoring another view", () => {

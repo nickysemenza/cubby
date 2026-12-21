@@ -62,7 +62,6 @@ export type ClipTrigger = BrowserClipTrigger;
 export type EnrichmentOutcome = BrowserEnrichmentOutcome;
 export type ClipPayload = WireInput<typeof browserClipInput>;
 export type ClipResponse = BrowserClipOut;
-export type LineEvidence = NonNullable<ClipPayload["lineEvidence"]>[number];
 export type ContextRequest = WireInput<typeof browserContextInput>;
 export type PageContext = BrowserContextOut;
 export type ProductIdentifier = NonNullable<

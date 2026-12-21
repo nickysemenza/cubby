@@ -264,7 +264,7 @@ export async function enrichOrderLines(
         ? productUrl
         : null;
     // A staged thumbnail is promoted only beside a verified non-denied image
-    // URL (already filtered by `safeLineEvidence`).
+    // URL (already filtered by `resolveEvidenceBindings`).
     const stagedMediaKey =
       row.stagedMediaKey && row.imageUrl && verifiedPageUrl(row.imageUrl)
         ? row.stagedMediaKey

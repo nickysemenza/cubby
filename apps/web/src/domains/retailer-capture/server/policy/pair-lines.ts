@@ -11,7 +11,6 @@ export function pairMutuallyUnique<L, R>(
   pairs: Map<number, number>;
   ambiguous: number;
   unmatched: number;
-  unmatchedIndices: ReadonlySet<number>;
 } {
   const candidates = left.map((leftItem) =>
     right.flatMap((rightItem, rightIndex) =>
@@ -26,16 +25,11 @@ export function pairMutuallyUnique<L, R>(
   }
   const pairs = new Map<number, number>();
   let ambiguous = 0;
-  const unmatchedIndices = new Set<number>();
+  let unmatched = 0;
   candidates.forEach((found, leftIndex) => {
-    if (found.length === 0) unmatchedIndices.add(leftIndex);
+    if (found.length === 0) unmatched++;
     else if (found.length > 1 || claims.get(found[0]!) !== 1) ambiguous++;
     else pairs.set(leftIndex, found[0]!);
   });
-  return {
-    pairs,
-    ambiguous,
-    unmatched: unmatchedIndices.size,
-    unmatchedIndices,
-  };
+  return { pairs, ambiguous, unmatched };
 }

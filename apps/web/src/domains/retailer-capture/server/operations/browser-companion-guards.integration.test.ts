@@ -1,6 +1,7 @@
 import {
   type BrowserClipOut,
   type BrowserContextOut,
+  type BrowserEvidenceDocument,
   type BrowserMediaUploadInput,
   type BrowserMediaUploadOut,
 } from "@cubby/schemas/browser-companion";
@@ -37,6 +38,7 @@ import { fencedRecipeImagePort } from "~/domains/recipe/server/operations/recipe
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { wasm } from "~/lib/wasm";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
@@ -388,8 +390,31 @@ describe("Browser Companion guards", () => {
    * prints none.
    */
   const printedReceipts = new Map<string, Parameters<typeof jsonLdOrder>[0]>();
+  const extractedOverrides = new Map<string, BrowserExtractedOrder>();
+
+  const mockOrder = (
+    orderId: string,
+    lines: BrowserExtractedOrder["lines"],
+  ): BrowserExtractedOrder => ({
+    orderId,
+    orderedAt: "2026-04-02",
+    merchantName: "Synthetic shop",
+    currency: "USD",
+    subtotal: lines.reduce((sum, line) => sum + (line.amount ?? 0), 0),
+    total: lines.reduce((sum, line) => sum + (line.amount ?? 0), 0),
+    lines,
+    charges: [],
+    payments: [],
+    refunds: [],
+    tenderNotes: [],
+    tender: "not_printed",
+    confidence: "high",
+    warnings: [],
+  });
 
   async function printedReceiptReader(bundle: { pageUrl: string }) {
+    const override = extractedOverrides.get(bundle.pageUrl);
+    if (override) return override;
     const order = printedReceipts.get(bundle.pageUrl);
     if (!order) return null;
     const read = orderFromJsonLd([jsonLdOrder(order)]);
@@ -1611,23 +1636,58 @@ describe("Browser Companion guards", () => {
           productId: jar.id,
         });
         const staged = await stagedUpload(t, a, objects);
+        const pageUrl = `https://${SHOP_HOST}/account/orders/5550007222`;
+        const evidenceDoc: BrowserEvidenceDocument = {
+          blocks: [
+            {
+              id: "b1",
+              text: `${title} $12.00 BAG-1`,
+              groupId: "g1",
+              linkIds: ["L1"],
+              imageIds: ["I1"],
+            },
+          ],
+          links: [
+            {
+              id: "L1",
+              href: `https://${SHOP_HOST}/products/blend`,
+              text: title,
+              groupId: "g1",
+            },
+          ],
+          images: [
+            {
+              id: "I1",
+              url: `https://${SHOP_HOST}/img/bag.png`,
+              groupId: "g1",
+              stagedMediaKey: staged,
+            },
+          ],
+        };
+        extractedOverrides.set(
+          pageUrl,
+          mockOrder("SYN-7222", [
+            {
+              title,
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 12,
+              sku: "BAG-1",
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: "I1",
+            },
+          ]),
+        );
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
           trigger,
           orderId: "SYN-7222",
-          pageUrl: `https://${SHOP_HOST}/account/orders/5550007222`,
+          pageUrl,
           title: "Order SYN-7222",
-          lineEvidence: [
-            {
-              title,
-              amount: 12,
-              productUrl: `https://${SHOP_HOST}/products/blend`,
-              sku: "BAG-1",
-              imageUrl: `https://${SHOP_HOST}/img/bag.png`,
-              stagedMediaKey: staged,
-            },
-          ],
+          evidenceDoc,
         });
         expect(out.status).toBe(200);
         expect((out.body as BrowserClipOut).enrichment).toMatchObject({
@@ -1681,21 +1741,50 @@ describe("Browser Companion guards", () => {
           .where(eq(expense.purchaseId, order.id as never));
       });
       const staged = await stagedUpload(t, a, objects);
+      const pageUrl = `https://${SHOP_HOST}/account/orders/5550007223`;
+      const evidenceDoc: BrowserEvidenceDocument = {
+        blocks: [
+          {
+            id: "b1",
+            text: `${name} $12.00`,
+            groupId: "g1",
+            imageIds: ["I1"],
+          },
+        ],
+        links: [],
+        images: [
+          {
+            id: "I1",
+            url: `https://${SHOP_HOST}/img/bowl.png`,
+            groupId: "g1",
+            stagedMediaKey: staged,
+          },
+        ],
+      };
+      extractedOverrides.set(
+        pageUrl,
+        mockOrder("SYN-7223", [
+          {
+            title: name,
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 12,
+            sku: null,
+            sourceBlockIds: ["b1"],
+            productLinkId: null,
+            imageId: "I1",
+          },
+        ]),
+      );
       const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         intent: "enrich",
         trigger: "manual",
         orderId: "SYN-7223",
-        pageUrl: `https://${SHOP_HOST}/account/orders/5550007223`,
+        pageUrl,
         title: "Order SYN-7223",
-        lineEvidence: [
-          {
-            title: name,
-            amount: 12,
-            imageUrl: `https://${SHOP_HOST}/img/bowl.png`,
-            stagedMediaKey: staged,
-          },
-        ],
+        evidenceDoc,
       });
       expect(out.status).toBe(409);
       expect(
@@ -1749,6 +1838,84 @@ describe("Browser Companion guards", () => {
       const before = await money();
       const staged = await stagedUpload(t, a, objects);
       const locator = `https://${SHOP_HOST}/account/orders/5550007001`;
+      const evidenceDoc: BrowserEvidenceDocument = {
+        blocks: [
+          {
+            id: "b1",
+            text: "Synthetic gadget $12.00",
+            groupId: "g1",
+            linkIds: ["L1"],
+            imageIds: ["I1"],
+          },
+          {
+            id: "b2",
+            text: "Synthetic widget $8.00",
+            groupId: "g2",
+            linkIds: ["L2"],
+          },
+          { id: "b3", text: "Synthetic unknown $3.00", groupId: "g3" },
+        ],
+        links: [
+          {
+            id: "L1",
+            href: `https://${SHOP_HOST}/products/synthetic-gadget`,
+            text: "Synthetic gadget",
+            groupId: "g1",
+          },
+          {
+            id: "L2",
+            href: `https://${SHOP_HOST}/products/synthetic-widget?utm_source=mail`,
+            text: "Synthetic widget",
+            groupId: "g2",
+          },
+        ],
+        images: [
+          {
+            id: "I1",
+            url: `https://${SHOP_HOST}/img/synthetic-gadget.png`,
+            groupId: "g1",
+            stagedMediaKey: staged,
+          },
+        ],
+      };
+      extractedOverrides.set(
+        locator,
+        mockOrder("SYN-7001", [
+          {
+            title: "Synthetic gadget",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 12,
+            sku: null,
+            sourceBlockIds: ["b1"],
+            productLinkId: "L1",
+            imageId: "I1",
+          },
+          {
+            title: "Synthetic widget",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 8,
+            sku: null,
+            sourceBlockIds: ["b2"],
+            productLinkId: "L2",
+            imageId: null,
+          },
+          {
+            title: "Synthetic unknown",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 3,
+            sku: null,
+            sourceBlockIds: ["b3"],
+            productLinkId: null,
+            imageId: null,
+          },
+        ]),
+      );
       const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         intent: "enrich",
@@ -1756,23 +1923,7 @@ describe("Browser Companion guards", () => {
         pageUrl: locator,
         orderLocatorUrl: locator,
         title: "Order SYN-7001",
-        lineEvidence: [
-          {
-            title: "Synthetic gadget",
-            amount: 12,
-            productUrl: `https://${SHOP_HOST}/products/synthetic-gadget`,
-            // The thumbnail's own image link, on the store: a staged cover is
-            // promoted only beside one.
-            imageUrl: `https://${SHOP_HOST}/img/synthetic-gadget.png`,
-            stagedMediaKey: staged,
-          },
-          {
-            title: "Synthetic widget",
-            amount: 8,
-            productUrl: `https://${SHOP_HOST}/products/synthetic-widget?utm_source=mail`,
-          },
-          { title: "Synthetic unknown", amount: 3 },
-        ],
+        evidenceDoc,
       });
       expect(out.status).toBe(200);
       expect(out.body).toMatchObject({
@@ -1817,7 +1968,13 @@ describe("Browser Companion guards", () => {
           orderId: "SYN-7002",
           pageUrl: `https://${SHOP_HOST}/account/orders/5550007002`,
           title: "Order SYN-7002",
-          lineEvidence: [{ title: "Synthetic gadget", amount: 12 }],
+          evidenceDoc: {
+            blocks: [
+              { id: "b1", text: "Synthetic gadget $12.00", groupId: "g1" },
+            ],
+            links: [],
+            images: [],
+          },
         }),
       ).toMatchObject({ status: 404, body: { error: "not_found" } });
     });
@@ -2004,33 +2161,97 @@ describe("Browser Companion guards", () => {
         });
         const before = await money();
         const shared = await stagedUpload(t, a, objects);
+        const pageUrl = `https://${SHOP_HOST}/account/orders/5550007101`;
+        const evidenceDoc: BrowserEvidenceDocument = {
+          blocks: [
+            {
+              id: "b1",
+              text: "Synthetic gadget $12.00",
+              groupId: "g1",
+              imageIds: ["I1"],
+            },
+            {
+              id: "b2",
+              text: "Synthetic widget $8.00",
+              groupId: "g2",
+              imageIds: ["I2"],
+            },
+            {
+              id: "b3",
+              text: "Synthetic loose item $3.00 LOOSE-1",
+              groupId: "g3",
+              linkIds: ["L3"],
+            },
+          ],
+          links: [
+            {
+              id: "L3",
+              href: `https://${SHOP_HOST}/products/loose-item`,
+              text: "Synthetic loose item",
+              groupId: "g3",
+            },
+          ],
+          images: [
+            {
+              id: "I1",
+              url: `https://${SHOP_HOST}/img/shared.png`,
+              groupId: "g1",
+              stagedMediaKey: shared,
+            },
+            {
+              id: "I2",
+              url: `https://${SHOP_HOST}/img/shared.png`,
+              groupId: "g2",
+              stagedMediaKey: shared,
+            },
+          ],
+        };
+        extractedOverrides.set(
+          pageUrl,
+          mockOrder("SYN-7101", [
+            {
+              title: "Synthetic gadget",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 12,
+              sku: null,
+              sourceBlockIds: ["b1"],
+              productLinkId: null,
+              imageId: "I1",
+            },
+            {
+              title: "Synthetic widget",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 8,
+              sku: null,
+              sourceBlockIds: ["b2"],
+              productLinkId: null,
+              imageId: "I2",
+            },
+            {
+              title: "Synthetic loose item",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 3,
+              sku: "LOOSE-1",
+              sourceBlockIds: ["b3"],
+              productLinkId: "L3",
+              imageId: null,
+            },
+          ]),
+        );
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
           trigger: "passive",
           orderId: "SYN-7101",
-          pageUrl: `https://${SHOP_HOST}/account/orders/5550007101`,
+          pageUrl,
           title: "Order SYN-7101",
-          lineEvidence: [
-            {
-              title: "Synthetic gadget",
-              amount: 12,
-              imageUrl: `https://${SHOP_HOST}/img/shared.png`,
-              stagedMediaKey: shared,
-            },
-            {
-              title: "Synthetic widget",
-              amount: 8,
-              imageUrl: `https://${SHOP_HOST}/img/shared.png`,
-              stagedMediaKey: shared,
-            },
-            {
-              title: "Synthetic loose item",
-              amount: 3,
-              sku: "LOOSE-1",
-              productUrl: `https://${SHOP_HOST}/products/loose-item`,
-            },
-          ],
+          evidenceDoc,
         });
         expect(out.status).toBe(200);
         const enrichment = (out.body as BrowserClipOut).enrichment!;
@@ -2130,22 +2351,78 @@ describe("Browser Companion guards", () => {
         });
         lines.set(name, (row as { id: string }).id);
       }
+      const pageUrl = `https://${SHOP_HOST}/account/orders/5550007201`;
+      const evidenceDoc: BrowserEvidenceDocument = {
+        blocks: [
+          { id: "b1", text: "Synthetic gadget $12.00", groupId: "g1" },
+          {
+            id: "b2",
+            text: "Synthetic sku item $4.00 SKU-7201",
+            groupId: "g2",
+          },
+          {
+            id: "b3",
+            text: "Synthetic bare item $3.00",
+            groupId: "g3",
+            linkIds: ["L3"],
+          },
+        ],
+        links: [
+          {
+            id: "L3",
+            href: "https://elsewhere-shop.test/products/bare",
+            text: "Synthetic bare item",
+            groupId: "g3",
+          },
+        ],
+        images: [],
+      };
+      extractedOverrides.set(
+        pageUrl,
+        mockOrder("SYN-7201", [
+          {
+            title: "Synthetic gadget",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 12,
+            sku: null,
+            sourceBlockIds: ["b1"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic sku item",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 4,
+            sku: "SKU-7201",
+            sourceBlockIds: ["b2"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic bare item",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 3,
+            sku: null,
+            sourceBlockIds: ["b3"],
+            productLinkId: "L3",
+            imageId: null,
+          },
+        ]),
+      );
       const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         intent: "enrich",
         trigger: "passive",
         orderId: "SYN-7201",
-        pageUrl: `https://${SHOP_HOST}/account/orders/5550007201`,
+        pageUrl,
         title: "Order SYN-7201",
-        lineEvidence: [
-          { title: "Synthetic gadget", amount: 12 },
-          { title: "Synthetic sku item", amount: 4, sku: "SKU-7201" },
-          {
-            title: "Synthetic bare item",
-            amount: 3,
-            productUrl: "https://elsewhere-shop.test/products/bare",
-          },
-        ],
+        evidenceDoc,
       });
       expect(out.status).toBe(200);
       expect((out.body as BrowserClipOut).enrichment).toMatchObject({
@@ -2201,14 +2478,35 @@ describe("Browser Companion guards", () => {
               actorKind: "member",
             });
         const before = (await readPurchaseStates(db, [order.id])).get(order.id);
+        const pageUrl = `https://${SHOP_HOST}/account/orders/5550007203`;
+        extractedOverrides.set(
+          pageUrl,
+          mockOrder("SYN-7203", [
+            {
+              title: name,
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 12,
+              sku: null,
+              sourceBlockIds: ["b1"],
+              productLinkId: null,
+              imageId: null,
+            },
+          ]),
+        );
         const response = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
           trigger: "manual",
           orderId: "SYN-7203",
-          pageUrl: `https://${SHOP_HOST}/account/orders/5550007203`,
+          pageUrl,
           title: "Order SYN-7203",
-          lineEvidence: [{ title: name, amount: 12 }],
+          evidenceDoc: {
+            blocks: [{ id: "b1", text: `${name} $12.00`, groupId: "g1" }],
+            links: [],
+            images: [],
+          },
         });
         expect(response.status).toBe(200);
         const [line] = await repositoryQueries(db)
@@ -2279,14 +2577,42 @@ describe("Browser Companion guards", () => {
           costType: "materials",
           purchaseId: order.id,
         });
+        const pageUrl = `https://${SHOP_HOST}/account/orders/5550007221`;
+        extractedOverrides.set(
+          pageUrl,
+          mockOrder("SYN-7221", [
+            {
+              title,
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 12,
+              sku: sku ?? null,
+              sourceBlockIds: ["b1"],
+              productLinkId: "L1",
+              imageId: null,
+            },
+          ]),
+        );
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
           trigger: "manual",
           orderId: "SYN-7221",
-          pageUrl: `https://${SHOP_HOST}/account/orders/5550007221`,
+          pageUrl,
           title: "Order SYN-7221",
-          lineEvidence: [{ title, amount: 12, productUrl, sku }],
+          evidenceDoc: {
+            blocks: [
+              {
+                id: "b1",
+                text: `${title} $12.00${sku ? ` ${sku}` : ""}`,
+                groupId: "g1",
+                linkIds: ["L1"],
+              },
+            ],
+            links: [{ id: "L1", href: productUrl, text: title, groupId: "g1" }],
+            images: [],
+          },
         });
         expect(out.status).toBe(200);
         const [line] = await repositoryQueries(db)
@@ -2337,19 +2663,85 @@ describe("Browser Companion guards", () => {
         costType: "materials",
         purchaseId: order.id,
       });
+      const pageUrl = `https://${SHOP_HOST}/account/orders/5550007202`;
+      extractedOverrides.set(
+        pageUrl,
+        mockOrder("SYN-7202", [
+          {
+            title: "Synthetic matched widget",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 15,
+            sku: null,
+            sourceBlockIds: ["b1"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic fresh carafe",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 25,
+            sku: null,
+            sourceBlockIds: ["b2"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic ambiguous kettle",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 9,
+            sku: null,
+            sourceBlockIds: ["b3"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic unclassified fee",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 5,
+            sku: null,
+            sourceBlockIds: ["b4"],
+            productLinkId: null,
+            imageId: null,
+          },
+        ]),
+      );
       const payload = {
         destination: "order",
         intent: "enrich",
         trigger: "manual",
         orderId: "SYN-7202",
-        pageUrl: `https://${SHOP_HOST}/account/orders/5550007202`,
+        pageUrl,
         title: "Order SYN-7202",
-        lineEvidence: [
-          { title: "Synthetic matched widget", amount: 15 },
-          { title: "Synthetic fresh carafe", amount: 25 },
-          { title: "Synthetic ambiguous kettle", amount: 9 },
-          { title: "Synthetic unclassified fee", amount: 5 },
-        ],
+        evidenceDoc: {
+          blocks: [
+            {
+              id: "b1",
+              text: "Synthetic matched widget $15.00",
+              groupId: "g1",
+            },
+            { id: "b2", text: "Synthetic fresh carafe $25.00", groupId: "g2" },
+            {
+              id: "b3",
+              text: "Synthetic ambiguous kettle $9.00",
+              groupId: "g3",
+            },
+            {
+              id: "b4",
+              text: "Synthetic unclassified fee $5.00",
+              groupId: "g4",
+            },
+          ],
+          links: [],
+          images: [],
+        },
       };
       const firstRun = await a.post(
         t.endpoint.clip,

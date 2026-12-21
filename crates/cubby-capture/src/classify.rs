@@ -33,28 +33,6 @@ pub struct BundleTable {
     pub rows: Vec<Vec<String>>,
 }
 
-/// One order row the page printed, with the link and picture it carries.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct BundleLine {
-    pub title: String,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub variant: Option<String>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub quantity: Option<f64>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub amount: Option<f64>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub unit_price: Option<f64>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub sku: Option<String>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub product_url: Option<String>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub image_src: Option<String>,
-}
-
 /// One order card or row of an order list, with its own detail link.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
@@ -77,21 +55,54 @@ pub struct QueryOrderId {
     pub shown: bool,
 }
 
-/// One block from `PageBundle.evidenceDoc`, read only for collapsed status cues.
+/// One block from `PageBundle.evidenceDoc`, used for collapsed cues and item facts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
 pub struct BundleEvidenceBlock {
     pub text: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub group_id: Option<String>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub link_ids: Vec<String>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub image_ids: Vec<String>,
     pub collapsed: bool,
+    pub priced: bool,
 }
 
-/// Minimal view of `PageBundle.evidenceDoc` needed for client fingerprinting.
+/// One indexed link in `PageBundle.evidenceDoc`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleEvidenceLink {
+    pub id: String,
+    pub href: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub group_id: Option<String>,
+}
+
+/// One indexed image in `PageBundle.evidenceDoc`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(default, rename_all = "camelCase")]
+pub struct BundleEvidenceImage {
+    pub id: String,
+    pub url: String,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub group_id: Option<String>,
+}
+
+/// View of `PageBundle.evidenceDoc` needed for client classification and fingerprinting.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
 pub struct BundleEvidenceDoc {
     pub blocks: Vec<BundleEvidenceBlock>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub links: Vec<BundleEvidenceLink>,
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub images: Vec<BundleEvidenceImage>,
 }
 
 /// Structural provenance measured by the DOM reader so passive receipt
@@ -159,7 +170,7 @@ pub struct PageBundle {
     #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string>"))]
     pub identifiers: Map<String, Value>,
     pub lines: Vec<String>,
-    pub order_lines: Vec<BundleLine>,
+    pub has_item_row: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub evidence_doc: Option<BundleEvidenceDoc>,
@@ -180,37 +191,16 @@ pub struct ProductIdentifier {
     pub value: String,
 }
 
-/// One order line as the worker keeps it: wire fields plus its fetchable
-/// thumbnail (`imageSrc`, never sent).
+/// Normalized facts of one priced item group for client receipt fingerprinting.
+/// Never carries positional IDs (`b#`, `g#`, `L#`, `I#`) so unrelated DOM shifts
+/// or banners cannot invalidate the fingerprint.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
-pub struct InspectedLine {
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub variant: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub quantity: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub amount: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub unit_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub sku: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub product_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub image_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub image_src: Option<String>,
+pub struct ItemGroupFact {
+    pub text: String,
+    pub links: Vec<String>,
+    pub images: Vec<String>,
 }
 
 /// What a page is and what it can tell Cubby.
@@ -233,8 +223,10 @@ pub struct PageInspection {
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub order_locator_url: Option<String>,
     pub identifiers: Vec<ProductIdentifier>,
-    /// Row-associated order lines (order pages only), at most 100.
-    pub line_evidence: Vec<InspectedLine>,
+    /// Whether the page contains at least one priced order-item row.
+    pub has_item_row: bool,
+    /// Normalized priced-group facts (order pages only) for receipt fingerprinting.
+    pub item_facts: Vec<ItemGroupFact>,
     /// Same-row order numbers and detail links of an order list.
     pub visible_orders: Vec<BundleOrderRow>,
     /// The order's printed total.
@@ -583,7 +575,7 @@ struct PassiveDecisionInput<'a> {
     order_id: Option<&'a str>,
     conflicting: bool,
     ld_numbers: &'a [String],
-    lines: &'a [InspectedLine],
+    has_item_row: bool,
     total: Option<f64>,
     receipt_signals: bool,
 }
@@ -599,7 +591,7 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
         order_id,
         conflicting,
         ld_numbers,
-        lines,
+        has_item_row,
         total,
         receipt_signals,
     } = input;
@@ -688,12 +680,12 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
                 || shown_query_has_id
                 || (order_url_hint && ctx.has_transaction_context);
             // A metadata price needs a printed total or an item row with transaction context.
-            let items = !lines.is_empty();
+            let items = has_item_row;
             let context = ctx.has_transaction_context;
             let corroborated = (items && context)
                 || (total.is_some()
                     && (items || context)
-                    && (ctx.has_total_line || (context && !bundle.order_lines.is_empty())));
+                    && (ctx.has_total_line || (context && has_item_row)));
             if ctx.primary_order_ids.len() == 1 && anchored_identity && corroborated {
                 return PassiveDecision::Capture {
                     order_id: id.to_owned(),
@@ -710,9 +702,9 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
         let looks_like_inbox = MULTI_RECORD_TITLE_HINT.is_match(&bundle.title);
         let title_receipt = RECEIPT_TITLE_HINT.is_match(&bundle.title);
         if !looks_like_inbox
-            && ((!lines.is_empty() && total.is_some())
+            && ((has_item_row && total.is_some())
                 || ((title_has_id || title_receipt || order_url_hint)
-                    && (total.is_some() || !lines.is_empty())))
+                    && (total.is_some() || has_item_row)))
         {
             return PassiveDecision::Capture {
                 order_id: id.to_owned(),
@@ -726,7 +718,7 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
 
     if order_id.is_some()
         && (total.is_some()
-            || !lines.is_empty()
+            || has_item_row
             || bundle
                 .passive_context
                 .as_ref()
@@ -900,47 +892,86 @@ pub fn bare_url(value: Option<&str>) -> Option<String> {
     ))
 }
 
-/// An order row as the clip contract takes it, keeping its fetchable image.
-fn line_evidence(line: &BundleLine) -> Option<InspectedLine> {
-    let title = js::slice16(&js::collapse(&line.title), 500);
-    if title.is_empty() {
-        return None;
-    }
-    let variant = line
-        .variant
-        .as_deref()
-        .map(|variant| js::slice16(js::trim(variant), 200))
-        .filter(|variant| !variant.is_empty());
-    let sku = line
-        .sku
-        .as_deref()
-        .map(|sku| js::slice16(js::trim(sku), 100))
-        .filter(|sku| !sku.is_empty());
-    let image = line
-        .image_src
-        .as_deref()
-        .filter(|src| is_https_url(Some(src)))
-        .map(str::to_owned);
-    // Cubby learns where a picture lives, never its signed query.
-    let image_url = bare_url(image.as_deref()).filter(|url| is_https_url(Some(url)));
-    Some(InspectedLine {
-        title,
-        variant,
-        quantity: line
-            .quantity
-            .filter(|quantity| *quantity > 0.0 && *quantity <= 10_000.0),
-        amount: line.amount.filter(|amount| amount.is_finite()),
-        unit_price: line
-            .unit_price
-            .filter(|price| price.is_finite() && *price >= 0.0),
-        sku,
-        product_url: line
-            .product_url
+pub(crate) const RELATIVE_TIME_SOURCE: &str = r"(?i)(?-u:\b)(?:[0-9]+[ \t]+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)[ \t]+ago|just[ \t]+now|today|yesterday|tomorrow)(?-u:\b)";
+lazy_regex!(RELATIVE_TIME, RELATIVE_TIME_SOURCE);
+
+/// Normalized facts for each priced item group in page order (never hashing
+/// positional `b#`, `g#`, `L#` or `I#` IDs).
+fn item_facts_from_evidence(doc: Option<&BundleEvidenceDoc>) -> Vec<ItemGroupFact> {
+    use std::collections::HashMap;
+
+    let Some(doc) = doc else {
+        return Vec::new();
+    };
+    let links_by_id: HashMap<&str, &str> = doc
+        .links
+        .iter()
+        .filter(|l| bare_url(Some(&l.href)).is_some())
+        .map(|l| (l.id.as_str(), l.href.as_str()))
+        .collect();
+    let images_by_id: HashMap<&str, String> = doc
+        .images
+        .iter()
+        .filter_map(|i| bare_url(Some(&i.url)).map(|bare| (i.id.as_str(), bare)))
+        .collect();
+    let push_unique = |vec: &mut Vec<String>, val: String| {
+        if !vec.iter().any(|existing| existing == &val) {
+            vec.push(val);
+        }
+    };
+
+    let mut order: Vec<String> = Vec::new();
+    let mut facts: HashMap<String, ItemGroupFact> = HashMap::new();
+    for block in doc.blocks.iter().filter(|b| b.priced) {
+        let key = block
+            .group_id
             .clone()
-            .filter(|url| bare_url(Some(url)).is_some()),
-        image_url,
-        image_src: image,
-    })
+            .unwrap_or_else(|| format!("__u{}", order.len()));
+        if !facts.contains_key(&key) {
+            order.push(key.clone());
+        }
+        let fact = facts.entry(key).or_default();
+        let norm = js::collapse(&RELATIVE_TIME.replace_all(&block.text, " ").to_lowercase());
+        if !norm.is_empty() {
+            if !fact.text.is_empty() {
+                fact.text.push(' ');
+            }
+            fact.text.push_str(&norm);
+        }
+        for id in &block.link_ids {
+            if let Some(&href) = links_by_id.get(id.as_str()) {
+                push_unique(&mut fact.links, href.to_owned());
+            }
+        }
+        for id in &block.image_ids {
+            if let Some(url) = images_by_id.get(id.as_str()) {
+                push_unique(&mut fact.images, url.clone());
+            }
+        }
+    }
+    for link in &doc.links {
+        if let Some(fact) = link.group_id.as_deref().and_then(|g| facts.get_mut(g))
+            && bare_url(Some(&link.href)).is_some()
+        {
+            push_unique(&mut fact.links, link.href.clone());
+        }
+    }
+    for img in &doc.images {
+        if let Some(fact) = img.group_id.as_deref().and_then(|g| facts.get_mut(g))
+            && let Some(bare) = bare_url(Some(&img.url))
+        {
+            push_unique(&mut fact.images, bare);
+        }
+    }
+    order
+        .into_iter()
+        .take(100)
+        .filter_map(|key| {
+            facts
+                .remove(&key)
+                .filter(|f| !f.text.is_empty() || !f.links.is_empty() || !f.images.is_empty())
+        })
+        .collect()
 }
 
 fn path_of(url: &Url) -> String {
@@ -1139,13 +1170,10 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
 
     let total = order_total(bundle);
     let has_order_ld = !ld_numbers.is_empty();
-    let lines: Vec<InspectedLine> = bundle
-        .order_lines
-        .iter()
-        .filter_map(line_evidence)
-        .collect();
+    let item_facts = item_facts_from_evidence(bundle.evidence_doc.as_ref());
+    let has_item_row = bundle.has_item_row || !item_facts.is_empty();
     let receipt_signals =
-        has_order_ld || (!strong_ids.is_empty() && (!lines.is_empty() || total.is_some()));
+        has_order_ld || (!strong_ids.is_empty() && (has_item_row || total.is_some()));
 
     let kind = if bundle.kind == "pdf" || bundle.kind == "recipe" {
         bundle.kind.as_str()
@@ -1213,7 +1241,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         order_id: order_id.as_deref(),
         conflicting,
         ld_numbers: &ld_numbers,
-        lines: &lines,
+        has_item_row,
         total,
         receipt_signals: is_order && receipt_signals,
     });
@@ -1226,11 +1254,8 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         candidate_order_ids: candidates.into_iter().take(5).collect(),
         order_locator_url,
         identifiers: product_identifiers(bundle),
-        line_evidence: if is_order {
-            lines.into_iter().take(100).collect()
-        } else {
-            Vec::new()
-        },
+        has_item_row: is_order && has_item_row,
+        item_facts: if is_order { item_facts } else { Vec::new() },
         visible_orders: if kind == "order_list" {
             navigable_orders(&bundle.order_rows)
         } else {
@@ -1257,19 +1282,24 @@ mod tests {
     }
 
     #[test]
-    fn labeled_order_with_lines_is_an_order() {
+    fn labeled_order_with_items_is_an_order() {
         let inspection = inspect_page_bundle(&bundle(json!({
             "pageUrl": "https://www.shop.example/orders/9000001234567",
             "title": "Order #501234 - Synthetic Shop",
             "kind": "page",
             "lines": ["Order #501234", "Order total: $42.50"],
-            "orderLines": [{
-                "title": "  Widget \n Deluxe ",
-                "quantity": 2,
-                "amount": 21.25,
-                "productUrl": "https://shop.example/p/widget",
-                "imageSrc": "https://cdn.shop.example/w.jpg?sig=abc"
-            }],
+            "hasItemRow": true,
+            "evidenceDoc": {
+                "blocks": [{
+                    "text": "  Widget \n Deluxe  qty 2 $21.25",
+                    "groupId": "g1",
+                    "linkIds": ["L1"],
+                    "imageIds": ["I1"],
+                    "priced": true
+                }],
+                "links": [{"id": "L1", "href": "https://shop.example/p/widget", "groupId": "g1"}],
+                "images": [{"id": "I1", "url": "https://cdn.shop.example/w.jpg", "groupId": "g1"}]
+            },
             "orderRows": [],
             "queryOrderIds": [],
             "identifiers": {"sku": " W-1 ", "gtin13": "0012345678905", "color": "red"}
@@ -1280,22 +1310,17 @@ mod tests {
         assert_eq!(inspection.total, Some(42.5));
         assert_eq!(inspection.store_host.as_deref(), Some("shop.example"));
         assert!(inspection.receipt_signals);
+        assert!(inspection.has_item_row);
         // The opaque detail path is a locator.
         assert_eq!(
             inspection.order_locator_url.as_deref(),
             Some("https://www.shop.example/orders/9000001234567")
         );
-        let line = &inspection.line_evidence[0];
-        assert_eq!(line.title, "Widget Deluxe");
-        assert_eq!(line.quantity, Some(2.0));
-        assert_eq!(
-            line.image_url.as_deref(),
-            Some("https://cdn.shop.example/w.jpg")
-        );
-        assert_eq!(
-            line.image_src.as_deref(),
-            Some("https://cdn.shop.example/w.jpg?sig=abc")
-        );
+        assert_eq!(inspection.item_facts.len(), 1);
+        let item = &inspection.item_facts[0];
+        assert_eq!(item.text, "widget deluxe qty 2 $21.25");
+        assert_eq!(item.links, ["https://shop.example/p/widget"]);
+        assert_eq!(item.images, ["https://cdn.shop.example/w.jpg"]);
         assert_eq!(
             inspection.identifiers,
             [
@@ -1407,7 +1432,8 @@ mod tests {
         assert_eq!(inspection.kind, "order_list");
         assert!(inspection.strong_order_ids.is_empty());
         assert_eq!(inspection.visible_orders.len(), 2);
-        assert!(inspection.line_evidence.is_empty());
+        assert!(inspection.item_facts.is_empty());
+        assert!(!inspection.has_item_row);
     }
 
     #[test]
@@ -1612,7 +1638,7 @@ mod tests {
             "title": "Inbox - member@example.com",
             "kind": "page",
             "lines": ["Order #SYN-99210", "Promo deal $24.99"],
-            "orderLines": [{ "title": "Promo deal", "amount": 24.99 }],
+            "hasItemRow": true,
             "passiveContext": {
                 "primaryOrderIds": [],
                 "multiRecordView": true,
@@ -1635,7 +1661,7 @@ mod tests {
             "title": "Thank you for your order",
             "kind": "page",
             "lines": ["Order #NEW-4410", "Placed December 15, 2026", "Order Total: $68.00"],
-            "orderLines": [{ "title": "Ceramic Mug", "quantity": 2, "amount": 68.0 }],
+            "hasItemRow": true,
             "passiveContext": {
                 "primaryOrderIds": ["NEW-4410"],
                 "multiRecordView": false,
@@ -1658,7 +1684,7 @@ mod tests {
             "pageUrl": "https://shop.example/status",
             "lines": ["Order #SYN-1111"],
             "jsonLd": [{"orderNumber": "PENDING", "price": 22}],
-            "orderLines": [{"title": "Mug", "quantity": 1, "amount": 22}],
+            "hasItemRow": true,
             "passiveContext": {"primaryOrderIds": ["SYN-1111"]}
         }));
         let inspection = inspect_page_bundle(&page);

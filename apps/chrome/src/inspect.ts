@@ -22,7 +22,7 @@
  * live DOM reading in `compact-bundle.ts` stays in page-world JavaScript.
  */
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
-import type { LineEvidence, ProductIdentifier } from "./api.ts";
+import type { ProductIdentifier } from "./api.ts";
 import type { BundleOrderRow, PageBundle } from "./compact-bundle.ts";
 import { captureWasm } from "./wasm.ts";
 
@@ -34,8 +34,11 @@ export type PageKind =
   | "product"
   | "page";
 
-/** One order row as the worker keeps it: wire fields plus its fetchable image. */
-type InspectedLine = LineEvidence & { imageSrc?: string };
+type ItemGroupFact = {
+  text: string;
+  links: string[];
+  images: string[];
+};
 
 export type PassiveDecision =
   | { action: "capture"; orderId: string; basis: string }
@@ -55,8 +58,10 @@ export type PageInspection = {
   /** The opaque same-origin detail URL, origin and path only. */
   orderLocatorUrl: string | null;
   identifiers: ProductIdentifier[];
-  /** Row-associated order lines (order pages only), at most 100. */
-  lineEvidence: InspectedLine[];
+  /** Whether the page contains at least one priced order-item row. */
+  hasItemRow: boolean;
+  /** Normalized priced-group facts (order pages only) for receipt fingerprinting. */
+  itemFacts: ItemGroupFact[];
   /** Same-row order numbers and detail links of an order list. */
   visibleOrders: BundleOrderRow[];
   /** The order's printed total, when the page states one. */

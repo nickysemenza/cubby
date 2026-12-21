@@ -27,9 +27,8 @@ pub mod redact;
 mod wasm;
 
 pub use classify::{
-    BundleLine, BundleOrderRow, BundlePassiveContext, BundleTable, InspectedLine, PageBundle,
-    PageInspection, PassiveDecision, QueryOrderId, SettlementCues, detect_settlement_cues,
-    inspect_page_bundle,
+    BundleOrderRow, BundlePassiveContext, BundleTable, ItemGroupFact, PageBundle, PageInspection,
+    PassiveDecision, QueryOrderId, SettlementCues, detect_settlement_cues, inspect_page_bundle,
 };
 pub use fingerprint::{FingerprintInput, receipt_fingerprint};
 pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld};
@@ -113,6 +112,7 @@ mod pattern_tests {
             crate::classify::TOTAL_LINE_SOURCE.as_str(),
             crate::classify::TOTAL_LABEL_ONLY_SOURCE,
             crate::classify::MONEY_ONLY_SOURCE,
+            crate::classify::RELATIVE_TIME_SOURCE,
         ] {
             assert!(regex::Regex::new(source).is_ok(), "{source}");
         }

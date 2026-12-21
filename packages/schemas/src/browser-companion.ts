@@ -370,7 +370,11 @@ export const browserClipInput = z
       .string()
       .regex(/^[a-f0-9]{16,64}$/u)
       .optional(),
-    /** Row-associated order lines with their literal links and thumbnails. */
+    /**
+     * @deprecated Ignored by the server for extraction and asset binding; kept
+     * optional for one-release compatibility with installed Chrome `.134`
+     * payloads (whose `stagedMediaKey` entries are still released).
+     */
     lineEvidence: z
       .array(browserLineEvidence)
       .max(BROWSER_LINE_EVIDENCE_MAX)

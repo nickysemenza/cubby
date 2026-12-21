@@ -773,7 +773,7 @@ export const BROWSER_ORDER_EXTRACTION_FEATURE = defineFeature({
   effort: "low",
   cache: true,
   collectPayload: false,
-  promptVersion: "2026-12-14.5",
+  promptVersion: "2026-12-21.1",
   schema: browserExtractedOrderSchema,
 }) satisfies AiStructuredFeature<BrowserExtractedOrder>;
 

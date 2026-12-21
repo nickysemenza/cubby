@@ -41,21 +41,6 @@ type BundleLink = {
   textOffset?: number;
 };
 
-/** One order row the page printed, with the link and picture it carries. */
-type BundleLine = {
-  title: string;
-  variant?: string;
-  quantity?: number;
-  amount?: number;
-  /** Printed unit price when a multi-quantity row omits an extended line total. */
-  unitPrice?: number;
-  sku?: string;
-  /** HTTPS, origin and path plus a variant or SKU parameter only. */
-  productUrl?: string;
-  /** The row's own thumbnail as the page loads it; stays in the worker. */
-  imageSrc?: string;
-};
-
 /** One structured main-content block in `PageBundle.evidenceDoc`. */
 type BundleEvidenceBlock = {
   id: string;
@@ -64,6 +49,8 @@ type BundleEvidenceBlock = {
   linkIds?: string[];
   imageIds?: string[];
   collapsed?: boolean;
+  /** Internal tag: block belongs to a priced item container; stripped before clip upload. */
+  priced?: true;
 };
 
 /** One indexed same-store link in `PageBundle.evidenceDoc`. */
@@ -194,8 +181,8 @@ export type PageBundle = {
    * refund, return, cancellation, adjustment or status.
    */
   lines: string[];
-  /** Repeated order-item rows with a printed amount, at most 100. */
-  orderLines: BundleLine[];
+  /** Whether the page contains at least one priced order-item row. */
+  hasItemRow?: boolean;
   /** Mounted, collapsed item text for Pi. Never visible proof or navigation. */
   collapsedItems?: string[];
   collapsedPhotos?: { imageSrc: string; alt: string }[];
@@ -2102,6 +2089,21 @@ export function compactPageBundle(
       const decodedPath = decodeStrict(url.pathname);
       if (!decodedPath || decodedPath.some((form) => form.includes("@")))
         return undefined;
+      const finalPath = decodedPath.at(-1)!;
+      if (PRODUCT_HREF_PATH.test(finalPath)) {
+        for (const segment of finalPath.split("/")) {
+          if (!segment || segment.includes("=")) continue;
+          const stripped = segment.replace(/\.html?$/iu, "");
+          for (const token of stripped.split(/[_.-]+/u)) {
+            if (
+              token.length >= 24 &&
+              /[A-Za-z]/u.test(token) &&
+              /\d/u.test(token)
+            )
+              return undefined;
+          }
+        }
+      }
       const kept = new URLSearchParams();
       // Each kept value is checked like the page URL's: an email or a long
       // token-like run riding in `sku=` or `variant=` is dropped.
@@ -2128,12 +2130,74 @@ export function compactPageBundle(
       RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? ""),
     );
 
-  /** The row's product link title and link, else its first titled cell. */
-  const lineTitle = (row: Element, allowCollapsed = false) => {
-    let fallbackAnchor: {
-      title: string;
-      productUrl: string | undefined;
-    } | null = null;
+  const STABLE_PRODUCT_ID_TOKEN =
+    /(?:^|[^A-Za-z0-9])(?:\d{5,}|(?=[A-Z0-9]{8,14}(?:$|[^A-Za-z0-9]))(?=[A-Z0-9]*\d)[A-Z0-9]{8,14})(?:$|[^A-Za-z0-9])/u;
+  const IDENTITY_OR_VARIANT_PARAM =
+    /^(?:id|pid|iid|vid|sid|cid|oid|itemid|productid|prodid|listingid|offerid|skuid|variantid|optionid|styleid|colorid|sizeid|modelid|asin|gtin|upc|ean|isbn|mpn|sku|variant|variation|color|colour|size|style|flavor|flavour|scent|option|pack|count|code|item|product|listing|offer|model|part|partnumber)$/u;
+  const GROUPED_INACTIVE_SELECTOR =
+    '[inert],[aria-disabled="true"],[download],[role="button"]';
+  const WHOLE_ACTION_LABEL =
+    /^(?:(?:buy|order)\s+again|reorder|add\s+to\s+cart|track(?:\s+(?:package|order|shipment))?|cancel(?:\s+(?:item|order))?|return(?:\s+or\s+replace(?:\s+items?)?)?|refund|request\s+(?:item\s+)?refund|(?:view|print|download)\s+(?:or\s+print\s+)?(?:invoice|receipt|pdf)|(?:leave|write)\s+(?:a\s+)?(?:product\s+|seller\s+)?(?:review|feedback)|(?:get\s+)?(?:product\s+)?(?:help|support)|contact\s+(?:customer\s+service|seller|support)|send\s+message|message\s+seller|share\s+gift\s+receipt|archive(?:\s+order)?|hide(?:\s+order)?|subscribe|save\s+changes|edit|update|delete|remove|sign\s*(?:in|out)|log\s*(?:in|out))$/iu;
+
+  const hasStableProductIdentity = (url: URL): boolean => {
+    for (const name of ["variant", "sku"]) {
+      for (const value of url.searchParams.getAll(name)) {
+        if (STABLE_PRODUCT_ID_TOKEN.test(value)) return true;
+      }
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    while (segments.length && /^[a-z0-9_-]+=/iu.test(segments.at(-1)!))
+      segments.pop();
+    const tail = segments.at(-1);
+    return tail ? STABLE_PRODUCT_ID_TOKEN.test(tail) : false;
+  };
+
+  /**
+   * For a lossy product link, return a local-only signature of the dropped
+   * non-tracking query parameters, or null if any dropped parameter names an
+   * item/product/variant identity (preventing query-only conflation).
+   */
+  const lossyDroppedSignature = (
+    rawHref: string,
+    cleanHref: string,
+  ): string | null => {
+    try {
+      const rawUrl = new URL(rawHref, location.href);
+      const cleanUrl = new URL(cleanHref);
+      const cleanByKey = new Map<string, string[]>();
+      for (const [key, value] of cleanUrl.searchParams.entries()) {
+        const list = cleanByKey.get(key) ?? [];
+        list.push(value);
+        cleanByKey.set(key, list);
+      }
+      const dropped: [string, string][] = [];
+      for (const [key, value] of rawUrl.searchParams.entries()) {
+        if (TRACKING_PARAM.test(key)) continue;
+        const keptValues = cleanByKey.get(key);
+        if (keptValues?.includes(value)) continue;
+        const normalizedKey = key.toLowerCase().replace(/[_-]/gu, "");
+        if (IDENTITY_OR_VARIANT_PARAM.test(normalizedKey)) return null;
+        dropped.push([key.toLowerCase(), value]);
+      }
+      dropped.sort((a, b) =>
+        a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]),
+      );
+      return dropped.map(([k, v]) => `${k}=${v}`).join("&");
+    } catch {
+      return null;
+    }
+  };
+
+  /** Whether `row` carries an acceptable item title (same gate as legacy lineTitle). */
+  const hasAcceptableTitle = (raw: string) => {
+    const title = raw.replace(MONEY, "").trim().slice(0, 500);
+    return (
+      title.length >= 2 && !SUMMARY_ROW.test(title) && !NOT_TITLE.test(title)
+    );
+  };
+
+  const hasLineTitle = (row: Element, allowCollapsed = false): boolean => {
+    let fallbackAnchor: string | null = null;
     for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       if (!readableElement(anchor, allowCollapsed)) continue;
       const label = clean(walkText(anchor, allowCollapsed));
@@ -2146,17 +2210,17 @@ export function compactPageBundle(
         continue;
       const href = productLink(anchor.getAttribute("href"));
       if (href && PRODUCT_HREF_PATH.test(new URL(href).pathname))
-        return { title: label, productUrl: href };
-      fallbackAnchor ??= { title: label, productUrl: href };
+        return hasAcceptableTitle(label);
+      fallbackAnchor ??= label;
     }
-    if (fallbackAnchor) return fallbackAnchor;
+    if (fallbackAnchor !== null) return hasAcceptableTitle(fallbackAnchor);
     for (const candidate of row.querySelectorAll(
       "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
     )) {
       if (!readableElement(candidate, allowCollapsed)) continue;
       const label = clean(walkText(candidate, allowCollapsed));
       if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
-        return { title: label, productUrl: undefined };
+        return hasAcceptableTitle(label);
     }
     for (const cell of row.querySelectorAll("td, th, div, span, p")) {
       if (!readableElement(cell, allowCollapsed) || cell.children.length > 2)
@@ -2169,47 +2233,9 @@ export function compactPageBundle(
         !SUMMARY_ROW.test(label) &&
         label.replace(MONEY, "").trim().length >= 2
       )
-        return { title: label, productUrl: undefined };
+        return hasAcceptableTitle(label);
     }
-    return { title: "", productUrl: undefined };
-  };
-
-  /** The row's quantity, variant and SKU, from its own text. */
-  const lineDetails = (row: Element, text: string, title: string) => {
-    const nonTitleText = title ? text.replace(title, " ") : text;
-    const quantity = Number(
-      /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(
-        nonTitleText,
-      )?.[1] ??
-        /\b(?:qty|quantity)\s*:?\s*(\d{1,4}(?:\.\d+)?)/iu.exec(text)?.[1] ??
-        /(?:^|\s)[x×]\s?(\d{1,4})\b/u.exec(nonTitleText)?.[1] ??
-        /\b(\d{1,4})\s?[x×](?=\s)/u.exec(nonTitleText)?.[1] ??
-        NaN,
-    );
-    let variant = "";
-    for (const candidate of row.querySelectorAll(
-      "[class*='variant' i], [class*='option' i]",
-    )) {
-      if (!visible(candidate)) continue;
-      variant = clean(walkText(candidate));
-      if (variant && variant !== title) break;
-      variant = "";
-    }
-    variant ||=
-      /(?:^|\n|\s)((?:size|colou?r|style|variant|flavou?r|scent|option)s?\s*:\s*[^\n$€£]{1,120})/iu
-        .exec((row as HTMLElement).innerText || row.textContent || "")?.[1]
-        ?.trim() ?? "";
-    const sku =
-      /\b(?:sku|item\s*(?:#|no\.?|number)|model)\s*[:#]?\s*([A-Z0-9][\w-]{1,60})/iu.exec(
-        nonTitleText,
-      )?.[1];
-    return {
-      ...(variant && variant !== title
-        ? { variant: variant.slice(0, 200) }
-        : {}),
-      ...(Number.isFinite(quantity) && quantity > 0 ? { quantity } : {}),
-      ...(sku ? { sku: sku.slice(0, 100) } : {}),
-    };
+    return false;
   };
 
   const thumbnailSize = (img: HTMLImageElement, minimum = 16) =>
@@ -2234,64 +2260,19 @@ export function compactPageBundle(
     if (imageSrc) return { imageSrc, alt: sliceSafe(clean(image.alt), 300) };
   };
 
-  const UNIT_PRICE_BEFORE = /\b(?:unit price|price each|each)\s*:?\s*$/iu;
-  const UNIT_PRICE_AFTER =
-    /^\s*(?:\/\s*(?:each|ea\.?|unit|item)\b|\b(?:each|ea\.?|per\s+(?:item|unit|each))\b)/iu;
-
-  /** One order-item row: a titled, priced row of the page's order table or cards. */
-  const readOrderLine = (
-    row: Element,
-    allowCollapsed = false,
-  ): BundleLine | null => {
+  /** Whether `row` is a priced, titled order-item row (gates passive capture and item grouping). */
+  const isItemRow = (row: Element, allowCollapsed = false): boolean => {
     // Finished order lines never contain an interactive quantity/option picker
     // (`<select>`): those belong to shopping carts and mini-cart sidebars.
-    if (row.querySelector("select")) return null;
+    if (row.querySelector("select")) return false;
     const text = clean(walkText(row, allowCollapsed));
-    const amountMatches = [...text.matchAll(MONEY)];
     if (
-      !amountMatches.length ||
+      !HAS_MONEY.test(text) ||
       SUMMARY_ROW.test(text) ||
       isRecommendationRow(row, text)
     )
-      return null;
-    const found = lineTitle(row, allowCollapsed);
-    const title = found.title.replace(MONEY, "").trim().slice(0, 500);
-    if (title.length < 2 || SUMMARY_ROW.test(title) || NOT_TITLE.test(title))
-      return null;
-    // Passive checks and Pi only ask whether an item exists. A confirmed
-    // capture reads the receipt again in evidence mode.
-    if (mode !== "evidence") return { title };
-    const details = lineDetails(row, text, title);
-    const lastMatch = amountMatches.at(-1)!;
-    const parsedPrice = parseMoney(lastMatch[0]);
-    let isExplicitUnitPrice = false;
-    if (
-      amountMatches.length === 1 &&
-      details.quantity !== undefined &&
-      details.quantity > 1 &&
-      lastMatch.index !== undefined
-    ) {
-      const start = lastMatch.index;
-      const end = start + lastMatch[0].length;
-      const before = text.slice(Math.max(0, start - 20), start);
-      const after = text.slice(end, end + 18);
-      isExplicitUnitPrice =
-        UNIT_PRICE_BEFORE.test(before) || UNIT_PRICE_AFTER.test(after);
-    }
-    const amount = isExplicitUnitPrice ? undefined : parsedPrice;
-    const unitPrice =
-      isExplicitUnitPrice && parsedPrice !== undefined && parsedPrice >= 0
-        ? parsedPrice
-        : undefined;
-    const imageSrc = lineImage(row, allowCollapsed)?.imageSrc;
-    return {
-      title,
-      ...details,
-      ...(amount !== undefined ? { amount } : {}),
-      ...(unitPrice !== undefined ? { unitPrice } : {}),
-      ...(found.productUrl ? { productUrl: found.productUrl } : {}),
-      ...(imageSrc ? { imageSrc } : {}),
-    };
+      return false;
+    return hasLineTitle(row, allowCollapsed);
   };
 
   const BASE_LINE_SELECTOR =
@@ -2521,7 +2502,32 @@ export function compactPageBundle(
     )) {
       if (requireVisible && !visible(anchor)) continue;
       const key = productLinkKey(anchor);
-      if (key) keys.add(key);
+      if (key) {
+        // Local-only boundary key: when sanitizing dropped non-tracking query
+        // params (e.g. `?id=123` vs `?id=456`), include only sorted non-tracking
+        // params so tracking params (`?ref=order_image` vs `?ref=order_title`)
+        // never split one card while query-only items stay distinct.
+        const rawHref = anchor.getAttribute("href");
+        let boundaryKey = key;
+        if (rawHref && lostNonTrackingQueryParam(rawHref, key)) {
+          try {
+            const rawUrl = new URL(rawHref, location.href);
+            const nonTracking = [...rawUrl.searchParams.entries()]
+              .filter(([name]) => !TRACKING_PARAM.test(name))
+              .sort((a, b) =>
+                a[0] === b[0]
+                  ? a[1].localeCompare(b[1])
+                  : a[0].localeCompare(b[0]),
+              )
+              .map(([k, v]) => `${k}=${v}`)
+              .join("&");
+            if (nonTracking) boundaryKey = `${key}\0${nonTracking}`;
+          } catch {
+            // Keep sanitized key on malformed href.
+          }
+        }
+        keys.add(boundaryKey);
+      }
       if (keys.size > 1) return keys.size;
     }
     return keys.size;
@@ -2653,7 +2659,7 @@ export function compactPageBundle(
   };
 
   const collapsedRows = () => {
-    const rows = new Map<Element, BundleLine>();
+    const rows = new Set<Element>();
     const root = document.querySelector("main") ?? document.body;
     const collapsed = new Set<Element>();
     for (const anchor of [
@@ -2671,15 +2677,17 @@ export function compactPageBundle(
       if (card) collapsed.add(card);
     }
     for (const element of collapsed) {
-      const line = readOrderLine(element, true);
-      if (line && !insideRecommendationSection(element, true))
-        rows.set(element, line);
+      if (
+        isItemRow(element, true) &&
+        !insideRecommendationSection(element, true)
+      )
+        rows.add(element);
     }
     return rows;
   };
 
-  const readItems = (mounted?: Map<Element, BundleLine>) => {
-    const rows = new Map<Element, BundleLine>();
+  const readItems = (mounted?: Set<Element>) => {
+    const priced = new Set<Element>();
     const candidates = new Set<Element>();
     for (const element of visibleRows()) {
       if (candidates.has(element)) continue;
@@ -2692,33 +2700,49 @@ export function compactPageBundle(
         continue;
       const text = elementText(element);
       if (text.length > 1_500 || !/\d/u.test(text)) continue;
-      const line = readOrderLine(element);
-      if (!line) continue;
-      if (mode !== "evidence") return { orderLines: [line], evidence: null };
-      rows.set(element, line);
+      if (!isItemRow(element)) continue;
+      if (mode !== "evidence") return { hasItemRow: true, evidence: null };
+      priced.add(element);
     }
     const collapsed = mounted ?? collapsedRows();
-    for (const [element, line] of collapsed) {
+    for (const element of collapsed) {
       candidates.add(element);
-      if (!rows.has(element)) rows.set(element, line);
+      priced.add(element);
     }
-    const orderLines = innermost([...rows.keys()])
-      .slice(0, 100)
-      .map((element) => rows.get(element)!);
+    const hasItemRow = priced.size > 0;
     const evidence =
-      mode === "evidence" ? readEvidenceDocument(candidates, collapsed) : null;
-    return { orderLines, evidence };
+      mode === "evidence"
+        ? readEvidenceDocument(candidates, priced, collapsed)
+        : null;
+    return { hasItemRow, evidence };
   };
 
   const collectEvidenceContainers = (
     allCandidates: Set<Element>,
-    collapsedContainerSet: ReadonlyMap<Element, BundleLine>,
+    pricedCandidates: ReadonlySet<Element>,
+    collapsedContainerSet: ReadonlySet<Element>,
   ) => {
-    // Hidden rows require a validated item card.
-    const validContainers = [...allCandidates].filter((element) => {
-      const isVisible = visible(element);
-      if (!isVisible && !collapsedContainerSet.has(element)) return false;
+    // Take innermost priced item containers first so attribute sub-lists or
+    // split rows inside a priced card never fragment the card and drop its link.
+    const parents = new Set<Element>();
+    const pricedRows = new Set(innermost([...pricedCandidates], parents));
+    const hasPricedAncestor = (element: Element) => {
+      for (let node = element.parentElement; node; node = node.parentElement)
+        if (pricedRows.has(node)) return true;
+      return false;
+    };
+    const validUnpriced = [...allCandidates].filter((element) => {
       if (
+        pricedRows.has(element) ||
+        parents.has(element) ||
+        hasPricedAncestor(element)
+      )
+        return false;
+      const isVisible = visible(element);
+      if (
+        (!isVisible &&
+          (!collapsedContainerSet.has(element) ||
+            element.closest(COLLAPSED_CHROME))) ||
         element.closest(PRIVATE) ||
         element.closest(NON_LINE_CHROME) ||
         insideRecommendationSection(element, !isVisible) ||
@@ -2726,7 +2750,6 @@ export function compactPageBundle(
         element.querySelector("select")
       )
         return false;
-      if (!isVisible && element.closest(COLLAPSED_CHROME)) return false;
       const text = clean(walkText(element, !isVisible));
       return (
         text.length >= 4 &&
@@ -2735,8 +2758,12 @@ export function compactPageBundle(
         !isRecommendationRow(element, text)
       );
     });
-    const parents = new Set<Element>();
-    return { rows: new Set(innermost(validContainers, parents)), parents };
+    const unpricedRows = innermost(validUnpriced, parents);
+    return {
+      rows: new Set([...pricedRows, ...unpricedRows]),
+      pricedRows,
+      parents,
+    };
   };
 
   const PRIVATE_NON_BUTTON =
@@ -2790,7 +2817,8 @@ export function compactPageBundle(
    */
   const readEvidenceDocument = (
     candidates: Set<Element>,
-    collapsed: ReadonlyMap<Element, BundleLine>,
+    priced: ReadonlySet<Element>,
+    collapsed: ReadonlySet<Element>,
   ): {
     doc: BundleEvidenceDoc;
     imageSources: Record<string, string>;
@@ -2799,7 +2827,11 @@ export function compactPageBundle(
     const MAX_BLOCKS = 160;
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
-    const { rows, parents } = collectEvidenceContainers(candidates, collapsed);
+    const { rows, pricedRows, parents } = collectEvidenceContainers(
+      candidates,
+      priced,
+      collapsed,
+    );
     const groupIds = new Map<Element, string>();
 
     const blocks: BundleEvidenceBlock[] = [];
@@ -2808,24 +2840,91 @@ export function compactPageBundle(
     const imageSources: Record<string, string> = {};
     const linkByKey = new Map<string, string>();
     const imageByKey = new Map<string, string>();
+    let nextLink = 0;
+    const groupedLinksByHref = new Map<
+      string,
+      {
+        collided: boolean;
+        entries: { groupId: string; sig: string; linkId: string }[];
+      }
+    >();
+
+    const removeLinkId = (linkId: string) => {
+      const idx = links.findIndex((link) => link.id === linkId);
+      if (idx !== -1) links.splice(idx, 1);
+      for (const [key, value] of linkByKey.entries()) {
+        if (value === linkId) linkByKey.delete(key);
+      }
+      for (const block of blocks) {
+        if (!block.linkIds?.length) continue;
+        const filtered = block.linkIds.filter((id) => id !== linkId);
+        if (filtered.length) block.linkIds = filtered;
+        else delete block.linkIds;
+      }
+    };
 
     const registerLink = (
       anchor: HTMLAnchorElement,
       groupId: string | undefined,
       isCollapsed: boolean,
     ): string | null => {
-      if (links.length >= MAX_LINKS || inactiveLink(anchor)) return null;
+      if (links.length >= MAX_LINKS) return null;
       const rawHref = anchor.getAttribute("href");
       if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
       const href = productLink(rawHref);
-      if (!href || lostNonTrackingQueryParam(rawHref, href)) return null;
-      const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
-      if (label && (ACTION_LINK.test(label) || LINK_ACTION.test(label)))
+      if (!href) return null;
+      const isGroupedProduct = Boolean(groupId && productLinkKey(anchor));
+      if (isGroupedProduct) {
+        const ariaLabel = clean(anchor.getAttribute("aria-label"));
+        if (
+          anchor.closest(GROUPED_INACTIVE_SELECTOR) ||
+          (ariaLabel && WHOLE_ACTION_LABEL.test(ariaLabel))
+        )
+          return null;
+      } else if (inactiveLink(anchor)) {
         return null;
+      }
+      let sig = "";
+      if (lostNonTrackingQueryParam(rawHref, href)) {
+        // Lossy product citation requires all four guards:
+        // 1. Inside an item group on a product path.
+        // 2. Stable item identity survives sanitizing in path or kept variant/sku.
+        // 3. No dropped parameter names an item/product/variant identity.
+        // 4. No other group collides on the same sanitized URL with different dropped params.
+        if (!isGroupedProduct || !hasStableProductIdentity(new URL(href)))
+          return null;
+        const droppedSig = lossyDroppedSignature(rawHref, href);
+        if (droppedSig === null) return null;
+        sig = droppedSig;
+      }
+      const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
+      if (
+        label &&
+        (isGroupedProduct
+          ? WHOLE_ACTION_LABEL.test(label)
+          : ACTION_LINK.test(label) || LINK_ACTION.test(label))
+      )
+        return null;
+      if (groupId) {
+        const record = groupedLinksByHref.get(href);
+        if (record) {
+          if (record.collided) return null;
+          if (
+            record.entries.some(
+              (entry) => entry.groupId !== groupId && entry.sig !== sig,
+            )
+          ) {
+            record.collided = true;
+            for (const entry of record.entries) removeLinkId(entry.linkId);
+            record.entries = [];
+            return null;
+          }
+        }
+      }
       const dedupeKey = `${groupId ?? ""}\0${href}`;
       const existing = linkByKey.get(dedupeKey);
       if (existing) return existing;
-      const id = `L${links.length + 1}`;
+      const id = `L${++nextLink}`;
       linkByKey.set(dedupeKey, id);
       links.push({
         id,
@@ -2833,6 +2932,14 @@ export function compactPageBundle(
         ...(label ? { text: label } : {}),
         ...(groupId ? { groupId } : {}),
       });
+      if (groupId) {
+        const record = groupedLinksByHref.get(href) ?? {
+          collided: false,
+          entries: [],
+        };
+        record.entries.push({ groupId, sig, linkId: id });
+        groupedLinksByHref.set(href, record);
+      }
       return id;
     };
 
@@ -2845,7 +2952,7 @@ export function compactPageBundle(
       if (!fullUrl) return null;
       const stripped = bareUrl(fullUrl);
       if (!stripped || stripped.length > 2_000) return null;
-      const dedupeKey = `${groupId ?? ""}\0${stripped}`;
+      const dedupeKey = `${groupId ?? ""}\0${fullUrl}`;
       const existing = imageByKey.get(dedupeKey);
       if (existing) return existing;
       const id = `I${images.length + 1}`;
@@ -2960,6 +3067,7 @@ export function compactPageBundle(
       seenBlockText.add(dedupeKey);
       if (isContainer) emittedContainers.add(element);
 
+      const isPriced = Boolean(container && pricedRows.has(container));
       blocks.push({
         id: `b${blocks.length + 1}`,
         text,
@@ -2967,6 +3075,7 @@ export function compactPageBundle(
         ...(blockLinkIds.length ? { linkIds: blockLinkIds } : {}),
         ...(blockImageIds.length ? { imageIds: blockImageIds } : {}),
         ...(isCollapsed ? { collapsed: true } : {}),
+        ...(isPriced ? { priced: true } : {}),
       });
     }
 
@@ -3607,7 +3716,7 @@ export function compactPageBundle(
   const compactText = wantText() ? readText() : "";
 
   const receiptItems = () => {
-    const empty = { orderLines: [], evidence: null };
+    const empty = { hasItemRow: false, evidence: null };
     if (!scanLabels || mode === "context") return empty;
     if (!investigation) return readItems();
 
@@ -3624,7 +3733,7 @@ export function compactPageBundle(
     const mounted = collapsedRows();
     const items = pageKind === "product" ? readItems(mounted) : empty;
     const folded = innermost(
-      [...mounted.keys()].filter(
+      [...mounted].filter(
         (element) => !visible(element) && !element.closest(NON_LINE_CHROME),
       ),
     ).slice(0, 100);

@@ -2961,7 +2961,9 @@ function renderDebugBody() {
         snap.checkoutForm ? "checkout" : null,
         snap.challenge ? "challenge" : null,
         snap.conflictingOrderIds ? "conflicting-ids" : null,
-        snap.lineEvidenceCount > 0 ? `lines:${snap.lineEvidenceCount}` : null,
+        snap.evidenceGroupCount > 0
+          ? `groups:${snap.evidenceGroupCount}`
+          : null,
       ]
         .filter(Boolean)
         .join(", ") || "none",
