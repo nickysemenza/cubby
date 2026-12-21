@@ -38,6 +38,8 @@ export type FieldInputs = {
   personHolds: boolean;
   /** Values a person ruled out for this record and field. */
   vetoed: readonly string[];
+  /** The record each vetoed or proposed reference id now stands for. */
+  survivors?: ReadonlyMap<string, string>;
   /** Values this field held before a later write replaced them. */
   replaced: readonly string[];
   /** Stored answer outcome (`pick`, `guess`, `none`, etc.). Guesses never apply. */
@@ -87,7 +89,14 @@ export function decideField(input: FieldInputs): FieldVerdict {
       return keep("Cubby made a low-confidence best guess");
     if (!proposal || emptyFieldProposal(proposal.value))
       return keep("Cubby proposed no value");
-    if (vetoed.has(valueKey(proposal.value)))
+    // Merging a rejected record must not offer it again under its new id. Only
+    // proposals follow merges: a stored value is never cleared by a merge.
+    const survivor = (key: string) => input.survivors?.get(key) ?? key;
+    if (
+      new Set(input.vetoed.map(survivor)).has(
+        survivor(valueKey(proposal.value)),
+      )
+    )
       return keep("A person ruled this value out");
     if (!empty && valueKey(proposal.value) === valueKey(input.current))
       return keep("Cubby's answer is the stored value");

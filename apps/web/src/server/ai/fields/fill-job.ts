@@ -108,6 +108,7 @@ import {
   type FieldAnswer,
 } from "./repo/field-answer";
 import { createRowClassificationGate } from "./repo/field-classification";
+import { survivingIds } from "./repo/field-origin";
 import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   assignmentKind,
@@ -725,6 +726,14 @@ export async function runFieldFillJob(
       });
       continue;
     }
+    // Older stored answers can still name a field's undecided placeholder.
+    const proposal = undecidedFieldValue(
+      plan.entity,
+      field.key,
+      answered.output.proposal?.value,
+    )
+      ? null
+      : answered.output.proposal;
     const verdict = decideField({
       apply: field.apply,
       fillOnly: field.fillOnly,
@@ -732,18 +741,19 @@ export async function runFieldFillJob(
       currentUndecided,
       personHolds: false,
       vetoed,
+      ...(field.reference && vetoed.length && proposal
+        ? {
+            survivors: await survivingIds(db, field.reference, [
+              ...vetoed,
+              valueKey(proposal.value),
+            ]),
+          }
+        : {}),
       replaced: (replaced.get(field.key) ?? []).filter(
         (value) => value !== valueKey(current),
       ),
       outcome: answered.output.outcome,
-      // Older stored answers can still name a field's undecided placeholder.
-      proposal: undecidedFieldValue(
-        plan.entity,
-        field.key,
-        answered.output.proposal?.value,
-      )
-        ? null
-        : answered.output.proposal,
+      proposal,
     });
     const outcome = (
       result: FieldFillOutcome["result"],
