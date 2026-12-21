@@ -1,5 +1,5 @@
+import type { BrowserHistoryProfile } from "@cubby/schemas/browser-evidence";
 import type { BrowserEvidenceClaim } from "@cubby/schemas/browser-repair";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   knownIndexHash,
   knownOrderAccountSentinelKey,
@@ -23,7 +23,7 @@ const STORE_ORIGIN = "https://store.example";
 const STORE_HISTORY_URL = `${STORE_ORIGIN}/orders`;
 const SIBLING_ORIGIN = "https://other.store.example";
 const SIBLING_HISTORY_URL = `${SIBLING_ORIGIN}/orders`;
-const STORE_VACCT = parseShortcodeFor("vendorAccount", "VACCT-SYN23");
+const STORE_VACCT = "VACCT-SYN23" as BrowserHistoryProfile["vendorAccount"];
 const STORE_NAME = "Synthetic Store";
 
 const pathProofNav = (accountId = "customer-42") =>
@@ -1171,8 +1171,8 @@ test("config-only auto-resume requires known-order overlap", async () => {
 test("revoking account B does not block already-enrolled account A from auto-resuming", async () => {
   const harness = await launch("consented");
   try {
-    const accountA = parseShortcodeFor("vendorAccount", "VACCT-SYN23");
-    const accountB = parseShortcodeFor("vendorAccount", "VACCT-SYN24");
+    const accountA = "VACCT-SYN23" as BrowserHistoryProfile["vendorAccount"];
+    const accountB = "VACCT-SYN24" as BrowserHistoryProfile["vendorAccount"];
     const orderIds = ["201001", "201002"];
     const hashes = await orderHashes(accountA, orderIds);
     harness.mock.setConfig((config) => {
