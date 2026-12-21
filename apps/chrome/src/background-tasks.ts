@@ -783,6 +783,11 @@ export type InspectableSnapshot = {
   challenge: boolean;
 };
 
+type DomStatus = Pick<
+  Awaited<ReturnType<typeof waitForStableDom>>,
+  "ready" | "settled" | "primaryChars"
+>;
+
 export type InspectUrlResult<TSnapshot extends InspectableSnapshot> =
   | {
       ok: true;
@@ -791,6 +796,9 @@ export type InspectUrlResult<TSnapshot extends InspectableSnapshot> =
       needsHuman: "captcha" | "login_required" | null;
       redirectedToRoot: boolean;
       redirectedHost: boolean;
+      loadMs?: number;
+      settleMs?: number;
+      dom?: DomStatus;
       snapshot: TSnapshot | null;
     }
   | { ok: false; message: string };
@@ -802,6 +810,7 @@ type GuardedTabOutcome =
       expectedHost: string;
       loadMs: number;
       settleMs: number;
+      dom?: DomStatus;
       settledTab: chrome.tabs.Tab;
       observed: Awaited<ReturnType<typeof currentDocument>>;
       documentId?: string;
@@ -1009,12 +1018,13 @@ async function openGuardedBackgroundTab(options: {
       ? previous.documentId
       : undefined);
   const settleStart = performance.now();
-  if (!options.exactUrl)
-    await waitForTabDom(
-      tabId,
-      { quietMs: 350, maxWaitMs: options.maxWaitMs ?? 8_500 },
-      documentId,
-    );
+  const wait = options.exactUrl
+    ? undefined
+    : await waitForTabDom(
+        tabId,
+        { quietMs: 350, maxWaitMs: options.maxWaitMs ?? 8_500 },
+        documentId,
+      );
 
   const settleMs = Math.round(performance.now() - settleStart);
   const settled = await chrome.tabs.get(tabId).catch(() => null);
@@ -1046,6 +1056,13 @@ async function openGuardedBackgroundTab(options: {
     expectedHost,
     loadMs,
     settleMs,
+    ...(wait && {
+      dom: {
+        ready: wait.ready,
+        settled: wait.settled,
+        primaryChars: wait.primaryChars,
+      },
+    }),
     settledTab: settled,
     observed:
       probe?.documentId && probe.result
@@ -1262,6 +1279,13 @@ export async function inspectUrlInBackground<
                     : "Couldn’t open background tab.",
           };
         }
+        const timings = corpus
+          ? {}
+          : {
+              loadMs: guarded.loadMs,
+              settleMs: guarded.settleMs,
+              ...(guarded.dom && { dom: guarded.dom }),
+            };
         let snapshot: TSnapshot | CorpusSnapshot | null;
         let archiveFile: Awaited<ReturnType<typeof savePageArchive>> = null;
         let exactDocument: { id: string; url: string } | undefined;
@@ -1342,6 +1366,7 @@ export async function inspectUrlInBackground<
               needsHuman: post.reason ?? "login_required",
               redirectedToRoot: false,
               redirectedHost: Boolean(post.redirectedHost),
+              ...timings,
               snapshot: null,
             };
           }
@@ -1363,6 +1388,7 @@ export async function inspectUrlInBackground<
             needsHuman: "login_required",
             redirectedToRoot: guarded.redirectedToRoot,
             redirectedHost: false,
+            ...timings,
             snapshot: null,
           };
         }
@@ -1373,6 +1399,7 @@ export async function inspectUrlInBackground<
           needsHuman: null,
           redirectedToRoot: guarded.redirectedToRoot,
           redirectedHost: false,
+          ...timings,
           ...(archiveFile && grantAllowsRead
             ? {
                 archive: {

@@ -9,6 +9,7 @@ import {
   createRegistry,
   Harness,
   type TaskId,
+  type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -864,4 +865,68 @@ it("projects only complete inspection rows and drops evidence on account drift",
   expect(rows()).toEqual([order]);
   doc.accountScan.revision = "c".repeat(64);
   expect(rows()).toBeUndefined();
+});
+
+it("settles a resumed browser read with its page details in one result", async () => {
+  const commandId = crypto.randomUUID();
+  const observation = {
+    url: first,
+    finalUrl: first,
+    origin: new URL(first).origin,
+    title: "Kettle Listing",
+    kind: "product" as const,
+    headings: [],
+    text: "Synthetic kettle",
+    images: [],
+    links: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+  };
+  const expectedDetails = {
+    stage: "analyzing",
+    label: "Observed Kettle Listing",
+    url: first,
+    pageRef: "p1",
+  };
+
+  const browserRead = browserRepairExtension({
+    services: () =>
+      fromPartial({
+        readBrowserCommand: vi.fn().mockResolvedValue({
+          status: "completed",
+          commandId,
+          observation,
+        }),
+      }),
+    generationFor: async () => "fixture",
+    loadContext: vi.fn(),
+  }).tools?.find((tool) => tool.name === "browser_read");
+  if (!browserRead) throw Error("Missing browser_read tool");
+  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
+  const detailsSpy = vi.fn();
+  const wakeApi = fromPartial<ToolExecutionApi>({
+    taskId: 1,
+    wake: {
+      reason: "signal",
+      signal: BrowserCommandSignal.name,
+      key: commandId,
+    },
+    checkpoint: { commandId },
+    readSignal: vi.fn().mockResolvedValue({
+      kind: "value",
+      value: { commandId, status: "completed", observedUrl: first },
+    }),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+    details: detailsSpy,
+  });
+  const direct = await browserRead.execute(
+    { url: first, reason: "Inspect kettle" },
+    wakeApi,
+    context,
+  );
+  expect(detailsSpy).not.toHaveBeenCalled();
+  expect(direct).toMatchObject({ details: expectedDetails });
 });

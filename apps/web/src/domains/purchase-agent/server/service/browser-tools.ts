@@ -362,15 +362,11 @@ function normalizeHttpsUrl(raw: string | null | undefined): string | null {
 
 function jsonResult(
   value: JsonValue,
-  options?: {
-    isError?: boolean;
-    control?: ToolExecutionResult["control"];
-  },
+  options?: Pick<ToolExecutionResult, "isError" | "details" | "control">,
 ): ToolExecutionResult {
   return {
     output: [{ type: "text", text: JSON.stringify(value) }],
-    ...(options?.isError ? { isError: true } : {}),
-    ...(options?.control ? { control: options.control } : {}),
+    ...options,
   };
 }
 
@@ -531,18 +527,18 @@ async function executeParkedBrowserCommand(args: {
       const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
       return registerPage(doc, observation, evidenceRef, generation, id);
     }, context);
-    if (api.wake && api.checkpoint)
-      await api.details(
-        {
-          stage: "analyzing",
-          label: `Observed ${observation.title || observation.finalUrl}`,
-          url: observation.finalUrl,
-          pageRef,
-        },
-        context,
-      );
     return jsonResult(
       summarizeObservationForModel(pageRef, observation, args.compact),
+      api.wake && api.checkpoint
+        ? {
+            details: {
+              stage: "analyzing",
+              label: `Observed ${observation.title || observation.finalUrl}`,
+              url: observation.finalUrl,
+              pageRef,
+            },
+          }
+        : undefined,
     );
   };
 

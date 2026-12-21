@@ -863,14 +863,16 @@ test("Cubby-origin bridge survives reinjection and reports session changes", asy
       ok: false,
       error: "Not permitted from web pages.",
     });
-    const webInspect = await bridgeCall("inspectUrl", {
-      url: "https://shop.example/item",
-      corpus: true,
-    });
-    expect(webInspect).toMatchObject({
-      ok: false,
-      error: "Not permitted from web pages.",
-    });
+    for (const payload of [
+      { url: "https://shop.example/item" },
+      { url: "https://shop.example/item", corpus: true },
+    ]) {
+      const webInspect = await bridgeCall("inspectUrl", payload);
+      expect(webInspect).toMatchObject({
+        ok: false,
+        error: "Not permitted from web pages.",
+      });
+    }
   } finally {
     await harness.cleanup();
   }

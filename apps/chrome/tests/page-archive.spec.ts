@@ -263,3 +263,39 @@ test("native archive reveals placeholders swapped by a throttled window scroll h
     await harness.cleanup();
   }
 });
+
+test("native inspectUrl reports guarded tab load and settle timings only for non-corpus reads", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    const url = "https://shop.example/";
+    await harness.serve(
+      url,
+      `<!doctype html><main><h1>Synthetic Store</h1><p>${"Catalog details ".repeat(12)}</p></main>`,
+    );
+    await connect(harness);
+
+    const local = await nativeCommand(harness, "inspectUrl", { url });
+    expect(local, local.error).toMatchObject({
+      ok: true,
+      data: {
+        loadMs: expect.any(Number),
+        settleMs: expect.any(Number),
+        dom: { ready: true, settled: true, primaryChars: expect.any(Number) },
+        snapshot: { pageUrl: url },
+      },
+    });
+    const corpus = await nativeCommand(harness, "inspectUrl", {
+      url,
+      corpus: true,
+    });
+    expect(corpus, corpus.error).toMatchObject({
+      ok: true,
+      data: { snapshot: { html: expect.stringContaining("Synthetic Store") } },
+    });
+    expect(corpus.data).not.toHaveProperty("loadMs");
+    expect(corpus.data).not.toHaveProperty("settleMs");
+    expect(corpus.data).not.toHaveProperty("dom");
+  } finally {
+    await harness.cleanup();
+  }
+});

@@ -298,7 +298,12 @@ on reconnect and keeps its regular minute alarm outside quiet hours.
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'`
   or `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders"}}`
   for a permitted page. Both use the same local snapshot as Page diagnostics.
-  They require no DevTools connection. The `navigationDiagnostics` counts
+  They require no DevTools connection. For a slow `inspectUrl` read, compare
+  `loadMs` (opening and loading the tab) with `settleMs` (waiting for the DOM).
+  When available, `dom.ready` reports whether the primary content looked ready
+  and `dom.settled` reports whether the page went quiet before the deadline.
+  Corpus exports omit these diagnostics.
+  The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
   For a direct read of the current URL, **Order rows with Pi links** compares `linkedOrderCount` with
