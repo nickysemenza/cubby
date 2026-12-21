@@ -10,6 +10,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { refreshLinkedEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import type { FieldValue } from "~/server/ai/policy/field-rules";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { DrizzleTransaction } from "~/server/db";
@@ -178,6 +179,18 @@ export async function settleFieldEdits(
   }
 
   await recordFieldEdits(db, actor, plan, recordId, edits);
+  if (
+    mode === "update" &&
+    (plan.entity === "product" || plan.entity === "vendor")
+  )
+    await refreshLinkedEvidence(
+      db,
+      plan.entity,
+      recordId,
+      Object.keys(changes).filter(
+        (key) => changes[key]?.from !== changes[key]?.to,
+      ),
+    );
   if (
     mode === "create" ||
     plan.fields.some((f) => f.basis.some((key) => Object.hasOwn(changes, key)))

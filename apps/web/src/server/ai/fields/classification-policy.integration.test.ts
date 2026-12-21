@@ -3,6 +3,7 @@ import {
   financeCategoryApplyInput,
   type FieldSuggestionsInput,
 } from "@cubby/schemas/ai";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -27,7 +28,10 @@ import {
   prepareSuggestionClassification,
   type SuggestionClassification,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
-import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import {
+  findOrCreateVendor,
+  updateVendor,
+} from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import {
@@ -743,10 +747,16 @@ describe("reviewed linked finance category suggestions", () => {
     },
   );
 
-  it.each(["payment", "line", "product"])(
+  it.each(["payment", "line", "product", "seller", "brand"])(
     "publishes scoped spending work after a committed %s edit only",
     async (edit) => {
       const f = await fixture();
+      const [brand] = await getDb(ctx.db)
+        .select({ shortcode: vendorTable.shortcode })
+        .from(vendorTable)
+        .innerJoin(product, eq(product.brandId, vendorTable.id))
+        .where(eq(product.id, f.good.entityId));
+      if (!brand) throw new Error("Fixture brand missing");
       const sibling = await insertWithShortcode(ctx.db, "expense", {
         lineKind: "principal",
         name: "Fixture gift wrap",
@@ -771,6 +781,18 @@ describe("reviewed linked finance category suggestions", () => {
           () =>
             withTransactionDatabase(ctx.db, async (tx) => {
               for (const name of ["First pass", "Finished line"]) {
+                if (edit === "seller" || edit === "brand") {
+                  await updateVendor(
+                    tx,
+                    parseShortcodeFor(
+                      "vendor",
+                      edit === "seller" ? f.vendor.shortcode : brand.shortcode,
+                    ),
+                    edit === "seller" ? { notes: name } : { name },
+                    ctx.actor,
+                  );
+                  continue;
+                }
                 if (edit === "product") {
                   await updateProduct(
                     tx,
@@ -803,32 +825,33 @@ describe("reviewed linked finance category suggestions", () => {
       await expect(write(true)).rejects.toThrow("Discard changes");
       expect(messages).toEqual([]);
       await write(false);
-      expect(
-        messages.filter(
-          (message) =>
-            message.kind === "field_fill" && message.entity !== "product",
-        ),
-      ).toHaveLength(edit === "product" ? 3 : 4);
-      expect(messages).toContainEqual({
-        version: 4,
-        kind: "field_fill",
-        entity: "vendor",
-        recordId: f.vendor.id,
-        fields: ["spendingProfile", "defaultSpendingCategoryId"],
-      });
-      for (const [entity, recordId] of [
-        ["expense", f.line.id],
-        ...(edit === "product" ? [] : [["expense", sibling.id]]),
-        ["purchase", f.purchase.id],
-      ]) {
-        expect(messages).toContainEqual({
+      const singleLine = edit === "product" || edit === "brand";
+      const linked = messages.filter(
+        (message) => message.kind === "field_fill" && "fields" in message,
+      );
+      const expected = [
+        ["expense", f.line.id, ["spendingCategoryId"]],
+        ["purchase", f.purchase.id, ["spendingCategoryId"]],
+      ];
+      if (!singleLine)
+        expected.push(["expense", sibling.id, ["spendingCategoryId"]]);
+      if (edit === "brand")
+        expected.push(["product", f.good.entityId, ["categoryId"]]);
+      else if (edit !== "seller")
+        expected.push([
+          "vendor",
+          f.vendor.id,
+          ["spendingProfile", "defaultSpendingCategoryId"],
+        ]);
+      expect(linked).toHaveLength(expected.length);
+      for (const [entity, recordId, fields] of expected)
+        expect(linked).toContainEqual({
           version: 4,
           kind: "field_fill",
           entity,
           recordId,
-          fields: ["spendingCategoryId"],
+          fields,
         });
-      }
     },
   );
 
